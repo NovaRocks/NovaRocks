@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Regression coverage for provider-authored delete session inputs.
+//! Regression coverage for connector-authored delete session inputs.
 use super::*;
 use novarocks_connector_api::connector::ConnectorWriteInputRequest;
 use std::fs;
@@ -72,17 +72,17 @@ fn empty_delete_session(version: crate::iceberg::spec::FormatVersion, variant: b
         );
     }
     let context = request_context();
-    let provider = crate::metadata::IcebergMetadata::new(
+    let connector = crate::metadata::IcebergMetadata::new(
         descriptor("rewrite-local"),
         lake.control.binding_key().incarnation,
         lake.runtime.clone(),
     );
     let loaded = crate::metadata::with_pure_schema_creation(&context, |creation| {
-        provider
+        connector
             .load_table(
                 ConnectorTableRequest {
                     table: ConnectorTableIdentity {
-                        instance_id: lake.control.binding_key().instance_id.clone(),
+                        catalog_name: lake.control.binding_key().catalog_name.clone(),
                         namespace: Arc::from(namespace),
                         table: Arc::from(name),
                     },

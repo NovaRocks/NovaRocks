@@ -4,7 +4,7 @@
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
 use bytes::Bytes;
-use novarocks_connector_types::ProviderSourceType;
+use novarocks_connector_types::ConnectorSourceType;
 use novarocks_scalar_types::CanonicalFactWriter;
 use prost::Message;
 
@@ -99,7 +99,7 @@ pub struct BindingOccurrence {
     pub endpoint_visibility: Option<SourceEndpointVisibility>,
 }
 
-/// Exact bytes from SQL (B1) and the provider (A1 through A4).
+/// Exact bytes from SQL (B1) and the connector (A1 through A4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceBindingFacts {
     pub occurrence: Bytes,
@@ -120,7 +120,7 @@ pub enum ReadSelection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundSourcePath {
     pub nodes: Vec<BoundSourceNode>,
-    pub leaf_type: ProviderSourceType,
+    pub leaf_type: ConnectorSourceType,
     pub whole_subtree: bool,
     pub read_declaration: Option<Bytes>,
 }

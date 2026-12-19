@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{
-    compiler::{ProviderReadRelationNeed, ProviderReadVersionNeed},
+    compiler::{ConnectorReadRelationNeed, ConnectorReadVersionNeed},
     planning::dml::{DmlStatisticsEvidence, DmlStatisticsSnapshot},
 };
 
@@ -75,7 +75,7 @@ fn private_scoped_bigint_average_replays_required_to_with_optional_filters_off()
         let evidence = DmlStatisticsSnapshot::from_evidence([DmlStatisticsEvidence::Missing {
             binding: crate::compiler::mv_rewrite::test_target_binding(),
             label: "ice.db.fact".into(),
-            reason: "fixture has no provider statistics".into(),
+            reason: "fixture has no connector statistics".into(),
         }]);
         let optimized = SqlCompiler::optimize(SqlOptimizeRequest::new(
             analyzed,
@@ -93,7 +93,7 @@ fn private_scoped_bigint_average_replays_required_to_with_optional_filters_off()
             control: &control,
         };
         let (physical, needs) =
-            crate::compiler::collect_provider_needs(physical, 0, false, None, &effects).unwrap();
+            crate::compiler::collect_connector_needs(physical, 0, false, None, &effects).unwrap();
         let proof = scope.validate(&physical, &control).unwrap();
         assert!(matches!(
             scope.producer_checked_states.as_ref(),
@@ -103,15 +103,15 @@ fn private_scoped_bigint_average_replays_required_to_with_optional_filters_off()
             .iter()
             .find(|need| {
                 matches!(need.relation(),
-                    ProviderReadRelationNeed::FrozenInputSet {
-                        relation, version: ProviderReadVersionNeed::Snapshot(43),
+                    ConnectorReadRelationNeed::FrozenInputSet {
+                        relation, version: ConnectorReadVersionNeed::Snapshot(43),
                     } if relation == &table
                 )
             })
             .unwrap();
         assert_eq!(proof.scans[0].scan_occurrence, locked_to.occurrence());
         assert!(needs.iter().any(|need| matches!(need.relation(),
-            ProviderReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
+            ConnectorReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
                 if relation == &table
         )));
     }

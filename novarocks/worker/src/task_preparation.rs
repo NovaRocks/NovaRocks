@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-child rollback and adoption under the original preparation holder.
+//! Connector-child rollback and adoption under the original preparation holder.
 //! Input, body unwind and whole-report custody belong to control_runtime::preparation.
 
 use crate::failure_reason::WorkerFailureReason as R;
@@ -57,7 +57,7 @@ pub enum TaskPreparationOutputExit {
     Unknown,
 }
 
-/// A provider's one whole child observation. Methods only manipulate its
+/// A connector's one whole child observation. Methods only manipulate its
 /// original cancellation/exit metadata; they must never run producer work.
 pub trait TaskPreparationChild: Send + Sync {
     fn request_rollback(&self);
@@ -511,7 +511,7 @@ impl TaskPreparationScope {
         self.once(step, reason, action);
     }
     /// The actual runner disposed its never-invoked host closure and input.
-    /// There was no provider installation and no registered child to clean up.
+    /// There was no connector installation and no registered child to clean up.
     pub(crate) fn body_never_invoked(&self) {
         {
             let mut state = self.state.lock().expect("preparation child scope lock");
@@ -569,7 +569,7 @@ impl TaskPreparationScope {
                 .as_ref()
                 .is_none_or(|work| !work.invoked)
     }
-    /// Retire only actual runtime receipts. No provider hook or foreign Drop
+    /// Retire only actual runtime receipts. No connector hook or foreign Drop
     /// runs here, so metadata callers can drive the same finite reaper path.
     pub(crate) fn retire_ready(&self) -> Result<bool, RuntimeError> {
         let state = self.state.lock().expect("preparation child scope lock");
@@ -1343,7 +1343,7 @@ mod host_handoff_tests {
         );
     }
     #[test]
-    fn provider_cancel_adopt_poll_drop_and_publication_use_their_original_started_work() {
+    fn connector_cancel_adopt_poll_drop_and_publication_use_their_original_started_work() {
         struct CheckedChild {
             scope: std::sync::Weak<TaskPreparationScope>,
             calls: Arc<AtomicUsize>,

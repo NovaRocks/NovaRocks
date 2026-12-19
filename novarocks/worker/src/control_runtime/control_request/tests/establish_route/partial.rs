@@ -97,7 +97,7 @@ fn a_failed_route_input_returns_its_partial_report_and_survives_repeated_retirem
     let occupier_need = StorageNeed {
         inputs: control_positions,
         batches: control_positions,
-        effects: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS
+        effects: crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS
             * control_positions,
         ..header_storage()
     };
@@ -114,7 +114,7 @@ fn a_failed_route_input_returns_its_partial_report_and_survives_repeated_retirem
     let registration =
         f.f.root
             .service()
-            .participation(f.f.participation)
+            .node_execution(f.f.node_execution)
             .unwrap()
             .registration()
             .clone();
@@ -123,7 +123,7 @@ fn a_failed_route_input_returns_its_partial_report_and_survives_repeated_retirem
             f.f.runtime
                 .reserve_admitted_input_for(
                     &registration,
-                    participation_actor(),
+                    node_execution_actor(),
                     InputClass::Control,
                     &occupier.work,
                 )
@@ -131,7 +131,7 @@ fn a_failed_route_input_returns_its_partial_report_and_survives_repeated_retirem
         );
     }
     let all_control_positions_occupied =
-        f.f.runtime.snapshot(participation_actor()).unwrap().inputs == control_positions;
+        f.f.runtime.snapshot(node_execution_actor()).unwrap().inputs == control_positions;
     backlog.exit();
     crate::control_runtime::establish_route::REFUSE_NEXT_ROUTE_INPUT.set(true);
     let RouteStarted {
@@ -181,7 +181,11 @@ fn a_failed_route_input_returns_its_partial_report_and_survives_repeated_retirem
     // retirement must not reap or wait for this independent ready backlog.
     let occupier_headers = f.f.ledger.reap_scope_ready(scope.id(), 1).unwrap();
     occupier.release();
-    let address = f.f.root.service().participation(f.f.participation).unwrap();
+    let address =
+        f.f.root
+            .service()
+            .node_execution(f.f.node_execution)
+            .unwrap();
     let route = address
         .lock()
         .unwrap()
@@ -191,7 +195,7 @@ fn a_failed_route_input_returns_its_partial_report_and_survives_repeated_retirem
     let first =
         f.f.root
             .service()
-            .participation(f.f.participation)
+            .node_execution(f.f.node_execution)
             .unwrap()
             .lock()
             .unwrap()
@@ -206,7 +210,7 @@ fn a_failed_route_input_returns_its_partial_report_and_survives_repeated_retirem
         // a numeric lookup is not an idempotence capability.
         let lookup = address.lock().unwrap().advance_establish_route(input);
         let refused = matches!(lookup, Err(EstablishRouteError::WrongOwner));
-        (route.try_retire_participation().unwrap(), refused)
+        (route.try_retire_node_execution().unwrap(), refused)
     } else {
         // Preserve actual owner-driven cleanup if the first-turn oracle
         // regresses, then report that original failure after full teardown.
@@ -231,7 +235,7 @@ fn a_failed_route_input_returns_its_partial_report_and_survives_repeated_retirem
         .expect("the cancelled original source after actual partial retirement");
     let source_exited = thread::spawn(move || disposal.run()).join().unwrap();
     let retired = f.f.root.reap_ready_requests(32).unwrap();
-    let participation_restored = scope.snapshot().unwrap().work == baseline.work - 2
+    let node_execution_restored = scope.snapshot().unwrap().work == baseline.work - 2
         && scope.snapshot().unwrap().storage == baseline.storage;
     f.finish_model_refusal();
 
@@ -251,13 +255,13 @@ fn a_failed_route_input_returns_its_partial_report_and_survives_repeated_retirem
     assert!(repeated_observation_kept_inventory);
     assert!(source_exited);
     assert_eq!(retired, 1);
-    assert!(participation_restored);
+    assert!(node_execution_restored);
     assert_eq!(getters.load(Ordering::SeqCst), 3);
     assert_eq!(drops.load(Ordering::SeqCst), 4);
 }
 
 #[test]
-fn a_route_keeps_every_escrow_unit_until_its_exact_participation_header_retires() {
+fn a_route_keeps_every_escrow_unit_until_its_exact_node_execution_header_retires() {
     let mut f = RouteFixture::with_geometry(2, header_storage(), false);
     let mut backlog = PaidMetadata::admit(&mut f, header_storage());
     let scope = backlog.scope.clone();
@@ -265,13 +269,17 @@ fn a_route_keeps_every_escrow_unit_until_its_exact_participation_header_retires(
     backlog.exit();
     let (input, mut handle, getters, drops) = f.begin_route(op(12), 100, None);
     let result = f.probe(input);
-    let address = f.f.root.service().participation(f.f.participation).unwrap();
+    let address =
+        f.f.root
+            .service()
+            .node_execution(f.f.node_execution)
+            .unwrap();
     let route = address.lock().unwrap().resources_for_test().routes[&input].clone();
-    let escrow_held = !route.participation_retired();
+    let escrow_held = !route.node_execution_retired();
     let first =
         f.f.root
             .service()
-            .participation(f.f.participation)
+            .node_execution(f.f.node_execution)
             .unwrap()
             .lock()
             .unwrap()
@@ -285,7 +293,7 @@ fn a_route_keeps_every_escrow_unit_until_its_exact_participation_header_retires(
         // a numeric lookup is not an idempotence capability.
         let lookup = address.lock().unwrap().advance_establish_route(input);
         let refused = matches!(lookup, Err(EstablishRouteError::WrongOwner));
-        (route.try_retire_participation().unwrap(), refused)
+        (route.try_retire_node_execution().unwrap(), refused)
     } else {
         // Preserve actual owner-driven cleanup if the first-turn oracle
         // regresses, then report that original failure after full teardown.
@@ -299,14 +307,14 @@ fn a_route_keeps_every_escrow_unit_until_its_exact_participation_header_retires(
         )
     };
     let repeated_observation_kept_inventory = scope.snapshot().unwrap() == after_first;
-    let exact_refund = route.participation_retired();
+    let exact_refund = route.node_execution_retired();
     let root_return_still_filled =
         f.f.runtime
             .input_inventory(actor(), None, 16)
             .unwrap()
             .iter()
             .filter(|record| {
-                record.source == participation_actor()
+                record.source == node_execution_actor()
                     && record.phase == InputPhase::Filled
                     && record.standing_input_id.is_some()
             })
@@ -324,13 +332,13 @@ fn a_route_keeps_every_escrow_unit_until_its_exact_participation_header_retires(
     // external return responsibility remain in the real Root financial Scope.
     let only_original_root_r_report =
         scope.snapshot().unwrap().storage == original_root_reports + 1;
-    f.dispose_participation_metadata();
+    f.dispose_node_execution_metadata();
 
     f.f.runtime.poll_one(Tick(4)).unwrap();
     f.f.root.index_control_effects(64).unwrap();
     let reply = f.f.root.take_control_effect(64).unwrap().unwrap();
     let original_reply = matches!(&reply.effect, WorkerAction::ControlReply(reply)
-        if reply.request.token == input && reply.result == RequestResult::Outcome(OperationOutcome::ParticipationConflict));
+        if reply.request.token == input && reply.result == RequestResult::Outcome(OperationOutcome::NodeExecutionConflict));
     let disposal =
         f.f.root
             .begin_rejected_ingress_disposal(&reply)
@@ -347,7 +355,7 @@ fn a_route_keeps_every_escrow_unit_until_its_exact_participation_header_retires(
 
     assert!(matches!(
         result,
-        HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict
+        HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionConflict
     ));
     assert!(first);
     assert!(escrow_held);

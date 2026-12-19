@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned `ConnectorWriteControl::prepare_row_mutation`.
+//! Connector-owned `ConnectorWriteControl::prepare_row_mutation`.
 //!
 //! Plans a logical row mutation under one exact write-control generation. The
-//! provider owns the physical strategy, the signed match layout, and the
+//! connector owns the physical strategy, the signed match layout, and the
 //! base version; the application only persists what it is handed.
 
 use arrow::datatypes::{DataType, Field};
@@ -31,8 +31,8 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorRowMutationEffect;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ConnectorTableHandle,
-    ConnectorWriteFieldToken,
+    ConnectorError, ConnectorErrorKind, ConnectorTableHandle, ConnectorWriteFieldToken,
+    LocalConnectorBindingKey,
 };
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -68,7 +68,7 @@ fn isolation_level(metadata: &TableMetadata) -> Result<IsolationLevel, Connector
 }
 
 fn preparation_payload(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     table_uuid: &str,
     target_ref: &str,
     target_snapshot_id: Option<i64>,
@@ -82,7 +82,7 @@ fn preparation_payload(
     };
     Bytes::from(format!(
         "iceberg/row-mutation-preparation/v2/{}/{table_uuid}/{target_ref}/{snapshot}/{strategy:?}/{isolation_token}",
-        owner.instance_id.as_str(),
+        owner.catalog_name.as_str(),
     ))
 }
 
@@ -94,7 +94,7 @@ pub(crate) struct AdmittedRowMutation {
 }
 
 pub(crate) fn open_admission(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     request: &novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest,
     admission: &novarocks_connector_api::connector::ConnectorProcessLocalPayload,
     namespace: &str,
@@ -103,7 +103,7 @@ pub(crate) fn open_admission(
     let invalid = |message| ConnectorError::new(ConnectorErrorKind::InvalidRequest, message);
     admission.validate_owner(owner)?;
     let preparation =
-        admission.value::<ConnectorRowMutationPreparation>(owner.instance_id.as_str())?;
+        admission.value::<ConnectorRowMutationPreparation>(owner.catalog_name.as_str())?;
     if preparation.owner() != owner
         || preparation.target_ref() != &request.target_ref
         || Some(preparation.base_version()) != request.base.as_ref()
@@ -160,7 +160,7 @@ pub(crate) fn open_admission(
         ));
     }
     // Isolation is part of the signed preparation emitted by the original
-    // provider. It is never recovered from a later catalog generation.
+    // connector. It is never recovered from a later catalog generation.
     let isolation = isolation_level(&metadata)?;
     let expected_payload = preparation_payload(
         owner,
@@ -183,12 +183,12 @@ pub(crate) fn open_admission(
     })
 }
 
-/// Provider-side row-mutation admission. This is intentionally independent of
+/// Connector-side row-mutation admission. This is intentionally independent of
 /// `prepare_write`: it chooses the table-format strategy and signs identity
 /// facts before any staging service is registered.
 pub(crate) fn prepare_row_mutation(
     request: ConnectorRowMutationPreparationRequest,
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
 ) -> Result<ConnectorRowMutationPreparationOutcome, ConnectorError> {
     request.validate(owner)?;
     let control = request.context.original_operation_control();
@@ -246,7 +246,7 @@ pub(crate) fn prepare_row_mutation(
             ),
         ));
     }
-    // The strategy rule and its fail-fast write guards live in the provider.
+    // The strategy rule and its fail-fast write guards live in the connector.
     // A policy rejection here is a denial, not an internal fault.
     let strategy = match row_mutation_strategy_from_metadata(
         &metadata,
@@ -302,7 +302,7 @@ pub(crate) fn prepare_row_mutation(
         request.target_ref.as_str(),
         target_snapshot_id,
     )?;
-    // The match layout is provider-signed rather than name-derived by SQL:
+    // The match layout is connector-signed rather than name-derived by SQL:
     // source identities precede target before/after values and the logical
     // effect field is last.  The source/target ordinals are the sole cross
     // layer binding; these familiar Iceberg names never become a Core rule.
@@ -365,9 +365,9 @@ pub(crate) fn prepare_row_mutation(
             Ok((canonical, identity))
         })?;
     // The match query must scan the exact target ref/base chosen above. The
-    // ordinary admitted table handle names the provider's default/current ref,
+    // ordinary admitted table handle names the connector's default/current ref,
     // so reusing it would silently scan main for a branch mutation. Freeze a
-    // second provider-owned handle whose `Current` selector means this exact
+    // second connector-owned handle whose `Current` selector means this exact
     // admitted snapshot, and sign the schema that handle will produce.
     let mut match_source_payload = payload.clone();
     match_source_payload.prepared_files.clear();
@@ -382,12 +382,12 @@ pub(crate) fn prepare_row_mutation(
     match_table_info.schema_id = target_iceberg_schema.schema_id();
     match_table_info.schema = crate::schema_facts::iceberg_schema_def(&target_iceberg_schema);
     // Sign the schema produced by this exact opaque handle instead of
-    // rebuilding it from generic writer fields. The Provider's composition is
+    // rebuilding it from generic writer fields. The Connector's composition is
     // the sole owner of field IDs, defaults, hidden annotations, and physical
     // read carriers, and frozen read admission compares every one of them.
     let match_source_schema = projected_schema(&match_source_payload, &[])?;
     let match_source = ConnectorTableHandle::try_new(
-        owner.instance_id.clone(),
+        owner.catalog_name.clone(),
         encode_payload(
             &match_source_payload,
             "row-mutation match source",
@@ -417,7 +417,7 @@ pub(crate) fn prepare_row_mutation(
                 let value = canonical.execution_type().ok_or_else(|| {
                     ConnectorError::new(
                         ConnectorErrorKind::Internal,
-                        "provider target declaration is absent",
+                        "connector target declaration is absent",
                     )
                 })?;
                 let before_value = writer_value_with_nullable(
@@ -525,20 +525,20 @@ pub(crate) fn prepare_row_mutation(
 // Hash each table/role prefix once. Each field token retains the old domain
 // and ordinal bytes, including when the opaque table handle is large.
 fn row_mutation_token_prefix(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     table: &ConnectorTableHandle,
     domain: &[u8],
 ) -> Sha256 {
     let mut hasher = Sha256::new();
     hasher.update(domain);
-    hasher.update(owner.instance_id.as_str().as_bytes());
+    hasher.update(owner.catalog_name.as_str().as_bytes());
     hasher.update(owner.incarnation.to_bytes());
     hasher.update(table.payload());
     hasher
 }
 
 fn row_mutation_field_prefix(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     table: &ConnectorTableHandle,
     role: &[u8],
 ) -> Sha256 {
@@ -557,7 +557,7 @@ fn token_at_ordinal(prefix: &Sha256, ordinal: u32) -> ConnectorWriteFieldToken {
 
 #[cfg(test)]
 fn row_mutation_identity_token(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     table: &ConnectorTableHandle,
     ordinal: u32,
 ) -> ConnectorWriteFieldToken {
@@ -573,7 +573,7 @@ fn row_mutation_identity_token(
 
 #[cfg(test)]
 fn row_mutation_field_token(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     table: &ConnectorTableHandle,
     role: &[u8],
     ordinal: u32,
@@ -584,12 +584,12 @@ fn row_mutation_field_token(
 /// Sign the single logical-effect column. Unlike the identity and target
 /// domains this one deliberately does not mix in the incarnation.
 fn row_mutation_effect_token(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     table: &ConnectorTableHandle,
 ) -> ConnectorWriteFieldToken {
     let mut hasher = Sha256::new();
     hasher.update(b"novarocks.iceberg.row-mutation-effect.v1\0");
-    hasher.update(owner.instance_id.as_str().as_bytes());
+    hasher.update(owner.catalog_name.as_str().as_bytes());
     hasher.update(table.payload());
     ConnectorWriteFieldToken::from_bytes(hasher.finalize().into())
 }
@@ -602,10 +602,10 @@ pub(crate) fn preparation_for_test_source(
     use novarocks_connector_api::connector::{
         ConnectorRowMutationIntent, ConnectorWriteBaseVersion, ConnectorWriteTargetRef,
     };
-    use novarocks_connector_types::{ConnectorWriteOperationId, ProviderBindingEpoch};
-    let owner = ConnectorProviderBindingKey {
-        instance_id: source.owner().clone(),
-        incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+    use novarocks_connector_types::{ConnectorWriteOperationId, LocalConnectorBindingEpoch};
+    let owner = LocalConnectorBindingKey {
+        catalog_name: source.owner().clone(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
     };
     let base = ConnectorWriteBaseVersion::try_new(Bytes::from_static(b"test base")).unwrap();
     let field = schema.field(0).clone();
@@ -664,7 +664,7 @@ mod tests {
         ConnectorWriteBaseVersion, ConnectorWriteTargetRef,
     };
     use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorWriteOperationId, ProviderBindingEpoch,
+        CatalogName, ConnectorWriteOperationId, LocalConnectorBindingEpoch,
     };
 
     use super::*;
@@ -680,16 +680,16 @@ mod tests {
     const IDENTITY_COLUMNS: [&str; 2] = ["_file", "_pos"];
     const ROW_LINEAGE_ON: (&str, &str) = ("write.row-lineage", "true");
 
-    fn instance_id() -> ConnectorInstanceId {
-        ConnectorInstanceId::parse("ice").expect("instance id")
+    fn catalog_name() -> CatalogName {
+        CatalogName::parse("ice").expect("catalog name")
     }
 
     /// A binding key with a pinned incarnation, so every signed token in these
     /// tests is reproducible byte for byte.
-    fn owner() -> ConnectorProviderBindingKey {
-        ConnectorProviderBindingKey {
-            instance_id: instance_id(),
-            incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+    fn owner() -> LocalConnectorBindingKey {
+        LocalConnectorBindingKey {
+            catalog_name: catalog_name(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
         }
     }
 
@@ -889,7 +889,7 @@ mod tests {
                 explicit_files: None,
             };
             ConnectorTableHandle::try_new(
-                instance_id(),
+                catalog_name(),
                 Bytes::from(serde_json::to_vec(&payload).expect("encode table payload")),
             )
             .expect("table handle")
@@ -1534,7 +1534,7 @@ mod tests {
     #[test]
     fn an_undecodable_table_handle_is_corrupt_data() {
         let owner = owner();
-        let handle = ConnectorTableHandle::try_new(instance_id(), Bytes::from_static(b"{nope"))
+        let handle = ConnectorTableHandle::try_new(catalog_name(), Bytes::from_static(b"{nope"))
             .expect("handle");
         let error = failure(
             prepare_row_mutation(
@@ -1827,10 +1827,10 @@ mod tests {
     }
 
     #[test]
-    fn a_foreign_table_handle_is_rejected_before_any_provider_work() {
+    fn a_foreign_table_handle_is_rejected_before_any_connector_work() {
         let owner = owner();
         let handle = ConnectorTableHandle::try_new(
-            ConnectorInstanceId::parse("other").expect("instance id"),
+            CatalogName::parse("other").expect("catalog name"),
             Bytes::from_static(b"{}"),
         )
         .expect("handle");
@@ -1855,8 +1855,8 @@ mod tests {
     // ---------------------------------------------------------------------
 
     /// The signed field tokens are the only cross-layer binding between the
-    /// provider's match layout and everything downstream. These goldens pin
-    /// the exact hashed byte sequence — domain prefix, instance id,
+    /// connector's match layout and everything downstream. These goldens pin
+    /// the exact hashed byte sequence — domain prefix, catalog name,
     /// incarnation, table payload, length-prefixed role, ordinal — so that any
     /// change to a domain fails here instead of silently invalidating every
     /// preparation that was already issued.
@@ -1864,7 +1864,7 @@ mod tests {
     fn field_token_hash_domains_are_frozen() {
         let owner = owner();
         let table = ConnectorTableHandle::try_new(
-            instance_id(),
+            catalog_name(),
             Bytes::from_static(b"golden-row-mutation-table"),
         )
         .expect("table handle");
@@ -1901,12 +1901,12 @@ mod tests {
     #[test]
     fn token_domains_bind_the_incarnation_except_for_the_effect_field() {
         let first = owner();
-        let second = ConnectorProviderBindingKey {
-            instance_id: instance_id(),
-            incarnation: ProviderBindingEpoch::from_bytes([8; 16]),
+        let second = LocalConnectorBindingKey {
+            catalog_name: catalog_name(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([8; 16]),
         };
         let table = ConnectorTableHandle::try_new(
-            instance_id(),
+            catalog_name(),
             Bytes::from_static(b"golden-row-mutation-table"),
         )
         .expect("table handle");
@@ -2105,9 +2105,9 @@ mod tests {
     fn real_row_mutation_pins_scalar_domains_to_the_resolved_old_or_current_schema() {
         let owner = owner();
         let metadata = scalar_integer_metadata_with_older_base_schema(PrimitiveType::Int);
-        // Signed target fields are the provider's exact frozen fields, so each
+        // Signed target fields are the connector's exact frozen fields, so each
         // carries the Iceberg field-id annotation of the resolved schema.
-        let provider_field = |name: &str, data_type: DataType, nullable: bool, field_id: i32| {
+        let connector_field = |name: &str, data_type: DataType, nullable: bool, field_id: i32| {
             Field::new(name, data_type, nullable).with_metadata(std::collections::HashMap::<
                 String,
                 String,
@@ -2121,17 +2121,17 @@ mod tests {
                 "dev",
                 41,
                 vec![
-                    provider_field("id", DataType::Int8, false, 1),
-                    provider_field("name", DataType::Int16, true, 2),
+                    connector_field("id", DataType::Int8, false, 1),
+                    connector_field("name", DataType::Int16, true, 2),
                 ],
             ),
             (
                 "main",
                 42,
                 vec![
-                    provider_field("renamed_id", DataType::Int8, false, 1),
-                    provider_field("renamed", DataType::Int16, true, 2),
-                    provider_field("later", DataType::Int32, true, 3),
+                    connector_field("renamed_id", DataType::Int8, false, 1),
+                    connector_field("renamed", DataType::Int16, true, 2),
+                    connector_field("later", DataType::Int32, true, 3),
                 ],
             ),
         ] {

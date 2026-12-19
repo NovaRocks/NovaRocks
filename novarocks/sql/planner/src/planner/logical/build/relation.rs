@@ -342,7 +342,7 @@ fn plan_iceberg_metadata_scan(
 
 /// Lower an analyzer-built `IcebergDeltaScanRelation` into a regular
 /// `LogicalPlanKind::Scan` whose `TableDef` carries a token-bound
-/// `SqlScanSource::Delta` fact. Preparation resolves the exact provider
+/// `SqlScanSource::Delta` fact. Preparation resolves the exact connector
 /// materialization through that same request-local token; the logical plan
 /// neither receives nor reconstructs Iceberg metadata.
 fn plan_iceberg_delta_scan(

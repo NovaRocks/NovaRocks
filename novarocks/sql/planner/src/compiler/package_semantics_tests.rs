@@ -29,7 +29,7 @@ use super::tests::complete_with_exact_statistics;
 use crate::compiler::{SqlAuthoredPhysicalPlan, SqlCompileControl};
 
 // A table-free statement completes on its first step: it has no catalog,
-// statistics or provider observation need.
+// statistics or connector observation need.
 fn table_free_owner(
     authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
@@ -82,10 +82,10 @@ fn aggregate_scan_statement_authors_every_fragment_and_covers_each_aggregate_cal
     assert!(aggregate_calls >= 1);
 }
 
-// A provider-free statement publishes complete checked packages through the
+// A connector-free statement publishes complete checked packages through the
 // original extraction law with the authored uses, calls and pruning.
 #[test]
-fn provider_free_statement_publishes_checked_packages_through_extraction() {
+fn connector_free_statement_publishes_checked_packages_through_extraction() {
     let owner = table_free_owner(installed![Numeric], "SELECT 1 + 2 AS x, abs(-5) AS y");
     let control = SqlCompileControl::unbounded();
     let mut pruning = BTreeMap::new();

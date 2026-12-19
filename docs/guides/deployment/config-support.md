@@ -3,7 +3,7 @@
 | Key | File | Roles | Status | Impact | Component | Recovery or description |
 |---|---|---|---|---|---|---|
 | `bootstrap.quiet` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `connector.name` | `catalog/*.properties` | coordinator, worker | required |  | novarocks-iceberg | Literal Iceberg provider name |
+| `connector.name` | `catalog/*.properties` | coordinator, worker | required |  | novarocks-iceberg | Literal Iceberg connector name |
 | `fs.alluxio.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `fs.azure.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Provide a supported Azure filesystem binding |
 | `fs.cache.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Provide an equivalent catalog filesystem cache |
@@ -984,7 +984,7 @@
 | `parse-decimal-literals-as-double` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `password-authenticator.config-files` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Ordered password authenticator files |
 | `plugin.config-dir` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
-| `plugin.dir` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Use the providers registered by NovaRocks |
+| `plugin.dir` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Use the connectors registered by NovaRocks |
 | `preferred-write-partitioning-min-number-of-partitions` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `protocol.spooling.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `protocol.spooling.encoding.compression.threshold` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1022,7 +1022,7 @@
 | `query.max-history` | `config.properties` | coordinator | supported |  | novarocks-server-application | Number of completed queries retained before age-based expiration |
 | `query.max-length` | `config.properties` | coordinator | supported |  | novarocks-server-application | Maximum SQL text length in UTF-16 code units |
 | `query.max-memory` | `config.properties` | coordinator | resource-protection (delete if unavailable) | resource-protection | novarocks-server-application | Enforce query memory across execution processes |
-| `query.max-memory-per-node` | `config.properties` | coordinator, worker | resource-protection (delete if unavailable) | resource-protection | novarocks-server-application | Enforce the per-node query limit in the Worker memory pool |
+| `query.max-memory-per-node` | `config.properties` | coordinator, worker | resource-protection (delete if unavailable) | resource-protection | novarocks-server-application | Enforce the per-node query memory limit in the Worker memory pool |
 | `query.max-memory-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query.max-output-data-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.max-pending-splits-per-node` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
@@ -1162,7 +1162,7 @@
 | `task.http-timeout-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `task.info-refresh-max-wait` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `task.info-update-interval` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `task.info.max-age` | `config.properties` | worker | supported |  | novarocks-server-application | Time to retain terminal Task and participation information |
+| `task.info.max-age` | `config.properties` | worker | supported |  | novarocks-server-application | Time to retain terminal Task and node execution information |
 | `task.initial-splits-per-node` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `task.interrupt-stuck-split-tasks-detection-interval` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `task.interrupt-stuck-split-tasks-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |

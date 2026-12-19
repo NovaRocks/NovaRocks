@@ -15,12 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::plan_splits_pruning_tests::{context, footer_port, original_capture_request, provider};
+use super::plan_splits_pruning_tests::{connector, context, footer_port, original_capture_request};
 use super::*;
 use crate::iceberg::spec::{
     FormatVersion, NestedField, Operation, PartitionSpec, PrimitiveType, Schema, Snapshot,
     SnapshotReference, SnapshotRetention, SortOrder, Summary, TableMetadataBuilder, Type,
 };
+
+mod discovery;
 
 fn legacy_properties(hidden: &str, key: &str) -> HashMap<String, String> {
     HashMap::from([
@@ -47,12 +49,12 @@ fn assert_discovered_columns(properties: HashMap<String, String>) {
     };
     use crate::iceberg::spec::Literal;
     use novarocks_connector_api::connector::{
-        DiscoveryColumnProjection, DiscoveryProjection, DiscoveryRelationKind,
-        ProviderMetadataCpuPort,
+        ConnectorMetadataCpuPort, DiscoveryColumnProjection, DiscoveryProjection,
+        DiscoveryRelationKind,
     };
     use std::sync::atomic::Ordering;
 
-    let (executor, _warehouse, metadata) = provider();
+    let (executor, warehouse, metadata) = connector();
     executor.block_on(async {
         let namespace = CatalogNamespaceName::new("discovery");
         let schema = Schema::builder()
@@ -108,7 +110,13 @@ fn assert_discovered_columns(properties: HashMap<String, String>) {
             context: context(),
         };
         let (_release, port) = footer_port(&metadata);
-        let cpu: Arc<dyn ProviderMetadataCpuPort> = port.clone();
+        let cpu: Arc<dyn ConnectorMetadataCpuPort> = port.clone();
+        let requests = || {
+            warehouse
+                .requests_to("GET", "/v1/namespaces/discovery/tables/t")
+                .len()
+        };
+        let start = requests();
         let observation = metadata
             .discover_table_async(
                 request.clone(),
@@ -125,6 +133,8 @@ fn assert_discovered_columns(properties: HashMap<String, String>) {
             .await
             .unwrap();
 
+        let typed = requests() - start;
+        assert_eq!(typed, 1);
         assert_eq!(observation.kind, DiscoveryRelationKind::Table);
         assert_eq!(observation.identity, request.table);
         assert!(observation.version.is_some());
@@ -156,7 +166,8 @@ fn assert_discovered_columns(properties: HashMap<String, String>) {
         assert_eq!(port.calls.load(Ordering::SeqCst), 1);
 
         let (_release, port) = footer_port(&metadata);
-        let cpu: Arc<dyn ProviderMetadataCpuPort> = port;
+        let cpu: Arc<dyn ConnectorMetadataCpuPort> = port;
+        let start = requests();
         let names_only = metadata
             .discover_table_async(
                 request.clone(),
@@ -168,6 +179,8 @@ fn assert_discovered_columns(properties: HashMap<String, String>) {
             )
             .await
             .unwrap();
+        let names = requests() - start;
+        assert_eq!(names, typed);
         assert_eq!(names_only.version, observation.version);
         assert_eq!(
             names_only
@@ -184,7 +197,7 @@ fn assert_discovered_columns(properties: HashMap<String, String>) {
         }));
 
         let (_release, port) = footer_port(&metadata);
-        let cpu: Arc<dyn ProviderMetadataCpuPort> = port.clone();
+        let cpu: Arc<dyn ConnectorMetadataCpuPort> = port.clone();
         let mut missing = request;
         missing.table.table = "absent".into();
         let error = metadata
@@ -211,7 +224,7 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
     use crate::iceberg::spec::{Literal, Transform};
     use novarocks_connector_types::ConnectorColumnDefault;
 
-    let (_executor, _warehouse, provider) = provider();
+    let (_executor, _warehouse, connector) = connector();
     let label = |write_default: &str| {
         let field = NestedField::optional(2, "label", Type::Primitive(PrimitiveType::String))
             .with_write_default(Literal::string(write_default));
@@ -339,14 +352,14 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
     let uuid = evolved.uuid().to_string();
     let io = crate::fs_io::build_file_io_for_location(
         evolved.location(),
-        provider.runtime.resources().planning_binding().clone(),
+        connector.runtime.resources().planning_binding().clone(),
     );
     let table = crate::iceberg::table::Table::builder()
         .identifier(crate::iceberg::TableIdent::from_strs(["db", "t"]).unwrap())
         .metadata(Arc::new(evolved))
         .file_io(io)
         .runtime(
-            provider
+            connector
                 .runtime
                 .resources()
                 .catalog_runtime()
@@ -358,7 +371,7 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
     let physical = crate::loaded_table::IcebergPhysicalTable::new(table);
     let request = ConnectorTableRequest {
         table: ConnectorTableIdentity {
-            instance_id: provider.descriptor.instance_id.clone(),
+            catalog_name: connector.descriptor.catalog_name.clone(),
             namespace: Arc::from("db"),
             table: Arc::from("t"),
         },
@@ -369,7 +382,7 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
         let mut request = request.clone();
         request.resolution = resolution;
         with_pure_schema_creation(&request.context, |creation| {
-            provider
+            connector
                 .create_table_from_observation(
                     IcebergPreparedTableFacts {
                         request: request.clone(),
@@ -377,8 +390,8 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
                         table_name: "t".to_string(),
                         metadata_table_type: None,
                         snapshots: crate::catalog::SnapshotLoading::All,
-                        incarnation: provider.incarnation,
-                        generation_owner: Arc::clone(&provider.generation_owner),
+                        incarnation: connector.incarnation,
+                        generation_owner: Arc::clone(&connector.generation_owner),
                     },
                     creation,
                 )
@@ -388,9 +401,9 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
     };
     let to = build(ConnectorTableResolution::HistoricalSnapshot(101));
     let current = build(ConnectorTableResolution::StrictBaseTable);
-    let owner = ConnectorProviderBindingKey {
-        instance_id: provider.descriptor.instance_id.clone(),
-        incarnation: provider.incarnation,
+    let owner = LocalConnectorBindingKey {
+        catalog_name: connector.descriptor.catalog_name.clone(),
+        incarnation: connector.incarnation,
     };
     let inspect_source = |metadata: &ConnectorTableMetadata| {
         crate::storage_inspector::source_schema_observation(
@@ -445,15 +458,15 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
         ConnectorErrorKind::CorruptData
     );
     let original_marker = to.source_read_facts().unwrap()
-        .value::<crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts>(provider.descriptor.instance_id.as_str()).unwrap();
+        .value::<crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts>(connector.descriptor.catalog_name.as_str()).unwrap();
     assert!(matches!(
         original_marker.projection,
         TableMetadataProjection::SnapshotTo(101)
     ));
     let foreign = to.clone().with_source_read_facts(novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
-        ConnectorProviderBindingKey {
-            instance_id: provider.descriptor.instance_id.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes([0x79;16]),
+        LocalConnectorBindingKey {
+            catalog_name: connector.descriptor.catalog_name.clone(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([0x79;16]),
         },
         Arc::new(crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts {
             access: Arc::clone(&original_marker.access), snapshots: original_marker.snapshots,
@@ -486,7 +499,7 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
             .metadata(Arc::new(altered.clone()))
             .file_io(physical.table.file_io().clone())
             .runtime(
-                provider
+                connector
                     .runtime
                     .resources()
                     .catalog_runtime()
@@ -671,20 +684,20 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
         current.statistics_data_version,
         Some(crate::statistics_codec::statistics_data_version(&uuid, Some(102)).unwrap())
     );
-    let current_revision = provider
+    let current_revision = connector
         .exact_semantic_revision(&to.table, ConnectorReadSelector::Current)
         .unwrap();
     assert_eq!(
         current_revision.canonical_read_point(),
         Some(ConnectorCanonicalReadPoint::Snapshot(Some(102)))
     );
-    let current_payload = provider.table_payload(&current.table).unwrap();
+    let current_payload = connector.table_payload(&current.table).unwrap();
     let projection = projected_schema(&current_payload, &[0, 1, 2]).unwrap();
     assert_eq!(
         projection.fields().iter().collect::<Vec<_>>(),
         current.schema().fields().iter().take(3).collect::<Vec<_>>()
     );
-    let payload = provider.table_payload(&to.table).unwrap();
+    let payload = connector.table_payload(&to.table).unwrap();
     let statistics_pin = |metadata: &ConnectorTableMetadata| {
         crate::catalog_control::statistics::original_statistics_pin(
             metadata.source_read_facts().unwrap(),
@@ -709,8 +722,8 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
     let error = with_pure_schema_creation(&request.context, |creation| {
         build_table_metadata(
             TableMetadataBuildInput {
-                descriptor: &provider.descriptor,
-                incarnation: provider.incarnation,
+                descriptor: &connector.descriptor,
+                incarnation: connector.incarnation,
                 request: request.clone(),
                 loaded: physical.clone(),
                 table_name: "t".to_string(),

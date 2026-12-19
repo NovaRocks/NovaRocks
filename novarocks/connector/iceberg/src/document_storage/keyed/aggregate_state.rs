@@ -70,7 +70,7 @@ pub(crate) fn validate_owner(
 }
 
 /// Derive the private read projection from the actual managed owner slot.
-/// A similarly named relation without this provider-authored fact stays SQL.
+/// A similarly named relation without this connector-authored fact stays SQL.
 pub(crate) fn read_storage_owner(
     metadata: &TableMetadata,
 ) -> Result<Option<uuid::Uuid>, ConnectorError> {
@@ -103,7 +103,7 @@ pub(crate) fn parse_read_storage_owner(value: &str) -> Result<uuid::Uuid, Connec
 }
 
 /// The snapshot record has the same payload and layout identity as the latest
-/// slot. The provider owns the slot's writer ID and never derives it from bytes
+/// slot. The connector owns the slot's writer ID and never derives it from bytes
 /// supplied by the application.
 pub(super) fn latest_property(
     record: &ConnectorSnapshotRecord,

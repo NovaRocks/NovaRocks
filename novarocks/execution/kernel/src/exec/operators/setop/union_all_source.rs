@@ -21,7 +21,7 @@
 //! - Terminates when all sink branches are finished and queues are drained.
 //!
 //! Key exported interfaces:
-//! - Types: `UnionAllSourceFactory`.
+//! - Types: `UnionAllSourceOperatorFactory`.
 //!
 //! Current limitations:
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
@@ -40,12 +40,12 @@ use super::union_all_shared::UnionAllSharedState;
 use crate::runtime::runtime_state::RuntimeState;
 
 /// Factory for UNION ALL source operators that emit merged branch chunk streams.
-pub struct UnionAllSourceFactory {
+pub struct UnionAllSourceOperatorFactory {
     name: String,
     state: UnionAllSharedState,
 }
 
-impl UnionAllSourceFactory {
+impl UnionAllSourceOperatorFactory {
     pub(crate) fn new(state: UnionAllSharedState, node_id: i32) -> Self {
         let name = if node_id >= 0 {
             format!("UnionAllSource (id={node_id})")
@@ -56,7 +56,7 @@ impl UnionAllSourceFactory {
     }
 }
 
-impl OperatorFactory for UnionAllSourceFactory {
+impl OperatorFactory for UnionAllSourceOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -125,7 +125,7 @@ impl SourceKernel for UnionAllSourceOperator {
         &mut self,
         ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
     ) -> ExecutionResult<StepResult> {
-        // A LogicalFinish child is advanced through its usual poll after
+        // A LogicalTableFinishOperator child is advanced through its usual poll after
         // EOF observation. Recheck without popping even if DATA is queued.
         if ctx.drains_source() {
             let next = match self.state.observe_input_drain() {
@@ -189,7 +189,7 @@ mod tests {
         use std::num::NonZeroU64;
         let state = RuntimeState::default();
         let shared = UnionAllSharedState::new_with_limits(2, 7, 1024, 1024);
-        let mut source = UnionAllSourceFactory::new(shared.clone(), 7).create(1, 0);
+        let mut source = UnionAllSourceOperatorFactory::new(shared.clone(), 7).create(1, 0);
         let control = state.error_state();
         let mut work = DriverTurn::new(NonZeroU64::new(1).unwrap());
         let mut value_conversions =
@@ -274,7 +274,7 @@ mod tests {
         let shared = UnionAllSharedState::new_with_limits(1, 7, 1024, 1024);
         shared.push_chunk(one_row_chunk()).unwrap();
 
-        let factory = UnionAllSourceFactory::new(shared.clone(), 7);
+        let factory = UnionAllSourceOperatorFactory::new(shared.clone(), 7);
         let mut inactive = factory.create(2, 1);
         let idle = inactive.drive_for_test(&state).unwrap();
         assert!(idle.output.is_none());

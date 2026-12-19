@@ -21,11 +21,11 @@ use super::*;
 fn compiled_generate_series_cancellation_keeps_the_first_batch_boundary() {
     let state = RuntimeState::default();
     let control = control(None, KernelFailure::Cancelled);
-    let (mut processor, chunk) = instance([i64::MIN, i64::MAX, 1], Arc::clone(&control));
-    processor.batch_rows = std::num::NonZeroU32::new(3).unwrap();
-    apply(&mut processor, &state, chunk).unwrap();
+    let (mut operator, chunk) = instance([i64::MIN, i64::MAX, 1], Arc::clone(&control));
+    operator.batch_rows = std::num::NonZeroU32::new(3).unwrap();
+    apply(&mut operator, &state, chunk).unwrap();
     assert_eq!(*control.trace.lock().unwrap(), [0, 3]);
-    let output = drive(&mut processor, &state).unwrap();
+    let output = drive(&mut operator, &state).unwrap();
     assert!(matches!(output.next, NextStep::Runnable));
     let output = output.output.unwrap();
     let values = output.record_batch().column(0);
@@ -34,10 +34,10 @@ fn compiled_generate_series_cancellation_keeps_the_first_batch_boundary() {
         values.values().as_ref(),
         &[i64::MIN, i64::MIN + 1, i64::MIN + 2]
     );
-    assert_eq!(processor.cursor.unwrap().current, i128::from(i64::MIN) + 3);
+    assert_eq!(operator.cursor.unwrap().current, i128::from(i64::MIN) + 3);
     let checkpoints = control.trace.lock().unwrap().len();
-    processor.cancel();
-    assert!(processor.cursor.is_none());
-    assert_failed_instance(drive(&mut processor, &state).unwrap_err());
+    operator.cancel();
+    assert!(operator.cursor.is_none());
+    assert_failed_instance(drive(&mut operator, &state).unwrap_err());
     assert_eq!(control.trace.lock().unwrap().len(), checkpoints);
 }

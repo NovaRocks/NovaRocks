@@ -20,12 +20,12 @@ use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, wider_type};
 use std::sync::Arc;
 
 #[test]
-fn m07_common_type_keeps_original_logical_marker_but_not_provider_decoration() {
+fn m07_common_type_keeps_original_logical_marker_but_not_connector_decoration() {
     let tagged = Arc::new(
         Field::new("item", DataType::LargeBinary, false).with_metadata(
             std::collections::HashMap::<String, String>::from([
                 (NR_LOGICAL_TYPE_KEY.to_owned(), "json".to_owned()),
-                ("provider_field_id".to_owned(), "17".to_owned()),
+                ("connector_field_id".to_owned(), "17".to_owned()),
             ]),
         ),
     );

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral, planning-time static predicate contract.
+//! Connector-neutral, planning-time static predicate contract.
 //!
 //! This module deliberately has no Core expression, runtime-filter, connector,
 //! or file-format types. A predicate disposition describes a guarantee for one
@@ -112,7 +112,7 @@ pub fn validate_static_predicates(
     Ok(())
 }
 
-/// Validate a provider disposition response and normalize it to request order.
+/// Validate a connector disposition response and normalize it to request order.
 // Design: ADR-0018 (docs/adr/ADR-0018-static-connector-predicate-disposition.md)
 pub fn normalize_predicate_dispositions(
     predicates: &[ConnectorStaticPredicate],

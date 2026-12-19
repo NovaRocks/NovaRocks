@@ -21,7 +21,7 @@
 //! - Applies batching, backpressure, and destination readiness handling during transmission.
 //!
 //! Key exported interfaces:
-//! - Types: `DataStreamSinkFactory`.
+//! - Types: `DataStreamSinkOperatorFactory`.
 //!
 //! Current limitations:
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
@@ -189,7 +189,7 @@ fn check_partition_row_extent(rows: usize) -> ExecutionResult<()> {
 }
 
 use crate::exec::chunk::Chunk;
-use crate::exec::fragment::sink::{DataStreamPartitionType, DataStreamSinkFactoryInput};
+use crate::exec::fragment::sink::{DataStreamPartitionType, DataStreamSinkOperatorFactoryInput};
 use crate::exec::operators::compiled_expression::{
     RuntimeKernelControl, evaluate_all, evaluate_projected_chunk_all,
     evaluate_projected_chunk_rows, evaluate_selected, instances as compiled_instances,
@@ -2005,10 +2005,10 @@ struct RetainedStreamInput {
     output_sources: Arc<[SlotId]>,
 }
 
-pub struct DataStreamSinkFactory {
+pub struct DataStreamSinkOperatorFactory {
     name: String,
     init_error: Option<ExecutionFailure>,
-    input: DataStreamSinkFactoryInput,
+    input: DataStreamSinkOperatorFactoryInput,
     task_key: UniqueId,
     sender_id: Option<i32>,
     transmitter: Arc<dyn ExchangeFrameTransmitter>,
@@ -2028,9 +2028,9 @@ pub struct DataStreamSinkFactory {
     observe_writer_results: bool,
 }
 
-impl DataStreamSinkFactory {
+impl DataStreamSinkOperatorFactory {
     pub(crate) fn new(
-        input: DataStreamSinkFactoryInput,
+        input: DataStreamSinkOperatorFactoryInput,
         task_key: UniqueId,
         sender_id: Option<i32>,
         plan_node_id: i32,
@@ -2183,7 +2183,7 @@ impl DataStreamSinkFactory {
     }
 }
 
-impl OperatorFactory for DataStreamSinkFactory {
+impl OperatorFactory for DataStreamSinkOperatorFactory {
     #[cfg(test)]
     fn is_edge_gated(&self) -> bool {
         Self::is_edge_gated(self)
@@ -2319,7 +2319,7 @@ struct BlockedPublication {
 
 struct DataStreamSinkOperator {
     name: String,
-    input: DataStreamSinkFactoryInput,
+    input: DataStreamSinkOperatorFactoryInput,
     task_key: UniqueId,
     transmitter: Arc<dyn ExchangeFrameTransmitter>,
     init_error: Option<ExecutionFailure>,

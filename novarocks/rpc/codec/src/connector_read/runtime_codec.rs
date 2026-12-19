@@ -50,7 +50,7 @@ use super::{
 };
 
 /// A codec error keeps the original wire field path and adds the binding owner
-/// that selected this codec.  It never stores arbitrary provider payloads.
+/// that selected this codec.  It never stores arbitrary connector payloads.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorReadCodecError {
     owner: Arc<str>,
@@ -105,7 +105,7 @@ fn size_failure(_: WireSizeError) -> ConnectorReadCodecError {
     split_capacity("split assignment wire size overflow")
 }
 
-/// Preview with the original provider and prospective sequence numbers. No
+/// Preview with the original connector and prospective sequence numbers. No
 /// operation identity, sequence or transport admission is acquired. A caller
 /// offering only part of a source batch must pass terminal=false.
 pub fn quote_target(
@@ -199,7 +199,7 @@ impl std::error::Error for ConnectorReadCodecError {
 /// FE-to-wire half of the connector read codec contract.
 ///
 /// An encoder can create only carrier values.  It has no methods that turn
-/// untrusted carrier data into provider-owned runtime handles.
+/// untrusted carrier data into connector-owned runtime handles.
 pub trait ConnectorReadEncoder: Send + Sync {
     fn owner(&self) -> &str;
 
@@ -287,33 +287,33 @@ where
             .encode_relation_payload(relation)
             .map_err(|error| wire_error(self.owner(), error))?;
         validate_encoded_relation(self.owner(), &payload)?;
-        let provider_payload = Some(crate::connector_common::encode_connector_payload_message(
+        let connector_payload = Some(crate::connector_common::encode_connector_payload_message(
             payload.table(),
         ));
         let relation = match payload.kind() {
             novarocks_connector_types::ConnectorReadRelationKind::Table => {
                 dto::catalog_table_handle::Relation::Table(dto::ConnectorTableHandle {
-                    provider_payload,
+                    connector_payload,
                 })
             }
             novarocks_connector_types::ConnectorReadRelationKind::TableFunction => {
                 dto::catalog_table_handle::Relation::TableFunction(
-                    dto::ConnectorTableFunctionHandle { provider_payload },
+                    dto::ConnectorTableFunctionHandle { connector_payload },
                 )
             }
             novarocks_connector_types::ConnectorReadRelationKind::ChangeWindow => {
                 dto::catalog_table_handle::Relation::ChangeWindow(
-                    dto::ConnectorChangeWindowHandle { provider_payload },
+                    dto::ConnectorChangeWindowHandle { connector_payload },
                 )
             }
             novarocks_connector_types::ConnectorReadRelationKind::SystemTable => {
                 dto::catalog_table_handle::Relation::SystemTable(
-                    dto::ConnectorSystemTableReference { provider_payload },
+                    dto::ConnectorSystemTableReference { connector_payload },
                 )
             }
             novarocks_connector_types::ConnectorReadRelationKind::MergeTable => {
                 dto::catalog_table_handle::Relation::MergeTable(dto::ConnectorMergeTableHandle {
-                    provider_payload,
+                    connector_payload,
                 })
             }
         };
@@ -322,7 +322,7 @@ where
                 payload.table().header().catalog(),
             )),
             transaction: Some(dto::ConnectorTransactionHandle {
-                provider_payload: Some(crate::connector_common::encode_connector_payload_message(
+                connector_payload: Some(crate::connector_common::encode_connector_payload_message(
                     payload.view(),
                 )),
             }),
@@ -338,7 +338,7 @@ where
             .encode_column_payload(column)
             .map_err(|error| wire_error(self.owner(), error))?;
         Ok(dto::ColumnHandle {
-            provider_payload: Some(crate::connector_common::encode_connector_payload_message(
+            connector_payload: Some(crate::connector_common::encode_connector_payload_message(
                 &payload,
             )),
         })
@@ -352,7 +352,7 @@ where
             .encode_transaction_payload(transaction)
             .map_err(|error| wire_error(self.owner(), error))?;
         Ok(dto::ConnectorTransactionHandle {
-            provider_payload: Some(crate::connector_common::encode_connector_payload_message(
+            connector_payload: Some(crate::connector_common::encode_connector_payload_message(
                 &payload,
             )),
         })
@@ -365,31 +365,31 @@ where
         let payload = self
             .encode_split_payload(split)
             .map_err(|error| wire_error(self.owner(), error))?;
-        let provider_payload = Some(crate::connector_common::encode_connector_payload_message(
-            payload.provider_payload(),
+        let connector_payload = Some(crate::connector_common::encode_connector_payload_message(
+            payload.connector_payload(),
         ));
         let category = match payload.category() {
             ConnectorReadSplitCategory::Data => {
-                dto::connector_split::Category::Data(dto::DataSplit { provider_payload })
+                dto::connector_split::Category::Data(dto::DataSplit { connector_payload })
             }
             ConnectorReadSplitCategory::TableChanges => {
                 dto::connector_split::Category::TableChanges(dto::TableChangesSplitCategory {
-                    provider_payload,
+                    connector_payload,
                 })
             }
             ConnectorReadSplitCategory::ChangeWindow => {
                 dto::connector_split::Category::ChangeWindow(dto::ChangeWindowSplitCategory {
-                    provider_payload,
+                    connector_payload,
                 })
             }
             ConnectorReadSplitCategory::SystemManifest => {
                 dto::connector_split::Category::SystemManifest(dto::SystemManifestSplitCategory {
-                    provider_payload,
+                    connector_payload,
                 })
             }
             ConnectorReadSplitCategory::SystemRelation => {
                 dto::connector_split::Category::SystemRelation(dto::SystemRelationSplitCategory {
-                    provider_payload,
+                    connector_payload,
                 })
             }
         };
@@ -415,7 +415,7 @@ where
 /// Wire-to-BE half of the connector read codec contract.
 ///
 /// A decoder is the only directional interface allowed to construct opaque
-/// provider handles from a validated carrier.
+/// connector handles from a validated carrier.
 pub trait ConnectorReadDecoder: Send + Sync {
     fn owner(&self) -> &str;
 
@@ -548,8 +548,8 @@ where
         };
         let payload = ConnectorReadRelationPayload::new(
             kind,
-            relation.relation().provider_payload().clone(),
-            relation.transaction().provider_payload().clone(),
+            relation.relation().connector_payload().clone(),
+            relation.transaction().connector_payload().clone(),
         );
         validate_decoded_relation(self.owner(), relation, &payload)?;
         self.decode_relation_payload(&payload, control)
@@ -561,7 +561,7 @@ where
         column: &ValidatedColumnHandle,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadColumnHandle, ConnectorReadCodecError> {
-        self.decode_column_payload(column.provider_payload(), control)
+        self.decode_column_payload(column.connector_payload(), control)
             .map_err(|error| wire_error(self.owner(), error))
     }
 
@@ -570,7 +570,7 @@ where
         transaction: &ValidatedTransactionHandle,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadTransactionHandle, ConnectorReadCodecError> {
-        self.decode_transaction_payload(transaction.provider_payload(), control)
+        self.decode_transaction_payload(transaction.connector_payload(), control)
             .map_err(|error| wire_error(self.owner(), error))
     }
 
@@ -587,7 +587,7 @@ where
             super::SplitCategory::SystemRelation => ConnectorReadSplitCategory::SystemRelation,
         };
         self.decode_split_payload(
-            &ConnectorReadSplitPayload::new(category, split.provider_payload().clone()),
+            &ConnectorReadSplitPayload::new(category, split.connector_payload().clone()),
             split.facts(),
             control,
         )
@@ -603,13 +603,13 @@ fn validate_encoded_relation(
     let view = payload.view().header();
     if table.category() != novarocks_connector_types::ConnectorCodecCategory::ReadTable
         || view.category() != novarocks_connector_types::ConnectorCodecCategory::ReadView
-        || table.provider_id() != view.provider_id()
+        || table.connector_name() != view.connector_name()
         || table.catalog() != view.catalog()
     {
         return Err(ConnectorReadCodecError::invalid(
             owner,
             FieldPath::root("catalog_table_handle"),
-            "provider relation payloads disagree on category or binding",
+            "connector relation payloads disagree on category or binding",
         ));
     }
     Ok(())
@@ -625,7 +625,7 @@ fn validate_decoded_relation(
         return Err(ConnectorReadCodecError::invalid(
             owner,
             FieldPath::root("catalog_table_handle").field("catalog_handle"),
-            "public catalog handle does not match provider relation payloads",
+            "public catalog handle does not match connector relation payloads",
         ));
     }
     Ok(())
@@ -649,21 +649,21 @@ fn wire_error(owner: &str, error: ConnectorCodecError) -> ConnectorReadCodecErro
         | ConnectorCodecErrorKind::Unsupported => {
             return ConnectorReadCodecError::new(
                 owner,
-                ProtocolError::from_domain(FieldPath::root("provider_payload"), error),
+                ProtocolError::from_domain(FieldPath::root("connector_payload"), error),
             );
         }
     };
     ConnectorReadCodecError::new(
         owner,
         ProtocolError::new(
-            FieldPath::root("provider_payload"),
+            FieldPath::root("connector_payload"),
             kind,
             format!("{}: {}", error.path(), error.detail()),
         ),
     )
 }
 
-/// Sequence facts carried beside a provider-private split after decoding.
+/// Sequence facts carried beside a connector-private split after decoding.
 ///
 /// They are scheduling metadata only. The receiver retains no payload evidence
 /// for retransmission: duplicate classification is solely the queue watermark.
@@ -792,7 +792,7 @@ mod compile_control_tests {
     use novarocks_scalar_types::CompileControlError;
 
     #[test]
-    fn provider_domain_adapter_keeps_exact_resource_and_original_codec_path() {
+    fn connector_domain_adapter_keeps_exact_resource_and_original_codec_path() {
         use novarocks_connector_types::{
             ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath,
         };
@@ -808,7 +808,7 @@ mod compile_control_tests {
         let fact = original.failure_fact();
         let error = wire_error("iceberg", codec.clone());
         assert_eq!(error.owner(), "iceberg");
-        assert_eq!(error.protocol().path().to_string(), "provider_payload");
+        assert_eq!(error.protocol().path().to_string(), "connector_payload");
         assert!(matches!(
             error.protocol().kind(),
             ProtocolErrorKind::Domain(_)
@@ -855,7 +855,7 @@ mod compile_control_tests {
             let error = wire_error("iceberg", original.clone());
             let protocol = error.protocol();
             assert_eq!(error.owner(), "iceberg");
-            assert_eq!(protocol.path().to_string(), "provider_payload");
+            assert_eq!(protocol.path().to_string(), "connector_payload");
             assert!(matches!(protocol.kind(), ProtocolErrorKind::Domain(_)));
             assert_eq!(protocol.failure_fact(), fact);
             let shared = std::error::Error::source(protocol)
@@ -892,7 +892,7 @@ mod compile_control_tests {
     }
 
     #[test]
-    fn provider_control_adapter_preserves_exact_typed_cause() {
+    fn connector_control_adapter_preserves_exact_typed_cause() {
         for cause in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,

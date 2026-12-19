@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Compact provider-owned inputs to the first publication preparation.
+//! Compact connector-owned inputs to the first publication preparation.
 
 use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
 use novarocks_connector_api::connector::write_stack::{

@@ -17,9 +17,9 @@
 
 use super::runtime_filter::runtime_filter_producer;
 use super::*;
-use crate::exec::operators::NoopSinkFactory;
+use crate::exec::operators::NoopSinkOperatorFactory;
 use crate::exec::operators::content_apply::{
-    ContentApplyFactory, ContentApplyPhase, ContentApplyStages,
+    ContentApplyPhase, ContentApplyStages, ContentOperatorFactory,
 };
 use crate::exec::operators::hashjoin::rpc_runtime_filter::WorkerRuntimeFilterProducerFactory;
 
@@ -70,7 +70,7 @@ pub(super) fn assemble(
         .checked_add(participants.tails)
         .ok_or_else(arithmetic)?;
     let handoff =
-        LocalExchanger::new_handoff(producers, participants.probes, ctx.operator_buffer_chunks);
+        LocalExchange::new_handoff(producers, participants.probes, ctx.operator_buffer_chunks);
     let ProgramNodeKind::ContentApply(spec) = program.graph().nodes()[id.index()].kind() else {
         return Err(program_failure(
             FragmentBindingErrorKind::InvalidAssignment,
@@ -117,7 +117,7 @@ pub(super) fn assemble(
         )
         .with_demand_producer(demand),
     );
-    let factory = |phase| Box::new(ContentApplyFactory::new(stages.clone(), phase));
+    let factory = |phase| Box::new(ContentOperatorFactory::new(stages.clone(), phase));
     weighted
         .pipeline
         .factories
@@ -130,20 +130,23 @@ pub(super) fn assemble(
     target
         .pipeline
         .factories
-        .push(Box::new(LocalExchangeSinkFactory::new(
+        .push(Box::new(LocalExchangeSinkOperatorFactory::new(
             node_id,
             handoff.clone(),
         )));
     target.pipeline.needs_sink = false;
     let mut finalize = new_source_pipeline_with_dop(ctx, factory(ContentApplyPhase::Finalize), 1);
-    finalize.factories.push(Box::new(NoopSinkFactory::new()));
+    finalize
+        .factories
+        .push(Box::new(NoopSinkOperatorFactory::new()));
     finalize.needs_sink = false;
     let tail_dop = ctx.pipeline_dop;
     let mut tail = new_source_pipeline_with_dop(ctx, factory(ContentApplyPhase::Tail), tail_dop);
-    tail.factories.push(Box::new(LocalExchangeSinkFactory::new(
-        node_id,
-        handoff.clone(),
-    )));
+    tail.factories
+        .push(Box::new(LocalExchangeSinkOperatorFactory::new(
+            node_id,
+            handoff.clone(),
+        )));
     tail.needs_sink = false;
 
     let output_dop = target.pipeline.dop;
@@ -152,7 +155,7 @@ pub(super) fn assemble(
     extra_pipelines.extend([weighted.pipeline, finalize, target.pipeline, tail]);
     let pipeline = new_source_pipeline_with_dop(
         ctx,
-        Box::new(LocalExchangeSourceFactory::new(node_id, 1, handoff)),
+        Box::new(LocalExchangeSourceOperatorFactory::new(node_id, 1, handoff)),
         output_dop,
     );
     Ok(PipelineBuildResult {

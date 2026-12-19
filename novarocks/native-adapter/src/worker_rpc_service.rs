@@ -573,13 +573,13 @@ impl NovaRocksGrpc for WorkerRpcService {
         Ok(tonic::Response::new(response))
     }
 
-    async fn get_final_participation_info(
+    async fn get_final_node_execution_info(
         &self,
-        request: tonic::Request<proto::GetFinalParticipationInfoRequest>,
-    ) -> Result<tonic::Response<proto::GetFinalParticipationInfoResponse>, tonic::Status> {
+        request: tonic::Request<proto::GetFinalNodeExecutionInfoRequest>,
+    ) -> Result<tonic::Response<proto::GetFinalNodeExecutionInfoResponse>, tonic::Status> {
         let ownership = ingress_ownership(&request).ok_or_else(|| {
             tonic::Status::internal(
-                "get_final_participation_info request is missing original RPC ingress ownership",
+                "get_final_node_execution_info request is missing original RPC ingress ownership",
             )
         })?;
         let timing = TaskIngressTiming::new(ownership.arrival(), ownership.deadline());
@@ -588,7 +588,7 @@ impl NovaRocksGrpc for WorkerRpcService {
         let _ownership = ownership;
         let response = self
             .task_execution_ingress
-            .get_final_participation_info(raw, timing, max_bytes)
+            .get_final_node_execution_info(raw, timing, max_bytes)
             .await?;
         Ok(tonic::Response::new(response))
     }

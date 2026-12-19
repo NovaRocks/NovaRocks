@@ -17,7 +17,7 @@
 
 // Design: ADR-0235 (docs/adr/ADR-0235-iceberg-write-layout-and-data-plane-capacity.md)
 
-//! Materialize a provider-authored routing key and consume it at the writer's local exchange.
+//! Materialize a connector-authored routing key and consume it at the writer's local exchange.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -42,7 +42,7 @@ use crate::runtime::task::connector_failure::{ConnectorCallFailure, ConnectorOpe
 use super::project_processor::project_reserve;
 use super::write_spread::{WriteSpreadDriver, WriteSpreadState};
 
-pub(crate) struct WriteLayoutProjectionFactory {
+pub(crate) struct WriteLayoutProjectionOperatorFactory {
     output_layout: StaticLayout,
     key: Option<KeyProjection>,
 }
@@ -58,7 +58,7 @@ struct KeyProjection {
     spread: Arc<WriteSpreadState>,
 }
 
-impl WriteLayoutProjectionFactory {
+impl WriteLayoutProjectionOperatorFactory {
     pub(crate) fn attach(
         output_layout: StaticLayout,
         evaluator: Arc<dyn ConnectorPartitionKeyEvaluator>,
@@ -88,7 +88,7 @@ impl WriteLayoutProjectionFactory {
     }
 }
 
-impl WriteLayoutProjectionFactory {
+impl WriteLayoutProjectionOperatorFactory {
     fn operator_name(&self) -> &'static str {
         if self.key.is_some() {
             "WriteLayoutKey"
@@ -98,13 +98,13 @@ impl WriteLayoutProjectionFactory {
     }
 }
 
-impl OperatorFactory for WriteLayoutProjectionFactory {
+impl OperatorFactory for WriteLayoutProjectionOperatorFactory {
     fn name(&self) -> &str {
         self.operator_name()
     }
 
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(WriteLayoutProjection {
+        Box::new(Transform::hydrating(WriteLayoutProjectionOperator {
             name: self.operator_name(),
             output_layout: self.output_layout.clone(),
             output: None,
@@ -114,7 +114,7 @@ impl OperatorFactory for WriteLayoutProjectionFactory {
     }
 }
 
-struct WriteLayoutProjection {
+struct WriteLayoutProjectionOperator {
     name: &'static str,
     output_layout: StaticLayout,
     output: Option<ChunkSchemaRef>,
@@ -122,7 +122,7 @@ struct WriteLayoutProjection {
     key: Option<(KeyProjection, WriteSpreadDriver)>,
 }
 
-impl OperatorLifecycle for WriteLayoutProjection {
+impl OperatorLifecycle for WriteLayoutProjectionOperator {
     fn name(&self) -> &str {
         self.name
     }
@@ -142,9 +142,9 @@ impl OperatorLifecycle for WriteLayoutProjection {
     }
 }
 
-impl InputEncodingPolicy for WriteLayoutProjection {}
+impl InputEncodingPolicy for WriteLayoutProjectionOperator {}
 
-impl TransformKernel for WriteLayoutProjection {
+impl TransformKernel for WriteLayoutProjectionOperator {
     fn apply(
         &mut self,
         _: &mut DriverStep<'_>,
@@ -236,7 +236,7 @@ impl KeyProjection {
         })?;
         if partition_keys.len() != rows || partition_keys.null_count() != 0 {
             return Err(ConstructionFailure::InvalidSource(
-                "provider write layout returned a null or incorrectly sized partition key column"
+                "connector write layout returned a null or incorrectly sized partition key column"
                     .into(),
             )
             .into());

@@ -59,14 +59,14 @@ fn invalid(message: &str) -> ExecutionFailure {
 }
 
 /// Source factory for one compiled Values node that has dynamic cells.
-pub(crate) struct CompiledValuesSourceFactory {
+pub(crate) struct ValuesOperatorFactory {
     name: String,
     program: Arc<LocalProgram>,
     node: ProgramNodeId,
     error: Arc<RuntimeErrorState>,
 }
 
-impl CompiledValuesSourceFactory {
+impl ValuesOperatorFactory {
     pub(crate) fn try_new(
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
@@ -99,13 +99,13 @@ impl CompiledValuesSourceFactory {
     }
 }
 
-impl OperatorFactory for CompiledValuesSourceFactory {
+impl OperatorFactory for ValuesOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, _dop: i32, driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Source::new(CompiledValuesSource {
+        Box::new(Source::new(ValuesOperator {
             name: self.name.clone(),
             program: Arc::clone(&self.program),
             node: self.node,
@@ -126,7 +126,7 @@ impl OperatorFactory for CompiledValuesSourceFactory {
     }
 }
 
-struct CompiledValuesSource {
+struct ValuesOperator {
     name: String,
     program: Arc<LocalProgram>,
     node: ProgramNodeId,
@@ -136,7 +136,7 @@ struct CompiledValuesSource {
     driver_id: i32,
 }
 
-impl OperatorLifecycle for CompiledValuesSource {
+impl OperatorLifecycle for ValuesOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -184,7 +184,7 @@ impl OperatorLifecycle for CompiledValuesSource {
     }
 }
 
-impl SourceKernel for CompiledValuesSource {
+impl SourceKernel for ValuesOperator {
     fn start(&self) -> SourceStart {
         if self.driver_id != 0 {
             SourceStart::Finished

@@ -20,7 +20,7 @@
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionEffect, IdSeed, LogicalExecutionActorId, MonotonicInstant,
 };
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_execution_types::QueryId;
 use novarocks_result_types::{ClientRowProfile, RootOutputKind};
 use std::{collections::BTreeSet, time::Duration};
@@ -92,7 +92,7 @@ pub struct LogicalBudgets {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InitialAttempt {
     pub activation: AttemptActivationIdentity,
-    pub participations: Box<[ParticipationRef]>,
+    pub node_executions: Box<[NodeExecutionRef]>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -110,8 +110,8 @@ pub struct LogicalStart {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartRefusal {
     ForeignActivation,
-    ForeignParticipation,
-    DuplicateParticipation,
+    ForeignNodeExecution,
+    DuplicateNodeExecution,
     InvalidLifecyclePolicy,
     InvalidCarrier,
     MissingCarrier,
@@ -128,12 +128,12 @@ impl LogicalStart {
             return Err(StartRefusal::ForeignActivation);
         }
         let mut seen = BTreeSet::new();
-        for participation in &self.first_attempt.participations {
-            if participation.query_execution_id() != activation.execution() {
-                return Err(StartRefusal::ForeignParticipation);
+        for node_execution in &self.first_attempt.node_executions {
+            if node_execution.query_execution_id() != activation.execution() {
+                return Err(StartRefusal::ForeignNodeExecution);
             }
-            if !seen.insert(*participation) {
-                return Err(StartRefusal::DuplicateParticipation);
+            if !seen.insert(*node_execution) {
+                return Err(StartRefusal::DuplicateNodeExecution);
             }
         }
         if let Some(carrier) = self.policy.root_carrier {

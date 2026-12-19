@@ -1170,9 +1170,9 @@ fn aggregate_change_stream_output_columns(
             true,
         )?);
     }
-    // A row-delta publication's writer input is the provider's signed shape:
+    // A row-delta publication's writer input is the connector's signed shape:
     // the target's own columns and the v3 lineage they carry forward, then the
-    // `_file`/`_pos` row identity. The provider names each branch's columns by
+    // `_file`/`_pos` row identity. The connector names each branch's columns by
     // their position in that shape and the router reads this producer at those
     // positions, so these four must stand in the signed order -- swapping the
     // pairs hands the delete branch a row id where it expects a file path.
@@ -3701,7 +3701,7 @@ mod tests {
                 "s",
                 "__agg_state_s",
                 "__agg_state___ivm_row_count",
-                // The provider signs its row-lineage data columns before the
+                // The connector signs its row-lineage data columns before the
                 // `_file`/`_pos` row identity, and names each branch's columns
                 // by their position in that shape.
                 crate::common::ICEBERG_ROW_ID_COL,

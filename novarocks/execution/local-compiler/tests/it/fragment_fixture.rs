@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_constant_types::ConstantPools;
 use novarocks_expression::testkit::{
     ClaimAuthor, HarnessControl, declare_call_controls, finish_unit, register_call_requests,
@@ -23,7 +23,7 @@ use novarocks_expression::testkit::{
 use novarocks_expression_types::ExprId;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_compiler::{
-    FragmentCompileError, compile_fragment, validate_fragment_providers,
+    FragmentCompileError, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
@@ -104,10 +104,10 @@ pub(super) fn compile_program(
     functions: &PureEngineFunctionCatalog,
     control: &dyn PureCompileControl,
 ) -> Result<LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &HarnessControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &HarnessControl)
             .unwrap();
-    let validated = validate_fragment_providers(package, &providers, &HarnessControl).unwrap();
+    let validated = validate_fragment_connectors(package, &connectors, &HarnessControl).unwrap();
     compile_fragment(validated, functions, options(), control)
 }
 

@@ -18,18 +18,18 @@
 use crate::iceberg::spec::{PrimitiveType, Type};
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, IcebergSourcePrimitive, IcebergSourceType,
-    IcebergSourceTypeNode, ProviderSourceType,
+    ConnectorError, ConnectorErrorKind, ConnectorSourceType, IcebergSourcePrimitive,
+    IcebergSourceType, IcebergSourceTypeNode,
 };
 
 pub(crate) fn project_source_type(
     source: &Type,
     control: &dyn ConnectorOperationControl,
     mut reserve: impl FnMut(usize) -> Result<(), ConnectorError>,
-) -> Result<ProviderSourceType, ConnectorError> {
+) -> Result<ConnectorSourceType, ConnectorError> {
     let mut nodes = Vec::new();
     append_nodes(source, control, &mut reserve, &mut nodes)?;
-    Ok(ProviderSourceType::Iceberg(IcebergSourceType::try_new(
+    Ok(ConnectorSourceType::Iceberg(IcebergSourceType::try_new(
         nodes,
     )?))
 }

@@ -30,7 +30,7 @@ use novarocks_catalog_types::schema::{ColumnDefault, validate_column_default};
 use novarocks_connector_types::{ConnectorColumnDefault, ConnectorError, ConnectorErrorKind};
 use novarocks_scalar_types::{TemporalType, TemporalValue};
 
-/// A stored default uses the provider's actual target precision, just as a
+/// A stored default uses the connector's actual target precision, just as a
 /// value assigned by an ordinary write does.
 pub(crate) fn temporal_default_literal(
     source: TemporalType,
@@ -70,12 +70,15 @@ pub(crate) fn temporal_default_literal(
     )))
 }
 
-/// Produce the SQL expression displayed by Iceberg discovery. Mutation
+/// Validate displayability even when the expression is not returned. Mutation
 /// admission continues to consume the typed literal, without this formatting.
 pub(crate) fn discover_column_default(
     field: &crate::iceberg::spec::NestedField,
+    display: bool,
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
-) -> Result<Option<Arc<str>>, novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
+) -> Result<Option<Arc<str>>, novarocks_connector_types::PureConnectorCompileError<ConnectorError>>
+{
+    use crate::table_definition::column_definition_error;
     use arrow::temporal_conversions::{
         date32_to_datetime, time64us_to_time, timestamp_us_to_datetime,
     };
@@ -105,21 +108,22 @@ pub(crate) fn discover_column_default(
                 | PrimitiveType::Decimal { .. }
         )
     ) {
-        return Err(ConnectorError::new(
+        return Err(column_definition_error(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
             format!(
                 "Iceberg discovery cannot display the default for column {}",
                 field.name
             ),
-        )
+        ))
         .into());
     }
-    let invalid = || {
+    let invalid_default = || {
         ConnectorError::new(
             ConnectorErrorKind::CorruptData,
             "Iceberg discovery read an invalid column default",
         )
     };
+    let invalid = || column_definition_error(invalid_default());
     // Borrow variable-size values from the same observed field. The write
     // decoder would allocate a second copy before discovery could admit it.
     let storage = field.field_type.as_ref();
@@ -134,6 +138,9 @@ pub(crate) fn discover_column_default(
                 .checked_add(extra)
                 .and_then(|len| len.checked_add(2))
                 .ok_or_else(invalid)?;
+            if !display {
+                return Ok(None);
+            }
             let mut text = creation.reserve::<u8>(len)?;
             text.push(b'\'');
             for byte in value.bytes() {
@@ -143,7 +150,7 @@ pub(crate) fn discover_column_default(
                 }
             }
             text.push(b'\'');
-            Some(String::from_utf8(text).map_err(|_| invalid())?)
+            Some(String::from_utf8(text).map_err(|_| invalid_default())?)
         }
         (
             IcebergLiteral::Primitive(PrimitiveLiteral::Binary(bytes)),
@@ -159,11 +166,14 @@ pub(crate) fn discover_column_default(
                 .checked_mul(2)
                 .and_then(|len| len.checked_add(3))
                 .ok_or_else(invalid)?;
+            if !display {
+                return Ok(None);
+            }
             let mut output =
-                String::from_utf8(creation.reserve::<u8>(len)?).map_err(|_| invalid())?;
+                String::from_utf8(creation.reserve::<u8>(len)?).map_err(|_| invalid_default())?;
             output.push_str("X'");
             for byte in bytes {
-                write!(&mut output, "{byte:02X}").map_err(|_| invalid())?;
+                write!(&mut output, "{byte:02X}").map_err(|_| invalid_default())?;
             }
             output.push('\'');
             Some(output)
@@ -175,35 +185,37 @@ pub(crate) fn discover_column_default(
     }
     let value = iceberg_literal_to_column_default(literal, storage).map_err(|_| invalid())?;
     let expression = match value {
-        ColumnDefault::Boolean(value) => value.to_string(),
-        ColumnDefault::Int32(value) => value.to_string(),
-        ColumnDefault::Int64(value) => value.to_string(),
-        ColumnDefault::Float32 { bits } => {
+        ColumnDefault::Boolean(value) => display.then(|| value.to_string()),
+        ColumnDefault::Int32(value) => display.then(|| value.to_string()),
+        ColumnDefault::Int64(value) => display.then(|| value.to_string()),
+        ColumnDefault::Float32 { bits } => display.then(|| {
             let value = f32::from_bits(bits);
             format!(
                 "REAL '{}'",
                 display_floating_default(value, f64::from(value))
             )
-        }
-        ColumnDefault::Float64 { bits } => {
+        }),
+        ColumnDefault::Float64 { bits } => display.then(|| {
             let value = f64::from_bits(bits);
             format!("DOUBLE '{}'", display_floating_default(value, value))
-        }
+        }),
         ColumnDefault::Date { days_since_epoch } => {
             let value = date32_to_datetime(days_since_epoch).ok_or_else(invalid)?;
-            format!("DATE '{}'", value.date())
+            display.then(|| format!("DATE '{}'", value.date()))
         }
         ColumnDefault::TimeMicros {
             micros_since_midnight,
         } => {
             let value = time64us_to_time(micros_since_midnight).ok_or_else(invalid)?;
-            let format = match micros_since_midnight % 60_000_000 {
-                0 => "%H:%M",
-                _ if micros_since_midnight % 1_000_000 == 0 => "%H:%M:%S",
-                _ if micros_since_midnight % 1_000 == 0 => "%H:%M:%S%.3f",
-                _ => "%H:%M:%S%.6f",
-            };
-            format!("TIME '{}'", value.format(format))
+            display.then(|| {
+                let format = match micros_since_midnight % 60_000_000 {
+                    0 => "%H:%M",
+                    _ if micros_since_midnight % 1_000_000 == 0 => "%H:%M:%S",
+                    _ if micros_since_midnight % 1_000 == 0 => "%H:%M:%S%.3f",
+                    _ => "%H:%M:%S%.6f",
+                };
+                format!("TIME '{}'", value.format(format))
+            })
         }
         ColumnDefault::TimestampMicros { micros_since_epoch }
         | ColumnDefault::TimestamptzMicros { micros_since_epoch } => {
@@ -213,23 +225,30 @@ pub(crate) fn discover_column_default(
                 ""
             };
             let value = timestamp_us_to_datetime(micros_since_epoch).ok_or_else(invalid)?;
-            format!(
-                "TIMESTAMP '{}{suffix}'",
-                value.format("%Y-%m-%d %H:%M:%S%.6f")
-            )
+            display.then(|| {
+                format!(
+                    "TIMESTAMP '{}{suffix}'",
+                    value.format("%Y-%m-%d %H:%M:%S%.6f")
+                )
+            })
         }
-        ColumnDefault::Uuid(bytes) => format!("UUID '{}'", uuid::Uuid::from_bytes(bytes)),
+        ColumnDefault::Uuid(bytes) => {
+            display.then(|| format!("UUID '{}'", uuid::Uuid::from_bytes(bytes)))
+        }
         ColumnDefault::Decimal {
             unscaled, scale, ..
-        } => {
+        } => display.then(|| {
             format!(
                 "DECIMAL '{}'",
                 novarocks_functions::decimal_text::format_decimal_with_scale(unscaled, scale)
             )
-        }
+        }),
         _ => return Err(invalid().into()),
     };
-    DiscoveredColumn::copy_text(&expression, creation).map(Some)
+    expression
+        .as_deref()
+        .map(|text| DiscoveredColumn::copy_text(text, creation))
+        .transpose()
 }
 
 fn display_floating_default(
@@ -444,7 +463,7 @@ fn iceberg_literal_to_nested_column_default(
 ///
 /// The two vocabularies are intentionally variant-for-variant identical; the
 /// SPI keeps its own copy because its dependency ceiling admits no application
-/// value crate. Keeping the projection here means the provider stays the sole
+/// value crate. Keeping the projection here means the connector stays the sole
 /// owner of the Iceberg literal decode that produced the value.
 pub fn column_default_to_connector_default(value: &ColumnDefault) -> ConnectorColumnDefault {
     match value {
@@ -717,7 +736,7 @@ use arrow::datatypes::{DataType, TimeUnit};
 
 /// Arrow field metadata key carrying Iceberg format-v3 initial defaults.
 ///
-/// This is physical table-format metadata consumed by the provider reader;
+/// This is physical table-format metadata consumed by the connector reader;
 /// SQL schema projection must not define a competing key.
 pub const ICEBERG_INITIAL_DEFAULT_META_KEY: &str = "novarocks.iceberg.initial_default";
 

@@ -23,15 +23,15 @@ import "connector_common.proto";
 //
 // A logical writer handle travels FE -> BE and a commit fragment travels
 // BE -> FE. Each carrier exposes only a purpose-tagged encoded payload. The
-// selected provider owns its private schema, validates its exact catalog
-// generation, and constructs the provider domain value.
+// selected connector owns its private schema, validates its exact catalog
+// generation, and constructs the connector domain value.
 // The generic engine only moves and bounds these envelopes.
 package novarocks.connector_write;
 
 message ConnectorWriterHandle {
-  novarocks.connector_common.ConnectorEncodedPayload provider_payload = 1;
+  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }
 
 message ConnectorCommitFragment {
-  novarocks.connector_common.ConnectorEncodedPayload provider_payload = 1;
+  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }

@@ -29,7 +29,7 @@ fn expiry_does_not_invent_closure_or_local_exit() {
     remote.ack(remote.exact[0]);
     assert!(remote.take_closure(Time::ORIGIN).is_none());
     assert!(
-        matches!(&*remote.take_closure(end).unwrap(),Closure::RemoteTrackingEnded{exact_participations} if exact_participations.len()==3)
+        matches!(&*remote.take_closure(end).unwrap(),Closure::RemoteTrackingEnded{exact_node_executions} if exact_node_executions.len()==3)
     );
     assert!(remote.take_closure(end).is_none());
     assert!(!remote.local_exited);
@@ -39,7 +39,7 @@ fn closure_acknowledgement_does_not_require_retirement_or_prove_local_exit() {
     let (graph, _) = crate::test_support::graph_with_strict_input(false);
     let mut remote = RemoteConvergence::new(&graph);
     remote.begin(Time::from_origin(Duration::from_secs(4)));
-    for &p in graph.participations() {
+    for &p in graph.node_executions() {
         remote.ack(p);
     }
     assert!(

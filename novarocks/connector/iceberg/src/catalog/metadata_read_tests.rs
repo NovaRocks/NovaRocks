@@ -360,7 +360,7 @@ async fn rest_path_uses_real_request_bound_metadata_without_an_etag() {
     let created = crate::catalog::admission_test_support::create_static_fixture_table_with_owner(
         Arc::clone(&catalog),
         read.clone(),
-        novarocks_connector_types::ProviderBindingEpoch::from_bytes([3; 16]),
+        novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes([3; 16]),
         crate::catalog::CatalogNamespaceName::new("db"),
         TableCreation::builder()
             .name("t".to_string())

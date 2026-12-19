@@ -45,7 +45,7 @@ pub(crate) struct LiveFiles {
     delete_files: Vec<LiveManifestEntry>,
 }
 
-/// Provider-private view of how many data files the rewrite action would put
+/// Connector-private view of how many data files the rewrite action would put
 /// into a single group. Only the scalar is ever published; the grouping rule
 /// stays inside this module.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

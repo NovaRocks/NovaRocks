@@ -23,7 +23,7 @@ import "value_type.proto";
 package novarocks.connector.iceberg;
 
 // Iceberg owns this complete private read format. The public connector
-// envelope carries provider, catalog generation and category. Split
+// envelope carries connector, catalog generation and category. Split
 // scheduling facts (weight, reachability, addresses, affinity and retained
 // estimate) stay in the public split carrier and are deliberately absent here.
 

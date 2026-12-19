@@ -33,7 +33,7 @@ use super::{
     StorageAccessDomainId, StorageCredentialScopePrefix,
 };
 
-/// A clonable operation owner may expose liveness to provider I/O without
+/// A clonable operation owner may expose liveness to connector I/O without
 /// exposing authorization, request resources or a mutable lifecycle handle.
 pub trait ConnectorOperationControl: Send + Sync {
     fn check_active(&self) -> Result<(), ConnectorError>;
@@ -175,7 +175,7 @@ fn check_operation_control(
 /// a connector handle or a frozen plan: placement and attempt identity are
 /// known only when the backend binds the scan node.
 /// One non-wire, attempt-local sidecar shared by every clone of an admitted
-/// request context. Providers may retain private frozen planning state here,
+/// request context. Connectors may retain private frozen planning state here,
 /// but the sidecar itself has no serialization or Debug path and is released
 /// with the final owning request context.
 #[derive(Clone, Default)]
@@ -199,7 +199,7 @@ impl ConnectorRequestScope {
         Self::default()
     }
 
-    /// Return the one provider-private extension of type `T` for this attempt.
+    /// Return the one connector-private extension of type `T` for this attempt.
     /// Construction runs while holding only this short in-memory registry lock;
     /// extensions must not perform I/O in their constructors.
     pub fn extension_or_insert_with<T>(&self, make: impl FnOnce() -> T) -> Arc<T>
@@ -294,7 +294,7 @@ pub trait ConnectorStorageResolver: Send + Sync {
 /// Material one consumer was handed rather than acquired.
 ///
 /// It exists only where the resolver and the consumer are the same process:
-/// the coordinator resolves against leases its own provider already produced.
+/// the coordinator resolves against leases its own connector already produced.
 /// A consumer on another node is never seeded — material does not travel — so
 /// this is absent there and the authority acquires for itself (CAD-1 D1).
 #[derive(Clone)]
@@ -544,7 +544,7 @@ pub struct ConnectorRequestContext {
     execution_source: Option<ConnectorScanBinding>,
     physical_read_bytes: Option<super::ConnectorIoBytes>,
     io_admission: Option<std::sync::Weak<dyn super::ConnectorIoAdmissionPort>>,
-    metadata_cpu: Option<Arc<dyn super::ProviderMetadataCpuPort>>,
+    metadata_cpu: Option<Arc<dyn super::ConnectorMetadataCpuPort>>,
     io_phase: Option<super::ConnectorIoPermit>,
     io_weak_phase: Option<super::ConnectorIoWeakPhase>,
     reuse_original_table_preparation: bool,
@@ -593,7 +593,7 @@ impl ConnectorScanBinding {
 
 /// Connector context for metadata observation and scan negotiation.
 ///
-/// Planning never owns an execution-attempt credential collector.  Providers
+/// Planning never owns an execution-attempt credential collector.  Connectors
 /// may use the host-installed FE metadata access capability, but they cannot
 /// contribute credentials to a future BE attempt through this context.
 #[derive(Clone)]
@@ -623,7 +623,7 @@ impl ConnectorPlanningContext {
 
 /// Connector context for instantiating one execution attempt from frozen scan
 /// semantics.  Attempt-only SPI accepts this type instead of a planning
-/// context, so a provider cannot use reacquisition to renegotiate metadata,
+/// context, so a connector cannot use reacquisition to renegotiate metadata,
 /// projection, predicates, limits, or snapshots.
 #[derive(Clone)]
 pub struct ConnectorAttemptContext {
@@ -703,7 +703,7 @@ impl ConnectorRequestContext {
     }
 
     /// The statement will consume the same observed table in two serial read
-    /// preparations. A provider may keep completed immutable preparation in
+    /// preparations. A connector may keep completed immutable preparation in
     /// the original request scope under its existing payload receipt.
     pub fn with_original_table_preparation_reuse(mut self) -> Self {
         self.reuse_original_table_preparation = true;
@@ -725,12 +725,12 @@ impl ConnectorRequestContext {
 
     /// Install the same FE action's authenticated metadata CPU author.
     /// This capability never authorizes an execution attempt or a new Root.
-    pub fn with_metadata_cpu(mut self, port: Arc<dyn super::ProviderMetadataCpuPort>) -> Self {
+    pub fn with_metadata_cpu(mut self, port: Arc<dyn super::ConnectorMetadataCpuPort>) -> Self {
         self.metadata_cpu = Some(port);
         self
     }
 
-    pub fn metadata_cpu(&self) -> Option<&Arc<dyn super::ProviderMetadataCpuPort>> {
+    pub fn metadata_cpu(&self) -> Option<&Arc<dyn super::ConnectorMetadataCpuPort>> {
         self.metadata_cpu.as_ref()
     }
 
@@ -837,7 +837,7 @@ impl ConnectorRequestContext {
         Ok(self)
     }
 
-    /// Check the original SQL capability before entering a Provider. This is
+    /// Check the original SQL capability before entering a Connector. This is
     /// preparation only. The actual call still needs a fresh handoff.
     pub fn check_catalog_mutation(
         &self,
@@ -910,7 +910,7 @@ impl ConnectorRequestContext {
     }
 
     /// Bind this context to the reservation-owned attempt sidecar. A retry
-    /// receives a newly minted scope, so no request-bound provider state can
+    /// receives a newly minted scope, so no request-bound connector state can
     /// cross an attempt boundary.
     pub fn with_request_scope(mut self, request_scope: ConnectorRequestScope) -> Self {
         self.request_scope = request_scope;
@@ -957,9 +957,9 @@ impl ConnectorRequestContext {
     }
 
     /// Derive a post-commit observation context without carrying read-only
-    /// provider materializations across an external effect. The deadline,
+    /// connector materializations across an external effect. The deadline,
     /// cancellation, and installed capabilities remain the
-    /// same; only provider-private request-scope state is fresh.
+    /// same; only connector-private request-scope state is fresh.
     pub fn after_external_effect(mut self) -> Self {
         self.request_scope = ConnectorRequestScope::new();
         self.fresh_catalog_observation_required = true;
@@ -967,7 +967,7 @@ impl ConnectorRequestContext {
     }
 
     /// Whether the caller crossed a known external-effect boundary and the
-    /// next provider metadata observation must not reuse a generation cache.
+    /// next connector metadata observation must not reuse a generation cache.
     pub const fn fresh_catalog_observation_required(&self) -> bool {
         self.fresh_catalog_observation_required
     }
@@ -997,7 +997,7 @@ impl ConnectorRequestContext {
 
     /// Decorate one metadata call with the exact catalog properties acquired
     /// by query materialization. Calling this without the query-wide sink is
-    /// invalid; a vended provider otherwise remains fail-closed.
+    /// invalid; a vended connector otherwise remains fail-closed.
     pub fn with_vended_credential_lease_collection(
         mut self,
         catalog_properties: CatalogProperties,
@@ -1097,7 +1097,7 @@ impl ConnectorRequestContext {
             .ok()
     }
 
-    /// Obtain provider-private state shared by all clones of this admitted
+    /// Obtain connector-private state shared by all clones of this admitted
     /// attempt context. This is local process state only; it must not be put
     /// into connector handles, plans, or any transport payload.
     pub fn request_scope_extension_or_insert_with<T>(&self, make: impl FnOnce() -> T) -> Arc<T>
@@ -1134,18 +1134,17 @@ mod tests {
         VendedS3SeedMaterial,
     };
     use crate::connector::{
-        CatalogHandle, CatalogProperties, CatalogVersion, ConnectorError, ConnectorErrorKind,
-        ConnectorInstanceId, ConnectorProviderId, ConnectorStopOwner,
-        ConnectorVendedCredentialLeaseSink, CredentialLeaseId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, StorageAccessDomainId, StorageCredentialScopePrefix,
-        VendedS3CredentialLeaseContribution,
+        CatalogHandle, CatalogName, CatalogProperties, CatalogVersion, ConnectorError,
+        ConnectorErrorKind, ConnectorName, ConnectorStopOwner, ConnectorVendedCredentialLeaseSink,
+        CredentialLeaseId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        StorageAccessDomainId, StorageCredentialScopePrefix, VendedS3CredentialLeaseContribution,
     };
     use novarocks_secret::SecretValue;
 
     use super::ConnectorScanBinding;
 
     #[tokio::test]
-    async fn participation_deadline_shortens_an_existing_operation_and_its_waiter() {
+    async fn node_execution_deadline_shortens_an_existing_operation_and_its_waiter() {
         let now = Instant::now();
         let stop = ConnectorStopOwner::new();
         let original = ConnectorDeadline::new(now + Duration::from_secs(60));
@@ -1384,7 +1383,7 @@ mod tests {
     #[test]
     fn storage_request_rejects_noncanonical_or_credentialed_location() {
         let owner = CatalogHandle::new(
-            ConnectorInstanceId::parse("request-test").expect("catalog"),
+            CatalogName::parse("request-test").expect("catalog"),
             CatalogVersion::from_bytes([1; 32]),
         );
         assert!(
@@ -1426,8 +1425,8 @@ mod tests {
     }
 
     #[test]
-    fn post_effect_observation_uses_a_fresh_provider_scope() {
-        struct ProviderMarker;
+    fn post_effect_observation_uses_a_fresh_connector_scope() {
+        struct ConnectorMarker;
 
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
@@ -1437,9 +1436,9 @@ mod tests {
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
-        let before = context.request_scope_extension_or_insert_with(|| ProviderMarker);
+        let before = context.request_scope_extension_or_insert_with(|| ConnectorMarker);
         let after = context.clone().after_external_effect();
-        let observed = after.request_scope_extension_or_insert_with(|| ProviderMarker);
+        let observed = after.request_scope_extension_or_insert_with(|| ConnectorMarker);
 
         assert!(after.fresh_catalog_observation_required());
         assert!(!Arc::ptr_eq(&before, &observed));
@@ -1466,10 +1465,10 @@ mod tests {
 
         let catalog_properties = CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse("planning-projection").expect("catalog"),
+                CatalogName::parse("planning-projection").expect("catalog"),
                 CatalogVersion::from_bytes([2; 32]),
             ),
-            ConnectorProviderId::parse("test").expect("provider"),
+            ConnectorName::parse("test").expect("connector"),
             1,
             Vec::new(),
             Vec::new(),
@@ -1494,14 +1493,14 @@ mod tests {
     #[test]
     fn metadata_cpu_is_an_explicit_same_action_capability_and_is_attenuated_for_attempts() {
         use crate::connector::{
-            ConnectorAttemptContext, ProviderMetadataCpuInput, ProviderMetadataCpuPort,
+            ConnectorAttemptContext, ConnectorMetadataCpuInput, ConnectorMetadataCpuPort,
         };
         use std::task::{Context, Poll};
         struct NotInvoked;
-        impl ProviderMetadataCpuPort for NotInvoked {
+        impl ConnectorMetadataCpuPort for NotInvoked {
             fn submit_metadata_in(
                 &self,
-                _: &mut Option<ProviderMetadataCpuInput>,
+                _: &mut Option<ConnectorMetadataCpuInput>,
             ) -> Result<(), ConnectorError> {
                 panic!("context projection must not execute CPU");
             }
@@ -1526,7 +1525,7 @@ mod tests {
         )
         .unwrap();
         assert!(original.metadata_cpu().is_none());
-        let cpu: Arc<dyn ProviderMetadataCpuPort> = Arc::new(NotInvoked);
+        let cpu: Arc<dyn ConnectorMetadataCpuPort> = Arc::new(NotInvoked);
         let original = original.with_metadata_cpu(cpu.clone());
         for projected in [
             original.clone(),

@@ -16,7 +16,7 @@
 // under the License.
 
 //! Refresh decisions over one exact result publication and one state-table
-//! observation. The provider establishes identity and ancestry. The original
+//! observation. The connector establishes identity and ancestry. The original
 //! FE statement supplies source windows and performs the chosen work.
 
 use novarocks_connector_api::connector::{

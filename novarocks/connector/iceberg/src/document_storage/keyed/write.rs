@@ -191,7 +191,7 @@ fn publication_updates_with_latest(
     Ok(PublicationUpdates { summary, updates })
 }
 
-/// Layer the provider-authored last state fact on top of the normal keyed
+/// Layer the connector-authored last state fact on top of the normal keyed
 /// change, matching the snapshot already staged in this original request.
 pub(crate) fn aggregate_state_updates(
     metadata: &TableMetadata,

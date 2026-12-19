@@ -17,7 +17,7 @@
 
 //! Actual final-owner scan links through the complete read contract seal.
 //! The identity private compiler is a pure contract fixture, not an installed
-//! provider implementation, plan lowering or provider capability proof.
+//! connector implementation, plan lowering or connector capability proof.
 
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
@@ -61,9 +61,9 @@ impl ConnectorReadProgramCompiler for IdentityFixture {
         &self,
         frozen: &FrozenConnectorRead,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<Self::Error>> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)
-            .map_err(PureProviderCompileError::Control)?;
+    ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<Self::Error>> {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)
+            .map_err(PureConnectorCompileError::Control)?;
         let public = frozen.public_facts();
         assert_eq!(public.source().input_version().as_bytes(), &[9]);
         assert_eq!(public.logical_types(), &[ValueLogicalType::Json]);
@@ -74,9 +74,9 @@ impl ConnectorReadProgramCompiler for IdentityFixture {
                 .metadata()
                 .contains_key(NR_LOGICAL_TYPE_KEY)
         );
-        work.step().map_err(PureProviderCompileError::Control)?;
+        work.step().map_err(PureConnectorCompileError::Control)?;
         let canonical = canonical(frozen.scan().recipe());
-        work.finish().map_err(PureProviderCompileError::Control)?;
+        work.finish().map_err(PureConnectorCompileError::Control)?;
         Ok(canonical)
     }
 }
@@ -99,19 +99,16 @@ fn canonical(draft: &ConnectorReadRelationRecipeDraft) -> ConnectorReadRelationR
     .unwrap()
 }
 fn draft() -> ConnectorReadRelationRecipeDraft {
-    let provider = ConnectorProviderId::parse("fixture").unwrap();
-    let instance = ConnectorInstanceId::parse("fixture").unwrap();
-    let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([1; 32]));
-    let binding = ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
-        },
-        catalog.clone(),
+    let connector = ConnectorName::parse("fixture").unwrap();
+    let selected_catalog_name = CatalogName::parse("fixture").unwrap();
+    let catalog = CatalogHandle::new(
+        selected_catalog_name.clone(),
+        CatalogVersion::from_bytes([1; 32]),
     );
+    let binding = ConnectorReadBinding::new(catalog.clone(), connector.clone());
     let payload = |category| {
         ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(provider.clone(), catalog.clone(), category),
+            ConnectorEnvelopeHeader::new(connector.clone(), catalog.clone(), category),
             Bytes::from_static(b"original-private"),
         )
     };
@@ -164,7 +161,7 @@ fn frozen() -> FrozenConnectorRead {
     FrozenConnectorRead::try_new(scan, public).unwrap()
 }
 fn recipe() -> ConnectorReadProgramRecipe {
-    ConnectorReadProgramRecipe::try_compile_with_provider(
+    ConnectorReadProgramRecipe::try_compile_with_connector(
         &frozen(),
         &IdentityFixture,
         &Control::default(),
@@ -205,7 +202,7 @@ fn checked_scans(
     for (index, source) in sources.into_iter().enumerate() {
         requirements.push(BindingRequirement::Scan {
             node: ProgramNodeId::new(index),
-            kind: ScanSourceKind::TypedConnector {
+            kind: ScanSourceKind::Connector {
                 relation: source.relation_header().clone(),
             },
             layout: layout.clone(),
@@ -378,7 +375,7 @@ fn final_read_links_reject_source_schema_and_same_carrier_logical_retagging() {
             &Control::default()
         )
         .unwrap_err(),
-        LocalProgramCompileError::Provider(ProviderLinkError::TypeMismatch(site))
+        LocalProgramCompileError::Connector(ConnectorLinkError::TypeMismatch(site))
     );
     let mut meta = schema().metadata().clone();
     meta.insert(
@@ -392,9 +389,9 @@ fn final_read_links_reject_source_schema_and_same_carrier_logical_retagging() {
             &Control::default()
         )
         .unwrap_err(),
-        LocalProgramCompileError::Provider(ProviderLinkError::SchemaMetadata(ProgramNodeId::new(
-            0
-        )))
+        LocalProgramCompileError::Connector(ConnectorLinkError::SchemaMetadata(
+            ProgramNodeId::new(0)
+        ))
     );
     for field in [
         schema().field(0).clone().with_name("foreign_alias"),
@@ -413,7 +410,7 @@ fn final_read_links_reject_source_schema_and_same_carrier_logical_retagging() {
                 &Control::default()
             )
             .unwrap_err(),
-            LocalProgramCompileError::Provider(ProviderLinkError::FieldMismatch {
+            LocalProgramCompileError::Connector(ConnectorLinkError::FieldMismatch {
                 node: ProgramNodeId::new(0),
                 ordinal: 0
             })

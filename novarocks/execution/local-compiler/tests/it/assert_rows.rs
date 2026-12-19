@@ -17,13 +17,13 @@
 
 use crate::units::{compiled_root, input_ordinal};
 use arrow_schema::DataType;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression::StaticExprKind;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_compiler::testkit::assert_rows::*;
 use novarocks_local_compiler::testkit::trace::Trace;
 use novarocks_local_compiler::{
-    FragmentCompileError, compile_fragment, validate_fragment_providers,
+    FragmentCompileError, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{
     AssertRowsMode, LocalOperatorId, LocalOperatorOrigin, ProgramChannelLayoutRole,
@@ -220,11 +220,11 @@ fn assert_rows_complete_compiler_preserves_every_small_control_prefix_and_ordina
     for invalid_dop in [false, true] {
         let invoke = |control: &dyn PureCompileControl| {
             if invalid_dop {
-                let providers =
-                    PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control)
+                let connectors =
+                    PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control)
                         .unwrap();
                 let checked =
-                    validate_fragment_providers(source.package.clone(), &providers, &Control)
+                    validate_fragment_connectors(source.package.clone(), &connectors, &Control)
                         .unwrap();
                 let mut options = novarocks_local_compiler::testkit::options();
                 options.pipeline_dop = NonZeroUsize::new(2).unwrap();
@@ -309,10 +309,10 @@ fn assert_rows_wide_real_keys_and_multibyte_label_copy_cross_quantum_without_rep
 #[test]
 fn conditional_assertion_keeps_the_exact_nullable_child_mask_at_parallel_width() {
     let source = fixture(Shape::Conditional, false).unwrap();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let checked =
-        validate_fragment_providers(source.package.clone(), &providers, &Control).unwrap();
+        validate_fragment_connectors(source.package.clone(), &connectors, &Control).unwrap();
     let mut selected = novarocks_local_compiler::testkit::options();
     selected.pipeline_dop = NonZeroUsize::new(4).unwrap();
     let program = compile_fragment(checked, &functions(), selected, &Control)

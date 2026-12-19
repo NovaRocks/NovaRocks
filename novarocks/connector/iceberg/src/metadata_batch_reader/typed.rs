@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned Iceberg metadata-table output schemas: which columns a
+//! Connector-owned Iceberg metadata-table output schemas: which columns a
 //! metadata-table alias exposes, and the Arrow schema its rows are shaped to.
 
 //! The metadata alias author explicitly declares physical values at every
@@ -24,10 +24,10 @@
 use super::*;
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_types::{ConnectorReadExecutionSchema, PureProviderCompileError};
+use novarocks_connector_types::{ConnectorReadExecutionSchema, PureConnectorCompileError};
 use novarocks_scalar_types::{FunctionValueType, ValueField, ValueKind, ValueLayout, ValueTypeRef};
 
-type Failure = PureProviderCompileError<ConnectorError>;
+type Failure = PureConnectorCompileError<ConnectorError>;
 fn bad() -> Failure {
     ConnectorError::new(
         ConnectorErrorKind::InvalidRequest,

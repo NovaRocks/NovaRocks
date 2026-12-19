@@ -17,7 +17,7 @@
 
 //! One original source preparation, projected by its exact read generation.
 //!
-//! This process-local receipt retains Provider facts, not an access grant or
+//! This process-local receipt retains Connector facts, not an access grant or
 //! executable callback. Attempts still obtain their own access and
 //! perform the observations required by the selected immutable endpoints.
 
@@ -147,7 +147,7 @@ impl ConnectorReadSourcePreparationRequest {
         &self.observed_table
     }
 
-    /// Non-secret original observation facts. The Provider validates their
+    /// Non-secret original observation facts. The Connector validates their
     /// exact generation, private type and agreement with observed_table before
     /// using them; these facts never authorize a metadata or storage request.
     pub const fn observed_source_facts(&self) -> &ConnectorProcessLocalPayload {
@@ -261,20 +261,20 @@ pub type ConnectorPreparedSourceReadFuture<'a> = futures::future::BoxFuture<
 
 /// Existing execution-time authors borrowed by one real split opening. This
 /// packet grants no new capacity or I/O authority and never crosses the wire.
-/// A Provider requires it for reads carrying prepared-source provenance.
+/// A Connector requires it for reads carrying prepared-source provenance.
 #[derive(Clone)]
 pub struct ConnectorReadSplitPreparation {
-    cpu: Arc<dyn crate::connector::ProviderMetadataCpuPort>,
+    cpu: Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
     original: crate::connector::ConnectorOriginalResultScope,
 }
 impl ConnectorReadSplitPreparation {
     pub fn new(
-        cpu: Arc<dyn crate::connector::ProviderMetadataCpuPort>,
+        cpu: Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
         original: crate::connector::ConnectorOriginalResultScope,
     ) -> Self {
         Self { cpu, original }
     }
-    pub fn cpu(&self) -> &Arc<dyn crate::connector::ProviderMetadataCpuPort> {
+    pub fn cpu(&self) -> &Arc<dyn crate::connector::ConnectorMetadataCpuPort> {
         &self.cpu
     }
     pub fn original(&self) -> &crate::connector::ConnectorOriginalResultScope {

@@ -118,7 +118,7 @@ pub fn enforced_protections(layout: WorkerMemoryLayout) -> [EnforcedProtection; 
             scope: ProtectionScope::QueryOnProcess,
             metered: MeteredMemory::QueryUserMemory,
             enforcement: ProtectionEnforcement::QueryGrowthCap,
-            bytes: layout.node_query_limit_bytes().get(),
+            bytes: layout.query_memory_limit_per_node_bytes().get(),
         },
     ]
 }
@@ -131,19 +131,19 @@ pub struct WorkerMemoryLayout {
     headroom_bytes: u64,
     cache_budget_bytes: u64,
     pool_capacity_bytes: u64,
-    node_query_limit_bytes: NonZeroU64,
+    query_memory_limit_per_node_bytes: NonZeroU64,
 }
 
 impl WorkerMemoryLayout {
     pub fn new(
         process_bound_bytes: u64,
         headroom_bytes: Option<u64>,
-        node_query_limit_bytes: Option<u64>,
+        query_memory_limit_per_node_bytes: Option<u64>,
     ) -> Result<Self, WorkerMemoryLayoutError> {
         Self::with_cache_budget(
             process_bound_bytes,
             headroom_bytes,
-            node_query_limit_bytes,
+            query_memory_limit_per_node_bytes,
             0,
         )
     }
@@ -153,14 +153,14 @@ impl WorkerMemoryLayout {
     pub fn with_cache_budget(
         process_bound_bytes: u64,
         headroom_bytes: Option<u64>,
-        node_query_limit_bytes: Option<u64>,
+        query_memory_limit_per_node_bytes: Option<u64>,
         cache_budget_bytes: u64,
     ) -> Result<Self, WorkerMemoryLayoutError> {
         // Trino defaults both values to 30% of its corresponding process bound.
         let default_bytes = || ((u128::from(process_bound_bytes) * 30) / 100) as u64;
         let headroom_bytes = headroom_bytes.unwrap_or_else(default_bytes);
-        let query_limit = node_query_limit_bytes.unwrap_or_else(default_bytes);
-        let node_query_limit_bytes =
+        let query_limit = query_memory_limit_per_node_bytes.unwrap_or_else(default_bytes);
+        let query_memory_limit_per_node_bytes =
             NonZeroU64::new(query_limit).ok_or(WorkerMemoryLayoutError::ZeroQueryLimit)?;
         let pool_capacity_bytes = process_bound_bytes
             .checked_sub(headroom_bytes)
@@ -170,14 +170,14 @@ impl WorkerMemoryLayout {
                 process_bound_bytes,
                 headroom_bytes,
                 cache_budget_bytes,
-                node_query_limit_bytes: query_limit,
+                query_memory_limit_per_node_bytes: query_limit,
             })?;
         Ok(Self {
             process_bound_bytes,
             headroom_bytes,
             cache_budget_bytes,
             pool_capacity_bytes,
-            node_query_limit_bytes,
+            query_memory_limit_per_node_bytes,
         })
     }
 
@@ -197,8 +197,8 @@ impl WorkerMemoryLayout {
         self.cache_budget_bytes
     }
 
-    pub const fn node_query_limit_bytes(self) -> NonZeroU64 {
-        self.node_query_limit_bytes
+    pub const fn query_memory_limit_per_node_bytes(self) -> NonZeroU64 {
+        self.query_memory_limit_per_node_bytes
     }
 }
 
@@ -209,7 +209,7 @@ pub enum WorkerMemoryLayoutError {
         process_bound_bytes: u64,
         headroom_bytes: u64,
         cache_budget_bytes: u64,
-        node_query_limit_bytes: u64,
+        query_memory_limit_per_node_bytes: u64,
     },
 }
 
@@ -223,10 +223,10 @@ impl fmt::Display for WorkerMemoryLayoutError {
                 process_bound_bytes,
                 headroom_bytes,
                 cache_budget_bytes,
-                node_query_limit_bytes,
+                query_memory_limit_per_node_bytes,
             } => write!(
                 formatter,
-                "Invalid memory configuration. The sum of max query memory per node ({node_query_limit_bytes} bytes), heap headroom ({headroom_bytes} bytes) and file cache budget ({cache_budget_bytes} bytes) cannot be larger than the available memory ({process_bound_bytes} bytes)",
+                "Invalid memory configuration. The sum of max query memory per node ({query_memory_limit_per_node_bytes} bytes), heap headroom ({headroom_bytes} bytes) and file cache budget ({cache_budget_bytes} bytes) cannot be larger than the available memory ({process_bound_bytes} bytes)",
             ),
         }
     }

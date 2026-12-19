@@ -461,7 +461,7 @@ fn installed_exact_unnest_preserves_whole_relation_and_nested_full_type() {
     let catalog = catalog();
     let original = [list(false)];
     let field = Arc::new(
-        Field::new("provider_child", DataType::Utf8, false).with_metadata(HashMap::from([(
+        Field::new("connector_child", DataType::Utf8, false).with_metadata(HashMap::from([(
             "provider.source".into(),
             "retained-é".into(),
         )])),

@@ -18,12 +18,12 @@
 use crate::exec::{
     chunk::{Chunk, typed_fixture},
     operators::{
-        ExchangeSourceFactory, compiled_expression::RuntimeKernelControl,
+        ExchangeOperatorFactory, compiled_expression::RuntimeKernelControl,
         compiled_multicast::RetainedMulticast,
     },
     pipeline::{
         binding::ExchangeBinding,
-        driver::{DriverState, PipelineDriver},
+        driver::{Driver, DriverState},
         driver_step::{DriverStep, WorkPages},
         input::RawInput,
         operator::{BlockedReason, OperatorLifecycle},
@@ -136,7 +136,7 @@ struct ExchangeCte {
     state: Arc<RuntimeState>,
     end_offset: u64,
     cte: Arc<RetainedMulticast>,
-    driver: PipelineDriver,
+    driver: Driver,
 }
 
 impl ExchangeCte {
@@ -227,7 +227,7 @@ impl ExchangeCte {
             expected_senders: 1,
             receiver_port: fixture.port.clone(),
         };
-        let mut source = ExchangeSourceFactory::new_compiled(receiver.node_id, binding)
+        let mut source = ExchangeOperatorFactory::new_compiled(receiver.node_id, binding)
             .with_output_policy(policy)
             .create(1, 0);
         source.prepare().unwrap();
@@ -238,7 +238,7 @@ impl ExchangeCte {
         append.prepare().unwrap();
         append.bind_runtime_state(&state).unwrap();
 
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             0,
             vec![
                 source,

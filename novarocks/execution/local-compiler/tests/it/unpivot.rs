@@ -18,14 +18,14 @@
 use crate::units::{PureUnitFixture, compiled_root, input_ordinal, kind};
 use arrow_array::{Array, ListArray, MapArray, StringArray, StructArray};
 use arrow_schema::{DataType, Field};
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::ExprKind;
 use novarocks_functions::{ConstantPool, PureEngineFunctionCatalog};
 use novarocks_local_compiler::testkit::trace::Trace;
 use novarocks_local_compiler::testkit::units::project;
 use novarocks_local_compiler::{
-    FragmentCompileError, compile_fragment, validate_fragment_providers,
+    FragmentCompileError, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{
     LocalOperatorId, LocalOperatorOrigin, ProgramChannelLayoutRole, ProgramChannelSite,
@@ -808,11 +808,11 @@ fn unpivot_full_compiler_preserves_each_original_control_prefix_and_ordinary_fai
     for invalid_dop in [false, true] {
         let invoke = |control: &dyn PureCompileControl| {
             if invalid_dop {
-                let providers =
-                    PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control)
+                let connectors =
+                    PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control)
                         .unwrap();
                 let validated =
-                    validate_fragment_providers(source.package.clone(), &providers, &Control)
+                    validate_fragment_connectors(source.package.clone(), &connectors, &Control)
                         .unwrap();
                 let mut options = novarocks_local_compiler::testkit::options();
                 options.pipeline_dop = NonZeroUsize::new(2).unwrap();

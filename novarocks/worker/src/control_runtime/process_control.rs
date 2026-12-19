@@ -47,8 +47,8 @@ use super::{
     establish_executors::{
         EstablishExecutorStartError, EstablishExecutorStartRefusal, EstablishExecutors,
     },
-    participation_host::{HostMetadataResources, ParticipationHostBinding},
-    participation_host_jobs::ParticipationHostJobs,
+    node_execution_host::{HostMetadataResources, NodeExecutionHostBinding},
+    node_execution_host_jobs::NodeExecutionHostJobs,
     service::{ServiceHostError, WorkerService},
 };
 use crate::{control_admission::AdmissionStorage, control_runtime_policy::StorageNeed};
@@ -66,7 +66,7 @@ use novarocks_control_runtime_core::{
     identity::{ActorId, Generation, InputId, ScopedWorkRef},
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_types::{ParticipationRef, TaskOperationId};
+use novarocks_execution_types::{NodeExecutionRef, TaskOperationId};
 use novarocks_worker_decisions::{
     control::{ControlCore, ControlInput},
     retention::MonotonicInstant,
@@ -182,7 +182,7 @@ pub(crate) struct ProcessControlResources {
     task_capacity: Option<super::task_capacity::TaskCapacitySignal>,
     // Addresses of the original R owners, never decisions or obligations.
     // Keys follow actual metadata handoff order, not request token order.
-    route_waiters: BTreeMap<ParticipationRef, BTreeMap<u64, InputId>>,
+    route_waiters: BTreeMap<NodeExecutionRef, BTreeMap<u64, InputId>>,
     ready_routes: ReadyRoutes,
     next_route_order: u64,
     // Original paid return-role addresses. Repeated occurrence InputIds are
@@ -233,7 +233,7 @@ impl std::fmt::Debug for ProcessBootstrapRefusal {
 }
 
 /// Service is constructed only after this same Control registration succeeds.
-/// Directory metadata follows actual admitted Participation objects. The host owns
+/// Directory metadata follows actual admitted NodeExecution objects. The host owns
 /// the original root outside the pure actor, so a
 /// failed Core cannot destroy or recreate its cleanup authority.
 #[must_use = "The actual process owner must drain before its resources can retire"]
@@ -515,7 +515,7 @@ impl ProcessControlOwner {
         &mut self,
         proof: &novarocks_control_runtime::actor_turn::ActorFailureProof,
         fact: super::control_internal::ControlLifecycleFact,
-        notice: super::participation_ready::ParticipationReadyNotice,
+        notice: super::node_execution_ready::NodeExecutionReadyNotice,
     ) -> Result<super::control_internal::ControlLifecycleReceipt, ControlInternalError> {
         if self.resources.teardown.internal_closed {
             return Err(ControlInternalError::Closed);
@@ -531,7 +531,7 @@ impl ProcessControlOwner {
     pub(crate) fn enqueue_host_removed(
         &mut self,
         original: &novarocks_control_runtime::obligation::WorkObligation,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Result<super::control_internal::ControlLifecycleReceipt, ControlInternalError> {
         if self.resources.teardown.internal_closed {
             return Err(ControlInternalError::Closed);
@@ -540,7 +540,7 @@ impl ProcessControlOwner {
             .internal
             .as_mut()
             .ok_or(ControlInternalError::NotEnabled)?
-            .enqueue_host_removed(original, participation)
+            .enqueue_host_removed(original, node_execution)
     }
     /// Store the actual request before any command capture. Ready's R bound
     /// is the single address bound; this map contains the original owners,
@@ -628,7 +628,7 @@ impl ProcessControlOwner {
     pub(crate) fn begin_establish_ingress(
         &mut self,
         input: InputId,
-        request: novarocks_execution_types::ParticipationCreationHeader,
+        request: novarocks_execution_types::NodeExecutionCreationHeader,
         payload: novarocks_worker_decisions::creation::PayloadId,
     ) -> Result<
         super::establish_ingress::EstablishIngressJob,
@@ -665,12 +665,12 @@ impl ProcessControlOwner {
             .ok_or(ControlRequestError::WrongRequest)?
             .begin_unsubmitted_withdrawal()
     }
-    /// Bind the original Root return without borrowing the Participation owner.
-    /// The caller prepared these same Jobs under its separate Participation cell.
+    /// Bind the original Root return without borrowing the NodeExecution owner.
+    /// The caller prepared these same Jobs under its separate NodeExecution cell.
     pub(crate) fn bind_materialization_return(
         &mut self,
         ticket: &EffectTicket<super::actors::WorkerAction>,
-        jobs: ParticipationHostJobs,
+        jobs: NodeExecutionHostJobs,
     ) -> Result<(), ControlRequestError> {
         let custody = self
             .resources
@@ -694,7 +694,7 @@ impl ProcessControlOwner {
         }
         result
     }
-    /// Borrow the elected original R only after the Participation issuer has
+    /// Borrow the elected original R only after the NodeExecution issuer has
     /// admitted its independent M call and all of its return positions.
     pub(crate) fn take_materialization_source(
         &self,
@@ -745,7 +745,7 @@ impl ProcessControlOwner {
         };
         custody.submit(command)
     }
-    /// Completing this metadata handoff never waits for a Participation response.
+    /// Completing this metadata handoff never waits for a NodeExecution response.
     /// A construction refusal after registration returns its retained partial
     /// to the live cleanup inventory and still releases this ordering lane.
     pub(crate) fn handoff_establish_route(
@@ -777,15 +777,15 @@ impl ProcessControlOwner {
         let Some(order) = self.resources.next_route_order.checked_add(1) else {
             std::process::abort();
         };
-        let participation = match custody.prepare_establish_route(&ticket, order) {
-            Ok(participation) => participation,
+        let node_execution = match custody.prepare_establish_route(&ticket, order) {
+            Ok(node_execution) => node_execution,
             Err(error) => return Err(ControlRouteHandoffRefusal::Rejected { error, ticket }),
         };
         self.resources.next_route_order = order;
         assert!(
             self.resources
                 .route_waiters
-                .entry(participation)
+                .entry(node_execution)
                 .or_default()
                 .insert(
                     order,
@@ -795,8 +795,8 @@ impl ProcessControlOwner {
         );
         // Always bind this pair's head, including when a newer R encounters
         // an actor that appeared after an older R had already been deferred.
-        if self.service.participation(participation).is_some() {
-            self.resources.ready_routes.mark(participation);
+        if self.service.node_execution(node_execution).is_some() {
+            self.resources.ready_routes.mark(node_execution);
             self.runtime()
                 .notify_host_actor(&self.registration)
                 .unwrap_or_else(|_| std::process::abort());
@@ -813,22 +813,22 @@ impl ProcessControlOwner {
         }
         Ok(())
     }
-    fn prepare_participation_route(
+    fn prepare_node_execution_route(
         &mut self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Result<Option<PreparedEstablishRoute>, ControlRequestError> {
         let Some((&order, &input)) = self
             .resources
             .route_waiters
-            .get(&participation)
+            .get(&node_execution)
             .and_then(|rows| rows.first_key_value())
         else {
-            self.resources.ready_routes.forget(participation);
+            self.resources.ready_routes.forget(node_execution);
             return Ok(None);
         };
-        let Some(address) = self.service.participation(participation) else {
-            // Await actual publication. No poller waits for a Participation mutex.
-            self.resources.ready_routes.forget(participation);
+        let Some(address) = self.service.node_execution(node_execution) else {
+            // Await actual publication. No poller waits for a NodeExecution mutex.
+            self.resources.ready_routes.forget(node_execution);
             return Ok(None);
         };
         let custody = self
@@ -836,7 +836,7 @@ impl ProcessControlOwner {
             .requests
             .get_mut(&input)
             .expect("route address retains its original R owner");
-        assert_eq!(custody.pending_route(), Some((participation, order)));
+        assert_eq!(custody.pending_route(), Some((node_execution, order)));
         let transfer = custody.prepare_pending_establish_route(
             address,
             &self.resources.metadata_resources[FAILURE].work,
@@ -852,14 +852,14 @@ impl ProcessControlOwner {
         let rows = self
             .resources
             .route_waiters
-            .get_mut(&participation)
+            .get_mut(&node_execution)
             .expect("original route address");
         rows.remove(&order);
         if rows.is_empty() {
-            self.resources.route_waiters.remove(&participation);
-            self.resources.ready_routes.forget(participation);
+            self.resources.route_waiters.remove(&node_execution);
+            self.resources.ready_routes.forget(node_execution);
         } else {
-            self.resources.ready_routes.mark(participation);
+            self.resources.ready_routes.mark(node_execution);
         }
         Ok(Some(transfer))
     }
@@ -868,20 +868,20 @@ impl ProcessControlOwner {
     pub(crate) fn take_ready_route_binding(
         &mut self,
     ) -> Result<Option<PreparedEstablishRoute>, ControlRequestError> {
-        let Some(participation) = self.resources.ready_routes.pop() else {
+        let Some(node_execution) = self.resources.ready_routes.pop() else {
             return Ok(None);
         };
-        self.prepare_participation_route(participation)
+        self.prepare_node_execution_route(node_execution)
     }
-    pub(crate) fn adopt_participation(
+    pub(crate) fn adopt_node_execution(
         &mut self,
         ticket: &EffectTicket<super::actors::WorkerAction>,
-        binding: ParticipationHostBinding,
+        binding: NodeExecutionHostBinding,
     ) -> Result<(), ServiceHostError> {
-        let participation = binding.core.identity();
-        self.service.adopt_participation(ticket, binding)?;
-        if self.resources.route_waiters.contains_key(&participation) {
-            self.resources.ready_routes.mark(participation);
+        let node_execution = binding.core.identity();
+        self.service.adopt_node_execution(ticket, binding)?;
+        if self.resources.route_waiters.contains_key(&node_execution) {
+            self.resources.ready_routes.mark(node_execution);
             self.runtime()
                 .notify_host_actor(&self.registration)
                 .unwrap_or_else(|_| std::process::abort());
@@ -914,16 +914,16 @@ impl ProcessControlOwner {
         if let Err(error) = custody.cancel_establish_route(&ticket) {
             return Err(ControlRouteHandoffRefusal::Rejected { error, ticket });
         }
-        if let Some((participation, order)) = pending {
+        if let Some((node_execution, order)) = pending {
             let rows = self
                 .resources
                 .route_waiters
-                .get_mut(&participation)
+                .get_mut(&node_execution)
                 .expect("cancel retains original route address");
             assert_eq!(rows.remove(&order), Some(input_id(request.token)));
             if rows.is_empty() {
-                self.resources.route_waiters.remove(&participation);
-                self.resources.ready_routes.forget(participation);
+                self.resources.route_waiters.remove(&node_execution);
+                self.resources.ready_routes.forget(node_execution);
             }
         }
         let completed = self
@@ -1138,12 +1138,12 @@ mod tests {
                 turn_budget: crate::control_runtime::actors::ControlActor::TURN_BUDGET,
                 max_step_work: crate::control_runtime::actors::ControlActor::BATCH_COST,
             },
-            // This bootstrap submits no request, ticket or Participation effect.
+            // This bootstrap submits no request, ticket or NodeExecution effect.
             // It cannot claim any such unpaid capability from these vectors.
             admission_storage: AdmissionStorage {
                 loading: Default::default(),
                 accepted: Default::default(),
-                participation: Default::default(),
+                node_execution: Default::default(),
             },
         }
     }
@@ -1490,7 +1490,7 @@ mod tests {
         use novarocks_control_runtime_core::identity::Tick;
         use novarocks_execution_types::{AbortCause, OperationOutcome};
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-        use novarocks_execution_types::{ParticipationRef, TaskOperationId};
+        use novarocks_execution_types::{NodeExecutionRef, TaskOperationId};
         use novarocks_worker_decisions::control::ControlInput;
 
         // Only the actual process and one external R own Work/storage.
@@ -1528,7 +1528,7 @@ mod tests {
             owner.control_completion_observed(reference).unwrap();
         }
         let mut advanced_expiry = None;
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(7101, 7102), AttemptId::new(1).unwrap()).unwrap(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             backend,
@@ -1550,7 +1550,7 @@ mod tests {
                 .submit_request(
                     input,
                     ControlInput::Abort {
-                        participation,
+                        node_execution,
                         cause: AbortCause::QueryFailed,
                     },
                 )
@@ -1627,7 +1627,7 @@ mod tests {
             owner.publish_request_reply(reply).unwrap();
             assert_eq!(owner.reap_ready_requests(1).unwrap(), 0);
             let delivery = external.try_take().unwrap();
-            let DirectoryDecision::Reply(ControlReplyBody::Participation(ack)) = delivery.body()
+            let DirectoryDecision::Reply(ControlReplyBody::NodeExecution(ack)) = delivery.body()
             else {
                 panic!("the original early abort has a typed acknowledgement")
             };
@@ -1636,11 +1636,11 @@ mod tests {
                 if ordinal == 1 {
                     OperationOutcome::Accepted
                 } else {
-                    OperationOutcome::ParticipationTerminalReceipt
+                    OperationOutcome::NodeExecutionTerminalReceipt
                 }
             );
             assert_eq!(ack.termination_cause, Some(AbortCause::QueryFailed));
-            assert_eq!(ack.receipt.participation(), participation);
+            assert_eq!(ack.receipt.node_execution(), node_execution);
             assert_eq!(
                 original.get_or_insert_with(|| ack.receipt.clone()),
                 &ack.receipt
@@ -1758,7 +1758,7 @@ mod tests {
     fn an_actual_control_core_panic_uses_the_process_policy_with_a_separately_paid_input() {
         use super::super::actors::{ControlMessage, WorkerMessage};
         use novarocks_control_runtime_core::{identity::Tick, mailbox::InputClass};
-        use novarocks_execution_types::ParticipationRef;
+        use novarocks_execution_types::NodeExecutionRef;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
         use novarocks_worker_decisions::control::ControlInput;
         use std::os::unix::process::ExitStatusExt;
@@ -1793,7 +1793,7 @@ mod tests {
                 .bind(WorkKind::Step)
                 .unwrap();
             request.start().unwrap();
-            let unknown = ParticipationRef::new(
+            let unknown = NodeExecutionRef::new(
                 QueryExecutionId::new(QueryId::new(9901, 9902), AttemptId::new(1).unwrap())
                     .unwrap(),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -1808,7 +1808,7 @@ mod tests {
                     // An impossible internal host report models a Core bug.
                     // It is not a supported I/O refusal or a query failure.
                     command: ControlInput::ExecutionRetired {
-                        participation: unknown,
+                        node_execution: unknown,
                         retirement: crate::control_runtime::request_endpoint::local_key(
                             generation().get(),
                         ),

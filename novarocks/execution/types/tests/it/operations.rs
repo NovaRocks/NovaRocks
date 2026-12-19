@@ -24,14 +24,14 @@ use novarocks_execution_types::task_execution::domain::{
     SplitSequence, TaskDomainKind,
 };
 use novarocks_execution_types::task_execution::identity::{
-    IdentityField, IdentityMismatch, ParticipationRef, TaskIdentity,
+    IdentityField, IdentityMismatch, NodeExecutionRef, TaskIdentity,
 };
 use novarocks_execution_types::task_execution::status::{AbortCause, CancelReason};
 use novarocks_execution_types::{
-    AbortParticipation, AdvanceParticipationDomain, CancelTask, CreateTask, CredentialUpdate,
-    FetchTaskDynamicFilters, GetFinalTaskInfo, OperationKind, ParticipationCreationHeader,
-    ParticipationDomainUpdate, ReleaseParticipation, RequestError, SplitAssignmentIntent,
-    TaskDomainUpdate, UpdateTask,
+    AbortNodeExecution, AdvanceNodeExecutionDomain, CancelTask, CreateTask, CredentialUpdate,
+    FetchTaskDynamicFilters, GetFinalTaskInfo, NodeExecutionCreationHeader,
+    NodeExecutionDomainUpdate, OperationKind, ReleaseNodeExecution, RequestError,
+    SplitAssignmentIntent, TaskDomainUpdate, UpdateTask,
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use std::num::NonZeroUsize;
@@ -112,27 +112,27 @@ fn a_create_request_takes_its_identity_from_its_required_descriptor() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
     let identity = task(1, backend);
-    let participation = ParticipationRef::new(execution(), coordinator, backend);
+    let node_execution = NodeExecutionRef::new(execution(), coordinator, backend);
 
     let request = CreateTask::try_new(
         novarocks_execution_types::testkit::task_operation_id(),
-        participation,
+        node_execution,
         descriptor(identity),
         Vec::new(),
     )
-    .expect("matching participation");
+    .expect("matching node execution");
     assert_eq!(request.identity(), identity);
-    assert_eq!(request.participation(), participation);
+    assert_eq!(request.node_execution(), node_execution);
     assert_eq!(request.envelope().kind(), OperationKind::CreateTask);
     assert_eq!(request.envelope().max_wait().get(), Duration::from_secs(15));
     assert!(request.initial_domains().is_empty());
 }
 
 #[test]
-fn a_create_request_rejects_a_participation_for_another_backend() {
+fn a_create_request_rejects_a_node_execution_for_another_backend() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let identity = task(1, backend);
-    let wrong = ParticipationRef::new(
+    let wrong = NodeExecutionRef::new(
         execution(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
@@ -145,7 +145,7 @@ fn a_create_request_rejects_a_participation_for_another_backend() {
             Vec::new()
         )
         .expect_err("mismatched backend must fail closed"),
-        RequestError::ParticipationMismatch(IdentityMismatch::new(IdentityField::BackendProcess))
+        RequestError::NodeExecutionMismatch(IdentityMismatch::new(IdentityField::BackendProcess))
     );
 }
 
@@ -220,43 +220,43 @@ fn a_split_intent_carries_neutral_tokens_and_a_codec_owned_payload() {
 }
 
 #[test]
-fn only_a_creation_header_may_create_a_participation() {
-    let participation = ParticipationRef::new(
+fn only_a_creation_header_may_create_a_node_execution() {
+    let node_execution = NodeExecutionRef::new(
         execution(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let header = ParticipationCreationHeader::new(
+    let header = NodeExecutionCreationHeader::new(
         novarocks_execution_types::testkit::task_operation_id(),
-        participation,
+        node_execution,
         content(),
         content(),
         content(),
         credential(),
         novarocks_execution_types::OperationIdentity::Background,
     );
-    let advance = AdvanceParticipationDomain::new(
+    let advance = AdvanceNodeExecutionDomain::new(
         novarocks_execution_types::testkit::task_operation_id(),
-        participation,
-        ParticipationDomainUpdate::SharedDynamicFilter {
+        node_execution,
+        NodeExecutionDomainUpdate::SharedDynamicFilter {
             version: DomainVersion::FIRST,
             payload: content(),
         },
     );
-    assert_eq!(header.participation(), participation);
-    assert_eq!(advance.participation(), participation);
+    assert_eq!(header.node_execution(), node_execution);
+    assert_eq!(advance.node_execution(), node_execution);
     assert_eq!(header.envelope().kind(), OperationKind::CreationHeader);
     assert_eq!(header.envelope().max_wait().get(), Duration::from_secs(15));
     assert_eq!(
         advance.envelope().kind(),
-        OperationKind::UpdateParticipation
+        OperationKind::UpdateNodeExecution
     );
     assert_eq!(advance.envelope().max_wait().get(), Duration::from_secs(5));
     assert_eq!(header.initial_credential().epoch(), CredentialEpoch::FIRST);
 }
 #[test]
 fn creation_header_identity_tracks_each_public_semantic_fact() {
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         execution(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
@@ -264,9 +264,9 @@ fn creation_header_identity_tracks_each_public_semantic_fact() {
     let operation = novarocks_execution_types::testkit::task_operation_id();
     let establish =
         |catalog, runtime_filter, query_options, credential_domain_id, credential_epoch, secret| {
-            ParticipationCreationHeader::new(
+            NodeExecutionCreationHeader::new(
                 operation,
-                participation,
+                node_execution,
                 content_with(catalog),
                 content_with(runtime_filter),
                 content_with(query_options),
@@ -359,9 +359,9 @@ fn creation_header_identity_tracks_each_public_semantic_fact() {
     );
     assert_eq!(baseline, same_facts_different_secret.semantic_identity());
 
-    let different_routing_identity = ParticipationCreationHeader::new(
+    let different_routing_identity = NodeExecutionCreationHeader::new(
         novarocks_execution_types::testkit::task_operation_id(),
-        ParticipationRef::new(
+        NodeExecutionRef::new(
             QueryExecutionId::new(
                 QueryId::new(8, 10),
                 AttemptId::new(2).expect("nonzero attempt"),
@@ -408,7 +408,7 @@ fn credential_material_never_appears_in_any_rendering() {
     assert!(rendered.contains("<redacted>"), "{rendered}");
     assert!(rendered.contains("epoch"), "{rendered}");
 
-    let domain = ParticipationDomainUpdate::Credential(credential());
+    let domain = NodeExecutionDomainUpdate::Credential(credential());
     let rendered = format!("{domain:?}");
     assert!(!rendered.contains(SECRET_SENTINEL), "{rendered}");
 
@@ -422,7 +422,7 @@ fn credential_material_never_appears_in_any_rendering() {
 fn the_remaining_requests_carry_their_own_kind_and_deadline() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let identity = task(1, backend);
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         execution(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         backend,
@@ -436,23 +436,23 @@ fn the_remaining_requests_carry_their_own_kind_and_deadline() {
     assert_eq!(cancel.envelope().kind(), OperationKind::CancelTask);
     assert_eq!(cancel.reason(), CancelReason::UpstreamNoLongerNeeded);
 
-    let abort = AbortParticipation::new(
+    let abort = AbortNodeExecution::new(
         novarocks_execution_types::testkit::task_operation_id(),
-        participation,
+        node_execution,
         AbortCause::Abandoned,
     );
-    assert_eq!(abort.envelope().kind(), OperationKind::AbortParticipation);
+    assert_eq!(abort.envelope().kind(), OperationKind::AbortNodeExecution);
     assert_eq!(abort.cause(), AbortCause::Abandoned);
 
-    let release = ReleaseParticipation::new(
+    let release = ReleaseNodeExecution::new(
         novarocks_execution_types::testkit::task_operation_id(),
-        participation,
+        node_execution,
     );
     assert_eq!(
         release.envelope().kind(),
-        OperationKind::ReleaseParticipation
+        OperationKind::ReleaseNodeExecution
     );
-    assert_eq!(release.participation(), participation);
+    assert_eq!(release.node_execution(), node_execution);
 
     let fetch = FetchTaskDynamicFilters::new(
         novarocks_execution_types::testkit::task_operation_id(),
@@ -522,13 +522,13 @@ fn remaining_wait_never_extends_the_original_budget() {
     for kind in [
         CreationHeader,
         CreateTask,
-        UpdateParticipation,
+        UpdateNodeExecution,
         UpdateTask,
-        AbortParticipation,
+        AbortNodeExecution,
         CancelTask,
-        ReleaseParticipation,
+        ReleaseNodeExecution,
         GetFinalTaskInfo,
-        GetFinalParticipationInfo,
+        GetFinalNodeExecutionInfo,
         FetchTaskDynamicFilters,
     ] {
         let expected = match kind {

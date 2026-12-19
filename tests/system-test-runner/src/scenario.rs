@@ -459,7 +459,7 @@ pub struct ScenarioContext {
 /// scenario. The evidence therefore belongs to the scenario artifact root,
 /// not the disposable runtime directory. Failure diagnostics come from the
 /// harness's redacted log collector; arbitrary error chains are deliberately
-/// not persisted because a provider error can carry credential material.
+/// not persisted because a connector error can carry credential material.
 #[derive(Debug, Serialize)]
 struct ScenarioEvidence<'a> {
     schema_version: u32,
@@ -516,7 +516,7 @@ pub struct ScenarioPhaseObservation {
     logical_read_ordinal: u64,
     attempt_ordinal: u64,
     capability_path: &'static str,
-    provider_call_sequence: u64,
+    connector_call_sequence: u64,
     outcome: &'static str,
     counters: BTreeMap<&'static str, u64>,
 }
@@ -733,7 +733,7 @@ impl ScenarioContext {
         logical_read_ordinal: u64,
         attempt_ordinal: u64,
         capability_path: &'static str,
-        provider_call_sequence: u64,
+        connector_call_sequence: u64,
         outcome: &'static str,
         counters: BTreeMap<&'static str, u64>,
     ) -> Result<()> {
@@ -756,7 +756,7 @@ impl ScenarioContext {
             logical_read_ordinal,
             attempt_ordinal,
             capability_path,
-            provider_call_sequence,
+            connector_call_sequence,
             outcome,
             counters,
         });

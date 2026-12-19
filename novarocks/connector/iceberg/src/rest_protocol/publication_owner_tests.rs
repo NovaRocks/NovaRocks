@@ -34,7 +34,7 @@ use novarocks_connector_api::connector::{
     ExternalMutationEffect, ExternalMutationFinalization,
 };
 use novarocks_connector_types::{
-    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorName, LocalConnectorBindingEpoch,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -85,11 +85,11 @@ impl Fixture {
     async fn commit(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
         crate::catalog::admission_test_support::publish_frozen(
             Arc::clone(&self.owner),
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("rest-publication-test").unwrap(),
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("rest-publication-test").unwrap(),
             },
-            ProviderBindingEpoch::from_bytes([66; 16]),
+            LocalConnectorBindingEpoch::from_bytes([66; 16]),
             request,
             CatalogOperation::AlterProperties,
             self.context.clone(),
@@ -104,7 +104,7 @@ impl Fixture {
             Arc::clone(&self.owner),
             request,
             operation_id,
-            ProviderBindingEpoch::from_bytes([66; 16]),
+            LocalConnectorBindingEpoch::from_bytes([66; 16]),
             self.context.clone(),
             self.binding.clone(),
         )

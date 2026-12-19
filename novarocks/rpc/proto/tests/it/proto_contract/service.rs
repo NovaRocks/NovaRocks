@@ -92,10 +92,10 @@ fn fetch_result_response_uses_pre_release_reset_tags() {
 }
 
 #[test]
-fn final_participation_info_is_a_separate_unary_method() {
-    use novarocks_proto::novarocks::get_final_participation_info_response::Result;
-    let request = novarocks::GetFinalParticipationInfoRequest {
-        participation: Some(Default::default()),
+fn final_node_execution_info_is_a_separate_unary_method() {
+    use novarocks_proto::novarocks::get_final_node_execution_info_response::Result;
+    let request = novarocks::GetFinalNodeExecutionInfoRequest {
+        node_execution: Some(Default::default()),
         max_wait_millis: 5000,
         response_max_bytes: 65536,
     };
@@ -107,13 +107,13 @@ fn final_participation_info_is_a_separate_unary_method() {
             3,
         ),
     ] {
-        let response = novarocks::GetFinalParticipationInfoResponse {
-            participation: request.participation.clone(),
+        let response = novarocks::GetFinalNodeExecutionInfoResponse {
+            node_execution: request.node_execution.clone(),
             result: Some(result),
         };
         assert_eq!(encoded_field_numbers(&response), [1, tag]);
         assert_eq!(
-            novarocks::GetFinalParticipationInfoResponse::decode(&*response.encode_to_vec())
+            novarocks::GetFinalNodeExecutionInfoResponse::decode(&*response.encode_to_vec())
                 .unwrap(),
             response
         );

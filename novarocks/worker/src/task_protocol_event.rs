@@ -21,15 +21,15 @@
 //! Worker only classifies the settled receipt or lifecycle fact once, so an
 //! adapter cannot accidentally reinterpret an idempotent replay as an apply.
 
-use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 
 use novarocks_execution_types::task_execution::operation::{OperationOutcome, ReleaseOutcome};
 use novarocks_execution_types::task_execution::status::TaskState;
-use novarocks_worker_decisions::participation::ParticipationAbortOrigin;
+use novarocks_worker_decisions::node_execution::NodeExecutionAbortOrigin;
 
-use crate::{CreateTaskOutcome, ParticipationOutcome, ReleaseParticipationOutcome};
+use crate::{CreateTaskOutcome, NodeExecutionOutcome, ReleaseNodeExecutionOutcome};
 
-/// The runtime-filter observation carried by an applied participation release.
+/// The runtime-filter observation carried by an applied node execution release.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeFilterSealObservation {
     Absent,
@@ -39,29 +39,29 @@ pub enum RuntimeFilterSealObservation {
 
 /// One accepted Worker fact for the independent development observation port.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ParticipationLifecycleEvent {
-    pub participation: ParticipationRef,
+pub struct NodeExecutionLifecycleEvent {
+    pub node_execution: NodeExecutionRef,
     pub close_epoch: u64,
-    pub fact: ParticipationLifecycleFact,
+    pub fact: NodeExecutionLifecycleFact,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ParticipationLifecycleFact {
+pub enum NodeExecutionLifecycleFact {
     LocalAbandoned,
-    AbortConverged(ParticipationAbortOrigin),
+    AbortConverged(NodeExecutionAbortOrigin),
 }
 
 /// One Worker-owned task-protocol fact for a process-local telemetry adapter.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TaskProtocolEvent {
-    ParticipationEstablishApplied {
-        participation: ParticipationRef,
+    NodeExecutionCreationHeaderApplied {
+        node_execution: NodeExecutionRef,
     },
-    ParticipationEstablishIdempotent {
-        participation: ParticipationRef,
+    NodeExecutionCreationHeaderIdempotent {
+        node_execution: NodeExecutionRef,
     },
-    ParticipationEstablishConflict {
-        participation: ParticipationRef,
+    NodeExecutionCreationHeaderConflict {
+        node_execution: NodeExecutionRef,
     },
 
     TaskCreateApplied {
@@ -70,37 +70,37 @@ pub enum TaskProtocolEvent {
     TaskCreateIdempotent {
         identity: TaskIdentity,
     },
-    ParticipationReleaseApplied {
-        participation: ParticipationRef,
+    NodeExecutionReleaseApplied {
+        node_execution: NodeExecutionRef,
     },
     RuntimeFiltersSealed {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         runtime_filter: RuntimeFilterSealObservation,
     },
     TaskTerminalRetained {
         identity: TaskIdentity,
         state: TaskState,
     },
-    ParticipationAbortApplied {
-        participation: ParticipationRef,
+    NodeExecutionAbortApplied {
+        node_execution: NodeExecutionRef,
     },
 }
 
 impl TaskProtocolEvent {
     /// Maps an establish receipt to its observable domain progression.
-    pub fn establish_participation(
-        participation: ParticipationRef,
-        receipt: &ParticipationOutcome,
+    pub fn establish_node_execution(
+        node_execution: NodeExecutionRef,
+        receipt: &NodeExecutionOutcome,
     ) -> Option<Self> {
         match receipt.outcome() {
             OperationOutcome::Accepted => {
-                Some(Self::ParticipationEstablishApplied { participation })
+                Some(Self::NodeExecutionCreationHeaderApplied { node_execution })
             }
             OperationOutcome::Idempotent => {
-                Some(Self::ParticipationEstablishIdempotent { participation })
+                Some(Self::NodeExecutionCreationHeaderIdempotent { node_execution })
             }
-            OperationOutcome::ParticipationConflict => {
-                Some(Self::ParticipationEstablishConflict { participation })
+            OperationOutcome::NodeExecutionConflict => {
+                Some(Self::NodeExecutionCreationHeaderConflict { node_execution })
             }
             _ => None,
         }
@@ -119,14 +119,14 @@ impl TaskProtocolEvent {
         }
     }
 
-    /// Records the one release that actually moved an active participation to release.
-    pub fn release_participation(
-        participation: ParticipationRef,
-        receipt: &ReleaseParticipationOutcome,
+    /// Records the one release that actually moved an active node execution to release.
+    pub fn release_node_execution(
+        node_execution: NodeExecutionRef,
+        receipt: &ReleaseNodeExecutionOutcome,
     ) -> Option<Self> {
         (receipt.outcome() == OperationOutcome::Accepted
             && receipt.acknowledgement().map(|ack| ack.release()) == Some(ReleaseOutcome::Released))
-        .then_some(Self::ParticipationReleaseApplied { participation })
+        .then_some(Self::NodeExecutionReleaseApplied { node_execution })
     }
 
     pub const fn task_terminal_retained(identity: TaskIdentity, state: TaskState) -> Self {
@@ -134,12 +134,12 @@ impl TaskProtocolEvent {
     }
 
     /// Maps an abort receipt to the one operation that delivered cancellation.
-    pub fn abort_participation(
-        participation: ParticipationRef,
-        receipt: &ParticipationOutcome,
+    pub fn abort_node_execution(
+        node_execution: NodeExecutionRef,
+        receipt: &NodeExecutionOutcome,
     ) -> Option<Self> {
         (receipt.outcome() == OperationOutcome::Accepted)
-            .then_some(Self::ParticipationAbortApplied { participation })
+            .then_some(Self::NodeExecutionAbortApplied { node_execution })
     }
 }
 
@@ -147,16 +147,16 @@ impl TaskProtocolEvent {
 mod tests {
     use super::TaskProtocolEvent;
     use crate::{
-        CreateTaskOutcome, OperationReceipt, ParticipationOutcome, ReleaseAcknowledgement,
-        ReleaseParticipationOutcome,
+        CreateTaskOutcome, NodeExecutionOutcome, OperationReceipt, ReleaseAcknowledgement,
+        ReleaseNodeExecutionOutcome,
     };
-    use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+    use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
     use novarocks_execution_types::task_execution::operation::{OperationOutcome, ReleaseOutcome};
-    use novarocks_execution_types::task_execution::transition::ParticipationState;
+    use novarocks_execution_types::task_execution::transition::NodeExecutionState;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
-    fn participation() -> ParticipationRef {
-        ParticipationRef::new(
+    fn node_execution() -> NodeExecutionRef {
+        NodeExecutionRef::new(
             QueryExecutionId::new(
                 QueryId::new(7, 11),
                 AttemptId::new(1).expect("attempt is nonzero"),
@@ -167,26 +167,26 @@ mod tests {
         )
     }
 
-    fn task(participation: ParticipationRef) -> TaskIdentity {
+    fn task(node_execution: NodeExecutionRef) -> TaskIdentity {
         TaskIdentity::new(
-            participation.query_execution_id(),
+            node_execution.query_execution_id(),
             StageId::new(1).expect("stage is nonzero"),
             TaskId::new(1).expect("task is nonzero"),
-            participation.worker_process_id(),
+            node_execution.worker_process_id(),
         )
     }
 
     #[test]
     fn only_domain_progressions_become_events() {
-        let participation = participation();
-        let establish: ParticipationOutcome = OperationReceipt::rejected(
+        let node_execution = node_execution();
+        let establish: NodeExecutionOutcome = OperationReceipt::rejected(
             novarocks_execution_types::testkit::task_operation_id(),
-            OperationOutcome::ParticipationConflict,
+            OperationOutcome::NodeExecutionConflict,
             "test",
         );
         assert!(matches!(
-            TaskProtocolEvent::establish_participation(participation, &establish),
-            Some(TaskProtocolEvent::ParticipationEstablishConflict { participation: actual }) if actual == participation
+            TaskProtocolEvent::establish_node_execution(node_execution, &establish),
+            Some(TaskProtocolEvent::NodeExecutionCreationHeaderConflict { node_execution: actual }) if actual == node_execution
         ));
 
         let create: CreateTaskOutcome = OperationReceipt::rejected(
@@ -195,37 +195,37 @@ mod tests {
             "test",
         );
         assert!(matches!(
-            TaskProtocolEvent::create_task(task(participation), &create),
+            TaskProtocolEvent::create_task(task(node_execution), &create),
             Some(TaskProtocolEvent::TaskCreateIdempotent { .. })
         ));
 
-        let rejected: ParticipationOutcome = OperationReceipt::rejected(
+        let rejected: NodeExecutionOutcome = OperationReceipt::rejected(
             novarocks_execution_types::testkit::task_operation_id(),
             OperationOutcome::InvalidStateOrRequest,
             "test",
         );
         assert_eq!(
-            TaskProtocolEvent::abort_participation(participation, &rejected),
+            TaskProtocolEvent::abort_node_execution(node_execution, &rejected),
             None
         );
     }
 
     #[test]
     fn release_event_requires_a_real_release() {
-        let participation = participation();
-        let receipt: ReleaseParticipationOutcome = OperationReceipt::acknowledged(
+        let node_execution = node_execution();
+        let receipt: ReleaseNodeExecutionOutcome = OperationReceipt::acknowledged(
             novarocks_execution_types::testkit::task_operation_id(),
             OperationOutcome::Accepted,
             ReleaseAcknowledgement::new(
-                participation,
+                node_execution,
                 ReleaseOutcome::Released,
-                ParticipationState::Releasing,
+                NodeExecutionState::Releasing,
                 None,
             ),
         );
         assert!(matches!(
-            TaskProtocolEvent::release_participation(participation, &receipt,),
-            Some(TaskProtocolEvent::ParticipationReleaseApplied { .. })
+            TaskProtocolEvent::release_node_execution(node_execution, &receipt,),
+            Some(TaskProtocolEvent::NodeExecutionReleaseApplied { .. })
         ));
     }
 }

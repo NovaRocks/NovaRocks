@@ -21,21 +21,21 @@
 //! the things tested against it - pairing, activation, dispatch - are about a
 //! plan that has actually been validated and paired with its capabilities.
 //! A statement over literal rows needs no outside fact, so the fixture needs no
-//! catalog, no provider and no statistics behind it.
+//! catalog, no connector and no statistics behind it.
 
 use std::sync::Arc;
 
 use arrow::datatypes::DataType;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadRelationKind,
+    ConnectorReadRelationPayload,
 };
 use novarocks_physical_plan::{
-    Distribution, ExactInputVersion, FragmentBuilder, FragmentId, FragmentSink, MetadataRelation,
+    ConnectorColumnReference, ConnectorReadOccurrenceId, ConnectorReadReference, Distribution,
+    ExactInputVersion, FragmentBuilder, FragmentId, FragmentSink, MetadataRelation,
     MetadataRelationKind, NodeKind, PhysicalProperties, PipelineDopDomain, PlanBuilder,
-    PlanVersionId, ProviderColumnReference, ProviderReadOccurrenceId, ProviderReadReference,
-    Relation, RelationField, RowMultiplicity, ValueOrigin, ValueType,
+    PlanVersionId, Relation, RelationField, RowMultiplicity, ValueOrigin, ValueType,
 };
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
@@ -110,7 +110,7 @@ pub(crate) fn completed_values_plan_blocking(version: [u8; 16]) -> CompletedPlan
     .expect("fixture thread")
 }
 
-/// A validated internal program with no client rows or provider reads.
+/// A validated internal program with no client rows or connector reads.
 pub(crate) fn completed_noop_plan(version: [u8; 16]) -> CompletedPlanWithAccess<()> {
     let mut fragment = FragmentBuilder::new(FragmentId::new(0));
     let root = fragment.reserve_node_id().expect("node id");
@@ -137,28 +137,22 @@ pub(crate) fn completed_noop_plan(version: [u8; 16]) -> CompletedPlanWithAccess<
     )
     .expect("validated program");
     CompletedPlanWithAccess::try_pair(candidate, FinalPlanRuntimeAccess::default())
-        .expect("no provider reads")
+        .expect("no connector reads")
 }
 
 /// A validated scan candidate for scan-work cover tests.
 pub(crate) fn completed_scan_candidate(version: [u8; 16]) -> CompletedPhysicalPlanCandidate {
-    let provider_id = ConnectorProviderId::parse("iceberg").expect("provider id");
-    let instance_id = ConnectorInstanceId::parse("fixture").expect("instance id");
-    let catalog = CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([3; 32]));
-    let binding = ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: provider_id.clone(),
-            instance_id,
-        },
-        catalog.clone(),
-    );
+    let connector_name = ConnectorName::parse("iceberg").expect("connector name");
+    let catalog_name = CatalogName::parse("fixture").expect("catalog name");
+    let catalog = CatalogHandle::new(catalog_name.clone(), CatalogVersion::from_bytes([3; 32]));
+    let binding = ConnectorReadBinding::new(catalog.clone(), connector_name.clone());
     let encoded = |category, byte| {
         ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(provider_id.clone(), catalog.clone(), category),
+            ConnectorEnvelopeHeader::new(connector_name.clone(), catalog.clone(), category),
             vec![byte].into(),
         )
     };
-    let field = ProviderColumnReference {
+    let field = ConnectorColumnReference {
         column_payload: encoded(ConnectorCodecCategory::ReadColumn, 33),
     };
     let properties = PhysicalProperties {
@@ -168,7 +162,7 @@ pub(crate) fn completed_scan_candidate(version: [u8; 16]) -> CompletedPhysicalPl
     };
     let relation = Relation::Metadata(MetadataRelation {
         kind: MetadataRelationKind::try_new("iceberg.manifest.entries").expect("relation kind"),
-        read: ProviderReadReference {
+        read: ConnectorReadReference {
             binding,
             input_version: ExactInputVersion::try_new(vec![9]).expect("input version"),
             relation: ConnectorReadRelationPayload::new(
@@ -191,7 +185,7 @@ pub(crate) fn completed_scan_candidate(version: [u8; 16]) -> CompletedPhysicalPl
     let value = fragment
         .add_value(
             ValueType::new(DataType::Int64, false),
-            ValueOrigin::ProviderField {
+            ValueOrigin::ConnectorField {
                 scan_node: root,
                 field: field.clone(),
             },
@@ -201,9 +195,9 @@ pub(crate) fn completed_scan_candidate(version: [u8; 16]) -> CompletedPhysicalPl
         .add_scan(
             root,
             NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(relation),
-                provider_outputs: Box::from([(field, value)]),
+                connector_outputs: Box::from([(field, value)]),
                 residuals: Box::default(),
             },
             Box::from([value]),

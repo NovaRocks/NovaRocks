@@ -22,7 +22,7 @@ fn limit_size() -> usize {
     size::apply_response_limit_size(NonZeroU64::new(64 * 1024 * 1024).unwrap())
 }
 fn header_batch(
-    header: novarocks::ParticipationCreationHeader,
+    header: novarocks::NodeExecutionCreationHeader,
 ) -> novarocks::ApplyTaskOperationsRequest {
     encode_creation_batch(
         header,
@@ -40,7 +40,7 @@ use novarocks_execution_types::task_execution::{
         ExchangeEdgeId, PlanNodeId, SplitOffer,
     },
     operation::{
-        CredentialUpdate, ParticipationDomainUpdate, SplitAssignmentIntent, TaskDomainUpdate,
+        CredentialUpdate, NodeExecutionDomainUpdate, SplitAssignmentIntent, TaskDomainUpdate,
     },
     status::{AbortCause, CancelReason},
 };
@@ -48,10 +48,10 @@ use novarocks_execution_types::{StageId, TaskId};
 use novarocks_proto::{catalog, filter};
 use std::time::Duration;
 
-fn pair(bound: u32) -> (ParticipationRef, TaskIdentity) {
-    let (participation, task) = super::super::observation_test_identity();
+fn pair(bound: u32) -> (NodeExecutionRef, TaskIdentity) {
+    let (node_execution, task) = super::super::observation_test_identity();
     (
-        participation,
+        node_execution,
         TaskIdentity::new(
             task.query_execution_id(),
             StageId::new(bound).unwrap(),
@@ -77,8 +77,8 @@ fn control(invoice: size::SizeResult, actual: novarocks::TaskOperation) {
         batch.encoded_len() - limit_size()
     );
 }
-fn catalog(width: usize) -> catalog::ParticipationCatalogAssignment {
-    use catalog::participation_catalog_assignment::Mode;
+fn catalog(width: usize) -> catalog::NodeExecutionCatalogAssignment {
+    use catalog::node_execution_catalog_assignment::Mode;
     let handles = (width != 0)
         .then(|| catalog::CatalogHandle {
             catalog_name: "c".repeat(width),
@@ -86,7 +86,7 @@ fn catalog(width: usize) -> catalog::ParticipationCatalogAssignment {
         })
         .into_iter()
         .collect();
-    catalog::ParticipationCatalogAssignment {
+    catalog::NodeExecutionCatalogAssignment {
         mode: Some(Mode::StaticHandles(catalog::CatalogHandles { handles })),
     }
 }
@@ -101,7 +101,7 @@ fn descriptor(epoch: u64, width: usize) -> novarocks::CredentialLeaseDescriptor 
         CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider,
     };
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageAccessDomainId,
+        CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId,
         StorageCredentialScopePrefix,
     };
     // Same original typed descriptor factory as domain.rs::descriptor_for.
@@ -110,7 +110,7 @@ fn descriptor(epoch: u64, width: usize) -> novarocks::CredentialLeaseDescriptor 
             CredentialLeaseId::try_from_bytes([1; 16]).unwrap(),
             epoch,
             CatalogHandle::new(
-                ConnectorInstanceId::parse("warehouse").unwrap(),
+                CatalogName::parse("warehouse").unwrap(),
                 CatalogVersion::from_bytes([7; 32]),
             ),
             CredentialLeaseProvider::S3,
@@ -145,16 +145,16 @@ fn credential(value: u64, nonempty: bool) -> CredentialUpdate {
     )
 }
 fn header_request(
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     catalog: Arc<dyn CodecOwnedContent>,
     filter: Arc<dyn CodecOwnedContent>,
     options: Arc<dyn CodecOwnedContent>,
     credential: CredentialUpdate,
     wait: u64,
-) -> ParticipationCreationHeader {
-    ParticipationCreationHeader::new(
+) -> NodeExecutionCreationHeader {
+    NodeExecutionCreationHeader::new(
         novarocks_execution_types::testkit::task_operation_id(),
-        participation,
+        node_execution,
         catalog,
         filter,
         options,
@@ -164,11 +164,11 @@ fn header_request(
     .with_max_wait(MaxWait::new(Duration::from_millis(wait)).unwrap())
 }
 fn encoded_header(
-    value: &ParticipationCreationHeader,
+    value: &NodeExecutionCreationHeader,
     now: Instant,
-) -> novarocks::ParticipationCreationHeader {
+) -> novarocks::NodeExecutionCreationHeader {
     let catalog =
-        stored_message::<catalog::ParticipationCatalogAssignment>(value.catalog_binding().as_ref())
+        stored_message::<catalog::NodeExecutionCatalogAssignment>(value.catalog_binding().as_ref())
             .unwrap();
     let filter = stored_message::<novarocks::RuntimeFilterContribution>(
         value.initial_runtime_filter().as_ref(),
@@ -182,7 +182,7 @@ fn encoded_header(
         value,
         catalog,
         filter,
-        novarocks::ParticipationCredentialDomain {
+        novarocks::NodeExecutionCredentialDomain {
             credential_domain_id: value.initial_credential().credential_domain_id().get(),
             epoch: value.initial_credential().epoch().get(),
             descriptors: material.descriptors().to_vec(),
@@ -196,7 +196,7 @@ fn encoded_header(
 fn header_projects_the_same_deadline_bytes_at_the_same_send_time() {
     use crate::ProtocolErrorKind;
 
-    let (participation, _) = pair(1);
+    let (node_execution, _) = pair(1);
     let sent_at = Instant::now() + Duration::from_secs(1);
     let received_at = sent_at + Duration::from_secs(11);
     let path = FieldPath::root("batch");
@@ -217,7 +217,7 @@ fn header_projects_the_same_deadline_bytes_at_the_same_send_time() {
     ];
     for (limit, deadline, remaining_ms) in cases {
         let request = header_request(
-            participation,
+            node_execution,
             Arc::new(WireContent::new(MANAGED_CATALOG_DOMAIN_TAG, catalog(0))),
             Arc::new(WireContent::new(
                 CREATION_HEADER_FILTER_DOMAIN_TAG,
@@ -282,14 +282,14 @@ fn header_projects_the_same_deadline_bytes_at_the_same_send_time() {
 #[test]
 fn header_matches_wire_at_scalar_and_nested_length_boundaries() {
     for width in [0usize, 1, 127, 128, 16383, 16384] {
-        let (participation, _) = pair(1);
+        let (node_execution, _) = pair(1);
         let options = novarocks::QueryOptions {
-            node_query_memory_limit_bytes: Some(width as i64),
+            query_memory_limit_per_node_bytes: Some(width as i64),
             pipeline_dop: if width == 0 { 0 } else { 128 },
             ..Default::default()
         };
         let value = header_request(
-            participation,
+            node_execution,
             Arc::new(WireContent::new(MANAGED_CATALOG_DOMAIN_TAG, catalog(width))),
             Arc::new(WireContent::new(
                 CREATION_HEADER_FILTER_DOMAIN_TAG,
@@ -311,7 +311,7 @@ fn header_matches_wire_at_scalar_and_nested_length_boundaries() {
 
 #[test]
 fn managed_catalog_assignments_have_exact_header_and_advance_wire_sizes() {
-    use catalog::participation_catalog_assignment::Mode;
+    use catalog::node_execution_catalog_assignment::Mode;
     use novarocks_execution_types::CatalogManagementMode;
 
     let handles = catalog::CatalogHandles {
@@ -326,7 +326,7 @@ fn managed_catalog_assignments_have_exact_header_and_advance_wire_sizes() {
     };
     let definition = catalog::DevelopmentCatalogDefinition {
         handle: Some(handles.handles[0].clone()),
-        provider_id: "iceberg".into(),
+        connector_name: "iceberg".into(),
         config_format_version: 1,
         execution_properties: vec![
             property("iceberg.catalog.type", "rest"),
@@ -350,12 +350,12 @@ fn managed_catalog_assignments_have_exact_header_and_advance_wire_sizes() {
             CatalogManagementMode::DevMemory,
         ),
     ] {
-        let (participation, _) = pair(1);
-        let catalog = catalog::ParticipationCatalogAssignment { mode: Some(mode) };
+        let (node_execution, _) = pair(1);
+        let catalog = catalog::NodeExecutionCatalogAssignment { mode: Some(mode) };
         let content: Arc<dyn CodecOwnedContent> =
             Arc::new(WireContent::new(MANAGED_CATALOG_DOMAIN_TAG, catalog));
         let value = header_request(
-            participation,
+            node_execution,
             Arc::clone(&content),
             Arc::new(WireContent::new(
                 CREATION_HEADER_FILTER_DOMAIN_TAG,
@@ -378,39 +378,39 @@ fn managed_catalog_assignments_have_exact_header_and_advance_wire_sizes() {
             header_batch(actual).encoded_len() - limit_size()
         );
 
-        let domain = ParticipationDomainUpdate::CatalogBinding {
+        let domain = NodeExecutionDomainUpdate::CatalogBinding {
             version: DomainVersion::new(1).unwrap(),
             payload: Arc::clone(&content),
         };
         let wire =
-            crate::domain::encode_neutral_participation_domain(&domain, FieldPath::root("domain"))
+            crate::domain::encode_neutral_node_execution_domain(&domain, FieldPath::root("domain"))
                 .unwrap();
         let decoded =
-            crate::domain::decode_participation_domain(&wire, FieldPath::root("domain")).unwrap();
-        let ParticipationDomainUpdate::CatalogBinding { payload, .. } = decoded.as_neutral() else {
+            crate::domain::decode_node_execution_domain(&wire, FieldPath::root("domain")).unwrap();
+        let NodeExecutionDomainUpdate::CatalogBinding { payload, .. } = decoded.as_neutral() else {
             panic!("catalog Advance must retain its original domain");
         };
         assert_eq!(content.fingerprint(), payload.fingerprint());
         assert_eq!(
             wire.encoded_len(),
-            size::participation_domain(&domain).unwrap()
+            size::node_execution_domain(&domain).unwrap()
         );
-        let advance = AdvanceParticipationDomain::new(
+        let advance = AdvanceNodeExecutionDomain::new(
             novarocks_execution_types::testkit::task_operation_id(),
-            participation,
+            node_execution,
             domain,
         );
         ordinary(
             size::advance(&advance),
-            encode_advance_participation_domain(&advance, wire),
+            encode_advance_node_execution_domain(&advance, wire),
         );
     }
 }
 
 #[test]
 fn catalog_wire_rejects_absent_carriers_and_bad_dev_replay_without_value_details() {
-    use crate::catalog::ParticipationCatalogAssignment;
-    use catalog::participation_catalog_assignment::Mode;
+    use crate::catalog::NodeExecutionCatalogAssignment;
+    use catalog::node_execution_catalog_assignment::Mode;
     let path = FieldPath::root("catalog");
     assert!(decode_catalog_assignment(None, path.clone()).is_err());
     let handle = catalog::CatalogHandle {
@@ -418,14 +418,14 @@ fn catalog_wire_rejects_absent_carriers_and_bad_dev_replay_without_value_details
         version: vec![1; 32],
     };
     let dev = |handle: catalog::CatalogHandle, supplied: catalog::CatalogHandle, value: &str| {
-        catalog::ParticipationCatalogAssignment {
+        catalog::NodeExecutionCatalogAssignment {
             mode: Some(Mode::DevMemory(catalog::DevelopmentCatalogAssignment {
                 required_handles: Some(catalog::CatalogHandles {
                     handles: vec![handle],
                 }),
                 definitions: vec![catalog::DevelopmentCatalogDefinition {
                     handle: Some(supplied),
-                    provider_id: "iceberg".into(),
+                    connector_name: "iceberg".into(),
                     config_format_version: 1,
                     execution_properties: vec![
                         catalog::CatalogProperty {
@@ -444,7 +444,7 @@ fn catalog_wire_rejects_absent_carriers_and_bad_dev_replay_without_value_details
     let mut wrong = handle.clone();
     wrong.version.fill(2);
     assert!(
-        ParticipationCatalogAssignment::from_proto(
+        NodeExecutionCatalogAssignment::from_proto(
             &dev(handle.clone(), wrong, "http://catalog.example"),
             path.clone()
         )
@@ -452,50 +452,50 @@ fn catalog_wire_rejects_absent_carriers_and_bad_dev_replay_without_value_details
     );
     let forbidden = "http://user:secret-marker@catalog.example";
     let error =
-        ParticipationCatalogAssignment::from_proto(&dev(handle.clone(), handle, forbidden), path)
+        NodeExecutionCatalogAssignment::from_proto(&dev(handle.clone(), handle, forbidden), path)
             .unwrap_err();
     assert!(!error.to_string().contains("secret-marker"));
 }
 
 #[test]
-fn all_three_participation_domain_advances_match_their_original_codec() {
+fn all_three_node_execution_domain_advances_match_their_original_codec() {
     for value in [1u64, 127, 128, 16383, 16384] {
-        let (participation, _) = pair(1);
+        let (node_execution, _) = pair(1);
         let domains = [
-            ParticipationDomainUpdate::CatalogBinding {
+            NodeExecutionDomainUpdate::CatalogBinding {
                 version: DomainVersion::new(value).unwrap(),
                 payload: Arc::new(WireContent::new(
                     b"size.catalog",
                     catalog(if value == 1 { 0 } else { value as usize }),
                 )),
             },
-            ParticipationDomainUpdate::SharedDynamicFilter {
+            NodeExecutionDomainUpdate::SharedDynamicFilter {
                 version: DomainVersion::new(value).unwrap(),
                 payload: Arc::new(WireContent::new(
                     b"size.filter",
                     contribution(if value == 1 { 0 } else { value as u32 }),
                 )),
             },
-            ParticipationDomainUpdate::Credential(credential(value, value != 1)),
+            NodeExecutionDomainUpdate::Credential(credential(value, value != 1)),
         ];
         for domain in domains {
-            let wire = crate::domain::encode_neutral_participation_domain(
+            let wire = crate::domain::encode_neutral_node_execution_domain(
                 &domain,
                 FieldPath::root("domain"),
             )
             .unwrap();
             assert_eq!(
-                size::participation_domain(&domain).unwrap(),
+                size::node_execution_domain(&domain).unwrap(),
                 wire.encoded_len()
             );
-            let request = AdvanceParticipationDomain::new(
+            let request = AdvanceNodeExecutionDomain::new(
                 novarocks_execution_types::testkit::task_operation_id(),
-                participation,
+                node_execution,
                 domain,
             );
             ordinary(
                 size::advance(&request),
-                encode_advance_participation_domain(&request, wire),
+                encode_advance_node_execution_domain(&request, wire),
             );
         }
     }
@@ -661,7 +661,7 @@ fn update_all_four_domains_and_control_close_match_original_projection() {
 #[test]
 fn cancel_abort_release_match_both_real_method_codecs() {
     for bound in [1u32, 127, 128, 16383, 16384] {
-        let (participation, identity) = pair(bound);
+        let (node_execution, identity) = pair(bound);
         let cancel = CancelTask::new(
             novarocks_execution_types::testkit::task_operation_id(),
             identity,
@@ -674,25 +674,28 @@ fn cancel_abort_release_match_both_real_method_codecs() {
             AbortCause::Abandoned,
             AbortCause::PeerTaskFailed,
         ] {
-            let abort = AbortParticipation::new(
+            let abort = AbortNodeExecution::new(
                 novarocks_execution_types::testkit::task_operation_id(),
-                participation,
+                node_execution,
                 cause,
             );
-            ordinary(size::abort(abort, false), encode_abort_participation(abort));
-            control(size::abort(abort, true), encode_abort_participation(abort));
+            ordinary(
+                size::abort(abort, false),
+                encode_abort_node_execution(abort),
+            );
+            control(size::abort(abort, true), encode_abort_node_execution(abort));
         }
-        let release = ReleaseParticipation::new(
+        let release = ReleaseNodeExecution::new(
             novarocks_execution_types::testkit::task_operation_id(),
-            participation,
+            node_execution,
         );
         ordinary(
             size::release(release, false),
-            encode_release_participation(release),
+            encode_release_node_execution(release),
         );
         control(
             size::release(release, true),
-            encode_release_participation(release),
+            encode_release_node_execution(release),
         );
     }
 }
@@ -741,34 +744,34 @@ impl novarocks_execution_types::task_execution::domain::ConfidentialContent for 
 #[test]
 fn a_numeric_length_or_foreign_type_is_not_a_codec_produced_source() {
     let foreign: Arc<dyn CodecOwnedContent> = Arc::new(ForeignContent);
-    let (participation, _) = pair(1);
+    let (node_execution, _) = pair(1);
     let bad_credential = CredentialUpdate::new(
         CredentialDomainId::new(1),
         CredentialEpoch::FIRST,
         Arc::new(ForeignCredential),
     );
     for domain in [
-        ParticipationDomainUpdate::CatalogBinding {
+        NodeExecutionDomainUpdate::CatalogBinding {
             version: DomainVersion::FIRST,
             payload: foreign.clone(),
         },
-        ParticipationDomainUpdate::SharedDynamicFilter {
+        NodeExecutionDomainUpdate::SharedDynamicFilter {
             version: DomainVersion::FIRST,
             payload: foreign.clone(),
         },
-        ParticipationDomainUpdate::Credential(bad_credential.clone()),
+        NodeExecutionDomainUpdate::Credential(bad_credential.clone()),
     ] {
         assert_eq!(
-            size::participation_domain(&domain),
+            size::node_execution_domain(&domain),
             Err(size::WireSizeError::NotCodecProduced)
         );
         assert!(
-            crate::domain::encode_neutral_participation_domain(&domain, FieldPath::root("domain"))
+            crate::domain::encode_neutral_node_execution_domain(&domain, FieldPath::root("domain"))
                 .is_err()
         );
-        let advance = AdvanceParticipationDomain::new(
+        let advance = AdvanceNodeExecutionDomain::new(
             novarocks_execution_types::testkit::task_operation_id(),
-            participation,
+            node_execution,
             domain,
         );
         assert_eq!(
@@ -807,7 +810,7 @@ fn a_numeric_length_or_foreign_type_is_not_a_codec_produced_source() {
     ));
     let values = [
         header_request(
-            participation,
+            node_execution,
             foreign.clone(),
             good_filter.clone(),
             good_options.clone(),
@@ -815,7 +818,7 @@ fn a_numeric_length_or_foreign_type_is_not_a_codec_produced_source() {
             1,
         ),
         header_request(
-            participation,
+            node_execution,
             good_catalog.clone(),
             foreign.clone(),
             good_options.clone(),
@@ -823,7 +826,7 @@ fn a_numeric_length_or_foreign_type_is_not_a_codec_produced_source() {
             1,
         ),
         header_request(
-            participation,
+            node_execution,
             good_catalog.clone(),
             good_filter.clone(),
             foreign.clone(),
@@ -831,7 +834,7 @@ fn a_numeric_length_or_foreign_type_is_not_a_codec_produced_source() {
             1,
         ),
         header_request(
-            participation,
+            node_execution,
             good_catalog,
             good_filter,
             good_options,
@@ -860,13 +863,13 @@ fn a_numeric_length_or_foreign_type_is_not_a_codec_produced_source() {
 #[test]
 fn header_identity_is_mandatory_canonical_and_fully_invoiced() {
     use crate::ProtocolErrorKind;
-    use novarocks::participation_creation_header::Identity;
-    let (participation, _) = pair(1);
+    use novarocks::node_execution_creation_header::Identity;
+    let (node_execution, _) = pair(1);
     let now = Instant::now();
     let build = |identity| {
-        ParticipationCreationHeader::new(
+        NodeExecutionCreationHeader::new(
             novarocks_execution_types::testkit::task_operation_id(),
-            participation,
+            node_execution,
             Arc::new(WireContent::new(MANAGED_CATALOG_DOMAIN_TAG, catalog(0))),
             Arc::new(WireContent::new(
                 CREATION_HEADER_FILTER_DOMAIN_TAG,
@@ -938,13 +941,13 @@ fn header_identity_is_mandatory_canonical_and_fully_invoiced() {
             (None, ProtocolErrorKind::MissingField),
             (
                 Some(Identity::Statement(
-                    novarocks::ParticipationStatementIdentity::default(),
+                    novarocks::NodeExecutionStatementIdentity::default(),
                 )),
                 ProtocolErrorKind::InvalidValue,
             ),
             (
                 Some(Identity::Statement(
-                    novarocks::ParticipationStatementIdentity {
+                    novarocks::NodeExecutionStatementIdentity {
                         user: "alice".into(),
                         groups: vec![String::new()],
                     },

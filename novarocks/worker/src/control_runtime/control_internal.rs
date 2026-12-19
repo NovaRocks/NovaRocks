@@ -16,7 +16,7 @@
 // under the License.
 
 //! One original internal input serializes coalesced control hints and original
-//! failed-Participation lifecycle facts. No Participation prepays Work for this source.
+//! failed-NodeExecution lifecycle facts. No NodeExecution prepays Work for this source.
 
 mod lifecycle;
 pub(crate) use lifecycle::{
@@ -26,10 +26,10 @@ use lifecycle::{InFlightLifecycle, PendingLifecycle};
 
 use super::{
     actors::{ControlMessage, WorkerActor, WorkerMessage},
-    participation_ready::ParticipationReadyNotice,
+    node_execution_ready::NodeExecutionReadyNotice,
     process_control::ProcessControlOwner,
 };
-use crate::control_runtime::participation_lifecycle::ParticipationRetirementIdentity;
+use crate::control_runtime::node_execution_lifecycle::NodeExecutionRetirementIdentity;
 use crate::control_runtime_policy::StorageNeed;
 use novarocks_control_runtime::{
     actor_turn::{
@@ -264,7 +264,7 @@ impl ControlInternal {
         &mut self,
         proof: &ActorFailureProof,
         fact: ControlLifecycleFact,
-        notice: ParticipationReadyNotice,
+        notice: NodeExecutionReadyNotice,
     ) -> Result<ControlLifecycleReceipt, ControlInternalError> {
         if self.input_closed || self.body_exited {
             return Err(ControlInternalError::Closed);
@@ -285,12 +285,12 @@ impl ControlInternal {
             || proof.registration().actor() == self.actor
             || !proof.registration().retained_in_process(self.work.scope())
             || !notice.matches_registration(&self.runtime, proof.registration())
-            || notice.participation() != fact.participation()
+            || notice.node_execution() != fact.node_execution()
             || !retirement.is_valid()
         {
             return Err(ControlInternalError::WrongOwner);
         }
-        if let ParticipationRetirementIdentity::OwnerFailure {
+        if let NodeExecutionRetirementIdentity::OwnerFailure {
             actor,
             initial_epoch,
             failed_epoch,
@@ -318,7 +318,7 @@ impl ControlInternal {
     pub(crate) fn enqueue_host_removed(
         &mut self,
         original: &WorkObligation,
-        participation: novarocks_execution_types::ParticipationRef,
+        node_execution: novarocks_execution_types::NodeExecutionRef,
     ) -> Result<ControlLifecycleReceipt, ControlInternalError> {
         if self.input_closed || self.body_exited {
             return Err(ControlInternalError::Closed);
@@ -333,7 +333,7 @@ impl ControlInternal {
             .validate_work_author(&self.registration, original)
             .map_err(ControlInternalError::ActorTurn)?;
         let fact = ControlLifecycleFact::HostRemoved {
-            participation,
+            node_execution,
             subject: original.reference(),
         };
         // Notify before transferring the single neutral fact. A refused wake

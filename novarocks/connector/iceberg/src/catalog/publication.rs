@@ -321,41 +321,41 @@ mod tests {
     }
 }
 
-/// Bound once by the provider materializer before a generation is exposed.
+/// Bound once by the connector materializer before a generation is exposed.
 /// A caller's epoch is never authority to relabel an existing client/session.
 #[derive(Debug, Default)]
 pub(crate) struct PublicationGeneration(
-    std::sync::OnceLock<novarocks_connector_types::ProviderBindingEpoch>,
+    std::sync::OnceLock<novarocks_connector_types::LocalConnectorBindingEpoch>,
 );
 impl PublicationGeneration {
     pub(crate) fn bind(
         &self,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     ) -> Result<(), novarocks_connector_types::ConnectorError> {
         let bound = self.0.get_or_init(|| generation);
         self.validate(*bound, generation)
     }
     fn validate(
         &self,
-        bound: novarocks_connector_types::ProviderBindingEpoch,
-        actual: novarocks_connector_types::ProviderBindingEpoch,
+        bound: novarocks_connector_types::LocalConnectorBindingEpoch,
+        actual: novarocks_connector_types::LocalConnectorBindingEpoch,
     ) -> Result<(), novarocks_connector_types::ConnectorError> {
         if bound != actual {
             return Err(novarocks_connector_types::ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
-                "Publication client belongs to another provider generation",
+                "Publication client belongs to another connector generation",
             ));
         }
         Ok(())
     }
     pub(crate) fn require(
         &self,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     ) -> Result<(), novarocks_connector_types::ConnectorError> {
         let bound = self.0.get().ok_or_else(|| {
             novarocks_connector_types::ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
-                "Publication client has no materialized provider generation",
+                "Publication client has no materialized connector generation",
             )
         })?;
         self.validate(*bound, generation)

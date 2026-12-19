@@ -293,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn router_binds_provider_and_summary_to_their_exact_frozen_edges() {
+    fn router_binds_connector_and_summary_to_their_exact_frozen_edges() {
         use arrow::datatypes::{DataType, Field, Schema};
         use novarocks_execution_types::ExchangeDeliveryRequirement;
         use novarocks_local_program::{
@@ -353,7 +353,7 @@ mod tests {
             vec![branch(
                 9,
                 vec![novarocks_local_program::SlotId::new(2)],
-                ProgramOutputRole::ProviderRoute {
+                ProgramOutputRole::ConnectorRoute {
                     target: novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap(),
                 },
             )],

@@ -15,16 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Task binding of a compiled program's provider scans.
+//! Task binding of a compiled program's connector scans.
 //!
-//! A compiled Scan carries its whole frozen read as one provider-validated
+//! A compiled Scan carries its whole frozen read as one connector-validated
 //! recipe: the binding, relation and column payloads, the ordered
 //! assignments, the predicate responsibilities and the public facts. This
-//! binder turns each recipe into the Task's typed scan source. It reads no
+//! binder turns each recipe into the Task's connector scan source. It reads no
 //! generated DTO and seals nothing again: the relation and columns are
 //! decoded from the recipe's own payloads by the installed read execution of
 //! exactly the recipe's binding, and the source's output is the compiled
-//! layout, which is the provider's public schema.
+//! layout, which is the connector's public schema.
 //!
 //! Splits stay runtime work. The source polls the Task's split queue of its
 //! physical scan node, and that node is registered with the Task's read
@@ -65,9 +65,9 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterContractViolationKind, RuntimeFilterSessionRef,
 };
 use novarocks_local_program::{FilterConsumerAtExpr, LocalProgram, ProgramNodeKind, StaticLayout};
-use novarocks_worker::typed_connector_runtime::TypedConnectorScanSource;
-use novarocks_worker::typed_scan_filter::TypedScanLiveDynamicFilterFactory;
-use novarocks_worker::{TypedConnectorReadDescriptor, TypedScanRuntime};
+use novarocks_worker::connector_scan_filter::ConnectorScanLiveDynamicFilterFactory;
+use novarocks_worker::connector_scan_source::ConnectorScanSource;
+use novarocks_worker::{ConnectorReadDescriptor, ConnectorScanRuntime};
 
 use crate::compiled_runtime_filter::{
     CompiledRuntimeFilterEndpoints, validate_scan_dynamic_filters,
@@ -75,7 +75,7 @@ use crate::compiled_runtime_filter::{
 
 /// The Task facts every compiled scan of one task binds with.
 pub(crate) struct CompiledScanTaskFacts<'a> {
-    pub(crate) runtime: &'a TypedScanRuntime,
+    pub(crate) runtime: &'a ConnectorScanRuntime,
     pub(crate) control: &'a dyn novarocks_scalar_types::PureCompileControl,
     pub(crate) measurements:
         Option<&'a novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements>,
@@ -83,8 +83,7 @@ pub(crate) struct CompiledScanTaskFacts<'a> {
     pub(crate) observation_controls:
         Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) reader_close_hold:
-        Option<novarocks_worker::typed_connector_runtime::ReaderCloseHold>,
+    pub(crate) reader_close_hold: Option<novarocks_worker::connector_scan_source::ReaderCloseHold>,
     pub(crate) scan_sources: novarocks_worker::TaskScanSourceIssuer,
     pub(crate) query_options: &'a QueryOptions,
     pub(crate) identity: &'a novarocks_connector_types::OperationIdentity,
@@ -210,7 +209,7 @@ impl fmt::Display for ScanBindingContractFailure {
             Self::WrongNode(node) => write!(f, "local node {node} is not a Scan"),
             Self::UnsupportedRelation(kind) => write!(
                 f,
-                "provider relation {kind:?} is not read by a compiled scan"
+                "connector relation {kind:?} is not read by a compiled scan"
             ),
             Self::NegativeNode { node, .. } => write!(f, "compiled scan node {node} is negative"),
             Self::LayoutArity { slots, assignments } => write!(
@@ -225,7 +224,7 @@ impl fmt::Display for ScanBindingContractFailure {
             }
             Self::WrongRelation { decoded, expected } => write!(
                 f,
-                "provider decoded relation {decoded:?} from a frozen {expected:?} relation"
+                "connector decoded relation {decoded:?} from a frozen {expected:?} relation"
             ),
             Self::MissingOrdinal { fact, ordinal } => {
                 write!(f, "{fact} names absent scan ordinal {ordinal}")
@@ -236,7 +235,7 @@ impl fmt::Display for ScanBindingContractFailure {
                 first,
             } => write!(
                 f,
-                "{fact} is stated at ordinal {ordinal} of a provider column first assigned at ordinal {first}"
+                "{fact} is stated at ordinal {ordinal} of a connector column first assigned at ordinal {first}"
             ),
             Self::Observation(detail) => write!(f, "compiled scan observation refused: {detail}"),
         }
@@ -279,7 +278,7 @@ impl novarocks_execution_types::failure::FailureProjection for ScanBindingContra
     }
 }
 
-/// Bind every compiled Scan of `program` to the Task: one typed scan source
+/// Bind every compiled Scan of `program` to the Task: one connector scan source
 /// per Scan node, keyed by its local node. Every refusal precedes the first
 /// read-execution registration of its scan.
 pub(crate) fn bind_compiled_scans(
@@ -325,8 +324,8 @@ pub(crate) fn bind_compiled_scans(
     Ok(sources)
 }
 
-/// Bind one compiled provider read, whose scan's runtime-filter consumer
-/// sites are `consumers`, as the typed scan source of `scan_node`.
+/// Bind one compiled connector read, whose scan's runtime-filter consumer
+/// sites are `consumers`, as the connector scan source of `scan_node`.
 pub(crate) fn bind_compiled_scan(
     scan_node: i32,
     recipe: &ConnectorReadProgramRecipe,
@@ -339,7 +338,7 @@ pub(crate) fn bind_compiled_scan(
     let draft = scan.recipe();
 
     // Everything the recipe and this backend must agree on is decided from
-    // the recipe alone, before any installed provider is consulted, so a read
+    // the recipe alone, before any installed connector is consulted, so a read
     // this slice cannot run is refused on its own terms.
     match draft.relation().kind() {
         ConnectorReadRelationKind::Table
@@ -427,7 +426,7 @@ pub(crate) fn bind_compiled_scan(
         .collect::<Result<Vec<ConnectorReadAssignment>, _>>()
         .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
     let dynamic_filter = complete_all_dynamic_filter(scan, &assignments);
-    let descriptor = TypedConnectorReadDescriptor::new(relation, assignments, dynamic_filter);
+    let descriptor = ConnectorReadDescriptor::new(relation, assignments, dynamic_filter);
 
     if !task
         .scan_sources
@@ -459,16 +458,16 @@ pub(crate) fn bind_compiled_scan(
     task.runtime
         .register_read_execution(scan_node, execution.clone())
         .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
-    // The provider is opened only when the source is bound, after the Task's
+    // The connector is opened only when the source is bound, after the Task's
     // admission installed its Task memory scope.
-    let provider_factory = execution.provider_factory();
+    let page_source_provider_factory = execution.page_source_provider_factory();
     let runtime = task.runtime.clone();
-    let provider_request = request.clone();
+    let connector_request = request.clone();
     let page_source_provider = Arc::new(move || {
         let resources =
             runtime.admitted_connector_resources_for_bound_task(runtime.execution_id())?;
-        provider_factory
-            .create_page_source_provider(&provider_request, resources, reader_policy)
+        page_source_provider_factory
+            .create_page_source_provider(&connector_request, resources, reader_policy)
             .map_err(|error| {
                 ExecutionFailure::from(ConnectorCallFailure::new(
                     ConnectorOperation::OpenReader,
@@ -476,7 +475,7 @@ pub(crate) fn bind_compiled_scan(
                 ))
             })
     });
-    let source = TypedConnectorScanSource::new_deferred(
+    let source = ConnectorScanSource::new_deferred(
         descriptor,
         page_source_provider,
         task.runtime.session(),
@@ -517,7 +516,7 @@ pub(crate) fn bind_compiled_scan(
     Ok(Arc::new(source))
 }
 
-/// A provider column assigned at several ordinals is one column, and the
+/// A connector column assigned at several ordinals is one column, and the
 /// frozen read states each fact about it once, at the first ordinal that
 /// assigns it; every later ordinal reads the same values. A predicate domain
 /// or a read property addressed to a later ordinal of a decoded column is
@@ -612,7 +611,7 @@ fn complete_all_dynamic_filter(
 /// pruning keyed by binding identity is a later milestone.
 struct NoLiveDynamicFilter;
 
-impl TypedScanLiveDynamicFilterFactory for NoLiveDynamicFilter {
+impl ConnectorScanLiveDynamicFilterFactory for NoLiveDynamicFilter {
     fn build(
         &self,
         _session: Option<&RuntimeFilterSessionRef>,

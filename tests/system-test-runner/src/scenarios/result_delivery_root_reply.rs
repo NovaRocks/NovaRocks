@@ -54,7 +54,7 @@ const CLIENT: Duration = Duration::from_secs(20);
 const LOG_CAP: usize = 2 * 1024 * 1024;
 const METRIC_CAP: usize = 1024 * 1024;
 const CREATE: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
-const HEADER_APPLIED: &str = novarocks_observation_markers::PARTICIPATION_HEADER_APPLIED;
+const HEADER_APPLIED: &str = novarocks_observation_markers::NODE_EXECUTION_HEADER_APPLIED;
 const PREPARED_ROOT: &str = novarocks_observation_markers::TASK_PREPARED_CLIENT_ROOT;
 // Observation storage bound only; this does not change TaskGraph or admission caps.
 const MARKERS_PER_BACKEND: usize = 8;
@@ -80,15 +80,15 @@ impl Case {
     fn freeze(self) -> &'static str {
         match self {
             Self::Profile => {
-                include_str!("../../../../docs/testing/trc-3/root-reply-profile-v2.json")
+                include_str!("../../fixtures/trc-3/root-reply-profile-v2.json")
             }
-            Self::Kind => include_str!("../../../../docs/testing/trc-3/root-reply-kind-v2.json"),
+            Self::Kind => include_str!("../../fixtures/trc-3/root-reply-kind-v2.json"),
             Self::Prefix => {
-                include_str!("../../../../docs/testing/trc-3/root-reply-prefix-only-v2.json")
+                include_str!("../../fixtures/trc-3/root-reply-prefix-only-v2.json")
             }
-            Self::PrefixSuffix => include_str!(
-                "../../../../docs/testing/trc-3/root-reply-valid-row-prefix-suffix-v2.json"
-            ),
+            Self::PrefixSuffix => {
+                include_str!("../../fixtures/trc-3/root-reply-valid-row-prefix-suffix-v2.json")
+            }
         }
     }
 }
@@ -1003,7 +1003,7 @@ fn independent_target(
         task.worker_process_id() == processes[occupied] && tasks.contains(&(occupied, task)),
         "prepared root is not an exact created task on its actual backend"
     );
-    let participation_markers: Vec<_> = markers
+    let node_execution_markers: Vec<_> = markers
         .iter()
         .enumerate()
         .flat_map(|(be, lines)| {
@@ -1014,12 +1014,12 @@ fn independent_target(
         })
         .collect();
     ensure!(
-        participation_markers.len()
+        node_execution_markers.len()
             == participating
                 .iter()
                 .filter(|participates| **participates)
                 .count(),
-        "participating backends lack exactly one fresh participation each"
+        "participating backends lack exactly one fresh node execution each"
     );
     let expected = format!(
         "execution_id={}:{}:{}",
@@ -1027,18 +1027,18 @@ fn independent_target(
         execution.query_id().low(),
         execution.attempt_id().get()
     );
-    let mut seen_participations = [false; 3];
+    let mut seen_node_executions = [false; 3];
     let mut coordinator = None;
-    for (be, line) in participation_markers {
+    for (be, line) in node_execution_markers {
         ensure!(
-            participating[be] && !seen_participations[be],
-            "duplicate participation or participation outside participating backend"
+            participating[be] && !seen_node_executions[be],
+            "duplicate node execution or node execution outside participating backend"
         );
-        seen_participations[be] = true;
+        seen_node_executions[be] = true;
         let fields: Vec<_> = line.split(' ').collect();
         ensure!(
             fields.len() == 4 && fields[0] == HEADER_APPLIED && fields[1] == expected,
-            "participation header execution differs from SQL task execution"
+            "node execution header execution differs from SQL task execution"
         );
         let coordinator_text = fields[2]
             .strip_prefix("coordinator=")
@@ -1047,24 +1047,24 @@ fn independent_target(
         ensure!(
             observed_coordinator.to_string() == coordinator_text
                 && fields[3] == format!("backend={}", processes[be]),
-            "participation header has noncanonical coordinator or different backend UUID"
+            "node execution header has noncanonical coordinator or different backend UUID"
         );
         if let Some(coordinator) = coordinator {
             ensure!(
                 coordinator == observed_coordinator,
-                "fresh participations span multiple coordinator UUIDs"
+                "fresh node executions span multiple coordinator UUIDs"
             );
         } else {
             coordinator = Some(observed_coordinator);
         }
     }
     ensure!(
-        seen_participations == participating,
-        "fresh participation membership differs from task membership"
+        seen_node_executions == participating,
+        "fresh node execution membership differs from task membership"
     );
     Ok((
         task,
-        coordinator.context("missing independent coordinator participation identity")?,
+        coordinator.context("missing independent coordinator node execution identity")?,
     ))
 }
 fn census(
@@ -1363,20 +1363,20 @@ mod root_reply_predicate_tests {
         assert!(independent_target(&before, &after, 0, &processes).is_err());
     }
     #[test]
-    fn participation_membership_execution_and_full_coordinator_must_match() {
+    fn node_execution_membership_execution_and_full_coordinator_must_match() {
         let (before, after, processes) = identity_oracle_fixture(true);
         for mode in 0..5 {
             let mut changed = after.clone();
-            let participation_marker = changed[2]
+            let node_execution_marker = changed[2]
                 .lines()
                 .find(|line| line.starts_with(HEADER_APPLIED))
-                .expect("participation marker")
+                .expect("node execution marker")
                 .to_owned();
             match mode {
-                0 => changed[2] = changed[2].replace(&(participation_marker.clone() + "\n"), ""),
-                1 => changed[2].push_str(&(participation_marker.clone() + "\n")),
+                0 => changed[2] = changed[2].replace(&(node_execution_marker.clone() + "\n"), ""),
+                1 => changed[2].push_str(&(node_execution_marker.clone() + "\n")),
                 2 => changed[0].push_str(
-                    &(participation_marker
+                    &(node_execution_marker
                         .replace(&processes[2].to_string(), &processes[0].to_string())
                         + "\n"),
                 ),

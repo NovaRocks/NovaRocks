@@ -508,7 +508,7 @@ fn merge_wide_nested_state_uses_real_type_walk_quantum_and_exact_metadata() {
         state_context: (state_context()).into(),
         state_input_type: &changed,
     };
-    // Provider annotations do not participate in typed execution identity.
+    // Connector annotations do not participate in typed execution identity.
     refine_call_effects(&Refiner::new(), input, &Control::default()).unwrap();
     let control = Control::default();
     let mut work =

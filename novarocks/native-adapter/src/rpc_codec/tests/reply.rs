@@ -112,7 +112,7 @@ async fn original_request_bounds_apply_reply_before_prost_expands_receipts() {
 }
 
 #[tokio::test]
-async fn original_request_bounds_nested_ack_and_final_participation_telemetry() {
+async fn original_request_bounds_nested_ack_and_final_node_execution_telemetry() {
     use wire::{task_operation_receipt::Result, task_operation_verdict::Ack};
     let domain_ack = Ack::CreateTask(wire::CreateTaskAck {
         accepted_domains: vec![
@@ -121,9 +121,9 @@ async fn original_request_bounds_nested_ack_and_final_participation_telemetry() 
         ],
         ..Default::default()
     });
-    let reply=wire::GetFinalParticipationInfoResponse {
-        participation:None,
-        result:Some(wire::get_final_participation_info_response::Result::RuntimeFilter(wire::QueryTerminalProfileContributionTelemetry{
+    let reply=wire::GetFinalNodeExecutionInfoResponse {
+        node_execution:None,
+        result:Some(wire::get_final_node_execution_info_response::Result::RuntimeFilter(wire::QueryTerminalProfileContributionTelemetry{
             telemetry:Some(wire::query_terminal_profile_contribution_telemetry::Telemetry::Available(wire::QueryTerminalProfileContributionV1{
                 version:1,
                 channels:vec![wire::QueryTerminalRuntimeFilterChannelV1::default();novarocks_rpc_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES+1],
@@ -131,7 +131,7 @@ async fn original_request_bounds_nested_ack_and_final_participation_telemetry() 
             })),
         })),
     };
-    let error = super::super::check_resource_shape::<wire::GetFinalParticipationInfoResponse>(
+    let error = super::super::check_resource_shape::<wire::GetFinalNodeExecutionInfoResponse>(
         &reply.encode_to_vec(),
     )
     .unwrap_err();

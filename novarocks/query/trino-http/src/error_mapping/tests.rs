@@ -1732,7 +1732,7 @@ fn originating_connector_mutation_cause_reaches_the_service_mapping_with_its_eff
     for (kind, message, expected) in [
         (
             ConnectorMutationFailureKind::AlreadyExists,
-            "opaque provider detail",
+            "opaque connector detail",
             "ALREADY_EXISTS",
         ),
         (

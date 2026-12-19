@@ -16,7 +16,7 @@ use novarocks_worker::runtime_filter::domain::BackendParticipantIdentity;
 /// The caller closes and drops every participant alias before awaiting the
 /// original owner's `finish`, including this participant's real sender work.
 pub fn participant_for_test(
-    owner: &mut novarocks_worker::ParticipationWorkTestOwner,
+    owner: &mut novarocks_worker::NodeExecutionWorkTestOwner,
 ) -> std::sync::Arc<crate::runtime_filter_participant::RuntimeFilterParticipant> {
     use crate::runtime_filter_participant::WorkerRuntimeFilterParticipantFactory;
 

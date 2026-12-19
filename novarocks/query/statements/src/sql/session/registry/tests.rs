@@ -18,7 +18,7 @@
 use super::*;
 use crate::session_error::QueryServiceErrorKind;
 use novarocks_connector_types::{
-    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch,
+    CatalogName, ConnectorName, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -398,7 +398,7 @@ fn schema_array_validates_the_selected_sql_constant_and_json_elements() {
     use novarocks_scalar_types::FunctionValueType;
 
     let baseline = SessionPropertyBaseline::new(parse_duration("100d").unwrap(), 10, true).unwrap();
-    let iceberg = ConnectorProviderId::parse("iceberg").unwrap();
+    let iceberg = ConnectorName::parse("iceberg").unwrap();
     let registry = SessionPropertyRegistry::with_configured_baseline(
         vec![Arc::new(EmptyCatalogPropertyDeclarationFactory::new(
             iceberg.clone(),
@@ -407,7 +407,7 @@ fn schema_array_validates_the_selected_sql_constant_and_json_elements() {
     )
     .unwrap();
     let mut identity = identity("lake", 1);
-    identity.provider_id = iceberg;
+    identity.connector_name = iceberg;
     let lake = registry
         .bind_catalog_with_defaults("lake", identity, &Default::default())
         .unwrap();
@@ -634,27 +634,29 @@ fn declaration_defaults_use_original_consumers_and_projection_keeps_other_settin
 }
 
 fn identity(catalog: &str, generation: u64) -> CatalogPropertyIdentity {
-    let instance_id = ConnectorInstanceId::parse(catalog).unwrap();
+    let catalog_name = CatalogName::parse(catalog).unwrap();
     CatalogPropertyIdentity {
         source_entry_id: uuid::Uuid::from_u128(u128::from(generation)),
         control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
             u128::from(generation).to_be_bytes(),
         ),
-        binding_key: ConnectorProviderBindingKey {
-            instance_id: instance_id.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes(u128::from(generation).to_be_bytes()),
+        binding_key: LocalConnectorBindingKey {
+            catalog_name: catalog_name.clone(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes(
+                u128::from(generation).to_be_bytes(),
+            ),
         },
-        instance_id,
-        provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+        catalog_name,
+        connector_name: ConnectorName::parse("iceberg").unwrap(),
         generation,
     }
 }
 struct Factory {
-    provider: ConnectorProviderId,
+    connector: ConnectorName,
 }
 impl CatalogPropertyDeclarationFactory for Factory {
-    fn provider_id(&self) -> &ConnectorProviderId {
-        &self.provider
+    fn connector_name(&self) -> &ConnectorName {
+        &self.connector
     }
     fn declarations(
         &self,
@@ -699,14 +701,14 @@ fn catalog_registry() -> SessionPropertyRegistry {
         declarations::system_declarations(&SessionPropertyBaseline::trino_defaults().unwrap())
             .unwrap(),
         vec![Arc::new(Factory {
-            provider: ConnectorProviderId::parse("iceberg").unwrap(),
+            connector: ConnectorName::parse("iceberg").unwrap(),
         })],
     )
     .unwrap()
 }
 
 #[test]
-fn same_provider_catalog_defaults_and_overrides_are_instance_bound() {
+fn same_connector_catalog_defaults_and_overrides_are_instance_bound() {
     let registry = catalog_registry();
     let first = registry
         .bind_catalog(
@@ -775,7 +777,7 @@ fn catalog_override_requires_the_admitted_opaque_binding_key() {
     let registry = catalog_registry();
     let first = identity("first", 1);
     let mut replacement = first.clone();
-    replacement.binding_key.incarnation = ProviderBindingEpoch::from_bytes([41; 16]);
+    replacement.binding_key.incarnation = LocalConnectorBindingEpoch::from_bytes([41; 16]);
     let config = [("default".into(), "4".into())];
     let metadata = registry
         .bind_catalog("first", first.clone(), &config)
@@ -795,7 +797,7 @@ fn catalog_override_requires_the_admitted_opaque_binding_key() {
         .bind_catalog("first", replacement.clone(), &config)
         .unwrap();
     assert_eq!(inputs.read_catalog_override(&metadata, "limit"), None);
-    replacement.binding_key.instance_id = ConnectorInstanceId::parse("other").unwrap();
+    replacement.binding_key.catalog_name = CatalogName::parse("other").unwrap();
     assert!(matches!(
         registry.bind_catalog("first", replacement, &config),
         Err(SessionPropertyError::CatalogIdentityMismatch)
@@ -883,12 +885,12 @@ fn duplicate_declarations_are_scoped_and_hidden_metadata_stays_hidden() {
     );
     let factory = || {
         Arc::new(Factory {
-            provider: ConnectorProviderId::parse("iceberg").unwrap(),
+            connector: ConnectorName::parse("iceberg").unwrap(),
         }) as Arc<dyn CatalogPropertyDeclarationFactory>
     };
     assert!(matches!(
         SessionPropertyRegistry::compose(Vec::new(), vec![factory(), factory()]),
-        Err(SessionPropertyError::DuplicateProvider { .. })
+        Err(SessionPropertyError::DuplicateConnector { .. })
     ));
 }
 
@@ -1241,13 +1243,13 @@ fn one_statement_reuses_one_original_catalog_instance_snapshot() {
 }
 
 #[test]
-fn catalog_composition_rejects_instance_duplicates_and_requires_provider_factory() {
+fn catalog_composition_rejects_instance_duplicates_and_requires_connector_factory() {
     struct DuplicateFactory {
-        provider: ConnectorProviderId,
+        connector: ConnectorName,
     }
     impl CatalogPropertyDeclarationFactory for DuplicateFactory {
-        fn provider_id(&self) -> &ConnectorProviderId {
-            &self.provider
+        fn connector_name(&self) -> &ConnectorName {
+            &self.connector
         }
         fn declarations(
             &self,
@@ -1268,10 +1270,10 @@ fn catalog_composition_rejects_instance_duplicates_and_requires_provider_factory
             Ok(vec![declaration(), declaration()])
         }
     }
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let connector = ConnectorName::parse("iceberg").unwrap();
     let duplicate =
         SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(DuplicateFactory {
-            provider: provider.clone(),
+            connector: connector.clone(),
         })])
         .unwrap();
     assert!(
@@ -1282,7 +1284,7 @@ fn catalog_composition_rejects_instance_duplicates_and_requires_provider_factory
         Err(SessionPropertyError::InvalidDeclaration { .. })
     ));
     let empty = SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(
-        EmptyCatalogPropertyDeclarationFactory::new(provider),
+        EmptyCatalogPropertyDeclarationFactory::new(connector),
     )])
     .unwrap();
     let metadata = empty
@@ -1311,12 +1313,12 @@ fn application_declaration(name: &str) -> PropertyDeclaration {
 }
 
 #[test]
-fn catalog_application_declarations_keep_instance_identity_and_provider_defaults() {
-    let iceberg = ConnectorProviderId::parse("iceberg").unwrap();
-    let paimon = ConnectorProviderId::parse("paimon").unwrap();
+fn catalog_application_declarations_keep_instance_identity_and_connector_defaults() {
+    let iceberg = ConnectorName::parse("iceberg").unwrap();
+    let paimon = ConnectorName::parse("paimon").unwrap();
     let registry = SessionPropertyRegistry::with_catalog_factories(vec![
         Arc::new(Factory {
-            provider: iceberg.clone(),
+            connector: iceberg.clone(),
         }),
         Arc::new(EmptyCatalogPropertyDeclarationFactory::new(paimon.clone())),
     ])
@@ -1380,7 +1382,7 @@ fn catalog_application_declarations_keep_instance_identity_and_provider_defaults
         .bind_catalog(
             "other",
             CatalogPropertyIdentity {
-                provider_id: paimon,
+                connector_name: paimon,
                 ..identity("other", 4)
             },
             &[],
@@ -1401,9 +1403,9 @@ fn catalog_application_declarations_keep_instance_identity_and_provider_defaults
 }
 
 #[test]
-fn catalog_composition_rejects_cross_source_names_and_requires_its_primary_provider() {
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
-    let app = |name| (provider.clone(), application_declaration(name));
+fn catalog_composition_rejects_cross_source_names_and_requires_its_primary_connector() {
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    let app = |name| (connector.clone(), application_declaration(name));
     assert!(matches!(
         registry().with_catalog_application_declarations([app("app_enabled")]),
         Err(SessionPropertyError::InvalidDeclaration { .. })

@@ -39,10 +39,14 @@ pub struct CoveredRetryBudget {
     had_liveness: bool,
     generation_active: bool,
     seed: IdSeed,
-    participant: u128,
+    worker_process_bits: u128,
 }
 impl CoveredRetryBudget {
-    pub fn new(limit: u32, seed: IdSeed, participant: u128) -> Result<Self, TaskExecutionError> {
+    pub fn new(
+        limit: u32,
+        seed: IdSeed,
+        worker_process_bits: u128,
+    ) -> Result<Self, TaskExecutionError> {
         if limit == 0 {
             return Err(TaskExecutionError::Schedule(
                 "covered subscription error budget must be nonzero".into(),
@@ -56,7 +60,7 @@ impl CoveredRetryBudget {
             had_liveness: false,
             generation_active: false,
             seed,
-            participant,
+            worker_process_bits,
         })
     }
     /// Called both for automatic reconnect and explicit reconciliation. Neither
@@ -108,7 +112,7 @@ impl CoveredRetryBudget {
             };
         }
         let base = (100_u64 << (self.failures - 1).min(4)).min(1000);
-        let percent = 80 + self.seed.jitter(self.participant, generation.get()) % 41;
+        let percent = 80 + self.seed.jitter(self.worker_process_bits, generation.get()) % 41;
         RetryDisposition::Backoff {
             until: at.saturating_add(Duration::from_millis(base * percent / 100)),
         }

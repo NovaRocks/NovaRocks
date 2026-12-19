@@ -20,7 +20,7 @@ use crate::{
     cancel::cancellation_decision,
     convergence::{CleanupIntent, CleanupPoll},
     ready::ConvergenceSnapshot,
-    stand_down::{AbortPoll, ParticipationStandDownCause, StandDownMode},
+    stand_down::{AbortPoll, NodeExecutionStandDownCause, StandDownMode},
     state::ExecutionPhase,
 };
 use novarocks_coordination_types::ExecutionFailure;
@@ -118,9 +118,9 @@ impl LogicalExecutionCore {
             StandDownMode::SuccessfulCleanup
         } else {
             StandDownMode::Abort(if self.cancellation.is_some() {
-                ParticipationStandDownCause::LogicalExecutionCancelled
+                NodeExecutionStandDownCause::LogicalExecutionCancelled
             } else {
-                ParticipationStandDownCause::LogicalExecutionFailed
+                NodeExecutionStandDownCause::LogicalExecutionFailed
             })
         };
         attempt
@@ -312,13 +312,13 @@ impl LogicalExecutionCore {
             .remote_deadline
             .expect("closing attempt retains its original observation bound");
         if self.now >= deadline && !attempt.stand_down.progress().tracking_complete {
-            for &p in attempt.participations.iter() {
+            for &p in attempt.node_executions.iter() {
                 attempt
                     .stand_down
                     .observe_registry(
                         self.now,
                         p,
-                        RegistryParticipationConvergence::RemoteTrackingEnded,
+                        RegistryNodeExecutionConvergence::RemoteTrackingEnded,
                     )
                     .map_err(|_| CoreFault::UnexpectedInput)?;
             }
@@ -423,14 +423,14 @@ impl LogicalExecutionCore {
         {
             attempt.diagnostic_emitted = true;
             let activation = attempt.activation;
-            let all_participations_closed = attempt.stand_down.closure_confirmed();
+            let all_node_executions_closed = attempt.stand_down.closure_confirmed();
             let runtime_filters = attempt.runtime_filters.clone();
             let accepted_failure = self.state.accepted_failure().cloned();
             self.queue(LogicalEffectBody::AttemptLifecycleDiagnostic(Box::new(
                 crate::effect::AttemptLifecycleDiagnostic {
                     activation,
                     accepted_failure,
-                    all_participations_closed,
+                    all_node_executions_closed,
                     runtime_filters,
                 },
             )));
@@ -442,8 +442,8 @@ impl LogicalExecutionCore {
         now: MonotonicInstant,
         closure: &AttemptConvergenceClosure,
     ) -> Result<(), CoreFault> {
-        use RegistryParticipationConvergence as C;
-        use novarocks_coordination_types::AttemptParticipationConvergence as F;
+        use RegistryNodeExecutionConvergence as C;
+        use novarocks_coordination_types::AttemptNodeExecutionConvergence as F;
         match closure {
             AttemptConvergenceClosure::Evidence(rows) => Self::apply_closure(
                 attempt,
@@ -460,11 +460,11 @@ impl LogicalExecutionCore {
                 }),
             ),
             AttemptConvergenceClosure::RemoteTrackingEnded {
-                exact_participations,
+                exact_node_executions,
             } => Self::apply_closure(
                 attempt,
                 now,
-                exact_participations
+                exact_node_executions
                     .iter()
                     .map(|&p| (p, C::RemoteTrackingEnded)),
             ),
@@ -474,11 +474,11 @@ impl LogicalExecutionCore {
     fn apply_closure(
         attempt: &mut Attempt,
         now: MonotonicInstant,
-        rows: impl ExactSizeIterator<Item = (ParticipationRef, RegistryParticipationConvergence)>
+        rows: impl ExactSizeIterator<Item = (NodeExecutionRef, RegistryNodeExecutionConvergence)>
         + Clone,
     ) -> Result<(), CoreFault> {
         let mut seen = BTreeSet::new();
-        if rows.len() != attempt.participations.len()
+        if rows.len() != attempt.node_executions.len()
             || rows.clone().any(|(p, fact)| {
                 !seen.insert(p) || attempt.stand_down.validate_registry(now, p, fact).is_err()
             })
@@ -506,7 +506,7 @@ impl LogicalExecutionCore {
             return;
         }
         let snapshot = ConvergenceSnapshot {
-            all_participations_closed: attempt.stand_down.closure_confirmed(),
+            all_node_executions_closed: attempt.stand_down.closure_confirmed(),
             remote_tracking_ended: attempt.stand_down.remote_tracking_ended(),
             local_resources_exited: attempt
                 .convergence
@@ -529,7 +529,7 @@ impl LogicalExecutionCore {
             self.queue(LogicalEffectBody::Consumer(
                 ConsumerEffect::PublishConvergence {
                     activation: accepted.cut.activation,
-                    all_participations_closed: snapshot.all_participations_closed,
+                    all_node_executions_closed: snapshot.all_node_executions_closed,
                     remote_tracking_ended: snapshot.remote_tracking_ended,
                     local_resources_exited: snapshot.local_resources_exited,
                 },

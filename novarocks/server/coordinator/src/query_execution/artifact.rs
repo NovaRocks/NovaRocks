@@ -29,7 +29,7 @@ mod task_manifest_binding;
     reason = "These move-only bindings form the internal RPC adapter contract."
 )]
 pub(crate) use task_manifest_binding::{
-    BoundManifestBackend, BoundManifestEdge, BoundManifestFrozenUnits, BoundManifestParticipation,
+    BoundManifestBackend, BoundManifestEdge, BoundManifestFrozenUnits, BoundManifestNodeExecution,
     BoundManifestPartitionKind, BoundManifestProducer, BoundManifestScanAssignment,
     BoundManifestScanWork, BoundManifestTask, BoundWriterCohort, FrozenAttemptTopology,
     TaskManifestBinding,
@@ -596,7 +596,7 @@ impl PreparedDistributedQuery {
     /// plan carrier.
     ///
     /// Scheduling never wanted the carrier: it reads which fragments exist, in
-    /// what order, which of them read a provider and how that read gets its
+    /// what order, which of them read a connector and how that read gets its
     /// work, and how rows flow between them. Handing it a value keeps it that
     /// way, and is what lets a completed plan and a sealed plan reach the same
     /// scheduler by projecting into the same facts.
@@ -612,12 +612,12 @@ impl PreparedDistributedQuery {
         self.plan_facts.detail_nodes()
     }
 
-    /// Every typed connector scan this round must enumerate splits for.
+    /// Every connector scan this round must enumerate splits for.
     ///
     /// Preparation deliberately never calls a split manager: enumeration is
     /// lazy and belongs to the execution round, which owns the sources it
     /// opens and closes them when the round ends.
-    pub(crate) fn typed_scans(&self) -> impl Iterator<Item = (FragmentId, i32)> + '_ {
+    pub(crate) fn connector_scans(&self) -> impl Iterator<Item = (FragmentId, i32)> + '_ {
         self.plan_facts
             .scans()
             .iter()
@@ -696,14 +696,14 @@ impl PreparedDistributedQuery {
 
         let mut frozen_live_backends = BTreeMap::new();
         let mut backend_by_process = BTreeMap::new();
-        for participation in manifest.participations() {
-            let backend = participation.backend();
+        for node_execution in manifest.node_executions() {
+            let backend = node_execution.backend();
             backend_by_process.insert(backend.process_id(), backend);
-            match frozen_live_backends.insert(backend.backend_idx(), backend.target().clone()) {
+            match frozen_live_backends.insert(backend.worker_index(), backend.target().clone()) {
                 Some(previous) if previous != *backend.target() => {
                     return Err(contract_error(format!(
                         "Task manifest backend ordinal {} names conflicting frozen targets",
-                        backend.backend_idx()
+                        backend.worker_index()
                     )));
                 }
                 _ => {}
@@ -773,7 +773,7 @@ impl PreparedDistributedQuery {
                 fragment_id: task.fragment_id(),
                 instance_index: task.instance_index(),
                 task_key: task.task_key(),
-                backend_idx: backend.backend_idx(),
+                worker_index: backend.worker_index(),
                 #[cfg(test)]
                 endpoint: backend.endpoint().clone(),
                 scan_ranges,
@@ -785,7 +785,7 @@ impl PreparedDistributedQuery {
             .copied()
             .ok_or_else(|| contract_error("Task manifest root has no placement"))?;
         let root_task_key = by_fragment[&root_fragment_id][root_instance_index].task_key;
-        let root_backend_idx = by_fragment[&root_fragment_id][root_instance_index].backend_idx;
+        let root_worker_index = by_fragment[&root_fragment_id][root_instance_index].worker_index;
         Ok(ValidatedFragmentSchedule {
             handoff_id: self.handoff_id,
             execution_id: manifest.execution(),
@@ -793,7 +793,7 @@ impl PreparedDistributedQuery {
                 root_fragment_id,
                 by_fragment,
                 root_task_key,
-                root_backend_idx,
+                root_worker_index,
             },
             frozen_live_backends,
         })
@@ -876,17 +876,17 @@ impl ScheduleBoundDistributedQuery {
             .values()
             .map(|target| {
                 Ok(RuntimeFilterWorkerTopologyEntry {
-                    backend_idx: target.backend_idx(),
+                    worker_index: target.worker_index(),
                     endpoint: target.endpoint().map_err(|error| {
                         contract_error(format!(
                             "runtime filter frozen backend {} has invalid endpoint: {error}",
-                            target.backend_idx()
+                            target.worker_index()
                         ))
                     })?,
                     process_id: target.process_id().map_err(|error| {
                         contract_error(format!(
                             "runtime filter frozen backend {} has invalid process identity: {error}",
-                            target.backend_idx()
+                            target.worker_index()
                         ))
                     })?,
                 })
@@ -1003,10 +1003,10 @@ impl<'a> RuntimeFilterScheduledView<'a> {
         >,
     ) -> Result<RuntimeFilterDeploymentAttachment, DistributedQueryError> {
         let mut by_backend = BTreeMap::new();
-        for (backend_idx, contribution) in contributions {
-            if by_backend.insert(backend_idx, contribution).is_some() {
+        for (worker_index, contribution) in contributions {
+            if by_backend.insert(worker_index, contribution).is_some() {
                 return Err(contract_error(format!(
-                    "runtime filter deployment attachment repeats backend {backend_idx}"
+                    "runtime filter deployment attachment repeats backend {worker_index}"
                 )));
             }
         }
@@ -1037,14 +1037,14 @@ impl<'a> RuntimeFilterScheduledView<'a> {
 /// scheduling ordinal. Runtime-filter deployment turns these into participants.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeFilterWorkerTopologyEntry {
-    backend_idx: usize,
+    worker_index: usize,
     endpoint: RuntimeEndpoint,
     process_id: WorkerProcessId,
 }
 
 impl RuntimeFilterWorkerTopologyEntry {
-    pub const fn backend_idx(&self) -> usize {
-        self.backend_idx
+    pub const fn worker_index(&self) -> usize {
+        self.worker_index
     }
 
     pub const fn endpoint(&self) -> &RuntimeEndpoint {
@@ -1077,7 +1077,7 @@ impl RuntimeFilterDeploymentReadyDistributedQuery {
     /// It performs the same admission the lifecycle path performs before it
     /// may encode a submission -- the execution-id check and the query-wide
     /// catalog freeze -- and deliberately stops there: on the task path a
-    /// participation is established by the substrate itself, so there is no
+    /// node execution is established by the substrate itself, so there is no
     /// barrier to enter and no participant manifest to compile.
     pub fn prepare_task_execution(
         self,
@@ -1122,7 +1122,7 @@ impl RuntimeFilterDeploymentReadyDistributedQuery {
 ///
 /// It exists so that the execution-id check, the query-wide catalog freeze and
 /// the retained planning pins are done once here rather than duplicated at
-/// the call site. A participation is established by the substrate itself, so
+/// the call site. A node execution is established by the substrate itself, so
 /// this value goes straight from frozen facts to task creation: there is no
 /// barrier between the two for it to sit behind.
 pub struct TaskExecutionPreparedQuery {
@@ -1154,7 +1154,7 @@ impl TaskExecutionPreparedQuery {
         )
     }
 
-    /// The query-wide catalog contribution every participation establishes.
+    /// The query-wide catalog contribution every node execution establishes.
     pub(crate) fn catalog_set(&self) -> &CatalogSet {
         self.options.catalog_set()
     }
@@ -1223,19 +1223,19 @@ impl TaskExecutionSubmission {
     }
 }
 
-/// Freeze every catalog required by typed reads into the exact query-wide Init
+/// Freeze every catalog required by connector reads into the exact query-wide Init
 /// contribution. `CatalogSet` is the sole BE materialization input: never
 /// recover these values from the current FE control host after query assembly
 /// has started.
 /// Freeze every catalog-bound execution artifact into one exact query set and
-/// retain the FE control leases that produced typed reads.  A write session
+/// retain the FE control leases that produced connector reads.  A write session
 /// contributes its own catalog through the query's Init options, so only typed
 /// reads are merged here.
 fn freeze_query_catalog_lease(
     attempt_access: &crate::query_execution::preparation::ConnectorAttemptAccessPlan,
     existing: &CatalogSet,
 ) -> Result<QueryCatalogPin, DistributedQueryError> {
-    let typed_reads = attempt_access
+    let connector_reads = attempt_access
         .iter()
         .map(|(_, _, access)| {
             access
@@ -1248,7 +1248,7 @@ fn freeze_query_catalog_lease(
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let catalog_set = merge_catalog_properties(existing, typed_reads)?;
+    let catalog_set = merge_catalog_properties(existing, connector_reads)?;
     Ok(QueryCatalogPin::new(catalog_set, Vec::new()))
 }
 
@@ -1285,7 +1285,7 @@ fn merge_catalog_properties(
         match by_handle.get(&handle) {
             Some(existing) if existing != &properties => {
                 return Err(contract_error(
-                    "typed scans freeze conflicting materialization inputs for one catalog handle",
+                    "connector scans freeze conflicting materialization inputs for one catalog handle",
                 ));
             }
             Some(_) => {}
@@ -1331,7 +1331,7 @@ impl ValidatedFragmentSchedule {
             .by_fragment
             .values()
             .flatten()
-            .map(|placement| placement.backend_idx)
+            .map(|placement| placement.worker_index)
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect()
@@ -1406,7 +1406,7 @@ pub fn task_key_for_contract_test(
 /// the instance's position in its fragment, the task width its fragment was
 /// given, and the scan ranges frozen into it. Identity, kernel key and
 /// topology come from the task graph, and query-wide options from the
-/// established participation, so none of them is repeated here.
+/// established node execution, so none of them is repeated here.
 #[derive(Clone, Debug)]
 pub(crate) struct PlacementAssignment {
     instance_ordinal: u32,
@@ -1451,7 +1451,7 @@ impl PlacementAssignment {
 }
 
 pub struct ValidatedSubmission {
-    backend_idx: usize,
+    worker_index: usize,
     task_key: UniqueId,
     execution_id: QueryExecutionId,
     fragment: Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
@@ -1460,14 +1460,14 @@ pub struct ValidatedSubmission {
 
 impl ValidatedSubmission {
     pub(crate) fn new(
-        backend_idx: usize,
+        worker_index: usize,
         submission_task_key: UniqueId,
         execution_id: QueryExecutionId,
         fragment: Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
         assignment: PlacementAssignment,
     ) -> Self {
         Self {
-            backend_idx,
+            worker_index,
             task_key: submission_task_key,
             execution_id,
             fragment,
@@ -1475,8 +1475,8 @@ impl ValidatedSubmission {
         }
     }
 
-    pub const fn backend_idx(&self) -> usize {
-        self.backend_idx
+    pub const fn worker_index(&self) -> usize {
+        self.worker_index
     }
 
     pub const fn task_key(&self) -> UniqueId {
@@ -1510,7 +1510,7 @@ impl ValidatedSubmission {
 #[derive(Clone)]
 pub struct RootFetchMetadata {
     fragment_id: FragmentId,
-    backend_idx: usize,
+    worker_index: usize,
     task_key: UniqueId,
     uses_result_buffer: bool,
 }
@@ -1520,8 +1520,8 @@ impl RootFetchMetadata {
         self.fragment_id
     }
 
-    pub const fn backend_idx(&self) -> usize {
-        self.backend_idx
+    pub const fn worker_index(&self) -> usize {
+        self.worker_index
     }
 
     pub const fn task_key(&self) -> UniqueId {
@@ -1587,12 +1587,12 @@ fn submission_encoding_view<'a>(
         .iter()
         .flat_map(|(&fragment_id, placements)| {
             placements.iter().map(move |placement| {
-                SubmissionKey::new(placement.backend_idx, fragment_id, placement.task_key)
+                SubmissionKey::new(placement.worker_index, fragment_id, placement.task_key)
             })
         })
         .collect::<Vec<_>>();
     let root = SubmissionKey::new(
-        schedule.root_backend_idx,
+        schedule.root_worker_index,
         schedule.root_fragment_id,
         schedule.root_task_key,
     );
@@ -1604,7 +1604,7 @@ fn submission_encoding_view<'a>(
     })?;
     let root_fetch = RootFetchMetadata {
         fragment_id: schedule.root_fragment_id,
-        backend_idx: schedule.root_backend_idx,
+        worker_index: schedule.root_worker_index,
         task_key: schedule.root_task_key,
         uses_result_buffer: plan_root.role().uses_result_buffer(),
     };
@@ -1989,8 +1989,8 @@ mod tests {
     use std::sync::Arc;
 
     use novarocks_connector_types::{
-        CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
-        ConnectorProviderId,
+        CatalogHandle, CatalogName, CatalogProperties, CatalogProperty, CatalogVersion,
+        ConnectorName,
     };
 
     use super::{
@@ -2006,10 +2006,10 @@ mod tests {
     fn catalog_properties(name: &str, version: u8, warehouse: &str) -> CatalogProperties {
         CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse(name).expect("valid catalog name"),
+                CatalogName::parse(name).expect("valid catalog name"),
                 CatalogVersion::from_bytes([version; 32]),
             ),
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+            ConnectorName::parse("iceberg").expect("static connector name"),
             1,
             vec![CatalogProperty::new("warehouse", warehouse).expect("valid warehouse")],
             Vec::new(),
@@ -2110,12 +2110,12 @@ mod tests {
         let exact_writer =
             super::merge_write_session_catalog(&read_first, &fixture.session).unwrap();
         assert_eq!(exact_writer.catalogs().unwrap(), vec![expected.clone()]);
-        // The same merge used by freeze_query_catalog_lease adds typed reads.
+        // The same merge used by freeze_query_catalog_lease adds connector reads.
         let both = merge_catalog_properties(&writer, [expected.clone()]).unwrap();
         assert_eq!(both.catalogs().unwrap(), vec![expected.clone()]);
         let conflicting = CatalogProperties::new(
             expected.handle().clone(),
-            expected.provider_id().clone(),
+            expected.connector_name().clone(),
             expected.config_format_version(),
             vec![CatalogProperty::new("warehouse", "s3://conflicting-generation-input").unwrap()],
             expected.credential_bindings().to_vec(),
@@ -2130,7 +2130,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_set_merges_exact_typed_read_materializations_once() {
+    fn catalog_set_merges_exact_connector_read_materializations_once() {
         let existing = CatalogSet::new([catalog_properties("catalog.alpha", 1, "s3://alpha")])
             .expect("valid initial catalog set");
         let merged = merge_catalog_properties(
@@ -2140,7 +2140,7 @@ mod tests {
                 catalog_properties("catalog.beta", 2, "s3://beta"),
             ],
         )
-        .expect("exact duplicate typed read materialization is idempotent");
+        .expect("exact duplicate connector read materialization is idempotent");
         let catalogs = merged.catalogs().expect("valid merged catalog set");
         assert_eq!(catalogs.len(), 2);
         assert_eq!(
@@ -2151,7 +2151,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_set_rejects_conflicting_typed_read_materialization() {
+    fn catalog_set_rejects_conflicting_connector_read_materialization() {
         let existing = CatalogSet::new([catalog_properties("catalog.alpha", 1, "s3://alpha")])
             .expect("valid initial catalog set");
         let error = merge_catalog_properties(

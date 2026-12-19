@@ -486,7 +486,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
             let runtime = DecodedConsumerRuntime {
                 binding: self.admission.capacity().unwrap().clone(),
                 cpu: blocking
-                    .provider_creator_cpu()
+                    .connector_creator_cpu()
                     .map_err(|e| internal_error(e.to_string()))?,
                 runtime: data.clone(),
                 cancellation: owner.query_cancellation(),

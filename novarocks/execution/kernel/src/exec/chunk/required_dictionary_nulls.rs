@@ -305,7 +305,7 @@ mod tests {
             storage,
         )
         .unwrap();
-        for original in [make_list("item", false), make_list("provider_item", true)] {
+        for original in [make_list("item", false), make_list("connector_item", true)] {
             for input in [original.slice(0, 2), original.slice(1, 1)] {
                 let source = input.as_any().downcast_ref::<ListArray>().unwrap();
                 let key_pointer = source.values().to_data().buffers()[0].as_ptr();
@@ -348,12 +348,12 @@ mod tests {
     }
 
     #[test]
-    fn map_offsets_parent_nulls_and_provider_roles_keep_required_value_law() {
+    fn map_offsets_parent_nulls_and_connector_roles_keep_required_value_law() {
         let values = dictionary(vec![1, 0, 1]);
         let fields = vec![
-            Arc::new(Field::new("provider_key", DataType::Int32, false)),
+            Arc::new(Field::new("connector_key", DataType::Int32, false)),
             Arc::new(Field::new(
-                "provider_value",
+                "connector_value",
                 values.data_type().clone(),
                 false,
             )),
@@ -369,7 +369,7 @@ mod tests {
             .unwrap();
         let offsets = OffsetBuffer::new(vec![0i32, 1, 2, 3].into());
         let data = ArrayData::builder(DataType::Map(
-            Arc::new(Field::new("provider_entries", entries_type, false)),
+            Arc::new(Field::new("connector_entries", entries_type, false)),
             false,
         ))
         .len(3)

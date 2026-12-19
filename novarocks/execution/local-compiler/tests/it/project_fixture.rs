@@ -16,14 +16,14 @@
 // under the License.
 
 use arrow_schema::DataType;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_functions::{
     CallEffectInput, ConstantValue, FunctionBindingRequest, FunctionId, FunctionKind,
     FunctionResultType, KernelEvaluationControl, KernelFailure, PureCallPreparation,
     PureEngineFunctionCatalog, ScopedExpressionEffects,
 };
 use novarocks_local_compiler::{
-    LocalCompileOptions, ProviderValidatedFragment, validate_fragment_providers,
+    ConnectorValidatedFragment, LocalCompileOptions, validate_fragment_connectors,
 };
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
@@ -392,11 +392,11 @@ pub(super) fn package_with_case(
     )
 }
 
-pub(super) fn providers(package: Arc<FragmentPackage>) -> ProviderValidatedFragment {
+pub(super) fn connectors(package: Arc<FragmentPackage>) -> ConnectorValidatedFragment {
     let catalog =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
-    validate_fragment_providers(package, &catalog, &FixtureControl).unwrap()
+    validate_fragment_connectors(package, &catalog, &FixtureControl).unwrap()
 }
 
 pub(super) struct EvaluationControl;

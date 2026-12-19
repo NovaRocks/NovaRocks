@@ -50,7 +50,7 @@ pub fn assert_current_table_object_binding_contract(
 
 /// Assert the terminal classification for a failed object-ID-gated rebind.
 ///
-/// The result is checked structurally rather than by matching provider error
+/// The result is checked structurally rather than by matching connector error
 /// messages. A caller may therefore distinguish a renamed/replaced object
 /// from a missing object without treating either condition as retryable.
 pub fn assert_typed_table_object_binding_failure(
@@ -79,7 +79,7 @@ pub fn assert_typed_table_object_binding_failure(
     Ok(())
 }
 
-/// Assert that a provider that cannot prove a physical table identity rejects
+/// Assert that a connector that cannot prove a physical table identity rejects
 /// the optional object-binding contract explicitly.
 pub fn assert_table_object_binding_unsupported(
     error: &ConnectorError,
@@ -116,12 +116,11 @@ mod tests {
 
     use super::*;
     use crate::connector::{
-        ConnectorInstanceId, ConnectorListTablesRequest, ConnectorMetadata,
-        ConnectorNamespaceRequest, ConnectorProviderBindingKey, ConnectorRequestContext,
-        ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity,
-        ConnectorTableMetadata, ConnectorTableObjectId, ConnectorTableObjectSelector,
-        ConnectorTablePlanningFacts, ConnectorTableRequest, ConnectorTableResolution,
-        ProviderBindingEpoch,
+        CatalogName, ConnectorListTablesRequest, ConnectorMetadata, ConnectorNamespaceRequest,
+        ConnectorRequestContext, ConnectorTableDefinitionFacts, ConnectorTableHandle,
+        ConnectorTableIdentity, ConnectorTableMetadata, ConnectorTableObjectId,
+        ConnectorTableObjectSelector, ConnectorTablePlanningFacts, ConnectorTableRequest,
+        ConnectorTableResolution, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
 
     fn context() -> ConnectorRequestContext {
@@ -135,10 +134,10 @@ mod tests {
         .expect("request context")
     }
 
-    fn owner() -> ConnectorProviderBindingKey {
-        ConnectorProviderBindingKey {
-            instance_id: ConnectorInstanceId::parse("catalog.ice").expect("instance id"),
-            incarnation: ProviderBindingEpoch::from_bytes([2; 16]),
+    fn owner() -> LocalConnectorBindingKey {
+        LocalConnectorBindingKey {
+            catalog_name: CatalogName::parse("catalog.ice").expect("catalog name"),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([2; 16]),
         }
     }
 
@@ -151,7 +150,7 @@ mod tests {
     }
 
     struct ObjectBindingMetadata {
-        instance_id: ConnectorInstanceId,
+        catalog_name: CatalogName,
         outcome: ObjectBindingOutcome,
     }
 
@@ -187,7 +186,7 @@ mod tests {
                     ConnectorTableMetadata::try_new_typed(
                         crate::connector::ConnectorTableMetadataHeader {
                             table: ConnectorTableHandle::try_new(
-                                table.instance_id.clone(),
+                                table.catalog_name.clone(),
                                 Bytes::from_static(b"table-handle"),
                             )
                             .expect("test handle"),
@@ -209,8 +208,8 @@ mod tests {
     }
 
     impl ConnectorMetadata for ObjectBindingMetadata {
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            &self.instance_id
+        fn catalog_name(&self) -> &CatalogName {
+            &self.catalog_name
         }
 
         fn namespace_exists(
@@ -238,7 +237,7 @@ mod tests {
             match self.outcome {
                 ObjectBindingOutcome::Unsupported => Err(ConnectorError::new(
                     ConnectorErrorKind::Unsupported,
-                    "test provider does not support table object binding",
+                    "test connector does not support table object binding",
                 )),
                 _ => Ok(Self::binding(request.table, Self::object_id())),
             }
@@ -262,7 +261,7 @@ mod tests {
                 )),
                 ObjectBindingOutcome::Unsupported => Err(ConnectorError::new(
                     ConnectorErrorKind::Unsupported,
-                    "test provider does not support table object rebinding",
+                    "test connector does not support table object rebinding",
                 )),
             }
         }
@@ -273,7 +272,7 @@ mod tests {
             _creation: &mut crate::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             Ok(Self::binding(request.table, Self::object_id()).metadata)
         }
@@ -282,7 +281,7 @@ mod tests {
     fn object_binding_capture_request() -> ConnectorTableObjectCaptureRequest {
         ConnectorTableObjectCaptureRequest {
             table: ConnectorTableIdentity {
-                instance_id: owner().instance_id,
+                catalog_name: owner().catalog_name,
                 namespace: Arc::from("db"),
                 table: Arc::from("orders"),
             },
@@ -306,7 +305,7 @@ mod tests {
     #[test]
     fn table_object_binding_conformance_accepts_a_stable_rebind() {
         let metadata = ObjectBindingMetadata {
-            instance_id: owner().instance_id,
+            catalog_name: owner().catalog_name,
             outcome: ObjectBindingOutcome::Current,
         };
         let captured = assert_current_table_object_binding_contract(
@@ -330,7 +329,7 @@ mod tests {
             ),
         ] {
             let metadata = ObjectBindingMetadata {
-                instance_id: owner().instance_id,
+                catalog_name: owner().catalog_name,
                 outcome,
             };
             let error = match metadata.rebind_table_object_binding(object_binding_rebind_request())
@@ -346,7 +345,7 @@ mod tests {
     #[test]
     fn table_object_binding_conformance_requires_explicit_unsupported() {
         let metadata = ObjectBindingMetadata {
-            instance_id: owner().instance_id,
+            catalog_name: owner().catalog_name,
             outcome: ObjectBindingOutcome::Unsupported,
         };
         let capture = match metadata.capture_table_object_binding(object_binding_capture_request())

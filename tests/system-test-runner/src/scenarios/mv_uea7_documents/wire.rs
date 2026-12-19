@@ -484,13 +484,13 @@ fn iceberg_fact_value<'a>(bytes: &'a [u8], format: &str) -> Result<&'a [u8]> {
         .and_then(|bytes| bytes.strip_prefix(format_length.as_slice()))
         .and_then(|bytes| bytes.strip_prefix(format.as_bytes()))
         .and_then(|bytes| bytes.strip_prefix(b"\x00\x01".as_slice()))
-        .context("T source has a different provider fact format or version")?;
+        .context("T source has a different connector fact format or version")?;
     let (length, value) = payload
         .split_at_checked(2)
-        .context("truncated T provider fact")?;
+        .context("truncated T connector fact")?;
     ensure!(
         usize::from(u16::from_be_bytes(length.try_into()?)) == value.len(),
-        "T source provider fact length differs from its payload"
+        "T source connector fact length differs from its payload"
     );
     Ok(value)
 }
@@ -1153,18 +1153,18 @@ pub(in crate::scenarios) fn binding_bounds(bytes: &[u8]) -> Result<Vec<usize>> {
             fields.len() == 4 && fields.iter().map(|(n, _)| *n).eq(1..=4),
             "B descriptor fields are not exact"
         );
-        let provider = std::str::from_utf8(&fields[0].1)?;
+        let connector = std::str::from_utf8(&fields[0].1)?;
         let name = std::str::from_utf8(&fields[1].1)?;
         ensure!(
-            !provider.is_empty() && !name.is_empty() && !fields[2].1.is_empty(),
+            !connector.is_empty() && !name.is_empty() && !fields[2].1.is_empty(),
             "invalid B format descriptor"
         );
         ensure!(
-            provider.is_ascii()
+            connector.is_ascii()
                 && name.is_ascii()
                 && name.len() <= 128
                 && (1..=u64::from(u16::MAX)).contains(&scalar(&fields[2].1)),
-            "invalid B provider/format/version"
+            "invalid B connector/format/version"
         );
         let n = usize::try_from(scalar(&fields[3].1))?;
         ensure!((1..=256).contains(&n), "invalid B maximum");

@@ -29,7 +29,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{ConnectorCommittedVersion, ConnectorStorageTableIdentifier};
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorProviderBindingKey,
+    ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, LocalConnectorBindingKey,
 };
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -47,7 +47,7 @@ pub(crate) struct ViewVersionConfirmation {
 
 impl ViewVersionConfirmation {
     pub(crate) fn capture(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         view_uuid: [u8; 16],
         storage_table: ConnectorStorageTableIdentifier,
         template_version_id: i32,
@@ -73,12 +73,12 @@ impl ViewVersionConfirmation {
 
     pub(crate) fn check(
         change: &ConnectorMvViewVersionChange,
-        owner: &ConnectorProviderBindingKey,
+        owner: &LocalConnectorBindingKey,
     ) -> std::result::Result<(), ConnectorError> {
         change.confirmation().validate_owner(owner)?;
         let expected = change
             .confirmation()
-            .value::<Self>(owner.instance_id.as_str())?;
+            .value::<Self>(owner.catalog_name.as_str())?;
         if change.view_uuid != expected.view_uuid
             || change.storage_table != expected.storage_table
             || change.template_version_id != expected.template_version_id

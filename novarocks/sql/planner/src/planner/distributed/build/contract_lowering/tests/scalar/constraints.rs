@@ -93,7 +93,7 @@ fn assert_loan_prefixes(
 #[test]
 fn explicit_json_text_casts_keep_their_target_and_original_scalar_sources() {
     // The first query is the existing terminal JSON aggregation regression,
-    // with a real table added for this catalog/statistics/provider driver.
+    // with a real table added for this catalog/statistics/connector driver.
     for (sql, nested) in [
         (
             "SELECT array_agg(JSON_OBJECT('2' VALUE 3 RETURNING JSON)) AS j, array_agg(CAST(JSON_OBJECT('2' VALUE 3 RETURNING JSON) AS VARCHAR)) AS s FROM orders",

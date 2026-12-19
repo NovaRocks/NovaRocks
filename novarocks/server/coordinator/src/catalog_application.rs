@@ -30,7 +30,7 @@ use novarocks_catalog::{
     CatalogConfigurationAdmission, CatalogCreateCommand, CatalogDropCommand,
     CatalogRuntimeObservation, CatalogRuntimePublisherSink,
 };
-use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::CatalogName;
 #[cfg(test)]
 use uuid::Uuid;
 
@@ -58,11 +58,11 @@ struct QueryCatalogBinding {
 impl QueryCatalogBinding {
     fn register(&self, observation: &CatalogRuntimeObservation) {
         self.service
-            .register_catalog(observation.instance_id.as_str());
+            .register_catalog(observation.catalog_name.as_str());
     }
 
-    fn unregister(&self, instance_id: &ConnectorInstanceId) {
-        self.service.unregister_catalog(instance_id.as_str());
+    fn unregister(&self, catalog_name: &CatalogName) {
+        self.service.unregister_catalog(catalog_name.as_str());
     }
 }
 
@@ -72,7 +72,7 @@ impl QueryCatalogBinding {
 /// already happened, and an observer that failed must not be able to unadmit
 /// the catalog or fail the controller's convergence.
 pub trait CatalogAdmissionObserver: Send + Sync {
-    fn catalog_admitted(&self, instance_id: &ConnectorInstanceId);
+    fn catalog_admitted(&self, catalog_name: &CatalogName);
 }
 
 /// Coordinator-owned exact runtime publication set.
@@ -83,7 +83,7 @@ pub trait CatalogAdmissionObserver: Send + Sync {
 /// projection can never be admitted into query materialization.
 // Design: ADR-0115 (docs/adr/ADR-0115-catalog-desired-state-source-modes.md)
 pub struct CatalogRuntimeProjection {
-    published: Mutex<BTreeMap<ConnectorInstanceId, CatalogRuntimeObservation>>,
+    published: Mutex<BTreeMap<CatalogName, CatalogRuntimeObservation>>,
     query_catalog: Mutex<Option<QueryCatalogBinding>>,
     admission_observers: Mutex<Vec<std::sync::Weak<dyn CatalogAdmissionObserver>>>,
 }
@@ -108,7 +108,7 @@ impl CatalogRuntimeProjection {
     /// The registration is weak, and that is a lifetime statement rather than
     /// an optimisation: this publication set belongs to the host and outlives
     /// the role graph, so an observer it owned would keep that graph -- and
-    /// every provider handle inside it -- alive past shutdown. The registrant
+    /// every connector handle inside it -- alive past shutdown. The registrant
     /// keeps its own reference for exactly as long as it wants to be called.
     pub fn bind_admission_observer(
         &self,
@@ -127,9 +127,9 @@ impl CatalogRuntimeProjection {
     }
 
     /// Notify observers outside every publication lock. The work an observer
-    /// does is provider I/O, and holding the publication set across it would
+    /// does is connector I/O, and holding the publication set across it would
     /// stall every other catalog in the process.
-    fn notify_admitted(&self, instance_id: &ConnectorInstanceId) {
+    fn notify_admitted(&self, catalog_name: &CatalogName) {
         let observers = match self.admission_observers.lock() {
             Ok(mut observers) => {
                 observers.retain(|observer| observer.strong_count() > 0);
@@ -139,7 +139,7 @@ impl CatalogRuntimeProjection {
         };
 
         for observer in observers.iter().filter_map(std::sync::Weak::upgrade) {
-            observer.catalog_admitted(instance_id);
+            observer.catalog_admitted(catalog_name);
         }
     }
 
@@ -200,7 +200,7 @@ impl CatalogRuntimeProjection {
                 "catalog runtime publication lock is poisoned",
             )
         })?;
-        match published.get(&observation.instance_id) {
+        match published.get(&observation.catalog_name) {
             Some(current) if current == observation => Ok(()),
             Some(_) => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Unavailable,
@@ -215,8 +215,8 @@ impl CatalogRuntimeProjection {
 }
 
 impl CatalogRuntimePublisherSink for CatalogRuntimeProjection {
-    fn catalog_runtime_admitted(&self, instance_id: &ConnectorInstanceId) {
-        self.notify_admitted(instance_id);
+    fn catalog_runtime_admitted(&self, catalog_name: &CatalogName) {
+        self.notify_admitted(catalog_name);
     }
 
     fn publish_catalog_runtime(
@@ -229,7 +229,7 @@ impl CatalogRuntimePublisherSink for CatalogRuntimeProjection {
                 "catalog runtime publication lock is poisoned",
             )
         })?;
-        match published.get(&observation.instance_id) {
+        match published.get(&observation.catalog_name) {
             Some(current) if current == &observation => Ok(()),
             Some(_) => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Conflict,
@@ -252,7 +252,7 @@ impl CatalogRuntimePublisherSink for CatalogRuntimeProjection {
                 {
                     binding.register(&observation);
                 }
-                published.insert(observation.instance_id.clone(), observation);
+                published.insert(observation.catalog_name.clone(), observation);
                 Ok(())
             }
         }
@@ -260,7 +260,7 @@ impl CatalogRuntimePublisherSink for CatalogRuntimeProjection {
 
     fn unpublish_catalog_runtime(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
         generation: u64,
     ) -> Result<(), CatalogApplicationError> {
         let mut published = self.published.lock().map_err(|_| {
@@ -270,10 +270,10 @@ impl CatalogRuntimePublisherSink for CatalogRuntimeProjection {
             )
         })?;
         if published
-            .get(instance_id)
+            .get(catalog_name)
             .is_some_and(|current| current.generation == generation)
         {
-            published.remove(instance_id);
+            published.remove(catalog_name);
 
             // Revoking the SQL name before the caller retires its local
             // generation is what stops new admission for a dropped catalog.
@@ -288,7 +288,7 @@ impl CatalogRuntimePublisherSink for CatalogRuntimeProjection {
                 })?
                 .as_ref()
             {
-                binding.unregister(instance_id);
+                binding.unregister(catalog_name);
             }
         }
         Ok(())
@@ -343,9 +343,9 @@ impl CatalogApplicationPort for PublishedCatalogApplicationPort {
 
     fn admit_catalog_configuration(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> CatalogConfigurationAdmission {
-        match self.application.admit_catalog_configuration(instance_id) {
+        match self.application.admit_catalog_configuration(catalog_name) {
             CatalogConfigurationAdmission::Ready(facts) => {
                 match self.projection.require_exact(&facts.runtime) {
                     Ok(()) => CatalogConfigurationAdmission::Ready(facts),
@@ -358,8 +358,8 @@ impl CatalogApplicationPort for PublishedCatalogApplicationPort {
         }
     }
 
-    fn admit_catalog(&self, instance_id: &ConnectorInstanceId) -> CatalogAdmission {
-        match self.application.admit_catalog(instance_id) {
+    fn admit_catalog(&self, catalog_name: &CatalogName) -> CatalogAdmission {
+        match self.application.admit_catalog(catalog_name) {
             CatalogAdmission::Ready(observation) => {
                 match self.projection.require_exact(&observation) {
                     Ok(()) => CatalogAdmission::Ready(observation),
@@ -381,31 +381,31 @@ mod drop_reference_tests;
 mod tests {
     use std::sync::Mutex;
 
-    use novarocks_connector_types::ConnectorProviderId;
+    use novarocks_connector_types::ConnectorName;
 
     use super::*;
 
     fn observation() -> CatalogRuntimeObservation {
         CatalogRuntimeObservation {
             source_entry_id: Uuid::now_v7(),
-            instance_id: ConnectorInstanceId::parse("warehouse").expect("instance"),
-            provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
+            catalog_name: CatalogName::parse("warehouse").expect("instance"),
+            connector_name: ConnectorName::parse("iceberg").expect("connector"),
             generation: 7,
         }
     }
 
     #[test]
     fn admission_preserves_not_found_and_unavailable_as_distinct_outcomes() {
-        let instance_id = ConnectorInstanceId::parse("warehouse").expect("instance");
+        let catalog_name = CatalogName::parse("warehouse").expect("instance");
         let absent = CatalogAdmission::Absent
-            .require_ready(&instance_id)
+            .require_ready(&catalog_name)
             .expect_err("absent catalog");
         assert_eq!(absent.kind(), CatalogApplicationErrorKind::NotFound);
         assert_eq!(absent.to_string(), "unknown catalog `warehouse`");
         let unavailable = CatalogAdmission::Unavailable {
             reason: "projection is stale".to_string(),
         }
-        .require_ready(&instance_id)
+        .require_ready(&catalog_name)
         .expect_err("unavailable catalog");
         assert_eq!(unavailable.kind(), CatalogApplicationErrorKind::Unavailable);
         assert!(
@@ -415,7 +415,7 @@ mod tests {
         );
         assert_eq!(
             CatalogAdmission::Ready(observation())
-                .require_ready(&instance_id)
+                .require_ready(&catalog_name)
                 .expect("ready catalog")
                 .generation,
             7
@@ -436,7 +436,7 @@ mod tests {
                 .lock()
                 .expect("admission lock")
                 .clone()
-                .require_ready(&_command.instance_id)
+                .require_ready(&_command.catalog_name)
         }
 
         fn drop_catalog(
@@ -446,13 +446,13 @@ mod tests {
             Ok(())
         }
 
-        fn admit_catalog(&self, _instance_id: &ConnectorInstanceId) -> CatalogAdmission {
+        fn admit_catalog(&self, _catalog_name: &CatalogName) -> CatalogAdmission {
             self.admission.lock().expect("admission lock").clone()
         }
 
         fn admit_catalog_configuration(
             &self,
-            _instance_id: &ConnectorInstanceId,
+            _catalog_name: &CatalogName,
         ) -> CatalogConfigurationAdmission {
             self.configuration
                 .lock()
@@ -469,8 +469,8 @@ mod tests {
         let current = observation();
         let configuration = Arc::new(
             CatalogLogicalConfig::try_new(
-                current.instance_id.clone(),
-                current.provider_id.clone(),
+                current.catalog_name.clone(),
+                current.connector_name.clone(),
                 "warehouse",
                 vec![
                     ("type".into(), "iceberg".into()),
@@ -489,9 +489,11 @@ mod tests {
             control_runtime_id: novarocks_connector_types::testkit::connector_control_runtime_id(),
             configuration: Arc::clone(&configuration),
             session_defaults: Arc::default(),
-            binding_key: novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: current.instance_id.clone(),
-                incarnation: novarocks_connector_types::ProviderBindingEpoch::from_bytes([7; 16]),
+            binding_key: novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: current.catalog_name.clone(),
+                incarnation: novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes(
+                    [7; 16],
+                ),
             },
         };
         let application = Arc::new(FixedApplication {
@@ -500,15 +502,15 @@ mod tests {
         });
         let bound = projection.bind_application(application.clone());
         assert!(matches!(
-            bound.admit_catalog_configuration(&current.instance_id),
+            bound.admit_catalog_configuration(&current.catalog_name),
             CatalogConfigurationAdmission::Unavailable { .. }
         ));
         projection
             .publish_catalog_runtime(current.clone())
             .expect("publish the admitted runtime");
         let observed = bound
-            .admit_catalog_configuration(&current.instance_id)
-            .require_ready(&current.instance_id)
+            .admit_catalog_configuration(&current.catalog_name)
+            .require_ready(&current.catalog_name)
             .expect("forward the exact published configuration");
         assert_eq!(observed.runtime, current);
         assert_eq!(observed.binding_key, facts.binding_key);
@@ -522,7 +524,7 @@ mod tests {
             .expect("configuration lock") =
             CatalogConfigurationAdmission::Ready(another_generation);
         assert!(matches!(
-            bound.admit_catalog_configuration(&current.instance_id),
+            bound.admit_catalog_configuration(&current.catalog_name),
             CatalogConfigurationAdmission::Unavailable { reason }
                 if reason.contains("does not match the admitted catalog generation")
         ));
@@ -535,7 +537,7 @@ mod tests {
             .lock()
             .expect("configuration lock") = unavailable.clone();
         assert_eq!(
-            bound.admit_catalog_configuration(&current.instance_id),
+            bound.admit_catalog_configuration(&current.catalog_name),
             unavailable
         );
         *application
@@ -543,7 +545,7 @@ mod tests {
             .lock()
             .expect("configuration lock") = CatalogConfigurationAdmission::Absent;
         assert_eq!(
-            bound.admit_catalog_configuration(&current.instance_id),
+            bound.admit_catalog_configuration(&current.catalog_name),
             CatalogConfigurationAdmission::Absent
         );
 
@@ -552,10 +554,10 @@ mod tests {
             .lock()
             .expect("configuration lock") = CatalogConfigurationAdmission::Ready(facts);
         projection
-            .unpublish_catalog_runtime(&current.instance_id, current.generation)
+            .unpublish_catalog_runtime(&current.catalog_name, current.generation)
             .expect("withdraw the original publication");
         assert!(matches!(
-            bound.admit_catalog_configuration(&current.instance_id),
+            bound.admit_catalog_configuration(&current.catalog_name),
             CatalogConfigurationAdmission::Unavailable { .. }
         ));
     }
@@ -573,29 +575,29 @@ mod tests {
         let bound = projection.bind_application(application);
 
         assert!(matches!(
-            bound.admit_catalog(&current.instance_id),
+            bound.admit_catalog(&current.catalog_name),
             CatalogAdmission::Unavailable { .. }
         ));
         projection
             .publish_catalog_runtime(current.clone())
             .expect("publish current runtime");
         assert_eq!(
-            bound.admit_catalog(&current.instance_id),
+            bound.admit_catalog(&current.catalog_name),
             CatalogAdmission::Ready(current.clone())
         );
 
         projection
-            .unpublish_catalog_runtime(&current.instance_id, current.generation + 1)
+            .unpublish_catalog_runtime(&current.catalog_name, current.generation + 1)
             .expect("ignore stale unpublish");
         assert_eq!(
-            bound.admit_catalog(&current.instance_id),
+            bound.admit_catalog(&current.catalog_name),
             CatalogAdmission::Ready(current.clone())
         );
         projection
-            .unpublish_catalog_runtime(&current.instance_id, current.generation)
+            .unpublish_catalog_runtime(&current.catalog_name, current.generation)
             .expect("unpublish current runtime");
         assert!(matches!(
-            bound.admit_catalog(&current.instance_id),
+            bound.admit_catalog(&current.catalog_name),
             CatalogAdmission::Unavailable { .. }
         ));
     }

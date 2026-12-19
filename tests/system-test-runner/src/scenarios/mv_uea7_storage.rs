@@ -61,9 +61,9 @@ impl Scenario for MvStorageContract {
             .with_fixture(ScenarioFixture::PrivateRestWithSpark)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(3)
-            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
-                "Authorize original rewrite and provider storage checks",
+                "Authorize original rewrite and connector storage checks",
             ));
         declaration.owned_inputs.extend([
             OwnedInput {

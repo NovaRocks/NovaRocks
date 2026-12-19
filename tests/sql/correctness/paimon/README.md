@@ -1,7 +1,7 @@
 # Paimon correctness suite
 
 **DISABLED** pending a detailed Paimon connector design. Cases, expected results,
-fixture writers, and production provider registration are retained. SQL runner
+fixture writers, and production connector registration are retained. SQL runner
 selection refuses `--suite paimon`, including explicit requests; full CI neither
 selects this suite nor prepares its Spark/Paimon fixture. The commands below
 are the retained historical recipe, not an enabled validation entrypoint.

@@ -57,7 +57,7 @@ struct RuntimeFilterDeliveryFailure {
     report: OnceLock<ReportDeliveryFailure>,
 }
 
-/// Runtime-filter memory belongs to the original Participation context.
+/// Runtime-filter memory belongs to the original NodeExecution context.
 #[derive(Clone)]
 pub struct RuntimeFilterMemoryDelivery {
     context: MemoryTrackingContext,

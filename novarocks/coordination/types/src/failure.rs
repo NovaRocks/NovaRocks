@@ -29,7 +29,7 @@ pub enum AttemptFailureClass {
 use novarocks_cluster_types::WorkerProcessId;
 pub use novarocks_execution_types::failure::ClusterMemoryFailure;
 use novarocks_execution_types::{
-    ParticipationRef, SafeDetail, TaskFailurePhase, TaskIdentity, TaskOperationId,
+    NodeExecutionRef, SafeDetail, TaskFailurePhase, TaskIdentity, TaskOperationId,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
     operation::OperationKind,
 };
@@ -52,7 +52,7 @@ pub enum ExecutionFailureSite {
         identity: TaskIdentity,
     },
     Operation {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation_id: TaskOperationId,
         kind: OperationKind,
     },

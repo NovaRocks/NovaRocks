@@ -49,7 +49,7 @@ use crate::task_execution::{
         transport::{FrozenSubscriptionStageInputs, stage_subscription_endpoints},
     },
     manifest_projection::{AttemptPlanPolicy, ManifestAttemptInputs},
-    sources::{AttemptEstablishFacts, SubmissionTaskPlans},
+    sources::{AttemptCreationHeaderFacts, SubmissionTaskPlans},
 };
 use novarocks_attempt::{config::CoordinationBudgets, ids::IdSeed};
 use novarocks_cluster_types::WorkerProcessId;
@@ -125,7 +125,7 @@ pub(crate) struct RecipeGraphSnapshot {
     pub(crate) fragments: Vec<u32>,
     pub(crate) stages: Vec<crate::task_execution::graph::StageNode>,
     pub(crate) edges: Vec<crate::task_execution::graph::EdgeNode>,
-    pub(crate) participations: Vec<novarocks_execution_types::ParticipationRef>,
+    pub(crate) node_executions: Vec<novarocks_execution_types::NodeExecutionRef>,
 }
 impl RecipeGraphSnapshot {
     fn capture(plan: PlanSeal, original: &crate::task_execution::graph::TaskGraph) -> Self {
@@ -141,7 +141,7 @@ impl RecipeGraphSnapshot {
                 .collect(),
             stages: original.stages().cloned().collect(),
             edges: original.edges().cloned().collect(),
-            participations: original.participations().copied().collect(),
+            node_executions: original.node_executions().copied().collect(),
         }
     }
 }
@@ -177,7 +177,7 @@ pub(crate) struct RecipeObservation {
     pub(crate) installed: Mutex<Option<Arc<InstalledAttemptHost>>>,
     pub(crate) root: Mutex<Option<TaskIdentity>>,
     pub(crate) tasks: Mutex<Vec<TaskIdentity>>,
-    pub(crate) participations: Mutex<Vec<novarocks_execution_types::ParticipationRef>>,
+    pub(crate) node_executions: Mutex<Vec<novarocks_execution_types::NodeExecutionRef>>,
     pub(crate) activation: Mutex<Option<novarocks_coordination_types::AttemptActivationIdentity>>,
     pub(crate) root_port:
         Mutex<Option<Arc<crate::rpc::task_result_transport::RpcBoundedRootReadPort>>>,
@@ -907,7 +907,7 @@ impl DormantAttemptOwner for RecipeDormant {
                                     fragment_id,
                                     0,
                                 ),
-                                backend_idx: 0,
+                                worker_index: 0,
                                 endpoint: self.descriptor.endpoint().clone(),
                                 scan_ranges: BTreeMap::new(),
                             }],
@@ -915,7 +915,7 @@ impl DormantAttemptOwner for RecipeDormant {
                     })
                     .collect(),
                 root_task_key: task_key,
-                root_backend_idx: 0,
+                root_worker_index: 0,
             };
             let manifest = TaskManifestBinding::protocol_fixture_with_schedule_for_test(
                 actual,
@@ -1072,10 +1072,10 @@ impl DormantAttemptOwner for RecipeDormant {
             self.handoff.as_mut().unwrap().bind(activation).unwrap();
             let staged = stage_subscription_endpoints(
                 &manifest
-                    .participations()
+                    .node_executions()
                     .iter()
                     .map(|p| crate::control_runtime::membership::FrozenMember {
-                        participation: p.participation(),
+                        node_execution: p.node_execution(),
                         endpoint: self.descriptor.endpoint().clone(),
                         observation: None,
                     })
@@ -1088,7 +1088,7 @@ impl DormantAttemptOwner for RecipeDormant {
                 },
             )
             .unwrap();
-            let establish = AttemptEstablishFacts::freeze(
+            let creation_header = AttemptCreationHeaderFacts::freeze(
                 CatalogSet::default(),
                 [(self.eligible[0], RuntimeFilterContribution::default())],
                 QueryOptions::default(),
@@ -1096,12 +1096,12 @@ impl DormantAttemptOwner for RecipeDormant {
             )
             .unwrap();
             let logical = self.logical.bound().unwrap();
-            let mut establish_preparation =
-                crate::task_execution::host::transport::EstablishMaterialPreparation::new();
-            establish_preparation
+            let mut creation_header_preparation =
+                crate::task_execution::host::transport::CreationHeaderMaterialPreparation::new();
+            creation_header_preparation
                 .freeze(
-                    &establish,
-                    actual.participations().iter().copied(),
+                    &creation_header,
+                    actual.node_executions().iter().copied(),
                     logical
                         .start
                         .budgets
@@ -1177,11 +1177,11 @@ impl DormantAttemptOwner for RecipeDormant {
                         use crate::task_execution::host::transport::{
                             OriginalSendHandoffFixture, OriginalSendTarget,
                         };
-                        let &[participation] = actual.participations() else {
-                            panic!("original split cancellation fixture has one participation")
+                        let &[node_execution] = actual.node_executions() else {
+                            panic!("original split cancellation fixture has one node execution")
                         };
                         OriginalSendHandoffFixture {
-                            target: OriginalSendTarget::CreationHeader(participation),
+                            target: OriginalSendTarget::CreationHeader(node_execution),
                             observation: &observation.admission_handoff,
                         }
                     }),
@@ -1197,7 +1197,7 @@ impl DormantAttemptOwner for RecipeDormant {
                     logical_inputs: &mut inputs,
                     original_exit: &mut self.original_exit,
                     prepared,
-                    establish: &mut establish_preparation,
+                    creation_header: &mut creation_header_preparation,
                     subscriptions: staged,
                     results: diagnostic_results,
                     profile,
@@ -1227,7 +1227,7 @@ impl DormantAttemptOwner for RecipeDormant {
             drop(link);
             *self.observation.root_port.lock().unwrap() = Some(root_port.clone());
             *self.observation.root.lock().unwrap() = Some(actual.root());
-            *self.observation.participations.lock().unwrap() = actual.participations().to_vec();
+            *self.observation.node_executions.lock().unwrap() = actual.node_executions().to_vec();
             *self.observation.tasks.lock().unwrap() = manifest
                 .tasks()
                 .iter()
@@ -1281,7 +1281,7 @@ impl DormantAttemptOwner for RecipeDormant {
                 .await
             } else {
                 // Before installation this finite protocol recipe has started no
-                // provider/transport work and retains its original sync values.
+                // connector/transport work and retains its original sync values.
                 if let Some(mut producer) = self.handoff.take() {
                     producer.retire_unclaimed();
                 }

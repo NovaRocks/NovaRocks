@@ -23,9 +23,9 @@ use crate::typed_read::runtime::IcebergReadProjection;
 use arrow::datatypes::{Field, Schema as ArrowSchema};
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorReadExecutionSchema, PureProviderCompileError,
+    ConnectorError, ConnectorErrorKind, ConnectorReadExecutionSchema, PureConnectorCompileError,
 };
-type Failure = PureProviderCompileError<ConnectorError>;
+type Failure = PureConnectorCompileError<ConnectorError>;
 fn bad() -> Failure {
     ConnectorError::new(
         ConnectorErrorKind::CorruptData,
@@ -131,7 +131,13 @@ fn table_from_document(
                 creation,
             )?
         } else {
-            super::typed_value::from_storage_field(field, nominals, integer, creation)?
+            super::typed_value::from_storage_field(
+                field,
+                nominals,
+                integer,
+                super::typed_value::StoragePurpose::Catalog,
+                creation,
+            )?
         }
         .binding;
         let name = creation.text(&field.name)?;

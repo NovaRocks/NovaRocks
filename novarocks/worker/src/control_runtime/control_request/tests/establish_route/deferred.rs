@@ -20,21 +20,25 @@
 use super::*;
 
 // Two actual actors can be ready after the first backchannel fill. Observe
-// their real queues instead of assuming the next scheduler claim is Participation.
+// their real queues instead of assuming the next scheduler claim is NodeExecution.
 fn probe_in_handoff_order(f: &mut RouteFixture, input: InputId) -> HeaderReplayResult {
     let runtime = f.f.runtime.clone();
     for claimed in 0..=2 {
-        let host_address = f.f.root.service().participation(f.f.participation).unwrap();
+        let host_address =
+            f.f.root
+                .service()
+                .node_execution(f.f.node_execution)
+                .unwrap();
         let mut host = host_address.lock().unwrap();
         host.dispatch.index_committed(&runtime, 64).unwrap();
         if let Some(probe) = host.dispatch.take_ready(&runtime, 64).unwrap() {
             let result = match &probe.effect {
-                WorkerAction::Participation(ParticipationEffect::HeaderProbed {
+                WorkerAction::NodeExecution(NodeExecutionEffect::HeaderProbed {
                     request,
                     result,
                     ..
                 }) if request.token.get() == input.get() => result.clone(),
-                _ => panic!("the next actual Participation probe follows route handoff order"),
+                _ => panic!("the next actual NodeExecution probe follows route handoff order"),
             };
             drop(host);
             f.assert_original_probe_author(&probe, input);
@@ -66,7 +70,7 @@ fn finish_conflict_return(
         &reply.effect,
         WorkerAction::ControlReply(reply)
             if reply.request.token == input
-                && reply.result == RequestResult::Outcome(OperationOutcome::ParticipationConflict)
+                && reply.result == RequestResult::Outcome(OperationOutcome::NodeExecutionConflict)
     ));
     let disposal =
         f.f.root
@@ -86,10 +90,11 @@ fn finish_conflict_return(
 }
 
 #[test]
-fn a_deferred_route_releases_its_root_input_and_binds_only_after_real_participation_registration() {
+fn a_deferred_route_releases_its_root_input_and_binds_only_after_real_node_execution_registration()
+{
     let mut f = RouteFixture::with_geometry(2, StorageNeed::default(), true);
     let (input, mut handle, getters, drops) = f.begin_route(op(12), 100, None);
-    assert!(f.f.runtime.snapshot(participation_actor()).is_err());
+    assert!(f.f.runtime.snapshot(node_execution_actor()).is_err());
     assert_eq!(f.f.root.reap_ready_requests(32).unwrap(), 0);
     assert!(f.f.runtime.input_custody(actor(), input).unwrap().is_none());
     assert!(f.f.root.resources().requests.contains_key(&input));
@@ -105,12 +110,12 @@ fn a_deferred_route_releases_its_root_input_and_binds_only_after_real_participat
     );
     assert!(f.f.root.take_control_effect(64).unwrap().is_none());
 
-    f.adopt_pending_participation();
+    f.adopt_pending_node_execution();
     assert_eq!(advance_route_bindings(&mut f.f.root, 0).unwrap(), 0);
     assert!(
         f.f.root
             .service()
-            .participation(f.f.participation)
+            .node_execution(f.f.node_execution)
             .unwrap()
             .lock()
             .unwrap()
@@ -118,7 +123,11 @@ fn a_deferred_route_releases_its_root_input_and_binds_only_after_real_participat
             .routes
             .is_empty()
     );
-    let address = f.f.root.service().participation(f.f.participation).unwrap();
+    let address =
+        f.f.root
+            .service()
+            .node_execution(f.f.node_execution)
+            .unwrap();
     let execution_scope = address
         .lock()
         .unwrap()
@@ -151,25 +160,29 @@ fn a_deferred_route_releases_its_root_input_and_binds_only_after_real_participat
             .iter()
             .any(|record| record.standing_input_id == return_input_id
                 && record.in_flight.is_none()
-                && record.source == participation_actor()
+                && record.source == node_execution_actor()
                 && record.class == InputClass::Control)
     );
     {
-        let original_address = f.f.root.service().participation(f.f.participation).unwrap();
-        let mut original_participation = original_address.lock().unwrap();
-        let routes = &original_participation.resources_for_test().routes;
+        let original_address =
+            f.f.root
+                .service()
+                .node_execution(f.f.node_execution)
+                .unwrap();
+        let mut original_node_execution = original_address.lock().unwrap();
+        let routes = &original_node_execution.resources_for_test().routes;
         assert_eq!(routes.len(), 1);
         assert!(routes.contains_key(&input));
     }
     assert_eq!(advance_route_bindings(&mut f.f.root, 1).unwrap(), 0);
     assert!(matches!(
         f.probe(input),
-        HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict
+        HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionConflict
     ));
     assert!(
         f.f.root
             .service()
-            .participation(f.f.participation)
+            .node_execution(f.f.node_execution)
             .unwrap()
             .lock()
             .unwrap()
@@ -185,7 +198,7 @@ fn a_deferred_route_releases_its_root_input_and_binds_only_after_real_participat
 fn cancelling_a_never_registered_target_clears_only_that_original_route_address() {
     let mut f = RouteFixture::with_geometry(2, StorageNeed::default(), true);
     let (input, mut handle, getters, drops) = f.begin_route(op(12), 10, None);
-    assert!(f.f.runtime.snapshot(participation_actor()).is_err());
+    assert!(f.f.runtime.snapshot(node_execution_actor()).is_err());
     // Keep any erroneously returned job until ordinary cancellation permits
     // actual cleanup; a negative assertion must not abandon opaque ownership.
     let early_disposal = f.f.root.take_retired_route_disposal(input);
@@ -203,7 +216,7 @@ fn cancelling_a_never_registered_target_clears_only_that_original_route_address(
     f.f.root.handoff_establish_route_cancel(cancel).unwrap();
     let disposal = early_disposal
         .or_else(|| f.f.root.take_retired_route_disposal(input))
-        .expect("the cancelled original seed never issued a Participation Work");
+        .expect("the cancelled original seed never issued a NodeExecution Work");
     let reply = f.f.root.take_control_effect(64).unwrap().unwrap();
     assert!(matches!(
         &reply.effect,
@@ -219,7 +232,7 @@ fn cancelling_a_never_registered_target_clears_only_that_original_route_address(
     assert!(f.f.root.resources().requests.contains_key(&input));
     assert_eq!(f.f.root.request_ready().registered() as u64, 2);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
-    assert!(f.f.runtime.snapshot(participation_actor()).is_err());
+    assert!(f.f.runtime.snapshot(node_execution_actor()).is_err());
     assert!(thread::spawn(move || disposal.run()).join().unwrap());
     assert_eq!(f.f.root.reap_ready_requests(32).unwrap(), 1);
     assert_eq!(f.f.root.request_ready().registered() as u64, 1);
@@ -228,12 +241,12 @@ fn cancelling_a_never_registered_target_clears_only_that_original_route_address(
     assert!(!f.f.root.resources().requests.contains_key(&input));
     assert!(f.f.root.take_retired_route_disposal(input).is_none());
 
-    f.adopt_pending_participation();
+    f.adopt_pending_node_execution();
     assert_eq!(advance_route_bindings(&mut f.f.root, 1).unwrap(), 0);
     assert!(
         f.f.root
             .service()
-            .participation(f.f.participation)
+            .node_execution(f.f.node_execution)
             .unwrap()
             .lock()
             .unwrap()
@@ -241,11 +254,11 @@ fn cancelling_a_never_registered_target_clears_only_that_original_route_address(
             .routes
             .is_empty()
     );
-    // There is no Participation probe to consume, and no cancelled address is revived.
+    // There is no NodeExecution probe to consume, and no cancelled address is revived.
     let runtime = f.f.runtime.clone();
     f.f.root
         .service()
-        .participation(f.f.participation)
+        .node_execution(f.f.node_execution)
         .unwrap()
         .lock()
         .unwrap()
@@ -255,7 +268,7 @@ fn cancelling_a_never_registered_target_clears_only_that_original_route_address(
     assert!(
         f.f.root
             .service()
-            .participation(f.f.participation)
+            .node_execution(f.f.node_execution)
             .unwrap()
             .lock()
             .unwrap()
@@ -284,9 +297,9 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
             gate: None,
         }) as Arc<dyn CodecOwnedContent>
     };
-    let raw = ParticipationCreationHeader::new(
+    let raw = NodeExecutionCreationHeader::new(
         op(12),
-        f.f.participation,
+        f.f.node_execution,
         content(),
         content(),
         content(),
@@ -305,7 +318,7 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
     let (later_token, later_handle, later_getters, later_drops) = f.begin_route(op(13), 100, None);
     assert!(later_token > earlier_token);
     assert_eq!(earlier_getters.load(Ordering::SeqCst), 0);
-    assert!(f.f.runtime.snapshot(participation_actor()).is_err());
+    assert!(f.f.runtime.snapshot(node_execution_actor()).is_err());
 
     thread::spawn(move || earlier_job.run()).join().unwrap();
     let projection = match f
@@ -323,7 +336,7 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
             earlier_token,
             ControlInput::CreationHeader {
                 request: projection.operation,
-                participation: projection.participation,
+                node_execution: projection.node_execution,
                 payload: projection.payload,
                 semantics: projection.semantics,
                 generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
@@ -354,12 +367,12 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
     );
     assert_eq!(f.f.root.request_ready().registered() as u64, 3);
 
-    f.adopt_pending_participation();
+    f.adopt_pending_node_execution();
     assert_eq!(advance_route_bindings(&mut f.f.root, 0).unwrap(), 0);
     assert!(
         f.f.root
             .service()
-            .participation(f.f.participation)
+            .node_execution(f.f.node_execution)
             .unwrap()
             .lock()
             .unwrap()
@@ -369,30 +382,38 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
     );
     assert_eq!(advance_route_bindings(&mut f.f.root, 1).unwrap(), 1);
     {
-        let original_address = f.f.root.service().participation(f.f.participation).unwrap();
-        let mut original_participation = original_address.lock().unwrap();
-        let routes = &original_participation.resources_for_test().routes;
+        let original_address =
+            f.f.root
+                .service()
+                .node_execution(f.f.node_execution)
+                .unwrap();
+        let mut original_node_execution = original_address.lock().unwrap();
+        let routes = &original_node_execution.resources_for_test().routes;
         assert_eq!(routes.len(), 1);
         assert!(routes.contains_key(&later_token));
         assert!(!routes.contains_key(&earlier_token));
     }
     assert_eq!(advance_route_bindings(&mut f.f.root, 1).unwrap(), 1);
     {
-        let original_address = f.f.root.service().participation(f.f.participation).unwrap();
-        let mut original_participation = original_address.lock().unwrap();
-        let routes = &original_participation.resources_for_test().routes;
+        let original_address =
+            f.f.root
+                .service()
+                .node_execution(f.f.node_execution)
+                .unwrap();
+        let mut original_node_execution = original_address.lock().unwrap();
+        let routes = &original_node_execution.resources_for_test().routes;
         assert_eq!(routes.len(), 2);
         assert!(routes.contains_key(&later_token));
         assert!(routes.contains_key(&earlier_token));
     }
     assert_eq!(advance_route_bindings(&mut f.f.root, 1).unwrap(), 0);
     assert!(
-        matches!(probe_in_handoff_order(&mut f, later_token), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+        matches!(probe_in_handoff_order(&mut f, later_token), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionConflict)
     );
     assert!(
         f.f.root
             .service()
-            .participation(f.f.participation)
+            .node_execution(f.f.node_execution)
             .unwrap()
             .lock()
             .unwrap()
@@ -400,12 +421,12 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
             .unwrap()
     );
     assert!(
-        matches!(probe_in_handoff_order(&mut f, earlier_token), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+        matches!(probe_in_handoff_order(&mut f, earlier_token), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionConflict)
     );
     assert!(
         f.f.root
             .service()
-            .participation(f.f.participation)
+            .node_execution(f.f.node_execution)
             .unwrap()
             .lock()
             .unwrap()
@@ -431,13 +452,18 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
 }
 
 #[test]
-fn an_original_timeout_retires_an_unbound_transfer_and_late_bind_cannot_admit_participation_work() {
+fn an_original_timeout_retires_an_unbound_transfer_and_late_bind_cannot_admit_node_execution_work()
+{
     use crate::control_runtime::establish_route::EstablishRouteError;
     let mut f = RouteFixture::with_geometry(2, StorageNeed::default(), true);
     let (input, mut handle, getters, drops) = f.begin_route(op(12), 10, None);
-    f.adopt_pending_participation();
+    f.adopt_pending_node_execution();
     let prepared = f.f.root.take_ready_route_binding().unwrap().unwrap();
-    let address = f.f.root.service().participation(f.f.participation).unwrap();
+    let address =
+        f.f.root
+            .service()
+            .node_execution(f.f.node_execution)
+            .unwrap();
     let scope = address
         .lock()
         .unwrap()
@@ -459,7 +485,7 @@ fn an_original_timeout_retires_an_unbound_transfer_and_late_bind_cannot_admit_pa
     let disposal =
         f.f.root
             .take_retired_route_disposal(input)
-            .expect("the original never-bound Participation leg has genuinely retired");
+            .expect("the original never-bound NodeExecution leg has genuinely retired");
     let reply = f.f.root.take_control_effect(64).unwrap().unwrap();
     assert!(matches!(&reply.effect, WorkerAction::ControlReply(reply)
         if reply.request.token == input && reply.result == RequestResult::TimeoutWhileAccepted));
@@ -469,9 +495,9 @@ fn an_original_timeout_retires_an_unbound_transfer_and_late_bind_cannot_admit_pa
     f.f.runtime.retire_input(actor(), timer_input).unwrap();
     let still_original = f.f.root.resources().requests.contains_key(&input);
     let late = prepared.bind();
-    let no_participation_work = scope.snapshot().unwrap() == before;
+    let no_node_execution_work = scope.snapshot().unwrap() == before;
     // register_establish_route stores the original alias before attempting
-    // its issuer. Even this refusal is owned and really removed by Participation.
+    // its issuer. Even this refusal is owned and really removed by NodeExecution.
     let removed_original_alias = address
         .lock()
         .unwrap()
@@ -485,29 +511,33 @@ fn an_original_timeout_retires_an_unbound_transfer_and_late_bind_cannot_admit_pa
         late,
         Err(ControlRequestError::Route(EstablishRouteError::WrongPhase))
     ));
-    assert!(still_original && no_participation_work && removed_original_alias && disposed);
+    assert!(still_original && no_node_execution_work && removed_original_alias && disposed);
     assert_eq!(retired, 1);
     assert_eq!(getters.load(Ordering::SeqCst), 3);
     assert_eq!(drops.load(Ordering::SeqCst), 4);
 }
 
 #[test]
-fn a_prepared_transfer_to_an_actually_removed_participation_parks_without_work_until_its_original_timeout()
+fn a_prepared_transfer_to_an_actually_removed_node_execution_parks_without_work_until_its_original_timeout()
  {
     use crate::control_runtime::establish_route::EstablishRouteError;
     let mut f = RouteFixture::with_geometry(2, StorageNeed::default(), true);
     let (input, mut handle, getters, drops) = f.begin_route(op(12), 10, None);
-    f.adopt_pending_participation();
+    f.adopt_pending_node_execution();
     let prepared = f.f.root.take_ready_route_binding().unwrap().unwrap();
     let original = f.f.root.resources().requests.get(&input).unwrap();
     let return_input_id = original.route_return_input_id().unwrap();
     let original_work = original.work;
-    let address = f.f.root.service().participation(f.f.participation).unwrap();
+    let address =
+        f.f.root
+            .service()
+            .node_execution(f.f.node_execution)
+            .unwrap();
     // This actually closes the sources/actor, exits the metadata Work and
     // removes its Scope. The captured address is only a metadata alias.
-    f.dispose_participation_metadata();
+    f.dispose_node_execution_metadata();
     let actor_removed = matches!(
-        f.f.runtime.snapshot(participation_actor()),
+        f.f.runtime.snapshot(node_execution_actor()),
         Err(ActorTurnError::UnknownActor)
     );
     let fees_after_removal = f.f.root.request_ready().registered();
@@ -532,7 +562,7 @@ fn a_prepared_transfer_to_an_actually_removed_participation_parks_without_work_u
     let no_premature_refund = f.f.root.reap_ready_requests(32).unwrap() == 0;
 
     // Target loss is not a reply or an exit fact. Only this same request's
-    // real Core deadline can authorize its unbound-participation cancellation.
+    // real Core deadline can authorize its unbound-node-execution cancellation.
     assert_eq!(f.f.runtime.advance_time(Tick(10), 2).unwrap(), 1);
     f.f.runtime.poll_one(Tick(10)).unwrap();
     f.f.root.index_control_effects(64).unwrap();
@@ -544,7 +574,7 @@ fn a_prepared_transfer_to_an_actually_removed_participation_parks_without_work_u
     f.f.root.handoff_establish_route_cancel(cancel).unwrap();
     let disposal = early_disposal
         .or_else(|| f.f.root.take_retired_route_disposal(input))
-        .expect("real cancellation positively retires only the original unbound Participation leg");
+        .expect("real cancellation positively retires only the original unbound NodeExecution leg");
     let reply = f.f.root.take_control_effect(64).unwrap().unwrap();
     assert!(matches!(&reply.effect, WorkerAction::ControlReply(reply)
         if reply.request.token == input && reply.result == RequestResult::TimeoutWhileAccepted));

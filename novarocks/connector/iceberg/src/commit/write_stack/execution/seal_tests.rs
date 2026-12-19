@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual provider writers, real local files, and the local seal cut.
+//! Actual connector writers, real local files, and the local seal cut.
 
 use super::*;
 use crate::commit::write_stack::domain::{
@@ -33,7 +33,7 @@ use novarocks_connector_api::connector::{
     ConnectorStopOwner,
 };
 use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
+use novarocks_connector_types::{CatalogName, CatalogVersion, ConnectorName};
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,16 +54,16 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("local-seal").unwrap(),
-        };
         let catalog = CatalogHandle::new(
-            descriptor.instance_id.clone(),
+            CatalogName::parse("local-seal").unwrap(),
             CatalogVersion::from_bytes([7; 32]),
         );
-        let adapter =
-            crate::commit::write_stack::runtime::build_write_adapter(descriptor, catalog.clone());
+        let adapter = crate::commit::write_stack::runtime::build_write_adapter(
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                catalog.clone(),
+                ConnectorName::parse("iceberg").unwrap(),
+            ),
+        );
         let runtime = tokio::runtime::Handle::current();
         let binding = IcebergReadBinding::new(
             None,

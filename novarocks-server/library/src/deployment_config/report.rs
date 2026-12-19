@@ -70,7 +70,7 @@ pub enum DiagnosticKind {
     InvalidValue,
     MissingValue,
     UnsupportedPlugin(Impact),
-    ProviderConfiguration,
+    ConnectorConfiguration,
     UnfulfilledProtection,
     MissingDefaultProtection,
 }

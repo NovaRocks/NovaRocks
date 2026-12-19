@@ -17,7 +17,7 @@
 
 //! Runtime-filter plans built through the real physical builders, package
 //! extraction (whose cuts carry each fragment's slice of the plan-global
-//! binding numbering) and pure provider validation, then compiled into the
+//! binding numbering) and pure connector validation, then compiled into the
 //! final LocalProgram owner.
 
 use crate::catalogue::scan_functions as functions;
@@ -35,9 +35,9 @@ use novarocks_functions::{
     FunctionResultType, PureCallPreparation, PureEngineFunctionCatalog, ScopedRelationalEffects,
 };
 use novarocks_local_compiler::testkit::runtime_filter::*;
-use novarocks_local_compiler::testkit::scan::{FixtureControl, int64, options, providers};
+use novarocks_local_compiler::testkit::scan::{FixtureControl, connectors, int64, options};
 use novarocks_local_compiler::{
-    FragmentCompileError, compile_fragment, validate_fragment_providers,
+    FragmentCompileError, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{
     BindingRequirement, FilterConsumerActivation, FilterNullSemantics, FilterProducerKind,
@@ -166,7 +166,7 @@ fn compile_with(
     control: &dyn PureCompileControl,
 ) -> Result<LocalProgram, FragmentCompileError> {
     let validated =
-        validate_fragment_providers(Arc::clone(package), &providers(), &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::clone(package), &connectors(), &FixtureControl).unwrap();
     compile_fragment(validated, &functions(), options(root_sink_dop), control)
 }
 
@@ -1036,7 +1036,7 @@ fn count_star_join() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
     let mut packages = extract_fragment_packages(
         &plan,
         &BTreeMap::from([(
-            ProviderReadOccurrenceId::new(0),
+            ConnectorReadOccurrenceId::new(0),
             frozen_read_columns(false, 1, vec![dynamic_filter()]),
         )]),
         &BTreeMap::new(),
@@ -1066,7 +1066,7 @@ fn a_runtime_filter_key_root_never_reuses_a_relational_call_use() {
         novarocks_scalar_types::RelationEffectRole::Call
     );
     let validated =
-        validate_fragment_providers(Arc::clone(&package), &providers(), &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::clone(&package), &connectors(), &FixtureControl).unwrap();
     let program = compile_fragment(validated, &catalog, options(None), &FixtureControl)
         .unwrap_or_else(|error| panic!("the COUNT(*) probe fragment compiles: {error}"));
     assert_producer(&program, 1, FilterNullSemantics::NeverMatches);

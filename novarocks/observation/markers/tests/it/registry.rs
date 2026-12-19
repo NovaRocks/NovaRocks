@@ -18,8 +18,8 @@
 use novarocks_observation_markers::{
     CONNECTOR_SCAN_FIRST_CHUNK,
     MarkerActivation::Observation,
-    ObservationAction::{ParticipationLifecycle, ReaderMarker, TaskProtocol},
-    PARTICIPATION_ABANDONED, PARTICIPATION_RELEASE_APPLIED, PARTICIPATION_TERMINATION_COMPLETED,
+    NODE_EXECUTION_ABANDONED, NODE_EXECUTION_RELEASE_APPLIED, NODE_EXECUTION_TERMINATION_COMPLETED,
+    ObservationAction::{NodeExecutionLifecycle, ReaderMarker, TaskProtocol},
     TASK_TERMINAL_RETAINED, lookup, markers,
 };
 use std::collections::HashSet;
@@ -56,7 +56,7 @@ fn first_scan_chunk_keeps_the_split_observation_fields() {
     assert_eq!(
         marker.keys,
         [
-            "provider",
+            "connector_name",
             "plan_node",
             "scheduled_split_sequence_id",
             "rows"
@@ -65,20 +65,23 @@ fn first_scan_chunk_keeps_the_split_observation_fields() {
 }
 
 #[test]
-fn participation_lifecycle_records_use_their_own_action_and_epoch() {
-    for name in [PARTICIPATION_ABANDONED, PARTICIPATION_TERMINATION_COMPLETED] {
+fn node_execution_lifecycle_records_use_their_own_action_and_epoch() {
+    for name in [
+        NODE_EXECUTION_ABANDONED,
+        NODE_EXECUTION_TERMINATION_COMPLETED,
+    ] {
         let marker = lookup(name).unwrap();
-        assert_eq!(marker.activation, Observation(ParticipationLifecycle));
+        assert_eq!(marker.activation, Observation(NodeExecutionLifecycle));
         assert!(marker.keys.contains(&"close_epoch"));
     }
-    let completed = lookup(PARTICIPATION_TERMINATION_COMPLETED).unwrap();
+    let completed = lookup(NODE_EXECUTION_TERMINATION_COMPLETED).unwrap();
     assert!(completed.keys.contains(&"cause"));
     assert!(!completed.keys.contains(&"retained_tasks"));
 }
 
 #[test]
 fn release_and_terminal_events_require_task_observation() {
-    for name in [PARTICIPATION_RELEASE_APPLIED, TASK_TERMINAL_RETAINED] {
+    for name in [NODE_EXECUTION_RELEASE_APPLIED, TASK_TERMINAL_RETAINED] {
         assert_eq!(lookup(name).unwrap().activation, Observation(TaskProtocol));
     }
 }

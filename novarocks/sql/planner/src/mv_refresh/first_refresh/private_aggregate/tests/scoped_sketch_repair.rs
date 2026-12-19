@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{
-    compiler::{ProviderReadRelationNeed, ProviderReadVersionNeed},
+    compiler::{ConnectorReadRelationNeed, ConnectorReadVersionNeed},
     planner::physical::required_repair_scope::RepairStateCheck,
     planning::dml::{DmlStatisticsEvidence, DmlStatisticsSnapshot},
 };
@@ -178,7 +178,7 @@ fn check_scoped_sketch(sql: &str) {
     let evidence = DmlStatisticsSnapshot::from_evidence([DmlStatisticsEvidence::Missing {
         binding: crate::compiler::mv_rewrite::test_target_binding(),
         label: "ice.db.fact".into(),
-        reason: "fixture has no provider statistics".into(),
+        reason: "fixture has no connector statistics".into(),
     }]);
     let optimized = SqlCompiler::optimize(SqlOptimizeRequest::new(
         analyzed,
@@ -196,21 +196,21 @@ fn check_scoped_sketch(sql: &str) {
         control: &control,
     };
     let (physical, needs) =
-        crate::compiler::collect_provider_needs(physical, 0, false, None, &effects).unwrap();
+        crate::compiler::collect_connector_needs(physical, 0, false, None, &effects).unwrap();
     let proof = scope.validate(&physical, &control).unwrap();
     let locked_to = needs
         .iter()
         .find(|need| {
             matches!(need.relation(),
-                ProviderReadRelationNeed::FrozenInputSet {
-                    relation, version: ProviderReadVersionNeed::Snapshot(43),
+                ConnectorReadRelationNeed::FrozenInputSet {
+                    relation, version: ConnectorReadVersionNeed::Snapshot(43),
                 } if relation == &table
             )
         })
         .unwrap();
     assert_eq!(proof.scans[0].scan_occurrence, locked_to.occurrence());
     assert!(needs.iter().any(|need| matches!(need.relation(),
-        ProviderReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
+        ConnectorReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
             if relation == &table
     )));
     let mut incorrect = scope.clone();

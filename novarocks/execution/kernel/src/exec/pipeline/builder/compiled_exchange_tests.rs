@@ -29,9 +29,9 @@ use std::sync::Arc;
 use arrow::array::ArrayRef;
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::{ExprKind, RootScope};
-use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
+use novarocks_local_compiler::{compile_fragment, validate_fragment_connectors};
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     DataStreamPartitionType, LocalProgram, ProgramNodeKind, StaticSinkProgram,
@@ -1212,11 +1212,11 @@ fn unknown_exchange_source_does_not_gain_project_placement() {
     let mut checked = packages(&plan);
     let consumer = checked.remove(&FragmentId::new(2)).unwrap();
     let functions = crate::test_catalogue::random();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     let validated =
-        validate_fragment_providers(Arc::new(consumer), &providers, &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::new(consumer), &connectors, &FixtureControl).unwrap();
     let result = compile_fragment(
         validated,
         &functions,

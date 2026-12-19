@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original per-participation Control positions and physical Abort receipts.
+//! Original per-node-execution Control positions and physical Abort receipts.
 //! The logical Core owns issue policy. This endpoint never creates a QA call,
 //! logical action, transport generation, Worker closure or new Work authority.
 use crate::{
@@ -35,7 +35,7 @@ use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, logical_port::LogicalToAttemptBody,
 };
-use novarocks_execution_types::{OperationKind, ParticipationRef, TaskOperationId};
+use novarocks_execution_types::{NodeExecutionRef, OperationKind, TaskOperationId};
 use novarocks_logical_execution::effect::LogicalEffectBody;
 use std::{
     collections::BTreeMap,
@@ -52,7 +52,7 @@ pub(crate) enum AbortPortError {
     WrongOwner,
     WrongMessage,
     WrongActivation,
-    UnknownParticipation,
+    UnknownNodeExecution,
     PositionLoaned,
     Runtime(ActorTurnError),
 }
@@ -71,7 +71,7 @@ pub(crate) struct AttemptAbortIngress {
     owner: ActorRegistration,
     registration: ActorRegistration,
     activation: AttemptActivationIdentity,
-    slots: BTreeMap<ParticipationRef, Slot>,
+    slots: BTreeMap<NodeExecutionRef, Slot>,
     closed: AtomicBool,
 }
 impl AttemptAbortIngress {
@@ -79,14 +79,14 @@ impl AttemptAbortIngress {
         owner: ActorRegistration,
         registration: ActorRegistration,
         activation: AttemptActivationIdentity,
-        positions: impl IntoIterator<Item = (ParticipationRef, Position)>,
+        positions: impl IntoIterator<Item = (NodeExecutionRef, Position)>,
     ) -> Self {
         let mut slots = BTreeMap::new();
-        for (participation, position) in positions {
+        for (node_execution, position) in positions {
             assert_eq!(
-                participation.query_execution_id(),
+                node_execution.query_execution_id(),
                 activation.execution(),
-                "original Abort participation activation"
+                "original Abort node execution activation"
             );
             assert!(
                 position
@@ -96,7 +96,7 @@ impl AttemptAbortIngress {
             );
             #[cfg(test)]
             eprintln!(
-                "original Abort input binding: lp={:?}, ap={:?}, activation={activation:?}, participation={participation:?}, standing={:?}",
+                "original Abort input binding: lp={:?}, ap={:?}, activation={activation:?}, node_execution={node_execution:?}, standing={:?}",
                 owner.actor(),
                 registration.actor(),
                 position.id(),
@@ -104,13 +104,13 @@ impl AttemptAbortIngress {
             assert!(
                 slots
                     .insert(
-                        participation,
+                        node_execution,
                         Slot {
                             position: Mutex::new(Some(position))
                         }
                     )
                     .is_none(),
-                "one original Abort position per participation"
+                "one original Abort position per node execution"
             );
         }
         Self {
@@ -170,8 +170,8 @@ impl AttemptAbortIngress {
         };
         let slot = self
             .slots
-            .get(&request.participation())
-            .ok_or(AbortPortError::UnknownParticipation)?;
+            .get(&request.node_execution())
+            .ok_or(AbortPortError::UnknownNodeExecution)?;
         let position = slot
             .position
             .lock()
@@ -202,7 +202,7 @@ impl AttemptAbortIngress {
             .expect("the original standing keeps its same AP registration live");
         result
     }
-    pub(crate) fn participation_count(&self) -> usize {
+    pub(crate) fn node_execution_count(&self) -> usize {
         self.slots.len()
     }
     /// Visit one member of the same immutable roster. After receiver failure,
@@ -210,16 +210,16 @@ impl AttemptAbortIngress {
     /// The original occurrence still owes its normal retirement checks.
     pub(crate) fn progress_occurrence_after(
         &self,
-        after: Option<ParticipationRef>,
+        after: Option<NodeExecutionRef>,
         failed: bool,
-    ) -> Result<Option<(ParticipationRef, bool)>, ActorTurnError> {
+    ) -> Result<Option<(NodeExecutionRef, bool)>, ActorTurnError> {
         if !failed && self.closed.load(Ordering::Acquire) {
             return Ok(None);
         }
         let next = after
             .and_then(|after| self.slots.range((Excluded(after), Unbounded)).next())
             .or_else(|| self.slots.first_key_value());
-        let Some((&participation, slot)) = next else {
+        let Some((&node_execution, slot)) = next else {
             return Ok(None);
         };
         // Do not take a PositionLoan here: a concurrent original LP delivery
@@ -229,17 +229,17 @@ impl AttemptAbortIngress {
         // LP delivery drops kernel locks before taking this same short gate.
         let position = slot.position.lock().unwrap();
         let Some(original) = position.as_ref() else {
-            return Ok(Some((participation, false)));
+            return Ok(Some((node_execution, false)));
         };
         if failed
             && let Some(payload) = super::failed_role_head(original.take_failed_role_payload())?
         {
             drop(position);
             payload.dispose()?;
-            return Ok(Some((participation, true)));
+            return Ok(Some((node_execution, true)));
         }
         let retired = original.in_flight()?.is_some() && original.retire_ready_after_exit()?;
-        Ok(Some((participation, retired)))
+        Ok(Some((node_execution, retired)))
     }
     pub(crate) fn close_external(&self) {
         self.closed.store(true, Ordering::Release);
@@ -309,7 +309,7 @@ impl Drop for PositionLoan<'_> {
 }
 pub(crate) struct AbortIngressRetirement {
     ingress: Arc<AttemptAbortIngress>,
-    after: Option<ParticipationRef>,
+    after: Option<NodeExecutionRef>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AbortIngressRetirementProgress {
@@ -327,13 +327,13 @@ impl AbortIngressRetirement {
                 .next(),
             None => self.ingress.slots.first_key_value(),
         };
-        let Some((&participation, slot)) = next else {
+        let Some((&node_execution, slot)) = next else {
             return Ok(AbortIngressRetirementProgress::Complete);
         };
         if !AttemptAbortIngress::close_slot(slot)? {
             return Ok(AbortIngressRetirementProgress::Blocked);
         }
-        self.after = Some(participation);
+        self.after = Some(node_execution);
         Ok(AbortIngressRetirementProgress::Advanced)
     }
 }
@@ -350,14 +350,14 @@ pub(crate) enum AbortReceiptError {
 /// this same slot through its report/input/effect retirement, including lateness.
 pub(crate) struct AbortReceiptSlot {
     key: SendKey,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     original: OnceLock<OperationAcknowledgement>,
 }
 impl AbortReceiptSlot {
-    pub(crate) fn new(key: SendKey, participation: ParticipationRef) -> Self {
+    pub(crate) fn new(key: SendKey, node_execution: NodeExecutionRef) -> Self {
         Self {
             key,
-            participation,
+            node_execution,
             original: OnceLock::new(),
         }
     }
@@ -372,7 +372,7 @@ impl AbortReceiptSlot {
         if original.operation_id() != self.key.operation {
             return Err(AbortReceiptError::WrongOperation);
         }
-        if original.kind() != OperationKind::AbortParticipation {
+        if original.kind() != OperationKind::AbortNodeExecution {
             return Err(AbortReceiptError::WrongKind);
         }
         if original.worker_outcome().is_some() {
@@ -390,7 +390,7 @@ impl AbortReceiptSlot {
             kind: original.kind(),
             outcome: original.worker_outcome()?,
             receipt: match original.payload() {
-                AckPayload::Participation(receipt) => Some(receipt.clone()),
+                AckPayload::NodeExecution(receipt) => Some(receipt.clone()),
                 _ => None,
             },
         })
@@ -413,7 +413,7 @@ impl AbortReceiptTable {
         self.activation == activation
     }
     pub(crate) fn register(&self, slot: &Arc<AbortReceiptSlot>) -> Result<(), AbortReceiptError> {
-        if slot.participation.query_execution_id() != self.activation.execution() {
+        if slot.node_execution.query_execution_id() != self.activation.execution() {
             return Err(AbortReceiptError::ForeignActivation);
         }
         let mut slots = self.slots.lock().unwrap();
@@ -432,13 +432,13 @@ impl AbortReceiptTable {
     }
     pub(crate) fn resolve(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation_id: TaskOperationId,
         generation: AttemptActionId,
     ) -> Option<AbortReceiptFact> {
         let key = (operation_id, generation);
         let slot = self.slots.lock().unwrap().get(&key)?.upgrade()?;
-        if slot.participation != participation {
+        if slot.node_execution != node_execution {
             return None;
         }
         slot.passive_fact()

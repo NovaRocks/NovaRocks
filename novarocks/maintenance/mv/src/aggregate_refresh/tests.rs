@@ -23,7 +23,7 @@ use novarocks_connector_api::connector::{
     ConnectorAggregateStateSnapshot, aggregate_state_table_name,
 };
 use novarocks_connector_types::{
-    ConnectorExactSemanticRevision, ConnectorMutationOperationId, ConnectorProviderId,
+    ConnectorExactSemanticRevision, ConnectorMutationOperationId, ConnectorName,
 };
 use uuid::Uuid;
 
@@ -57,7 +57,7 @@ fn endpoints(binding: &BindingDocument, snapshot: i64) -> Vec<PublicationInput> 
         .map(|occurrence| {
             let object = restore_persisted_object(&occurrence.object_id).unwrap();
             let revision = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                ConnectorProviderId::parse("iceberg").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
                 &object,
                 Some(snapshot),
             )

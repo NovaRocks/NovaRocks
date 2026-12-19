@@ -46,8 +46,8 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
     };
     use novarocks_connector_types::DdlPropertyValue;
 
-    let (_executor, _warehouse, provider) = document_provider();
-    create_namespace(&provider, NS);
+    let (_executor, _warehouse, connector) = document_connector();
+    create_namespace(&connector, NS);
     let document = |name, references, payload| {
         ConnectorDocumentVersion::try_new(
             OWNER,
@@ -92,7 +92,7 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
         "7200000".into(),
     );
     let result = table(
-        &provider,
+        &connector,
         &mv_storage_table_name(
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
         ),
@@ -105,15 +105,15 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
         payload: Bytes::from_static(b"old publication"),
     };
     publish_fixture_change(
-        &provider,
+        &connector,
         &result,
         RequestShape::SnapshotProducing,
         snapshot_updates(result.metadata(), 836, Operation::Append, Some(&old_p)),
     );
 
-    let lease = document_storage_lease(&provider);
+    let lease = document_storage_lease(&connector);
     let observed = observation_request(&lease, &result);
-    let table = load(&provider, &observed.target);
+    let table = load(&connector, &observed.target);
     let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let resolve = |snapshot, parent, binding| {
         let record = ConnectorSnapshotRecord {
@@ -131,7 +131,7 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
             preselected_snapshot: snapshot,
             record_envelope: keyed::record::encode_record(&record).unwrap(),
         };
-        let evidence = evidence(&provider, operation_id, "keyed-documents", target).unwrap();
+        let evidence = evidence(&connector, operation_id, "keyed-documents", target).unwrap();
         let proof = lease
             .decode_mv_storage_reset_evidence(observed.clone(), evidence)
             .unwrap();
@@ -210,12 +210,12 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
             },
         },
     };
-    let outcome = provider.execute(request.clone()).unwrap();
+    let outcome = connector.execute(request.clone()).unwrap();
     assert!(
         matches!(outcome, ExternalMutationOutcome::KnownCommitted { .. }),
         "{outcome:?}"
     );
-    let after = load(&provider, &observed.target);
+    let after = load(&connector, &observed.target);
     let metadata = after.metadata();
     assert_eq!(metadata.uuid(), table.metadata().uuid());
     assert_eq!(metadata.location(), table.metadata().location());
@@ -235,7 +235,7 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
     );
     let head = metadata.current_snapshot().unwrap();
     assert_eq!(head.parent_snapshot_id(), Some(836));
-    let manifest_list = provider
+    let manifest_list = connector
         .runtime()
         .resources()
         .catalog_runtime()
@@ -267,7 +267,7 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
             .records,
         [old_p]
     );
-    let stale = provider.execute(request).unwrap();
+    let stale = connector.execute(request).unwrap();
     assert!(
         matches!(stale, ExternalMutationOutcome::KnownUncommitted { .. }),
         "{stale:?}"
@@ -288,20 +288,20 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
 
 #[test]
 fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_place() {
-    let (executor, _warehouse, provider) = document_provider();
-    create_namespace(&provider, NS);
-    let result = table(&provider, "result_storage", HashMap::new());
+    let (executor, _warehouse, connector) = document_connector();
+    create_namespace(&connector, NS);
+    let result = table(&connector, "result_storage", HashMap::new());
     let s_object = observation::table_object_id(result.metadata()).unwrap();
     let private_name = aggregate_state_table_name(
         novarocks_connector_types::testkit::connector_mutation_operation_id(),
     );
     let state = table(
-        &provider,
+        &connector,
         &private_name,
         keyed::write::create_properties(&aggregate_state_create_documents(&s_object).unwrap())
             .unwrap(),
     );
-    let document_lease = document_storage_lease(&provider);
+    let document_lease = document_storage_lease(&connector);
     let s_request = observation_request(&document_lease, &result);
     let t_request = observation_request(&document_lease, &state);
 
@@ -309,10 +309,10 @@ fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_
     let tag_layout = layout(b"layout at the protected tag");
     let orphan_layout = layout(b"layout reachable only from snapshot 7");
     let latest_layout = layout(b"layout at the latest state write");
-    let original_record = publish_state(&provider, &t_request.target, 5, &branch_layout);
-    publish_state(&provider, &t_request.target, 6, &tag_layout);
-    publish_state(&provider, &t_request.target, 7, &orphan_layout);
-    let latest_record = publish_state(&provider, &t_request.target, 8, &latest_layout);
+    let original_record = publish_state(&connector, &t_request.target, 5, &branch_layout);
+    publish_state(&connector, &t_request.target, 6, &tag_layout);
+    publish_state(&connector, &t_request.target, 7, &orphan_layout);
+    let latest_record = publish_state(&connector, &t_request.target, 8, &latest_layout);
     let branch = SnapshotRetention::Branch {
         min_snapshots_to_keep: None,
         max_snapshot_age_ms: None,
@@ -321,7 +321,7 @@ fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_
     let tag = SnapshotRetention::Tag {
         max_ref_age_ms: None,
     };
-    let replace_parent = load(&provider, &t_request.target);
+    let replace_parent = load(&connector, &t_request.target);
     let mut updates = snapshot_updates(replace_parent.metadata(), 9, Operation::Replace, None);
     updates.extend([
         TableUpdate::SetSnapshotRef {
@@ -334,18 +334,18 @@ fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_
         },
     ]);
     publish_fixture_change(
-        &provider,
+        &connector,
         &replace_parent,
         RequestShape::SnapshotProducing,
         updates,
     );
-    let head = load(&provider, &t_request.target);
+    let head = load(&connector, &t_request.target);
     let updates = snapshot_updates(head.metadata(), 10, Operation::Replace, None);
-    publish_fixture_change(&provider, &head, RequestShape::SnapshotProducing, updates);
+    publish_fixture_change(&connector, &head, RequestShape::SnapshotProducing, updates);
 
     // Both storages have the exact layout bytes at this point. P on S owns
     // its own binding closure, even when none of T's snapshots owns it.
-    let original_p = publish_result(&provider, &result, 105, &branch_layout, b"result at T5");
+    let original_p = publish_result(&connector, &result, 105, &branch_layout, b"result at T5");
     let original_s = document_lease
         .observe_full_keyed_documents(s_request.clone())
         .unwrap();
@@ -377,7 +377,7 @@ fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_
         [original_record]
     );
     for (id, name) in [(5, "protected_branch"), (6, "protected_tag")] {
-        let (before, result) = expire(&provider, &document_lease, &t_request, [id]);
+        let (before, result) = expire(&connector, &document_lease, &t_request, [id]);
         let error = result.unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
         assert!(error.message().contains(name), "{error:?}");
@@ -390,7 +390,7 @@ fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_
         );
     }
 
-    let (_, outcome) = expire(&provider, &document_lease, &t_request, [7, 8]);
+    let (_, outcome) = expire(&connector, &document_lease, &t_request, [7, 8]);
     assert!(matches!(
         outcome.unwrap(),
         ExternalMutationOutcome::KnownCommitted { .. }
@@ -428,15 +428,15 @@ fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_
         })
     );
 
-    let head = load(&provider, &t_request.target);
+    let head = load(&connector, &t_request.target);
     let release = ["protected_branch", "protected_tag"]
         .into_iter()
         .map(|name| TableUpdate::RemoveSnapshotRef {
             ref_name: name.into(),
         })
         .collect();
-    publish_fixture_change(&provider, &head, RequestShape::RefRetention, release);
-    let (_, outcome) = expire(&provider, &document_lease, &t_request, [5, 6, 9]);
+    publish_fixture_change(&connector, &head, RequestShape::RefRetention, release);
+    let (_, outcome) = expire(&connector, &document_lease, &t_request, [5, 6, 9]);
     assert!(matches!(
         outcome.unwrap(),
         ExternalMutationOutcome::KnownCommitted { .. }
@@ -467,9 +467,9 @@ fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_
         Some(&branch_layout)
     );
 
-    let result = load(&provider, &s_request.target);
-    let newer_p = publish_result(&provider, &result, 106, &latest_layout, b"new result");
-    let (result_before_expiry, outcome) = expire(&provider, &document_lease, &s_request, [105]);
+    let result = load(&connector, &s_request.target);
+    let newer_p = publish_result(&connector, &result, 106, &latest_layout, b"new result");
+    let (result_before_expiry, outcome) = expire(&connector, &document_lease, &s_request, [105]);
     assert!(matches!(
         outcome.unwrap(),
         ExternalMutationOutcome::KnownCommitted { .. }
@@ -510,7 +510,7 @@ fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_
 }
 
 fn publish_result(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     result: &Table,
     snapshot: i64,
     layout: &ConnectorDocumentVersion,
@@ -548,7 +548,7 @@ fn publish_result(
             })
             .collect(),
     });
-    publish_fixture_change(provider, result, RequestShape::SnapshotProducing, updates);
+    publish_fixture_change(connector, result, RequestShape::SnapshotProducing, updates);
     record
 }
 
@@ -563,20 +563,20 @@ fn layout(body: &'static [u8]) -> ConnectorDocumentVersion {
     .unwrap()
 }
 
-fn table(provider: &IcebergMetadata, name: &str, properties: HashMap<String, String>) -> Table {
+fn table(connector: &IcebergMetadata, name: &str, properties: HashMap<String, String>) -> Table {
     let creation = crate::iceberg::TableCreation::builder()
         .name(name.into())
         .schema(schema())
         .format_version(FormatVersion::V3)
         .properties(properties)
         .build();
-    let outcome = provider
+    let outcome = connector
         .runtime()
         .resources()
         .catalog_runtime()
         .block_on(publish_catalog_fixture(
-            provider.runtime(),
-            provider.incarnation(),
+            connector.runtime(),
+            connector.incarnation(),
             CatalogPublicationRequest::CreateTable {
                 namespace: crate::catalog::CatalogNamespaceName::new(NS),
                 creation,
@@ -589,17 +589,17 @@ fn table(provider: &IcebergMetadata, name: &str, properties: HashMap<String, Str
         "{outcome:?}"
     );
     load(
-        provider,
+        connector,
         &ConnectorTableIdentity {
-            instance_id: provider.descriptor().instance_id.clone(),
+            catalog_name: connector.descriptor().catalog_name.clone(),
             namespace: NS.into(),
             table: name.into(),
         },
     )
 }
 
-fn load(provider: &IcebergMetadata, target: &ConnectorTableIdentity) -> Table {
-    provider
+fn load(connector: &IcebergMetadata, target: &ConnectorTableIdentity) -> Table {
+    connector
         .runtime()
         .load_table(&target.namespace, &target.table)
         .unwrap()
@@ -614,7 +614,7 @@ fn observation_request(
         owner: lease.owner().clone(),
         catalog_handle: lease.catalog_handle().clone(),
         target: ConnectorTableIdentity {
-            instance_id: lease.owner().instance_id.clone(),
+            catalog_name: lease.owner().catalog_name.clone(),
             namespace: NS.into(),
             table: table.identifier().name().into(),
         },
@@ -624,12 +624,12 @@ fn observation_request(
 }
 
 fn publish_state(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     target: &ConnectorTableIdentity,
     id: i64,
     layout: &ConnectorDocumentVersion,
 ) -> ConnectorSnapshotRecord {
-    let loaded = load(provider, target);
+    let loaded = load(connector, target);
     let record = ConnectorSnapshotRecord {
         owner: STATE_OWNER.into(),
         name: AGGREGATE_STATE_RECORD_NAME.into(),
@@ -661,7 +661,7 @@ fn publish_state(
         .unwrap()
         .updates,
     );
-    publish_fixture_change(provider, &loaded, RequestShape::SnapshotProducing, updates);
+    publish_fixture_change(connector, &loaded, RequestShape::SnapshotProducing, updates);
     record
 }
 
@@ -713,7 +713,7 @@ fn snapshot_updates(
 }
 
 fn publish_fixture_change(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     table: &Table,
     shape: RequestShape,
     updates: Vec<TableUpdate>,
@@ -754,14 +754,14 @@ fn publish_fixture_change(
         )),
     })
     .unwrap();
-    let result = provider
+    let result = connector
         .runtime()
         .resources()
         .catalog_runtime()
         .block_on(publish_frozen(
-            Arc::clone(provider.runtime().novarocks_catalog()),
-            provider.descriptor().clone(),
-            provider.incarnation(),
+            Arc::clone(connector.runtime().novarocks_catalog()),
+            connector.descriptor().clone(),
+            connector.incarnation(),
             request,
             CatalogOperation::UpdateDocuments,
             context(),
@@ -772,14 +772,14 @@ fn publish_fixture_change(
         matches!(result, CatalogOutcome::KnownCommitted { .. }),
         "{result:?}"
     );
-    provider
+    connector
         .runtime()
         .control_state()
         .invalidate_table_cache(NS, table.identifier().name());
 }
 
 fn expire<const N: usize>(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     lease: &ConnectorDocumentStorage,
     target: &KeyedDocumentObservationRequest,
     snapshots: [i64; N],
@@ -789,14 +789,14 @@ fn expire<const N: usize>(
 ) {
     let full = lease.observe_full_keyed_documents(target.clone()).unwrap();
     let request = keyed_channel_request(
-        provider,
+        connector,
         &target.target,
         KeyedMutation::Expiry(Box::new(KeyedExpiry {
             observation: full.token.clone(),
             remove_snapshots: BTreeSet::from(snapshots),
         })),
     );
-    let result = provider.execute(request);
+    let result = connector.execute(request);
     (full, result)
 }
 

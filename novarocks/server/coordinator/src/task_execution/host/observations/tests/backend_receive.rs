@@ -52,7 +52,7 @@ async fn the_status_receive_path_only_enqueues_and_wakes() {
         }),
         Some(capture.clone()),
     );
-    let participation = f.key.participation;
+    let node_execution = f.key.node_execution;
     let first = f.input.root_binding().root();
     let second = TaskIdentity::new(
         first.query_execution_id(),
@@ -83,21 +83,21 @@ async fn the_status_receive_path_only_enqueues_and_wakes() {
     let grant = capacity
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
-    let source = SubscriptionSource::from_parent(participation, &scope, f.input.clone()).unwrap();
+    let source = SubscriptionSource::from_parent(node_execution, &scope, f.input.clone()).unwrap();
     let source_scope = source.scope().unwrap();
     let generation = NonZeroU64::new(3).unwrap();
     let stream = StreamKey {
-        participation,
+        node_execution,
         generation,
     };
     let request = Arc::new(SubscriptionRequest {
-        participation,
+        node_execution,
         generation,
         resume: 0,
     });
     let mut data_runtime = CoordinatorDataRuntime::new(Handle::current());
     let client = Client::for_backend_in(
-        Arc::from([peer.descriptor(participation.worker_process_id())]),
+        Arc::from([peer.descriptor(node_execution.worker_process_id())]),
         0,
         data_runtime.clone(),
     );
@@ -154,7 +154,7 @@ async fn the_status_receive_path_only_enqueues_and_wakes() {
         "the actual runtime was woken with both ordered original facts"
     );
     for (index, (row, status)) in observed.iter().zip(statuses.iter()).enumerate() {
-        assert_eq!(row.participation, participation);
+        assert_eq!(row.node_execution, node_execution);
         assert_eq!(row.generation, generation);
         assert_eq!(
             row.event,

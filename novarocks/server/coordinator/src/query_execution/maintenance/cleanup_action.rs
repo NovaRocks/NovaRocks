@@ -21,8 +21,8 @@ use crate::query_execution::kernels::MaintenanceExecutionKernel;
 use crate::table_maintenance::result::{MaintenanceReportShape, PreparedMaintenanceReport};
 use novarocks_connector_api::connector::{
     ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncObservation, ConnectorCleanupAsyncStart,
-    ConnectorCleanupMaintenanceSession, ConnectorControlPlanningPin, ConnectorOriginalResultScope,
-    ConnectorRequestContext, ProviderMetadataCpuPort,
+    ConnectorCleanupMaintenanceSession, ConnectorControlPlanningPin, ConnectorMetadataCpuPort,
+    ConnectorOriginalResultScope, ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorCleanupOperationId;
 use novarocks_connector_types::{
@@ -91,7 +91,7 @@ struct Body {
     cleanup_session: ConnectorCleanupMaintenanceSession,
     planning: ConnectorControlPlanningPin,
     context: ConnectorRequestContext,
-    cpu: Option<Arc<dyn ProviderMetadataCpuPort>>,
+    cpu: Option<Arc<dyn ConnectorMetadataCpuPort>>,
     original: Option<ConnectorOriginalResultScope>,
     wake: Arc<Wake>,
     guarded_object: Option<ConnectorTableObjectId>,
@@ -103,7 +103,7 @@ struct State {
     body: Arc<tokio::sync::Mutex<Body>>,
     dependencies: Vec<SharedDependency>,
     io: Option<Arc<MetadataIoAdmission>>,
-    cpu: Option<Arc<dyn ProviderMetadataCpuPort>>,
+    cpu: Option<Arc<dyn ConnectorMetadataCpuPort>>,
     origin: Option<ResultWindowAlias>,
     local: Option<PreparedMaintenanceReport>,
     wake: Arc<Wake>,
@@ -159,7 +159,7 @@ pub(super) fn prepare(
     }
     let identity = RequestScopedMaintenanceEngine::target_identity(&target)
         .map_err(TerminalError::pre_effect_failed)?;
-    if planning.binding().descriptor().instance_id != identity.instance_id {
+    if planning.binding().descriptor().catalog_name != identity.catalog_name {
         return Err(TerminalError::pre_effect_failed(
             "cleanup target differs from its retained generation",
         ));
@@ -250,7 +250,7 @@ impl State {
             return Poll::Ready(Err(service("cleanup borrowed another original Root")));
         }
         // Freeze the original Local delivery allowance before the first
-        // Provider effect; an observed successful terminal is not cancelled by
+        // Connector effect; an observed successful terminal is not cancelled by
         // trying to acquire a fresh ticket after the commit.
         if self.local.is_none() {
             let window = owner
@@ -307,7 +307,7 @@ impl State {
             let cpu = runtime
                 .execution
                 .0
-                .provider_creator_cpu()
+                .connector_creator_cpu()
                 .map_err(service)?
                 .cleanup_metadata_cpu_port(
                     &scope,
@@ -565,8 +565,8 @@ async fn reject_mv(
     target: &MaintenanceTarget,
 ) -> Result<(), TerminalError> {
     let mut body = original.lock().await;
-    let route = crate::catalog_application::resolver::TargetBackend {
-        provider_id: body.cleanup_session.descriptor().provider_id.clone(),
+    let route = crate::catalog_application::resolver::ResolvedTableTarget {
+        connector_name: body.cleanup_session.descriptor().connector_name.clone(),
         catalog: target.catalog.clone(),
         namespace: target.namespace.clone(),
         table: target.table.clone(),

@@ -45,7 +45,11 @@ use crate::{
         decode_call_requests_with_creator_in, prepare_call_requests_decode_in,
         prepare_call_requests_decode_with_creator_in,
     },
+    physical_connector_binding_v2::{
+        ConnectorBindingCodecError, decode_joint_connector_bindings_in,
+    },
     physical_connector_payload_v2::{ConnectorPayloadCodecError, decode_connector_payloads_in},
+    physical_connector_read_v2::{PlanConnectorReadCodecError, decode_connector_reads_in},
     physical_constant_v2::{
         PhysicalConstantCodecError, prepare_constant_namespace_input_derived_in,
         prepare_constant_namespace_input_derived_with_creator_in,
@@ -60,8 +64,6 @@ use crate::{
     physical_fragment_envelope_v2::prepare_fragment_envelope_decode_in,
     physical_node_v2::NodeCodecError,
     physical_package_metadata_v2::{PackageMetadataCodecError, decode_package_metadata_observed},
-    physical_provider_binding_v2::{ProviderBindingCodecError, decode_joint_provider_bindings_in},
-    physical_provider_read_v2::{ProviderReadCodecError, decode_provider_reads_in},
     physical_read_scan_v2::{
         ReadScanCodecError, ReadScanDecodeContext, decode_read_scans_observed,
         decode_read_scans_with_creator,
@@ -122,9 +124,9 @@ pub enum PackageDecodeError {
     PublicSourceSchema(PublicSourceSchemaCodecError),
     Constant(PhysicalConstantCodecError),
     Binding(BindingCodecError),
-    ProviderBinding(ProviderBindingCodecError),
+    ConnectorBinding(ConnectorBindingCodecError),
     Payload(ConnectorPayloadCodecError),
-    Read(ProviderReadCodecError),
+    Read(PlanConnectorReadCodecError),
     Relation(RelationCodecError),
     Value(ValueCodecError),
     Expression(ExpressionCodecError),
@@ -263,9 +265,9 @@ component_error!(
     PublicSourceSchemaCodecError => PublicSourceSchema,
     PhysicalConstantCodecError => Constant,
     BindingCodecError => Binding,
-    ProviderBindingCodecError => ProviderBinding,
+    ConnectorBindingCodecError => ConnectorBinding,
     ConnectorPayloadCodecError => Payload,
-    ProviderReadCodecError => Read,
+    PlanConnectorReadCodecError => Read,
     RelationCodecError => Relation,
     ValueCodecError => Value,
     ExpressionCodecError => Expression,
@@ -291,7 +293,7 @@ impl fmt::Display for PackageDecodeError {
             Self::PublicSourceSchema(error) => error.fmt(f),
             Self::Constant(error) => error.fmt(f),
             Self::Binding(error) => error.fmt(f),
-            Self::ProviderBinding(error) => error.fmt(f),
+            Self::ConnectorBinding(error) => error.fmt(f),
             Self::Payload(error) => error.fmt(f),
             Self::Read(error) => error.fmt(f),
             Self::Relation(error) => error.fmt(f),
@@ -322,7 +324,7 @@ impl std::error::Error for PackageDecodeError {
             Self::PublicSourceSchema(source) => Some(source),
             Self::Constant(source) => Some(source),
             Self::Binding(source) => Some(source),
-            Self::ProviderBinding(source) => Some(source),
+            Self::ConnectorBinding(source) => Some(source),
             Self::Payload(source) => Some(source),
             Self::Read(source) => Some(source),
             Self::Relation(source) => Some(source),
@@ -844,19 +846,19 @@ fn decode_fragment_package_factory_core<
     };
     invoice = add(add(invoice, type_requests)?, size_of_val(&types))?;
     // Joint mode is required: writer views exist only on joint bindings.
-    let provider_bindings = fund_component(creation.as_deref_mut(), |admit| {
-        Ok(decode_joint_provider_bindings_in(
-            &wire_package.provider_bindings,
+    let connector_bindings = fund_component(creation.as_deref_mut(), |admit| {
+        Ok(decode_joint_connector_bindings_in(
+            &wire_package.connector_bindings,
             invoice,
             None,
             &mut |facts| admit(facts.allocation_request_bytes_upper_bound),
             work,
         )?)
     })?;
-    invoice = invoice.max(provider_bindings.retained_invoice_floor_in(work)?);
+    invoice = invoice.max(connector_bindings.retained_invoice_floor_in(work)?);
     let payloads = fund_component(creation.as_deref_mut(), |admit| {
         Ok(decode_connector_payloads_in(
-            &wire_package.provider_payloads,
+            &wire_package.connector_payloads,
             invoice,
             None,
             &mut |facts| admit(facts.allocation_request_bytes_upper_bound),
@@ -876,9 +878,9 @@ fn decode_fragment_package_factory_core<
         prepare_fragment_envelope_decode_in(fragment_wire, invoice, None, &mut |_| Ok(()), work)?
             .emit_in(&mut |_| Ok(()), work)?;
 
-    // L2: owners over types and provider namespaces.
+    // L2: owners over types and connector namespaces.
     let writer_context = WriterRecipeDecodeContext {
-        bindings: &provider_bindings,
+        bindings: &connector_bindings,
         payloads: &payloads,
         types: &types,
     };
@@ -918,7 +920,7 @@ fn decode_fragment_package_factory_core<
     invoice = invoice.max(writer_facts.coexisting_source_and_request_bytes_upper_bound);
     let (layouts, layout_invoice) = crate::physical_writer_recipe_v2::decode_write_layouts_in(
         &wire_package.layouts,
-        &provider_bindings,
+        &connector_bindings,
         &payloads,
         invoice,
         None,
@@ -996,7 +998,7 @@ fn decode_fragment_package_factory_core<
         )?
     };
     let scan_context = ReadScanDecodeContext {
-        bindings: &provider_bindings,
+        bindings: &connector_bindings,
         payloads: &payloads,
         schemas: &schemas,
         source_schemas: Some(&public_source_schemas),
@@ -1030,9 +1032,9 @@ fn decode_fragment_package_factory_core<
         work,
     )?;
     let reads = fund_component(creation.as_deref_mut(), |admit| {
-        Ok(decode_provider_reads_in(
+        Ok(decode_connector_reads_in(
             &wire_package.read_references,
-            &provider_bindings,
+            &connector_bindings,
             &payloads,
             invoice,
             None,

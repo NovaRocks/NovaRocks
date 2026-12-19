@@ -24,7 +24,10 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use async_trait::async_trait;
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_api::connector::{
+    ConnectorRequestContext, ConnectorStopOwner, DiscoveredColumn, DiscoveredRelation,
+    DiscoveryProjection, DiscoveryRelationKind,
+};
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
     MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
@@ -47,6 +50,8 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+mod columns;
 
 struct Hold {
     _batches: Vec<ValueTypeStorageLifetime>,
@@ -76,6 +81,9 @@ struct Source {
     views: Result<Vec<String>, ConnectorError>,
     iceberg_public_views: bool,
     table_error: Option<ConnectorError>,
+    relation_error: Option<ConnectorError>,
+    on_relation_error: Option<Box<dyn Fn() + Send + Sync>>,
+    output_error: Option<ConnectorError>,
     stop_after_view: Option<ConnectorStopOwner>,
     mvs: Vec<MaterializedViewFacts>,
     observed: Result<Vec<MvSourceObservation>, ConnectorError>,
@@ -93,6 +101,9 @@ impl Source {
             views: Ok(vec!["v".into()]),
             iceberg_public_views: false,
             table_error: None,
+            relation_error: None,
+            on_relation_error: None,
+            output_error: None,
             stop_after_view: None,
             mvs: vec![],
             observed: Ok(vec![]),
@@ -132,7 +143,7 @@ impl StatementSystemTableSource for Source {
         schema: &str,
         name: &str,
     ) -> Result<Option<novarocks_connector_types::ConnectorCurrentView>, SystemTableError> {
-        use novarocks_connector_types::ConnectorInstanceId;
+        use novarocks_connector_types::CatalogName;
         use novarocks_connector_types::{
             ConnectorCurrentView, ConnectorIcebergViewVersion, ConnectorObjectKind,
             ConnectorStorageTableIdentifier, ConnectorViewIdentity,
@@ -153,7 +164,7 @@ impl StatementSystemTableSource for Source {
         };
         Ok(Some(ConnectorCurrentView {
             identity: ConnectorViewIdentity {
-                instance_id: ConnectorInstanceId::try_from_canonical(catalog).unwrap(),
+                catalog_name: CatalogName::try_from_canonical(catalog).unwrap(),
                 namespace: schema.into(),
                 view: name.into(),
             },
@@ -170,14 +181,52 @@ impl StatementSystemTableSource for Source {
 
     async fn discover_relation(
         &self,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: Option<novarocks_connector_api::connector::DiscoveryRelationKind>,
-        _: novarocks_connector_api::connector::DiscoveryProjection,
-    ) -> Result<Option<novarocks_connector_api::connector::DiscoveredRelation>, SystemTableError>
-    {
-        Ok(None)
+        catalog: &str,
+        schema: &str,
+        name: &str,
+        kind: Option<DiscoveryRelationKind>,
+        projection: DiscoveryProjection,
+    ) -> Result<Option<DiscoveredRelation>, SystemTableError> {
+        use novarocks_connector_types::{CatalogName, ConnectorTableIdentity};
+        use novarocks_scalar_types::FunctionValueType;
+
+        self.call(format!("discover:{name}:{kind:?}"));
+        if let Some(error) = &self.relation_error
+            && matches!(name, "t_bad" | "z_bad" | "MixedTable")
+        {
+            if let Some(on_error) = &self.on_relation_error {
+                on_error();
+            }
+            return Err(error.clone().into());
+        }
+        if name != "t_ok" {
+            return Ok(None);
+        }
+        let requested = projection.columns.expect("column discovery");
+        let columns = [("id", DataType::Int32), ("raw", DataType::Binary)]
+            .into_iter()
+            .map(|(name, ty)| DiscoveredColumn {
+                name: name.into(),
+                nullable: true,
+                data_type: requested
+                    .data_type
+                    .then(|| FunctionValueType::new(ty, true)),
+                comment: None,
+                default_expression: None,
+            })
+            .collect();
+        Ok(Some(DiscoveredRelation {
+            identity: ConnectorTableIdentity {
+                catalog_name: CatalogName::try_from_canonical(catalog).unwrap(),
+                namespace: schema.into(),
+                table: name.into(),
+            },
+            kind: DiscoveryRelationKind::Table,
+            columns,
+            view_definition: None,
+            version: None,
+            retention: held(),
+        }))
     }
     async fn schema_names(
         &self,
@@ -274,6 +323,9 @@ impl StatementSystemTableSource for Source {
         Ok(())
     }
     fn stage_row(&self, values: &[SystemValueRef<'_>]) -> Result<RowStage, SystemTableError> {
+        if let Some(error) = &self.output_error {
+            return Err(error.clone().into());
+        }
         let mut snapshot = self.snapshot.lock().unwrap();
         let input = snapshot.as_mut().unwrap();
         input.rows.push(
@@ -390,6 +442,13 @@ fn rows(snapshot: &SystemTableSnapshot) -> Vec<Vec<Option<String>>> {
                     .columns()
                     .iter()
                     .map(|column| {
+                        if let Some(numbers) =
+                            column.as_any().downcast_ref::<arrow::array::Int64Array>()
+                        {
+                            return numbers
+                                .is_valid(row)
+                                .then(|| numbers.value(row).to_string());
+                        }
                         column
                             .as_any()
                             .downcast_ref::<StringViewArray>()
@@ -499,7 +558,7 @@ async fn iceberg_names_only_merge_domains_and_type_projection_loads_only_public_
 }
 
 #[tokio::test]
-async fn schema_and_type_constraints_prune_provider_calls_and_preserve_literals() {
+async fn schema_and_type_constraints_prune_connector_calls_and_preserve_literals() {
     let source = Arc::new(Source::new());
     let result = snapshot(
         source.clone(),
@@ -651,7 +710,7 @@ async fn unsupported_views_are_empty_but_table_and_io_errors_keep_the_original_f
             )
             .await
             .unwrap_err(),
-            SystemTableError::Provider(original)
+            SystemTableError::Connector(original)
         );
     }
 }
@@ -865,7 +924,7 @@ async fn mv_rows_keep_definition_storage_fields_and_only_observe_projected_fresh
         )
         .await
         .unwrap_err(),
-        SystemTableError::Provider(original)
+        SystemTableError::Connector(original)
     );
 }
 
@@ -955,7 +1014,7 @@ async fn default_catalog_reads_the_original_local_view_snapshot_without_table_li
     assert_eq!(*source.calls.lock().unwrap(), ["exists:db"]);
 }
 #[tokio::test]
-async fn mv_key_pruning_and_coverage_errors_do_not_hide_provider_failure() {
+async fn mv_key_pruning_and_coverage_errors_do_not_hide_connector_failure() {
     let mut source = Source::new();
     source.mvs = vec![mv(false)];
     let source = Arc::new(source);
@@ -1032,13 +1091,13 @@ async fn request_stop_and_deadline_fail_before_any_listing() {
             .snapshot(&request)
             .await
             .unwrap_err();
-        assert!(matches!(error,SystemTableError::Provider(error) if error.kind()==kind));
+        assert!(matches!(error,SystemTableError::Connector(error) if error.kind()==kind));
         assert!(source.calls.lock().unwrap().is_empty());
     }
 }
 
 #[tokio::test]
-async fn original_view_provider_failure_precedes_a_concurrent_stop() {
+async fn original_view_connector_failure_precedes_a_concurrent_stop() {
     let stop = ConnectorStopOwner::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
@@ -1075,7 +1134,7 @@ async fn original_view_provider_failure_precedes_a_concurrent_stop() {
             .snapshot(&request)
             .await
             .unwrap_err(),
-        SystemTableError::Provider(original)
+        SystemTableError::Connector(original)
     );
     assert!(context.is_cancelled());
 }
@@ -1342,7 +1401,7 @@ async fn state_dependency_failure_remains_typed_and_unavailable_dependencies_are
         if !unavailable {
             assert_eq!(
                 result.unwrap_err(),
-                SystemTableError::Provider(original.clone())
+                SystemTableError::Connector(original.clone())
             );
             assert_eq!(*source.calls.lock().unwrap(), ["inventory", "dependencies"]);
         } else {

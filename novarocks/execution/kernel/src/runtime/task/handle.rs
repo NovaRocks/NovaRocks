@@ -64,7 +64,7 @@ pub struct LocalTaskPrepareContext {
     root_sink_dop: Option<i32>,
     execution_runtime: Option<Arc<ExecutionRuntime>>,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
-    query_task: Option<crate::runtime::participation_resources::ParticipationTaskGuard>,
+    query_task: Option<crate::runtime::node_execution_resources::NodeExecutionTaskGuard>,
     exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
     receiver_construction_lifetime: ReceiverConstructionLifetime,
     /// The per-edge send permission this task's push sinks are bound by.
@@ -500,7 +500,7 @@ mod owner_tests {
         fn producer_state(&self) -> crate::runtime::task::io::RootProducerState {
             use crate::runtime::task::io::RootProducerState;
             if self.exited.load(Ordering::Acquire) {
-                RootProducerState::ParticipationHeld
+                RootProducerState::NodeExecutionHeld
             } else if self.finishing.load(Ordering::Acquire) {
                 RootProducerState::Finishing
             } else {
@@ -592,7 +592,7 @@ mod owner_tests {
         );
     }
     #[test]
-    fn bounded_root_success_waits_actual_producer_exit_then_preserves_participation_ownership() {
+    fn bounded_root_success_waits_actual_producer_exit_then_preserves_node_execution_ownership() {
         let root = BoundedRootSession::new();
         let running = prepare_compiled_task(root.submission(), root.context())
             .unwrap()
@@ -1988,13 +1988,13 @@ mod owner_tests {
 
     fn original_query_resources(
         execution: novarocks_execution_types::QueryExecutionId,
-    ) -> Arc<crate::runtime::participation_resources::ParticipationResources> {
+    ) -> Arc<crate::runtime::node_execution_resources::NodeExecutionResources> {
         let binding = crate::runtime::query_memory::test_query_memory_binding(
             execution,
             crate::runtime::execution_runtime::test_memory_manager(),
         );
         Arc::new(
-            crate::runtime::participation_resources::ParticipationResources::try_new(
+            crate::runtime::node_execution_resources::NodeExecutionResources::try_new(
                 execution, binding,
             )
             .unwrap(),
@@ -2036,7 +2036,7 @@ mod owner_tests {
         assert_eq!(query.active_tasks(), 0);
         assert!(alias.stopped_fact().is_some());
         // The extra Running handle retains neither an active Task guard nor
-        // this ParticipationResources owner after actual resource retirement.
+        // this NodeExecutionResources owner after actual resource retirement.
         drop(query);
         assert!(weak.upgrade().is_none());
         assert!(matches!(
@@ -2446,11 +2446,11 @@ impl LocalTaskPrepareContext {
         }
     }
 
-    /// Transfer the original Participation reference into this Task's actual
+    /// Transfer the original NodeExecution reference into this Task's actual
     /// resource retirement path, before CompletionExited can be published.
     pub fn with_query_task_guard(
         mut self,
-        guard: crate::runtime::participation_resources::ParticipationTaskGuard,
+        guard: crate::runtime::node_execution_resources::NodeExecutionTaskGuard,
     ) -> Self {
         assert!(
             self.query_task.is_none(),

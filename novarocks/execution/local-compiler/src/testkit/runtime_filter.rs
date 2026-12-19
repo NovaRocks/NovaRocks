@@ -157,27 +157,27 @@ fn relation_payload() -> ConnectorReadRelationPayload {
     )
 }
 
-/// The first `width` provider columns `c0, c1`, read as `v0, v1`.
-pub fn columns(width: usize) -> Vec<ProviderColumnReference> {
+/// The first `width` connector columns `c0, c1`, read as `v0, v1`.
+pub fn columns(width: usize) -> Vec<ConnectorColumnReference> {
     let binding = binding();
     [b"c0" as &'static [u8], b"c1"][..width]
         .iter()
-        .map(|bytes| ProviderColumnReference {
+        .map(|bytes| ConnectorColumnReference {
             column_payload: payload(&binding, ConnectorCodecCategory::ReadColumn, bytes),
         })
         .collect()
 }
 
 /// `SELECT v0, v1 FROM t`: one runtime-split read whose output is its two
-/// provider columns.
+/// connector columns.
 pub fn add_scan(builder: &mut FragmentBuilder, distribution: Distribution) -> [ValueId; 2] {
     let [v0, v1] = add_scan_columns(builder, distribution, 2)[..] else {
-        unreachable!("two provider columns")
+        unreachable!("two connector columns")
     };
     [v0, v1]
 }
 
-/// One runtime-split read whose output is its first `width` provider columns.
+/// One runtime-split read whose output is its first `width` connector columns.
 pub fn add_scan_columns(
     builder: &mut FragmentBuilder,
     distribution: Distribution,
@@ -196,7 +196,7 @@ pub fn add_scan_typed(
         distribution,
         types,
         SCAN,
-        ProviderReadOccurrenceId::new(0),
+        ConnectorReadOccurrenceId::new(0),
     )
 }
 
@@ -205,17 +205,17 @@ pub fn add_scan_typed_at(
     distribution: Distribution,
     types: &[ValueType],
     node: NodeId,
-    occurrence: ProviderReadOccurrenceId,
+    occurrence: ConnectorReadOccurrenceId,
 ) -> Vec<ValueId> {
     let columns = columns(types.len());
-    let provider = columns
+    let connector = columns
         .iter()
         .zip(types)
         .map(|(column, ty)| {
             builder
                 .add_value(
                     ty.clone(),
-                    ValueOrigin::ProviderField {
+                    ValueOrigin::ConnectorField {
                         scan_node: node,
                         field: column.clone(),
                     },
@@ -229,7 +229,7 @@ pub fn add_scan_typed_at(
             NodeKind::Scan {
                 occurrence,
                 relation: Box::new(Relation::Data(DataRelation {
-                    read: ProviderReadReference {
+                    read: ConnectorReadReference {
                         binding: binding(),
                         input_version: ExactInputVersion::try_new([9]).unwrap(),
                         relation: relation_payload(),
@@ -247,13 +247,13 @@ pub fn add_scan_typed_at(
                     predicate_guarantees: Box::default(),
                     provided_properties: properties(distribution, RowMultiplicity::SingleCopy),
                 })),
-                provider_outputs: columns.iter().cloned().zip(provider.clone()).collect(),
+                connector_outputs: columns.iter().cloned().zip(connector.clone()).collect(),
                 residuals: Box::default(),
             },
-            provider.clone().into_boxed_slice(),
+            connector.clone().into_boxed_slice(),
         )
         .unwrap();
-    provider
+    connector
 }
 
 /// The complete frozen read of the scan, whose dynamic filters name the
@@ -265,7 +265,7 @@ pub fn frozen_read(
     frozen_read_columns(singleton, 2, dynamic_filters)
 }
 
-/// The frozen read of a scan of the first `width` provider columns.
+/// The frozen read of a scan of the first `width` connector columns.
 pub fn frozen_read_columns(
     singleton: bool,
     width: usize,
@@ -744,14 +744,14 @@ pub fn packages(
     read: Option<FrozenConnectorRead>,
 ) -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
     let scans = read
-        .map(|read| BTreeMap::from([(ProviderReadOccurrenceId::new(0), read)]))
+        .map(|read| BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]))
         .unwrap_or_default();
     packages_with_reads(plan, scans)
 }
 
 pub fn packages_with_reads(
     plan: &PhysicalPlan,
-    scans: BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead>,
+    scans: BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
 ) -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
     let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();

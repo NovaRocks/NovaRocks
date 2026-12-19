@@ -33,7 +33,7 @@ use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorViewIdentity;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogName, ConnectorError, ConnectorErrorKind};
 use novarocks_query::admitted_query_context::RequestContext;
 use novarocks_query::api::{LocalResultProducer, OwnedLocalResult};
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
@@ -202,17 +202,17 @@ fn execute_request_with_context(
     mut claim: novarocks_dev_controls::scope::ActionClaim,
     producer: LocalResultProducer,
 ) -> Result<StatementResult, QueryServiceError> {
-    let instance_id = ConnectorInstanceId::parse(&req.catalog).map_err(|error| {
+    let catalog_name = CatalogName::parse(&req.catalog).map_err(|error| {
         rebuild_result_error(format!("parse stateless rebuild catalog identity: {error}"))
     })?;
-    let exact_lease = ConnectorControlResolver::acquire_current(connector_control, &instance_id)
+    let exact_lease = ConnectorControlResolver::acquire_current(connector_control, &catalog_name)
         .map_err(|error| {
-            rebuild_result_error(format!(
-                "acquire stateless rebuild catalog generation: {error}"
-            ))
-        })?;
+        rebuild_result_error(format!(
+            "acquire stateless rebuild catalog generation: {error}"
+        ))
+    })?;
     let identity = ConnectorViewIdentity {
-        instance_id,
+        catalog_name,
         namespace: Arc::from(req.namespace.as_str()),
         view: Arc::from(req.mv.as_str()),
     };

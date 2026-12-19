@@ -127,14 +127,14 @@ fn decoder_cooperation_is_local_to_the_polling_source() {
 }
 
 #[test]
-fn ordinary_provider_preserves_only_proven_full_dictionaries() {
+fn ordinary_connector_preserves_only_proven_full_dictionaries() {
     use crate::typed_read::reader_test_fixture::fixture_table_split;
     use crate::typed_read::runtime::{IcebergExecutionReadRuntime, IcebergReadExecution};
     use crate::typed_read::{IcebergPageSourceProvider, IcebergReadSplit, IcebergRuntimeRelation};
     use arrow::array::{BinaryArray, BinaryViewArray};
     use novarocks_connector_api::connector::read_stack::{
         Assignment, CompleteAllDynamicFilter, ConnectorSession,
-        adapter::ProviderReadPageSourceProvider,
+        adapter::TypedConnectorPageSourceProvider,
     };
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use parquet::basic::Encoding;
@@ -238,7 +238,7 @@ fn ordinary_provider_preserves_only_proven_full_dictionaries() {
     let (plain_table, plain_split) =
         write(&fixture.path().join("plain.parquet"), &labels, false, false);
 
-    let provider = IcebergPageSourceProvider::new(
+    let connector = IcebergPageSourceProvider::new(
         read_binding(&runtime),
         read_context(&runtime),
         Default::default(),
@@ -262,7 +262,7 @@ fn ordinary_provider_preserves_only_proven_full_dictionaries() {
     let filter: Arc<dyn DynamicFilter<IcebergColumnHandle>> =
         Arc::new(CompleteAllDynamicFilter::new(Default::default()));
 
-    let provider: &dyn ProviderReadPageSourceProvider<IcebergExecutionReadRuntime> = &provider;
+    let connector: &dyn TypedConnectorPageSourceProvider<IcebergExecutionReadRuntime> = &connector;
     let mut execution = IcebergReadExecution::default();
     execution.sizing.max_read_rows = 128;
     for (table, split, expected, dictionary) in [
@@ -277,7 +277,7 @@ fn ordinary_provider_preserves_only_proven_full_dictionaries() {
     ] {
         let relation = IcebergRuntimeRelation::Table(table.clone());
         let (mut host, turn) = connector_test_turn();
-        let mut stream = provider
+        let mut stream = connector
             .create_page_stream(
                 &session,
                 &relation,

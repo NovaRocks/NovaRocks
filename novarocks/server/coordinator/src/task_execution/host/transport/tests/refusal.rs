@@ -19,13 +19,13 @@
 
 mod create;
 
-use super::super::AttemptEstablishMaterial;
+use super::super::AttemptCreationHeaderMaterial;
 use crate::{
     query_execution::lifecycle_plan::QueryCredentialLeases,
     task_execution::{
         host::adapter::tests::start,
         intent::{AckPayload, OperationAcknowledgement},
-        sources::AttemptEstablishFacts,
+        sources::AttemptCreationHeaderFacts,
     },
 };
 use novarocks_attempt::port_output::{AttemptTerminal, AttemptToLogicalBody};
@@ -46,7 +46,7 @@ use novarocks_control_runtime_core::identity::Tick;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptFailureClass, LogicalToAttemptBody, MonotonicInstant,
 };
-use novarocks_execution_types::{OperationKind, OperationOutcome, ParticipationRef, SafeDetail};
+use novarocks_execution_types::{NodeExecutionRef, OperationKind, OperationOutcome, SafeDetail};
 use novarocks_query::execution_error::ExecutionFailureSite;
 use novarocks_workload_control::CancellationReason;
 use std::{
@@ -89,7 +89,7 @@ struct Cut {
     sources: AttemptSources,
     clock: SampleClock,
     owner: PortOwner,
-    material: AttemptEstablishMaterial,
+    material: AttemptCreationHeaderMaterial,
     next: u64,
     round_failure: Option<AttemptFailure>,
 }
@@ -166,22 +166,22 @@ impl Cut {
         Self,
         AttemptActionId,
         Box<[OperationIntent]>,
-        ParticipationRef,
+        NodeExecutionRef,
     ) {
         let mut start = start();
-        let participation = *start.plan.headers.keys().next().unwrap();
-        let facts = AttemptEstablishFacts::freeze(
+        let node_execution = *start.plan.headers.keys().next().unwrap();
+        let facts = AttemptCreationHeaderFacts::freeze(
             Default::default(),
-            [(participation.worker_process_id(), Default::default())],
+            [(node_execution.worker_process_id(), Default::default())],
             Default::default(),
             &QueryCredentialLeases::empty(),
         )
         .unwrap();
-        let mut preparation = super::super::EstablishMaterialPreparation::new();
+        let mut preparation = super::super::CreationHeaderMaterialPreparation::new();
         preparation
             .freeze(
                 &facts,
-                [participation],
+                [node_execution],
                 start.plan.wait_caps.for_kind(OperationKind::CreationHeader),
             )
             .unwrap();
@@ -190,7 +190,7 @@ impl Cut {
         if header_only {
             start.plan.transport.ordinary_request_max_bytes =
                 start.plan.transport.ordinary_response_limit_field_bytes
-                    + start.plan.headers[&participation].size.request.max(
+                    + start.plan.headers[&node_execution].size.request.max(
                         start.plan.graph.tasks[&start.plan.graph.root.task_id()]
                             .creation
                             .size
@@ -227,7 +227,7 @@ impl Cut {
         let canonical = cut.material.resolve(header).unwrap();
         cut.assert_record(
             0,
-            participation,
+            node_execution,
             header.operation_id(),
             send.id,
             AttemptIssueSettlement::TransportOwned,
@@ -244,26 +244,26 @@ impl Cut {
             &canonical,
             &cut.material.resolve(header).unwrap()
         ));
-        (cut, send.id, batch.operations, participation)
+        (cut, send.id, batch.operations, node_execution)
     }
     fn assert_record(
         &self,
         index: usize,
-        p: ParticipationRef,
+        p: NodeExecutionRef,
         original: TaskOperationId,
         generation: AttemptActionId,
         expected: AttemptIssueSettlement,
     ) {
         use novarocks_coordination_types::logical_port::AttemptToLogicalBody as Body;
         assert!(
-            matches!(self.owner.sent[index].body,Body::HeaderDispatch{send,participation,operation_id,settlement} if send==generation&&participation==p&&operation_id==original&&settlement==expected)
+            matches!(self.owner.sent[index].body,Body::HeaderDispatch{send,node_execution,operation_id,settlement} if send==generation&&node_execution==p&&operation_id==original&&settlement==expected)
         );
     }
     async fn original_refusal(
         &mut self,
         op: &OperationIntent,
         generation: AttemptActionId,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) {
         let operation_id = op.operation_id();
         let detail = if matches!(op, OperationIntent::CreationHeader { .. }) {
@@ -282,14 +282,14 @@ impl Cut {
         let expected = AttemptFailure::TaskProtocol(Box::new(match op {
             OperationIntent::CreationHeader { .. } => TaskExecutionError::PreReadyHeaderRejected {
                 prior_unknown: false,
-                participation,
+                node_execution,
                 operation_id,
                 rejection,
             },
             OperationIntent::CreateTask { identity, .. } => TaskExecutionError::OperationFailed {
                 task: Some(*identity),
                 create_rejected_without_custody: true,
-                participation,
+                node_execution,
                 operation_id,
                 kind: op.kind(),
                 rejection,
@@ -335,7 +335,7 @@ impl Cut {
         assert_eq!(
             failure.input().site(),
             ExecutionFailureSite::Operation {
-                participation,
+                node_execution,
                 operation_id,
                 kind: op.kind()
             }
@@ -375,7 +375,7 @@ impl PortOwner {
         initial.identity = start.activation.identity.execution().query_id();
         initial.actor_instance = start.activation.identity.actor();
         initial.first_attempt.activation = start.activation.identity;
-        initial.first_attempt.participations = start.plan.headers.keys().copied().collect();
+        initial.first_attempt.node_executions = start.plan.headers.keys().copied().collect();
         let mut fixture = CoordinatorFixture::new();
         let logical = fixture.install_logical(initial, LogicalScript::default());
         let attempt = fixture
@@ -509,7 +509,7 @@ impl PortOwner {
     }
     async fn finish(mut self) {
         use novarocks_coordination_types::{
-            AttemptConvergenceClosure, AttemptParticipationConvergence,
+            AttemptConvergenceClosure, AttemptNodeExecutionConvergence,
             logical_port::AttemptToLogicalBody,
         };
         use novarocks_logical_execution::effect::{ConsumerEffect, LogicalEffectBody};
@@ -517,7 +517,7 @@ impl PortOwner {
         // carrier through the original Scope cancellation and explicit script
         // facts. A script fact is never claimed to be a real remote RPC exit.
         self.stop().await;
-        let roster = self.logical.start.first_attempt.participations.to_vec();
+        let roster = self.logical.start.first_attempt.node_executions.to_vec();
         let closure = self
             .attempt
             .script
@@ -526,7 +526,7 @@ impl PortOwner {
                 closure: Some(Arc::new(AttemptConvergenceClosure::Evidence(
                     roster
                         .into_iter()
-                        .map(|p| (p, AttemptParticipationConvergence::WorkerProcessReplaced))
+                        .map(|p| (p, AttemptNodeExecutionConvergence::WorkerProcessReplaced))
                         .collect(),
                 ))),
                 lifecycle_runtime_filters: None,
@@ -608,14 +608,14 @@ fn loom_ready_withdrawal_and_late_original_report_retirement() {
         scope::{WorkAdmission, WorkKind},
     };
     use novarocks_coordination_types::{IdSeed, OperationIds};
-    use novarocks_execution_types::{ParticipationReceipt, ParticipationState};
+    use novarocks_execution_types::{NodeExecutionReceipt, NodeExecutionState};
     use std::{
         future::Future,
         task::{Context, Poll, Waker},
     };
 
     use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
-    let participation = *start().plan.headers.keys().next().unwrap();
+    let node_execution = *start().plan.headers.keys().next().unwrap();
     // Aggregate coverage outside the explored model. The gate and the
     // receipt table are the actual production objects, so put explicit
     // Loom scheduling points at the boundaries of their synchronous calls.
@@ -627,7 +627,7 @@ fn loom_ready_withdrawal_and_late_original_report_retirement() {
     loom::model(move || {
         let table = AbortReceiptTable::new(AttemptActivationIdentity::from_parts(
             71,
-            participation.query_execution_id(),
+            node_execution.query_execution_id(),
             8,
         ));
         let key = SendKey {
@@ -638,7 +638,7 @@ fn loom_ready_withdrawal_and_late_original_report_retirement() {
             generation: AttemptActionId::new(id(6)),
             ..key
         };
-        let original = Arc::new(AbortReceiptSlot::new(key, participation));
+        let original = Arc::new(AbortReceiptSlot::new(key, node_execution));
         table.register(&original).unwrap();
         let ledger = RuntimeLedger::new(ResourceVector::default());
         let generation = Generation::new(1).unwrap();
@@ -688,11 +688,11 @@ fn loom_ready_withdrawal_and_late_original_report_retirement() {
                     reply.fetch_add(1, SeqCst);
                     let ack = OperationAcknowledgement::worker_receipt(
                         key.operation,
-                        OperationKind::AbortParticipation,
+                        OperationKind::AbortNodeExecution,
                         OperationOutcome::Accepted,
-                        AckPayload::Participation(ParticipationReceipt::new(
-                            participation,
-                            ParticipationState::TerminalRetained,
+                        AckPayload::NodeExecution(NodeExecutionReceipt::new(
+                            node_execution,
+                            NodeExecutionState::TerminalRetained,
                         )),
                     );
                     slot.record(&ack).unwrap();
@@ -707,12 +707,12 @@ fn loom_ready_withdrawal_and_late_original_report_retirement() {
         });
         events.fetch_add(1, SeqCst);
         let withdrawal = gate.withdraw();
-        let next = Arc::new(AbortReceiptSlot::new(retry, participation));
+        let next = Arc::new(AbortReceiptSlot::new(retry, node_execution));
         table.register(&next).unwrap();
         assert!(!table.retire(key));
         let before_join = {
             events.fetch_add(1, SeqCst);
-            table.resolve(participation, key.operation, key.generation)
+            table.resolve(node_execution, key.operation, key.generation)
         };
         match (withdrawal, running.join().unwrap()) {
             (
@@ -726,7 +726,7 @@ fn loom_ready_withdrawal_and_late_original_report_retirement() {
             (Withdrawal::TooLate, Poll::Ready(Ok(GatedOutcome::Completed(())))) => {
                 observed.fetch_or(if before_join.is_some() { EARLY } else { LATE }, SeqCst);
                 let receipt = table
-                    .resolve(participation, key.operation, key.generation)
+                    .resolve(node_execution, key.operation, key.generation)
                     .unwrap();
                 assert_eq!(receipt.generation, key.generation);
                 assert_eq!(receipt.outcome, OperationOutcome::Accepted);
@@ -736,7 +736,7 @@ fn loom_ready_withdrawal_and_late_original_report_retirement() {
         }
         assert!(
             table
-                .resolve(participation, retry.operation, retry.generation)
+                .resolve(node_execution, retry.operation, retry.generation)
                 .is_none()
         );
         assert!(!table.retire(key));

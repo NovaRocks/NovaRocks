@@ -19,11 +19,11 @@
 //! borrowed from the same codec-produced facts; no DTO or transport is formed.
 use super::*;
 use crate::creation::size::{
-    CreationSizeOverflow, message as raw_message, packed, participation, task, uint,
+    CreationSizeOverflow, message as raw_message, node_execution, packed, task, uint,
 };
 use crate::domain::{MAX_OPEN_EDGES, stored_credential, stored_message};
 use novarocks_execution_types::task_execution::operation::{
-    CredentialUpdate, ParticipationDomainUpdate, TaskDomainUpdate,
+    CredentialUpdate, NodeExecutionDomainUpdate, TaskDomainUpdate,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -118,7 +118,7 @@ fn maximum_task_identity() -> SizeResult {
     ])
 }
 
-fn maximum_participation() -> SizeResult {
+fn maximum_node_execution() -> SizeResult {
     sum([
         message(1, maximum_query_execution_id()?)?,
         message(2, message(1, 16)?)?,
@@ -217,14 +217,14 @@ fn create_ack_bound() -> SizeResult {
     ])
 }
 
-fn participation_ack_bound(domain_receipts: usize) -> SizeResult {
+fn node_execution_ack_bound(domain_receipts: usize) -> SizeResult {
     // A credential receipt has the largest scalar domain payload.
     let domain = message(3, max_u64(1) + max_u64(2))? + max_small_enum(4);
     let domains = domain_receipts
         .checked_mul(message(4, domain)?)
         .ok_or(WireSizeError::Overflow)?;
     sum([
-        message(1, maximum_participation()?)?,
+        message(1, maximum_node_execution()?)?,
         max_small_enum(2),
         domains,
         max_small_enum(5),
@@ -263,13 +263,13 @@ pub fn scalar_operation_reply_bound(operation: &DecodedOperation) -> SizeResult 
                 })?;
             (6, bytes)
         }
-        DecodedOperation::UpdateParticipation(_) => (7, participation_ack_bound(1)?),
-        DecodedOperation::AbortParticipation(_) => (7, participation_ack_bound(0)?),
+        DecodedOperation::UpdateNodeExecution(_) => (7, node_execution_ack_bound(1)?),
+        DecodedOperation::AbortNodeExecution(_) => (7, node_execution_ack_bound(0)?),
         DecodedOperation::CancelTask(_) => (9, task_status_reply_bound()?),
-        DecodedOperation::ReleaseParticipation(_) => (
+        DecodedOperation::ReleaseNodeExecution(_) => (
             8,
             sum([
-                message(1, maximum_participation()?)?,
+                message(1, maximum_node_execution()?)?,
                 max_small_enum(2),
                 max_small_enum(3),
                 max_small_enum(4),
@@ -281,7 +281,7 @@ pub fn scalar_operation_reply_bound(operation: &DecodedOperation) -> SizeResult 
 
 /// The header receipt and an item receipt both have a one-byte tag.
 pub fn creation_header_reply_bound() -> SizeResult {
-    operation_reply_bound(7, participation_ack_bound(3)?)
+    operation_reply_bound(7, node_execution_ack_bound(3)?)
 }
 pub fn create_reply_bound() -> SizeResult {
     operation_reply_bound(5, create_ack_bound()?)
@@ -343,11 +343,11 @@ pub fn credential(value: &CredentialUpdate) -> SizeResult {
     }
     Ok(out)
 }
-pub fn participation_domain(value: &ParticipationDomainUpdate) -> SizeResult {
+pub fn node_execution_domain(value: &NodeExecutionDomainUpdate) -> SizeResult {
     match value {
-        ParticipationDomainUpdate::CatalogBinding { version, payload } => {
+        NodeExecutionDomainUpdate::CatalogBinding { version, payload } => {
             let assignment =
-                stored_message::<catalog::ParticipationCatalogAssignment>(payload.as_ref())
+                stored_message::<catalog::NodeExecutionCatalogAssignment>(payload.as_ref())
                     .ok_or(WireSizeError::NotCodecProduced)?;
             message(
                 1,
@@ -357,7 +357,7 @@ pub fn participation_domain(value: &ParticipationDomainUpdate) -> SizeResult {
                 )?,
             )
         }
-        ParticipationDomainUpdate::SharedDynamicFilter { version, payload } => {
+        NodeExecutionDomainUpdate::SharedDynamicFilter { version, payload } => {
             let original = stored_message::<novarocks::RuntimeFilterContribution>(payload.as_ref())
                 .ok_or(WireSizeError::NotCodecProduced)?;
             message(
@@ -365,7 +365,7 @@ pub fn participation_domain(value: &ParticipationDomainUpdate) -> SizeResult {
                 add(uint(1, version.get()), message(2, original.encoded_len())?)?,
             )
         }
-        ParticipationDomainUpdate::Credential(value) => message(3, credential(value)?),
+        NodeExecutionDomainUpdate::Credential(value) => message(3, credential(value)?),
     }
 }
 fn close_destination(value: &TaskDomainUpdate) -> SizeResult {
@@ -553,32 +553,32 @@ pub fn cancel(value: CancelTask, control: bool) -> SizeResult {
         )?,
     )
 }
-pub fn abort(value: AbortParticipation, control: bool) -> SizeResult {
+pub fn abort(value: AbortNodeExecution, control: bool) -> SizeResult {
     operation(
         value.envelope(),
         if control { 4 } else { 6 },
         add(
-            message(1, participation(value.participation())?)?,
+            message(1, node_execution(value.node_execution())?)?,
             uint(2, encode_abort_cause(value.cause()) as u64),
         )?,
     )
 }
-pub fn release(value: ReleaseParticipation, control: bool) -> SizeResult {
+pub fn release(value: ReleaseNodeExecution, control: bool) -> SizeResult {
     operation(
         value.envelope(),
         if control { 5 } else { 7 },
-        message(1, participation(value.participation())?)?,
+        message(1, node_execution(value.node_execution())?)?,
     )
 }
-pub fn advance(value: &AdvanceParticipationDomain) -> SizeResult {
+pub fn advance(value: &AdvanceNodeExecutionDomain) -> SizeResult {
     operation(
         value.envelope(),
         4,
         message(
             2,
             add(
-                message(1, participation(value.participation())?)?,
-                message(2, participation_domain(value.domain())?)?,
+                message(1, node_execution(value.node_execution())?)?,
+                message(2, node_execution_domain(value.domain())?)?,
             )?,
         )?,
     )
@@ -597,11 +597,11 @@ pub fn operation_identity(identity: &OperationIdentity) -> SizeResult {
     }
 }
 
-pub fn creation_header(value: &ParticipationCreationHeader) -> SizeResult {
+pub fn creation_header(value: &NodeExecutionCreationHeader) -> SizeResult {
     pending_creation_header(
         value.envelope().max_wait(),
         PendingCreationHeader {
-            participation: value.participation(),
+            node_execution: value.node_execution(),
             identity: value.identity(),
             catalog_binding: value.catalog_binding().as_ref(),
             initial_runtime_filter: value.initial_runtime_filter().as_ref(),
@@ -615,7 +615,7 @@ pub fn creation_header(value: &ParticipationCreationHeader) -> SizeResult {
 /// Borrow the actual installation material before the Core allocates an
 /// operation identity. UUID-v7 length is part of the envelope contract.
 pub struct PendingCreationHeader<'a> {
-    pub participation: novarocks_execution_types::ParticipationRef,
+    pub node_execution: novarocks_execution_types::NodeExecutionRef,
     pub identity: &'a OperationIdentity,
     pub catalog_binding: &'a dyn novarocks_execution_types::CodecOwnedContent,
     pub initial_runtime_filter: &'a dyn novarocks_execution_types::CodecOwnedContent,
@@ -624,7 +624,7 @@ pub struct PendingCreationHeader<'a> {
     pub has_query_deadline: bool,
 }
 pub fn pending_creation_header(wait: MaxWait, value: PendingCreationHeader<'_>) -> SizeResult {
-    let catalog = stored_message::<catalog::ParticipationCatalogAssignment>(value.catalog_binding)
+    let catalog = stored_message::<catalog::NodeExecutionCatalogAssignment>(value.catalog_binding)
         .ok_or(WireSizeError::NotCodecProduced)?;
     let filter =
         stored_message::<novarocks::RuntimeFilterContribution>(value.initial_runtime_filter)
@@ -633,7 +633,7 @@ pub fn pending_creation_header(wait: MaxWait, value: PendingCreationHeader<'_>) 
         .ok_or(WireSizeError::NotCodecProduced)?;
     let body = sum([
         operation_identity(value.identity)?,
-        message(1, participation(value.participation)?)?,
+        message(1, node_execution(value.node_execution)?)?,
         message(9, catalog.encoded_len())?,
         message(3, filter.encoded_len())?,
         message(4, credential(value.initial_credential)?)?,

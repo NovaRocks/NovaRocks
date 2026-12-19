@@ -73,7 +73,7 @@ ANALYZE ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0};
 -- query 8
 -- Replace the Nova-produced parent with a Spark-produced standard Puffin file
 -- for the same snapshot. The next Nova INSERT must consume and union this
--- cross-engine parent rather than treating it as provider-private state.
+-- cross-engine parent rather than treating it as connector-private state.
 -- @result_contains=SPARK_CROSS_ENGINE_PARENT_OK
 shell: set -eu
 tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-parent-XXXXXX.scala")"

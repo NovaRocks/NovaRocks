@@ -30,10 +30,9 @@ use std::time::Duration;
 use novarocks_execution_types::task_execution::domain::DomainVersion;
 use novarocks_execution_types::task_execution::status::{
     AbortCause, CancelReason, DynamicFilterAdvertisement, FINAL_TASK_INFO_MAX_OPERATORS,
-    FinalTaskInfo, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStatistics,
-    SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskFailure, TaskFailurePhase, TaskOutputFacts,
-    TaskResourceFacts, TaskState, TaskStatus, TaskStatusVersion, TaskWriterFacts,
-    TerminationDetail,
+    FinalTaskInfo, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStats, SAFE_DETAIL_MAX_BYTES,
+    SafeDetail, TaskFailure, TaskFailurePhase, TaskOutputFacts, TaskResourceFacts, TaskState,
+    TaskStatus, TaskStatusVersion, TaskWriterFacts, TerminationDetail,
 };
 use novarocks_execution_types::{FinalTaskInfoKey, TaskStopVersion};
 use novarocks_proto::novarocks;
@@ -101,11 +100,11 @@ pub(crate) fn encode_cancel_reason(value: CancelReason) -> i32 {
 }
 
 pub(crate) fn decode_abort_cause(value: i32, path: FieldPath) -> Result<AbortCause, ProtocolError> {
-    match novarocks::ParticipationAbortCause::try_from(value) {
-        Ok(novarocks::ParticipationAbortCause::QueryFailed) => Ok(AbortCause::QueryFailed),
-        Ok(novarocks::ParticipationAbortCause::Abandoned) => Ok(AbortCause::Abandoned),
-        Ok(novarocks::ParticipationAbortCause::PeerTaskFailed) => Ok(AbortCause::PeerTaskFailed),
-        Ok(novarocks::ParticipationAbortCause::Unspecified) | Err(_) => Err(invalid_enum(
+    match novarocks::NodeExecutionAbortCause::try_from(value) {
+        Ok(novarocks::NodeExecutionAbortCause::QueryFailed) => Ok(AbortCause::QueryFailed),
+        Ok(novarocks::NodeExecutionAbortCause::Abandoned) => Ok(AbortCause::Abandoned),
+        Ok(novarocks::NodeExecutionAbortCause::PeerTaskFailed) => Ok(AbortCause::PeerTaskFailed),
+        Ok(novarocks::NodeExecutionAbortCause::Unspecified) | Err(_) => Err(invalid_enum(
             path,
             "abort cause must be a known non-default value",
         )),
@@ -114,9 +113,9 @@ pub(crate) fn decode_abort_cause(value: i32, path: FieldPath) -> Result<AbortCau
 
 pub(crate) fn encode_abort_cause(value: AbortCause) -> i32 {
     let encoded = match value {
-        AbortCause::QueryFailed => novarocks::ParticipationAbortCause::QueryFailed,
-        AbortCause::Abandoned => novarocks::ParticipationAbortCause::Abandoned,
-        AbortCause::PeerTaskFailed => novarocks::ParticipationAbortCause::PeerTaskFailed,
+        AbortCause::QueryFailed => novarocks::NodeExecutionAbortCause::QueryFailed,
+        AbortCause::Abandoned => novarocks::NodeExecutionAbortCause::Abandoned,
+        AbortCause::PeerTaskFailed => novarocks::NodeExecutionAbortCause::PeerTaskFailed,
     };
     encoded as i32
 }
@@ -737,17 +736,17 @@ pub fn decode_final_task_info(
             "final task info does not answer the requested actual-stop version",
         ));
     }
-    if src.operator_statistics.len() > FINAL_TASK_INFO_MAX_OPERATORS {
+    if src.operator_stats.len() > FINAL_TASK_INFO_MAX_OPERATORS {
         return Err(out_of_range(
-            path.clone().field("operator_statistics"),
+            path.clone().field("operator_stats"),
             "operator statistics count exceeds the hard limit",
         ));
     }
-    let mut statistics = Vec::with_capacity(src.operator_statistics.len());
-    for (index, entry) in src.operator_statistics.iter().enumerate() {
-        let entry_path = path.clone().field("operator_statistics").index(index);
+    let mut statistics = Vec::with_capacity(src.operator_stats.len());
+    for (index, entry) in src.operator_stats.iter().enumerate() {
+        let entry_path = path.clone().field("operator_stats").index(index);
         let operator = decode_safe_detail(&entry.operator, entry_path.field("operator"))?;
-        let mut stats = OperatorStatistics::new(entry.plan_node_id, operator);
+        let mut stats = OperatorStats::new(entry.plan_node_id, operator);
         // The two row counts are decoded independently because the wire, the
         // domain type and the producing profile all model them independently.
         // Requiring both would drop a counter the producer did observe and
@@ -788,7 +787,7 @@ pub fn decode_final_task_info(
         }
         statistics.push(stats);
     }
-    FinalTaskInfo::try_new(key, statistics, src.operator_statistics_truncated)
+    FinalTaskInfo::try_new(key, statistics, src.operator_stats_truncated)
         .map_err(|error| inconsistent(path, error.to_string()))
 }
 
@@ -796,10 +795,10 @@ pub fn encode_final_task_info(value: &FinalTaskInfo) -> novarocks::FinalTaskInfo
     novarocks::FinalTaskInfo {
         identity: Some(encode_task_identity(value.key().identity())),
         actual_stop_version: value.key().stop_version().get(),
-        operator_statistics: value
-            .operator_statistics()
+        operator_stats: value
+            .operator_stats()
             .iter()
-            .map(|entry| novarocks::TaskOperatorStatistics {
+            .map(|entry| novarocks::TaskOperatorStats {
                 plan_node_id: entry.plan_node_id(),
                 operator: entry.operator().as_str().to_owned(),
                 input_rows: entry.input_rows(),
@@ -817,6 +816,6 @@ pub fn encode_final_task_info(value: &FinalTaskInfo) -> novarocks::FinalTaskInfo
                 peak_memory_bytes: entry.peak_memory_bytes(),
             })
             .collect(),
-        operator_statistics_truncated: value.operator_statistics_truncated(),
+        operator_stats_truncated: value.operator_stats_truncated(),
     }
 }

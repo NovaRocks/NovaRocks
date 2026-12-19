@@ -34,7 +34,7 @@ use novarocks_connector_types::ConnectorWriteRecipeDraft;
 #[cfg(test)]
 use novarocks_physical_plan::FragmentPackageAdmission;
 use novarocks_physical_plan::{
-    FragmentId, FragmentPackage, FrozenFragmentPruning, PlanLimits, ProviderReadOccurrenceId,
+    ConnectorReadOccurrenceId, FragmentId, FragmentPackage, FrozenFragmentPruning, PlanLimits,
     WriteTargetOrdinal, extract_fragment_packages_input_derived,
 };
 #[cfg(test)]
@@ -51,8 +51,8 @@ use novarocks_query::preparation::CompletedPhysicalPlanCandidate;
 use novarocks_scalar_types::{CompileControlError, PureCompileControl};
 use prost::Message;
 
+use crate::query_execution::connector_read_facts::FrozenReadEncoding;
 use crate::query_execution::package_reads::author_frozen_reads;
-use crate::query_execution::provider_read_facts::FrozenReadEncoding;
 
 /// Host-owned configuration of the compiled package carrier.
 ///
@@ -123,7 +123,7 @@ pub(crate) enum PackageFreezeError {
     Receiver(ResourceModelError),
     /// A carrier fact the plan states inconsistently.
     Facts(String),
-    /// A frozen provider read the package cannot carry as frozen.
+    /// A frozen connector read the package cannot carry as frozen.
     Read(String),
     /// A frozen writer recipe the package cannot carry as frozen.
     Write(String),
@@ -137,7 +137,7 @@ impl fmt::Display for PackageFreezeError {
             Self::Encode(error) => error.fmt(f),
             Self::Receiver(error) => error.fmt(f),
             Self::Facts(detail) => write!(f, "package carrier facts: {detail}"),
-            Self::Read(detail) => write!(f, "frozen provider read: {detail}"),
+            Self::Read(detail) => write!(f, "frozen connector read: {detail}"),
             Self::Write(detail) => write!(f, "frozen writer recipe: {detail}"),
         }
     }
@@ -212,12 +212,12 @@ pub(crate) fn is_receiver_refusal(error: &novarocks_plan_codec::PhysicalEncodeEr
 }
 
 /// Every fragment's v2 package bytes under the original plan limits. `encodings` are
-/// what the freeze of each of the plan's provider reads kept; `writes` is the
+/// what the freeze of each of the plan's connector reads kept; `writes` is the
 /// frozen recipe of exactly each target the plan writes.
 #[cfg(test)]
 pub(crate) fn freeze_fragment_packages(
     candidate: &CompletedPhysicalPlanCandidate,
-    encodings: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
     admission: &FragmentPackageAdmission,
 
@@ -242,7 +242,7 @@ pub(crate) fn freeze_fragment_packages(
 /// unused one.
 pub(crate) fn extract_checked_packages(
     candidate: &CompletedPhysicalPlanCandidate,
-    encodings: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
     plan_limits: PlanLimits,
     control: &dyn PureCompileControl,

@@ -63,7 +63,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_execution_types::{ParticipationRef, WorkerProcessDescriptor};
+use novarocks_execution_types::{NodeExecutionRef, WorkerProcessDescriptor};
 use novarocks_query::execution_error::ExecutionFailureInput;
 use novarocks_workload_control::{WorkOwner, WorkScope};
 use std::{
@@ -79,7 +79,7 @@ pub(crate) struct SubscriptionEndpoint {
     pub(crate) client: Client,
 }
 
-pub(crate) type SubscriptionEndpoints = BTreeMap<ParticipationRef, SubscriptionEndpoint>;
+pub(crate) type SubscriptionEndpoints = BTreeMap<NodeExecutionRef, SubscriptionEndpoint>;
 
 pub(crate) struct FrozenSubscriptionStageInputs<'a> {
     pub(crate) backends: &'a Arc<[WorkerProcessDescriptor]>,
@@ -89,7 +89,7 @@ pub(crate) struct FrozenSubscriptionStageInputs<'a> {
 }
 
 struct StagedSubscriptionEndpoint {
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     backend: usize,
     owner: Option<WorkOwner>,
 }
@@ -116,7 +116,7 @@ impl StagedSubscriptionEndpoints {
         if self.execution != ingress.root_binding().activation().execution()
             || self.entries.len() != roster.len()
             || !self.entries.iter().zip(roster).all(|(entry, member)| {
-                entry.participation == member.participation
+                entry.node_execution == member.node_execution
                     && self.backends[entry.backend].endpoint() == &member.endpoint
             })
         {
@@ -128,13 +128,16 @@ impl StagedSubscriptionEndpoints {
             .iter_mut()
             .map(|entry| {
                 let source = SubscriptionSource::from_owner(
-                    entry.participation,
+                    entry.node_execution,
                     entry.owner.take().expect("original staged WC child"),
                     ingress.clone(),
                 );
                 let client =
                     Client::for_backend_in(self.backends.clone(), entry.backend, self.data.clone());
-                (entry.participation, SubscriptionEndpoint { source, client })
+                (
+                    entry.node_execution,
+                    SubscriptionEndpoint { source, client },
+                )
             })
             .collect();
         Ok(Arc::new(endpoints))
@@ -160,7 +163,7 @@ impl Drop for StagedSubscriptionEndpoints {
 pub(crate) enum SubscriptionEndpointError {
     Roster,
     Source {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         original: SubscriptionSourceError,
     },
 }
@@ -181,15 +184,15 @@ pub(crate) fn stage_subscription_endpoints(
         || backends.len() != original.backends.len()
         || backends.len() != roster.len()
         || roster.windows(2).any(|pair| {
-            pair[0].participation.coordinator_process_id()
-                != pair[1].participation.coordinator_process_id()
-                || pair[0].participation.worker_process_id()
-                    >= pair[1].participation.worker_process_id()
+            pair[0].node_execution.coordinator_process_id()
+                != pair[1].node_execution.coordinator_process_id()
+                || pair[0].node_execution.worker_process_id()
+                    >= pair[1].node_execution.worker_process_id()
         })
         || !roster.iter().all(|member| {
-            member.participation.query_execution_id() == original.execution
+            member.node_execution.query_execution_id() == original.execution
                 && backends
-                    .get(&member.participation.worker_process_id())
+                    .get(&member.node_execution.worker_process_id())
                     .is_some_and(|&index| original.backends[index].endpoint() == &member.endpoint)
         })
     {
@@ -202,16 +205,16 @@ pub(crate) fn stage_subscription_endpoints(
         entries: Vec::with_capacity(roster.len()),
     };
     for member in roster {
-        let participation = member.participation;
+        let node_execution = member.node_execution;
         staged.entries.push(StagedSubscriptionEndpoint {
-            participation,
-            backend: backends[&participation.worker_process_id()],
+            node_execution,
+            backend: backends[&node_execution.worker_process_id()],
             owner: None,
         });
         let entry = staged.entries.last_mut().expect("original staged receiver");
         entry.owner = Some(original.scope.child_inherited().map_err(|original| {
             SubscriptionEndpointError::Source {
-                participation,
+                node_execution,
                 original: SubscriptionSourceError::Work(original),
             }
         })?);
@@ -240,13 +243,13 @@ pub(crate) fn retire_unpublished_endpoints(endpoints: &SubscriptionEndpoints) {
 )]
 pub(super) enum SubscriptionControlError {
     WrongEffect,
-    WrongParticipation,
+    WrongNodeExecution,
     Source(SubscriptionSourceError),
 }
 impl SubscriptionEndpoint {
-    fn matches(&self, participation: ParticipationRef, root: &RootControlBinding) -> bool {
-        self.client.worker_process_id() == participation.worker_process_id()
-            && self.source.matches(participation, root)
+    fn matches(&self, node_execution: NodeExecutionRef, root: &RootControlBinding) -> bool {
+        self.client.worker_process_id() == node_execution.worker_process_id()
+            && self.source.matches(node_execution, root)
     }
 }
 pub(super) fn control(
@@ -254,15 +257,15 @@ pub(super) fn control(
     effect: &EffectBody,
 ) -> Result<(), SubscriptionControlError> {
     let EffectBody::CloseSubscription {
-        participation,
+        node_execution,
         generation,
     } = effect
     else {
         return Err(SubscriptionControlError::WrongEffect);
     };
     let endpoint = endpoints
-        .get(participation)
-        .ok_or(SubscriptionControlError::WrongParticipation)?;
+        .get(node_execution)
+        .ok_or(SubscriptionControlError::WrongNodeExecution)?;
     endpoint
         .source
         .close_generation(*generation)
@@ -292,7 +295,7 @@ impl BoundSubscription {
     pub(super) fn exit_fact(&self) -> ExecutorFact {
         ExecutorFact::SubscriptionExited {
             effect: self.effect,
-            participation: self.key.participation,
+            node_execution: self.key.node_execution,
             generation: self.key.generation,
         }
     }
@@ -300,7 +303,7 @@ impl BoundSubscription {
 
 fn stream_key(request: &novarocks_attempt::observation::SubscriptionRequest) -> StreamKey {
     StreamKey {
-        participation: request.participation,
+        node_execution: request.node_execution,
         generation: request.generation,
     }
 }
@@ -324,8 +327,8 @@ struct Active {
 
 /// The original exit input can itself request the next generation. Alternate
 /// its paid result positions without allowing a second live physical reader.
-fn result_slot(key: StreamKey) -> (ParticipationRef, bool) {
-    (key.participation, key.generation.get() % 2 == 1)
+fn result_slot(key: StreamKey) -> (NodeExecutionRef, bool) {
+    (key.node_execution, key.generation.get() % 2 == 1)
 }
 
 struct SubscriptionCall {
@@ -340,15 +343,15 @@ pub(crate) struct AttemptSubscriptions {
     source: ActorId,
     generation_limit: usize,
     endpoints: Option<Arc<SubscriptionEndpoints>>,
-    calls: BTreeMap<(ParticipationRef, bool), SubscriptionCall>,
+    calls: BTreeMap<(NodeExecutionRef, bool), SubscriptionCall>,
     // Index only: the original refusal remains in its participant's paid row.
-    publication_refusal: Option<(ParticipationRef, bool)>,
+    publication_refusal: Option<(NodeExecutionRef, bool)>,
     pending: Option<Pending>,
     active: BTreeMap<AttemptActionId, Active>,
     phase_roles: BTreeMap<StandingInputId, AttemptActionId>,
     active_order: VecDeque<AttemptActionId>,
     active_scan: RetirementScan,
-    close_order: VecDeque<ParticipationRef>,
+    close_order: VecDeque<NodeExecutionRef>,
     closing: bool,
     terminal_failures: BTreeMap<HostFailureRef, Arc<SubscriptionFailureRecord>>,
 }
@@ -373,7 +376,7 @@ impl AttemptSubscriptions {
             return Err(ActorTurnError::InputAuthorMismatch);
         }
         let mut calls = BTreeMap::<_, SubscriptionCall>::new();
-        for &participation in endpoints.keys() {
+        for &node_execution in endpoints.keys() {
             for odd in [false, true] {
                 let position = match Position::reserve_admitted(
                     &runtime,
@@ -395,7 +398,7 @@ impl AttemptSubscriptions {
                     }
                 };
                 calls.insert(
-                    (participation, odd),
+                    (node_execution, odd),
                     SubscriptionCall {
                         source: AttemptCallSource::new(
                             parent,
@@ -436,7 +439,7 @@ impl AttemptSubscriptions {
 
     pub(crate) fn backing_bytes(
         generations: usize,
-        participants: usize,
+        node_execution_count: usize,
     ) -> Result<usize, ObservationError> {
         use crate::task_execution::host::observations::backing;
         let generation_bytes = backing::sum([
@@ -453,19 +456,22 @@ impl AttemptSubscriptions {
         backing::sum([
             std::alloc::Layout::new::<Self>().size(),
             backing::arc::<SubscriptionEndpoints>()?.size(),
-            backing::tree::<ParticipationRef, SubscriptionEndpoint>(participants)?,
-            backing::tree::<WorkerProcessId, usize>(participants)?,
-            backing::array::<StagedSubscriptionEndpoint>(participants)?,
-            backing::tree::<(ParticipationRef, bool), SubscriptionCall>(sized(participants, 2)?)?,
+            backing::tree::<NodeExecutionRef, SubscriptionEndpoint>(node_execution_count)?,
+            backing::tree::<WorkerProcessId, usize>(node_execution_count)?,
+            backing::array::<StagedSubscriptionEndpoint>(node_execution_count)?,
+            backing::tree::<(NodeExecutionRef, bool), SubscriptionCall>(sized(
+                node_execution_count,
+                2,
+            )?)?,
             sized(
                 backing::arc::<SubscriptionSource<CoordinatorActor>>()?.size(),
-                participants,
+                node_execution_count,
             )?,
             backing::tree::<AttemptActionId, Active>(generations)?,
             backing::tree::<StandingInputId, AttemptActionId>(generations)?,
-            backing::tree::<HostFailureRef, Arc<SubscriptionFailureRecord>>(participants)?,
+            backing::tree::<HostFailureRef, Arc<SubscriptionFailureRecord>>(node_execution_count)?,
             sized(backing::array::<AttemptActionId>(generations)?, 2)?,
-            backing::array::<ParticipationRef>(participants)?,
+            backing::array::<NodeExecutionRef>(node_execution_count)?,
             sized(generation_bytes, generations)?,
             // Each participant has one original open position, even when
             // records for older generations still await metadata retirement.
@@ -474,12 +480,12 @@ impl AttemptSubscriptions {
                     backend_subscription_io_backing_bytes()?,
                     covered_open_job_backing_bytes()?,
                 ])?,
-                participants.min(generations),
+                node_execution_count.min(generations),
             )?,
             sized(
                 failure_bytes,
                 generations
-                    .checked_add(participants)
+                    .checked_add(node_execution_count)
                     .ok_or(ObservationError::Budget)?,
             )?,
         ])
@@ -505,7 +511,7 @@ impl AttemptSubscriptions {
         let endpoint = &self
             .endpoints
             .as_ref()
-            .expect("original subscription endpoints")[&key.participation];
+            .expect("original subscription endpoints")[&key.node_execution];
         let (p, odd) = result_slot(key);
         if self.calls[&(p, !odd)].source.awaiting_result()
             || !endpoint.source.can_register_generation()
@@ -590,7 +596,7 @@ impl AttemptSubscriptions {
         };
         assert_eq!(stream_key(request), key);
         let id = effect.protocol.id;
-        let endpoint = &self.endpoints.as_ref().unwrap()[&key.participation];
+        let endpoint = &self.endpoints.as_ref().unwrap()[&key.node_execution];
         let failure = SubscriptionFailureRecord::new(id, key);
         let mut registered = false;
         let job = self
@@ -713,7 +719,7 @@ impl AttemptSubscriptions {
             input:
                 AttemptInput::Executor(ExecutorFact::SubscriptionExited {
                     effect: exited,
-                    participation,
+                    node_execution,
                     generation,
                 }),
             ..
@@ -721,8 +727,8 @@ impl AttemptSubscriptions {
         else {
             return Err(Box::new(original));
         };
-        if (*exited, *participation, *generation)
-            != (effect, row.key.participation, row.key.generation)
+        if (*exited, *node_execution, *generation)
+            != (effect, row.key.node_execution, row.key.generation)
         {
             return Err(Box::new(original));
         }
@@ -735,10 +741,10 @@ impl AttemptSubscriptions {
     }
 
     pub(super) fn take_publication_refusal(&mut self) -> Option<AttemptCallResultRefusal> {
-        let participation = self.publication_refusal.take()?;
+        let node_execution = self.publication_refusal.take()?;
         Some(
             self.calls
-                .get_mut(&participation)
+                .get_mut(&node_execution)
                 .unwrap()
                 .refused
                 .take()
@@ -790,9 +796,9 @@ impl AttemptSubscriptions {
         let mut progressed = false;
         if self.closing {
             while units < budget
-                && let Some(participation) = self.close_order.pop_front()
+                && let Some(node_execution) = self.close_order.pop_front()
             {
-                self.endpoints.as_ref().unwrap()[&participation]
+                self.endpoints.as_ref().unwrap()[&node_execution]
                     .source
                     .close_admission();
                 progressed = true;
@@ -822,10 +828,10 @@ impl AttemptSubscriptions {
         units += visited;
         if self.closing && self.close_order.is_empty() && self.active.is_empty() {
             while units < budget
-                && let Some(((participation, odd), mut call)) = self.calls.pop_first()
+                && let Some(((node_execution, odd), mut call)) = self.calls.pop_first()
             {
                 if odd
-                    && let Some(owner) = self.endpoints.as_ref().unwrap()[&participation]
+                    && let Some(owner) = self.endpoints.as_ref().unwrap()[&node_execution]
                         .source
                         .take_owner_after_jobs()
                         .expect("all original subscription generations reaped")
@@ -886,7 +892,7 @@ impl AttemptSubscriptions {
             .expect("original subscription generation");
         let mut progressed = false;
         if self.closing && row.registered && !row.body_exited && !row.stop_requested {
-            self.endpoints.as_ref().unwrap()[&row.key.participation]
+            self.endpoints.as_ref().unwrap()[&row.key.node_execution]
                 .source
                 .close_generation(row.key.generation)
                 .expect("original live subscription");
@@ -946,7 +952,7 @@ impl AttemptSubscriptions {
             return (progressed, false);
         }
         if row.registered {
-            let endpoint = &self.endpoints.as_ref().unwrap()[&row.key.participation];
+            let endpoint = &self.endpoints.as_ref().unwrap()[&row.key.node_execution];
             match endpoint.source.reap_generation(row.key.generation) {
                 Ok(original) => dispose(ReleaseCapture::Original(Box::new(original))),
                 Err(

@@ -150,7 +150,7 @@ impl ExchangeReceiverProgress {
 }
 
 /// Factory for exchange source operators that fetch and decode remote stream pages.
-pub struct ExchangeSourceFactory {
+pub struct ExchangeOperatorFactory {
     name: String,
     node: ExchangeSourceIdentity,
     binding: ExchangeBinding,
@@ -168,7 +168,7 @@ struct ExchangeSourceIdentity {
     node_id: i32,
 }
 
-impl ExchangeSourceFactory {
+impl ExchangeOperatorFactory {
     /// Build the source for a compiled ExchangeSource (local-compiler
     /// output). Its builder validates the frozen local node's supported shape.
     /// The receiver registry supplies the frozen decode contract; the driver
@@ -205,13 +205,13 @@ impl ExchangeSourceFactory {
     }
 }
 
-impl ExchangeSourceFactory {
+impl ExchangeOperatorFactory {
     // The signal is construction metadata, not a readiness predicate. Tests
     // observe this same signal without polling work.
     pub(super) fn create_source(&self, driver_id: i32) -> (Box<dyn Operator>, Arc<Observable>) {
         let source_observable = Arc::new(Observable::new());
         self.receiver_progress.register(&source_observable);
-        let operator: Box<dyn Operator> = Box::new(Source::new(ExchangeSourceOperator {
+        let operator: Box<dyn Operator> = Box::new(Source::new(ExchangeOperator {
             name: self.name.clone(),
             node: self.node,
             binding: self.binding.clone(),
@@ -245,7 +245,7 @@ impl ExchangeSourceFactory {
     }
 }
 
-impl OperatorFactory for ExchangeSourceFactory {
+impl OperatorFactory for ExchangeOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -263,7 +263,7 @@ impl OperatorFactory for ExchangeSourceFactory {
     }
 }
 
-struct ExchangeSourceOperator {
+struct ExchangeOperator {
     name: String,
     node: ExchangeSourceIdentity,
     binding: ExchangeBinding,
@@ -310,7 +310,7 @@ struct Contribution {
     completes: bool,
 }
 
-impl ExchangeSourceOperator {
+impl ExchangeOperator {
     fn waiting(&self, observed_generation: u64) -> StepResult {
         StepResult::new(
             None,
@@ -350,7 +350,7 @@ impl novarocks_failure_types::FailureProjection for ExchangeSourceFailure {
     }
 }
 
-impl OperatorLifecycle for ExchangeSourceOperator {
+impl OperatorLifecycle for ExchangeOperator {
     fn name(&self) -> &str {
         &self.name
     }
@@ -388,7 +388,7 @@ impl OperatorLifecycle for ExchangeSourceOperator {
     }
 }
 
-impl SourceKernel for ExchangeSourceOperator {
+impl SourceKernel for ExchangeOperator {
     fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
         let receiver = self.receiver.as_ref().ok_or_else(|| {
             crate::runtime::task::ExecutionFailure::from_domain(ExchangeSourceFailure::NotPrepared)
@@ -556,7 +556,7 @@ impl SourceKernel for ExchangeSourceOperator {
 
 type UnitHandoff = (ExchangeStreamIdentity, ExchangeUnitSequence);
 
-impl ExchangeSourceOperator {
+impl ExchangeOperator {
     fn reserve_publication(
         contributions: &mut VecDeque<Contribution>,
         handoff_buffer: &mut Vec<UnitHandoff>,

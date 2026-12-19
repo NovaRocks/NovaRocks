@@ -19,7 +19,7 @@
 
 use super::{TaskHostError, UnpublishedTask, WorkerAction, WorkerActor};
 use crate::control_runtime::{
-    participation_host::failure::ScopePublicationsDrained,
+    node_execution_host::failure::ScopePublicationsDrained,
     source_slot_issuer::SourceSlotIssuePartial, task_disposal::TaskDisposalCustody,
     task_host_call::TaskHostCall,
 };
@@ -30,7 +30,7 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::identity::ActorId;
 use novarocks_execution_types::TaskIdentity;
-use novarocks_worker_decisions::{creation::PayloadId, participation::ParticipationEffect};
+use novarocks_worker_decisions::{creation::PayloadId, node_execution::NodeExecutionEffect};
 
 pub(super) struct BoundUnpublished {
     pub(super) lifetime: WorkObligation,
@@ -102,7 +102,7 @@ impl UnpublishedTask {
             && ticket.descriptor.id == self.loading_action
             && ticket.descriptor.work == self.loading_work
             && matches!(&ticket.effect,
-                WorkerAction::Participation(ParticipationEffect::LoadInput { task, payload })
+                WorkerAction::NodeExecution(NodeExecutionEffect::LoadInput { task, payload })
                     if *task == self.task && *payload == self.payload)
     }
     /// Each unit advances one actual unused holder or one real local exit.
@@ -268,7 +268,7 @@ impl super::TaskHostRecord {
             || ticket.actor != self.actor
             || ticket.generation != self.core_generation
             || !self.matches_loading_origin(ticket)
-            || !matches!(&ticket.effect, WorkerAction::Participation(ParticipationEffect::LoadInput { task, payload })
+            || !matches!(&ticket.effect, WorkerAction::NodeExecution(NodeExecutionEffect::LoadInput { task, payload })
                 if *task == self.task && *payload == self.payload)
         {
             return Err(TaskHostError::WrongTaskOrPayload);

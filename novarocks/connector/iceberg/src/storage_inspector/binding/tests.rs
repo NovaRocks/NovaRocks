@@ -78,7 +78,7 @@ fn observe(
     )
     .expect("context");
     project_source_binding(
-        ConnectorInstanceId::parse("catalog").expect("instance"),
+        CatalogName::parse("catalog").expect("instance"),
         metadata,
         metadata.current_schema(),
         metadata.current_snapshot_id(),
@@ -154,8 +154,8 @@ fn nested_selection_preserves_required_and_ignores_unselected_siblings() {
     let select_x = path(&[(0, "attrs"), (0, "x")], false);
     let x = observe(&source, std::slice::from_ref(&select_x)).expect("select x");
     let fields = &x.paths[0].fields;
-    assert_eq!(fields[0].provider_field_id.as_ref(), &1_i32.to_be_bytes());
-    assert_eq!(fields[1].provider_field_id.as_ref(), &2_i32.to_be_bytes());
+    assert_eq!(fields[0].connector_field_id.as_ref(), &1_i32.to_be_bytes());
+    assert_eq!(fields[1].connector_field_id.as_ref(), &2_i32.to_be_bytes());
     assert_eq!(fields[0].kind, MvSourceFieldKind::Struct);
     assert!(!fields[0].required);
     assert_eq!(fields[1].kind, MvSourceFieldKind::Scalar);
@@ -177,7 +177,7 @@ fn nested_selection_preserves_required_and_ignores_unselected_siblings() {
             .type_fact,
     );
     let tags = observe(&source, &[path(&[(0, "attrs"), (1, "tags")], true)]).expect("whole list");
-    let novarocks_connector_types::ProviderSourceType::Iceberg(leaf) = &tags.paths[0].leaf_type;
+    let novarocks_connector_types::ConnectorSourceType::Iceberg(leaf) = &tags.paths[0].leaf_type;
     assert!(matches!(
         leaf.nodes(),
         [

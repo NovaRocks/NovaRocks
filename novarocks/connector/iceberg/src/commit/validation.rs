@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned validators used by INSERT write preparation and DELETE
+//! Connector-owned validators used by INSERT write preparation and DELETE
 //! (`engine/delete_flow.rs`) entry points before lowering.
 //! All errors returned here are user-visible — keep the messages action-oriented.
 
@@ -292,7 +292,7 @@ pub fn ensure_column_id_not_regressed(current: i32, next: i32) -> Result<(), Str
     Ok(())
 }
 
-/// The physical row-mutation strategy this provider will use for `intent`
+/// The physical row-mutation strategy this connector will use for `intent`
 /// against `metadata`.
 ///
 /// This is the single place the Iceberg strategy is decided. It runs the same
@@ -623,7 +623,7 @@ mod tests {
             vec![],
         );
         // SDK construction refuses non-primitive sort sources. Decode a
-        // persisted catalog record so the provider guard is exercised on the
+        // persisted catalog record so the connector guard is exercised on the
         // unsupported metadata it exists to reject, without changing the SDK.
         let mut record = serde_json::to_value(table.metadata()).expect("metadata JSON");
         record["sort-orders"] = serde_json::json!([{

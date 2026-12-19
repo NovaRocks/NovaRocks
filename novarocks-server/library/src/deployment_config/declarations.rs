@@ -543,7 +543,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Server, "task.client.timeout", Be, Supported(Duration), Trino("2m"),
         "Time without a live subscription or valid access before local abandonment";
     Server, "task.info.max-age", Be, Supported(Duration), Trino("5m"),
-        "Time to retain terminal Task and participation information";
+        "Time to retain terminal Task and node execution information";
     Server, "task.termination-timeout", Both, Supported(Duration), Trino("1m"),
         "Time to wait for local work to terminate before detaching it";
     Server, "query.max-run-time", Fe, Supported(Duration), Trino("100d"),
@@ -562,8 +562,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Allow placement of dynamic filters in eligible queries";
     Server, "query.max-length", Fe, Supported(Text), Trino("1000000"),
         "Maximum SQL text length in UTF-16 code units";
-    Server, "query.max-memory-per-node", Both, Resource(ProtectionKey::NodeQueryMemory.request()), Unavailable,
-        "Logical-query memory protection per backend" => "Enforce the per-node query limit in the Worker memory pool";
+    Server, "query.max-memory-per-node", Both, Resource(ProtectionKey::QueryMemoryPerNode.request()), Unavailable,
+        "Logical-query memory protection per backend" => "Enforce the per-node query memory limit in the Worker memory pool";
     Server, "query.low-memory-killer.policy", Fe, Supported(Text), Trino("total-reservation-on-blocked-nodes"),
         "Choose the largest query reservation on blocked nodes or across all reporting nodes";
     Server, "query.max-memory", Fe, Resource(ProtectionKey::QueryUserMemory.request()), Unavailable,
@@ -599,7 +599,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Server, "password-authenticator.config-files", Both, Supported(List), Trino("etc/password-authenticator.properties"),
         "Ordered password authenticator files";
     Server, "plugin.dir", Both, Policy::Unsupported(Impact::Security), Trino("plugin"),
-        "Selects directories from which Trino loads plugin code" => "Use the providers registered by NovaRocks";
+        "Selects directories from which Trino loads plugin code" => "Use the connectors registered by NovaRocks";
     Sidecar, "novarocks.catalog.skip-catalogs", Both, Supported(Text), Fixed("[]"),
         "Literal catalog names skipped by NovaRocks";
     Sidecar, "novarocks.cluster.heartbeat-interval-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -883,7 +883,7 @@ mod binding_tests {
     }
 
     #[test]
-    fn a_provider_cannot_make_upstream_sensitive_material_public() {
+    fn a_connector_cannot_make_upstream_sensitive_material_public() {
         const INSECURE: CatalogDeclarationSet = CatalogDeclarationSet {
             connector: "iceberg",
             owner: SERVER,

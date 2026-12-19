@@ -20,7 +20,7 @@
 //! Connector control freezes the exact scan inputs, aggregate functions, and
 //! artifact identities. SQL then plans only ordinary scan/aggregate/exchange/
 //! unpivot/result operators. This module retains the frozen expectations and
-//! validates the Root result stream before the provider session may finish.
+//! validates the Root result stream before the connector session may finish.
 
 pub(crate) mod completion;
 pub(crate) mod preparation;
@@ -350,8 +350,8 @@ fn admit_statistics_scan_binding(
 /// Streaming decoder for the ordinary Root Result relation.
 ///
 /// Identity and body are data-plane values. Properties are intentionally empty
-/// for ANALYZE; the provider session validates the compact body and derives
-/// provider metadata while consuming `finish`.
+/// for ANALYZE; the connector session validates the compact body and derives
+/// connector metadata while consuming `finish`.
 pub struct StatisticsRootResultDecoder {
     relay_assembly: RootRecordAssembly,
     relayed_record_count: u64,
@@ -480,7 +480,7 @@ impl StatisticsRootResultDecoder {
         let schema = batch.schema();
         // The Root relation is these four columns in this order. Only the
         // body's nullability is left to the plan: it is whatever the
-        // aggregates the provider asked for return, and an aggregate that
+        // aggregates the connector asked for return, and an aggregate that
         // cannot return null produces a column that says so. A null body is
         // refused per row below either way, so the plan is free to state the
         // stronger fact without the decoder having to predict it.
@@ -768,11 +768,11 @@ mod tests {
         required: Vec<novarocks_connector_api::connector::StatisticsRequiredAggregation>,
     ) -> Result<super::StatisticsCollectionProgram, super::DistributedQueryError> {
         use bytes::Bytes;
-        use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
+        use novarocks_connector_types::{CatalogName, ConnectorTableHandle};
 
         super::StatisticsCollectionProgram::try_new(
             ConnectorTableHandle::try_new(
-                ConnectorInstanceId::parse("statistics_value_type_test").expect("instance id"),
+                CatalogName::parse("statistics_value_type_test").expect("catalog name"),
                 Bytes::from_static(b"table"),
             )
             .expect("checked table handle"),
@@ -987,7 +987,7 @@ mod tests {
         let record = statistics_records(&chunk(&[(&[1], "theta-v1", b"one", &[])])).remove(0);
         let error = decoder.apply_relay_body(&record).unwrap_err();
         let StatisticsDecodeFailure::Connector(error) = error else {
-            panic!("missing original author must be a typed connector rejection");
+            panic!("missing original author must be a connector rejection");
         };
         assert_eq!(
             error.kind(),

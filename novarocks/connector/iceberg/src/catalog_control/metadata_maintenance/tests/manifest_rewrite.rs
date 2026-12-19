@@ -16,7 +16,7 @@
 // under the License.
 
 fn execute_rewrite_plan(
-    key: &ConnectorProviderBindingKey,
+    key: &LocalConnectorBindingKey,
     sql_execute: bool,
 ) -> ConnectorMetadataMaintenancePlanningRequest {
     let legacy = local_planning_request(key, false);
@@ -206,7 +206,7 @@ fn rewrite_plan_and_commit_use_refs_while_expiry_uses_all() {
             ),
         );
         let receipt_payload: IcebergMetadataMaintenanceReceiptV1 =
-            decode_canonical_json(receipt.provider_payload(), "maintenance receipt")
+            decode_canonical_json(receipt.connector_payload(), "maintenance receipt")
                 .expect("receipt payload");
         assert_eq!(
             receipt_payload.snapshot_id,
@@ -304,7 +304,7 @@ fn original_compaction_scalar_retains_real_manifest_source_until_footer() {
         assert!(cpu.closed.load(Ordering::SeqCst));
         let foreign = ConnectorMaxCompactableDataFilesRequest::try_new(
             ConnectorTableHandle::try_new(
-                ConnectorInstanceId::parse("foreign-observation").unwrap(),
+                CatalogName::parse("foreign-observation").unwrap(),
                 Bytes::from_static(b"not decoded"),
             )
             .unwrap(),
@@ -432,7 +432,7 @@ fn run_rewrite_append_conflict(sql_execute: bool) {
     let expected =
         serde_json::json!({"identifier":table.identifier(),"requirements":last.0,"updates":last.1});
     let digest = Sha256::digest(serde_json::to_vec(&expected).unwrap());
-    let actual: serde_json::Value = serde_json::from_slice(receipt.provider_payload()).unwrap();
+    let actual: serde_json::Value = serde_json::from_slice(receipt.connector_payload()).unwrap();
     assert_eq!(actual["frozen_request_digest_hex"], hex_encode(digest));
     assert_eq!(actual["attempt_ordinal"], 1);
     assert_eq!(receipt.intent_digest(), plan.intent_digest());
@@ -572,7 +572,7 @@ fn run_rewrite_source_replacement(sql_execute: bool) {
     let plan = executor
         .block_on(lease.plan_maintenance(execute_rewrite_plan(&key, sql_execute)))
         .unwrap();
-    let payload = plan.provider_payload().clone();
+    let payload = plan.connector_payload().clone();
     let intent = plan.intent_digest();
     let operation = OperationToken::from_mutation(plan.operation_id()).path_component();
     let outcome = executor
@@ -595,13 +595,13 @@ fn run_rewrite_source_replacement(sql_execute: bool) {
         receipt.summary(),
         ConnectorMetadataMaintenanceReceiptSummary::default()
     );
-    assert_eq!(plan.provider_payload(), &payload);
+    assert_eq!(plan.connector_payload(), &payload);
     assert_eq!(plan.intent_digest(), intent);
     assert_eq!(receipt.intent_digest(), intent);
     assert_eq!(receipt.plan_digest(), plan.plan_digest());
     let (location, bytes, external_head) = installed.lock().unwrap().clone().unwrap();
     let attempt: IcebergMetadataMaintenanceReceiptV1 =
-        decode_canonical_json(receipt.provider_payload(), "actual retry receipt").unwrap();
+        decode_canonical_json(receipt.connector_payload(), "actual retry receipt").unwrap();
     assert_eq!(attempt.attempt_ordinal, 1);
     assert_eq!(attempt.base_snapshot_id, Some(external_head));
     // Independently encode the receipt's specified domain and length frame
@@ -768,7 +768,7 @@ fn rewrite_uuid_replacement_stops_before_a_second_send_and_keeps_replacement_byt
     let plan = executor
         .block_on(lease.plan_maintenance(local_planning_request(&key, false)))
         .unwrap();
-    let payload = plan.provider_payload().clone();
+    let payload = plan.connector_payload().clone();
     let intent = plan.intent_digest();
     let fixed: IcebergMetadataMaintenancePlanPayloadV1 =
         decode_canonical_json(&payload, "fixed original target").unwrap();
@@ -789,7 +789,7 @@ fn rewrite_uuid_replacement_stops_before_a_second_send_and_keeps_replacement_byt
         1,
         "foreign UUID must stop before a second mutation"
     );
-    assert_eq!(plan.provider_payload(), &payload);
+    assert_eq!(plan.connector_payload(), &payload);
     assert_eq!(plan.intent_digest(), intent);
     let (replacement_uuid, location, bytes) = replacement.lock().unwrap().clone().unwrap();
     let after = executor.block_on(
@@ -868,7 +868,7 @@ fn rewrite_real_lost_reply_keeps_one_send_and_reconciles_the_original_journal() 
     let plan = executor
         .block_on(lease.plan_maintenance(local_planning_request(&key, false)))
         .unwrap();
-    let fixed_payload = plan.provider_payload().clone();
+    let fixed_payload = plan.connector_payload().clone();
     let fixed_intent = plan.intent_digest();
     let operation = OperationToken::from_mutation(plan.operation_id()).path_component();
     let execute =
@@ -972,12 +972,12 @@ fn rewrite_real_lost_reply_keeps_one_send_and_reconciles_the_original_journal() 
             },
             "historical attribution requests All once; settled replay performs no new read",
         );
-        assert_eq!(plan.provider_payload(), &fixed_payload);
+        assert_eq!(plan.connector_payload(), &fixed_payload);
         assert_eq!(plan.intent_digest(), fixed_intent);
         assert_eq!(receipt.plan_digest(), plan.plan_digest());
         assert_eq!(receipt.intent_digest(), fixed_intent);
         let facts: IcebergMetadataMaintenanceReceiptV1 =
-            decode_canonical_json(receipt.provider_payload(), "retained actual receipt").unwrap();
+            decode_canonical_json(receipt.connector_payload(), "retained actual receipt").unwrap();
         assert_eq!(
             facts.attempt_ordinal, 0,
             "a positive replay is not a fresh attempt"

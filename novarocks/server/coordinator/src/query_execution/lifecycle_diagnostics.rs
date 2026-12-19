@@ -31,7 +31,7 @@ pub(crate) struct QueryLifecycleConvergenceSnapshot {
     /// Original attempt terminal input, not a second logical failure acceptor.
     pub(crate) failure: Option<novarocks_query::execution_error::ExecutionFailureInput>,
     /// Set only after the original convergence future returned proof.
-    pub(crate) worker_participations_converged: bool,
+    pub(crate) worker_node_executions_converged: bool,
     /// Runtime Filter terminal facts are normalized only from a complete set
     /// of participant contributions. The unavailable variant records why no
     /// such set existed for this attempt.
@@ -184,7 +184,7 @@ mod tests {
                 execution_id,
                 primary_error: None,
                 failure: None,
-                worker_participations_converged: false,
+                worker_node_executions_converged: false,
                 runtime_filter: RuntimeFilterTerminalRollupSnapshot::Unavailable(
                     RuntimeFilterTerminalRollupUnavailable::TerminalOutcomesIncomplete,
                 ),

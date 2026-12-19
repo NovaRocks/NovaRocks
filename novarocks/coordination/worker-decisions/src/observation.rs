@@ -17,7 +17,7 @@
 
 //! Pure covered observation with an immutable resume position per generation.
 
-use novarocks_execution_types::{ParticipationRef, TaskFinalCounters, TaskIdentity, TaskStatus};
+use novarocks_execution_types::{NodeExecutionRef, TaskFinalCounters, TaskIdentity, TaskStatus};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
@@ -61,7 +61,7 @@ pub struct CoveredObservationBookmark {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CoveredSubscriptionError {
     InvalidGeneration,
-    MismatchedParticipation,
+    MismatchedNodeExecution,
     FutureResumeRevision,
     DuplicateSubscription,
     FrameTooLarge { bytes: usize, limit: usize },
@@ -175,7 +175,7 @@ pub struct SubscriptionId(pub u64);
 
 #[derive(Debug)]
 pub struct ObservationSource {
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     revision: u64,
     facts: BTreeMap<ObservationKey, StoredFact>,
     by_revision: BTreeMap<u64, ObservationKey>,
@@ -186,9 +186,9 @@ pub struct ObservationSource {
 }
 
 impl ObservationSource {
-    pub fn new(participation: ParticipationRef, max_frame_bytes: usize) -> Self {
+    pub fn new(node_execution: NodeExecutionRef, max_frame_bytes: usize) -> Self {
         Self {
-            participation,
+            node_execution,
             revision: 0,
             facts: BTreeMap::new(),
             by_revision: BTreeMap::new(),
@@ -214,18 +214,18 @@ impl ObservationSource {
         bytes: usize,
     ) -> Result<u64, CoveredSubscriptionError> {
         let key = fact.key();
-        let participation_matches = match &fact {
+        let node_execution_matches = match &fact {
             CoveredObservationFact::Status(status) => status
                 .identity()
-                .verify_participation(self.participation)
+                .verify_node_execution(self.node_execution)
                 .is_ok(),
             CoveredObservationFact::FinalCounters(receipt) => receipt
                 .identity()
-                .verify_participation(self.participation)
+                .verify_node_execution(self.node_execution)
                 .is_ok(),
         };
-        if !participation_matches {
-            return Err(CoveredSubscriptionError::MismatchedParticipation);
+        if !node_execution_matches {
+            return Err(CoveredSubscriptionError::MismatchedNodeExecution);
         }
         if bytes > self.max_frame_bytes {
             return Err(CoveredSubscriptionError::FrameTooLarge {

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Declaration lookup must never issue provider listing or construct data.
+//! Declaration lookup must never issue connector listing or construct data.
 use super::*;
 use novarocks_query::system_tables::SystemTableRegistry;
 use novarocks_query::view::{QueryViewService, ViewService};
@@ -73,7 +73,7 @@ fn materializer(service: &QueryCatalogService) -> CatalogServiceMaterializer<'_>
 #[test]
 fn definition_and_current_system_needs_share_declaration_only_lookup() {
     let service = crate::catalog_application::query_catalog::new_query_catalog_service();
-    let provider = materializer(&service);
+    let connector = materializer(&service);
     for preparation in [
         preparation("SELECT * FROM information_schema.schemata"),
         SqlCapturedCatalogPreparation::try_new(
@@ -87,7 +87,7 @@ fn definition_and_current_system_needs_share_declaration_only_lookup() {
         let [need] = preparation.needs() else {
             panic!("one declaration need");
         };
-        let fact = provider.resolve_relation_fact(need).unwrap();
+        let fact = connector.resolve_relation_fact(need).unwrap();
         let CatalogRelationOutcome::SystemTable(Ok(declaration)) = fact.outcome() else {
             panic!("pure system declaration");
         };
@@ -108,7 +108,7 @@ fn definition_and_current_system_needs_share_declaration_only_lookup() {
 #[test]
 fn system_lookup_preserves_schema_and_table_absence_categories() {
     let service = crate::catalog_application::query_catalog::new_query_catalog_service();
-    let provider = materializer(&service);
+    let connector = materializer(&service);
     for (sql, expected) in [
         (
             "SELECT * FROM system.absent.schemata",
@@ -124,7 +124,7 @@ fn system_lookup_preserves_schema_and_table_absence_categories() {
         ),
     ] {
         let preparation = preparation(sql);
-        let fact = provider
+        let fact = connector
             .resolve_relation_fact(&preparation.needs()[0])
             .unwrap();
         assert!(
@@ -153,11 +153,11 @@ impl novarocks_catalog::CatalogApplicationPort for AbsentCatalogAdmission {
     }
     fn admit_catalog(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> novarocks_catalog::CatalogAdmission {
         assert_eq!(
-            instance_id,
-            &novarocks_connector_types::ConnectorInstanceId::parse("catalog").unwrap()
+            catalog_name,
+            &novarocks_connector_types::CatalogName::parse("catalog").unwrap()
         );
         self.calls.fetch_add(1, Ordering::SeqCst);
         novarocks_catalog::CatalogAdmission::Absent
@@ -174,10 +174,10 @@ fn absent_external_system_catalog_answers_exact_need_without_listing() {
     let application = AbsentCatalogAdmission {
         calls: AtomicUsize::new(0),
     };
-    let provider =
+    let connector =
         materializer(fixture.catalog_service.as_ref()).with_catalog_application(Some(&application));
     let preparation = preparation("SELECT * FROM catalog.information_schema.schemata");
-    let fact = provider
+    let fact = connector
         .resolve_relation_fact(&preparation.needs()[0])
         .unwrap();
     assert!(matches!(

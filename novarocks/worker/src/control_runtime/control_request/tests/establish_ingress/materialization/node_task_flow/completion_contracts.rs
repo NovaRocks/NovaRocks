@@ -95,7 +95,7 @@ impl CompletionFixture {
     pub(super) fn observe_before_exit(
         &self,
         scene: &Scenario<TaskResources>,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: TaskIdentity,
         resources: &TaskResources,
     ) -> Result<(), Failure> {
@@ -148,10 +148,10 @@ impl CompletionFixture {
         let mut cancel = scene
             .node
             .submit_task_command(
-                participation,
+                node_execution,
                 operation_number(26),
                 MonotonicInstant::from_origin(Duration::from_secs(100)),
-                ParticipationCommand::Cancel {
+                NodeExecutionCommand::Cancel {
                     task,
                     reason: CancelReason::UpstreamNoLongerNeeded,
                 },
@@ -164,7 +164,7 @@ impl CompletionFixture {
             )));
         };
         assert!(
-            matches!(delivery.body(), ParticipationReplyBody::Task { outcome: OperationOutcome::Accepted, status }
+            matches!(delivery.body(), NodeExecutionReplyBody::Task { outcome: OperationOutcome::Accepted, status }
             if status.identity() == task)
         );
         drop(delivery);

@@ -44,8 +44,8 @@ use novarocks_coordination_types::{
     classify_observed_task_transition,
 };
 use novarocks_execution_types::{
-    CancelReason, CancelTask, DomainConflict, DomainProgression, ExchangeEdgeId, OperationEnvelope,
-    OperationKind, OperationOutcome, ParticipationRef, TaskIdentity, TaskOperationId, TaskState,
+    CancelReason, CancelTask, DomainConflict, DomainProgression, ExchangeEdgeId, NodeExecutionRef,
+    OperationEnvelope, OperationKind, OperationOutcome, TaskIdentity, TaskOperationId, TaskState,
     TaskStatus, TerminationDetail,
 };
 
@@ -185,7 +185,7 @@ impl CancelProgress {
 pub struct RemoteTask {
     released_payloads: Vec<PayloadRef>,
     identity: TaskIdentity,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     wait_caps: novarocks_execution_types::OperationWaitCaps,
     create_envelope: OperationEnvelope,
     creation: CreationReplay,
@@ -269,9 +269,9 @@ impl RemoteTask {
         outbound_destinations: Vec<(ExchangeEdgeId, TaskIdentity)>,
     ) -> Result<Self, TaskExecutionError> {
         let identity = seed.identity();
-        let participation = identity
-            .verify_participation(seed.participation())
-            .map(|()| seed.participation())
+        let node_execution = identity
+            .verify_node_execution(seed.node_execution())
+            .map(|()| seed.node_execution())
             .map_err(TaskExecutionError::Identity)?;
         let mut domains =
             TaskDomainIntentTracker::new(seed.split_plan_nodes().iter().copied(), outbound_edges)
@@ -286,7 +286,7 @@ impl RemoteTask {
         Ok(Self {
             released_payloads: Vec::new(),
             identity,
-            participation,
+            node_execution,
             wait_caps,
             create_envelope: OperationEnvelope::new(
                 ids.issue(),
@@ -318,8 +318,8 @@ impl RemoteTask {
         self.identity
     }
 
-    pub fn participation(&self) -> ParticipationRef {
-        self.participation
+    pub fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
 
     pub(crate) const fn create_operation(&self) -> TaskOperationId {
@@ -1130,7 +1130,7 @@ impl RemoteTask {
             return Err(TaskExecutionError::OperationFailed {
                 task: Some(self.identity),
                 create_rejected_without_custody: false,
-                participation: self.participation,
+                node_execution: self.node_execution,
                 operation_id: ack.operation_id(),
                 kind: OperationKind::CancelTask,
                 rejection: ack
@@ -1237,7 +1237,7 @@ impl RemoteTask {
 
     /// Stops business sends after owner failure without inventing terminal
     /// evidence. Existing published status and physical convergence remain
-    /// owned by the status/participation channels.
+    /// owned by the status/node execution channels.
     fn stand_down_after_owner_failure(&mut self) {
         self.discard_creation_after_attempt_failure();
         if !self.is_terminal() {

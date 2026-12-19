@@ -35,7 +35,7 @@ use novarocks_scalar_types::EvaluationDemand;
 
 use super::family_fixture::{cell, compile, int64, int64_rows, package, run, try_compile, values};
 use crate::exec::chunk::{Chunk, ChunkSchema};
-use crate::exec::operators::compiled_sort::CompiledSortProcessorFactory;
+use crate::exec::operators::compiled_sort::SortOperatorFactory;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 
@@ -261,7 +261,7 @@ fn compiled_topn_pruning_keeps_exactly_the_rows_a_full_sort_would() {
             offset: offset as u64,
         },
     );
-    let factory = CompiledSortProcessorFactory::try_new(
+    let factory = SortOperatorFactory::try_new(
         Arc::clone(&program),
         ProgramNodeId::new(1),
         Arc::new(RuntimeErrorState::default()),
@@ -339,7 +339,7 @@ fn compiled_topn_pruning_keeps_exactly_the_rows_a_full_sort_would() {
 #[test]
 fn compiled_sort_factory_refuses_a_node_that_is_not_a_sort() {
     let program = program(&[A_ASC_NULLS_LAST], Shape::Sort);
-    let error = match CompiledSortProcessorFactory::try_new(
+    let error = match SortOperatorFactory::try_new(
         Arc::clone(&program),
         ProgramNodeId::new(0),
         Arc::new(RuntimeErrorState::default()),
@@ -351,7 +351,7 @@ fn compiled_sort_factory_refuses_a_node_that_is_not_a_sort() {
 }
 
 #[test]
-fn compiled_sort_retains_original_column_metadata_until_input_or_processor_exit() {
+fn compiled_sort_retains_original_column_metadata_until_input_or_operator_exit() {
     for finish in [false, true] {
         let program = program(&[A_ASC_NULLS_LAST], Shape::Sort);
         let tracker = crate::runtime::layout_probe::LayoutProbe::new("sort-input-column-owner");
@@ -359,7 +359,7 @@ fn compiled_sort_retains_original_column_metadata_until_input_or_processor_exit(
         let charged = tracker.current();
         assert!(charged > 0);
         let state = RuntimeState::default();
-        let factory = CompiledSortProcessorFactory::try_new(
+        let factory = SortOperatorFactory::try_new(
             Arc::clone(&program),
             ProgramNodeId::new(1),
             state.error_state(),
@@ -575,7 +575,7 @@ fn partition_batches(
     sizes: impl IntoIterator<Item = usize>,
 ) -> Vec<Vec<Option<i64>>> {
     let state = RuntimeState::default();
-    let factory = CompiledSortProcessorFactory::try_new(
+    let factory = SortOperatorFactory::try_new(
         Arc::clone(program),
         ProgramNodeId::new(1),
         state.error_state(),
@@ -741,13 +741,10 @@ fn compiled_partition_topn_preserves_refusal_and_releases_retained_input_on_exit
         let tracker =
             crate::runtime::layout_probe::LayoutProbe::new("partition refusal construction");
         let state = RuntimeState::default();
-        let factory = CompiledSortProcessorFactory::try_new(
-            program,
-            ProgramNodeId::new(1),
-            state.error_state(),
-        )
-        .unwrap()
-        .with_prune_rows(2);
+        let factory =
+            SortOperatorFactory::try_new(program, ProgramNodeId::new(1), state.error_state())
+                .unwrap()
+                .with_prune_rows(2);
         let mut operator = factory.create(1, 0);
 
         operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
@@ -860,7 +857,7 @@ fn compiled_topn_prunes_real_view_runs_and_compacts_the_final_offset() {
         let tracker = crate::runtime::layout_probe::LayoutProbe::new("TopN selected view custody");
         tracker.reject_above(64 * 1024 * 1024);
         let state = RuntimeState::default();
-        let factory = CompiledSortProcessorFactory::try_new(
+        let factory = SortOperatorFactory::try_new(
             Arc::clone(&program),
             ProgramNodeId::new(1),
             state.error_state(),

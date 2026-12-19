@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Public scan semantics paired by ordinal with a provider-validated relation
+//! Public scan semantics paired by ordinal with a connector-validated relation
 //! recipe. Dynamic splits are Task assignments and are never stored here.
 
 use crate::owned_copy::{ObservedCopy, OwnedCopy, PlainCopy};
 use crate::{
-    ConnectorError, ConnectorErrorKind, PureProviderCompileError, WriterOwnedResourceFacts,
+    ConnectorError, ConnectorErrorKind, PureConnectorCompileError, WriterOwnedResourceFacts,
 };
 use novarocks_scalar_types::owned_resources::btree;
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
@@ -94,7 +94,7 @@ impl StaticScanDynamicFilter {
     }
 }
 
-/// Shared public scan facts. The recipe type states whether private provider
+/// Shared public scan facts. The recipe type states whether private connector
 /// validation has run; neither form owns a reader or other live capability.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorScan<R> {
@@ -103,7 +103,7 @@ pub struct ConnectorScan<R> {
     retained_bytes: usize,
 }
 
-// Validated once. Provider canonicalization shares these immutable public
+// Validated once. Connector canonicalization shares these immutable public
 // facts instead of cloning/revalidating predicate and expression trees.
 #[derive(Debug, Eq, PartialEq)]
 struct ConnectorScanFacts {
@@ -185,13 +185,13 @@ impl<R: AsRef<ConnectorReadRelationRecipeDraft>> ConnectorScan<R> {
         source_retained_bytes: usize,
         admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Self, PureProviderCompileError<ReadScanOwnedError>> {
+    ) -> Result<Self, PureConnectorCompileError<ReadScanOwnedError>> {
         let mut context =
             ObservedCopy::new(source_retained_bytes, admit, work).map_err(lift_scan_resources)?;
         let retained = match validate_scan(&input, &mut ObservedScan(&mut context)) {
             Ok(bytes) => bytes,
             Err(ScanValidationError::Contract(error)) => {
-                return Err(PureProviderCompileError::Provider(
+                return Err(PureConnectorCompileError::Connector(
                     ReadScanOwnedError::Contract(error),
                 ));
             }
@@ -288,7 +288,7 @@ impl FrozenConnectorScan {
     }
 }
 
-/// The nine original scan inputs, moved without recreating provider facts.
+/// The nine original scan inputs, moved without recreating connector facts.
 pub struct ScanConstructionInput<R> {
     pub recipe: R,
     pub assignments: Vec<StaticScanAssignment>,
@@ -313,12 +313,12 @@ impl fmt::Display for ReadScanOwnedError {
 }
 impl std::error::Error for ReadScanOwnedError {}
 fn lift_scan_resources(
-    e: PureProviderCompileError<ConnectorError>,
-) -> PureProviderCompileError<ReadScanOwnedError> {
+    e: PureConnectorCompileError<ConnectorError>,
+) -> PureConnectorCompileError<ReadScanOwnedError> {
     match e {
-        PureProviderCompileError::Control(e) => PureProviderCompileError::Control(e),
-        PureProviderCompileError::Provider(e) => {
-            PureProviderCompileError::Provider(ReadScanOwnedError::Resources(e))
+        PureConnectorCompileError::Control(e) => PureConnectorCompileError::Control(e),
+        PureConnectorCompileError::Connector(e) => {
+            PureConnectorCompileError::Connector(ReadScanOwnedError::Resources(e))
         }
     }
 }

@@ -152,7 +152,7 @@ impl DeleteCommitInput {
                 LakePublicationDisposition::KnownUncommitted,
                 DmlPublicationFinalization::NotApplicable,
                 Err(match failure {
-                    KnownUncommittedDataMutation::Provider(error) => {
+                    KnownUncommittedDataMutation::Connector(error) => {
                         QueryServiceError::from_failure_cause(SharedFailureCause::new(error))
                     }
                     KnownUncommittedDataMutation::Planning(error) => connector_error(error),

@@ -21,20 +21,20 @@ use crate::{
     physical_binding_v2::{
         BindingProjectionLimits, encode_function_bindings, prepare_function_binding_headers,
     },
+    physical_connector_binding_v2::{
+        ConnectorBindingProjectionLimits, decode_connector_bindings, encode_connector_bindings,
+    },
     physical_connector_payload_v2::{
         ConnectorPayloadProjectionLimits, decode_connector_payloads, encode_connector_payloads,
+    },
+    physical_connector_read_v2::{
+        ConnectorReadProjectionLimits, decode_connector_reads, encode_connector_reads,
     },
     physical_expression_v2::{
         ExpressionDefinitionSource, ExpressionProjectionLimits, ExpressionTypeIds,
         decode_expression_definitions, encode_expression_definitions,
     },
     physical_properties_v2::PhysicalPropertyProjectionLimits,
-    physical_provider_binding_v2::{
-        ProviderBindingProjectionLimits, decode_provider_bindings, encode_provider_bindings,
-    },
-    physical_provider_read_v2::{
-        ProviderReadProjectionLimits, decode_provider_reads, encode_provider_reads,
-    },
     physical_relation_v2::{RelationSource, decode_relations, encode_relations},
     physical_type_v2::{TypeProjectionLimits, decode_type_table, encode_type_table_sources},
     physical_value_origin_v2::ValueOriginProjectionLimits,
@@ -42,10 +42,9 @@ use crate::{
 };
 use arrow::datatypes::DataType;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadBinding, ConnectorReadInputVersion, ConnectorReadRelationKind,
-    ConnectorReadRelationPayload,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadInputVersion,
+    ConnectorReadRelationKind, ConnectorReadRelationPayload,
 };
 use novarocks_expression_types::{ExprId, RootOrdinal};
 use novarocks_proto::physical_control_v2::Empty;
@@ -115,8 +114,8 @@ fn relation_limits() -> RelationProjectionLimits {
         properties: property_limits(),
     }
 }
-fn provider_limits() -> ProviderBindingProjectionLimits {
-    ProviderBindingProjectionLimits {
+fn connector_limits() -> ConnectorBindingProjectionLimits {
+    ConnectorBindingProjectionLimits {
         max_definitions: 1024,
         max_allocation_requests: 8192,
         max_allocation_request_bytes: 4 * 1024 * 1024,
@@ -134,8 +133,8 @@ fn payload_limits() -> ConnectorPayloadProjectionLimits {
         max_work: 64 * 1024 * 1024,
     }
 }
-fn read_limits() -> ProviderReadProjectionLimits {
-    ProviderReadProjectionLimits {
+fn read_limits() -> ConnectorReadProjectionLimits {
+    ConnectorReadProjectionLimits {
         max_definitions: 1024,
         max_allocation_requests: 8192,
         max_allocation_request_bytes: 4 * 1024 * 1024,
@@ -152,22 +151,19 @@ fn types_limits() -> TypeProjectionLimits {
 }
 fn binding() -> ConnectorReadBinding {
     ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::try_from_canonical("lake").unwrap(),
-        },
         CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+            CatalogName::try_from_canonical("lake").unwrap(),
             CatalogVersion::from_bytes([0; 32]),
         ),
+        ConnectorName::parse("iceberg").unwrap(),
     )
 }
 fn payload(kind: ConnectorCodecCategory, body: &[u8]) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogVersion::from_bytes([0; 32]),
             ),
             kind,
@@ -175,8 +171,8 @@ fn payload(kind: ConnectorCodecCategory, body: &[u8]) -> ConnectorEncodedPayload
         body.to_vec().into(),
     )
 }
-fn read() -> p::ProviderReadReference {
-    p::ProviderReadReference {
+fn read() -> p::ConnectorReadReference {
+    p::ConnectorReadReference {
         binding: binding(),
         input_version: ConnectorReadInputVersion::try_new(Arc::<[u8]>::from([0, 255].as_slice()))
             .unwrap(),
@@ -256,7 +252,7 @@ fn source() -> p::PhysicalNode {
         schema: [b"column / \xc3\xa9".as_slice(), b"other field"]
             .into_iter()
             .map(|bytes| p::RelationField {
-                column: p::ProviderColumnReference {
+                column: p::ConnectorColumnReference {
                     column_payload: payload(ConnectorCodecCategory::ReadColumn, bytes),
                 },
                 ty: ty.clone(),
@@ -269,7 +265,7 @@ fn source() -> p::PhysicalNode {
         provided_properties: property(),
     });
     // Same contents, deliberately distinct original outer owner (the actual FE
-    // author clones schema and provider output columns independently).
+    // author clones schema and connector output columns independently).
     let columns = [
         relation.schema()[0].column.clone(),
         relation.schema()[1].column.clone(),
@@ -285,9 +281,9 @@ fn source() -> p::PhysicalNode {
             columns: Box::from([p::ValueId::new(u32::MAX), p::ValueId::new(0)]),
         },
         kind: p::NodeKind::Scan {
-            occurrence: p::ProviderReadOccurrenceId::new(0),
+            occurrence: p::ConnectorReadOccurrenceId::new(0),
             relation: Box::new(relation),
-            provider_outputs: columns
+            connector_outputs: columns
                 .into_iter()
                 .zip([p::ValueId::new(u32::MAX), p::ValueId::new(0)])
                 .collect(),
@@ -322,12 +318,12 @@ fn expected() -> wire::PhysicalNode {
         kind: Some(wire::physical_node::Kind::Scan(wire::ScanNode {
             occurrence_id: Some(0),
             relation_id: Some(u32::MAX),
-            provider_outputs: vec![
-                wire::ProviderOutput {
+            connector_outputs: vec![
+                wire::ConnectorOutput {
                     column_payload_id: Some(u32::MAX),
                     value_id: Some(u32::MAX),
                 },
-                wire::ProviderOutput {
+                wire::ConnectorOutput {
                     column_payload_id: Some(u32::MAX - 1),
                     value_id: Some(0),
                 },
@@ -411,9 +407,9 @@ fn with_token_payload_mode<R>(
     let rdtypes = decode_type_table(types.as_wire(), types_limits(), c).unwrap();
     let binding_inputs = [(0, &scan.relation.read().binding)];
     let bindings =
-        encode_provider_bindings(&binding_inputs, 64 << 10, provider_limits(), c).unwrap();
+        encode_connector_bindings(&binding_inputs, 64 << 10, connector_limits(), c).unwrap();
     let rdbindings =
-        decode_provider_bindings(bindings.as_wire(), 64 << 10, provider_limits(), c).unwrap();
+        decode_connector_bindings(bindings.as_wire(), 64 << 10, connector_limits(), c).unwrap();
     let mut payload_inputs = vec![
         (0, scan.relation.read().relation.table()),
         (1, scan.relation.read().relation.view()),
@@ -441,9 +437,10 @@ fn with_token_payload_mode<R>(
     let rdpayloads =
         decode_connector_payloads(payloads.as_wire(), 256 << 10, payload_limits(), c).unwrap();
     let read_inputs = [(0, scan.relation.read())];
-    let reads = encode_provider_reads(&read_inputs, &bindings, &payloads, 512 << 10, read_limits())
-        .unwrap();
-    let rdreads = decode_provider_reads(
+    let reads =
+        encode_connector_reads(&read_inputs, &bindings, &payloads, 512 << 10, read_limits())
+            .unwrap();
+    let rdreads = decode_connector_reads(
         reads.as_wire(),
         &rdbindings,
         &rdpayloads,
@@ -586,7 +583,7 @@ fn scan_independent_wire_preserves_distinct_equal_column_owners() {
             {
                 assert_eq!(schema[i].column_payload_id, Some(schema_id));
                 assert_eq!(
-                    wire_scan(&mut raw).provider_outputs[i].column_payload_id,
+                    wire_scan(&mut raw).connector_outputs[i].column_payload_id,
                     Some(output_id)
                 );
                 let output_payload = &body.columns[i].0.column_payload;
@@ -798,7 +795,7 @@ fn scan_independent_layout_selected_child_and_all_seven_caps_in_both_directions(
                 e.allocation_request_bytes_upper_bound,
                 6 * std::mem::size_of::<u32>()
                     + std::mem::size_of::<wire::PhysicalProperties>()
-                    + 2 * std::mem::size_of::<wire::ProviderOutput>()
+                    + 2 * std::mem::size_of::<wire::ConnectorOutput>()
             );
             c.arm(None);
             let child = crate::physical_relation_v2::prepare_relation_materialization(
@@ -824,7 +821,7 @@ fn scan_independent_layout_selected_child_and_all_seven_caps_in_both_directions(
                     + std::mem::size_of::<p::PhysicalProperties>()
                     + 2 * std::mem::size_of::<p::ValueId>()
                     + 3 * std::mem::size_of::<RootOrdinal>()
-                    + 2 * std::mem::size_of::<(p::ProviderColumnReference, p::ValueId)>())
+                    + 2 * std::mem::size_of::<(p::ConnectorColumnReference, p::ValueId)>())
                     + std::mem::size_of::<p::Relation>()
                     + 2 * shared
                     + child_bytes
@@ -885,10 +882,10 @@ fn scan_required_presence_and_unknown_references_reject_before_emission() {
                 4 => wire_scan(&mut raw).occurrence_id = None,
                 5 => wire_scan(&mut raw).relation_id = None,
                 6 => wire_scan(&mut raw).relation_id = Some(99),
-                8 => wire_scan(&mut raw).provider_outputs[0].column_payload_id = None,
-                9 => wire_scan(&mut raw).provider_outputs[0].column_payload_id = Some(99),
-                10 => wire_scan(&mut raw).provider_outputs[0].value_id = None,
-                11 => wire_scan(&mut raw).provider_outputs[0].value_id = Some(99),
+                8 => wire_scan(&mut raw).connector_outputs[0].column_payload_id = None,
+                9 => wire_scan(&mut raw).connector_outputs[0].column_payload_id = Some(99),
+                10 => wire_scan(&mut raw).connector_outputs[0].value_id = None,
+                11 => wire_scan(&mut raw).connector_outputs[0].value_id = Some(99),
                 12 => wire_scan(&mut raw).residual_roots[0] = 99,
                 _ => unreachable!(),
             }
@@ -992,7 +989,7 @@ fn scan_source_association_requires_original_relation_payload_and_type_namespace
     with_token_payload_mode(&node, &c, true, |relations, values, expressions, _, _| {
         c.arm(None);
         // All other loans are identical; equal-content replacement of the
-        // actual provider output column is still a different source owner.
+        // actual connector output column is still a different source owner.
         assert!(matches!(
             encode_scan_node(&node, relations, values, expressions, SOURCE, limits()),
             Err(Error::Payload(_))

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual required signed source binding; no name-based re-resolution or fake provider.
+//! Actual required signed source binding; no name-based re-resolution or fake connector.
 use arrow::array::{Array, Decimal128Array, Int64Array};
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;

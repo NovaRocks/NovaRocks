@@ -21,7 +21,7 @@
 //! - Handles producer completion, empty-queue blocking, and terminal drain semantics.
 //!
 //! Key exported interfaces:
-//! - Types: `LocalExchangeSourceFactory`.
+//! - Types: `LocalExchangeSourceOperatorFactory`.
 //!
 //! Current limitations:
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
@@ -36,22 +36,22 @@ use crate::exec::pipeline::shape::{Source, SourceKernel, SourceRead};
 use crate::exec::pipeline::step::{NextStep, StepResult, WaitFact, WaitReason};
 use std::sync::Arc;
 
-use crate::exec::operators::local_exchanger::LocalExchanger;
+use crate::exec::operators::local_exchange::LocalExchange;
 use tracing::debug;
 
 /// Factory for local-exchange source operators that drain local partition queues.
-pub struct LocalExchangeSourceFactory {
+pub struct LocalExchangeSourceOperatorFactory {
     name: String,
     owner_node_id: i32,
     partition_count: usize,
-    exchanger: Arc<LocalExchanger>,
+    local_exchange: Arc<LocalExchange>,
 }
 
-impl LocalExchangeSourceFactory {
+impl LocalExchangeSourceOperatorFactory {
     pub(crate) fn new(
         owner_node_id: i32,
         partition_count: usize,
-        exchanger: Arc<LocalExchanger>,
+        local_exchange: Arc<LocalExchange>,
     ) -> Self {
         let name = if owner_node_id >= 0 {
             format!("LOCAL_EXCHANGE_SOURCE (id={owner_node_id})")
@@ -59,8 +59,8 @@ impl LocalExchangeSourceFactory {
             "LOCAL_EXCHANGE_SOURCE".to_string()
         };
         debug!(
-            "LocalExchangeSourceFactory created: exchange_id={} owner_node_id={} partitions={}",
-            exchanger.exchange_id(),
+            "LocalExchangeSourceOperatorFactory created: exchange_id={} owner_node_id={} partitions={}",
+            local_exchange.exchange_id(),
             owner_node_id,
             partition_count.max(1)
         );
@@ -68,19 +68,19 @@ impl LocalExchangeSourceFactory {
             name,
             owner_node_id,
             partition_count: partition_count.max(1),
-            exchanger,
+            local_exchange,
         }
     }
 }
 
-impl OperatorFactory for LocalExchangeSourceFactory {
+impl OperatorFactory for LocalExchangeSourceOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, _dop: i32, driver_id: i32) -> Box<dyn Operator> {
         // `driver_id` is the driver's index inside this pipeline, which is
-        // also its consumer identity in the exchanger.
+        // also its consumer identity in the local_exchange.
         let consumer = driver_id.max(0) as usize;
         let partition = consumer % self.partition_count;
         Box::new(Source::new(LocalExchangeSourceOperator {
@@ -89,7 +89,7 @@ impl OperatorFactory for LocalExchangeSourceFactory {
             driver_id,
             consumer,
             partition,
-            exchanger: Arc::clone(&self.exchanger),
+            local_exchange: Arc::clone(&self.local_exchange),
             finished: false,
             blocked_empty: false,
         }))
@@ -106,7 +106,7 @@ struct LocalExchangeSourceOperator {
     driver_id: i32,
     consumer: usize,
     partition: usize,
-    exchanger: Arc<LocalExchanger>,
+    local_exchange: Arc<LocalExchange>,
     finished: bool,
     blocked_empty: bool,
 }
@@ -115,7 +115,7 @@ impl LocalExchangeSourceOperator {
     fn finish(&mut self) {
         if !self.finished {
             self.finished = true;
-            self.exchanger.close_consumer(self.consumer);
+            self.local_exchange.close_consumer(self.consumer);
         }
     }
 }
@@ -146,7 +146,7 @@ impl SourceKernel for LocalExchangeSourceOperator {
         if self.finished {
             return Ok(SourceDrain::Finished);
         }
-        let drain = self.exchanger.observe_partition_drain(self.partition);
+        let drain = self.local_exchange.observe_partition_drain(self.partition);
         if matches!(drain, SourceDrain::Finished) {
             self.finish();
         }
@@ -160,17 +160,18 @@ impl SourceKernel for LocalExchangeSourceOperator {
         if self.finished {
             return Ok(StepResult::new(None, NextStep::Finished, 0));
         }
-        let observable = self.exchanger.source_observable();
+        let observable = self.local_exchange.source_observable();
         let observed_generation = observable.generation();
-        let read = self.exchanger.next_chunk(self.partition);
+        let read = self.local_exchange.next_chunk(self.partition);
         if let SourceRead::Chunk(chunk) = read {
             if self.blocked_empty {
-                if let Some((buffered, remaining)) =
-                    self.exchanger.partition_buffered_chunks(self.partition)
+                if let Some((buffered, remaining)) = self
+                    .local_exchange
+                    .partition_buffered_chunks(self.partition)
                 {
                     debug!(
                         "LocalExchangeSource resumed: exchange_id={} owner_node_id={} driver_id={} partition={} buffered_chunks={} remaining_producers={}",
-                        self.exchanger.exchange_id(),
+                        self.local_exchange.exchange_id(),
                         self.owner_node_id,
                         self.driver_id,
                         self.partition,
@@ -184,7 +185,7 @@ impl SourceKernel for LocalExchangeSourceOperator {
         }
         if matches!(read, SourceRead::Finished) {
             self.finish();
-            let stats = self.exchanger.stats_snapshot();
+            let stats = self.local_exchange.stats_snapshot();
             if let Some(part) = stats
                 .partitions
                 .iter()
@@ -207,12 +208,13 @@ impl SourceKernel for LocalExchangeSourceOperator {
             return Ok(StepResult::new(None, NextStep::Finished, 0));
         }
         if !self.blocked_empty {
-            if let Some((buffered, remaining)) =
-                self.exchanger.partition_buffered_chunks(self.partition)
+            if let Some((buffered, remaining)) = self
+                .local_exchange
+                .partition_buffered_chunks(self.partition)
             {
                 debug!(
                     "LocalExchangeSource blocked (empty): exchange_id={} owner_node_id={} driver_id={} partition={} buffered_chunks={} remaining_producers={}",
-                    self.exchanger.exchange_id(),
+                    self.local_exchange.exchange_id(),
                     self.owner_node_id,
                     self.driver_id,
                     self.partition,

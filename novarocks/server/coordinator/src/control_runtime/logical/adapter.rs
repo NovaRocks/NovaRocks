@@ -205,7 +205,7 @@ impl LogicalActor {
                     let attempt = facts.attempt();
                     (
                         attempt.activation,
-                        attempt.all_participations_closed,
+                        attempt.all_node_executions_closed,
                         attempt.remote_tracking_ended,
                         attempt.cleanup_complete,
                         attempt.cleanup_path,
@@ -294,7 +294,7 @@ pub(super) fn input_class(input: &LogicalInput) -> InputClass {
         | LogicalInput::Started
         | LogicalInput::ActionResult { .. }
         | LogicalInput::ActionExited { .. }
-        | LogicalInput::RegistryParticipation { .. }
+        | LogicalInput::RegistryNodeExecution { .. }
         | LogicalInput::RegistryJoinReadiness { .. } => InputClass::Lifecycle,
     }
 }

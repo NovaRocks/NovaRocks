@@ -28,8 +28,8 @@ use std::collections::btree_map::Entry;
 
 use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_connector_types::{
-    CatalogCredentialBinding, CatalogHandle, CatalogNonSecretProperty, CatalogProperties,
-    CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+    CatalogCredentialBinding, CatalogHandle, CatalogName, CatalogNonSecretProperty,
+    CatalogProperties, CatalogProperty, CatalogVersion, ConnectorName,
     MAX_CATALOG_NON_SECRET_PROPERTIES, canonical_catalog_credential_binding_bytes,
     canonicalize_catalog_credential_bindings,
 };
@@ -94,8 +94,8 @@ impl CatalogDesiredStateSourceMode {
 /// belong to the source and the local runtime.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogLogicalConfig {
-    instance_id: ConnectorInstanceId,
-    provider_id: ConnectorProviderId,
+    catalog_name: CatalogName,
+    connector_name: ConnectorName,
     display_name: String,
     non_secret_properties: Vec<(String, String)>,
     credential_bindings: Vec<CatalogCredentialBinding>,
@@ -105,8 +105,8 @@ pub struct CatalogLogicalConfig {
 
 impl CatalogLogicalConfig {
     pub fn try_new(
-        instance_id: ConnectorInstanceId,
-        provider_id: ConnectorProviderId,
+        catalog_name: CatalogName,
+        connector_name: ConnectorName,
         display_name: impl Into<String>,
         non_secret_properties: Vec<(String, String)>,
         credential_bindings: Vec<CatalogCredentialBinding>,
@@ -144,8 +144,8 @@ impl CatalogLogicalConfig {
                 invalid_logical_config(format!("invalid catalog credential bindings: {error}"))
             })?;
         Ok(Self {
-            instance_id,
-            provider_id,
+            catalog_name,
+            connector_name,
             display_name: display_name.into(),
             non_secret_properties,
             credential_bindings,
@@ -155,13 +155,13 @@ impl CatalogLogicalConfig {
     }
 
     /// The catalog's SQL name.
-    pub const fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance_id
+    pub const fn catalog_name(&self) -> &CatalogName {
+        &self.catalog_name
     }
 
-    /// The connector provider that serves this catalog, i.e. its `type`.
-    pub const fn provider_id(&self) -> &ConnectorProviderId {
-        &self.provider_id
+    /// The connector that serves this catalog, i.e. its `type`.
+    pub const fn connector_name(&self) -> &ConnectorName {
+        &self.connector_name
     }
 
     pub fn display_name(&self) -> &str {
@@ -186,8 +186,8 @@ impl CatalogLogicalConfig {
     /// Framing every variable-length field keeps two different configurations
     /// from hashing to one identity through boundary ambiguity.
     fn update_digest(&self, hasher: &mut Sha256) -> Result<(), CatalogApplicationError> {
-        update_framed(hasher, self.instance_id.as_str().as_bytes());
-        update_framed(hasher, self.provider_id.as_str().as_bytes());
+        update_framed(hasher, self.catalog_name.as_str().as_bytes());
+        update_framed(hasher, self.connector_name.as_str().as_bytes());
         update_framed(hasher, self.display_name.as_bytes());
         hasher.update((self.non_secret_properties.len() as u64).to_be_bytes());
         for (key, value) in &self.non_secret_properties {
@@ -249,15 +249,15 @@ impl CatalogDesiredStateEntry {
     }
 
     /// Project an already prepared role-local definition into public desired state.
-    /// The Provider resolves its deployment inputs independently by this exact handle.
+    /// The Connector resolves its deployment inputs independently by this exact handle.
     pub fn from_static_deployment(
         handle: CatalogHandle,
-        provider: ConnectorProviderId,
+        connector: ConnectorName,
     ) -> Result<Self, CatalogApplicationError> {
         let name = handle.catalog_name();
         let mut config = CatalogLogicalConfig::try_new(
             name.clone(),
-            provider,
+            connector,
             name.as_str(),
             Vec::new(),
             Vec::new(),
@@ -296,7 +296,7 @@ impl CatalogDesiredStateEntry {
         mode: CatalogDesiredStateSourceMode,
     ) -> Result<CatalogProperties, CatalogApplicationError> {
         let config = self.config();
-        let provider_id = config.provider_id().clone();
+        let connector_name = config.connector_name().clone();
         let mut execution_properties = config
             .non_secret_properties()
             .iter()
@@ -323,15 +323,15 @@ impl CatalogDesiredStateEntry {
             }
             None => CatalogVersion::from_bytes(self.execution_definition_digest(
                 mode,
-                &provider_id,
+                &connector_name,
                 &execution_properties,
                 &binding_bytes,
             )),
         };
-        let handle = CatalogHandle::new(config.instance_id().clone(), version);
+        let handle = CatalogHandle::new(config.catalog_name().clone(), version);
         CatalogProperties::new(
             handle,
-            provider_id,
+            connector_name,
             u32::from(config.config_format_version()),
             execution_properties,
             config.credential_bindings().to_vec(),
@@ -342,7 +342,7 @@ impl CatalogDesiredStateEntry {
     fn execution_definition_digest(
         &self,
         mode: CatalogDesiredStateSourceMode,
-        provider_id: &ConnectorProviderId,
+        connector_name: &ConnectorName,
         execution_properties: &[CatalogProperty],
         binding_bytes: &[u8],
     ) -> [u8; 32] {
@@ -350,8 +350,8 @@ impl CatalogDesiredStateEntry {
         let mut hasher = Sha256::new();
         hasher.update(CATALOG_VERSION_DOMAIN);
         update_framed(&mut hasher, mode.as_str().as_bytes());
-        update_framed(&mut hasher, config.instance_id().as_str().as_bytes());
-        update_framed(&mut hasher, provider_id.as_str().as_bytes());
+        update_framed(&mut hasher, config.catalog_name().as_str().as_bytes());
+        update_framed(&mut hasher, connector_name.as_str().as_bytes());
         hasher.update(u32::from(config.config_format_version()).to_be_bytes());
         hasher.update((execution_properties.len() as u64).to_be_bytes());
         for property in execution_properties {
@@ -407,7 +407,7 @@ impl CatalogDesiredStateSnapshotIdentity {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogDesiredStateSnapshot {
     identity: CatalogDesiredStateSnapshotIdentity,
-    entries: BTreeMap<ConnectorInstanceId, CatalogDesiredStateEntry>,
+    entries: BTreeMap<CatalogName, CatalogDesiredStateEntry>,
 }
 
 impl CatalogDesiredStateSnapshot {
@@ -434,7 +434,7 @@ impl CatalogDesiredStateSnapshot {
             }
             if entry
                 .config()
-                .instance_id()
+                .catalog_name()
                 .as_str()
                 .eq_ignore_ascii_case(novarocks_catalog_types::naming::SYSTEM_CATALOG)
             {
@@ -448,11 +448,11 @@ impl CatalogDesiredStateSnapshot {
                     mode,
                     format!(
                         "catalog `{}` declares no config format version",
-                        entry.config().instance_id().as_str()
+                        entry.config().catalog_name().as_str()
                     ),
                 ));
             }
-            match located.entry(entry.config().instance_id().clone()) {
+            match located.entry(entry.config().catalog_name().clone()) {
                 Entry::Vacant(vacant) => {
                     vacant.insert(entry);
                 }
@@ -504,8 +504,8 @@ impl CatalogDesiredStateSnapshot {
     }
 
     /// Whether the source wants this catalog.
-    pub fn wants(&self, instance_id: &ConnectorInstanceId) -> bool {
-        self.entries.contains_key(instance_id)
+    pub fn wants(&self, catalog_name: &CatalogName) -> bool {
+        self.entries.contains_key(catalog_name)
     }
 
     /// Export the logical definitions independently of source identities.
@@ -533,11 +533,8 @@ impl CatalogDesiredStateSnapshot {
 
     /// Returns the entry from this exact snapshot, without consulting a
     /// second authority. StaticFile deliberately has no reload/watch path.
-    pub(crate) fn locate(
-        &self,
-        instance_id: &ConnectorInstanceId,
-    ) -> Option<CatalogDesiredStateEntry> {
-        self.entries.get(instance_id).cloned()
+    pub(crate) fn locate(&self, catalog_name: &CatalogName) -> Option<CatalogDesiredStateEntry> {
+        self.entries.get(catalog_name).cloned()
     }
 }
 
@@ -641,12 +638,12 @@ impl CatalogDesiredStateSource {
 
     pub(crate) fn locate(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<Option<CatalogDesiredStateEntry>, CatalogApplicationError> {
         match &self.authority {
-            CatalogDesiredStateAuthority::StaticFile(snapshot) => Ok(snapshot.locate(instance_id)),
+            CatalogDesiredStateAuthority::StaticFile(snapshot) => Ok(snapshot.locate(catalog_name)),
             CatalogDesiredStateAuthority::DevMemory(source) => Ok(source
-                .locate(instance_id)?
+                .locate(catalog_name)?
                 .map(|entry| entry.desired().clone())),
         }
     }
@@ -704,7 +701,7 @@ fn projection_error(
         CatalogApplicationErrorKind::InvalidRequest,
         format!(
             "catalog `{}` cannot be projected into distributed execution properties: {error}",
-            config.instance_id().as_str()
+            config.catalog_name().as_str()
         ),
     )
 }
@@ -721,13 +718,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_deployed_catalog_projects_only_its_exact_handle_and_provider() {
-        let name = ConnectorInstanceId::parse("warehouse").unwrap();
-        let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    fn a_deployed_catalog_projects_only_its_exact_handle_and_connector() {
+        let name = CatalogName::parse("warehouse").unwrap();
+        let connector = ConnectorName::parse("iceberg").unwrap();
         let handle =
             |byte| CatalogHandle::new(name.clone(), CatalogVersion::from_bytes([byte; 32]));
         let deployed = |byte| {
-            CatalogDesiredStateEntry::from_static_deployment(handle(byte), provider.clone())
+            CatalogDesiredStateEntry::from_static_deployment(handle(byte), connector.clone())
                 .unwrap()
         };
         let mode = CatalogDesiredStateSourceMode::StaticFile;
@@ -738,7 +735,7 @@ mod tests {
         assert_ne!(first.identity(), changed.identity());
         let properties = first.catalog_properties().unwrap();
         assert_eq!(properties[0].handle(), &handle(1));
-        assert_eq!(properties[0].provider_id(), &provider);
+        assert_eq!(properties[0].connector_name(), &connector);
         assert!(properties[0].execution_properties().is_empty());
         assert!(properties[0].credential_bindings().is_empty());
         assert!(
@@ -755,10 +752,10 @@ mod tests {
         let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let source = CatalogDesiredStateSource::development_memory(coordinator);
         let desired = source.development_authority().unwrap();
-        let name = ConnectorInstanceId::parse("warehouse").unwrap();
+        let name = CatalogName::parse("warehouse").unwrap();
         let config = CatalogLogicalConfig::try_new(
             name.clone(),
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             name.as_str(),
             vec![
                 ("iceberg.catalog.type".into(), "rest".into()),
@@ -784,8 +781,8 @@ mod tests {
 
     fn config(name: &str, display: &str) -> CatalogLogicalConfig {
         CatalogLogicalConfig::try_new(
-            ConnectorInstanceId::parse(name).expect("instance ID"),
-            ConnectorProviderId::parse("iceberg").expect("provider ID"),
+            CatalogName::parse(name).expect("catalog name"),
+            ConnectorName::parse("iceberg").expect("connector name"),
             display,
             vec![("type".to_string(), "iceberg".to_string())],
             Vec::new(),
@@ -808,8 +805,8 @@ mod tests {
         CatalogDesiredStateEntry::new(
             CatalogSourceEntryIdentity::new(identity),
             CatalogLogicalConfig::try_new(
-                ConnectorInstanceId::parse("catalog.analytics").expect("instance ID"),
-                ConnectorProviderId::parse("iceberg").expect("provider ID"),
+                CatalogName::parse("catalog.analytics").expect("catalog name"),
+                ConnectorName::parse("iceberg").expect("connector name"),
                 "analytics",
                 properties,
                 Vec::new(),

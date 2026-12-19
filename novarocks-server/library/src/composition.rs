@@ -63,7 +63,7 @@ use novarocks_cluster_types::NodeVersion;
 use novarocks_execution_types::OperationWaitCaps;
 use novarocks_workload_control::WorkloadConfig;
 
-use crate::provider_manifest::ServerProviderManifest;
+use crate::connector_manifest::ConnectorManifest;
 use crate::scan_io::ScanIoServices;
 use crate::static_plan::ServerStaticPlan;
 use novarocks_execution::runtime::function_set::{
@@ -95,7 +95,7 @@ pub struct IcebergMvStorageObservationAdapter {
 /// Map the inspector's partition facts onto the SPI observation projection.
 ///
 /// Shared by the created-target, schema-validation, and refresh-target
-/// observations so these sealed provider facts cannot drift.
+/// observations so these sealed connector facts cannot drift.
 fn mv_partition_observation(
     observed: novarocks_iceberg::storage_inspector::IcebergStoragePartitionContract,
 ) -> MvObservedPartitionSpec {
@@ -222,7 +222,7 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
             .into_iter()
             .map(|field| {
                 MvObservedSourceField::try_new(
-                    field.provider_field_id,
+                    field.connector_field_id,
                     field.name,
                     field.source_type,
                     field.nullable,
@@ -299,7 +299,7 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
                 Ok((
                     ordinal,
                     MvObservedSourceField::try_new(
-                        field.provider_field_id,
+                        field.connector_field_id,
                         field.name,
                         field.source_type,
                         field.nullable,
@@ -428,7 +428,7 @@ pub(crate) fn compose_worker_server_config(
     function_set: std::sync::Arc<
         novarocks_execution::runtime::function_set::SealedExecutionFunctionSet,
     >,
-    provider_manifest: std::sync::Arc<ServerProviderManifest>,
+    connector_manifest: std::sync::Arc<ConnectorManifest>,
     worker: WorkerResources,
     runtime: tokio::runtime::Handle,
     scan_io: &ScanIoServices,
@@ -463,7 +463,7 @@ pub(crate) fn compose_worker_server_config(
         )
         .map_err(|error| anyhow!("{error}"))?;
     #[cfg(novarocks_dev_controls)]
-    let test_slots = crate::provider_test_slots::ProviderTestSlots::default();
+    let test_slots = crate::connector_test_slots::ConnectorTestSlots::default();
     let catalog_deployment = match config
         .require_prepared_catalogs()?
         .static_desired_state_snapshot()?
@@ -485,7 +485,7 @@ pub(crate) fn compose_worker_server_config(
         test_session: test_session.map(|prepared| {
             let slots = test_slots.clone();
             novarocks_native_adapter::worker_test_session::BackendTestSessionConfig::new(prepared)
-                .with_provider_bind(std::sync::Arc::new(move |scope| slots.bind_backend(scope)))
+                .with_connector_bind(std::sync::Arc::new(move |scope| slots.bind_backend(scope)))
                 .with_writer_fragment_path_digest(
                     novarocks_iceberg::test_observation::data_file_path_digest,
                 )
@@ -549,12 +549,12 @@ pub(crate) fn compose_worker_server_config(
             transient_retry_cooldown: Duration::from_millis(
                 runtime_config.catalog_bind_transient_retry_cooldown_ms,
             ),
-            provider_max_concurrent_binds: runtime_config.catalog_bind_provider_max_concurrent,
-            provider_min_bind_interval: Duration::from_millis(
-                runtime_config.catalog_bind_provider_min_interval_ms,
+            connector_max_concurrent_binds: runtime_config.catalog_bind_connector_max_concurrent,
+            connector_min_bind_interval: Duration::from_millis(
+                runtime_config.catalog_bind_connector_min_interval_ms,
             ),
         },
-        execution_role_binding_factories: provider_manifest.compose_execution_factories(
+        execution_role_binding_factories: connector_manifest.compose_execution_factories(
             config,
             runtime,
             &filesystem,
@@ -650,7 +650,7 @@ pub(crate) fn compose_coordinator_role_config(
     node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
-    provider_manifest: std::sync::Arc<ServerProviderManifest>,
+    connector_manifest: std::sync::Arc<ConnectorManifest>,
     runtime: tokio::runtime::Handle,
     filesystem: FsAccessResources,
     #[cfg(novarocks_dev_controls)] test_session: Option<
@@ -701,7 +701,7 @@ pub(crate) fn compose_coordinator_role_config(
         static_plan.coordinator_carrier(),
         std::sync::Arc::new(static_plan.coordinator_required_constant_interpreter()),
         std::sync::Arc::new(
-            provider_manifest
+            connector_manifest
                 .compose_configured_session_property_registry(
                     config.prepared_session_defaults.clone().context(
                         "coordinator session defaults were not prepared by the role directory",
@@ -770,13 +770,13 @@ pub(crate) fn compose_coordinator_role_config(
         query_max_length: trino_settings.query_max_length,
     };
     #[cfg(novarocks_dev_controls)]
-    let test_slots = crate::provider_test_slots::ProviderTestSlots::default();
+    let test_slots = crate::connector_test_slots::ConnectorTestSlots::default();
     #[cfg(novarocks_dev_controls)]
     let execution = if let Some(prepared) = test_session {
         let slots = test_slots.clone();
         execution.with_test_session(
             novarocks_coordinator::test_session::CoordinatorTestSessionConfig::new(prepared)
-                .with_provider_bind(std::sync::Arc::new(move |scope| {
+                .with_connector_bind(std::sync::Arc::new(move |scope| {
                     slots.bind_coordinator(scope)
                 })),
         )
@@ -787,7 +787,7 @@ pub(crate) fn compose_coordinator_role_config(
         application: CoordinatorApplicationOpenConfig {
             execution,
             backend_open,
-            connector_control_role_factories: provider_manifest.compose_control_factories(
+            connector_control_role_factories: connector_manifest.compose_control_factories(
                 config,
                 runtime,
                 &filesystem,
@@ -1075,8 +1075,8 @@ mod tests {
         }
         for kind in [
             OperationKind::UpdateTask,
-            OperationKind::ReleaseParticipation,
-            OperationKind::GetFinalParticipationInfo,
+            OperationKind::ReleaseNodeExecution,
+            OperationKind::GetFinalNodeExecutionInfo,
         ] {
             assert_eq!(caps.for_kind(kind).get(), Duration::from_millis(522));
         }

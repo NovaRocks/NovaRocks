@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::task_execution::task_stop::{TaskFinalCounters, TaskStopVersion};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
-    FinalTaskInfo, OperatorCounter, OperatorStatistics, SafeDetail, TaskExecutionCounters,
+    FinalTaskInfo, OperatorCounter, OperatorStats, SafeDetail, TaskExecutionCounters,
     TaskOutputFacts, TaskResourceFacts, TaskState, TaskStatus, TaskStatusVersion,
 };
 use novarocks_proto::novarocks::task_status_stream_event::Event;
@@ -36,12 +36,12 @@ use novarocks_rpc_codec::status::{
 use prost::Message;
 use std::num::NonZeroU64;
 
-fn participation_and_task() -> (ParticipationRef, TaskIdentity) {
+fn node_execution_and_task() -> (NodeExecutionRef, TaskIdentity) {
     let execution =
         QueryExecutionId::new(QueryId::new(13, 14), AttemptId::new(1).unwrap()).unwrap();
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     (
-        ParticipationRef::new(
+        NodeExecutionRef::new(
             execution,
             novarocks_cluster_types::testkit::coordinator_process_id(),
             backend,
@@ -57,7 +57,7 @@ fn participation_and_task() -> (ParticipationRef, TaskIdentity) {
 
 #[test]
 fn task_resource_memory_round_trip_preserves_presence_and_other_metrics() {
-    let (_, task) = participation_and_task();
+    let (_, task) = node_execution_and_task();
     let status = TaskStatus::try_new(
         task,
         TaskStatusVersion::new(15).unwrap(),
@@ -128,7 +128,7 @@ fn task_resource_memory_round_trip_preserves_presence_and_other_metrics() {
 
 #[test]
 fn terminal_progress_and_final_counters_use_independent_versions_and_presence() {
-    let (_, task) = participation_and_task();
+    let (_, task) = node_execution_and_task();
     let progress = TaskExecutionCounters {
         completed_drivers: Some(1),
         physical_written_bytes: Some(0),
@@ -197,7 +197,7 @@ fn terminal_progress_and_final_counters_use_independent_versions_and_presence() 
 
 #[test]
 fn actual_stop_summary_retains_measured_zero_and_explicit_truncation() {
-    let (_, task) = participation_and_task();
+    let (_, task) = node_execution_and_task();
     let receipt = TaskFinalCounters::actual_stopped(
         task,
         TaskStopVersion::new(7).unwrap(),
@@ -207,7 +207,7 @@ fn actual_stop_summary_retains_measured_zero_and_explicit_truncation() {
         },
     );
     let key = receipt.final_info_key();
-    let operator = OperatorStatistics::new(9, SafeDetail::new("Scan").unwrap())
+    let operator = OperatorStats::new(9, SafeDetail::new("Scan").unwrap())
         .with_output_rows(0)
         .with_counters(vec![OperatorCounter::new(
             SafeDetail::new("readerCloses").unwrap(),
@@ -219,17 +219,17 @@ fn actual_stop_summary_retains_measured_zero_and_explicit_truncation() {
     let wire = novarocks_proto::novarocks::FinalTaskInfo::decode(bytes.as_slice()).unwrap();
     let decoded = decode_final_task_info(key, &wire, FieldPath::root("info")).unwrap();
     assert_eq!(decoded, summary);
-    assert_eq!(decoded.operator_statistics()[0].input_rows(), None);
-    assert_eq!(decoded.operator_statistics()[0].output_rows(), Some(0));
-    assert_eq!(decoded.operator_statistics()[0].counters()[0].value(), 0);
-    assert!(decoded.operator_statistics()[0].counters_truncated());
-    assert!(decoded.operator_statistics_truncated());
+    assert_eq!(decoded.operator_stats()[0].input_rows(), None);
+    assert_eq!(decoded.operator_stats()[0].output_rows(), Some(0));
+    assert_eq!(decoded.operator_stats()[0].counters()[0].value(), 0);
+    assert!(decoded.operator_stats()[0].counters_truncated());
+    assert!(decoded.operator_stats_truncated());
     assert_eq!(receipt.final_counters().processed_rows, Some(14));
 }
 
 #[test]
 fn covered_frame_roundtrip_and_nonzero_rejections() {
-    let (_, task) = participation_and_task();
+    let (_, task) = node_execution_and_task();
     let frames = [
         CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::Status(TaskStatus::created(task)),
@@ -284,33 +284,33 @@ fn covered_frame_roundtrip_and_nonzero_rejections() {
 }
 
 #[test]
-fn revision_subscription_is_exactly_participation_generation_and_revision() {
+fn revision_subscription_is_exactly_node_execution_generation_and_revision() {
     use novarocks_proto::novarocks as wire;
 
     // Derive an independent encoding for just the three permitted fields.
     #[derive(Clone, PartialEq, Message)]
     struct Subscription {
         #[prost(message, optional, tag = "1")]
-        participation: Option<wire::ParticipationRef>,
+        node_execution: Option<wire::NodeExecutionRef>,
         #[prost(uint64, tag = "4")]
         generation: u64,
         #[prost(uint64, tag = "8")]
         resume_revision: u64,
     }
 
-    let (participation, _) = participation_and_task();
+    let (node_execution, _) = node_execution_and_task();
     let path = FieldPath::root("subscribe");
     for resume_revision in [0, 127, 128, u64::MAX] {
         let request = RevisionStatusSubscription {
-            participation,
+            node_execution,
             generation: NonZeroU64::new(10).unwrap(),
             resume_revision,
         };
         let wire = encode_revision_status_subscription(request);
         let bytes = wire.encode_to_vec();
         let independent = Subscription {
-            participation: Some(novarocks_rpc_codec::identity::encode_participation_ref(
-                participation,
+            node_execution: Some(novarocks_rpc_codec::identity::encode_node_execution_ref(
+                node_execution,
             )),
             generation: 10,
             resume_revision,
@@ -360,7 +360,7 @@ fn local_memory_limit_round_trip_keeps_signed_detail_target_and_delta() {
         })
     }
 
-    let (_, task) = participation_and_task();
+    let (_, task) = node_execution_and_task();
     let fact = limit_fact(1152, Some(896), None, true);
     let detail = SafeDetail::new("local-memory-consumers-v1;-264;s1:256;").unwrap();
     let original = TaskStatus::try_new(
@@ -401,7 +401,7 @@ fn process_limit_round_trip_keeps_the_process_bound_and_post_purge_resident() {
         task_execution::status::{TaskFailure, TerminationDetail},
     };
 
-    let (_, task) = participation_and_task();
+    let (_, task) = node_execution_and_task();
     let fact = FailureFact::new(
         FailureClass::Resource,
         memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,

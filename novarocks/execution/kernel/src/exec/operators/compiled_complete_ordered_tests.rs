@@ -91,7 +91,7 @@ fn complete_fixture_with_types(
             &fixture_sources,
         );
     let source = builder.reserve_node_id().unwrap();
-    let (columns, read) = crate::runtime::task::scan::compiled_fixture::add_typed_scan(
+    let (columns, read) = crate::runtime::task::scan::compiled_fixture::add_connector_scan(
         &mut builder,
         source,
         &types,
@@ -262,16 +262,16 @@ fn complete_fixture_with_types(
     let plan = plan.finish_observed(&FixtureControl).unwrap();
     let package = packages_with_reads(
         &plan,
-        &BTreeMap::from([(ProviderReadOccurrenceId::new(0), read)]),
+        &BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]),
     )
     .remove(&fragment)
     .unwrap();
-    let program = compile_with_providers(
+    let program = compile_with_connectors(
         package,
         &catalog,
         dop,
         true,
-        &crate::runtime::task::scan::compiled_fixture::providers(),
+        &crate::runtime::task::scan::compiled_fixture::connectors(),
     );
     let producer = program.graph().nodes().iter().enumerate().find_map(|(id, node)| {
         matches!(node.kind(), ProgramNodeKind::Aggregate { topn_filters, .. } if !topn_filters.is_empty())
@@ -503,7 +503,7 @@ fn run_complete_typed(
 }
 
 #[test]
-fn compiled_ordered_complete_actual_final_processors_preserve_results_partitions_and_last_projection()
+fn compiled_ordered_complete_actual_final_operators_preserve_results_partitions_and_last_projection()
  {
     for mode in [
         CompleteMode::Single,
@@ -533,7 +533,7 @@ fn compiled_ordered_complete_preparation_releases_refused_final_stage_before_bin
             64 << 20
         });
         let runtime = state(tracker.clone());
-        let factory = CompiledAggregateProcessorFactory::prepare_ordered(
+        let factory = AggregationOperatorFactory::prepare_ordered(
             f.program.clone(),
             f.producer,
             runtime.error_state(),
@@ -638,7 +638,7 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
     });
     source.pages.push(f.input.clone());
     source.pages.end();
-    let factory = StreamScanSourceFactory::new_compiled_ordered(
+    let factory = StreamScanSourceOperatorFactory::new_compiled_ordered(
         7,
         Arc::new(BoundOp(source.clone())),
         None,
@@ -746,7 +746,7 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
 }
 
 #[test]
-fn compiled_ordered_complete_numeric_keys_use_the_actual_host_scan_and_final_processor() {
+fn compiled_ordered_complete_numeric_keys_use_the_actual_host_scan_and_final_operator() {
     let mut types = vec![
         DataType::Int8,
         DataType::Int16,
@@ -756,7 +756,7 @@ fn compiled_ordered_complete_numeric_keys_use_the_actual_host_scan_and_final_pro
         DataType::Decimal128(20, 3),
     ];
     // Connector assignments declare these three units. Second is protected by
-    // the shared core/type tests; this provider has no seconds assignment ABI.
+    // the shared core/type tests; this connector has no seconds assignment ABI.
     for unit in [
         TimeUnit::Millisecond,
         TimeUnit::Microsecond,
@@ -790,7 +790,7 @@ fn compiled_ordered_complete_pending_endpoint_cannot_run_or_bind_on_the_local_pa
     tracker.reject_above(64 << 20);
     let runtime = state(tracker.clone());
     let creation = construction(&tracker, &runtime);
-    let factory = CompiledAggregateProcessorFactory::prepare_ordered(
+    let factory = AggregationOperatorFactory::prepare_ordered(
         f.program.clone(),
         f.producer,
         runtime.error_state(),

@@ -3482,7 +3482,7 @@ fn complete_constant_leaf(
         || work.step(),
     )?;
     // Only actual array DataType fields can require an execution wrapper.
-    // The original root source Field and its provider annotations are not
+    // The original root source Field and its connector annotations are not
     // array metadata. Composite exact equality ignores spare metadata capacity;
     // let the existing normalizer prove its zero-construction fast path.
     let composite = matches!(

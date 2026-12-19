@@ -1092,7 +1092,7 @@ impl WorkerMetricsRegistry {
         let execution_quiescence_gauges = IntGaugeVec::new(
             Opts::new(
                 "novarocks_execution_quiescence",
-                "Original execution custody and physical Root borrows over a bounded interval; participation_records/root_channels/root_metadata_bytes are cold diagnostic inventory, not an exit receipt or a release of their original fees.",
+                "Original execution custody and physical Root borrows over a bounded interval; node_execution_records/root_channels/root_metadata_bytes are cold diagnostic inventory, not an exit receipt or a release of their original fees.",
             ), &["resource"],
         ).map_err(|error| format!("construct execution quiescence metrics: {error}"))?;
         registry
@@ -1108,7 +1108,7 @@ impl WorkerMetricsRegistry {
         let protocol_retention_gauges = IntGaugeVec::new(
             Opts::new(
                 "novarocks_protocol_retention",
-                "Original retained-owner records and metadata_bytes_estimate over independent nonblocking samples. Estimates cover documented inline fields/container elements only; indirect Arc backing, tree/hash nodes and allocator overhead are unmeasured, never actual allocation/RSS or capacity. Compact participations and failed custodians may overlap after cold owner failure.",
+                "Original retained-owner records and metadata_bytes_estimate over independent nonblocking samples. Estimates cover documented inline fields/container elements only; indirect Arc backing, tree/hash nodes and allocator overhead are unmeasured, never actual allocation/RSS or capacity. Compact node executions and failed custodians may overlap after cold owner failure.",
             ), &["owner", "resource"],
         ).map_err(|error| format!("construct protocol retention metrics: {error}"))?;
         registry
@@ -1353,7 +1353,7 @@ impl WorkerMetricsRegistry {
                 ("preparing_tasks", snapshot.preparing_tasks),
                 ("preparing_bytes", snapshot.preparing_bytes),
                 ("requests", snapshot.requests),
-                ("participations", snapshot.participations),
+                ("node_executions", snapshot.node_executions),
             ] {
                 self.worker_node_gauges
                     .with_label_values(&[resource])
@@ -1423,7 +1423,7 @@ impl WorkerMetricsRegistry {
             .as_ref()
             .and_then(|owner| owner.try_protocol_retention_snapshot())
             .and_then(protocol_retention_values);
-        for owner in ["participation", "control"] {
+        for owner in ["node_execution", "control"] {
             self.protocol_retention_available
                 .with_label_values(&[owner])
                 .set(i64::from(protocol.is_some()));
@@ -1550,14 +1550,14 @@ fn protocol_retention_values(
     let mut rows = Vec::with_capacity(16);
     for (owner, resource, value) in [
         (
-            "participation",
-            "compact_participations",
-            snapshot.participations.compact_participations,
+            "node_execution",
+            "compact_node_executions",
+            snapshot.node_executions.compact_node_executions,
         ),
         (
-            "participation",
+            "node_execution",
             "failed_custodians",
-            snapshot.participations.failed_custodians,
+            snapshot.node_executions.failed_custodians,
         ),
         (
             "control",
@@ -1574,14 +1574,14 @@ fn protocol_retention_values(
     }
     for (owner, resource, value) in [
         (
-            "participation",
+            "node_execution",
             "decided_task_records",
-            snapshot.participations.decided_task_records,
+            snapshot.node_executions.decided_task_records,
         ),
         (
-            "participation",
+            "node_execution",
             "metadata_bytes_estimate",
-            snapshot.participations.metadata_bytes_estimate,
+            snapshot.node_executions.metadata_bytes_estimate,
         ),
         (
             "control",
@@ -1602,7 +1602,7 @@ fn protocol_retention_values(
         }
     }
     // Explicitly unknown: these structural estimates are not complete heaps.
-    for owner in ["participation", "control"] {
+    for owner in ["node_execution", "control"] {
         rows.push((owner, "indirect_backing_bytes_available", 0));
     }
     Some(rows)
@@ -1678,8 +1678,8 @@ fn execution_quiescence_values(
         ("preparing_bytes", sample.preparing_bytes),
         ("requests", sample.requests),
         (
-            "participations_with_execution_custody",
-            sample.participations_with_execution_custody,
+            "node_executions_with_execution_custody",
+            sample.node_executions_with_execution_custody,
         ),
         ("root_producers_running", sample.root_producers_running),
         ("root_data_positions", sample.root_data_positions),
@@ -1691,7 +1691,7 @@ fn execution_quiescence_values(
             sample.root_retained_reservations,
         ),
         ("root_metadata_holders", sample.root_metadata_holders),
-        ("participation_records", sample.participation_records),
+        ("node_execution_records", sample.node_execution_records),
         ("root_channels", sample.root_channels),
         ("root_metadata_bytes", sample.root_metadata_bytes),
     ]
@@ -1903,11 +1903,11 @@ static BACKEND_CONNECTOR_WRITE_WRITER_TOTALS: Lazy<prometheus::IntCounterVec> = 
     .expect("construct novarocks_connector_write_writer_totals")
 });
 
-/// Provider writer abort calls completed by this backend, by outcome.
+/// Connector writer abort calls completed by this backend, by outcome.
 ///
-/// The counter is advanced only after the provider future returns, so
+/// The counter is advanced only after the connector future returns, so
 /// `succeeded` is direct evidence that cancellation crossed the adapter and
-/// settled at the provider boundary rather than merely suppressing commit.
+/// settled at the connector boundary rather than merely suppressing commit.
 static BACKEND_CONNECTOR_WRITE_WRITER_ABORTS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
     prometheus::IntCounterVec::new(
         Opts::new(

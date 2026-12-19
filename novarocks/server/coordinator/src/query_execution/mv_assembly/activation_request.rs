@@ -19,7 +19,7 @@
 //!
 //! Public only because the installed activation trait is public. Construction
 //! remains inside this crate; these fields do not grant Root, result, CPU,
-//! or Provider authority.
+//! or Connector authority.
 
 use std::sync::Arc;
 

@@ -19,37 +19,37 @@
 use super::*;
 use std::task::{Context, Poll};
 
-/// Each implementation is an original stable first-party Provider Source.
+/// Each implementation is an original stable first-party Connector Source.
 /// Its input and partial output must remain in that Source on unwind. These
 /// methods perform only their named finite CPU phase, never network/SDK I/O,
-/// runtime bridges, arbitrary callbacks, or last-owner Provider destruction.
+/// runtime bridges, arbitrary callbacks, or last-owner Connector destruction.
 /// Only the original table-binding metadata phase is allowed in a foreground
 /// Local/Client window. It grants no collection/decoder Internal capacity.
 pub trait StatisticsBindingCpuSource: Send + Sync + std::any::Any + 'static {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn run_binding(&self);
 }
-/// The private Provider's original table-statistics Source. A foreground read
+/// The private Connector's original table-statistics Source. A foreground read
 /// has only this named pure phase; it gains no collection/decoder capability.
 pub trait StatisticsReadCpuSource: Send + Sync + std::any::Any + 'static {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn run_read(&self);
 }
 pub trait StatisticsSchemaCpuSource: Send + Sync + std::any::Any + 'static {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn run_schema(&self);
 }
 pub trait StatisticsArtifactsCpuSource: Send + Sync + std::any::Any + 'static {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn run_artifacts(&self);
 }
 pub trait StatisticsEvidenceCpuSource: Send + Sync + std::any::Any + 'static {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn run_evidence(&self);
 }
 
@@ -64,7 +64,7 @@ pub enum StatisticsCpuInput {
     Evidence(Arc<dyn StatisticsEvidenceCpuSource>),
 }
 impl StatisticsCpuInput {
-    /// The Any supertrait supplies the actual concrete type, not a Provider
+    /// The Any supertrait supplies the actual concrete type, not a Connector
     /// callback returning a claimed identity. No business-value downcast occurs.
     pub fn original_source_type_id(&self) -> std::any::TypeId {
         match self {
@@ -75,7 +75,7 @@ impl StatisticsCpuInput {
             Self::Evidence(source) => std::any::Any::type_id(source.as_ref()),
         }
     }
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         match self {
             Self::Binding(s) => s.descriptor(),
             Self::Read(s) => s.descriptor(),
@@ -84,7 +84,7 @@ impl StatisticsCpuInput {
             Self::Evidence(s) => s.descriptor(),
         }
     }
-    pub fn incarnation(&self) -> ProviderBindingEpoch {
+    pub fn incarnation(&self) -> LocalConnectorBindingEpoch {
         match self {
             Self::Binding(s) => s.incarnation(),
             Self::Read(s) => s.incarnation(),
@@ -121,12 +121,12 @@ pub trait StatisticsCpuPort: Send + Sync {
 /// final summary. The admitted Action keeps this same Source independently,
 /// including its named pure CPU phase and original close obligation.
 pub trait StatisticsSummaryReadOriginal: Send + Sync + std::any::Any {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn read(
         self: Arc<Self>,
         cpu: Arc<dyn StatisticsCpuPort>,
-        metadata: Arc<dyn crate::connector::ProviderMetadataCpuPort>,
+        metadata: Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
     ) -> StatisticsSessionFuture<'static, ()>;
     fn close_original(&self) -> Result<(), ConnectorError>;
     fn take_result_in(

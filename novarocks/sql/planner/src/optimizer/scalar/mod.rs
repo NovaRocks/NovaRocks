@@ -1331,7 +1331,7 @@ mod bridge_tests {
     }
 
     #[test]
-    fn nested_provider_field_identity_is_retained_in_key_and_bridge() {
+    fn nested_connector_field_identity_is_retained_in_key_and_bridge() {
         use arrow::datatypes::Field;
         use std::sync::Arc;
 
@@ -1341,7 +1341,7 @@ mod bridge_tests {
                 DataType::Struct(
                     vec![Arc::new(
                         Field::new_dict(
-                            "provider_dictionary",
+                            "connector_dictionary",
                             DataType::Dictionary(
                                 Box::new(DataType::Int8),
                                 Box::new(DataType::Utf8),

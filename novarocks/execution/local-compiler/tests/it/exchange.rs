@@ -21,12 +21,12 @@
 
 use crate::units::PureUnitFixture;
 use arrow_schema::DataType;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_compiler::{
-    FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{
     BindingRequirement, DataStreamPartitionType, LimitScope, LocalProgram,
@@ -504,11 +504,11 @@ fn compile(
     package: FragmentPackage,
     root_sink_dop: Option<usize>,
 ) -> Result<LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     let validated =
-        validate_fragment_providers(Arc::new(package), &providers, &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::new(package), &connectors, &FixtureControl).unwrap();
     compile_fragment(
         validated,
         &functions(),

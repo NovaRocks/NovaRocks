@@ -769,7 +769,7 @@ fn successful_json_path(
             .handle()
             .await_query_lifecycle_statement_observation(&observation, true, deadline)?;
         ensure!(
-            terminal.worker_participations_converged,
+            terminal.worker_node_executions_converged,
             "original successful attempt did not converge"
         );
         verify_json_path_route(
@@ -1110,7 +1110,7 @@ fn cancel_json_path(
                 execution.attempt_id().get()
             );
             ensure!(
-                terminal.worker_participations_converged
+                terminal.worker_node_executions_converged
                     && terminal.execution_id.as_deref() == Some(execution.as_str()),
                 "cancelled attempt did not converge under the original Data RPC identity"
             );
@@ -1118,7 +1118,7 @@ fn cancel_json_path(
                 root,
                 "cancel-statement-exit.json",
                 &json!({"client_query_id":query_id,
-                "execution_id":execution,"reader_joined":true,"participations_converged":true,
+                "execution_id":execution,"reader_joined":true,"node_executions_converged":true,
                 "rule_released":fault.exchange_observation().released}),
             )
         });

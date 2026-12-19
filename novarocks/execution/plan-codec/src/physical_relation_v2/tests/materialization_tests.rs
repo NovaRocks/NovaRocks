@@ -23,12 +23,12 @@ fn with_decoded(
     mut f: impl FnMut(&DecodedRelations<'_, '_, '_>, &[p::Relation]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     with_sources(c, |sources, reads, types| {
-        let bs = decode_provider_bindings(reads.bindings().as_wire(), PRIOR, binding_limits(), c)
+        let bs = decode_connector_bindings(reads.bindings().as_wire(), PRIOR, binding_limits(), c)
             .unwrap();
         let ps = decode_connector_payloads(reads.payloads().as_wire(), PRIOR, payload_limits(), c)
             .unwrap();
         let rs =
-            decode_provider_reads(reads.as_wire(), &bs, &ps, 256 * 1024, read_limits()).unwrap();
+            decode_connector_reads(reads.as_wire(), &bs, &ps, 256 * 1024, read_limits()).unwrap();
         let ts = decode_type_table(types.as_wire(), type_limits(), c).unwrap();
         let defs = if wide {
             (0..320)

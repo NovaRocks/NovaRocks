@@ -21,11 +21,11 @@
 //! preparation by its installed owner, as the FE freezes them.
 
 use crate::testkit::units::{PureUnitFixture, install_pure_unit};
-use crate::{FragmentCompileError, compile_fragment, validate_fragment_providers};
+use crate::{FragmentCompileError, compile_fragment, validate_fragment_connectors};
 use arrow_array::ListArray;
 use arrow_array::types::Int64Type;
 use arrow_schema::{DataType, Field};
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::{ExprKind, LegacyBindingMetadata, PhysicalCallRequest, RootScope};
 use novarocks_functions::{
     CallEffectInput, ConstantPool, FunctionArgument, FunctionBindingRequest, FunctionKind,
@@ -498,8 +498,8 @@ pub fn try_compile(
     package: Arc<FragmentPackage>,
     catalog: &PureEngineFunctionCatalog,
 ) -> Result<LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
-    let validated = validate_fragment_providers(package, &providers, &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let validated = validate_fragment_connectors(package, &connectors, &Control).unwrap();
     compile_fragment(validated, catalog, crate::testkit::options(), &Control)
 }

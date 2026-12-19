@@ -19,7 +19,7 @@
 //! The read owner supplies the original control. TypeTable currently retains
 //! original type sources but does NOT capture an original control; borrowing
 //! it here is type authority, not a fabricated control-origin attestation.
-//! Full Fragment reference/predicate/provider/property validation remains
+//! Full Fragment reference/predicate/connector/property validation remains
 //! mandatory. Source invoices cover all backing; checked floors are LOWER only.
 use crate::{
     allocation_exit_v2::reserve_exit,
@@ -27,10 +27,10 @@ use crate::{
     borrowed_type_resources::verify_type_binding,
     physical_binding_v2::BindingCodecError,
     physical_connector_payload_v2::{ConnectorPayloadCodecError, bytes_shared_upper},
-    physical_properties_v2::{self, PhysicalPropertyCodecError, PhysicalPropertyProjectionLimits},
-    physical_provider_read_v2::{
-        DecodedProviderReads, EncodedProviderReads, ProviderReadCodecError,
+    physical_connector_read_v2::{
+        DecodedConnectorReads, EncodedConnectorReads, PlanConnectorReadCodecError,
     },
+    physical_properties_v2::{self, PhysicalPropertyCodecError, PhysicalPropertyProjectionLimits},
     physical_type_v2::{self, DecodedTypeTable, EncodedTypeTable, TypeCodecError},
 };
 use novarocks_physical_plan as p;
@@ -74,7 +74,7 @@ pub struct RelationProjectionFacts {
 #[derive(Debug)]
 pub enum RelationCodecError {
     Control(CompileControlError),
-    Read(ProviderReadCodecError),
+    Read(PlanConnectorReadCodecError),
     Payload(ConnectorPayloadCodecError),
     Type(TypeCodecError),
     Properties(PhysicalPropertyCodecError),
@@ -87,10 +87,10 @@ impl From<CompileControlError> for RelationCodecError {
         Self::Control(e)
     }
 }
-impl From<ProviderReadCodecError> for RelationCodecError {
-    fn from(e: ProviderReadCodecError) -> Self {
+impl From<PlanConnectorReadCodecError> for RelationCodecError {
+    fn from(e: PlanConnectorReadCodecError) -> Self {
         match e {
-            ProviderReadCodecError::Control(c) => Self::Control(c),
+            PlanConnectorReadCodecError::Control(c) => Self::Control(c),
             e => Self::Read(e),
         }
     }
@@ -651,7 +651,7 @@ fn own_work_mode(
 
 pub struct EncodedRelations<'loan, 'source, 'control> {
     inputs: &'loan [RelationSource<'source>],
-    reads: &'loan EncodedProviderReads<'source, 'control>,
+    reads: &'loan EncodedConnectorReads<'source, 'control>,
     types: &'loan EncodedTypeTable<'source>,
     wire: Vec<wire::RelationDefinition>,
     indices: BindingIndex,
@@ -671,7 +671,7 @@ impl<'loan, 'source, 'control> EncodedRelations<'loan, 'source, 'control> {
     pub fn source_count(&self) -> usize {
         self.inputs.len()
     }
-    pub fn reads(&self) -> &EncodedProviderReads<'source, 'control> {
+    pub fn reads(&self) -> &EncodedConnectorReads<'source, 'control> {
         self.reads
     }
     pub fn types(&self) -> &EncodedTypeTable<'source> {
@@ -771,7 +771,7 @@ impl<'loan, 'source, 'control> EncodedRelations<'loan, 'source, 'control> {
 }
 pub struct DecodedRelations<'loan, 'wire, 'control> {
     wire: &'wire [wire::RelationDefinition],
-    reads: &'loan DecodedProviderReads<'wire, 'control>,
+    reads: &'loan DecodedConnectorReads<'wire, 'control>,
     types: &'loan DecodedTypeTable,
     relations: Vec<p::Relation>,
     indices: BindingIndex,
@@ -788,7 +788,7 @@ impl<'loan, 'wire, 'control> DecodedRelations<'loan, 'wire, 'control> {
     pub fn source_count(&self) -> usize {
         self.wire.len()
     }
-    pub fn reads(&self) -> &DecodedProviderReads<'wire, 'control> {
+    pub fn reads(&self) -> &DecodedConnectorReads<'wire, 'control> {
         self.reads
     }
     pub fn types(&self) -> &DecodedTypeTable {
@@ -962,7 +962,7 @@ fn check_control(
 /// original union once. Allocation/host execution admission remains external.
 pub fn encode_relations_in<'loan, 'source, 'control>(
     inputs: &'loan [RelationSource<'source>],
-    reads: &'loan EncodedProviderReads<'source, 'control>,
+    reads: &'loan EncodedConnectorReads<'source, 'control>,
     types: &'loan EncodedTypeTable<'source>,
     source: usize,
     limits: impl Into<Option<RelationProjectionLimits>>,
@@ -976,10 +976,10 @@ pub fn encode_relations_in<'loan, 'source, 'control>(
     encode_core(inputs, reads, types, source, limits, Some(admit), work)
 }
 /// Receiving uses the same mapper and checked namespaces, without a private
-/// entry/footer, guessed provider facts, or reconstruction of type authority.
+/// entry/footer, guessed connector facts, or reconstruction of type authority.
 pub fn decode_relations_in<'loan, 'wire, 'control>(
     definitions: &'wire [wire::RelationDefinition],
-    reads: &'loan DecodedProviderReads<'wire, 'control>,
+    reads: &'loan DecodedConnectorReads<'wire, 'control>,
     types: &'loan DecodedTypeTable,
     source: usize,
     limits: impl Into<Option<RelationProjectionLimits>>,
@@ -994,7 +994,7 @@ pub fn decode_relations_in<'loan, 'wire, 'control>(
 }
 pub fn encode_relations<'loan, 'source, 'control>(
     inputs: &'loan [RelationSource<'source>],
-    reads: &'loan EncodedProviderReads<'source, 'control>,
+    reads: &'loan EncodedConnectorReads<'source, 'control>,
     types: &'loan EncodedTypeTable<'source>,
     source: usize,
     limits: impl Into<Option<RelationProjectionLimits>>,
@@ -1006,7 +1006,7 @@ pub fn encode_relations<'loan, 'source, 'control>(
 }
 fn encode_core<'loan, 'source, 'control, 'admit>(
     inputs: &'loan [RelationSource<'source>],
-    reads: &'loan EncodedProviderReads<'source, 'control>,
+    reads: &'loan EncodedConnectorReads<'source, 'control>,
     types: &'loan EncodedTypeTable<'source>,
     source: usize,
     l: Option<RelationProjectionLimits>,
@@ -1240,7 +1240,7 @@ fn encode_core<'loan, 'source, 'control, 'admit>(
 }
 pub fn decode_relations<'loan, 'wire, 'control>(
     defs: &'wire [wire::RelationDefinition],
-    reads: &'loan DecodedProviderReads<'wire, 'control>,
+    reads: &'loan DecodedConnectorReads<'wire, 'control>,
     types: &'loan DecodedTypeTable,
     source: usize,
     limits: impl Into<Option<RelationProjectionLimits>>,
@@ -1252,7 +1252,7 @@ pub fn decode_relations<'loan, 'wire, 'control>(
 }
 fn preflight_decode_observed<'admit>(
     defs: &[wire::RelationDefinition],
-    reads: &DecodedProviderReads<'_, '_>,
+    reads: &DecodedConnectorReads<'_, '_>,
     types: &DecodedTypeTable,
     source: usize,
     l: Option<RelationProjectionLimits>,
@@ -1411,7 +1411,7 @@ fn preflight_decode_observed<'admit>(
 }
 fn decode_core<'loan, 'wire, 'control, 'admit>(
     defs: &'wire [wire::RelationDefinition],
-    reads: &'loan DecodedProviderReads<'wire, 'control>,
+    reads: &'loan DecodedConnectorReads<'wire, 'control>,
     types: &'loan DecodedTypeTable,
     source: usize,
     l: Option<RelationProjectionLimits>,
@@ -1442,7 +1442,7 @@ fn decode_core<'loan, 'wire, 'control, 'admit>(
                 w,
             )?;
             w.flush()?;
-            let column = p::ProviderColumnReference {
+            let column = p::ConnectorColumnReference {
                 column_payload: column.clone(),
             };
             w.flush()?;

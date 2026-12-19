@@ -1639,8 +1639,8 @@ fn step_join_operators(spec: Spec, left_rows: &[Row], right_rows: &[Row]) -> Ste
     use crate::exec::operators::hashjoin::{
         JoinParticipants,
         compiled_hash_join::{
-            CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
-            CompiledJoinInputSinkFactory, CompiledJoinProbeProcessorFactory,
+            CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
+            JoinInputSinkOperatorFactory, JoinProbeOperatorFactory,
         },
     };
     use crate::exec::pipeline::operator_factory::OperatorFactory;
@@ -1689,11 +1689,10 @@ fn step_join_operators(spec: Spec, left_rows: &[Row], right_rows: &[Row]) -> Ste
             None,
         )
     });
-    let probe =
-        CompiledJoinProbeProcessorFactory::new(declaration.clone(), error.clone()).create(1, 0);
+    let probe = JoinProbeOperatorFactory::new(declaration.clone(), error.clone()).create(1, 0);
     let build =
-        CompiledJoinInputSinkFactory::new(declaration.clone(), error.clone(), None).create(1, 0);
-    let finalize = CompiledJoinFinalizeSourceFactory::new(declaration, error.clone()).create(1, 0);
+        JoinInputSinkOperatorFactory::new(declaration.clone(), error.clone(), None).create(1, 0);
+    let finalize = JoinFinalizeSourceOperatorFactory::new(declaration, error.clone()).create(1, 0);
     (program, probe, build, finalize, input, error)
 }
 
@@ -2380,7 +2379,7 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
     use crate::exec::operators::hashjoin::{
         JoinParticipants,
         compiled_hash_join::{
-            CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
+            CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
             frame_fixture_inputs,
         },
     };
@@ -2425,7 +2424,7 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
         Arc::clone(&error),
     );
     let factory =
-        CompiledJoinFinalizeSourceFactory::new(Arc::clone(&declaration), Arc::clone(&error));
+        JoinFinalizeSourceOperatorFactory::new(Arc::clone(&declaration), Arc::clone(&error));
     assert!(factory.bind_pipeline_dop(2).is_err());
     let mut operators: Vec<_> = (0..3).map(|id| factory.create(3, id)).collect();
     let profiles = (0..3)
@@ -2558,7 +2557,7 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
             .add_child(profile.operator.clone());
     }
     let projection =
-        crate::runtime::operator_statistics::project_operator_statistics(&task_profile.to_tree());
+        crate::runtime::operator_stats::project_operator_stats(&task_profile.to_tree());
     let [statistics] = projection.statistics() else {
         panic!("original task projection must merge copies of the same F operator");
     };
@@ -2597,7 +2596,7 @@ fn b3_finalize_source_distinguishes_normal_demand_exit_from_original_failure() {
     use crate::exec::operators::hashjoin::{
         JoinParticipants,
         compiled_hash_join::{
-            CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
+            CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
             frame_fixture_inputs,
         },
     };
@@ -2643,7 +2642,7 @@ fn b3_finalize_source_distinguishes_normal_demand_exit_from_original_failure() {
             Arc::clone(&error),
         );
         let factory =
-            CompiledJoinFinalizeSourceFactory::new(Arc::clone(&declaration), Arc::clone(&error));
+            JoinFinalizeSourceOperatorFactory::new(Arc::clone(&declaration), Arc::clone(&error));
         let mut operator = factory.create(3, 0);
 
         operator.set_construction_factory(Arc::clone(&construction));
@@ -2707,8 +2706,8 @@ fn b3_input_sinks_seal_each_real_e_and_leave_construction_to_finalize_sources() 
     use crate::exec::operators::hashjoin::{
         JoinParticipants,
         compiled_hash_join::{
-            CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
-            CompiledJoinInputSinkFactory, frame_fixture_chunks,
+            CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
+            JoinInputSinkOperatorFactory, frame_fixture_chunks,
         },
     };
     use crate::exec::pipeline::{
@@ -2773,13 +2772,13 @@ fn b3_input_sinks_seal_each_real_e_and_leave_construction_to_finalize_sources() 
                 Arc::clone(&tracker),
                 Arc::clone(&error),
             );
-            let inputs = CompiledJoinInputSinkFactory::new(
+            let inputs = JoinInputSinkOperatorFactory::new(
                 Arc::clone(&declaration),
                 Arc::clone(&error),
                 None,
             );
             assert!(inputs.bind_pipeline_dop(1).is_err());
-            let finalize = CompiledJoinFinalizeSourceFactory::new(
+            let finalize = JoinFinalizeSourceOperatorFactory::new(
                 Arc::clone(&declaration),
                 Arc::clone(&error),
             );
@@ -2878,8 +2877,8 @@ fn b3_input_and_finalize_operators_preserve_the_first_prepare_refusal() {
     use crate::exec::operators::hashjoin::{
         JoinParticipants,
         compiled_hash_join::{
-            CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
-            CompiledJoinInputSinkFactory, frame_fixture_chunks,
+            CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
+            JoinInputSinkOperatorFactory, frame_fixture_chunks,
         },
     };
     use crate::exec::pipeline::{
@@ -2917,10 +2916,10 @@ fn b3_input_and_finalize_operators_preserve_the_first_prepare_refusal() {
                 .unwrap()
                 .remove(0);
             let mut operator = if source {
-                CompiledJoinFinalizeSourceFactory::new(Arc::clone(&declaration), Arc::clone(&error))
+                JoinFinalizeSourceOperatorFactory::new(Arc::clone(&declaration), Arc::clone(&error))
                     .create(1, 0)
             } else {
-                CompiledJoinInputSinkFactory::new(
+                JoinInputSinkOperatorFactory::new(
                     Arc::clone(&declaration),
                     Arc::clone(&error),
                     None,
@@ -2967,8 +2966,8 @@ fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
             hashjoin::{
                 JoinPairRow, JoinParticipants, ProjectedJoinGather,
                 compiled_hash_join::{
-                    CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
-                    CompiledJoinInputSinkFactory, frame_fixture_chunks,
+                    CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
+                    JoinInputSinkOperatorFactory, frame_fixture_chunks,
                 },
             },
         },
@@ -3004,9 +3003,9 @@ fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
         Arc::clone(&error),
     );
     let inputs =
-        CompiledJoinInputSinkFactory::new(Arc::clone(&declaration), Arc::clone(&error), None);
+        JoinInputSinkOperatorFactory::new(Arc::clone(&declaration), Arc::clone(&error), None);
     let finalize =
-        CompiledJoinFinalizeSourceFactory::new(Arc::clone(&declaration), Arc::clone(&error));
+        JoinFinalizeSourceOperatorFactory::new(Arc::clone(&declaration), Arc::clone(&error));
     let mut sources: Vec<_> = (0..3).map(|id| finalize.create(3, id)).collect();
     let mut sinks: Vec<_> = (0..2).map(|id| inputs.create(2, id)).collect();
     for operator in sources.iter_mut().chain(sinks.iter_mut()) {

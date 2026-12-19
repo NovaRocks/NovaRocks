@@ -20,8 +20,8 @@ use super::super::*;
 use crate::iceberg::spec::{DataContentType, DataFile, DataFileBuilder, Datum};
 use crate::typed_read::{IcebergReadSplit, IcebergRuntimeRelation};
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadConstraint, ConnectorReadDynamicFilterSnapshot, ConnectorReadSplitOpenRequest,
-    ConnectorReadSplitSource, SplitEnumeration, adapter::ReadRuntimeAdapter,
+    ConnectorReadConstraint, ConnectorReadDynamicFilterSnapshot, ConnectorSplitOpenRequest,
+    ConnectorSplitSource, SplitEnumeration, adapter::ReadRuntimeAdapter,
 };
 use novarocks_connector_types::{Bound, ConnectorValue, Domain, Range, ValueSet};
 
@@ -97,7 +97,7 @@ impl Selection {
         session: ConnectorSession,
         table: &IcebergTableHandle,
     ) -> (
-        ConnectorReadSplitOpenRequest,
+        ConnectorSplitOpenRequest,
         ConnectorReadDynamicFilterSnapshot,
     ) {
         use Bound::{Inclusive, Unbounded};
@@ -148,7 +148,7 @@ impl Selection {
                 ConnectorReadDynamicFilterSnapshot::all_complete(),
             )
         };
-        let request = ConnectorReadSplitOpenRequest::new(
+        let request = ConnectorSplitOpenRequest::new(
             session,
             adapter.wrap_table(IcebergRuntimeRelation::Table(table)),
             vec![Assignment::try_new("id", id, ConnectorValueType::BigInt).unwrap()],
@@ -168,7 +168,7 @@ impl Selection {
     pub(crate) fn check(
         self,
         adapter: &ReadRuntimeAdapter<IcebergTypedBoundary>,
-        source: &mut dyn ConnectorReadSplitSource,
+        source: &mut dyn ConnectorSplitSource,
         filter: &ConnectorReadDynamicFilterSnapshot,
         location: &str,
         snapshot: i64,
@@ -221,8 +221,12 @@ impl Selection {
         assert_eq!(actual, expected, "{self:?}");
         let mut ledger = SplitPruningLedger::default();
         for &(file, basis) in removed {
-            crate::typed_read::split_source::record_pruned_path(&mut ledger, basis, &path(file))
-                .unwrap();
+            crate::typed_read::split_enumerator::record_pruned_path(
+                &mut ledger,
+                basis,
+                &path(file),
+            )
+            .unwrap();
         }
         assert_eq!(
             receipt.entries().collect::<Vec<_>>(),

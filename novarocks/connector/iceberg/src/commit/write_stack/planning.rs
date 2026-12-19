@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-private logical target planning.
+//! Connector-private logical target planning.
 //!
 //! Every Iceberg write flavor is expressed as a small, dense set of logical
 //! write targets. The neutral write stack sees only ordinals and input shapes;
-//! the cohort and route vocabulary the provider uses internally never crosses
+//! the cohort and route vocabulary the connector uses internally never crosses
 //! that boundary.
 
 use novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose;
@@ -301,7 +301,7 @@ pub fn plan_branch_session(
     }
     // Routing is a property of the whole session: a partially routed session
     // gives SQL somewhere to send some rows and nowhere to send the rest. The
-    // neutral session refuses it too, but refusing here keeps the provider from
+    // neutral session refuses it too, but refusing here keeps the connector from
     // building handles for a plan that can never be sealed.
     let routed = input
         .branches

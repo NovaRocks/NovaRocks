@@ -17,9 +17,8 @@
 
 use super::*;
 use crate::{
-    CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-    WRITE_FIELD_ALLOCATION_CHARGE,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader, ConnectorName,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, WRITE_FIELD_ALLOCATION_CHARGE,
 };
 use arrow_schema::{DataType, Field, Fields, UnionFields, UnionMode};
 use std::{collections::HashMap, sync::Mutex};
@@ -44,18 +43,15 @@ impl PureCompileControl for Control {
     }
 }
 fn envelope() -> (ConnectorWriteBinding, ConnectorEncodedPayload) {
-    let instance = ConnectorInstanceId::try_from_canonical("lake").unwrap();
-    let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([7; 32]));
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
-    let binding = ConnectorWriteBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
-        },
-        catalog.clone(),
+    let selected_catalog_name = CatalogName::try_from_canonical("lake").unwrap();
+    let catalog = CatalogHandle::new(
+        selected_catalog_name.clone(),
+        CatalogVersion::from_bytes([7; 32]),
     );
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let payload = ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
+        ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
         bytes::Bytes::from(vec![42; 777]),
     );
     (binding, payload)
@@ -71,7 +67,7 @@ fn construct(
     control: &Control,
 ) -> (ConnectorWriteRecipeDraft, WriterOwnedResourceFacts) {
     let (binding, payload) = envelope();
-    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation).unwrap();
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation).unwrap();
     let mut facts = WriterOwnedResourceFacts::default();
     let output = ConnectorWriteRecipeDraft::try_new_observed(
         &binding,
@@ -194,7 +190,8 @@ fn numeric_known_request_refusal_precedes_late_control() {
         stop: Some((1, CompileControlError::Cancelled)),
         ..Default::default()
     };
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+    let mut work =
+        CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
     let (binding, payload) = envelope();
     let input = ConnectorWriteInputShape::Data {
         fields: vec![field(1, DataType::Int64)],
@@ -215,7 +212,7 @@ fn numeric_known_request_refusal_precedes_late_control() {
     );
     assert!(matches!(
         result,
-        Err(PureProviderCompileError::Control(
+        Err(PureConnectorCompileError::Control(
             CompileControlError::ResourceExhausted
         ))
     ));
@@ -231,7 +228,8 @@ fn every_constructor_checkpoint_preserves_all_three_control_causes_without_a_tai
     };
     let control = Control::default();
     let (binding, payload) = envelope();
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+    let mut work =
+        CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
     ConnectorWriteRecipeDraft::try_new_observed(
         &binding,
         &payload,
@@ -253,7 +251,7 @@ fn every_constructor_checkpoint_preserves_all_three_control_causes_without_a_tai
                 ..Default::default()
             };
             let mut work =
-                CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+                CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
             let result = ConnectorWriteRecipeDraft::try_new_observed(
                 &binding,
                 &payload,
@@ -263,7 +261,7 @@ fn every_constructor_checkpoint_preserves_all_three_control_causes_without_a_tai
                 &mut work,
             );
             assert!(
-                matches!(result, Err(PureProviderCompileError::Control(error)) if error == cause),
+                matches!(result, Err(PureConnectorCompileError::Control(error)) if error == cause),
                 "index {index}"
             );
             assert_eq!(control.trace.lock().unwrap().len(), index + 1);
@@ -271,10 +269,11 @@ fn every_constructor_checkpoint_preserves_all_three_control_causes_without_a_tai
     }
 }
 #[test]
-fn original_contract_errors_remain_provider_errors_with_caller_owned_footer() {
+fn original_contract_errors_remain_connector_errors_with_caller_owned_footer() {
     let (binding, payload) = envelope();
     let control = Control::default();
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+    let mut work =
+        CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
     let input = ConnectorWriteInputShape::Data {
         fields: vec![field(1, DataType::Int64), field(1, DataType::Utf8)],
     };
@@ -287,7 +286,7 @@ fn original_contract_errors_remain_provider_errors_with_caller_owned_footer() {
         &mut work,
     )
     .unwrap_err();
-    let PureProviderCompileError::Provider(error) = failure else {
+    let PureConnectorCompileError::Connector(error) = failure else {
         panic!()
     };
     assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
@@ -326,7 +325,8 @@ fn public_union_identity_gate_and_original_valid_child_copy_remain_distinct() {
         ConnectorWriteRecipeDraft::try_new(binding.clone(), payload.clone(), input.clone())
             .unwrap();
     let control = Control::default();
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+    let mut work =
+        CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
     let mut facts = WriterOwnedResourceFacts::default();
     let actual = ConnectorWriteRecipeDraft::try_new_observed(
         &binding,
@@ -389,7 +389,8 @@ fn source_invoice_understatement_is_not_a_control_text_classifier() {
         fields: vec![field(1, DataType::Int64)],
     };
     let control = Control::default();
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+    let mut work =
+        CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
     let failure = ConnectorWriteRecipeDraft::try_new_observed(
         &binding,
         &payload,
@@ -399,7 +400,7 @@ fn source_invoice_understatement_is_not_a_control_text_classifier() {
         &mut work,
     )
     .unwrap_err();
-    let PureProviderCompileError::Provider(error) = failure else {
+    let PureConnectorCompileError::Connector(error) = failure else {
         panic!()
     };
     assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
@@ -418,7 +419,8 @@ fn coexistence_overflow_is_typed_resource_before_any_late_checkpoint() {
         stop: Some((1, CompileControlError::DeadlineExceeded)),
         ..Default::default()
     };
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+    let mut work =
+        CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
     let failure = ConnectorWriteRecipeDraft::try_new_observed(
         &binding,
         &payload,
@@ -430,12 +432,12 @@ fn coexistence_overflow_is_typed_resource_before_any_late_checkpoint() {
     .unwrap_err();
     assert!(matches!(
         failure,
-        PureProviderCompileError::Control(CompileControlError::ResourceExhausted)
+        PureConnectorCompileError::Control(CompileControlError::ResourceExhausted)
     ));
     assert_eq!(*control.trace.lock().unwrap(), vec![0]);
 }
 #[test]
-fn original_writer_law_resource_error_stays_ordinary_provider_error() {
+fn original_writer_law_resource_error_stays_ordinary_connector_error() {
     let (binding, payload) = envelope();
     let payload = ConnectorEncodedPayload::new(
         payload.header().clone(),
@@ -448,7 +450,8 @@ fn original_writer_law_resource_error_stays_ordinary_provider_error() {
         ConnectorWriteRecipeDraft::try_new(binding.clone(), payload.clone(), input.clone())
             .unwrap_err();
     let control = Control::default();
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+    let mut work =
+        CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
     let failure = ConnectorWriteRecipeDraft::try_new_observed(
         &binding,
         &payload,
@@ -458,7 +461,7 @@ fn original_writer_law_resource_error_stays_ordinary_provider_error() {
         &mut work,
     )
     .unwrap_err();
-    let PureProviderCompileError::Provider(error) = failure else {
+    let PureConnectorCompileError::Connector(error) = failure else {
         panic!()
     };
     assert_eq!(error, expected);
@@ -468,7 +471,7 @@ fn original_writer_law_resource_error_stays_ordinary_provider_error() {
 fn before_field_and_type_events_precede_original_work_and_partial_charges() {
     let input = Field::new("valid", DataType::Int64, false);
     let mut charged = 0;
-    let failure = validate_write_field_schema_events::<PureProviderCompileError<ConnectorError>>(
+    let failure = validate_write_field_schema_events::<PureConnectorCompileError<ConnectorError>>(
         &input,
         1,
         &mut charged,
@@ -480,12 +483,12 @@ fn before_field_and_type_events_precede_original_work_and_partial_charges() {
     .unwrap_err();
     assert!(matches!(
         failure,
-        PureProviderCompileError::Control(CompileControlError::Cancelled)
+        PureConnectorCompileError::Control(CompileControlError::Cancelled)
     ));
     assert_eq!(charged, 0);
     let mut charged = 0;
     let mut completed = 0;
-    let failure = validate_write_field_schema_events::<PureProviderCompileError<ConnectorError>>(
+    let failure = validate_write_field_schema_events::<PureConnectorCompileError<ConnectorError>>(
         &input,
         1,
         &mut charged,
@@ -501,7 +504,7 @@ fn before_field_and_type_events_precede_original_work_and_partial_charges() {
     .unwrap_err();
     assert!(matches!(
         failure,
-        PureProviderCompileError::Control(CompileControlError::DeadlineExceeded)
+        PureConnectorCompileError::Control(CompileControlError::DeadlineExceeded)
     ));
     assert_eq!(charged, WRITE_FIELD_ALLOCATION_CHARGE + "valid".len());
     assert_eq!(completed, 1);
@@ -519,7 +522,7 @@ fn captured_actual_reserve_refusal_keeps_resource_before_every_late_cause() {
             ..Default::default()
         };
         let mut work =
-            CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+            CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
         let mut admit = |_: &WriterOwnedResourceFacts| Ok(());
         let mut context = ObservedCopy::new(1024 * 1024, &mut admit, &mut work).unwrap();
         // This executes the actual std fallible reserve and captures its
@@ -529,7 +532,7 @@ fn captured_actual_reserve_refusal_keeps_resource_before_every_late_cause() {
         let failure = context.reserve_exit(reservation).unwrap_err();
         assert!(matches!(
             failure,
-            PureProviderCompileError::Control(CompileControlError::ResourceExhausted)
+            PureConnectorCompileError::Control(CompileControlError::ResourceExhausted)
         ));
         assert_eq!(*control.trace.lock().unwrap(), vec![0]);
     }

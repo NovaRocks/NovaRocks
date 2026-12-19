@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Explicit provider property declarations, frozen once into source field IDs.
+//! Explicit connector property declarations, frozen once into source field IDs.
 //! This owner never reads Arrow annotations or derives a domain from bytes.
 
 use crate::iceberg::spec::{PrimitiveType, Schema, TableMetadata, Type};
@@ -117,6 +117,9 @@ impl TableNominalDocument {
     ) -> Result<Self, E> {
         use crate::scalar_integer_domain::CheckPoint as C;
         let entries = decode_properties(metadata.properties(), check)?;
+        if entries.is_empty() {
+            return Ok(Self::default());
+        }
         let mut active = BTreeMap::new();
         for (id, domain) in entries {
             check(C::HistoryDomain)?;
@@ -285,7 +288,7 @@ pub(crate) fn validate_frozen_schema(
     Ok(())
 }
 
-/// This versioned provider namespace cannot be set by property mutations.
+/// This versioned connector namespace cannot be set by property mutations.
 pub(crate) fn reserved_property(key: &str) -> bool {
     key.starts_with(VERSIONED_PREFIX)
 }
@@ -674,7 +677,7 @@ fn project_field(
         });
     if let Some(domain) = explicit {
         // The logical domain may support several carriers elsewhere. This
-        // provider's SQL read declaration owns one exact storage projection.
+        // connector's SQL read declaration owns one exact storage projection.
         let expected = match domain {
             NominalSourceDomain::Hll | NominalSourceDomain::Bitmap => DataType::Binary,
         };
@@ -704,49 +707,7 @@ fn project_field(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::iceberg::spec::NestedField;
-    use std::sync::Arc;
-    #[test]
-    fn declarations_freeze_exact_ids_and_do_not_promote_equal_width_storage() {
-        let schema = Schema::builder()
-            .with_fields([
-                Arc::new(NestedField::optional(
-                    7,
-                    "h",
-                    Type::Primitive(PrimitiveType::Binary),
-                )),
-                Arc::new(NestedField::optional(
-                    8,
-                    "n",
-                    Type::Primitive(PrimitiveType::Fixed(16)),
-                )),
-            ])
-            .build()
-            .unwrap();
-        assert!(
-            from_properties(&schema, &HashMap::new())
-                .unwrap()
-                .is_empty()
-        );
-        let properties = HashMap::from([(
-            PROPERTY.into(),
-            encode(&BTreeMap::from([(7, NominalSourceDomain::Hll)])).unwrap(),
-        )]);
-        assert_eq!(
-            from_properties(&schema, &properties).unwrap(),
-            BTreeMap::from([(7, NominalSourceDomain::Hll),])
-        );
-        let invalid = HashMap::from([(
-            PROPERTY.into(),
-            encode(&BTreeMap::from([(8, NominalSourceDomain::Bitmap)])).unwrap(),
-        )]);
-        let error = from_properties(&schema, &invalid).unwrap_err();
-        assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
-        assert!(error.message().contains("8"));
-    }
-}
+mod tests;
 
 #[cfg(test)]
 #[path = "nominal_declaration/recursive_tests.rs"]

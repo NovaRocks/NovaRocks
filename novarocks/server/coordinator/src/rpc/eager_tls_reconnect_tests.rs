@@ -300,7 +300,7 @@ async fn actual_fe_eager_cache_reconnects_same_slot_into_withheld_tls() {
         && let Some(failure) = error.downcast_ref::<BracketFailure>()
     {
         // Static reason and fixed public counters only; never format an
-        // arbitrary original transport/TLS/provider cause.
+        // arbitrary original transport/TLS/connector cause.
         eprintln!(
             "bracket refusal: {} actual={:?}",
             failure.reason, failure.actual

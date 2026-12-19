@@ -201,7 +201,7 @@ fn open_original(
             // This producer component explicitly takes the original channel's
             // retention responsibility. The Task stays in held preparation;
             // this channel-local handoff does not publish Installed.
-            session.channel().mark_participation_owned().unwrap();
+            session.channel().mark_node_execution_owned().unwrap();
             (session, preparation.runtime_control())
         });
     original_node.retain_root_for_teardown(Arc::clone(session.channel()));
@@ -215,7 +215,7 @@ impl Drop for Fixture {
         self.session
             .abort(ResultAbort::Cancelled("component fixture closed".into()));
         self.channel
-            .close(RootRetentionClose::ParticipationReleased);
+            .close(RootRetentionClose::NodeExecutionReleased);
         self.pool
             .shutdown()
             .expect("original component pool joined");
@@ -487,7 +487,7 @@ async fn client_dictionary_repeated_occurrences_and_null_have_independent_exact_
         );
     };
     fixture.session.finish_input().unwrap();
-    wait_until(|| fixture.session.producer_state() == RootProducerState::ParticipationHeld).await;
+    wait_until(|| fixture.session.producer_state() == RootProducerState::NodeExecutionHeld).await;
     await_whole_exit(&fixture.session).await;
     assert_eq!(fixture.channel.snapshot().consumed_through, 0);
     assert_eq!(fixture.channel.snapshot().offered_through, 0);
@@ -588,7 +588,7 @@ async fn count_only_accepts_decimal256_without_client_cell_rendering() {
         );
     };
     fixture.session.finish_input().unwrap();
-    wait_until(|| fixture.session.producer_state() == RootProducerState::ParticipationHeld).await;
+    wait_until(|| fixture.session.producer_state() == RootProducerState::NodeExecutionHeld).await;
     await_whole_exit(&fixture.session).await;
     assert_eq!(fixture.channel.snapshot().data_positions, 0);
     assert_eq!(fixture.channel.snapshot().produced_through, 1);
@@ -689,7 +689,7 @@ async fn one_original_input_position_and_same_task_foreign_issuer_are_distinct()
     assert!(next.generation() > generation);
     drop(next);
     fixture.session.finish_input().unwrap();
-    wait_until(|| fixture.session.producer_state() == RootProducerState::ParticipationHeld).await;
+    wait_until(|| fixture.session.producer_state() == RootProducerState::NodeExecutionHeld).await;
     shutdown(&fixture.pool).await;
 }
 
@@ -733,7 +733,7 @@ async fn tiny_complete_batches_flush_before_finish_and_before_next_input() {
     wait_until(|| fixture.channel.snapshot().produced_through == 2).await;
     assert_eq!(fixture.channel.snapshot().data_positions, 2);
     fixture.session.finish_input().unwrap();
-    wait_until(|| fixture.session.producer_state() == RootProducerState::ParticipationHeld).await;
+    wait_until(|| fixture.session.producer_state() == RootProducerState::NodeExecutionHeld).await;
     await_whole_exit(&fixture.session).await;
     let second = read(&fixture.channel, Some(2), 0).await;
     assert_eq!(body(&second), [5, 0, 0, 0, b'[', b'"', b'b', b'"', b']']);
@@ -762,7 +762,7 @@ async fn client_single_row_has_an_exact_one_byte_continuation_before_end() {
         );
     };
     fixture.session.finish_input().unwrap();
-    wait_until(|| fixture.session.producer_state() == RootProducerState::ParticipationHeld).await;
+    wait_until(|| fixture.session.producer_state() == RootProducerState::NodeExecutionHeld).await;
     await_whole_exit(&fixture.session).await;
     let profile = ClientRowProfile::try_new(
         RootProfileV1::SEGMENT_BYTES,
@@ -809,7 +809,7 @@ async fn empty_finish_has_end_without_a_prior_input_or_data_item() {
     for output in [client(1), FrozenRootOutput::CountOnly] {
         let fixture = Fixture::new(output);
         fixture.session.finish_input().unwrap();
-        wait_until(|| fixture.session.producer_state() == RootProducerState::ParticipationHeld)
+        wait_until(|| fixture.session.producer_state() == RootProducerState::NodeExecutionHeld)
             .await;
         await_whole_exit(&fixture.session).await;
         assert!(fixture.session.try_acquire_input().is_err());
@@ -938,7 +938,7 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
         } else {
             assert_eq!(
                 fixture.session.producer_state(),
-                RootProducerState::ParticipationHeld
+                RootProducerState::NodeExecutionHeld
             );
             // Even the 2 MiB scratch-window case can publish a 1 MiB segment:
             // idle capacity does not occupy query memory.
@@ -959,7 +959,7 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
             drop(ack);
             fixture
                 .channel
-                .close(RootRetentionClose::ParticipationReleased);
+                .close(RootRetentionClose::NodeExecutionReleased);
             let late = read(&fixture.channel, None, 2).await;
             assert_eq!(late.reply().accepted_consumed, 1);
             drop(late);
@@ -1287,7 +1287,7 @@ async fn pool_shutdown_drains_an_active_blocked_session_without_consumer_ack() {
     );
     fixture
         .channel
-        .close(RootRetentionClose::ParticipationReleased);
+        .close(RootRetentionClose::NodeExecutionReleased);
 }
 
 #[tokio::test]
@@ -1412,7 +1412,7 @@ async fn count_only_panicking_issuer_observer_keeps_unknown_after_cpu_and_grant_
 async fn cancel_after_a_normal_end_keeps_the_completed_terminal() {
     let fixture = Fixture::new(client(1));
     fixture.session.finish_input().unwrap();
-    wait_until(|| fixture.session.producer_state() == RootProducerState::ParticipationHeld).await;
+    wait_until(|| fixture.session.producer_state() == RootProducerState::NodeExecutionHeld).await;
     await_whole_exit(&fixture.session).await;
     // A pool shutdown can still reach a job whose slot it has not yet
     // removed; cancelling a completed producer must not rewrite its End.
@@ -1421,14 +1421,14 @@ async fn cancel_after_a_normal_end_keeps_the_completed_terminal() {
         .abort(ResultAbort::Cancelled("late shutdown cancel".into()));
     assert_eq!(
         fixture.session.producer_state(),
-        RootProducerState::ParticipationHeld
+        RootProducerState::NodeExecutionHeld
     );
     assert_end(&read(&fixture.channel, Some(1), 0).await, 1, 0);
     shutdown(&fixture.pool).await;
 }
 
 #[tokio::test]
-async fn encoder_handoff_notification_panic_keeps_participation_held_and_channel_metadata_unknown()
+async fn encoder_handoff_notification_panic_keeps_node_execution_held_and_channel_metadata_unknown()
 {
     if !crate::root_unknown_test::enter() {
         return;
@@ -1449,11 +1449,11 @@ async fn encoder_handoff_notification_panic_keeps_participation_held_and_channel
         .writable_observable()
         .subscribe(Arc::new(move || {
             if let Some(channel) = channel.upgrade()
-                && channel.producer_state() == RootProducerState::ParticipationHeld
+                && channel.producer_state() == RootProducerState::NodeExecutionHeld
                 && !observed.swap(true, Ordering::SeqCst)
             {
                 // End has been published and the real producer guard has
-                // handed off to its participation. This notification still precedes
+                // handed off to its node execution. This notification still precedes
                 // whole-pool-job proof. The channel's original finite metadata
                 // owner catches it without invalidating the CPU job's exit.
                 panic!("injected one-time completed producer exit notification failure");
@@ -1464,7 +1464,7 @@ async fn encoder_handoff_notification_panic_keeps_participation_held_and_channel
     shutdown_with_channel_metadata_unknown(&fixture, metadata_before_fault).await;
     assert_eq!(
         fixture.session.producer_state(),
-        RootProducerState::ParticipationHeld
+        RootProducerState::NodeExecutionHeld
     );
     assert_eq!(fixture.channel.snapshot().data_positions, 0);
     assert_eq!(fixture.channel.snapshot().consumed_through, 0);
@@ -1557,7 +1557,7 @@ async fn writable_snapshot_retains_fixed_metadata_after_last_session_arc_exits()
         weak_session.upgrade().is_none(),
         "the notification snapshot must not pin the Session itself"
     );
-    channel.close(RootRetentionClose::ParticipationAborted);
+    channel.close(RootRetentionClose::NodeExecutionAborted);
     original_node.release_body();
     let owners = wait_until(|| channel.physical_idle());
     tokio::pin!(owners);
@@ -2059,7 +2059,7 @@ async fn write_commit_records_cross_inputs_and_end_after_their_summary() {
         );
     };
     fixture.session.finish_input().unwrap();
-    wait_until(|| fixture.session.producer_state() == RootProducerState::ParticipationHeld).await;
+    wait_until(|| fixture.session.producer_state() == RootProducerState::NodeExecutionHeld).await;
     let mut bytes = Vec::new();
     let mut sequence = 1;
     let rows = loop {
@@ -2175,7 +2175,7 @@ async fn every_internal_domain_opens() {
         let channel = session.channel().clone();
         session.abort(ResultAbort::Cancelled(String::new()));
         drop(session);
-        channel.close(RootRetentionClose::ParticipationReleased);
+        channel.close(RootRetentionClose::NodeExecutionReleased);
         drop(channel);
         drop(_control);
         drop(original_node);

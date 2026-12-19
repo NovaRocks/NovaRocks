@@ -19,7 +19,7 @@
 //! under the proposal handoff lock; this host custodian moves only neutral
 //! inputs to the common runtime. It never runs callbacks or source disposal.
 
-use super::actors::{ParticipationMessage, WorkerActor, WorkerMessage};
+use super::actors::{NodeExecutionMessage, WorkerActor, WorkerMessage};
 use super::causal_input::CausalInputCustody;
 use super::failure::ScopePublicationsDrained;
 use super::loading::LoaderCustody;
@@ -56,7 +56,7 @@ use novarocks_execution_types::{
     failure::{FailureClass, FailureFact},
 };
 use novarocks_worker_decisions::{
-    participation::{ParticipationInput, TaskCloseIntent},
+    node_execution::{NodeExecutionInput, TaskCloseIntent},
     proposal_summary::{CutError, CutId, ProposalSummary, SourceId},
 };
 use std::{
@@ -207,7 +207,7 @@ impl TaskCausalSender {
             .expect("the original unused causal author is revoked once");
         self.pending.pending();
     }
-    pub(crate) fn send_input(self, input: ParticipationInput) -> Result<(), ParticipationInput> {
+    pub(crate) fn send_input(self, input: NodeExecutionInput) -> Result<(), NodeExecutionInput> {
         let Some(ingress) = self.ingress() else {
             return Err(input);
         };
@@ -266,7 +266,7 @@ impl std::fmt::Debug for RpcAuthorReturned {
     }
 }
 pub(crate) struct RpcInputRefusal {
-    pub input: ParticipationInput,
+    pub input: NodeExecutionInput,
     pub returned: RpcAuthorReturned,
 }
 impl std::fmt::Debug for RpcInputRefusal {
@@ -281,7 +281,7 @@ impl RpcCausalSender {
     /// authority, getter and external delivery remain with the original owner.
     pub(crate) fn send_input(
         self,
-        input: ParticipationInput,
+        input: NodeExecutionInput,
     ) -> Result<RpcAuthorReturned, RpcInputRefusal> {
         let Self { sender, original } = self;
         let returned = RpcAuthorReturned { original };
@@ -393,9 +393,9 @@ impl Delivered {
 }
 struct CausalCutState {
     host_consumer_consumed: bool,
-    close_gate: Option<Arc<super::participation_close::ParticipationCloseGate>>,
+    close_gate: Option<Arc<super::node_execution_close::NodeExecutionCloseGate>>,
     // Actual admitted producer handle; public Scope numbers do not bind the
-    // financial owner of a Participation-targeted causal input.
+    // financial owner of a NodeExecution-targeted causal input.
     financial_scope: ScopeHandle,
     inputs: CausalInputObligation<WorkerActor>,
     delivered: Option<Delivered>,
@@ -426,7 +426,7 @@ mod rpc_tail;
 use rpc_tail::CausalCutEnv;
 pub(crate) use rpc_tail::{CausalRetirementBank, RpcCausalTail, RpcTailBinding};
 
-/// The caller has already paid for this Participation-local author and Source pair
+/// The caller has already paid for this NodeExecution-local author and Source pair
 /// from the original RPC position. Neither this metadata nor admission mints
 /// a Work, a request token, or a replacement source reservation.
 pub(crate) struct TaskCausalRequest<'a> {
@@ -446,7 +446,7 @@ impl TaskCausalInbox {
     ) -> Self {
         runtime
             .validate_registration(&registration)
-            .expect("the original Task Participation registration");
+            .expect("the original Task NodeExecution registration");
         let actor = registration.actor();
         Self {
             runtime,
@@ -584,7 +584,7 @@ impl TaskCausalInbox {
     pub(crate) fn bind_close_gate(
         &mut self,
         cut: CutId,
-        gate: Arc<super::participation_close::ParticipationCloseGate>,
+        gate: Arc<super::node_execution_close::NodeExecutionCloseGate>,
     ) -> Result<(), CausalError> {
         let cut_state = self
             .cuts
@@ -1046,7 +1046,7 @@ impl TaskCausalInbox {
         {
             // Its prefix is already sealed, so fence-caused proposals remain
             // behind this cut. Neither prefix nor close event is consumed
-            // before the original physical Participation admission fence returns.
+            // before the original physical NodeExecution admission fence returns.
             return Ok(None);
         }
         let input = match self.ingress.take_next_event(false) {
@@ -1067,11 +1067,11 @@ impl TaskCausalInbox {
         let prefix = if input.prefix.summary.is_empty() {
             None
         } else {
-            Some(WorkerMessage::Participation(
-                ParticipationMessage::Command {
+            Some(WorkerMessage::NodeExecution(
+                NodeExecutionMessage::Command {
                     work: input.work,
                     request: None,
-                    command: ParticipationInput::Summary {
+                    command: NodeExecutionInput::Summary {
                         task: self.task,
                         generation: local_key(self.generation.get()),
                         cut: Some(cut),
@@ -1083,31 +1083,31 @@ impl TaskCausalInbox {
         // Neutral diagnosis at the original transfer boundary. Never format
         // the owned event or any source/connector payload on this control turn.
         let event_kind = match &input.event {
-            ParticipationInput::LoadedTask { .. } => "loaded-task",
-            ParticipationInput::Loaded { .. } => "loaded",
-            ParticipationInput::Physical { .. } => "physical",
-            ParticipationInput::InstalledTask { .. } => "installed-task",
-            ParticipationInput::Running { .. } => "running",
-            ParticipationInput::ApplyTaskClose { .. } => "apply-task-close",
-            ParticipationInput::RootEndAcknowledged { .. } => "root-end-acknowledged",
-            ParticipationInput::Request(_) => "request",
+            NodeExecutionInput::LoadedTask { .. } => "loaded-task",
+            NodeExecutionInput::Loaded { .. } => "loaded",
+            NodeExecutionInput::Physical { .. } => "physical",
+            NodeExecutionInput::InstalledTask { .. } => "installed-task",
+            NodeExecutionInput::Running { .. } => "running",
+            NodeExecutionInput::ApplyTaskClose { .. } => "apply-task-close",
+            NodeExecutionInput::RootEndAcknowledged { .. } => "root-end-acknowledged",
+            NodeExecutionInput::Request(_) => "request",
             _ => "other-lifecycle",
         };
         let physical_fact = match &input.event {
-            ParticipationInput::Physical { fact, .. } => Some(*fact),
+            NodeExecutionInput::Physical { fact, .. } => Some(*fact),
             _ => None,
         };
         let original_work = input.work;
         // Both Release and Abort cross the Task's original close cut.
         // Its subsequent summaries must carry that same applied generation.
         let next_generation = match &input.event {
-            ParticipationInput::ApplyTaskClose { generation, .. } => Some(*generation),
+            NodeExecutionInput::ApplyTaskClose { generation, .. } => Some(*generation),
             _ => None,
         };
         // Both prepaid input positions were bound to this same actual
         // producer Work. Keep the physical fact/report association intact;
         // an exited producer is never replaced by a new or guessed live Work.
-        let event = WorkerMessage::Participation(ParticipationMessage::Command {
+        let event = WorkerMessage::NodeExecution(NodeExecutionMessage::Command {
             work: input.work,
             request: input.request,
             command: input.event,
@@ -1672,7 +1672,7 @@ impl TaskCausalInbox {
                 novarocks_control_runtime::exit_custody::ExitCustodyError::Runtime(error),
             )
         };
-        // The prefix pair can belong to an earlier R/Participation. Each original
+        // The prefix pair can belong to an earlier R/NodeExecution. Each original
         // Scope selects its own ledger; the current cut's payer is not a reap
         // authority for a numerically matching foreign Scope.
         let originals = self.ingress.pair_inventory(route)?;

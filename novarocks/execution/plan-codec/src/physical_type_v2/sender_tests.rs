@@ -85,18 +85,15 @@ fn strict_limits() -> TypeProjectionLimits {
     }
 }
 pub(super) fn draft(input: c::ConnectorWriteInputShape) -> c::ConnectorWriteRecipeDraft {
-    let instance = c::ConnectorInstanceId::try_from_canonical("lake").unwrap();
-    let catalog = c::CatalogHandle::new(instance.clone(), c::CatalogVersion::from_bytes([7; 32]));
-    let provider = c::ConnectorProviderId::parse("iceberg").unwrap();
-    let binding = c::ConnectorWriteBinding::new(
-        c::ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
-        },
-        catalog.clone(),
+    let selected_catalog_name = c::CatalogName::try_from_canonical("lake").unwrap();
+    let catalog = c::CatalogHandle::new(
+        selected_catalog_name.clone(),
+        c::CatalogVersion::from_bytes([7; 32]),
     );
+    let connector = c::ConnectorName::parse("iceberg").unwrap();
+    let binding = c::ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let payload = c::ConnectorEncodedPayload::new(
-        c::ConnectorEnvelopeHeader::new(provider, catalog, c::ConnectorCodecCategory::WriteHandle),
+        c::ConnectorEnvelopeHeader::new(connector, catalog, c::ConnectorCodecCategory::WriteHandle),
         vec![7u8].into(),
     );
     c::ConnectorWriteRecipeDraft::try_new(binding, payload, input).unwrap()
@@ -1363,7 +1360,7 @@ fn checked_writer_plan_packages_inner(
         let source_id = router_fragment.id();
         plan.add_fragment(router_fragment).unwrap();
         plan.add_edge(p::Edge {
-            role: p::OutputRole::ProviderRoute { target: ordinal },
+            role: p::OutputRole::ConnectorRoute { target: ordinal },
             delivery: p::DeliveryRequirement::MustDrain,
             id: route_edge,
             kind: p::EdgeKind::ChangeStreamRouter,
@@ -1529,7 +1526,7 @@ fn sender_checked_writer_package_retains_large_top_level_metadata_without_wideni
         ]
     );
     assert_eq!(package.writes().len(), 1);
-    // These tests prove pure source/component projection, not provider runtime
+    // These tests prove pure source/component projection, not connector runtime
     // capabilities or acceptance of wide Value carriers in a checked package.
 }
 

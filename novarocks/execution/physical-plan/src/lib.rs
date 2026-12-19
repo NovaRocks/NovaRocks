@@ -19,7 +19,7 @@
 //!
 //! This crate owns the semantic boundary between planning and execution. It
 //! intentionally contains no SQL IR, generated wire DTO, application owner,
-//! provider implementation, runtime object, or I/O capability.
+//! connector implementation, runtime object, or I/O capability.
 
 mod builder;
 mod call_requests;

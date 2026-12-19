@@ -23,10 +23,10 @@
 //! installed owner, as the FE freezes them.
 
 use crate::testkit::units::{PureUnitFixture, install_pure_unit};
-use crate::{FragmentCompileError, compile_fragment, validate_fragment_providers};
+use crate::{FragmentCompileError, compile_fragment, validate_fragment_connectors};
 use arrow_array::{Array, Int64Array};
 use arrow_schema::{DataType, Field};
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::{
     BoundFunction, ExprKind, PhysicalCallRequest, RootOrdinal, RootScope,
 };
@@ -700,10 +700,10 @@ pub fn try_compile(
     shape: &Shape,
 ) -> Result<LocalProgram, FragmentCompileError> {
     let catalog = catalog(metadata);
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let validated =
-        validate_fragment_providers(package(metadata, shape, &catalog), &providers, &Control)
+        validate_fragment_connectors(package(metadata, shape, &catalog), &connectors, &Control)
             .unwrap();
     compile_fragment(validated, &catalog, crate::testkit::options(), &Control)
 }

@@ -54,7 +54,7 @@ impl Driver {
     fn bootstrap() -> (Self, StreamKey, TaskIdentity) {
         let mut start = crate::task_execution::host::adapter::tests::start();
         let root = start.plan.graph.root;
-        let participation = start.plan.graph.tasks[&root.task_id()].participation;
+        let node_execution = start.plan.graph.tasks[&root.task_id()].node_execution;
         let source = |n| AttemptSourceId(positive(n));
         start.sources = AttemptSources {
             actor: source(1),
@@ -83,11 +83,11 @@ impl Driver {
             &mut driver.core,
             sources,
             at(0),
-        )[&participation];
+        )[&node_execution];
         (
             driver,
             StreamKey {
-                participation,
+                node_execution,
                 generation,
             },
             root,
@@ -343,7 +343,7 @@ impl Run {
     fn confirmation_request(&self, effects: &[EffectBody], ms: u64) -> AttemptRequestToken {
         let [
             EffectBody::ConfirmReadState {
-                participation,
+                node_execution,
                 generation,
                 token,
                 requested_at,
@@ -353,9 +353,9 @@ impl Run {
             panic!("expected only the Core's own read confirmation: {effects:?}");
         };
         assert_eq!(
-            (*participation, *generation, *requested_at),
+            (*node_execution, *generation, *requested_at),
             (
-                self.fixture.key.participation,
+                self.fixture.key.node_execution,
                 self.fixture.key.generation,
                 at(ms)
             )
@@ -523,8 +523,8 @@ fn continuous_ordinary_ordered_frames_without_pause_do_not_renew_liveness() {
     assert_eq!(sampled.1.pauses.paused, Duration::ZERO);
     assert!(matches!(
         run.apply_snapshot(5_000, sampled).as_slice(),
-        [EffectBody::CloseSubscription { participation, generation }]
-            if (*participation, *generation) == (run.fixture.key.participation, run.fixture.key.generation)
+        [EffectBody::CloseSubscription { node_execution, generation }]
+            if (*node_execution, *generation) == (run.fixture.key.node_execution, run.fixture.key.generation)
     ));
     run.finish();
 }

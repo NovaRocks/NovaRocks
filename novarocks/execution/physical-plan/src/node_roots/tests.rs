@@ -18,7 +18,7 @@
 //! Observe the private root visitor with unpublished call tables and exact node field order.
 
 //! Raw field-purpose projection at its actual owner. These cases do not
-//! claim complete relational admission or installed function/provider capability.
+//! claim complete relational admission or installed function/connector capability.
 use super::*;
 use crate::*;
 use arrow_schema::DataType;
@@ -604,30 +604,27 @@ fn finish_unpivot_scalars_use_the_actual_writer_results_port() {
         &[(9, Value, Port(3), true), (4, Value, Port(3), true)],
     );
 }
-fn scan_relation() -> (Relation, ProviderColumnReference) {
-    let instance = ConnectorInstanceId::parse("node-roots").unwrap();
+fn scan_relation() -> (Relation, ConnectorColumnReference) {
+    let selected_catalog_name = CatalogName::parse("node-roots").unwrap();
     let binding = ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let payload = |category, byte| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),
             vec![byte].into(),
         )
     };
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: payload(ConnectorCodecCategory::ReadColumn, 33),
     };
     let relation = Relation::Data(DataRelation {
-        read: ProviderReadReference {
+        read: ConnectorReadReference {
             binding: binding.clone(),
             input_version: ExactInputVersion::try_new(vec![9]).unwrap(),
             relation: ConnectorReadRelationPayload::new(
@@ -653,9 +650,9 @@ fn scan() -> Fragment {
     let (relation, column) = scan_relation();
     source(
         NodeKind::Scan {
-            occurrence: ProviderReadOccurrenceId::new(1),
+            occurrence: ConnectorReadOccurrenceId::new(1),
             relation: Box::new(relation),
-            provider_outputs: Box::new([(column, v(0))]),
+            connector_outputs: Box::new([(column, v(0))]),
             residuals: Box::new([r(9)]),
         },
         0,
@@ -663,7 +660,7 @@ fn scan() -> Fragment {
     )
 }
 #[test]
-fn scan_residual_fields_do_not_enumerate_provider_guarantees() {
+fn scan_residual_fields_do_not_enumerate_connector_guarantees() {
     assert_eq!(
         projected(&scan()).unwrap(),
         vec![(r(9), EvaluationDemand::TruthOnly, RootScope::Port(0), false)]
@@ -688,7 +685,7 @@ fn actual_scan_unit_checks_residual_occurrence_and_ordinal() {
     let node = parts.nodes.get_mut(&id()).unwrap();
     let NodeKind::Scan {
         relation,
-        provider_outputs,
+        connector_outputs,
         residuals,
         ..
     } = &mut node.kind
@@ -705,9 +702,9 @@ fn actual_scan_unit_checks_residual_occurrence_and_ordinal() {
         ValueDef {
             id: v(0),
             ty: ty(),
-            origin: ValueOrigin::ProviderField {
+            origin: ValueOrigin::ConnectorField {
                 scan_node: id(),
-                field: provider_outputs[0].0.clone(),
+                field: connector_outputs[0].0.clone(),
             },
         },
     );

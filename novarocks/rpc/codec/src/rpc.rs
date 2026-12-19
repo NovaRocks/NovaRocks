@@ -61,7 +61,7 @@ pub enum RpcMethod {
     SubscribeTaskStatus,
     FetchTaskDynamicFilters,
     GetFinalTaskInfo,
-    GetFinalParticipationInfo,
+    GetFinalNodeExecutionInfo,
     Heartbeat,
     GetMemoryInfo,
     FetchCatalogManifestPage,
@@ -154,8 +154,8 @@ pub const RPC_METHODS: [RpcMethodContract; 18] = [
         Unary
     ),
     contract!(
-        GetFinalParticipationInfo,
-        "GetFinalParticipationInfo",
+        GetFinalNodeExecutionInfo,
+        "GetFinalNodeExecutionInfo",
         Coordinator(Observation),
         WorkerData,
         CoordinatorToWorker,
@@ -277,16 +277,16 @@ pub fn operation_method(kind: OperationKind, only_close_destinations: bool) -> R
     use RpcMethod::{ApplyTaskControlOperations, ApplyTaskOperations};
     match kind {
         OperationKind::CancelTask
-        | OperationKind::AbortParticipation
-        | OperationKind::ReleaseParticipation => ApplyTaskControlOperations,
+        | OperationKind::AbortNodeExecution
+        | OperationKind::ReleaseNodeExecution => ApplyTaskControlOperations,
         OperationKind::UpdateTask if only_close_destinations => ApplyTaskControlOperations,
         OperationKind::CreationHeader
         | OperationKind::CreateTask
         | OperationKind::UpdateTask
-        | OperationKind::UpdateParticipation => ApplyTaskOperations,
+        | OperationKind::UpdateNodeExecution => ApplyTaskOperations,
         OperationKind::FetchTaskDynamicFilters => RpcMethod::FetchTaskDynamicFilters,
         OperationKind::GetFinalTaskInfo => RpcMethod::GetFinalTaskInfo,
-        OperationKind::GetFinalParticipationInfo => RpcMethod::GetFinalParticipationInfo,
+        OperationKind::GetFinalNodeExecutionInfo => RpcMethod::GetFinalNodeExecutionInfo,
     }
 }
 
@@ -418,7 +418,7 @@ mod tests {
             OperationKind::CreationHeader,
             OperationKind::CreateTask,
             OperationKind::UpdateTask,
-            OperationKind::UpdateParticipation,
+            OperationKind::UpdateNodeExecution,
         ] {
             assert_eq!(
                 operation_method(kind, false),
@@ -430,7 +430,7 @@ mod tests {
             RpcMethod::ApplyTaskControlOperations
         );
         assert_eq!(
-            operation_method(OperationKind::AbortParticipation, false),
+            operation_method(OperationKind::AbortNodeExecution, false),
             RpcMethod::ApplyTaskControlOperations
         );
     }

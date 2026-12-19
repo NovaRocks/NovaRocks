@@ -229,12 +229,12 @@ impl FailureResidualReceiveObligation {
         assert!(
             members
                 .iter()
-                .all(|m| m.participation.query_execution_id() == activation.execution())
+                .all(|m| m.node_execution.query_execution_id() == activation.execution())
         );
         assert!(
             members
                 .windows(2)
-                .all(|p| p[0].participation < p[1].participation)
+                .all(|p| p[0].node_execution < p[1].node_execution)
         );
         let slot = Arc::new(ResidualSlot {
             state: Mutex::new(Handoff::Awaiting),
@@ -373,7 +373,7 @@ impl FailureResidualReceiveObligation {
                     .root_reply
                     .as_ref()
                     .is_some_and(Result::is_err)
-                || original.request.unknown_participations.len() != original.attempts.len();
+                || original.request.unknown_node_executions.len() != original.attempts.len();
             // This is the original queued/tail disposal proof, not a business
             // rejection. Its Err never certifies that those local captures exited.
             self.unresolved = original.request.observation_drain.is_err();
@@ -383,24 +383,24 @@ impl FailureResidualReceiveObligation {
             .lock()
             .expect("original residual local facts");
         let original = held.as_ref().expect("same retained raw original");
-        let exact = &original.request.unknown_participations;
+        let exact = &original.request.unknown_node_executions;
         let count = exact.len().max(original.attempts.len());
         while self.cursor < count && out.units < budget {
             let index = self.cursor;
             self.cursor += 1;
             out.units += 1;
-            let participation = exact.get(index).copied();
+            let node_execution = exact.get(index).copied();
             let attempt = original.attempts.get(index);
-            self.typed_refusal |= participation.is_none()
-                || participation.is_some_and(|p| {
+            self.typed_refusal |= node_execution.is_none()
+                || node_execution.is_some_and(|p| {
                     (index > 0 && exact[index - 1] >= p)
                         || self
                             .members
-                            .binary_search_by_key(&p, |m| m.participation)
+                            .binary_search_by_key(&p, |m| m.node_execution)
                             .is_err()
                 })
                 || attempt.is_none()
-                || attempt.is_some_and(|a| Some(a.request.participation()) != participation);
+                || attempt.is_some_and(|a| Some(a.request.node_execution()) != node_execution);
             // A refusal or unknown remote verdict is not by itself evidence
             // that this original transport still has live local work.
             self.unresolved |= attempt
@@ -496,7 +496,7 @@ mod tests {
     use novarocks_control_runtime_core::{identity::Tick, mailbox::InputClass};
     use novarocks_coordination_types::{IdSeed, OperationIds};
     use novarocks_execution_types::{
-        AbortCause, AbortParticipation, ParticipationRef, RuntimeEndpoint,
+        AbortCause, AbortNodeExecution, NodeExecutionRef, RuntimeEndpoint,
     };
     use std::{
         panic::AssertUnwindSafe,
@@ -529,7 +529,7 @@ mod tests {
                 publication: Ok(()),
                 root_reply: None,
                 observation_drain: Ok(()),
-                unknown_participations: Box::new([]),
+                unknown_node_executions: Box::new([]),
             },
             address,
         )
@@ -689,7 +689,7 @@ mod tests {
             .map(|n| {
                 let operation = OperationIds::new(IdSeed::new(n, 27)).issue();
                 FrozenMember {
-                    participation: ParticipationRef::new(
+                    node_execution: NodeExecutionRef::new(
                         activation().execution(),
                         CoordinatorProcessId::try_from_bytes(
                             OperationIds::new(IdSeed::new(91, 27)).issue().to_bytes(),
@@ -702,7 +702,7 @@ mod tests {
                 }
             })
             .collect();
-        members.sort_by_key(|m| m.participation);
+        members.sort_by_key(|m| m.node_execution);
         let (mut receiver, sink) = FailureResidualReceiveObligation::new(
             f.attempt.registration.clone(),
             activation(),
@@ -711,7 +711,7 @@ mod tests {
             auxiliary.raw_failure_publisher(),
         );
         let (mut original, _) = request(&drops);
-        original.unknown_participations = members.iter().map(|m| m.participation).collect();
+        original.unknown_node_executions = members.iter().map(|m| m.node_execution).collect();
         let publication_refusal = Arc::new(
             super::super::failure_publication::FailurePublicationError::Runtime(
                 novarocks_control_runtime::actor_turn::ActorTurnError::Closed,
@@ -722,9 +722,9 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(n, member)| FailureAbortAttempt {
-                request: AbortParticipation::new(
+                request: AbortNodeExecution::new(
                     OperationIds::new(IdSeed::new(n as u128 + 100, 27)).issue(),
-                    member.participation,
+                    member.node_execution,
                     AbortCause::QueryFailed,
                 ),
                 result: Err(SingleSendError::WrongOwner),
@@ -780,8 +780,8 @@ mod tests {
                 .all(|a| matches!(a.result, Err(SingleSendError::WrongOwner)))
         );
         assert_eq!(
-            &*original.request.unknown_participations,
-            &members.iter().map(|m| m.participation).collect::<Vec<_>>()
+            &*original.request.unknown_node_executions,
+            &members.iter().map(|m| m.node_execution).collect::<Vec<_>>()
         );
         assert!(Arc::ptr_eq(
             original.request.publication.as_ref().unwrap_err(),

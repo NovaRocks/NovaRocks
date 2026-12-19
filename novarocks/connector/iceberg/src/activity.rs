@@ -21,7 +21,7 @@ use novarocks_connector_api::connector::{
     CatalogActivityEvents, CatalogActivityPhase as Phase, CatalogActivityReader,
     CatalogActivitySnapshot, CatalogGenerationActivity, CatalogPhaseActivity, CatalogScopeIdentity,
 };
-use novarocks_connector_types::ProviderBindingEpoch;
+use novarocks_connector_types::LocalConnectorBindingEpoch;
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicU64, Ordering},
@@ -133,8 +133,8 @@ impl CatalogActivityReader for CatalogActivity {
             rows.iter().filter_map(Weak::upgrade).collect::<Vec<_>>()
         };
         CatalogActivitySnapshot {
-            provider_id: self.identity.provider_id().as_str().to_owned(),
-            catalog: self.identity.instance_id().as_str().to_owned(),
+            connector_name: self.identity.connector_name().as_str().to_owned(),
+            catalog: self.identity.catalog_name().as_str().to_owned(),
             source_entry_id: self.identity.source_entry_id(),
             phases: self.counters.phases(),
             events: self.counters.events(),
@@ -155,7 +155,7 @@ pub(crate) struct GenerationActivity {
     counters: Counters,
 }
 impl GenerationActivity {
-    pub(crate) fn bind_epoch(&self, epoch: ProviderBindingEpoch) {
+    pub(crate) fn bind_epoch(&self, epoch: LocalConnectorBindingEpoch) {
         // The catalog owner already enforces the exact epoch. Observation may
         // neither replace it nor make business work fail.
         let _ = self.epoch.set(epoch.to_bytes());
@@ -255,11 +255,11 @@ impl crate::resources::IcebergCatalogRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{CatalogName, ConnectorName};
     pub(crate) fn scope(name: &str) -> Arc<CatalogActivity> {
         CatalogActivity::new(CatalogScopeIdentity::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
-            ConnectorInstanceId::parse(name).unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
+            CatalogName::parse(name).unwrap(),
             uuid::Uuid::now_v7(),
         ))
     }
@@ -274,7 +274,7 @@ mod tests {
         }
         assert!(root.snapshot().generations.is_empty());
         let child = root.generation();
-        let epoch = novarocks_connector_types::testkit::provider_binding_epoch();
+        let epoch = novarocks_connector_types::testkit::local_connector_binding_epoch();
         child.bind_epoch(epoch);
         child.bind_epoch(epoch);
         let guard = child.enter(Phase::Evidence);

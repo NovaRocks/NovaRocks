@@ -181,7 +181,7 @@ pub struct PackageTypeProjectionFacts {
 /// Decode the original package Type table under its actual root domains.
 /// Topology and numerical requests pass before Arrow materialization. The
 /// original Writer field law then validates each real recipe occurrence before
-/// publication; full writer/provider/package admission remains with its owners.
+/// publication; full writer/connector/package admission remains with its owners.
 /// The caller lends its existing scope and owns entry and ordinary/success
 /// tails. A control refusal returns directly without an additional callback.
 pub fn decode_package_type_table_observed(
@@ -1172,7 +1172,7 @@ impl<'source> EncodedTypeTable<'source> {
     }
     /// Visit the original complete root loans once for a caller-admitted source
     /// identity index. Addresses only locate these authors; they grant no type
-    /// semantics, allocation capacity, or provider permission.
+    /// semantics, allocation capacity, or connector permission.
     pub(crate) fn visit_value_type_sources<E>(
         &self,
         capture: &mut impl FnMut(
@@ -1296,7 +1296,7 @@ impl<'source> EncodedTypeTable<'source> {
 
 /// Ordered root IDs for every actual input-field occurrence of one checked,
 /// immutable Writer recipe. IDs are a projection mapping, never type facts or
-/// proof of provider capability. Encoding checks the exact occurrence count
+/// proof of connector capability. Encoding checks the exact occurrence count
 /// and root namespace uniqueness before emitting any definition.
 pub struct WriterTypeSource<'source> {
     recipe: &'source novarocks_connector_types::ConnectorWriteRecipeDraft,
@@ -1337,7 +1337,7 @@ impl<'source> WriterTypeSource<'source> {
 /// existing meter. Only a checked Writer recipe can lend the Writer domain.
 /// Strict roots and Writer occurrences receive distinct definitions; the
 /// original occurrence emitter performs no structural interning.
-/// This port grants no provider capability or complete-package admission.
+/// This port grants no connector capability or complete-package admission.
 pub fn encode_type_table_writer_sources_observed<'source>(
     values: &'source [(u32, FunctionValueType)],
     fields: &'source [(u32, Arc<Field>)],

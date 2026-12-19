@@ -110,7 +110,7 @@ fn decode_destination(
     let task_key = decode_unique_id(
         src.task_key.as_ref(),
         path.clone().field("task_key"),
-        "exchange destination requires a fragment instance id",
+        "exchange destination requires a fragment catalog name",
     )?;
     let endpoint = src.endpoint.as_ref().ok_or_else(|| {
         missing(
@@ -240,7 +240,7 @@ fn decode_inbound(
         let key = decode_unique_id(
             source.task_key.as_ref(),
             source_path.field("task_key"),
-            "exchange source requires a fragment instance id",
+            "exchange source requires a fragment catalog name",
         )?;
         sources.push(ExchangeSource::new(task, key, source.sender_ordinal));
     }
@@ -360,7 +360,7 @@ pub fn decode_task_descriptor(
     let task_key = decode_unique_id(
         src.task_key.as_ref(),
         path.clone().field("task_key"),
-        "task descriptor requires a fragment instance id",
+        "task descriptor requires a fragment catalog name",
     )?;
 
     let pipeline_dop = NonZeroUsize::new(src.pipeline_dop as usize).ok_or_else(|| {

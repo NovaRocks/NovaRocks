@@ -58,11 +58,11 @@ fn a_wrong_task_handoff_retains_the_exact_generic_input_and_original_unknown() {
     let wrong_task = task(f.runtime.identity, 2);
     assert_ne!(wrong_task, f.custody.task());
     let author = f.author.take().unwrap();
-    let refusal = author.publish(ParticipationInput::Running { task: wrong_task });
+    let refusal = author.publish(NodeExecutionInput::Running { task: wrong_task });
 
     assert!(matches!(refusal, Err(CausalInputError::HandoffRejected)));
     assert!(
-        matches!(f.custody.take_rejected(), Some(ParticipationInput::Running { task }) if task == wrong_task)
+        matches!(f.custody.take_rejected(), Some(NodeExecutionInput::Running { task }) if task == wrong_task)
     );
     assert!(f.custody.take_rejected().is_none());
     assert_eq!(f.custody.phase(), ExitCustodyPhase::Unresolved);
@@ -252,9 +252,9 @@ fn a_late_start_handoff_after_scope_failure_retains_running_without_core_consump
         .expect("the failed runtime returns this original neutral input");
     assert!(matches!(
         &rejected,
-        (None, WorkerMessage::Participation(ParticipationMessage::Command {
+        (None, WorkerMessage::NodeExecution(NodeExecutionMessage::Command {
             request: None,
-            command: ParticipationInput::Running { task: original_task },
+            command: NodeExecutionInput::Running { task: original_task },
             ..
         })) if *original_task == task
     ));

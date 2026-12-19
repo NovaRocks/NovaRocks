@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Bounded pure writer recipes. Sealing proves provider-private semantics
+//! Bounded pure writer recipes. Sealing proves connector-private semantics
 //! without opening a writer, resolving credentials or retaining a runtime handle.
 
 use crate::owned_copy::{CreatedWriteCopy, ObservedCopy, OwnedCopy, PlainCopy};
@@ -24,7 +24,7 @@ use crate::validate_write_field_schema_events;
 use crate::{
     ConnectorCodecCategory, ConnectorCodecContractError, ConnectorEncodedPayload, ConnectorError,
     ConnectorErrorKind, ConnectorWriteBinding, ConnectorWriteInputRef, ConnectorWriteInputShape,
-    PureProviderCompileError, WriteSchemaVisit, WriterOwnedResourceFacts,
+    PureConnectorCompileError, WriteSchemaVisit, WriterOwnedResourceFacts,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 #[cfg(test)]
@@ -86,7 +86,7 @@ impl ConnectorWriteRecipeDraft {
         source_retained_bytes: usize,
         admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Self, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Self, PureConnectorCompileError<ConnectorError>> {
         let mut observer = ObservedCopy::new(source_retained_bytes, admit, work)?;
         let mut materialization =
             crate::metadata_materialization_copy::MetadataMaterializationCopy::new(&mut observer);
@@ -97,7 +97,7 @@ impl ConnectorWriteRecipeDraft {
 
     /// Resolve original borrowed field loans through the same writer law and
     /// single owned-copy body as the owned-input entrypoint. No intermediate
-    /// owned fields, entry/footer scope, or provider-private seal is created.
+    /// owned fields, entry/footer scope, or connector-private seal is created.
     /// The source invoice covers the live loan slices as well as their complete
     /// original Arrow backing and all other retained caller sources.
     pub fn try_new_from_borrowed_input_observed(
@@ -107,7 +107,7 @@ impl ConnectorWriteRecipeDraft {
         source_retained_bytes: usize,
         admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Self, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Self, PureConnectorCompileError<ConnectorError>> {
         let mut observer = ObservedCopy::new(source_retained_bytes, admit, work)?;
         let mut materialization =
             crate::metadata_materialization_copy::MetadataMaterializationCopy::new(&mut observer);
@@ -162,17 +162,10 @@ impl ConnectorWriteRecipeDraft {
             observer.work(observer.add(observer.mul(source, 8)?, 128)?)?;
         }
         observer.flush()?;
-        let same_instance =
-            binding.descriptor().instance_id == *binding.catalog_handle().catalog_name();
-        observer.step()?;
-        if !same_instance {
-            return Err(invalid("writer recipe catalog differs from its instance").into());
-        }
-        observer.flush()?;
         payload
             .header()
             .validate_expected::<ConnectorCodecContractError>(
-                &binding.descriptor().provider_id,
+                binding.connector_name(),
                 binding.catalog_handle(),
                 ConnectorCodecCategory::WriteHandle,
             )

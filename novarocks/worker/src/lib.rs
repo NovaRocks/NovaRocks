@@ -94,17 +94,18 @@ pub use host::{
     TaskPreparationCapture, TaskPreparationCaptureTaken, TaskPreparationContext,
     TaskPreparationView, TaskScanSourceIssuer,
 };
-pub mod typed_connector_runtime;
-pub mod typed_page_source;
-mod typed_preparation_flow;
-pub mod typed_scan_filter;
-mod typed_scan_runtime;
+pub mod connector_page_source;
+mod connector_preparation_flow;
+pub mod connector_scan_filter;
+mod connector_scan_runtime;
+pub mod connector_scan_source;
 
 /// Worker-owned runtime-filter artifacts and local resource contracts.
 pub mod runtime_filter {
     pub mod artifact;
     pub mod artifact_query;
     pub mod codec;
+    pub mod connector_scan;
     pub mod domain;
     pub mod execution_session;
     pub mod final_domain;
@@ -113,7 +114,6 @@ pub mod runtime_filter {
     pub mod observation;
     pub mod participant;
     pub mod participant_ingress;
-    pub mod typed_scan;
 }
 
 pub use catalog_manager::{
@@ -129,53 +129,52 @@ pub use control_runtime::node_api::{
     ProcessMemorySubmission, ProcessMemoryTarget, WorkerAbortDelivery, WorkerCancelOutcome,
     WorkerControlDelivery, WorkerControlReplyBody, WorkerCreateDelivery, WorkerCreateReply,
     WorkerIngressBacking, WorkerIngressResponsibility, WorkerMonotonicInstant,
-    WorkerParticipationDelivery, WorkerParticipationReplyBody, WorkerRequestError,
+    WorkerNodeExecutionDelivery, WorkerNodeExecutionReplyBody, WorkerRequestError,
     WorkerRequestRefusal, WorkerRequestResult, WorkerRootDelivery, WorkerRootRead,
     WorkerRootReadError, WorkerRootReadErrorKind, WorkerTaskControl, WorkerTaskDelivery,
 };
 pub use control_runtime::node_bootstrap::{
-    NodeControlConfig, NodeParticipationCoreConfig, NodeWorkers, WorkerNodeConfig,
-    WorkerNodeRuntime, WorkerNodeShutdownError, WorkerNodeStartRefusal,
+    NodeControlConfig, NodeExecutionConfig, NodeWorkers, WorkerNodeConfig, WorkerNodeRuntime,
+    WorkerNodeShutdownError, WorkerNodeStartRefusal,
+};
+pub use control_runtime::node_execution_host::observation::{
+    ObservationProjection, ObservationProjectionError,
+};
+#[cfg(any(test, novarocks_dev_controls))]
+pub use control_runtime::node_execution_host::work_issuer::NodeExecutionWorkTestOwner;
+pub use control_runtime::node_execution_host::work_issuer::{
+    InstanceWorkIssuer, NodeExecutionInstanceGrant, NodeExecutionWorkError, NodeExecutionWorkWake,
+    RuntimeFilterSenderWork,
 };
 pub use control_runtime::node_geometry::{NodeGeometry, NodeGeometryError, NodeGeometryInputs};
 pub use control_runtime::node_metrics::WorkerDetachmentBlockers;
 pub use control_runtime::node_metrics::{
     WorkerCapacityRefusalKind, WorkerControlPlanePhase, WorkerControlPlaneSnapshot,
     WorkerControlPlaneTimerSnapshot, WorkerControlPlaneWorkerSnapshot,
-    WorkerExecutionQuiescenceSnapshot, WorkerNodeMetricsSnapshot,
-    WorkerParticipationRetentionSnapshot, WorkerPreparationObservationError,
-    WorkerPreparationSnapshot, WorkerProtocolRetentionSnapshot, WorkerRuntimeInputClass,
-    WorkerRuntimeInventory, WorkerRuntimeInventoryPage, WorkerRuntimeObservationError,
-    WorkerRuntimeObservationSnapshot,
+    WorkerExecutionQuiescenceSnapshot, WorkerNodeExecutionRetentionSnapshot,
+    WorkerNodeMetricsSnapshot, WorkerPreparationObservationError, WorkerPreparationSnapshot,
+    WorkerProtocolRetentionSnapshot, WorkerRuntimeInputClass, WorkerRuntimeInventory,
+    WorkerRuntimeInventoryPage, WorkerRuntimeObservationError, WorkerRuntimeObservationSnapshot,
 };
-pub use control_runtime::operator_statistics::{
+pub use control_runtime::operator_stats::{
     StatisticsSubmission, TaskMemorySampler, TaskStatisticsFinalizer, TaskStatisticsProducer,
-};
-pub use control_runtime::participation_host::observation::{
-    ObservationProjection, ObservationProjectionError,
-};
-#[cfg(any(test, novarocks_dev_controls))]
-pub use control_runtime::participation_host::work_issuer::ParticipationWorkTestOwner;
-pub use control_runtime::participation_host::work_issuer::{
-    InstanceWorkIssuer, ParticipationInstanceGrant, ParticipationWorkError, ParticipationWorkWake,
-    RuntimeFilterSenderWork,
 };
 /// Fixed Work labels used only for low-cardinality diagnostics.
 pub use control_runtime::work_labels::WORK_DIAGNOSTIC_LABELS;
 pub use convergence::{
     TaskConvergence, TaskConvergenceAdvance, TaskConvergenceRejection, TaskConvergenceSnapshot,
 };
-pub use credential_slot::ParticipationCredentialSlot;
+pub use credential_slot::NodeExecutionCredentialSlot;
 pub use domain::{
-    DomainPolicyRejection, ParticipationDomains, TaskDomains, commit_task_domain_updates,
+    DomainPolicyRejection, NodeExecutionDomains, TaskDomains, commit_task_domain_updates,
     plan_task_domain_updates, task_domain_reaches_execution, validate_task_domain_membership,
 };
 pub use drain::{WorkerDrainState, WorkerServingState};
 #[cfg(novarocks_dev_controls)]
 pub use host::TestTaskUpdateConsumptionReservation;
 pub use host::{
-    FinalParticipationEvidence, FrozenCodecContent, HostRejection, ParticipationHost,
-    ParticipationHostFactory, ParticipationHostInstance, ParticipationMaterializationControl,
+    FinalNodeExecutionEvidence, FrozenCodecContent, HostRejection, NodeExecutionHost,
+    NodeExecutionHostFactory, NodeExecutionHostInstance, NodeExecutionMaterializationControl,
     PreparationControlLoan, PreparedTaskInstallation, RunnableTask, SharedFactsRequest,
     TaskExecutionHost, TaskIngressRetirement,
 };
@@ -185,9 +184,9 @@ pub use inbound_capability::{
 };
 pub use ingress::{IngressRejection, authorize_inbound_frame};
 pub use lifecycle::{
-    LatchOutcome, OperationAdmission, ParticipationEvent, ParticipationOperationKind,
-    ParticipationTransition, RootDrainAction, TaskTransition, TerminationLatch,
-    classify_operation_admission, classify_participation_transition, classify_root_drain,
+    LatchOutcome, NodeExecutionEvent, NodeExecutionOperationKind, NodeExecutionTransition,
+    OperationAdmission, RootDrainAction, TaskTransition, TerminationLatch,
+    classify_node_execution_transition, classify_operation_admission, classify_root_drain,
     classify_task_transition,
 };
 pub use novarocks_control_runtime::history::{
@@ -195,21 +194,21 @@ pub use novarocks_control_runtime::history::{
 };
 pub use novarocks_control_runtime_core::history::EffectHistoryPhase as WorkerEffectHistoryPhase;
 pub use novarocks_control_runtime_core::history::HistoryFact as WorkerHistoryFact;
+pub use novarocks_worker_decisions::node_execution::{
+    TerminalIntent as TaskTerminalIntent, TerminalObservation as TaskTerminalObservation,
+    TerminalStatistics as TaskTerminalStatistics,
+};
 pub use novarocks_worker_decisions::observation::{
     CoveredObservationBookmark as NodeCoveredObservationBookmark,
     CoveredObservationFact as NodeCoveredObservationFact,
     CoveredObservationFrame as NodeCoveredObservationFrame,
-};
-pub use novarocks_worker_decisions::participation::{
-    TerminalIntent as TaskTerminalIntent, TerminalObservation as TaskTerminalObservation,
-    TerminalStatistics as TaskTerminalStatistics,
 };
 pub use novarocks_worker_decisions::retention::MonotonicInstant;
 
 pub use novarocks_execution_types::OperationWaitCaps;
 pub use receipt::{
     CancelTaskOutcome, CreateTaskOutcome, DynamicFilterReadOutcome, FinalTaskInfoOutcome,
-    OperationReceipt, ParticipationOutcome, ReleaseAcknowledgement, ReleaseParticipationOutcome,
+    NodeExecutionOutcome, OperationReceipt, ReleaseAcknowledgement, ReleaseNodeExecutionOutcome,
     TaskDynamicFilterRead, UpdateTaskOutcome,
 };
 pub use reliable_transport::{
@@ -219,7 +218,7 @@ pub use reliable_transport::{
 };
 pub use runtime_filter_error::{RuntimeFilterContractError, RuntimeFilterContractErrorCode};
 
-pub use novarocks_worker_decisions::participation::ParticipationAbortOrigin;
+pub use novarocks_worker_decisions::node_execution::NodeExecutionAbortOrigin;
 pub use task_completion::{
     CompletionReservationError, TaskCompletionAction, TaskCompletionReservation,
     TaskCompletionSignal, TaskCompletionSlotRefusal, TaskCompletionSupervisor, TaskTerminalAction,
@@ -236,7 +235,7 @@ pub use task_domain_execution::{
     validate_task_domain_execution_membership,
 };
 pub use task_execution_ports::{
-    ParticipationLifecycleObserver, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolObserver,
+    NodeExecutionLifecycleObserver, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolObserver,
     TaskResultLifecycle,
 };
 pub use task_lifecycle::{
@@ -245,18 +244,18 @@ pub use task_lifecycle::{
     TaskStartPermit, TaskStartRefusal, TaskStopIntent, TaskTerminalPermit,
 };
 pub use task_protocol_event::{
-    ParticipationLifecycleEvent, ParticipationLifecycleFact, RuntimeFilterSealObservation,
+    NodeExecutionLifecycleEvent, NodeExecutionLifecycleFact, RuntimeFilterSealObservation,
     TaskProtocolEvent,
 };
 
+pub use connector_preparation_flow::ScanPreparationTimer;
+pub use connector_scan_runtime::{
+    CatalogExecutionAccessError, CatalogReadExecutionResolver, CatalogWriteExecutionResolver,
+    ConnectorReadDescriptor, ConnectorResourceBindingError, ConnectorScanRuntime,
+    RuntimeFilterSessionResolver, ScanPreparationConfig, ScanStreamHost,
+};
 pub use task_preparation_limits::{METRIC_PUBLISH_MIN_INTERVAL, TaskPreparationLimits};
 pub use task_reporter::TaskStatusReporter;
-pub use typed_preparation_flow::ScanPreparationTimer;
-pub use typed_scan_runtime::{
-    CatalogExecutionAccessError, CatalogReadExecutionResolver, CatalogWriteExecutionResolver,
-    ConnectorResourceBindingError, RuntimeFilterSessionResolver, ScanPreparationConfig,
-    ScanStreamHost, TypedConnectorReadDescriptor, TypedScanRuntime,
-};
 
 /// Positive, ordered joint retained-result limits owned by one worker process.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

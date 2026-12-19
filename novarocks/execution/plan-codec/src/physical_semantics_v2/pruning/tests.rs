@@ -85,7 +85,7 @@ fn frozen_fixture() -> FrozenFragmentPruning {
                 target: PruningDomainSite {
                     fragment: FragmentId::new(0),
                     scan: NodeId::new(u32::MAX),
-                    occurrence: ProviderReadOccurrenceId::new(0),
+                    occurrence: ConnectorReadOccurrenceId::new(0),
                     field: PruningDomainField::Enforced,
                 },
                 sources: Box::from([source()]),
@@ -94,7 +94,7 @@ fn frozen_fixture() -> FrozenFragmentPruning {
                 target: PruningDomainSite {
                     fragment: FragmentId::new(0),
                     scan: NodeId::new(0),
-                    occurrence: ProviderReadOccurrenceId::new(u32::MAX),
+                    occurrence: ConnectorReadOccurrenceId::new(u32::MAX),
                     field: PruningDomainField::Unenforced,
                 },
                 sources: Box::from([source()]),

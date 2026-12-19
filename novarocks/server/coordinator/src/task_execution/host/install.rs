@@ -29,7 +29,7 @@ use super::{
     publication::{AttemptDiagnosticSources, AttemptPublicationOwner, PublicationRecord},
     pumps::{DiagnosticRecords, DynamicFilterRecords, split::SplitPump},
     transport::{
-        ActorTransportExecutor, AttemptSendSource, EstablishMaterialPreparation,
+        ActorTransportExecutor, AttemptSendSource, CreationHeaderMaterialPreparation,
         StagedSubscriptionEndpoints,
     },
 };
@@ -121,7 +121,7 @@ pub(crate) struct InstallAttemptHost<'a> {
     pub(crate) logical_inputs: &'a mut crate::control_runtime::logical::LogicalInputsLoan,
     pub(crate) original_exit: &'a mut Option<crate::control_runtime::host::HostExit>,
     pub(crate) prepared: PreparedManifestAttempt,
-    pub(crate) establish: &'a mut EstablishMaterialPreparation,
+    pub(crate) creation_header: &'a mut CreationHeaderMaterialPreparation,
     pub(crate) subscriptions: StagedSubscriptionEndpoints,
     pub(crate) results: Arc<dyn TaskResultTransport>,
     pub(crate) profile: Option<TaskFinalInfoCollector>,
@@ -157,7 +157,7 @@ impl InstallAttemptHost<'_> {
             logical_inputs,
             original_exit,
             prepared,
-            establish,
+            creation_header,
             subscriptions,
             results,
             profile,
@@ -177,18 +177,20 @@ impl InstallAttemptHost<'_> {
             .map_err(preparation_failure)?;
         let runtime = process.actor_runtime();
         let ledger = process.ledger();
-        let participants = NonZeroUsize::new(prepared.participants())
+        let node_execution_count = NonZeroUsize::new(prepared.node_execution_count())
             .ok_or_else(|| preparation_failure("empty original Backend roster"))?;
         #[cfg(not(test))]
-        let resources = AttemptActorRegistration::observation_resources(participants.get())
+        let resources = AttemptActorRegistration::observation_resources(node_execution_count.get())
             .map_err(preparation_failure)?;
         #[cfg(test)]
         let budget = fixture_observation_budget
             .unwrap_or_else(super::observations::ObservationBudget::for_task_attempt);
         #[cfg(test)]
-        let resources =
-            AttemptActorRegistration::observation_resources_with_budget(budget, participants.get())
-                .map_err(preparation_failure)?;
+        let resources = AttemptActorRegistration::observation_resources_with_budget(
+            budget,
+            node_execution_count.get(),
+        )
+        .map_err(preparation_failure)?;
         let mut next_payload = NonZeroU64::MIN;
         let mut pump_ref = || {
             let reference = PayloadRef(next_payload);
@@ -227,7 +229,7 @@ impl InstallAttemptHost<'_> {
         let control_permits = policy.coordination.control_permits;
         let projected = AttemptManifestProjection::from_prepared_manifest(
             prepared,
-            establish,
+            creation_header,
             AttemptActivationInputs {
                 identity: activation,
                 ids,
@@ -258,12 +260,12 @@ impl InstallAttemptHost<'_> {
             })?;
         let mut geometry = match AttemptHostGeometry::derive(
             funding.scope().id(),
-            participants,
+            node_execution_count,
             tasks,
             control_permits,
             projected.pumps(),
             reads_final_info,
-            projected.diagnostic_participations(),
+            projected.diagnostic_node_executions(),
         ) {
             Ok(geometry) => geometry,
             Err(error) => {
@@ -281,7 +283,7 @@ impl InstallAttemptHost<'_> {
             publications,
             creations,
             requests,
-            establish,
+            creation_header,
             ..
         } = projected.bind_sources(geometry.sources);
         let config = match geometry.actor_config(&start) {
@@ -313,12 +315,12 @@ impl InstallAttemptHost<'_> {
                 .filter(|(_, header)| {
                     header.has_runtime_filter && (retain_diagnostics || observe_lifecycle)
                 })
-                .map(|(&participation, _)| {
+                .map(|(&node_execution, _)| {
                     let reference = PayloadRef(next_payload);
                     next_payload = next_payload
                         .checked_add(1)
                         .expect("original diagnostic payload namespace");
-                    (participation, reference)
+                    (node_execution, reference)
                 })
                 .collect();
             records.bind(clock.clone(), diagnostics.clone(), references);
@@ -541,7 +543,7 @@ impl InstallAttemptHost<'_> {
             payloads,
             port_binding: super::adapter::AttemptPortSourceBinding {
                 endpoints: endpoints.clone(),
-                establish,
+                creation_header,
                 receipts,
                 reader,
                 residual,

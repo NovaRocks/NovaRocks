@@ -32,13 +32,13 @@ use novarocks_rpc_codec::connector_read::{
 };
 use novarocks_rpc_codec::{FieldPath, ProtocolErrorKind};
 
-fn provider_payload(
+fn connector_payload(
     category: common_dto::ConnectorPayloadCategory,
     payload: Vec<u8>,
 ) -> common_dto::ConnectorEncodedPayload {
     common_dto::ConnectorEncodedPayload {
         header: Some(common_dto::ConnectorEnvelopeHeader {
-            provider_id: "fixture".to_owned(),
+            connector_name: "fixture".to_owned(),
             catalog: Some(catalog_dto::CatalogHandle {
                 catalog_name: "lake".to_owned(),
                 version: vec![7; 32],
@@ -51,7 +51,7 @@ fn provider_payload(
 
 fn column(private_key: Vec<u8>) -> dto::ColumnHandle {
     dto::ColumnHandle {
-        provider_payload: Some(provider_payload(
+        connector_payload: Some(connector_payload(
             common_dto::ConnectorPayloadCategory::ReadColumn,
             private_key,
         )),
@@ -73,9 +73,9 @@ fn bigint_domain(low: i64) -> Domain {
 
 fn private_column_key(column: &dto::ColumnHandle) -> &[u8] {
     &column
-        .provider_payload
+        .connector_payload
         .as_ref()
-        .expect("provider payload")
+        .expect("connector payload")
         .payload
 }
 
@@ -88,7 +88,7 @@ fn outer_tuple_domain_keeps_the_existing_canonical_column_byte_order() {
 
     // The public tuple domain orders complete carrier encodings. These equal
     // length opaque keys intentionally have the opposite lexical order from
-    // the provider's hypothetical numeric interpretation.
+    // the connector's hypothetical numeric interpretation.
     assert!(c255.canonical_bytes() > c256.canonical_bytes());
 
     let tuple = TupleDomain::with_column_domains(BTreeMap::from([
@@ -123,7 +123,7 @@ fn neutral_split_scheduling_facts_survive_the_wire_migration_baseline() {
         affinity_key: Some("cohort/table/partition=7".to_string()),
         retained_size_in_bytes: 8192,
         category: Some(dto::connector_split::Category::Data(dto::DataSplit {
-            provider_payload: Some(provider_payload(
+            connector_payload: Some(connector_payload(
                 common_dto::ConnectorPayloadCategory::ReadSplit,
                 b"provider-private-split".to_vec(),
             )),
@@ -141,9 +141,9 @@ fn neutral_split_scheduling_facts_survive_the_wire_migration_baseline() {
 }
 
 #[test]
-fn public_carriers_enforce_category_and_scheduling_budgets_without_provider_semantics() {
+fn public_carriers_enforce_category_and_scheduling_budgets_without_connector_semantics() {
     let wrong_column = dto::ColumnHandle {
-        provider_payload: Some(provider_payload(
+        connector_payload: Some(connector_payload(
             common_dto::ConnectorPayloadCategory::ReadSplit,
             b"opaque".to_vec(),
         )),
@@ -163,7 +163,7 @@ fn public_carriers_enforce_category_and_scheduling_budgets_without_provider_sema
             affinity_key,
             retained_size_in_bytes: 1,
             category: Some(dto::connector_split::Category::Data(dto::DataSplit {
-                provider_payload: Some(provider_payload(
+                connector_payload: Some(connector_payload(
                     common_dto::ConnectorPayloadCategory::ReadSplit,
                     b"opaque".to_vec(),
                 )),

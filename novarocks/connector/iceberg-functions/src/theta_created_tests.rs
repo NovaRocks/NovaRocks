@@ -389,7 +389,7 @@ fn theta_created_validation_rejects_exact_identity_arity_state_and_same_carrier_
     assert_eq!(facts.held.load(Ordering::SeqCst), 0);
 }
 
-// The same provider bundle authors both the metadata and installed pure owner.
+// The same connector bundle authors both the metadata and installed pure owner.
 // Freeze effects through that real owner; no test-only resolver is installed.
 struct WriterFixture {
     catalog: EngineFunctionCatalog,

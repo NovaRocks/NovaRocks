@@ -23,11 +23,11 @@
 use crate::{
     AttemptActionId, AttemptActivationIdentity, AttemptComputationCut, AttemptConvergenceClosure,
     AttemptConvergenceMode, AttemptIssueSettlement, AttemptRequestToken, AttemptRootProjection,
-    AttemptStopReason, ExecutionFailure, MonotonicInstant, ResultParticipationWithdrawal,
+    AttemptStopReason, ExecutionFailure, MonotonicInstant, ResultNodeExecutionWithdrawal,
     RuntimeFilterDiagnostic,
 };
 use novarocks_execution_types::{
-    AbortParticipation, OperationOutcome, ParticipationRef, ParticipationState, TaskIdentity,
+    AbortNodeExecution, NodeExecutionRef, NodeExecutionState, OperationOutcome, TaskIdentity,
     TaskOperationId,
 };
 
@@ -40,14 +40,14 @@ pub enum AbortWorkerClosure {
     Gone,
 }
 
-impl TryFrom<ParticipationState> for AbortWorkerClosure {
-    type Error = ParticipationState;
-    fn try_from(value: ParticipationState) -> Result<Self, Self::Error> {
+impl TryFrom<NodeExecutionState> for AbortWorkerClosure {
+    type Error = NodeExecutionState;
+    fn try_from(value: NodeExecutionState) -> Result<Self, Self::Error> {
         match value {
-            ParticipationState::Aborting => Ok(Self::Aborting),
-            ParticipationState::Releasing => Ok(Self::Releasing),
-            ParticipationState::TerminalRetained => Ok(Self::TerminalRetained),
-            ParticipationState::Gone => Ok(Self::Gone),
+            NodeExecutionState::Aborting => Ok(Self::Aborting),
+            NodeExecutionState::Releasing => Ok(Self::Releasing),
+            NodeExecutionState::TerminalRetained => Ok(Self::TerminalRetained),
+            NodeExecutionState::Gone => Ok(Self::Gone),
             other => Err(other),
         }
     }
@@ -89,7 +89,7 @@ pub struct LogicalToAttempt {
 pub enum LogicalToAttemptBody {
     Abort {
         action: AttemptActionId,
-        request: AbortParticipation,
+        request: AbortNodeExecution,
     },
     Stop {
         reason: AttemptStopReason,
@@ -122,21 +122,21 @@ pub enum AttemptToLogicalBody {
     /// A later refusal cannot erase an earlier uncertain delivery.
     HeaderDispatch {
         send: AttemptActionId,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation_id: TaskOperationId,
         settlement: AttemptIssueSettlement,
     },
     AbortSettlement {
         /// The logical core's exact outstanding Abort action.
         abort_action: AttemptActionId,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation_id: TaskOperationId,
         settlement: AbortIssueSettlement,
     },
     RootStatus(Box<AttemptRootProjection>),
     SealResult {
         token: AttemptRequestToken,
-        result: Result<std::sync::Arc<[ResultParticipationWithdrawal]>, ExecutionFailure>,
+        result: Result<std::sync::Arc<[ResultNodeExecutionWithdrawal]>, ExecutionFailure>,
     },
     TerminalControlResult {
         token: AttemptRequestToken,
@@ -146,7 +146,7 @@ pub enum AttemptToLogicalBody {
     /// The failed core is never read to reconstruct this host-authored fact.
     AttemptLost {
         failure: ExecutionFailure,
-        unknown_participations: Box<[ParticipationRef]>,
+        unknown_node_executions: Box<[NodeExecutionRef]>,
         unresolved_actions: Box<[AttemptActionId]>,
     },
     /// The original computation profile has been published. Lifecycle RF

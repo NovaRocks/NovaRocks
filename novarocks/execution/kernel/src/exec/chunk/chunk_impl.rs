@@ -71,7 +71,7 @@ pub struct Chunk {
     batch: Arc<RecordBatch>,
     chunk_schema: ChunkSchemaRef,
     accounting: Option<BufferSource>,
-    /// Zero-copy aliases keep the original provider reservation alive.
+    /// Zero-copy aliases keep the original connector reservation alive.
     connector_output_memory: Option<Arc<Mutex<ConnectorOutputMemoryToken>>>,
     connector_source_holds: Option<Arc<Vec<SharedSourceHold>>>,
     // Actual array type backing may be shared by later slices. The current
@@ -678,7 +678,7 @@ impl Chunk {
     }
 
     /// Fixed input holder scaffolds are part of the result input allowance.
-    /// Shared MEM tracker/provider governance authorities retain their existing
+    /// Shared MEM tracker/connector governance authorities retain their existing
     /// accounting owner and are not traversed as if they were Arrow payload.
     pub(super) fn inspect_root_holder_scaffolds(
         &self,
@@ -964,7 +964,7 @@ impl Chunk {
             .unwrap();
     }
 
-    /// Preserve source holds or pass an exclusive provider token to the writer.
+    /// Preserve source holds or pass an exclusive connector token to the writer.
     pub(crate) fn take_memory_lease(&mut self) -> Option<ChunkMemoryCharge> {
         if let Some(holds) = &self.connector_source_holds {
             return Some(ChunkMemoryCharge::shared_connector(
@@ -976,7 +976,7 @@ impl Chunk {
         if Arc::strong_count(&output_memory) == 1 {
             return Some(ChunkMemoryCharge::connector(output_memory));
         }
-        // A clone or slice still owns the same provider reservation. Keep this
+        // A clone or slice still owns the same connector reservation. Keep this
         // chunk attached as well so the shared charge cannot disappear while
         // either Arrow view remains live.
         self.connector_output_memory = Some(output_memory);

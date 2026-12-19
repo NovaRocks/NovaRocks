@@ -22,7 +22,7 @@ use crate::exec::arrow_operation_budget::{ArrowOperationBudget, ArrowOperationSh
 use crate::exec::chunk::Chunk;
 use crate::exec::operators::compiled_expression::chunk_evaluation_input;
 use crate::exec::operators::compiled_expression::{
-    CompiledFilterBody, CompiledFilterProcessorFactory, RuntimeKernelControl,
+    CompiledFilterBody, FilterOperatorFactory, RuntimeKernelControl,
 };
 use crate::exec::operators::runtime_filter::{
     CompiledOrderedScanEvaluator, CompiledOrderedScanFactory,
@@ -41,7 +41,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(in crate::exec::operators::scan) struct CompiledOrderedOutputFactory {
     pub ordered: CompiledOrderedScanFactory,
-    pub residual: Option<CompiledFilterProcessorFactory>,
+    pub residual: Option<FilterOperatorFactory>,
     pub host: OrderedTopNAllocationHost,
     pub control: RuntimeKernelControl,
 }

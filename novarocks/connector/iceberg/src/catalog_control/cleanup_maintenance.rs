@@ -21,27 +21,27 @@ use std::sync::Arc;
 
 use novarocks_connector_api::connector::ConnectorCleanupMaintenance;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, LocalConnectorBindingKey,
 };
 
 use crate::metadata_context::IcebergMetadataContext;
 
 #[derive(Clone)]
 pub struct IcebergCleanupMaintenanceAdapter {
-    key: ConnectorProviderBindingKey,
-    descriptor: ConnectorInstanceDescriptor,
+    key: LocalConnectorBindingKey,
+    descriptor: CatalogConnectorBinding,
     runtime: Arc<IcebergMetadataContext>,
 }
 
 impl IcebergCleanupMaintenanceAdapter {
     pub fn new(
-        key: ConnectorProviderBindingKey,
+        key: LocalConnectorBindingKey,
         runtime: Arc<IcebergMetadataContext>,
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
-            descriptor: ConnectorInstanceDescriptor {
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")?,
-                instance_id: key.instance_id.clone(),
+            descriptor: CatalogConnectorBinding {
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")?,
+                catalog_name: key.catalog_name.clone(),
             },
             key,
             runtime,
@@ -62,7 +62,7 @@ impl ConnectorCleanupMaintenance for IcebergCleanupMaintenanceAdapter {
         &self,
         start: &mut Option<novarocks_connector_api::connector::ConnectorCleanupAsyncStart>,
         metadata: Arc<dyn novarocks_connector_api::connector::ConnectorMetadata>,
-        cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
         target: &mut Option<novarocks_connector_api::connector::ConnectorCleanupAsyncExecution>,
     ) -> Result<(), ConnectorError> {
         async_original::install_in(self, start, metadata, cpu, target)
@@ -73,11 +73,11 @@ impl ConnectorCleanupMaintenance for IcebergCleanupMaintenanceAdapter {
         self.runtime.metadata_action_initial_dependencies()
     }
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    fn binding_key(&self) -> &ConnectorProviderBindingKey {
+    fn binding_key(&self) -> &LocalConnectorBindingKey {
         &self.key
     }
 }

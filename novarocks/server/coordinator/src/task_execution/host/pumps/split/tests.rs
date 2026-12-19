@@ -82,7 +82,7 @@ fn fixture() -> (Arc<SplitDeliveryRecords>, AssignmentTarget, TaskIdentity) {
         novarocks_cluster_types::testkit::worker_process_id(),
     );
     let target = AssignmentTarget {
-        backend_idx: 0,
+        worker_index: 0,
         task_key: UniqueId::new(1, 2),
     };
     let records = SplitDeliveryRecords::new(
@@ -92,11 +92,11 @@ fn fixture() -> (Arc<SplitDeliveryRecords>, AssignmentTarget, TaskIdentity) {
     );
     (records, target, task)
 }
-fn request(target: &AssignmentTarget, node: i32) -> TaskUpdateRequest {
+fn request(target: &AssignmentTarget, node: i32) -> TaskSplitAssignments {
     let assignment = PlanNodeAssignmentState::new()
         .assign(node, vec![], true, Arc::new(TerminalOnlyEncoder))
         .unwrap();
-    TaskUpdateRequest::new(target.task_key, vec![assignment])
+    TaskSplitAssignments::new(target.task_key, vec![assignment])
 }
 fn publish(records: &SplitDeliveryRecords, pump: PayloadRef) -> SplitDeliveryRef {
     let original = records.next_unregistered().unwrap();

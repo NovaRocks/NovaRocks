@@ -28,7 +28,7 @@ use novarocks_connector_api::connector::{
     MvSourceObjectKind, MvSourcePathBinding,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey,
+    CatalogName, ConnectorError, ConnectorErrorKind, LocalConnectorBindingKey,
 };
 use novarocks_scalar_types::CanonicalFactWriter;
 
@@ -58,12 +58,12 @@ impl IcebergStorageInspector {
         context: ConnectorRequestContext,
     ) -> Result<MvSourceBindingObservation, ConnectorError> {
         context.original_operation_control().check_active()?;
-        let owner = ConnectorProviderBindingKey {
-            instance_id: exact_lease.binding().descriptor().instance_id.clone(),
+        let owner = LocalConnectorBindingKey {
+            catalog_name: exact_lease.binding().descriptor().catalog_name.clone(),
             incarnation: exact_lease.binding().incarnation(),
         };
-        if metadata.identity.instance_id != owner.instance_id
-            || metadata.table.owner() != &owner.instance_id
+        if metadata.identity.catalog_name != owner.catalog_name
+            || metadata.table.owner() != &owner.catalog_name
         {
             return Err(invalid("MV source binding belongs to another connector"));
         }
@@ -72,7 +72,7 @@ impl IcebergStorageInspector {
         })?;
         original.validate_owner(&owner)?;
         let original =
-            original.value::<IcebergObservedSourceReadFacts>(owner.instance_id.as_str())?;
+            original.value::<IcebergObservedSourceReadFacts>(owner.catalog_name.as_str())?;
         let identifier = original.access.identifier();
         if identifier.namespace().to_url_string() != metadata.identity.namespace.as_ref()
             || identifier.name() != metadata.identity.table.as_ref()
@@ -102,7 +102,14 @@ impl IcebergStorageInspector {
             TableMetadataProjection::SnapshotTo(snapshot)
             | TableMetadataProjection::CurrentSnapshotTo(snapshot) => Some(snapshot),
         };
-        project_source_binding(owner.instance_id, table, &schema, snapshot, paths, &context)
+        project_source_binding(
+            owner.catalog_name,
+            table,
+            &schema,
+            snapshot,
+            paths,
+            &context,
+        )
     }
 }
 
@@ -118,7 +125,7 @@ impl<'a> ResolvedPath<'a> {
 }
 
 fn project_source_binding(
-    catalog_instance: ConnectorInstanceId,
+    catalog_instance: CatalogName,
     table: &TableMetadata,
     schema: &Schema,
     snapshot: Option<i64>,
@@ -187,7 +194,7 @@ fn project_source_binding(
             .fields
             .iter()
             .map(|field| MvSourceFieldBinding {
-                provider_field_id: Bytes::copy_from_slice(&field.id.to_be_bytes()),
+                connector_field_id: Bytes::copy_from_slice(&field.id.to_be_bytes()),
                 required: field.required,
                 kind: field_kind(&field.field_type),
             })

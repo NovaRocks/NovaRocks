@@ -131,7 +131,7 @@ fn encoded_namespace_composition_counts_original_invoice_once_and_all_owned_outp
                 let header = value.header.as_ref().unwrap();
                 let catalog = header.catalog.as_ref().unwrap();
                 value.payload.capacity()
-                    + header.provider_id.capacity()
+                    + header.connector_name.capacity()
                     + catalog.catalog_name.capacity()
                     + catalog.version.capacity()
             })
@@ -180,7 +180,7 @@ fn decoded_namespace_composition_keeps_wire_invoice_and_new_typed_owner_backings
     definitions.push(expected(0, 6, &[7]));
     let raw = definitions[0].payload.as_mut().unwrap();
     raw.payload.reserve(8192);
-    raw.header.as_mut().unwrap().provider_id.reserve(4096);
+    raw.header.as_mut().unwrap().connector_name.reserve(4096);
     let visible_original = definitions.capacity() * size_of::<wire::ConnectorPayloadDefinition>()
         + definitions
             .iter()
@@ -189,7 +189,7 @@ fn decoded_namespace_composition_keeps_wire_invoice_and_new_typed_owner_backings
                 let header = value.header.as_ref().unwrap();
                 let catalog = header.catalog.as_ref().unwrap();
                 value.payload.capacity()
-                    + header.provider_id.capacity()
+                    + header.connector_name.capacity()
                     + catalog.catalog_name.capacity()
                     + catalog.version.capacity()
             })
@@ -212,7 +212,7 @@ fn decoded_namespace_composition_keeps_wire_invoice_and_new_typed_owner_backings
             .iter()
             .map(|value| {
                 value.payload().len()
-                    + value.header().provider_id().as_str().len()
+                    + value.header().connector_name().as_str().len()
                     + value.header().catalog().catalog_name().as_str().len()
             })
             .sum::<usize>()

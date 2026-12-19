@@ -22,7 +22,7 @@ use novarocks_connector_types::ConnectorTableObjectId;
 
 /// Exact upstream identity used by destructive dependency guards. Names are
 /// lookup coordinates only; safety is keyed by catalog instance and the
-/// provider-issued opaque object fact frozen in D.
+/// connector-issued opaque object fact frozen in D.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MvDependencyObjectIdentity {
     pub catalog_instance: String,

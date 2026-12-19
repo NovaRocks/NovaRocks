@@ -89,7 +89,7 @@ fn compile(
     control: &dyn PureCompileControl,
 ) -> Result<LocalProgram, FragmentCompileError> {
     compile_fragment(
-        providers(package),
+        connectors(package),
         &crate::fragment_fixture::rng_subset(),
         compile_options(),
         control,

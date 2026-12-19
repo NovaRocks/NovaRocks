@@ -629,8 +629,8 @@ fn run_statement(
                         })
                         .collect::<Vec<_>>()
                 };
-                let batches = lines(markers::PARTICIPATION_FIRST_BATCH);
-                let headers = lines(markers::PARTICIPATION_HEADER_APPLIED);
+                let batches = lines(markers::NODE_EXECUTION_FIRST_BATCH);
+                let headers = lines(markers::NODE_EXECUTION_HEADER_APPLIED);
                 let creates = lines(markers::TASK_CREATE_APPLIED);
                 if !backends.contains(&index) {
                     ensure!(
@@ -757,7 +757,7 @@ fn check_oversize_refusal(
                     "{}:{}:1",
                     terminal.process_namespace as i64, terminal.local_sequence
                 )
-            && terminal.worker_participations_converged,
+            && terminal.worker_node_executions_converged,
         "oversize attempt was replaced or did not converge: {terminal:?}"
     );
     let tasks = task_markers::await_refused_attempt_tasks(context, selected, execution)?;

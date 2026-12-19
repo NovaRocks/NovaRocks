@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Inspect the private provider request before negotiation can alter its disposition.
+// Inspect the private connector request before negotiation can alter its disposition.
 
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -24,16 +24,16 @@ use arrow::datatypes::DataType;
 use super::*;
 fn offered(
     scan: &PlanScanNode,
-    columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
-) -> Box<[ProviderReadPredicateNeed]> {
+    columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
+) -> Box<[ConnectorReadPredicateNeed]> {
     offered_for(scan, columns, false)
 }
 
 fn offered_for(
     scan: &PlanScanNode,
-    columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
+    columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
     mutation: bool,
-) -> Box<[ProviderReadPredicateNeed]> {
+) -> Box<[ConnectorReadPredicateNeed]> {
     let control = crate::compiler::SqlCompileControl::unbounded();
     let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &control,
@@ -44,7 +44,7 @@ fn offered_for(
         functions: Some(sql_catalog![Numeric, Text, Value]),
         control: &control,
     };
-    let result = lower_provider_predicates(scan, columns, mutation, &effects, &mut work).unwrap();
+    let result = lower_connector_predicates(scan, columns, mutation, &effects, &mut work).unwrap();
     work.finish().unwrap();
     result
 }
@@ -54,7 +54,7 @@ use crate::binding::{SqlTableBindingId, SqlTableBindingScopeId};
 use crate::planner::table::{ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, TableDef};
 
 #[test]
-fn provider_signed_literal_widening_keeps_exact_value_and_rejects_narrowing() {
+fn connector_signed_literal_widening_keeps_exact_value_and_rejects_narrowing() {
     let catalog = crate::catalog::memory::PlannerMemoryCatalog::default();
     for (sql, expected) in [
         (
@@ -154,10 +154,10 @@ pub(super) fn scan(predicates: Vec<TypedExpr>) -> PlanScanNode {
     }
 }
 
-pub(super) fn columns() -> BTreeMap<ColumnId, ProviderPredicateColumn> {
+pub(super) fn columns() -> BTreeMap<ColumnId, ConnectorPredicateColumn> {
     BTreeMap::from([(
         ColumnId(1),
-        ProviderPredicateColumn {
+        ConnectorPredicateColumn {
             ordinal: 0,
             value_type: ConnectorValueType::Integer,
         },
@@ -165,7 +165,7 @@ pub(super) fn columns() -> BTreeMap<ColumnId, ProviderPredicateColumn> {
 }
 
 #[test]
-fn provider_offers_exact_text_and_binary_from_canonical_views() {
+fn connector_offers_exact_text_and_binary_from_canonical_views() {
     use arrow::datatypes::Field;
     use novarocks_scalar_types::{CompilePhase, FunctionValueType};
 
@@ -208,7 +208,7 @@ fn provider_offers_exact_text_and_binary_from_canonical_views() {
         };
         let mut bindings = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
         let (_, columns) =
-            super::super::completion_driver::provider_columns(&scan.columns, &scan, &mut bindings)
+            super::super::completion_driver::connector_columns(&scan.columns, &scan, &mut bindings)
                 .unwrap();
         bindings.finish().unwrap();
 
@@ -240,7 +240,7 @@ fn provider_offers_exact_text_and_binary_from_canonical_views() {
             scan.predicates = vec![comparison(BinOp::Eq, column.clone(), literal)];
             let needs = offered(&scan, &columns);
             let [need] = needs.as_ref() else {
-                panic!("expected one exact provider offer for {value_type:?}");
+                panic!("expected one exact connector offer for {value_type:?}");
             };
             assert_eq!(need.occurrence().get(), 0);
             assert!(need.exact_eligible());
@@ -411,7 +411,7 @@ fn datetime_predicate_need_proves_plain_micro_and_nanosecond_comparisons() {
         scan.columns[0].value_type = ty;
         let columns = BTreeMap::from([(
             ColumnId(1),
-            ProviderPredicateColumn {
+            ConnectorPredicateColumn {
                 ordinal: 0,
                 value_type: ConnectorValueType::Temporal(declared),
             },
@@ -548,7 +548,7 @@ fn composite_null_checks_remain_engine_residuals() {
             scan.columns[0].value_type = scan.columns[0].value_type.with_nullable(true).unwrap();
             let columns = BTreeMap::from([(
                 ColumnId(1),
-                ProviderPredicateColumn {
+                ConnectorPredicateColumn {
                     ordinal: 0,
                     value_type: ConnectorValueType::NonComparable,
                 },
@@ -597,7 +597,7 @@ fn excluded(probe: TypedExpr, values: impl Iterator<Item = TypedExpr>) -> TypedE
     )
 }
 
-fn other_key(scan: &mut PlanScanNode) -> BTreeMap<ColumnId, ProviderPredicateColumn> {
+fn other_key(scan: &mut PlanScanNode) -> BTreeMap<ColumnId, ConnectorPredicateColumn> {
     let mut other = column();
     other.column_id = ColumnId(2);
     other.name = "other".into();
@@ -617,7 +617,7 @@ fn other_key(scan: &mut PlanScanNode) -> BTreeMap<ColumnId, ProviderPredicateCol
     let mut map = columns();
     map.insert(
         ColumnId(2),
-        ProviderPredicateColumn {
+        ConnectorPredicateColumn {
             ordinal: 1,
             value_type: ConnectorValueType::Integer,
         },

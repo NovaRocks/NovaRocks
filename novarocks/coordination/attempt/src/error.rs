@@ -29,22 +29,22 @@ use crate::operation::OperationDispatchResult;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::StatusObservation;
 use novarocks_execution_types::{
-    DescriptorError, DomainConflict, ExchangeEdgeId, IdentityMismatch, OperationKind,
-    ParticipationRef, RequestError, TaskIdentity, TaskOperationId, TaskState,
+    DescriptorError, DomainConflict, ExchangeEdgeId, IdentityMismatch, NodeExecutionRef,
+    OperationKind, RequestError, TaskIdentity, TaskOperationId, TaskState,
 };
 
 /// Why a task-status subscription can no longer represent its frozen
-/// participant. Identity violations are not transport uncertainty and must
+/// node execution. Identity violations are not transport uncertainty and must
 /// never select attempt recovery.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum ParticipantObservationFailure {
+pub enum NodeExecutionObservationFailure {
     Transport(&'static str),
     /// Original typed connection loss survived the bounded covered reconnect.
     ConnectionLost,
     IdentityViolation(&'static str),
 }
 
-impl ParticipantObservationFailure {
+impl NodeExecutionObservationFailure {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Transport(state) | Self::IdentityViolation(state) => state,
@@ -88,7 +88,7 @@ pub enum TaskExecutionError {
     PreReadyHeaderRejected {
         /// A previous send of the same header had an unknown transport result.
         prior_unknown: bool,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation_id: TaskOperationId,
         rejection: novarocks_execution_types::operation::OperationResult<std::convert::Infallible>,
     },
@@ -133,7 +133,7 @@ pub enum TaskExecutionError {
         /// The original Create ACK rejected this Task and no earlier send
         /// could already have put it in Worker custody.
         create_rejected_without_custody: bool,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation_id: TaskOperationId,
         kind: OperationKind,
         rejection: novarocks_execution_types::operation::OperationResult<std::convert::Infallible>,
@@ -146,9 +146,9 @@ pub enum TaskExecutionError {
     /// A backend's status subscription settled somewhere resubscribing cannot
     /// repair, so this attempt has no observation of that backend left.
     ///
-    ParticipantUnobservable {
+    NodeExecutionUnobservable {
         backend: WorkerProcessId,
-        state: ParticipantObservationFailure,
+        state: NodeExecutionObservationFailure,
     },
 }
 
@@ -192,13 +192,13 @@ impl fmt::Display for TaskExecutionError {
                 "CreationHeader for backend {backend} exhausted its exact replay budget with unknown Worker outcomes"
             ),
             Self::PreReadyHeaderRejected {
-                participation,
+                node_execution,
                 operation_id,
                 rejection,
                 ..
             } => write!(
                 formatter,
-                "CreationHeader {operation_id} for participation {participation:?} was rejected before ControlReady with {:?}",
+                "CreationHeader {operation_id} for node execution {node_execution:?} was rejected before ControlReady with {:?}",
                 rejection.outcome()
             ),
             Self::UnknownOperation => {
@@ -249,9 +249,9 @@ impl fmt::Display for TaskExecutionError {
                     "{kind} failed before a Worker receipt: {result:?}"
                 )
             }
-            Self::ParticipantUnobservable { backend, state } => write!(
+            Self::NodeExecutionUnobservable { backend, state } => write!(
                 formatter,
-                "backend {backend} is no longer observable: task status subscription {}",
+                "node execution on worker {backend} is no longer observable: task status subscription {}",
                 state.as_str()
             ),
         }

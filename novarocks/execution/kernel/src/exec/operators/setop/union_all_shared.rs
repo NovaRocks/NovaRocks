@@ -271,7 +271,8 @@ impl UnionAllSharedState {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        union_all_sink::UnionAllSinkFactory, union_all_source::UnionAllSourceFactory,
+        union_all_sink::UnionAllSinkOperatorFactory,
+        union_all_source::UnionAllSourceOperatorFactory,
     };
     use super::*;
     use crate::exec::{
@@ -319,7 +320,7 @@ mod tests {
     fn waterline_defers_original_input_and_dequeue_invalidates_wait() {
         let rt = RuntimeState::default();
         let shared = UnionAllSharedState::new_with_limits(1, 7, 1, -1);
-        let mut sink = UnionAllSinkFactory::new(shared.clone(), 7).create(1, 0);
+        let mut sink = UnionAllSinkOperatorFactory::new(shared.clone(), 7).create(1, 0);
         sink.bind_runtime_state(&rt).unwrap();
         let mut calls = TestDriver::new(sink.as_mut(), &rt);
         calls.input_and_collect(chunk(100)).unwrap();
@@ -358,7 +359,7 @@ mod tests {
         shared.push_chunk(retained).unwrap();
         let observable = shared.observable();
         let generation = observable.generation();
-        let mut active = UnionAllSourceFactory::new(shared.clone(), 7).create(1, 0);
+        let mut active = UnionAllSourceOperatorFactory::new(shared.clone(), 7).create(1, 0);
         active.cancel();
         assert!(weak.upgrade().is_none());
         assert_eq!(tracker.current(), 0);
@@ -369,7 +370,7 @@ mod tests {
         active.cancel();
         active.close().unwrap();
         assert_eq!(observable.generation(), closed_generation);
-        let mut sink = UnionAllSinkFactory::new(shared.clone(), 7).create(1, 0);
+        let mut sink = UnionAllSinkOperatorFactory::new(shared.clone(), 7).create(1, 0);
         sink.bind_runtime_state(&rt).unwrap();
         with_test_step(&rt, |ctx| sink.poll_control(ctx)).unwrap();
         sink.close().unwrap();
@@ -387,7 +388,7 @@ mod tests {
         for close_before_pull in [true, false] {
             let state = RuntimeState::default();
             let shared = UnionAllSharedState::new_with_limits(2, 7, 1, 1);
-            let mut source = UnionAllSourceFactory::new(shared.clone(), 7).create(1, 0);
+            let mut source = UnionAllSourceOperatorFactory::new(shared.clone(), 7).create(1, 0);
             shared.producer_finished();
             let Some(SourceDrain::Wait {
                 fact: publication,
@@ -443,8 +444,8 @@ mod tests {
     fn producer_cancel_wakes_empty_source_and_last_retained_row_precedes_eos() {
         let rt = RuntimeState::default();
         let shared = UnionAllSharedState::new_with_limits(2, 7, 1024, 1024);
-        let mut first = UnionAllSinkFactory::new(shared.clone(), 7).create(2, 0);
-        let mut second = UnionAllSinkFactory::new(shared.clone(), 7).create(2, 1);
+        let mut first = UnionAllSinkOperatorFactory::new(shared.clone(), 7).create(2, 0);
+        let mut second = UnionAllSinkOperatorFactory::new(shared.clone(), 7).create(2, 1);
         first.bind_runtime_state(&rt).unwrap();
         second.bind_runtime_state(&rt).unwrap();
         let observable = shared.observable();

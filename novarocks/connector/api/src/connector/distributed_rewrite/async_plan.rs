@@ -20,7 +20,7 @@
 use super::*;
 use std::task::{Context, Poll};
 
-/// The selected logical target precedes metadata I/O. The concrete Provider
+/// The selected logical target precedes metadata I/O. The concrete Connector
 /// freezes its real table handle and planning digest after original observation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectorRewriteSelection {
@@ -43,8 +43,8 @@ impl ConnectorRewriteSourceRequest {
 /// Only the concrete first-party source selected by the same lease may enter
 /// the closed CPU factory. Input/output remain in this source on unwind.
 pub trait RewritePlanCpuSource: Send + Sync + std::any::Any + 'static {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> crate::connector::ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> crate::connector::LocalConnectorBindingEpoch;
     fn run_plan(&self);
 }
 
@@ -53,10 +53,10 @@ impl RewriteCpuInput {
     pub fn original_source_type_id(&self) -> std::any::TypeId {
         std::any::Any::type_id(self.0.as_ref())
     }
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         self.0.descriptor()
     }
-    pub fn incarnation(&self) -> crate::connector::ProviderBindingEpoch {
+    pub fn incarnation(&self) -> crate::connector::LocalConnectorBindingEpoch {
         self.0.incarnation()
     }
     pub fn run_original_phase(&self) {
@@ -89,7 +89,7 @@ pub trait ConnectorRewritePlanSource: Send {
     fn prepare<'a>(
         &'a mut self,
         cpu: &'a dyn RewriteCpuPort,
-        metadata_cpu: &'a Arc<dyn crate::connector::ProviderMetadataCpuPort>,
+        metadata_cpu: &'a Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
         capture: &'a crate::connector::ConnectorOriginalResultScope,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ConnectorError>> + Send + 'a>>;
     /// Move the prepared result once into an empty stable receiving slot,
@@ -104,7 +104,7 @@ pub trait ConnectorRewritePlanSource: Send {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ConnectorError>> + Send + 'a>>;
 }
 
-/// Stable original WriteControl begin source. The concrete Provider retains
+/// Stable original WriteControl begin source. The concrete Connector retains
 /// its exact request, pure continuation, observed input and accepted plan.
 /// The borrowed driver never owns the only session or result. Its same-scope
 /// control/retention stays with the source through actual exit; no layout or
@@ -113,7 +113,7 @@ pub trait ConnectorRewriteWriteBeginSource: Send + Sync {
     fn prepare<'a>(
         &'a self,
         cpu: &'a dyn RewriteCpuPort,
-        metadata_cpu: &'a Arc<dyn crate::connector::ProviderMetadataCpuPort>,
+        metadata_cpu: &'a Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ConnectorError>> + Send + 'a>>;
     /// Move the original plan or typed failure once into an empty receiving
     /// slot. Poll/timeout/cancellation never substitutes for actual exit.

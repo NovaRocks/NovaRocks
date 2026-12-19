@@ -17,7 +17,7 @@
 
 //! Admit, lower and prepare writer statistics (collect-on-write aggregates).
 //!
-//! A writer's partial calls read its projected provider input and write the
+//! A writer's partial calls read its projected connector input and write the
 //! auxiliary channels of its multiplex relation. A finish's final calls merge
 //! those channels per write target into internal final channels, and its
 //! grouped Unpivot expands each target's final values into Root artifact rows

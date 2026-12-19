@@ -57,7 +57,7 @@ async fn covered_subscription_blackhole_opening_exhausts_its_bounded_budget() {
     );
     let mut peer = Loopback::start().await;
     peer.expect_covered_opening_blackhole();
-    let p = f.key.participation;
+    let p = f.key.node_execution;
     let (control, capacity) = wc::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -70,11 +70,11 @@ async fn covered_subscription_blackhole_opening_exhausts_its_bounded_budget() {
     let child = source.scope().unwrap();
     let generation = NonZeroU64::new(3).unwrap();
     let stream = StreamKey {
-        participation: p,
+        node_execution: p,
         generation,
     };
     let request = Arc::new(SubscriptionRequest {
-        participation: p,
+        node_execution: p,
         generation,
         resume: 0,
     });
@@ -118,7 +118,7 @@ async fn covered_subscription_blackhole_opening_exhausts_its_bounded_budget() {
             _ => None,
         })
         .expect("actual first backend poll reports its phase through the paid Lifecycle role");
-    assert_eq!(phase.participation, p);
+    assert_eq!(phase.node_execution, p);
     assert_eq!(phase.generation, generation);
     assert_eq!(phase.opening_started_at, MonotonicInstant::ORIGIN);
     assert_eq!(phase.opened_at, None);
@@ -160,7 +160,7 @@ async fn covered_subscription_blackhole_opening_exhausts_its_bounded_budget() {
     let AttemptInput::Executor(ExecutorFact::ReadState(snapshot)) = &input else {
         panic!("same original read-confirmation result");
     };
-    assert_eq!(snapshot.participation, p);
+    assert_eq!(snapshot.node_execution, p);
     assert_eq!(snapshot.generation, generation);
     assert_eq!(snapshot.request, request_token);
     assert_eq!(snapshot.opening_started_at, Some(MonotonicInstant::ORIGIN));

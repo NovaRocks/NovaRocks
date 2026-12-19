@@ -145,7 +145,7 @@ pub struct MvCreateCommand {
     pub dependencies: Vec<CreateMvDependencyRequest>,
 }
 
-/// Product commands after SQL lowering and before provider work.
+/// Product commands after SQL lowering and before connector work.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[expect(
     clippy::large_enum_variant,
@@ -160,14 +160,14 @@ pub enum MvCommand {
 
 /// One staged, catalog-invisible CREATE target.
 ///
-/// The provider keeps the staged handle and its frozen field bindings; the
+/// The connector keeps the staged handle and its frozen field bindings; the
 /// product holds only the identity it needs to order publish, abort and the
 /// responsibility record. A staged target is not a table: it has no catalog
 /// entry and no snapshot until it is published.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvStagedTarget {
     pub target: MvTarget,
-    /// The provider operation this stage belongs to. Publish and abort must
+    /// The connector operation this stage belongs to. Publish and abort must
     /// name the same one, so a lost response cannot be settled by a different
     /// attempt.
     pub staged_operation_id: Uuid,
@@ -175,7 +175,7 @@ pub struct MvStagedTarget {
 
 /// A published CREATE target.
 ///
-/// `object_id` is the provider's own opaque identity for the exact object the
+/// `object_id` is the connector's own opaque identity for the exact object the
 /// publish created. It is not a display string and is never parsed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvCreatedTarget {
@@ -183,7 +183,7 @@ pub struct MvCreatedTarget {
     pub object_id: ConnectorTableObjectId,
 }
 
-/// The Provider's exact CREATE publication verdict. A NoOp creates no target
+/// The Connector's exact CREATE publication verdict. A NoOp creates no target
 /// identity and grants no authority to install a Current projection.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MvCreatePublicationOutcome {
@@ -204,12 +204,12 @@ pub enum MvProductErrorKind {
     InvalidRequest,
     Conflict,
     Unavailable,
-    ProviderKnownUncommitted,
+    ConnectorKnownUncommitted,
     CommitUnknown,
     TargetReplaced,
     Corruption,
     ShutdownCancelled,
-    /// A provider-side target mutation is known committed, but a required
+    /// A connector-side target mutation is known committed, but a required
     /// product finalization step did not complete.
     KnownCommittedFinalizeFailed,
 }
@@ -305,7 +305,7 @@ pub mod failure_reason {
     pub const INVALID_REQUEST: NonZeroU16 = NonZeroU16::new(920).unwrap();
     pub const CONFLICT: NonZeroU16 = NonZeroU16::new(921).unwrap();
     pub const UNAVAILABLE: NonZeroU16 = NonZeroU16::new(922).unwrap();
-    pub const PROVIDER_KNOWN_UNCOMMITTED: NonZeroU16 = NonZeroU16::new(923).unwrap();
+    pub const CONNECTOR_KNOWN_UNCOMMITTED: NonZeroU16 = NonZeroU16::new(923).unwrap();
     pub const COMMIT_UNKNOWN: NonZeroU16 = NonZeroU16::new(924).unwrap();
     pub const TARGET_REPLACED: NonZeroU16 = NonZeroU16::new(925).unwrap();
     pub const CORRUPTION: NonZeroU16 = NonZeroU16::new(926).unwrap();
@@ -325,8 +325,8 @@ impl novarocks_failure_types::FailureProjection for MvProductError {
             MvProductErrorKind::InvalidRequest => (C::Data, failure_reason::INVALID_REQUEST),
             MvProductErrorKind::Conflict => (C::Dependency, failure_reason::CONFLICT),
             MvProductErrorKind::Unavailable => (C::Dependency, failure_reason::UNAVAILABLE),
-            MvProductErrorKind::ProviderKnownUncommitted => {
-                (C::Dependency, failure_reason::PROVIDER_KNOWN_UNCOMMITTED)
+            MvProductErrorKind::ConnectorKnownUncommitted => {
+                (C::Dependency, failure_reason::CONNECTOR_KNOWN_UNCOMMITTED)
             }
             MvProductErrorKind::CommitUnknown => (C::Dependency, failure_reason::COMMIT_UNKNOWN),
             MvProductErrorKind::TargetReplaced => (C::Dependency, failure_reason::TARGET_REPLACED),

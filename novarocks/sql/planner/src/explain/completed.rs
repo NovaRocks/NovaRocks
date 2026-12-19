@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 
 use crate::common::negation::{is_negation, write_negation};
 use crate::compiler::{
-    ProviderFilterDisplays, SqlCompileError, SqlCompletedPlan, SqlDisplayAnnotation,
+    ConnectorFilterDisplays, SqlCompileError, SqlCompletedPlan, SqlDisplayAnnotation,
     SqlDisplayIntent,
 };
 use crate::explain::ExplainLevel;
@@ -808,9 +808,9 @@ pub fn render_completed_plan(
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<String>, SqlCompileError> {
     let mut context = RenderContext::new(plan, level, profile)?;
-    context.provider_filters = display_annotations
+    context.connector_filters = display_annotations
         .iter()
-        .find_map(SqlDisplayAnnotation::provider_filters);
+        .find_map(SqlDisplayAnnotation::connector_filters);
     let mut lines = ExplainRenderOutput::new_observed(budget, control)?;
     lines.push(format_args!(
         "PHYSICAL PLAN version={}",
@@ -1010,7 +1010,7 @@ struct RenderContext<'a> {
     level: ExplainLevel,
     profile: Option<&'a SqlCompletedExplainProfile>,
     annotations: AnnotationIndex<'a>,
-    provider_filters: Option<&'a ProviderFilterDisplays>,
+    connector_filters: Option<&'a ConnectorFilterDisplays>,
     inbound_edges: BTreeMap<FragmentId, Vec<&'a Edge>>,
     outbound_edges: BTreeMap<FragmentId, Vec<&'a Edge>>,
     cuts: BTreeMap<FragmentId, FragmentCuts>,
@@ -1042,7 +1042,7 @@ impl<'a> RenderContext<'a> {
             level,
             profile,
             annotations: AnnotationIndex::new(plan),
-            provider_filters: None,
+            connector_filters: None,
             inbound_edges,
             outbound_edges,
             cuts,
@@ -1407,10 +1407,10 @@ impl fmt::Display for ValueOriginDisplay<'_> {
             ValueOrigin::Summary { field } => {
                 write!(formatter, "summary({}: {})", field.kind(), field.name())
             }
-            ValueOrigin::ProviderField { scan_node, field } => {
+            ValueOrigin::ConnectorField { scan_node, field } => {
                 write!(
                     formatter,
-                    "provider-field(scan=n{}, column={})",
+                    "connector-field(scan=n{}, column={})",
                     scan_node.get(),
                     ConnectorPayloadDisplay(&field.column_payload)
                 )
@@ -1641,8 +1641,8 @@ impl fmt::Display for ConnectorPayloadDisplay<'_> {
         let header = self.0.header();
         write!(
             formatter,
-            "{{provider={}, catalog={}, catalog-version={}, category={}, bytes={}, digest={}}}",
-            header.provider_id().as_str(),
+            "{{connector={}, catalog={}, catalog-version={}, category={}, bytes={}, digest={}}}",
+            header.connector_name().as_str(),
             header.catalog().catalog_name().as_str(),
             header.catalog().version().short_hex(),
             connector_codec_category(header.category()),
@@ -1652,18 +1652,16 @@ impl fmt::Display for ConnectorPayloadDisplay<'_> {
     }
 }
 
-struct ProviderReadDisplay<'a>(&'a novarocks_physical_plan::ProviderReadReference);
+struct ConnectorReadDisplay<'a>(&'a novarocks_physical_plan::ConnectorReadReference);
 
-impl fmt::Display for ProviderReadDisplay<'_> {
+impl fmt::Display for ConnectorReadDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let read = self.0;
-        let descriptor = read.binding.descriptor();
         let catalog = read.binding.catalog_handle();
         write!(
             formatter,
-            "{{provider={}, instance={}, catalog={}, catalog-version={}, input-version={{bytes={}, digest={}}}, relation-kind={}, table={}, view={}}}",
-            descriptor.provider_id.as_str(),
-            descriptor.instance_id.as_str(),
+            "{{connector={}, catalog={}, catalog-version={}, input-version={{bytes={}, digest={}}}, relation-kind={}, table={}, view={}}}",
+            read.binding.connector_name().as_str(),
             catalog.catalog_name().as_str(),
             catalog.version().short_hex(),
             read.input_version.as_bytes().len(),
@@ -1675,10 +1673,10 @@ impl fmt::Display for ProviderReadDisplay<'_> {
     }
 }
 
-fn format_provider_read(
-    read: &novarocks_physical_plan::ProviderReadReference,
-) -> ProviderReadDisplay<'_> {
-    ProviderReadDisplay(read)
+fn format_connector_read(
+    read: &novarocks_physical_plan::ConnectorReadReference,
+) -> ConnectorReadDisplay<'_> {
+    ConnectorReadDisplay(read)
 }
 
 fn connector_codec_category(
@@ -2916,7 +2914,7 @@ fn render_node_contract(
         NodeKind::Scan {
             occurrence,
             relation,
-            provider_outputs,
+            connector_outputs,
             residuals,
             ..
         } => {
@@ -2927,13 +2925,13 @@ fn render_node_contract(
                 }
             };
             lines.push(format_args!(
-                "{pad}  occurrence=pr{}, relation={relation_kind}, schema-fields={}",
+                "{pad}  occurrence=cr{}, relation={relation_kind}, schema-fields={}",
                 occurrence.get(),
                 relation.schema().len(),
             ));
             lines.push(format_args!(
-                "{pad}  provider-read={}",
-                format_provider_read(relation.read())
+                "{pad}  connector-read={}",
+                format_connector_read(relation.read())
             ));
             match relation.as_ref() {
                 novarocks_physical_plan::Relation::Data(data) => lines.push(format_args!(
@@ -2954,28 +2952,28 @@ fn render_node_contract(
                     format_value_type(&field.ty)
                 ));
             }
-            for (ordinal, (column, value)) in provider_outputs.iter().enumerate() {
+            for (ordinal, (column, value)) in connector_outputs.iter().enumerate() {
                 if let Some(ty) = fragment.values().get(value).map(|value| &value.ty) {
                     lines.push(format_args!(
-                        "{pad}  provider-output[{ordinal}] column={} -> {} type={}",
+                        "{pad}  connector-output[{ordinal}] column={} -> {} type={}",
                         format_connector_payload!(&column.column_payload),
                         context.value_name(fragment_id, *value),
                         format_value_type(ty)
                     ));
                 } else {
                     lines.push(format_args!(
-                        "{pad}  provider-output[{ordinal}] column={} -> {} type=unknown",
+                        "{pad}  connector-output[{ordinal}] column={} -> {} type=unknown",
                         format_connector_payload!(&column.column_payload),
                         context.value_name(fragment_id, *value)
                     ));
                 }
             }
             if lines.error.is_none() {
-                lines.error = render_provider_filter(context.provider_filters, *occurrence, format_args!("{pad}  "), lines.output).err();
+                lines.error = render_connector_filter(context.connector_filters, *occurrence, format_args!("{pad}  "), lines.output).err();
             }
             for guarantee in relation.predicate_guarantees() {
                 lines.push(format_args!(
-                    "{pad}  provider-guarantee root={} kind={}",
+                    "{pad}  connector-guarantee root={} kind={}",
                     RootRef(node.id, guarantee.predicate),
                     predicate_guarantee_kind(guarantee.kind)
                 ));
@@ -2996,8 +2994,8 @@ fn render_node_contract(
                 lines.push(format_args!("{pad}  mv rewrite provenance: {provenance}"));
             }
             lines.push(format_args!(
-                "{pad}  provider-outputs=[{}], guarantees=[{}], residuals=[{}]",
-                joined(provider_outputs, ", ", |(_, value): &(novarocks_physical_plan::ProviderColumnReference, ValueId), output: &mut fmt::Formatter<'_>| write!(output, "v{}", value.get())),
+                "{pad}  connector-outputs=[{}], guarantees=[{}], residuals=[{}]",
+                joined(connector_outputs, ", ", |(_, value): &(novarocks_physical_plan::ConnectorColumnReference, ValueId), output: &mut fmt::Formatter<'_>| write!(output, "v{}", value.get())),
                 joined(relation.predicate_guarantees(), ", ", |guarantee: &novarocks_physical_plan::PredicateGuarantee, output: &mut fmt::Formatter<'_>| write!(output, "{}:{}", RootRef(node.id, guarantee.predicate), predicate_guarantee_kind(guarantee.kind))),
                 format_root_refs(node.id, residuals)
             ));
@@ -3749,9 +3747,9 @@ fn render_annotations(
 
 /// Both display paths use the same public SQL domains, including offers that
 /// have no corresponding physical guarantee because the whole root is residual.
-pub(super) fn render_provider_filter(
-    filters: Option<&ProviderFilterDisplays>,
-    scan: novarocks_physical_plan::ProviderReadOccurrenceId,
+pub(super) fn render_connector_filter(
+    filters: Option<&ConnectorFilterDisplays>,
+    scan: novarocks_physical_plan::ConnectorReadOccurrenceId,
     pad: impl fmt::Display,
     lines: &mut ExplainRenderOutput,
 ) -> Result<(), SqlCompileError> {
@@ -3760,7 +3758,7 @@ pub(super) fn render_provider_filter(
     };
     let filter = filters
         .get(&scan)
-        .ok_or_else(|| invalid_request("EXPLAIN scan has no matching provider filter display"))?;
+        .ok_or_else(|| invalid_request("EXPLAIN scan has no matching connector filter display"))?;
     let disposition = match filter.disposition {
         Some(ReadPushdownDisposition::Unsupported) => "unsupported",
         Some(ReadPushdownDisposition::PruningOnly) => "pruning-only",
@@ -3769,7 +3767,7 @@ pub(super) fn render_provider_filter(
         None => "unavailable",
     };
     lines.push(format_args!(
-        "{pad}provider-filter scan=pr{} disposition={disposition}",
+        "{pad}connector-filter scan=cr{} disposition={disposition}",
         scan.get()
     ))?;
     for (position, predicate) in &filter.predicates {
@@ -3780,18 +3778,18 @@ pub(super) fn render_provider_filter(
         if summary.is_none() || summary.is_all() {
             let kind = if summary.is_none() { "none" } else { "all" };
             lines.push(format_args!(
-                "{pad}  provider-constraint occurrence={occurrence} summary={kind} exact_eligible={exact} sql_guarantee={guarantee}"
+                "{pad}  connector-constraint occurrence={occurrence} summary={kind} exact_eligible={exact} sql_guarantee={guarantee}"
             ))?;
             continue;
         }
         for (&ordinal, domain) in summary.domains().expect("non-empty tuple domain") {
             let name = filter.columns.get(ordinal as usize).ok_or_else(|| {
                 invalid_request(
-                    "EXPLAIN provider constraint references an absent projection column",
+                    "EXPLAIN connector constraint references an absent projection column",
                 )
             })?;
             lines.push(format_args!(
-                "{pad}  provider-constraint occurrence={occurrence} column={} ordinal={ordinal} values={} null_allowed={} exact_eligible={exact} sql_guarantee={guarantee}",
+                "{pad}  connector-constraint occurrence={occurrence} column={} ordinal={ordinal} values={} null_allowed={} exact_eligible={exact} sql_guarantee={guarantee}",
                 ConstraintColumn(name), ConstraintValues(domain.values()), domain.null_allowed(),
             ))?;
         }
@@ -3884,7 +3882,7 @@ fn render_display_annotations(
 ) -> Result<(), SqlCompileError> {
     let mut annotations = annotations
         .iter()
-        .filter(|annotation| annotation.provider_filters().is_none())
+        .filter(|annotation| annotation.connector_filters().is_none())
         .peekable();
     if annotations.peek().is_none() {
         return Ok(());
@@ -4137,22 +4135,22 @@ mod tests {
     use arrow::datatypes::DataType;
     use novarocks_connector_types::ConnectorReadBinding;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorReadRelationPayload,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+        ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
+        ConnectorReadRelationPayload,
     };
     use novarocks_physical_plan::{
-        ExactInputVersion, PipelineDopDomain, PlanVersionId, PredicateGuaranteeKind,
-        ProviderColumnReference, ProviderReadReference,
+        ConnectorColumnReference, ConnectorReadReference, ExactInputVersion, PipelineDopDomain,
+        PlanVersionId, PredicateGuaranteeKind,
     };
 
     use super::*;
     use crate::binding::SqlTableBindingId;
     use crate::catalog::ResolvedAnalyzerTable;
     use crate::compiler::{
-        CatalogRelationFact, CatalogRelationNeed, DEFAULT_COMPLETION_LIMITS,
-        ProviderReadColumnFact, ProviderReadFact, ProviderReadLimitFact, ProviderReadPredicateFact,
-        ProviderReadProperties, ProviderReadRequestBinding, SessionOptimizerSettings,
+        CatalogRelationFact, CatalogRelationNeed, ConnectorReadColumnFact, ConnectorReadFact,
+        ConnectorReadLimitFact, ConnectorReadPredicateFact, ConnectorReadRequestBinding,
+        DEFAULT_COMPLETION_LIMITS, ProjectedReadProperties, SessionOptimizerSettings,
         SqlCompilation, SqlCompileControl, SqlCompileIntent, SqlCompileProgress,
         SqlCompileProgressError, SqlCompiler, SqlFactBatch, SqlFinalPlanCompileRequest,
         SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput, StatisticsFact,
@@ -4531,14 +4529,11 @@ mod tests {
     }
 
     fn connector_binding() -> ConnectorReadBinding {
-        let provider_id = ConnectorProviderId::parse("iceberg").expect("provider id");
-        let instance_id = ConnectorInstanceId::parse("lakehouse").expect("instance id");
+        let connector_name = ConnectorName::parse("iceberg").expect("connector name");
+        let catalog_name = CatalogName::parse("lakehouse").expect("catalog name");
         ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id,
-                instance_id: instance_id.clone(),
-            },
-            CatalogHandle::new(instance_id, CatalogVersion::from_bytes([3; 32])),
+            CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
+            connector_name,
         )
     }
 
@@ -4548,7 +4543,7 @@ mod tests {
     ) -> ConnectorEncodedPayload {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),
@@ -4556,20 +4551,20 @@ mod tests {
         )
     }
 
-    fn provider_contract(
-        need: &crate::compiler::ProviderReadNeed,
+    fn connector_contract(
+        need: &crate::compiler::ConnectorReadNeed,
         guarantee: PredicateGuaranteeKind,
-    ) -> crate::compiler::ProviderReadStaticContract {
+    ) -> crate::compiler::ConnectorReadStaticContract {
         let guarantee = if need.predicates().iter().all(|p| p.exact_eligible()) {
             guarantee
         } else {
             PredicateGuaranteeKind::PruningOnly
         };
         let binding = connector_binding();
-        crate::compiler::ProviderReadStaticContract {
+        crate::compiler::ConnectorReadStaticContract {
             sql_binding: need.binding(),
-            request: ProviderReadRequestBinding::from_need(need),
-            read: ProviderReadReference {
+            request: ConnectorReadRequestBinding::from_need(need),
+            read: ConnectorReadReference {
                 binding: binding.clone(),
                 input_version: ExactInputVersion::try_new([9]).expect("input version"),
                 relation: ConnectorReadRelationPayload::new(
@@ -4580,7 +4575,7 @@ mod tests {
             },
             metadata_kind: matches!(
                 need.relation(),
-                crate::compiler::ProviderReadRelationNeed::Metadata { .. }
+                crate::compiler::ConnectorReadRelationNeed::Metadata { .. }
             )
             .then(|| {
                 novarocks_connector_types::ConnectorReadMetadataKind::try_new("$fixture-metadata")
@@ -4591,9 +4586,9 @@ mod tests {
                 .columns()
                 .iter()
                 .map(|column| {
-                    ProviderReadColumnFact::new(
+                    ConnectorReadColumnFact::new(
                         column.ordinal(),
-                        ProviderColumnReference {
+                        ConnectorColumnReference {
                             column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn),
                         },
                         column.engine_type().clone(),
@@ -4604,14 +4599,14 @@ mod tests {
             predicates: need
                 .predicates()
                 .iter()
-                .map(|predicate| ProviderReadPredicateFact::new(predicate.occurrence(), guarantee))
+                .map(|predicate| ConnectorReadPredicateFact::new(predicate.occurrence(), guarantee))
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             limit: need.limit().map_or(
-                ProviderReadLimitFact::NotRequested,
-                ProviderReadLimitFact::Exact,
+                ConnectorReadLimitFact::NotRequested,
+                ConnectorReadLimitFact::Exact,
             ),
-            provided_properties: ProviderReadProperties::unconstrained(),
+            provided_properties: ProjectedReadProperties::unconstrained(),
             coverage_evidence: Box::default(),
         }
     }
@@ -4686,7 +4681,7 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .into_boxed_slice();
-        let provider = incomplete(
+        let connector = incomplete(
             SqlCompiler::finish(
                 statistics,
                 SqlFactBatch::Statistics(statistics_facts),
@@ -4694,25 +4689,25 @@ mod tests {
             )
             .expect("statistics round"),
         );
-        let provider_needs = match provider.needs() {
-            crate::compiler::SqlNeedBatch::ProviderReads(needs) => needs,
-            other => panic!("expected provider needs, got {other:?}"),
+        let connector_needs = match connector.needs() {
+            crate::compiler::SqlNeedBatch::ConnectorReads(needs) => needs,
+            other => panic!("expected connector needs, got {other:?}"),
         };
-        let provider_facts = provider_needs
+        let connector_facts = connector_needs
             .iter()
             .map(|need| {
-                ProviderReadFact::negotiated(need, provider_contract(need, guarantee))
-                    .expect("provider read fact")
+                ConnectorReadFact::negotiated(need, connector_contract(need, guarantee))
+                    .expect("connector read fact")
             })
             .collect::<Vec<_>>()
             .into_boxed_slice();
         let SqlCompileProgress::Complete(completed) = SqlCompiler::finish(
-            provider,
-            SqlFactBatch::ProviderReads(provider_facts),
+            connector,
+            SqlFactBatch::ConnectorReads(connector_facts),
             &SqlCompileControl::unbounded(),
         )
-        .expect("provider round") else {
-            panic!("provider facts must complete the plan");
+        .expect("connector round") else {
+            panic!("connector facts must complete the plan");
         };
         completed
     }
@@ -4908,6 +4903,43 @@ mod tests {
             table_with_views,
         );
         let contract = completed.render_explain_lines().unwrap();
+        // Use the scan's actual value IDs, independent of the EXPLAIN formatter.
+        let outputs = completed
+            .plan()
+            .fragments()
+            .values()
+            .flat_map(|fragment| fragment.nodes().values())
+            .find_map(|node| match &node.kind {
+                novarocks_physical_plan::NodeKind::Scan {
+                    connector_outputs, ..
+                } => Some(connector_outputs),
+                _ => None,
+            })
+            .expect("one scan");
+        assert_eq!(outputs.len(), 3);
+        let ids = outputs
+            .iter()
+            .map(|(_, value)| format!("v{}", value.get()))
+            .collect::<Vec<_>>();
+        let expected = format!("connector-outputs=[{}],", ids.join(", "));
+        assert!(
+            contract
+                .iter()
+                .any(|line| line.trim_start().starts_with(&expected)),
+            "{contract:#?}"
+        );
+        for (i, id) in ids.iter().enumerate() {
+            assert!(
+                contract.iter().any(|line| line
+                    .contains(&format!("connector-output[{i}] column="))
+                    && line
+                        .split_once(" -> ")
+                        .is_some_and(
+                            |(_, output)| output.split(['{', ' ']).next() == Some(id.as_str())
+                        )),
+                "{contract:#?}"
+            );
+        }
         assert!(contract.iter().any(|line| line.contains("type=Utf8View")));
         assert!(contract.iter().any(|line| line.contains("type=BinaryView")));
         let lines = crate::compiler::render_completed_plan_tree(
@@ -5793,27 +5825,31 @@ mod tests {
     }
 
     #[test]
-    fn provider_guarantee_and_residual_facts_change_the_complete_explain() {
-        // Use a BIGINT literal to isolate provider negotiation from cast folding.
+    fn connector_guarantee_and_residual_facts_change_the_complete_explain() {
+        // Use a BIGINT literal to isolate connector negotiation from cast folding.
         let sql = "select order_key from orders where order_key > 2147483648";
         let exact = completed_external_sql(sql, 60, PredicateGuaranteeKind::Exact)
             .render_explain_lines()
-            .expect("exact provider explain")
+            .expect("exact connector explain")
             .join("\n");
         let pruning = completed_external_sql(sql, 60, PredicateGuaranteeKind::PruningOnly)
             .render_explain_lines()
-            .expect("pruning provider explain")
+            .expect("pruning connector explain")
             .join("\n");
 
         assert_ne!(exact, pruning);
-        assert!(exact.contains("provider-guarantee root=n"), "{exact}");
+        assert!(exact.contains("connector-guarantee root=n"), "{exact}");
         assert!(exact.contains("kind=exact"), "{exact}");
         assert!(pruning.contains("kind=pruning-only"), "{pruning}");
         assert!(pruning.contains("residual root=n"), "{pruning}");
-        assert!(pruning.contains("relation-field[0] column="), "{pruning}");
-        assert!(pruning.contains("provider-output[0] column="), "{pruning}");
         assert!(
-            pruning.contains("provider-read={provider=iceberg"),
+            pruning.contains("occurrence=cr0, relation=data"),
+            "{pruning}"
+        );
+        assert!(pruning.contains("relation-field[0] column="), "{pruning}");
+        assert!(pruning.contains("connector-output[0] column="), "{pruning}");
+        assert!(
+            pruning.contains("connector-read={connector=iceberg, catalog=lakehouse, catalog-version=0303030303030303, input-version="),
             "{pruning}"
         );
         assert!(
@@ -5831,20 +5867,20 @@ mod tests {
         let binding = connector_binding();
         let payload = encoded(&binding, ConnectorCodecCategory::ReadColumn);
         let description = format!(
-            "{{provider=iceberg, catalog=lakehouse, catalog-version=0303030303030303, category=read-column, bytes=1, digest={}}}",
+            "{{connector=iceberg, catalog=lakehouse, catalog-version=0303030303030303, category=read-column, bytes=1, digest={}}}",
             digest_bytes(payload.payload())
         );
         assert_eq!(ConnectorPayloadDisplay(&payload).to_string(), description);
 
-        let origin = novarocks_physical_plan::ValueOrigin::ProviderField {
+        let origin = novarocks_physical_plan::ValueOrigin::ConnectorField {
             scan_node: NodeId::new(7),
-            field: ProviderColumnReference {
+            field: ConnectorColumnReference {
                 column_payload: payload,
             },
         };
         assert_eq!(
             ValueOriginDisplay(&origin).to_string(),
-            format!("provider-field(scan=n7, column={description})")
+            format!("connector-field(scan=n7, column={description})")
         );
     }
 

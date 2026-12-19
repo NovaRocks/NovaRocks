@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Pure CREATE-time projection of frozen SQL and provider facts into MV documents.
+//! Pure CREATE-time projection of frozen SQL and connector facts into MV documents.
 //!
 //! This module has no connector calls.  In particular, the target facts come
 //! only from the staged-create handle, never from a legacy post-create reload.
@@ -197,7 +197,7 @@ pub fn build_mv_reset_interpretation(
         .map(|field| MvCreateTargetFieldObservation {
             request_ordinal: field.request_ordinal(),
             physical_name: field.name().to_owned(),
-            provider_field_id: field.provider_field_id().clone(),
+            connector_field_id: field.connector_field_id().clone(),
             source_type: field.source_type().clone(),
             nullable: field.nullable(),
         })
@@ -243,7 +243,7 @@ fn observed_target_fields(
         .map(|field| MvCreateTargetFieldObservation {
             request_ordinal: field.ordinal,
             physical_name: field.name.clone(),
-            provider_field_id: Bytes::copy_from_slice(field.field_id.as_bytes()),
+            connector_field_id: Bytes::copy_from_slice(field.field_id.as_bytes()),
             source_type: field.source_type.clone(),
             nullable: field.nullable,
         })
@@ -341,7 +341,7 @@ fn build_interpretation(
             "UNION definition has branches but no staged branch target field".to_string()
         })?;
         let target = target(targets, branch_name)?;
-        let id = field_identity(target.provider_field_id.clone())?;
+        let id = field_identity(target.connector_field_id.clone())?;
         target_fields.extend(branches.iter().map(|branch| RuntimePhysicalFieldFacts {
             logical_identity: PhysicalFieldLogicalIdentity::Branch(branch.branch_id.clone()),
             target_field_id: id.clone(),
@@ -389,7 +389,7 @@ fn target_observations(
             Ok(MvCreateTargetFieldObservation {
                 request_ordinal: field.request_ordinal(),
                 physical_name: field.name().to_string(),
-                provider_field_id: field.provider_field_id().clone(),
+                connector_field_id: field.connector_field_id().clone(),
                 source_type: field.source_type().clone(),
                 nullable: field.nullable(),
             })
@@ -440,7 +440,7 @@ pub fn build_binding_outputs(
                     let field_id = source
                         .get(&(occurrence_id, reference.field_ordinal()))
                         .ok_or_else(|| {
-                            "SQL output source has no frozen provider field".to_string()
+                            "SQL output source has no frozen connector field".to_string()
                         })?;
                     Ok(SourceFieldReference {
                         occurrence_id,
@@ -473,7 +473,7 @@ fn output_bindings(
                     .get(&output.output_ordinal())
                     .cloned()
                     .ok_or_else(|| "SQL output has no semantic identity".to_string())?,
-                target_field_id: field_identity(target.provider_field_id.clone())?,
+                target_field_id: field_identity(target.connector_field_id.clone())?,
                 source_type: target.source_type.clone(),
                 nullable: target.nullable,
             })
@@ -555,7 +555,7 @@ fn apply_key_bindings(
     let logical_id = ApplyKeyIdentity::try_new(Sha256::digest(bytes).to_vec())
         .map_err(|error| error.to_string())?;
     let target = target(targets, column)?;
-    let target_field_id = field_identity(target.provider_field_id.clone())?;
+    let target_field_id = field_identity(target.connector_field_id.clone())?;
     Ok((
         RuntimeApplyKeyFacts {
             kind,

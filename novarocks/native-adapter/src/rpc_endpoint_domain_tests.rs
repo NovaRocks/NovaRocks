@@ -213,7 +213,7 @@ async fn every_allowed_manifest_method_uses_its_domain_even_without_metrics() {
                                 RpcMethod::SubscribeTaskStatus
                                     | RpcMethod::FetchTaskDynamicFilters
                                     | RpcMethod::GetFinalTaskInfo
-                                    | RpcMethod::GetFinalParticipationInfo
+                                    | RpcMethod::GetFinalNodeExecutionInfo
                             ) {
                                 "observation"
                             } else if contract.method.is_exchange_control() {

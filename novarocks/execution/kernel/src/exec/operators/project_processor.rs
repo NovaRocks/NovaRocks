@@ -786,7 +786,7 @@ mod tests {
         }
     }
 
-    // The same two real owners used by CompiledProjectProcessor::apply.
+    // The same two real owners used by ProjectOperator::apply.
     // This fixture supplies only data/ports and the actual construction factory.
     fn validate_and_materialize(output: &ChunkSchemaRef, input: Chunk) -> ExecutionResult<Chunk> {
         validate_final_result_identity_input_source(
@@ -1063,7 +1063,7 @@ mod tests {
             ValueLogicalType::Bitmap,
         )
         .unwrap();
-        for attribute in [None, Some("bitmap"), Some("unknown provider attribute")] {
+        for attribute in [None, Some("bitmap"), Some("unknown connector attribute")] {
             for empty in [false, true] {
                 let mut source_field = Field::new("source", DataType::Binary, true);
                 if let Some(attribute) = attribute {
@@ -1497,7 +1497,7 @@ mod tests {
                 || Ok(()),
             )
             .unwrap();
-        // Declare pure fields; provider attributes remain attached only to source.
+        // Declare pure fields; connector attributes remain attached only to source.
         let target = |slot: ChunkSlotSchema| {
             ChunkSlotSchema::try_new_typed(
                 slot.slot_id(),

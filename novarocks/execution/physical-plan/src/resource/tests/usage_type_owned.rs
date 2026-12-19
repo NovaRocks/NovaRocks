@@ -886,24 +886,21 @@ fn fragment_cuts_and_filter_type_visits_preserve_pending_late_controls() {
 #[test]
 fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_author() {
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEnvelopeHeader,
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+        ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadRelationKind,
+        ConnectorReadRelationPayload,
     };
     use novarocks_scalar_types::owned_resources::layout::{arc_layout, bytes_shared_upper};
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
-    let instance = ConnectorInstanceId::parse("resource-fixture").unwrap();
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    let selected_catalog_name = CatalogName::parse("resource-fixture").unwrap();
     let binding = ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([7; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([7; 32])),
+        connector.clone(),
     );
     let encoded = |category| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                provider.clone(),
+                connector.clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),
@@ -911,7 +908,7 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
         )
     };
     let relation = Relation::Data(DataRelation {
-        read: ProviderReadReference {
+        read: ConnectorReadReference {
             binding: binding.clone(),
             input_version: ExactInputVersion::try_new(vec![1]).unwrap(),
             relation: ConnectorReadRelationPayload::new(
@@ -923,7 +920,7 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
 
         selection_digest: [1; 32],
         schema: Box::from([RelationField {
-            column: ProviderColumnReference {
+            column: ConnectorColumnReference {
                 column_payload: encoded(ConnectorCodecCategory::ReadColumn),
             },
             ty: ty(),
@@ -938,9 +935,9 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
         node(
             0,
             NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(relation),
-                provider_outputs: Box::default(),
+                connector_outputs: Box::default(),
                 residuals: Box::default(),
             },
         ),

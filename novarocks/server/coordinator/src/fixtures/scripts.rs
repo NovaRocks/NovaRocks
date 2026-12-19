@@ -21,7 +21,7 @@ use super::*;
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::logical_port::LogicalToAttempt;
 use novarocks_coordination_types::{ExecutionEffect, IdSeed, MonotonicInstant, OperationIds};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_logical_execution::{
     effect::{BackendEffect, ConsumerEffect},
@@ -75,7 +75,7 @@ pub(crate) struct LogicalScript {
     calls: Arc<Mutex<Vec<BackendEffect>>>,
     governor_seen: Arc<Mutex<Vec<GovernanceObligationSnapshot>>>,
 }
-pub(crate) fn participations(execution: QueryExecutionId, n: usize) -> Vec<ParticipationRef> {
+pub(crate) fn node_executions(execution: QueryExecutionId, n: usize) -> Vec<NodeExecutionRef> {
     let mut process = OperationIds::new(IdSeed::new(500, 1));
     let coordinator = CoordinatorProcessId::try_from_bytes(process.issue().to_bytes()).unwrap();
     let mut ids = OperationIds::new(IdSeed::new(
@@ -85,7 +85,7 @@ pub(crate) fn participations(execution: QueryExecutionId, n: usize) -> Vec<Parti
     ));
     (0..n)
         .map(|_| {
-            ParticipationRef::new(
+            NodeExecutionRef::new(
                 execution,
                 coordinator,
                 WorkerProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
@@ -119,7 +119,7 @@ impl LogicalScript {
             },
             first_attempt: InitialAttempt {
                 activation,
-                participations: participations(execution, roster).into_boxed_slice(),
+                node_executions: node_executions(execution, roster).into_boxed_slice(),
             },
             statement_deadline: None,
             id_seed: IdSeed::new(u128::from(ordinal) + 1000, 100),

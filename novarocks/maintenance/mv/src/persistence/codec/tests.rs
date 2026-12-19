@@ -90,7 +90,7 @@ fn neutral_runtime_facts_exhaustively_rebuild_interpretation() {
 }
 
 #[test]
-fn target_partition_fields_roundtrip_in_provider_order_and_validate_arguments() {
+fn target_partition_fields_roundtrip_in_connector_order_and_validate_arguments() {
     let definition = encode_definition(&sample_definition()).unwrap();
     let mut interpretation = sample_interpretation(&definition);
     interpretation.target.partition_fields = vec![

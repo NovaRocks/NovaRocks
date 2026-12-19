@@ -132,7 +132,7 @@ impl EncodedRuntimeFilterDeployment {
     ) -> impl ExactSizeIterator<Item = (usize, service::RuntimeFilterContribution)> + '_ {
         self.contributions
             .iter()
-            .map(|(backend_idx, contribution)| (*backend_idx, contribution.clone()))
+            .map(|(worker_index, contribution)| (*worker_index, contribution.clone()))
     }
 
     /// The contributions of backends that actually host a task.
@@ -145,8 +145,8 @@ impl EncodedRuntimeFilterDeployment {
     ) -> impl Iterator<Item = (usize, &service::RuntimeFilterContribution)> + '_ {
         self.contributions
             .iter()
-            .filter(|(backend_idx, _)| !self.padded_backends.contains(*backend_idx))
-            .map(|(backend_idx, contribution)| (*backend_idx, contribution))
+            .filter(|(worker_index, _)| !self.padded_backends.contains(*worker_index))
+            .map(|(worker_index, contribution)| (*worker_index, contribution))
     }
 
     /// Adds an explicitly empty contribution for every frozen live backend
@@ -169,15 +169,15 @@ impl EncodedRuntimeFilterDeployment {
             // accepts that as a whole. Padding it would invent a deployment.
             return Ok(());
         }
-        for backend_idx in frozen_live_backend_ids {
-            if self.contributions.contains_key(&backend_idx) {
+        for worker_index in frozen_live_backend_ids {
+            if self.contributions.contains_key(&worker_index) {
                 continue;
             }
-            let participant = CoordinatorRuntimeFilterParticipant::without_local_role(backend_idx)
+            let participant = CoordinatorRuntimeFilterParticipant::without_local_role(worker_index)
                 .map_err(|error| encoding_error(error.to_string()))?;
             self.contributions
-                .insert(backend_idx, encode_participant(lifecycle, &participant));
-            self.padded_backends.insert(backend_idx);
+                .insert(worker_index, encode_participant(lifecycle, &participant));
+            self.padded_backends.insert(worker_index);
         }
         Ok(())
     }
@@ -204,12 +204,12 @@ pub(crate) fn encode_install_contributions(
     for participant in deployment.participants() {
         let contribution = encode_participant(lifecycle, participant);
         if contributions
-            .insert(participant.backend_idx(), contribution)
+            .insert(participant.worker_index(), contribution)
             .is_some()
         {
             return Err(encoding_error(format!(
                 "runtime filter deployment encoder repeats backend {}",
-                participant.backend_idx()
+                participant.worker_index()
             )));
         }
     }

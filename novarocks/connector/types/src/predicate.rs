@@ -19,7 +19,7 @@
 //!
 //! `TupleDomain` / `Domain` / `ValueSet` / `Range` are the only predicate
 //! contract crossing the SPI. They are transport-neutral and generic over the
-//! provider's own column handle type, so no provider ordinal, wire tag, or
+//! connector's own column handle type, so no connector ordinal, wire tag, or
 //! opaque payload appears in a predicate.
 
 use std::cmp::Ordering;
@@ -694,7 +694,7 @@ impl Domain {
             || ranges_overlap([self.values.ranges(), b.values.ranges(), c.values.ranges()])?)
     }
 
-    /// Compare with a provider's validated inclusive statistics. Either side
+    /// Compare with a connector's validated inclusive statistics. Either side
     /// can be absent. Bounds constrain non-null values only.
     pub fn overlaps_bounds(
         &self,

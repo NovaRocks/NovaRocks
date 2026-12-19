@@ -24,7 +24,7 @@ use std::sync::Arc;
 use novarocks_execution_types::{
     ConfidentialContent, ContentFingerprint, CredentialDomainId, CredentialEpoch, CredentialUpdate,
     DomainConflict, DomainProgression, DomainVersion, EdgeOpenVersion, EdgeSendPermission,
-    ExchangeEdgeId, ParticipationDomainReceipt, ParticipationDomainUpdate, PlanNodeId,
+    ExchangeEdgeId, NodeExecutionDomainReceipt, NodeExecutionDomainUpdate, PlanNodeId,
     PlanNodeSplitReceipt, SplitOffer, SplitSequence, SplitWatermark, TaskDescriptor,
     TaskDomainReceipt, TaskDomainUpdate, TaskIdentity,
 };
@@ -407,13 +407,13 @@ impl TaskDomains {
 
 /// Worker-owned shared domain state for one query context.
 #[derive(Clone, Debug, Default)]
-pub struct ParticipationDomains {
+pub struct NodeExecutionDomains {
     catalog: ScalarDomain,
     shared_filter: ScalarDomain,
     credential: Option<CredentialDomain>,
 }
 
-impl ParticipationDomains {
+impl NodeExecutionDomains {
     pub fn empty() -> Self {
         Self::default()
     }
@@ -442,30 +442,30 @@ impl ParticipationDomains {
             .is_none_or(|credential| credential.matches(update))
     }
 
-    pub fn classify(&self, update: &ParticipationDomainUpdate) -> DomainProgression {
+    pub fn classify(&self, update: &NodeExecutionDomainUpdate) -> DomainProgression {
         match update {
-            ParticipationDomainUpdate::CatalogBinding { version, payload } => {
+            NodeExecutionDomainUpdate::CatalogBinding { version, payload } => {
                 self.catalog.classify(*version, payload.fingerprint())
             }
-            ParticipationDomainUpdate::SharedDynamicFilter { version, payload } => {
+            NodeExecutionDomainUpdate::SharedDynamicFilter { version, payload } => {
                 self.shared_filter.classify(*version, payload.fingerprint())
             }
-            ParticipationDomainUpdate::Credential(update) => self.credential.as_ref().map_or(
+            NodeExecutionDomainUpdate::Credential(update) => self.credential.as_ref().map_or(
                 DomainProgression::Conflict(DomainConflict::UnknownMember),
                 |credential| credential.classify(update),
             ),
         }
     }
 
-    pub fn apply(&mut self, update: &ParticipationDomainUpdate) {
+    pub fn apply(&mut self, update: &NodeExecutionDomainUpdate) {
         match update {
-            ParticipationDomainUpdate::CatalogBinding { version, payload } => {
+            NodeExecutionDomainUpdate::CatalogBinding { version, payload } => {
                 self.catalog = self.catalog.apply(*version, payload.fingerprint());
             }
-            ParticipationDomainUpdate::SharedDynamicFilter { version, payload } => {
+            NodeExecutionDomainUpdate::SharedDynamicFilter { version, payload } => {
                 self.shared_filter = self.shared_filter.apply(*version, payload.fingerprint());
             }
-            ParticipationDomainUpdate::Credential(update) => {
+            NodeExecutionDomainUpdate::Credential(update) => {
                 if let Some(credential) = &mut self.credential {
                     credential.apply(update);
                 }
@@ -475,24 +475,24 @@ impl ParticipationDomains {
 
     pub fn receipt(
         &self,
-        update: &ParticipationDomainUpdate,
+        update: &NodeExecutionDomainUpdate,
         progression: DomainProgression,
-    ) -> ParticipationDomainReceipt {
+    ) -> NodeExecutionDomainReceipt {
         match update {
-            ParticipationDomainUpdate::CatalogBinding { .. } => {
-                ParticipationDomainReceipt::CatalogBinding {
+            NodeExecutionDomainUpdate::CatalogBinding { .. } => {
+                NodeExecutionDomainReceipt::CatalogBinding {
                     accepted_version: self.catalog.accepted_version(),
                     progression,
                 }
             }
-            ParticipationDomainUpdate::SharedDynamicFilter { .. } => {
-                ParticipationDomainReceipt::SharedDynamicFilter {
+            NodeExecutionDomainUpdate::SharedDynamicFilter { .. } => {
+                NodeExecutionDomainReceipt::SharedDynamicFilter {
                     accepted_version: self.shared_filter.accepted_version(),
                     progression,
                 }
             }
-            ParticipationDomainUpdate::Credential(update) => {
-                ParticipationDomainReceipt::Credential {
+            NodeExecutionDomainUpdate::Credential(update) => {
+                NodeExecutionDomainReceipt::Credential {
                     credential_domain_id: update.credential_domain_id(),
                     accepted_epoch: self
                         .credential

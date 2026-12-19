@@ -1328,7 +1328,7 @@ pub enum RootProducerState {
     Finishing,
     /// End is published, the encoder actually exited, and its exact context
     /// holds every retained result owner. Consumer progress is independent.
-    ParticipationHeld,
+    NodeExecutionHeld,
     /// The producer is closed or has formed a failure whose original Task
     /// handoff/publication is still pending. Absence of that receipt is never
     /// normal completion; live drivers wait on their actual Task stop signal.

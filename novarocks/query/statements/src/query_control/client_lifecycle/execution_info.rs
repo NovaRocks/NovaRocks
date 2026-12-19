@@ -23,7 +23,7 @@ use super::execution_detail::{
 };
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{
-    AttemptConvergenceClosure, AttemptParticipationConvergence, CounterObservation,
+    AttemptConvergenceClosure, AttemptNodeExecutionConvergence, CounterObservation,
 };
 use novarocks_execution_types::{
     FinalTaskInfo, TaskExecutionCounters, TaskFinalCounters, TaskIdentity, TaskState, TaskStatus,
@@ -712,15 +712,15 @@ impl StatementExecutionWriter {
         if let AttemptConvergenceClosure::Evidence(evidence) = closure.as_ref() {
             if evidence
                 .iter()
-                .any(|(participation, _)| participation.query_execution_id() != attempt)
+                .any(|(node_execution, _)| node_execution.query_execution_id() != attempt)
             {
                 return Err(StatementExecutionError::ConflictingClosure(attempt));
             }
             let never_established: BTreeSet<_> = evidence
                 .iter()
-                .filter_map(|(participation, fact)| {
-                    (*fact == AttemptParticipationConvergence::NeverEstablished)
-                        .then_some(participation.worker_process_id())
+                .filter_map(|(node_execution, fact)| {
+                    (*fact == AttemptNodeExecutionConvergence::NeverEstablished)
+                        .then_some(node_execution.worker_process_id())
                 })
                 .collect();
             let affected = |record: &TaskObservation| {
@@ -735,9 +735,9 @@ impl StatementExecutionWriter {
             }
             let replaced: BTreeSet<_> = evidence
                 .iter()
-                .filter_map(|(participation, fact)| {
-                    (*fact == AttemptParticipationConvergence::WorkerProcessReplaced)
-                        .then_some(participation.worker_process_id())
+                .filter_map(|(node_execution, fact)| {
+                    (*fact == AttemptNodeExecutionConvergence::WorkerProcessReplaced)
+                        .then_some(node_execution.worker_process_id())
                 })
                 .collect();
             for record in graph.stages.iter_mut().flat_map(|stage| &mut stage.tasks) {
@@ -1907,18 +1907,18 @@ fn detail_plan_retention_bytes(plan: &StatementDetailPlan) -> Option<u64> {
 }
 
 fn info_retention_bytes(info: &FinalTaskInfo) -> Option<u64> {
-    use novarocks_execution_types::{OperatorCounter, OperatorStatistics, SAFE_DETAIL_MAX_BYTES};
+    use novarocks_execution_types::{OperatorCounter, OperatorStats, SAFE_DETAIL_MAX_BYTES};
     use novarocks_scalar_types::owned_resources::layout::arc_layout;
     use std::alloc::Layout;
 
     let mut bytes = arc_layout(Layout::new::<FinalTaskInfo>()).ok()?.size();
     bytes = bytes.checked_add(SAFE_DETAIL_MAX_BYTES)?;
     bytes = bytes.checked_add(
-        Layout::array::<OperatorStatistics>(info.operator_statistics().len())
+        Layout::array::<OperatorStats>(info.operator_stats().len())
             .ok()?
             .size(),
     )?;
-    for operator in info.operator_statistics() {
+    for operator in info.operator_stats() {
         bytes = bytes.checked_add(SAFE_DETAIL_MAX_BYTES)?;
         bytes = bytes.checked_add(
             Layout::array::<OperatorCounter>(operator.counters().len())

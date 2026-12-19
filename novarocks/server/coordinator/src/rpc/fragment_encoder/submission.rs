@@ -156,7 +156,7 @@ pub(crate) fn encode_rpc_submission(
                     .filter(|ordinal| i32::try_from(*ordinal).is_ok())
                     .ok_or("submission instance ordinal exceeds the kernel's width")?;
                 Ok(ValidatedSubmission::new(
-                    placement.backend_idx,
+                    placement.worker_index,
                     placement.task_key,
                     view.execution_id(),
                     Arc::clone(artifact),

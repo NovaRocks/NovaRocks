@@ -75,7 +75,6 @@ uuid = { workspace = true, features = ["v7"] }
 runtime-inputs = [
     "tests/system-test-runner/fixtures/**",
     "tools/ci/fixtures/system-scenarios-base/**",
-    "docs/testing/**",
     "docker/iceberg-rest/*.sh",
     "docker/iceberg-rest/*.py",
     "tests/system-test-runner/src/scenarios/trino_interop/**",

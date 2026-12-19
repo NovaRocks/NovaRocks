@@ -20,7 +20,7 @@
 //! A create request carries two immutable byte fields. The static fragment is
 //! one fragment's plan, encoded once per plan version by the coordinator and sent
 //! unchanged to every task of that fragment. The creation metadata is the
-//! task-local half: its participation, descriptor, initial domains and assignment,
+//! task-local half: its node execution, descriptor, initial domains and assignment,
 //! each fact with exactly one owner.
 //!
 //! Ingress decodes the metadata once for every request, because identity,
@@ -40,7 +40,7 @@ use std::collections::BTreeSet;
 use crate::{FieldPath, ProtocolError};
 use novarocks_execution_types::task_execution::creation::{CreationContent, FrozenBytes};
 use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
-use novarocks_execution_types::task_execution::identity::ParticipationRef;
+use novarocks_execution_types::task_execution::identity::NodeExecutionRef;
 use novarocks_execution_types::task_execution::operation::{
     MaxWait, OperationEnvelope, OperationKind,
 };
@@ -49,7 +49,7 @@ use prost::Message;
 use prost::encoding::{encoded_len_varint, key_len};
 
 use crate::descriptor::encode_task_descriptor;
-use crate::identity::encode_participation_ref;
+use crate::identity::encode_node_execution_ref;
 use crate::{duplicate, inconsistent, invalid, missing, out_of_range};
 
 /// A task assignment that passed its local structure checks.
@@ -250,13 +250,13 @@ pub fn decode_static_package(
 /// The coordinator calls this once to learn the carrier's exact length and once
 /// to freeze it, and discards the returned message both times.
 pub fn encode_creation_metadata(
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     descriptor: &TaskDescriptor,
     assignment: novarocks::TaskAssignment,
     initial_domains: Vec<novarocks::TaskDomainUpdate>,
 ) -> novarocks::CreationMetadata {
     novarocks::CreationMetadata {
-        participation: Some(encode_participation_ref(participation)),
+        node_execution: Some(encode_node_execution_ref(node_execution)),
         descriptor: Some(encode_task_descriptor(descriptor)),
         initial_domains,
         assignment: Some(assignment),

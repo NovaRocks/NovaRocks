@@ -18,7 +18,7 @@
 use crate::{
     exec::{
         chunk::{Chunk, ChunkSchema},
-        operators::compiled_window::CompiledWindowProcessorFactory,
+        operators::compiled_window::WindowOperatorFactory,
         pipeline::operator_factory::OperatorFactory,
     },
     runtime::layout_probe::LayoutProbe,
@@ -115,8 +115,7 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
         )
         .unwrap();
         let factory =
-            CompiledWindowProcessorFactory::try_new(program.clone(), node, state.error_state())
-                .unwrap();
+            WindowOperatorFactory::try_new(program.clone(), node, state.error_state()).unwrap();
         let mut operator = factory.create(1, 0);
         let tracker = LayoutProbe::new("window scalar funding fixture");
 

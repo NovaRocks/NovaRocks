@@ -25,13 +25,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use bytes::Bytes;
 use futures::StreamExt;
 use novarocks_connector_api::connector::{
-    ConnectorListingPageSize, ConnectorOperationControl, ConnectorOriginalResultScope,
-    ConnectorPublication, ConnectorRequestContext, ProviderMetadataCpuPort,
+    ConnectorListingPageSize, ConnectorMetadataCpuPort, ConnectorOperationControl,
+    ConnectorOriginalResultScope, ConnectorPublication, ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorOrphanCleanupMetrics;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMaintenanceRetention,
-    ConnectorTableObjectId, LakePublicationDisposition, ProviderBindingEpoch,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorMaintenanceRetention,
+    ConnectorTableObjectId, LakePublicationDisposition, LocalConnectorBindingEpoch,
 };
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_fs::FsScheme;
@@ -39,7 +39,7 @@ use novarocks_scalar_types::owned_resources::{hashmap::entry_layout, vec::origin
 
 use super::maintenance_admission::{RetentionProcedure, validate_retention_procedure};
 use super::maintenance_error::{filesystem_failure, invalid_metadata};
-use super::statistics::scoped_cpu::{IcebergMetadataCpuOriginal, run_provider_metadata};
+use super::statistics::scoped_cpu::{IcebergMetadataCpuOriginal, run_connector_metadata};
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog::listing_admission::ListingAdmission;
 use crate::catalog_config::IcebergCatalogConfiguration;
@@ -152,9 +152,9 @@ pub(super) struct OrphanScan<'a> {
     pub(super) scope: &'a ConnectorOriginalResultScope,
     pub(super) binding: &'a IcebergReadBinding,
     pub(super) admission: &'a ListingAdmission,
-    pub(super) cpu: &'a Arc<dyn ProviderMetadataCpuPort>,
-    pub(super) descriptor: &'a ConnectorInstanceDescriptor,
-    pub(super) incarnation: ProviderBindingEpoch,
+    pub(super) cpu: &'a Arc<dyn ConnectorMetadataCpuPort>,
+    pub(super) descriptor: &'a CatalogConnectorBinding,
+    pub(super) incarnation: LocalConnectorBindingEpoch,
     pub(super) table_name: &'a str,
     pub(super) retention: ConnectorMaintenanceRetention,
     pub(super) configuration: &'a IcebergCatalogConfiguration,
@@ -340,7 +340,7 @@ impl OrphanScan<'_> {
                 output: None,
             },
         );
-        run_provider_metadata(self.cpu, &source).await?;
+        run_connector_metadata(self.cpu, &source).await?;
         source
             .take_orphan_decode()
             .map_err(|error| manifest_error(path, error))

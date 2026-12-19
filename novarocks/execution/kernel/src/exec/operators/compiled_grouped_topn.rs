@@ -112,14 +112,14 @@ struct Plan {
     output_layout: novarocks_local_program::StaticLayout,
 }
 
-pub(crate) struct CompiledGroupedTopNProcessorFactory {
+pub(crate) struct GroupedTopNOperatorFactory {
     name: String,
     plan: Plan,
     error: Arc<RuntimeErrorState>,
 }
-impl CompiledGroupedTopNProcessorFactory {
-    fn processor(&self) -> GroupedTopNStep {
-        Transform::hydrating(CompiledGroupedTopNProcessor {
+impl GroupedTopNOperatorFactory {
+    fn create_operator(&self) -> GroupedTopNStep {
+        Transform::hydrating(GroupedTopNOperator {
             name: self.name.clone(),
             plan: self.plan.clone(),
             control: RuntimeKernelControl::new(Arc::clone(&self.error))
@@ -241,12 +241,12 @@ impl CompiledGroupedTopNProcessorFactory {
         })
     }
 }
-impl OperatorFactory for CompiledGroupedTopNProcessorFactory {
+impl OperatorFactory for GroupedTopNOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(self.processor())
+        Box::new(self.create_operator())
     }
 }
 
@@ -309,9 +309,9 @@ fn locate(
     Ok(Err(lo))
 }
 
-type GroupedTopNStep = Transform<CompiledGroupedTopNProcessor, HydrateInput>;
+type GroupedTopNStep = Transform<GroupedTopNOperator, HydrateInput>;
 
-struct CompiledGroupedTopNProcessor {
+struct GroupedTopNOperator {
     name: String,
     plan: Plan,
     control: RuntimeKernelControl,
@@ -323,7 +323,7 @@ struct CompiledGroupedTopNProcessor {
     emission: Option<usize>,
     failed: Option<ExecutionFailure>,
 }
-impl CompiledGroupedTopNProcessor {
+impl GroupedTopNOperator {
     fn release_owned(&mut self) {
         self.candidates = None;
         self.emission = None;
@@ -601,12 +601,12 @@ impl CompiledGroupedTopNProcessor {
         Ok(result)
     }
 }
-impl Drop for CompiledGroupedTopNProcessor {
+impl Drop for GroupedTopNOperator {
     fn drop(&mut self) {
         self.release_owned();
     }
 }
-impl OperatorLifecycle for CompiledGroupedTopNProcessor {
+impl OperatorLifecycle for GroupedTopNOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -647,8 +647,8 @@ impl OperatorLifecycle for CompiledGroupedTopNProcessor {
         self.release_owned();
     }
 }
-impl InputEncodingPolicy for CompiledGroupedTopNProcessor {}
-impl TransformKernel for CompiledGroupedTopNProcessor {
+impl InputEncodingPolicy for GroupedTopNOperator {}
+impl TransformKernel for GroupedTopNOperator {
     fn apply(
         &mut self,
         ctx: &mut DriverStep<'_>,

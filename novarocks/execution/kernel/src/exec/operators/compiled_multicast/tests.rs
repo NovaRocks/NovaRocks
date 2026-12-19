@@ -398,7 +398,7 @@ fn cte_retained_lanes_allow_coupled_end_before_the_reader_pulls() {
 #[test]
 fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
     use crate::exec::pipeline::{
-        driver::PipelineDriver,
+        driver::Driver,
         driver_step::DriverTurn,
         global_driver_executor::{
             DriverGroupCompletion, DriverGroupStoppedFact, DriverRunner, GlobalDriverExecutor,
@@ -527,7 +527,7 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
         completion.bind_resources_finisher(&mut finisher).unwrap();
         let runner = |id, operators| {
             DriverRunner::new(
-                PipelineDriver::new(id, operators, None, Vec::new(), runtime.clone(), task_key),
+                Driver::new(id, operators, None, Vec::new(), runtime.clone(), task_key),
                 completion.clone(),
                 context.clone(),
                 timeout,

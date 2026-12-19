@@ -24,14 +24,14 @@ use crate::{
 };
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::descriptor::FragmentNodeId;
-use novarocks_execution_types::{ExchangeDeliveryRequirement, ParticipationRef};
+use novarocks_execution_types::{ExchangeDeliveryRequirement, NodeExecutionRef};
 use novarocks_execution_types::{StageId, TaskId};
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 fn shared_producers() -> TaskGraph {
     let sample = crate::test_support::remote(1);
     let execution = sample.identity().query_execution_id();
-    let coordinator = sample.participation().coordinator_process_id();
+    let coordinator = sample.node_execution().coordinator_process_id();
     let mut tasks = BTreeMap::new();
     let mut stages = BTreeMap::<StageId, Vec<TaskIdentity>>::new();
     let mut ids = Vec::new();
@@ -49,7 +49,7 @@ fn shared_producers() -> TaskGraph {
             task,
             FrozenTask {
                 identity,
-                participation: ParticipationRef::new(
+                node_execution: NodeExecutionRef::new(
                     execution,
                     coordinator,
                     identity.worker_process_id(),

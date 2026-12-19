@@ -16,7 +16,7 @@
 // under the License.
 
 //! Canonical documents frozen at the application-to-SQL rewrite boundary.
-//! Runtime handles stay in the caller. Provider identities are never decoded.
+//! Runtime handles stay in the caller. Connector identities are never decoded.
 
 use crate::mv::domain::refresh::planning::RefreshBaseRelationOccurrence;
 use crate::mv::domain::refresh::target_binding::MvTargetBinding;
@@ -59,7 +59,7 @@ use novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregatePhysicalLayout;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// Facts from one provider observation of one D occurrence. Equal logical
+/// Facts from one connector observation of one D occurrence. Equal logical
 /// names never merge two occurrences.
 #[derive(Clone, Debug)]
 pub struct MvRewriteSourceSnapshot {
@@ -70,7 +70,7 @@ pub struct MvRewriteSourceSnapshot {
 }
 
 /// Analysis of this exact D under D's resolution context. Join predicates are
-/// SQL facts; partition transforms must come from the same provider generation.
+/// SQL facts; partition transforms must come from the same connector generation.
 #[derive(Clone, Debug)]
 pub struct MvRewriteAnalysisFacts {
     pub definition_revision: DocumentRevision,
@@ -173,7 +173,7 @@ impl IcebergMvRewriteContext {
             );
         }
         // Keep the physical W fields and their complete declarations from the
-        // same original Provider metadata as the independently observed L facts.
+        // same original Connector metadata as the independently observed L facts.
         let target_arrow_schema = target_binding.physical_write_schema()?;
         let target_write_fields = target_binding.write_input_fields()?;
         let exact_target = target_observation.exact_schema();
@@ -691,7 +691,7 @@ fn validate_target_schema(
             || arrow.is_nullable() != field.nullable
         {
             return Err(
-                "MV rewrite target Arrow field differs from its exact provider fact".into(),
+                "MV rewrite target Arrow field differs from its exact connector fact".into(),
             );
         }
     }
@@ -935,13 +935,13 @@ fn validate_physical_column(
     data_type: &DataType,
     nullable: bool,
 ) -> Result<(), String> {
-    let bound = arrow_type_from_provider_type(&field.source_type)?;
+    let bound = arrow_type_from_connector_type(&field.source_type)?;
     if field.name != name
-        || !denote_one_provider_type(&bound, data_type)
+        || !denote_one_connector_type(&bound, data_type)
         || field.nullable != nullable
     {
         return Err(format!(
-            "MV rewrite analyzed physical column differs from its L/provider binding: L has \
+            "MV rewrite analyzed physical column differs from its L/connector binding: L has \
              name={} type={:?} nullable={}; the analysis wants name={} type={:?} nullable={}",
             field.name, field.source_type, field.nullable, name, data_type, nullable
         ));
@@ -949,9 +949,9 @@ fn validate_physical_column(
     Ok(())
 }
 
-/// Whether two Arrow types are the same provider type.
+/// Whether two Arrow types are the same connector type.
 ///
-/// A contract type signature names the provider's type, and several Arrow
+/// A contract type signature names the connector's type, and several Arrow
 /// layouts can carry one of them: Iceberg has a single `binary`, which the
 /// connector reads into either binary array width, and the aggregate state
 /// column is written as the large one. Comparing the Arrow variants exactly
@@ -959,7 +959,7 @@ fn validate_physical_column(
 /// aggregate layout's own validators already accept either. Only the plain
 /// Iceberg string and binary primitives project to Utf8 and Binary here, so
 /// these can also match the corresponding ordinary execution Views.
-fn denote_one_provider_type(left: &DataType, right: &DataType) -> bool {
+fn denote_one_connector_type(left: &DataType, right: &DataType) -> bool {
     match (left, right) {
         (DataType::Utf8, DataType::Utf8View) | (DataType::Binary, DataType::BinaryView) => true,
         (DataType::Binary | DataType::LargeBinary, DataType::Binary | DataType::LargeBinary) => {
@@ -1090,16 +1090,16 @@ pub fn first_union_branch_query(
     Ok(branch)
 }
 
-pub(crate) fn arrow_type_from_provider_type(
-    source_type: &novarocks_connector_types::ProviderSourceType,
+pub(crate) fn arrow_type_from_connector_type(
+    source_type: &novarocks_connector_types::ConnectorSourceType,
 ) -> Result<DataType, String> {
-    use novarocks_connector_types::ProviderSourceType;
-    let ProviderSourceType::Iceberg(source_type) = source_type;
+    use novarocks_connector_types::ConnectorSourceType;
+    let ConnectorSourceType::Iceberg(source_type) = source_type;
     let mut nodes = source_type.nodes().iter();
-    provider_type_node(&mut nodes, 1)
+    connector_type_node(&mut nodes, 1)
 }
 
-fn provider_type_node(
+fn connector_type_node(
     nodes: &mut std::slice::Iter<'_, novarocks_connector_types::IcebergSourceTypeNode>,
     depth: usize,
 ) -> Result<DataType, String> {
@@ -1110,7 +1110,7 @@ fn provider_type_node(
     if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(novarocks_scalar_types::ValueTypeError::TooDeep.to_string());
     }
-    let error = || "MV source type has an invalid provider node".to_string();
+    let error = || "MV source type has an invalid connector node".to_string();
     Ok(match nodes.next().ok_or_else(error)? {
         Node::Primitive(primitive) => match primitive {
             Primitive::Boolean => DataType::Boolean,
@@ -1146,7 +1146,7 @@ fn provider_type_node(
                     };
                     Ok(Field::new(
                         name.as_ref(),
-                        provider_type_node(nodes, depth + 1)?,
+                        connector_type_node(nodes, depth + 1)?,
                         !required,
                     ))
                 })
@@ -1157,14 +1157,14 @@ fn provider_type_node(
             element_required, ..
         } => DataType::List(Arc::new(Field::new(
             "item",
-            provider_type_node(nodes, depth + 1)?,
+            connector_type_node(nodes, depth + 1)?,
             !element_required,
         ))),
         Node::Map { value_required, .. } => {
-            let key = Field::new("key", provider_type_node(nodes, depth + 1)?, false);
+            let key = Field::new("key", connector_type_node(nodes, depth + 1)?, false);
             let value = Field::new(
                 "value",
-                provider_type_node(nodes, depth + 1)?,
+                connector_type_node(nodes, depth + 1)?,
                 !value_required,
             );
             DataType::Map(

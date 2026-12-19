@@ -240,17 +240,17 @@ fn insert_position(
     Ok(())
 }
 
-pub(crate) struct PositionShardFactory {
+pub(crate) struct PositionShardOperatorFactory {
     output: StaticLayout,
     error: Arc<RuntimeErrorState>,
     dop: i32,
 }
-impl PositionShardFactory {
+impl PositionShardOperatorFactory {
     pub(crate) fn new(output: StaticLayout, error: Arc<RuntimeErrorState>, dop: i32) -> Self {
         Self { output, error, dop }
     }
 }
-impl OperatorFactory for PositionShardFactory {
+impl OperatorFactory for PositionShardOperatorFactory {
     fn name(&self) -> &str {
         "POSITION_SHARD"
     }
@@ -265,7 +265,7 @@ impl OperatorFactory for PositionShardFactory {
     }
 
     fn create(&self, _dop: i32, driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(PositionShard {
+        Box::new(Transform::hydrating(PositionShardOperator {
             layout: self.output.clone(),
             driver_ordinal: i64::from(driver_id),
             #[cfg(novarocks_dev_controls)]
@@ -282,7 +282,7 @@ impl OperatorFactory for PositionShardFactory {
     }
 }
 
-struct PositionShard {
+struct PositionShardOperator {
     layout: StaticLayout,
     driver_ordinal: i64,
     #[cfg(novarocks_dev_controls)]
@@ -297,7 +297,7 @@ struct PositionShard {
     current: Option<FileDrain>,
 }
 
-impl PositionShard {
+impl PositionShardOperator {
     fn factory(&self) -> ExecutionResult<&dyn InputConstructionFactory> {
         self.factory
             .as_deref()
@@ -479,7 +479,7 @@ impl PositionShard {
     }
 }
 
-impl OperatorLifecycle for PositionShard {
+impl OperatorLifecycle for PositionShardOperator {
     fn name(&self) -> &str {
         "POSITION_SHARD"
     }
@@ -540,8 +540,8 @@ impl OperatorLifecycle for PositionShard {
     }
 }
 
-impl InputEncodingPolicy for PositionShard {}
-impl TransformKernel for PositionShard {
+impl InputEncodingPolicy for PositionShardOperator {}
+impl TransformKernel for PositionShardOperator {
     fn apply(
         &mut self,
         ctx: &mut DriverStep<'_>,

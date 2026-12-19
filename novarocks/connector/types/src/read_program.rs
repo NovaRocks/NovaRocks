@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A complete frozen read and its sealed pure provider compilation result.
+//! A complete frozen read and its sealed pure connector compilation result.
 use crate::{
     ConnectorError, ConnectorErrorKind, ConnectorReadPublicFacts, ConnectorReadRelationKind,
     ConnectorReadRelationRecipeDraft, FrozenConnectorScan, StaticConnectorScanError,

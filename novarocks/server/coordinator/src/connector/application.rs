@@ -28,7 +28,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorReadReferenceFacts;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
+    CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableIdentity,
     LakePublicationDisposition,
 };
 
@@ -146,7 +146,7 @@ pub fn connector_request_context(
 /// Freeze connector request facts from the admitted coordinator statement.
 ///
 /// Coordinator-owned typed command capabilities use this same constructor so
-/// provider requests share the statement cancellation identity and options.
+/// connector requests share the statement cancellation identity and options.
 #[cfg(test)]
 pub fn connector_request_context_for_query(
     cancellation: novarocks_query::cancellation::QueryCancellationView,
@@ -377,7 +377,7 @@ mod request_context_tests {
             )
         );
         assert_eq!(
-            crate::query_execution::compiler::typed_connector_session(&connector)
+            crate::query_execution::compiler::connector_session(&connector)
                 .unwrap()
                 .user(),
             "alice"
@@ -507,10 +507,10 @@ pub(crate) fn metadata_binding_typed(
     controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
     catalog: &str,
 ) -> Result<novarocks_connector_api::connector::ConnectorControlPlanningPin, ConnectorError> {
-    let instance_id = ConnectorInstanceId::parse(catalog).map_err(|error| {
+    let catalog_name = CatalogName::parse(catalog).map_err(|error| {
         ConnectorError::new(ConnectorErrorKind::InvalidRequest, error.to_string())
     })?;
-    controls.acquire_current(&instance_id)
+    controls.acquire_current(&catalog_name)
 }
 
 /// Await namespace existence using the same exact planning generation.
@@ -522,14 +522,14 @@ pub(crate) async fn metadata_namespace_exists_async(
 ) -> Result<bool, ConnectorError> {
     validate_request_context_typed(&context)?;
     let binding = metadata_binding_typed(controls, catalog)?;
-    let instance_id = binding.binding().descriptor().instance_id.clone();
+    let catalog_name = binding.binding().descriptor().catalog_name.clone();
     let exists = binding
         .binding()
         .metadata()
         .namespace_exists_async(
             novarocks_connector_api::connector::ConnectorNamespaceRequest {
                 namespace: novarocks_connector_types::ConnectorNamespaceIdentity {
-                    instance_id,
+                    catalog_name,
                     namespace: Arc::from(namespace),
                 },
                 context: context.clone(),
@@ -541,7 +541,7 @@ pub(crate) async fn metadata_namespace_exists_async(
 }
 
 /// Attach a query-attempt vended-credential collector to one exact catalog
-/// generation. Every provider metadata entry point that can transitively load
+/// generation. Every connector metadata entry point that can transitively load
 /// a table must use this adapter; callers may not recreate an unbound context
 /// after query admission.
 pub(crate) fn context_for_planning_pin(
@@ -577,14 +577,14 @@ pub(crate) async fn metadata_read_reference_facts_with_planning_pin_async(
     namespace: &str,
     table: &str,
 ) -> Result<ConnectorReadReferenceFacts, String> {
-    let instance_id = binding.binding().descriptor().instance_id.clone();
+    let catalog_name = binding.binding().descriptor().catalog_name.clone();
     let context = context_for_planning_pin(&binding, context)?;
     binding
         .binding()
         .metadata()
         .read_reference_facts_async(ConnectorReadReferenceFactsRequest {
             table: ConnectorTableIdentity {
-                instance_id,
+                catalog_name,
                 namespace: Arc::from(namespace),
                 table: Arc::from(table),
             },
@@ -596,7 +596,7 @@ pub(crate) async fn metadata_read_reference_facts_with_planning_pin_async(
 
 /// Load the exact connector metadata admitted by a retained planning pin.
 ///
-/// Consumers that need provider-owned interpretation must pass this value to
+/// Consumers that need connector-owned interpretation must pass this value to
 /// a composition-injected application port.  They must not decode the opaque
 /// table handle or reopen the current connector generation themselves.
 pub(crate) fn metadata_load_connector_table_with_planning_pin_typed(
@@ -606,14 +606,14 @@ pub(crate) fn metadata_load_connector_table_with_planning_pin_typed(
     table: &str,
     resolution: ConnectorTableResolution,
 ) -> Result<novarocks_connector_api::connector::ConnectorTableMetadata, ConnectorError> {
-    let instance_id = binding.binding().descriptor().instance_id.clone();
+    let catalog_name = binding.binding().descriptor().catalog_name.clone();
     let context = context_for_planning_pin_typed(binding, context)?;
     binding
         .binding()
         .metadata()
         .load_coordinator_table(ConnectorTableRequest {
             table: ConnectorTableIdentity {
-                instance_id,
+                catalog_name,
                 namespace: Arc::from(namespace),
                 table: Arc::from(table),
             },
@@ -658,7 +658,7 @@ pub(crate) fn sql_columns_from_connector_metadata(
         .collect()
 }
 
-/// Require the provider's Current metadata before consuming any write facts.
+/// Require the connector's Current metadata before consuming any write facts.
 /// The same marker distinguishes an unpartitioned Current table (`Some([])`)
 /// from a Historical read projection (`None`).
 pub(crate) fn require_current_write_authority(
@@ -670,7 +670,7 @@ pub(crate) fn require_current_write_authority(
     Ok(())
 }
 
-/// Borrow the complete current Provider declaration. The original Field
+/// Borrow the complete current Connector declaration. The original Field
 /// attributes stay with W; absence explicitly uses the complete read binding.
 pub(crate) fn connector_write_input(
     metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
@@ -701,7 +701,7 @@ pub(crate) fn connector_write_input(
     .map_err(|error| error.to_string())
 }
 
-/// Project the provider's complete value contract to its declared write layout.
+/// Project the connector's complete value contract to its declared write layout.
 /// A physical target override changes representation and preserves every
 /// semantic child; it cannot infer or erase a domain from format annotations.
 pub(crate) fn connector_write_column(
@@ -741,7 +741,7 @@ pub(crate) fn connector_write_column(
     .map_err(|error| format!("invalid connector write column `{}`: {error}", field.name()))
 }
 
-/// Materialize SQL facts from the provider's complete value declaration. The
+/// Materialize SQL facts from the connector's complete value declaration. The
 /// source Arrow schema is never a logical-domain author at this boundary.
 pub(crate) fn sql_column_from_connector_binding(
     name: &str,
@@ -776,9 +776,9 @@ pub(crate) fn sql_column_from_connector_binding(
     .map_err(|error| error.to_string())
 }
 
-/// Read the write default a provider published for one frozen schema ordinal.
+/// Read the write default a connector published for one frozen schema ordinal.
 ///
-/// Facts are optional by contract: a provider with no column defaults returns
+/// Facts are optional by contract: a connector with no column defaults returns
 /// empty facts, and the column then behaves exactly as it did before defaults
 /// were expressible.
 pub fn connector_write_default_at(
@@ -893,8 +893,8 @@ mod source_value_type_tests {
     use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
     use novarocks_catalog_types::schema::{ColumnDefault, SqlType};
     use novarocks_connector_types::{
-        ConnectorColumnDefault, ConnectorInstanceId, ConnectorTableDefinitionFacts,
-        ConnectorTableHandle, ConnectorTableIdentity,
+        CatalogName, ConnectorColumnDefault, ConnectorTableDefinitionFacts, ConnectorTableHandle,
+        ConnectorTableIdentity,
     };
     use novarocks_connector_types::{
         ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
@@ -952,7 +952,7 @@ mod source_value_type_tests {
     }
 
     #[test]
-    fn complete_nested_provider_declaration_preserves_domains_and_normalized_dictionary_layout() {
+    fn complete_nested_connector_declaration_preserves_domains_and_normalized_dictionary_layout() {
         let uuid = ValueTypeRef::try_new(ValueKind::Nominal(L::Uuid), false, S::pure()).unwrap();
         let variant =
             ValueTypeRef::try_new(ValueKind::Nominal(L::Variant), true, S::pure()).unwrap();
@@ -1018,7 +1018,7 @@ mod source_value_type_tests {
     }
 
     #[test]
-    fn checked_provider_declaration_refuses_wrong_carriers() {
+    fn checked_connector_declaration_refuses_wrong_carriers() {
         for (carrier, domain) in [
             (DataType::FixedSizeBinary(15), L::Uuid),
             (DataType::Utf8, L::Uuid),
@@ -1107,11 +1107,11 @@ mod source_value_type_tests {
             test_request_context().max_total_payload_bytes(),
         )
         .unwrap();
-        let instance = ConnectorInstanceId::parse("test").unwrap();
+        let selected_catalog_name = CatalogName::parse("test").unwrap();
         let metadata = crate::connector::schema_creation::declared_test_metadata(
             ConnectorTableMetadataHeader {
                 identity: ConnectorTableIdentity {
-                    instance_id: instance.clone(),
+                    catalog_name: selected_catalog_name.clone(),
                     namespace: Arc::from("db"),
                     table: Arc::from("source"),
                 },
@@ -1119,8 +1119,11 @@ mod source_value_type_tests {
                 definition_facts: ConnectorTableDefinitionFacts::empty(),
                 version: None,
                 statistics_data_version: None,
-                table: ConnectorTableHandle::try_new(instance, bytes::Bytes::from_static(b"table"))
-                    .unwrap(),
+                table: ConnectorTableHandle::try_new(
+                    selected_catalog_name,
+                    bytes::Bytes::from_static(b"table"),
+                )
+                .unwrap(),
             },
             source,
             vec![FunctionValueType::new(DataType::LargeBinary, true)],
@@ -1195,11 +1198,11 @@ mod source_value_type_tests {
             test_request_context().max_total_payload_bytes(),
         )
         .unwrap();
-        let instance = ConnectorInstanceId::parse("test").unwrap();
+        let selected_catalog_name = CatalogName::parse("test").unwrap();
         let metadata = crate::connector::schema_creation::declared_test_metadata(
             ConnectorTableMetadataHeader {
                 identity: ConnectorTableIdentity {
-                    instance_id: instance.clone(),
+                    catalog_name: selected_catalog_name.clone(),
                     namespace: Arc::from("db"),
                     table: Arc::from("source"),
                 },
@@ -1207,8 +1210,11 @@ mod source_value_type_tests {
                 definition_facts: ConnectorTableDefinitionFacts::empty(),
                 version: None,
                 statistics_data_version: None,
-                table: ConnectorTableHandle::try_new(instance, bytes::Bytes::from_static(b"table"))
-                    .unwrap(),
+                table: ConnectorTableHandle::try_new(
+                    selected_catalog_name,
+                    bytes::Bytes::from_static(b"table"),
+                )
+                .unwrap(),
             },
             source,
             vec![

@@ -17,10 +17,10 @@
 
 //! The compiled writer binder against the installed test write execution.
 //!
-//! The test write execution belongs to provider `test` over catalog
+//! The test write execution belongs to connector `test` over catalog
 //! `write_catalog` at generation `[9; 32]`; its codec decodes a non-empty
 //! UTF-8 handle payload under exactly that header. The pure write compiler
-//! keeps the draft, because the test provider has no private facts.
+//! keeps the draft, because the test connector has no private facts.
 
 use std::sync::Arc;
 
@@ -30,11 +30,10 @@ use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::ConnectorWriteRecipeCompiler;
 use novarocks_connector_api::connector::ConnectorStopOwner;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderId, ConnectorWriteBinding, ConnectorWriteFieldBinding,
-    ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRecipeDraft,
-    PureProviderCompileError,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorName, ConnectorWriteBinding,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+    ConnectorWriteRecipeDraft, PureConnectorCompileError,
 };
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
@@ -58,29 +57,26 @@ impl ConnectorWriteRecipeCompiler for KeepDraft {
         &self,
         draft: &ConnectorWriteRecipeDraft,
         _: &dyn PureCompileControl,
-    ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<ConnectorError>> {
         Ok(draft.clone())
     }
 }
 
-/// A write binding of provider `test` over `catalog` at generation `[9; 32]`.
+/// A write binding of connector `test` over `catalog` at generation `[9; 32]`.
 fn binding(catalog: &str) -> ConnectorWriteBinding {
-    let instance = ConnectorInstanceId::try_from_canonical(catalog).unwrap();
+    let selected_catalog_name = CatalogName::try_from_canonical(catalog).unwrap();
     ConnectorWriteBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("test").unwrap(),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([9; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([9; 32])),
+        ConnectorName::parse("test").unwrap(),
     )
 }
 
-/// A provider-validated recipe whose handle payload is `handle` under its
+/// A connector-validated recipe whose handle payload is `handle` under its
 /// binding's own header.
 fn recipe(binding: ConnectorWriteBinding, handle: &'static [u8]) -> ConnectorWriteRecipe {
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             ConnectorCodecCategory::WriteHandle,
         ),
@@ -101,7 +97,7 @@ fn recipe(binding: ConnectorWriteBinding, handle: &'static [u8]) -> ConnectorWri
         },
     )
     .unwrap();
-    ConnectorWriteRecipe::try_compile_with_provider(&draft, &KeepDraft, &Unbounded).unwrap()
+    ConnectorWriteRecipe::try_compile_with_connector(&draft, &KeepDraft, &Unbounded).unwrap()
 }
 
 fn execution_id() -> QueryExecutionId {
@@ -115,7 +111,7 @@ fn execution_id() -> QueryExecutionId {
 const FINST: UniqueId = UniqueId::new(7, 8);
 
 fn bind(
-    runtime: &novarocks_worker::TypedScanRuntime,
+    runtime: &novarocks_worker::ConnectorScanRuntime,
     recipe: &ConnectorWriteRecipe,
 ) -> Result<TableWriterRuntimeBinding, CompiledWriterBindingError> {
     let options = QueryOptions::default();
@@ -123,7 +119,7 @@ fn bind(
         ProgramNodeId::new(1),
         recipe,
         &CompiledWriteTaskFacts {
-            identity: &crate::typed_connector_test_support::test_support::operation_identity(),
+            identity: &crate::connector_scan_test_support::test_support::operation_identity(),
             #[cfg(novarocks_dev_controls)]
             test_controls: None,
             #[cfg(novarocks_dev_controls)]
@@ -204,7 +200,7 @@ fn a_handle_the_installed_decoder_refuses_is_refused() {
     assert_eq!(actual.kind(), &ConnectorCodecErrorKind::InvalidValue);
     assert_eq!(
         actual.path(),
-        &ConnectorFieldPath::root("writer_handle").field("provider_payload")
+        &ConnectorFieldPath::root("writer_handle").field("connector_payload")
     );
     use novarocks_execution_types::failure::FailureProjection;
     assert_eq!(error.failure_fact(), actual.failure_fact());
@@ -225,7 +221,7 @@ fn a_compiled_finish_binds_the_canonical_carrier_validator() {
     bind_compiled_finish(
         ProgramNodeId::new(2),
         &CompiledWriteTaskFacts {
-            identity: &crate::typed_connector_test_support::test_support::operation_identity(),
+            identity: &crate::connector_scan_test_support::test_support::operation_identity(),
             #[cfg(novarocks_dev_controls)]
             test_controls: None,
             #[cfg(novarocks_dev_controls)]
@@ -250,21 +246,21 @@ fn a_compiled_finish_binds_the_canonical_carrier_validator() {
     );
 }
 
-/// The pure provider catalog that seals the test provider's writer recipes.
-pub(crate) fn writer_providers()
--> novarocks_connector_api::PureProviderProgramCatalog<ConnectorError> {
+/// The pure connector catalog that seals the test connector's writer recipes.
+pub(crate) fn writer_connectors()
+-> novarocks_connector_api::PureConnectorProgramCatalog<ConnectorError> {
     use novarocks_connector_api::{
-        PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
+        PureConnectorManifestEntry, PureConnectorProgramCatalog, PureConnectorProgramDefinition,
     };
-    let provider = ConnectorProviderId::parse("test").unwrap();
-    PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+    let connector = ConnectorName::parse("test").unwrap();
+    PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             false,
             true,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             None,
             Some(Arc::new(KeepDraft)
                 as Arc<

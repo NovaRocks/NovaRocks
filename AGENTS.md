@@ -49,18 +49,18 @@ Its production runtime is the NovaRocks FE/BE role model:
   Each role prepares its own Trino catalog properties and NovaRocks
   extensions before starting services. The FE places each fragment against
   verified catalog manifests from live BEs. The BE resolves its Task catalog
-  subset against the exact local definitions before Provider I/O. Each role
+  subset against the exact local definitions before Connector I/O. Each role
   owns its own REST and storage credentials. The FE memory catalog store is
   available only in development builds. See
   [ADR-0292](docs/adr/ADR-0292-install-catalogs-and-credentials-per-native-role.md).
 
-- **Sealed external Connector providers**
+- **Sealed external connectors**
   - Server sealed manifest 保留 Iceberg 与 Paimon 注册；Iceberg 保持既有读写能力。
   - Paimon 读取已暂停：catalog 配置与投影保留，目录和读取操作明确返回 Unsupported，
     不进入 pure catalogue。恢复须待 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，
     并重新满足 ADR-0138 的授权读取边界；见 ADR-0204。
   - StarRocks is retired. Its source remains for reference. The server
-    registers no StarRocks provider or read capability.
+    registers no StarRocks connector or read capability.
 
 Columnar processing is centered on Arrow `RecordBatch` / `Chunk`.
 
@@ -116,7 +116,7 @@ SQL client
    must never pass only in standalone while failing under 1FE+3BE.
 
 6. **External orchestration owns backend desired membership**
-   In `coordinator`, `ClusterBackendService` owns a rebuildable in-memory address
+   In `coordinator`, `CoordinatorNodeManager` owns a rebuildable in-memory address
    registry. Workers announce their Control address via authenticated
    `discovery.uri` HTTP requests. The coordinator pulls exact process and
    catalog facts before granting placement. The registry is keyed by Control
@@ -134,9 +134,13 @@ SQL client
 8. **执行与句柄词汇**
    进程间调用采用 RPC，逻辑执行与 BE 交互的事实和效果采用 Backend，见
    [ADR-0297](docs/adr/ADR-0297-name-engine-concepts-by-responsibility.md)。
-   语句分派、操作排队、Provider 调用、可能写入与请求发送分别命名，阶段不能证明调用次数，见 [ADR-0331](docs/adr/ADR-0331-name-sends-by-observed-facts.md)。
-   遵循 [ADR-0216](docs/adr/ADR-0216-execution-vocabulary-participation-task-and-handles.md)：
-   Participation 指协议参与，QueryContext 只指查询资源上下文；Task 只指协议 task，
+   语句分派、操作排队、Connector 调用、可能写入与请求发送分别命名，阶段不能证明调用次数，见 [ADR-0331](docs/adr/ADR-0331-name-sends-by-observed-facts.md)。
+   节点执行、连接器和算子命名见 [ADR-0352](docs/adr/ADR-0352-name-node-execution-connector-bindings-and-operators.md)。
+   Connector 指实现，Provider 标明具体能力。已绑定读写的目录名和版本从同一 CatalogHandle 读取。
+   ConnectorSplitSource 面向引擎取批，ConnectorSplitEnumerator 在连接器内推进枚举。
+   算子实例与工厂分别使用 Operator、OperatorFactory 后缀。
+   [ADR-0216](docs/adr/ADR-0216-execution-vocabulary-participation-task-and-handles.md) 的 Task 与句柄规则继续有效。
+   NodeExecution 指同一次查询执行在一个 Worker 进程上共享的协议状态和工作，QueryContext 只指查询资源上下文；Task 只指协议 task，
    plan fragment 与 commit fragment 保留。execution、worker、control-runtime 中的 driver
    只指 pipeline driver，调度单元为 DriverRunner。Lease 只用于限时、可续约的授予；
    Role 不用于义务；Handle 只用于惰性引用。两类必须消费的义务均以 Obligation 结尾，
@@ -200,7 +204,7 @@ SQL client
   `novarocks/failure/process-stop/src/lib.rs`。参见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
 
 - `novarocks/worker/src/**` and `novarocks/native-adapter/src/**`
-  Worker owns BE-local Task/Participation admission, lifecycle, abandonment, retention
+  Worker owns BE-local Task/NodeExecution admission, lifecycle, abandonment, retention
   and connector execution policy. The RPC adapter owns generated stubs/codec,
   listener composition, data-plane handlers and role-local wire projection.
   Keep generated DTO decode at the adapter boundary; do not move it into
@@ -227,6 +231,9 @@ SQL client
   系统表纯声明、catalog 绑定、注册表、请求与类型化批快照契约。SQL 先完成名称/声明补全，
   再按所需列与保守键约束请求快照；普通 EXPLAIN 不获取快照。注册表不保管某句的 pin、IO 或 CPU。
   `system` 与各 catalog 的 `information_schema` 保持只读，见 ADR-0226。
+  Iceberg 基表列定义在 `novarocks/connector/iceberg/src/table_definition.rs` 完整校验。
+  只有 `novarocks/server/coordinator/src/system_tables/metadata_provider.rs::emit_observed`
+  在两份列清单中按单表加载或列解释失败省略整表。直接查看定义保留原诊断，见 [ADR-0351](docs/adr/ADR-0351-isolate-iceberg-base-table-failures-in-column-listings.md)。
 
 - `novarocks/sql/parser/src/**`
   拥有 NovaRocks 唯一的 Trino SQL 词法、文法、带位置 AST 和 printer。
@@ -256,7 +263,7 @@ SQL client
   DML flows — `insert.rs`, `delete/**`, `mutation.rs` / `mutation_flow.rs`,
   `truncate.rs`, `add_files.rs`, `ctas.rs` / `iceberg_ctas.rs`,
   `iceberg_writer.rs` (INSERT INTO).
-  主分支 DELETE 由 `delete/absorption.rs::select_delete_path` 复用原读观察和 Provider 吸收证明，
+  主分支 DELETE 由 `delete/absorption.rs::select_delete_path` 复用原读观察和 Connector 吸收证明，
   在原 Root 选择空结果、元数据提交或行级执行。`query/delete_action/choice.rs` 仅在行级分支等待 BE。
   `query/delete_action/metadata_commit.rs` 沿原数据变更会话消费实际发布快照的计数并核对一次未知结果。
   见 [ADR-0260](docs/adr/ADR-0260-iceberg-metadata-delete-proves-original-fields-on-each-round.md)。
@@ -273,8 +280,8 @@ SQL client
   计数行发布且业务完成后即可归还许可。客户端继续请求终页取得统计，重放不改变原结论。见 ADR-0217、ADR-0335。
   Iceberg 的根记录由 `novarocks/server/coordinator/src/query_execution/write_result.rs` 组装，
   `novarocks/server/coordinator/src/query_execution/write_session/computation.rs` 在原 CPU 范围内逐记录
-  解码并交给 Provider。完整写集仍须通过根 EOF、参与方成功与取消/期限检查才交给原发布方。
-  Provider 持有计量的紧凑条目并在原 operation 中滚动写出 manifest。CTAS 的有界回执与进程内附件
+  解码并交给 Connector。完整写集仍须通过根 EOF、参与方成功与取消/期限检查才交给原发布方。
+  Connector 持有计量的紧凑条目并在原 operation 中滚动写出 manifest。CTAS 的有界回执与进程内附件
   一起交给原建表发布，附件保留紧凑条目和准确计数。见
   [ADR-0262](docs/adr/ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md)。
 
@@ -312,7 +319,7 @@ SQL client
 - `novarocks/server/coordinator/src/query/{mv_action,mv_read_action}.rs` 与
   `novarocks/server/coordinator/src/mv/service.rs`
   MV 的 CREATE、DROP、普通 ALTER、Refresh/Repartition 与 EXPLAIN 分别走原 Root 的
-  控制、数据或只读 Action。FE 组装 `MvKeyedProductService`、改写索引与 Provider activation。
+  控制、数据或只读 Action。FE 组装 `MvKeyedProductService`、改写索引与 Connector activation。
   `novarocks/maintenance/mv/src/service.rs` 的 `MvProductOperations` 保业务闸门，
   `novarocks/maintenance/mv/src/activity.rs` 按原在途语句保护私有表清理。
   `novarocks/maintenance/mv/src/rewrite_index.rs` 按基表反查公开名字。SQL 完成分析后请求一次，
@@ -325,9 +332,9 @@ SQL client
   已验证范围、既有失败、能力限制与正式准入资格分别核对。
 
 - `novarocks/scalar/types/src/canonical_fact.rs` 提供版本化事实的规范编码；
-  `novarocks/connector/types/src/source_type.rs` 保留 Provider 的结构化源类型。
+  `novarocks/connector/types/src/source_type.rs` 保留 Connector 的结构化源类型。
   `novarocks/server/coordinator/src/mv/domain/persistence/source_bindings.rs` 汇合原语句的
-  SQL occurrence、视图依赖和 Provider 观察；Iceberg 在 `storage_inspector/storage_mapping.rs`
+  SQL occurrence、视图依赖和 Connector 观察；Iceberg 在 `storage_inspector/storage_mapping.rs`
   沿实际读写作者签发目标映射。 `novarocks/maintenance/mv/src/persistence/keyed_documents.rs`
   核对 B 对 D/L/M 的完整引用，历史 P 使用自己的 B 解码源水位。见
   [ADR-0267](docs/adr/ADR-0267-mv-publishes-bound-source-and-storage-facts.md)。
@@ -385,7 +392,7 @@ SQL client
   接管后的 package 语义解码和局部编译仍由 BE preparation 执行。
 
 - `novarocks/native-adapter/src/backend_task_execution/{compiled_package.rs,execution_host.rs}`
-  解码 package、验证 provider recipes，经 LocalCompiler 产生 `LocalProgram`；
+  解码 package、验证 connector recipes，经 LocalCompiler 产生 `LocalProgram`；
   再绑定本 Task 的 scan、writer、exchange、sink 与 RF endpoints，准备 compiled pipeline。
   `compiled_scan_binding.rs`、`compiled_writer_binding.rs` 和 `compiled_runtime_filter.rs`
   分别承接这些角色本地投影；`type_decode.rs` 是 RF 等消费者共用的类型解码 owner。
@@ -469,10 +476,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   数据量解析越界按行报告，TRY 可捕获。内部 LARGEINT 不参与二元算术。见
   [ADR-0328](docs/adr/ADR-0328-unify-arithmetic-selection-and-retire-internal-wide-operators.md)。SQL 的 `common/negation.rs` 按身份读实参并保持渲染边界。
   取负沿普通调用参与折叠，错误行保留原式。迁移规则见 [ADR-0244](docs/adr/ADR-0244-operators-are-identified-catalogue-functions.md)，
-  遗留面见 [表达式层遗留面](docs/guides/development/expression-layer-legacy.md)。
+  遗留面见 [表达式层遗留面](docs/zh/developer-guide/development/expression-layer-legacy.md)。
 
 - `novarocks/execution/local-compiler/src/**`
-  只消费已冻结的 package、pure function/provider facts，产生纯 `LocalProgram`；
+  只消费已冻结的 package、pure function/connector facts，产生纯 `LocalProgram`；
   不获取 Task、connector runtime 或 topology。能力拒绝必须与非法输入及控制失败保持 typed 区分。
 
 - `novarocks/execution/local-program/src/**`
@@ -505,13 +512,13 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   [ADR-0281](docs/adr/ADR-0281-argument-demand-preserves-sql-errors.md)。不得用函数名重建调用。
 
 - Iceberg UPDATE 与所有 MERGE 形状在原 v3/类型/ref 准入后只走 MOR，legacy write-mode
-  属性不选算法。Provider 同一作者签发规范输入 W 与可选完整存储 T；仅对应 T 的 plain
+  属性不选算法。Connector 同一作者签发规范输入 W 与可选完整存储 T；仅对应 T 的 plain
   physical Fixed 叶允许 W Binary，W 保留 T 各层 required 和其余完整事实，不能从 carrier
   或原 Field 注释猜 nominal。SQL 的原 value-conversion 作者在完整 source query 外层完成
   普通 S→V，V 保留 source NULL 与获准 Fixed(m)；普通 CAST/MAP/ROW 能力不扩大。
   原 event/writer assignment 在实际选行后以 CheckedWriteInputProjection 保留 V/W/T，
-  Execution 在 Provider I/O 前将可达嵌套 required NULL 作为 Data 拒绝，再由原 scoped hydrate
-  构造 W；父 NULL/偏移不可达槽不误拒绝。Provider 按 T 检查可达非 NULL 原 bytes 的定长
+  Execution 在 Connector I/O 前将可达嵌套 required NULL 作为 Data 拒绝，再由原 scoped hydrate
+  构造 W；父 NULL/偏移不可达槽不误拒绝。Connector 按 T 检查可达非 NULL 原 bytes 的定长
   宽度，坏宽度为 typed Data，required NULL 兜底仍 Internal；控制/契约错误保留原分类。
   V 与 W 保留独立 projected ValueId，统计消费实际 W。设计接受不代表最终验证完成。
   见 [ADR-0233](docs/adr/ADR-0233-iceberg-mor-only-and-provider-owned-write-validation.md)。
@@ -559,7 +566,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   不能重建已删除的 construction plan bridge。
 
 - `novarocks/execution/kernel/src/runtime/task/sink.rs`、`exec/pipeline/builder/compiled_writer.rs`
-  Router 按原 static branch 绑定 provider route；fragment 级 summary 声明独立保留种类、作者与分支。
+  Router 按原 static branch 绑定 connector route；fragment 级 summary 声明独立保留种类、作者与分支。
   全局分支顺序为原 sink 分支后接声明的 summary；表达式 root 保留原 branch 身份。
   作者在 driver 创建前冻结贡献单位，末尾 Source 创建核对全部单位已领取；各 summary pipeline
   加入同一 DriverBatch。Router 出具 WriteCounts，ContentApply 节点出具 DeleteVerification。
@@ -577,11 +584,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   分别核对 ContentApply 的准确内容端口、同路由、节点作者，以及本地 capture、finalize、probe、tail。
   内容与权重按完整输入归并，匹配 S 的可见副本后经原数据输出进入 writer，核验另走 summary。
   `novarocks/sql/planner/src/planner/distributed/build/contract_lowering.rs` 核对白名单并冻结维护输入的 MustDrain，
-  `novarocks/connector/api/src/connector/read_stack/split_source.rs` 保留原自然末批与按依据归属的裁剪。全量、
+  `novarocks/connector/api/src/connector/read_stack/split_enumerator.rs` 保留原自然末批与按依据归属的裁剪。全量、
   首刷及增量的数据计划共用覆盖合同。当前候选的全域验收见对应执行证据。
 
 - `novarocks/execution/kernel/src/exec/operators/{write_layout_key,write_spread}.rs`
-  分区亲和边的发送算子向已绑定 Provider 求分区键，Execution 按目的 Task 与发送端实际 DOP 扩散热点。
+  分区亲和边的发送算子向已绑定 Connector 求分区键，Execution 按目的 Task 与发送端实际 DOP 扩散热点。
   `routing_only` 键穿过 `HierarchicalV1` 的实例级及 driver 级 hash，接收端在本地交换后将它剥离。
   `ByKey` 的输入和归属契约仍由原作者校验。writer 队列的空位准入、软占用阈值与真实 tracker
   见 `exec/pipeline/async_writer.rs`，TableWriter multiplex 的单行分帧另行生效。
@@ -594,10 +601,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   Global driver scheduling executor.
 
 - `novarocks/control-runtime/src/{exit_work.rs,exit_custody.rs}` 与
-  `novarocks/worker/src/control_runtime/participation_host/work_issuer.rs`
+  `novarocks/worker/src/control_runtime/node_execution_host/work_issuer.rs`
   保管原 `ExitObligation`、panic 与 `ExitCustody`；`run_future` / `run_blocking`
   先销毁本工作和 captures 再报告退出，由原看管方消费报告、退休并回收 header。
-  `ParticipationInstanceGrant` 与 `InstanceWorkIssuer` 只从原参与派生实例和 RF sender 工作。
+  `NodeExecutionInstanceGrant` 与 `InstanceWorkIssuer` 只从原节点执行派生实例和 RF sender 工作。
   凭证放在负责 join 的 owner，不能以 abort、terminal 或超时替代实际退出；
   第三方内部阻塞副作业与显式服务移交边界见
   [ADR-0218](docs/adr/ADR-0218-work-credentials-and-credentialed-entries.md)。
@@ -657,8 +664,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/worker/src/result_buffer.rs`
   BE-local result buffering, retained budget and fetch behavior.
 
-- `novarocks/native-adapter/src/{rpc_query_context.rs,worker_task_execution/participation_host.rs}`
-  `InstalledParticipation` 持同节点按 QueryId 共享的 `QueryContext` 和本次尝试的首因槽。
+- `novarocks/native-adapter/src/{rpc_query_context.rs,worker_task_execution/node_execution_host.rs}`
+  `InstalledNodeExecution` 持同节点按 QueryId 共享的 `QueryContext` 和本次尝试的首因槽。
   Task 准备打开原 `MemoryTrackingContext`，沿 Execution `runtime/task/resources.rs` 的真实资源退出
   释放 Task 引用。结果别名按实际寿命持有原内存上下文。`active_tasks` 只作诊断，
   `ExecutionCustodyRetired` 仍以原执行 Scope 实际移除为前提。见 ADR-0218、ADR-0318。
@@ -698,7 +705,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   See [ADR-0345](docs/adr/ADR-0345-park-growing-tasks-and-protect-the-worker-process.md).
 - See [ADR-0318](docs/adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md),
   [ADR-0167](docs/adr/ADR-0167-size-banded-allocation-attribution.md) and
-  [memory boundary](docs/guides/development/memory-boundary.md). Use
+  [memory boundary](docs/zh/developer-guide/development/memory-boundary.md). Use
   `tools/ci/memory-model-checks.sh` for bounded Loom interleavings and Miri
   Tree Borrows checks of the actual allocation tail and final free.
 
@@ -706,7 +713,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/server/coordinator/src/system_tables/**` 与
   `novarocks/server/coordinator/src/query_execution/completion_facts/system_source.rs`
-  分别拥有系统表 Provider 与原语句快照 Source。目录行来自原 catalog generation，MV 行来自原产品事实；
+  分别拥有系统表 Connector 与原语句快照 Source。目录行来自原 catalog generation，MV 行来自原产品事实；
   Source 持有原 typed pin、IO、CPU、Root 与结果窗口，取消后的物理退出可晚于语句结算。
   `novarocks/server/coordinator/src/server.rs` 组合静态注册表；`mv/domain/freshness.rs` 区分基表缺失、
   对象/版本变化和其它类型化读取失败。MV 管理状态由
@@ -716,7 +723,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/catalog/types/src/{naming,schema}.rs`
   Neutral catalog naming and schema vocabulary. It contains no catalog runtime
-  or provider authority.
+  or connector authority.
 
 - `novarocks/sql/planner/src/catalog/memory.rs`
   SQL-owned local `PlannerMemoryCatalog`; it stores private planner facts and
@@ -725,22 +732,22 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/server/coordinator/src/catalog_application/query_catalog/**`
   Frontend-owned catalog membership and relation projection. The first table or
   view observation lives in the statement's `query_bindings.rs` scope. Historical
-  lookup keeps the original Provider pin and derives its schema from the held
+  lookup keeps the original Connector pin and derives its schema from the held
   metadata revision. Statement owners seal catalog observations after capture.
   A write session can still register the target it already admitted.
 
 - `novarocks/connector/starrocks/**`
   Retired reference implementation. It is not registered by the Server
-  provider manifest and provides no active product read capability.
+  connector manifest and provides no active product read capability.
 
 - `novarocks/connector/iceberg/**`
   Iceberg control/execution contracts, catalog integrations, and storage facts.
 
   Iceberg 写出类型边界见 [ADR-0178](docs/adr/ADR-0178-iceberg-write-type-boundary-and-variant-layering.md)：
   `commit/write_stack/` 冻结完整目标 schema，`commit/frozen_write.rs` 投影 SDK writer schema，
-  `commit/write_adaptation.rs` 适配执行输入；Variant/uuid 数据写出准入与逻辑 Variant 读取分别属于 Provider。
+  `commit/write_adaptation.rs` 适配执行输入；Variant/uuid 数据写出准入与逻辑 Variant 读取分别属于 Connector。
   CREATE / ALTER ADD 在所有格式版本递归拒绝新 Variant 列；已有表的 DELETE、合法普通键 equality delete、
-  TRUNCATE 与普通 metadata 修改保留原边界。schema ALTER 先在同一代 generation pin 做 Provider 纯准入，再执行原 MV / DROP 保护。
+  TRUNCATE 与普通 metadata 修改保留原边界。schema ALTER 先在同一代 generation pin 做 Connector 纯准入，再执行原 MV / DROP 保护。
 
   分区亲和配方与求值器在 `commit/partition_key.rs`，用同一写出适配和 SDK 分区变换。
   `commit/write_stack/control.rs` 冻结成形设置，`commit/data_writer/streaming.rs` 与
@@ -771,10 +778,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   - `novarocks/connector/iceberg/src/commit/staging/**`：updates 前缀事实、ID 规范化、requirements 折算及 manifest-list 的实际 row-ID 分配。
   - `novarocks/connector/iceberg/src/commit/attempt.rs`：同一 operation 的单次提交循环；加载、依赖验证、稳定 stage ID 核对、准备与覆盖断言、单次派发及确定冲突重试，循环内不删除产物。
   - `novarocks/connector/iceberg/src/commit/operation.rs`：同一账本保管接管/自建对象、stage ID、按依据复用与不可逆退休；先登记后写入并等真实退出，终态按准确引用结清和并发删除，Unknown 与 ID 命中保留全部对象。
-  - `novarocks/connector/iceberg/src/commit/write_stack/execution/cleanup.rs`：原 unsealed writer actor 持有准确 staged journal，首次清理启用现有 Provider 独立时间预算，保留原 scope、凭据与 I/O 能力；只在实际 DELETE 成功后移除原路径。Work 停止不取消已存在的清理义务，sealed 产物与 Unknown 仍保留原所有权及真实退出要求。
+  - `novarocks/connector/iceberg/src/commit/write_stack/execution/cleanup.rs`：原 unsealed writer actor 持有准确 staged journal，首次清理启用现有 Connector 独立时间预算，保留原 scope、凭据与 I/O 能力；只在实际 DELETE 成功后移除原路径。Work 停止不取消已存在的清理义务，sealed 产物与 Unknown 仍保留原所有权及真实退出要求。
 
 - `novarocks/connector/paimon/**`
-  Paimon Provider 已暂停；保留配置、合约与私有 wire codec，catalog materialize 成功，
+  Paimon Connector 已暂停；保留配置、合约与私有 wire codec，catalog materialize 成功，
   目录与读取入口返回带恢复条件的 Unsupported，BE bind 明确拒绝。恢复须待 paimon-rust
   及其依赖支持 Arrow 60 与 zstd 0.14，再按 ADR-0138 恢复授权读取；见 ADR-0204。
 
@@ -793,7 +800,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 1. A Trino client submits SQL to the `coordinator` HTTP statement entrypoint.
 2. The frontend owns session admission, catalog resolution, planning, and
    supervised statement orchestration and common logical execution assembly.
-3. 持久表属于外部 Provider。Iceberg 拥有 catalog 与 mutation 真相；Paimon 保留注册
+3. 持久表属于外部 Connector。Iceberg 拥有 catalog 与 mutation 真相；Paimon 保留注册
    与 catalog 投影，读取已暂停。恢复须待上游闭包支持 Arrow 60 与 zstd 0.14，
    并重新满足授权读取边界，见 ADR-0204。
 4. Frontend 将完成的物理计划冻结成 compiled packages，连同准确的 Connector facts
@@ -835,23 +842,23 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    `novarocks/coordination/logical-execution/src/core.rs` 决定 activation、授权与原轮结论，FA installer
    从同一 reservation 续接原凭据。`query_execution/backend_execution_adapter.rs` 从准确 backend
    snapshot 冻结 Task graph；`novarocks/server/coordinator/src/task_execution/graph.rs` mints a `TaskIdentity`
-   ({QueryExecutionId, StageId, TaskId, BackendProcessId}) per placement and a
-   `ParticipationRef` ({QueryExecutionId, FrontendProcessId, BackendProcessId})
-   per participating backend. A participation exists only where the scheduler placed
-   a task, so the number of participants is a property of the plan and the
+   ({QueryExecutionId, StageId, TaskId, WorkerProcessId}) per placement and a
+   `NodeExecutionRef` ({QueryExecutionId, CoordinatorProcessId, WorkerProcessId})
+   per participating Worker process. A node execution exists only where the scheduler placed
+   a task, so the number of node executions is a property of the plan and the
    splits, never of the cluster size.
    `coordination/schedule.rs` 消费显式 Singleton/ScanWork/Spread/FollowSources policy，
    独立决定 source、各 writer route 和 finish 的实例集合；driver DOP 使用同一 query options
    冻结的域。manifest 从同一准确 placement 分别冻结 writer 与按种类的 summary-source Task 集合；
    各集合均属于原 Task graph，同一 Task 可承担多个种类，完成义务不能互相替代或跨 attempt 拼接。
-2. 纯逻辑核心决定原轮失败、结果可见性与计算就绪，纯 attempt 核心推进 Task/Participation 协议；
+2. 纯逻辑核心决定原轮失败、结果可见性与计算就绪，纯 attempt 核心推进 Task/NodeExecution 协议；
    Query Application 的监督执行器和注册表保同原 Backend/Relay/Consumer/Governance 与退出。
    Frontend Action 仍编排 prepare、领域 publication 和必要 finalize，FA 宿主只绑定原端口、
    工作、回执与实际析构。稳定 Source 在启动前接过同 Root 责任和访问能力，借用取消不丢原件；
    Ready、正常启动观察返回、原 F/captures 退出、Unknown 处置分别取证，机械 Closed 不当失败。
    Stop/Cleanup 经端口交给 attempt 由它自己停止 Scope；子 Scope 只表达所有权与退休顺序。
    ADR-0198 的就绪/publication 分离继续适用，三层分工见 ADR-0237；局部验证不证明整族分布式验证通过。
-   `novarocks/coordination/attempt/src/core.rs` drives Establish and Task creation.
+   `novarocks/coordination/attempt/src/core.rs` drives creation headers and Task creation through Apply.
    The Frontend host dispatches the original effects through the shared runtime,
    pays each send generation, and retains the actual work and results through exit.
    Each operation gets one verdict per domain -- Apply / Idempotent / Older /
@@ -862,7 +869,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    completed. FE retains a per-backend deployment window W across Accepted or
    unknown RPC outcomes until Installed, terminal evidence or permanent
    stand-down. W must not exceed that exact backend descriptor's advertised
-   per-participation preparation positions P.
+   per-node-execution preparation positions P.
    FE 只发送 compiled package。BE 的 `CompiledPackageInterpreter` 解码并局部编译，
    `RpcTaskExecutionHost` 绑定 Task 能力后准备 compiled pipeline；没有 v1 解码或树构造桥。
    BE 的 typed 能力拒绝沿 `TaskFailureCategory::Unsupported` 与
@@ -875,20 +882,20 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    an Installed fact or has normally withdrawn its exact input demand
    (`novarocks/execution/kernel/src/runtime/task/io/exchange_edge.rs`), so no
    frame can precede the receiver that counts it.
-4. `novarocks/coordination/worker-decisions/src/{control,participation}.rs` owns pure BE-local
+4. `novarocks/coordination/worker-decisions/src/{control,node_execution}.rs` owns pure BE-local
    admission and lifecycle decisions. `novarocks/worker/src/control_runtime/**`
    connects the common `control-runtime` actor turn to original request, Task,
    preparation and host owners; it replaces the former TaskExecutionRegistry.
    A Task conclusion is first-wins with one refinement: an originating failure
    may replace the derived `Aborted(PeerTaskFailed)` placeholder exactly once.
    Worker 按实际可用准备线程推进已接管的任务，接管、安装和实际退出分别取证。
-   `ParticipationCore` 区分有效订阅、断流后访问和本地放弃。终态保留不因读取和重放续期。
-   每个参与一条当前代次的覆盖流，沿已应用的源修订号续接。见 ADR-0315。
-5. Release 和 Abort 在参与封闭时确认。最终计数由原 Task 实际停止后发布。
-   关闭已确认且计数齐备时，有需求的运行时过滤器信息按参与共用一次
-   `GetFinalParticipationInfo` 短读。详见 [ADR-0350](docs/adr/ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md)。
+   `NodeExecutionCore` 区分有效订阅、断流后访问和本地放弃。终态保留不因读取和重放续期。
+   每个节点执行一条当前代次的覆盖流，沿已应用的源修订号续接。见 ADR-0315。
+5. Release 和 Abort 在节点执行封闭时确认。最终计数由原 Task 实际停止后发布。
+   关闭已确认且计数齐备时，有需求的运行时过滤器信息按节点执行共用一次
+   `GetFinalNodeExecutionInfo` 短读。详见 [ADR-0350](docs/adr/ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md)。
 6. 客户端沿准确 continuation URI 的 DELETE 请求取消，由 Query Application 原语句 owner
-   续接 RPC `AbortParticipation`。HTTP 连接不是查询身份；旧连接寻址的 KILL / SHOW
+   通过 ApplyTaskControlOperations 发送 `AbortNodeExecution`。HTTP 连接不是查询身份；旧连接寻址的 KILL / SHOW
    PROCESSLIST 在准入时 typed 拒绝。取消不代替原本地编排、远端 Unknown publication
    或 residual 的实际退出；稳定 owner 继续保管原责任与容量。见 ADR-0198、ADR-0217。
 
@@ -923,16 +930,16 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `QueryContext` / `MemoryTrackingContext`（[ADR-0339](docs/adr/ADR-0339-name-memory-contexts-by-lifetime.md)）
   `novarocks/resource/memory/src/query_pool/**` 按 Worker 和 QueryId 汇总用量。
-  `InstalledParticipation` 持有本次尝试的首因槽与 RuntimeFilter 内存上下文。
+  `InstalledNodeExecution` 持有本次尝试的首因槽与 RuntimeFilter 内存上下文。
   `MemoryContextGuard` 仅绑定本线程，`MemoryGrowth` 持有一次操作的增长余额。
   Execution 的 `runtime/query_memory.rs` 通过 `OperatorMemoryContext` 按需创建实例子上下文，
   测量行只保留 `MemoryTrackingObservation`。
 
-- `TaskIdentity` / `ParticipationRef`:
+- `TaskIdentity` / `NodeExecutionRef`:
   `novarocks/execution/types/src/identity.rs`
-  The indivisible {QueryExecutionId, StageId, TaskId, BackendProcessId} a task
-  is addressed by, and the {QueryExecutionId, FrontendProcessId,
-  BackendProcessId} a backend holds on an attempt's behalf. Any component
+  The indivisible {QueryExecutionId, StageId, TaskId, WorkerProcessId} a task
+  is addressed by, and the {QueryExecutionId, CoordinatorProcessId,
+  WorkerProcessId} a backend holds on an attempt's behalf. Any component
   mismatching is fatal; neither is ever partially matched.
 
 - `WorkerNodeRuntime` / `WorkerTaskControl`:
@@ -958,7 +965,7 @@ The winning `coordinator` property selects the role. The launcher chooses one
 data directory from `--data-dir`, the literal `node.data-dir`, or the installation.
 Configuration preview uses the same preparation.
 Freeze winning source locations and authenticate public references field by field. See [ADR-0282](docs/adr/ADR-0282-role-local-trino-properties-preparation.md)
-and [role deployment](docs/guides/deployment/standalone.md).
+and [role deployment](docs/zh/user-guide/getting-started/local-testing.md).
 
 ### 7.2 Common settings
 
@@ -967,10 +974,10 @@ and [role deployment](docs/guides/deployment/standalone.md).
   and installation ID belong to public HTTP and process launch observations.
   `novarocks.internal-communication.transport` defaults to authenticated h2c. `automatic` and `pem`
   add TLS 1.3/h2 to RPC. See
-  [RPC trust](docs/guides/deployment/internal-communication.md) and ADR-0110.
+  [RPC trust](docs/zh/user-guide/security/internal-communication.md) and ADR-0110.
 - `task.termination-timeout` 在两端的 `config.properties` 中声明，默认 `1m`，最小 `1ms`。
-  各自约束 FE 终止等待与 BE 本地观察，见[配置与关停窗口](docs/guides/deployment/distributed.md#本地终止期限)
-  和[分离工作排查](docs/guides/deployment/metrics-migration.md#查询停止后仍在运行的工作)。
+  各自约束 FE 终止等待与 BE 本地观察，见[配置与关停窗口](docs/zh/user-guide/administration/resources.md#本地终止期限)
+  和[分离工作排查](docs/zh/user-guide/administration/metrics-migration.md#查询停止后仍在运行的工作)。
 - Primary HTTP and HTTPS listeners serve FE SQL, health and management. Port 0 requests OS allocation. Worker RPC uses fixed ports. See ADR-0334.
 - `novarocks.runtime.*`, `novarocks.cluster.*` and `novarocks.server.*` select
   registered typed settings. `app_config/role_settings.rs` supplies the role,
@@ -985,7 +992,7 @@ and [role deployment](docs/guides/deployment/standalone.md).
   表属性 `write.target-file-size-bytes` 优先。表属性 `write.parquet.row-group-size-bytes` 默认 128 MiB。
   这些属性经 catalog properties 与 FE 写会话冻结。示例见 [角色本地 Catalog 配置](docs/guides/deployment/catalogs.md)。
   `iceberg.add-files-procedure.enabled` 接受字符串 `true` 或 `false`，默认 `false`。
-  [ADD FILES](docs/guides/iceberg-v3/dml.md#登记已有-parquet-文件) 按 catalog 启用，并使用原语句容量。
+  [ADD FILES](docs/zh/user-guide/connectors/iceberg/dml.md#登记已有-parquet-文件) 按 catalog 启用，并使用原语句容量。
 
 - Iceberg catalog 维护属性
   `iceberg.expire-snapshots.min-retention` 与 `iceberg.remove-orphan-files.min-retention` 各默认 7 天。
@@ -1122,7 +1129,7 @@ HMS 显式用例消费手工准备结果。System 场景仍拥有私有 REST/Min
 
 ## 8. Development and Testing Standards
 
-Use [test governance](docs/guides/development/test-governance.md) for new or
+Use [test governance](docs/zh/developer-guide/testing/test-governance.md) for new or
 materially expanded test assets, approval snapshots, attempt materials and the
 boundaries of existing evidence. The common workflow contract owns the rules;
 the guide supplies NovaRocks locations and operational responsibilities.
@@ -1151,7 +1158,7 @@ release 用于必要的产品接线/发布检查，不再维护第二套日常�
 窄 `cargo test -p <owner>` 是允许的快速内循环；它可能改变 feature 统一和重链接集合，不能当完整规范图。
 新 worktree 的首次依赖编译、底层库编辑后多个测试/程序的必要链接、IDE 私有 check 缓存都是实际成本。
 旧 18s/32s 仅是历史观察；当前 opt 取舍须引用本轮原始构建材料，不承诺提速。
-IDE 测试按钮与私有 target 配置、清理责任见 [测试治理](docs/guides/development/test-governance.md#ide-与缓存维护)。
+IDE 测试按钮与私有 target 配置、清理责任见 [测试治理](docs/zh/developer-guide/testing/test-governance.md#ide-与缓存维护)。
 
 ### 8.3 Code Quality
 
@@ -1170,7 +1177,7 @@ IDE 测试按钮与私有 target 配置、清理责任见 [测试治理](docs/gu
   保留各自额外 API 限制。已核实的 FE 专用 crate 和测试基础设施以自身配置明确豁免；
   任何新增 BE production 消费或共享职责都须重新审查，FE 接入共同监督后逐项收回。
   `allow-invalid` 不证明某第三方方法已被匹配；第三方内部启动的范围和已知限制见 ADR-0218。
-- 改动 crate 依赖时参考 [Connector 与公共编解码](docs/guides/development/spi-boundary.md) 与 [Memory](docs/guides/development/memory-boundary.md) 边界指南；依赖方向由 crate 结构与 review 维持，CI 不做依赖边界检查。
+- 改动 crate 依赖时参考 [Connector 与公共编解码](docs/zh/developer-guide/development/spi-boundary.md) 与 [Memory](docs/zh/developer-guide/development/memory-boundary.md) 边界指南；依赖方向由 crate 结构与 review 维持，CI 不做依赖边界检查。
 - 按影响面执行 nextest；独立 Cargo doctest，局部调试可用 `cargo test -p <owner>`
 
 共享受管启动从 `ManagedCommand::new(payload)` 构造，monitor 持真实 Child 并负责失联回收；
@@ -1299,7 +1306,7 @@ only each PR check's superseded runs. See
 Full verification runs every maintained unit and
 required mode in the current attempt and registers failures. G17 owns the formal
 platform, merge gate and scheduling. Local runs, including an admission rehearsal,
-do not establish formal admission. See [layer rules](docs/guides/development/test-governance.md#三层验证与证据组合).
+do not establish formal admission. See [layer rules](docs/zh/developer-guide/testing/test-governance.md#三层验证与证据组合).
 
 用 `tools/ci/dev-verify.sh plan --base origin/main --declaration "$decl"` 离线预览成员、入选理由、Workspace 缺口及运行前提。
 `run` 冻结声明和选集，并在启动集群或 fixture 前完成所有选中侧的原生只读预检。每个有活动成员的 SQL/System 侧调用一次 runner，
@@ -1336,15 +1343,15 @@ unless you edited them.
 **SQL/System 成员与容器。** 原生 `--list-declarations` 列出成员、功能和自有输入。专有测试文件变化触发所属存活成员，
 包括删除用例仍依赖的预期 golden。对每个改动的容器写一条说明和理由，成员取 `"all"`、完整 ID 数组或 `[]`。
 空数组只用于该改动确实不产生该容器的成员义务。容器的角色由用途决定。直接诊断仍可使用原跑法，准入与全量按 SQL suite、
-System 场景归组。功能及 suite 表由原生列举生成，见 [测试治理](docs/guides/development/test-governance.md#功能声明发现与开发入口)。
+System 场景归组。功能及 suite 表由原生列举生成，见 [测试治理](docs/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口)。
 
 **统计范围与成本。** 测试目标随 workspace 变化；用 `cargo metadata --locked --no-deps --format-version 1`
 统计当前成员和声明目标，用规范准备的 Cargo artifact 统计实际启用的测试与程序，二者不混为 case 数。
 SQL 用已准备 runner 的 `--list-suites` 与所选 suite manifest；成本记录实际拓扑、fixture 与退出，
 不沿用固定二进制、suite 或 case 数量作为当前事实。
 
-**Investigate timing failures with evidence.** Credential-expiration checks
-such as `provider_pool_evicts_vended_provider_at_credential_expiration`
+**Investigate timing failures with evidence.** Idle-expiration checks
+such as `provider_pool_janitor_actively_expires_idle_entries`
 (`novarocks/storage/fs/src/access.rs`) and the `managed_process` family
 (`tests/test-support/src/managed_process.rs`) can warrant investigating load,
 readiness and signal timing. Their names or time constants do not establish a
@@ -1358,7 +1365,7 @@ require an exact default SQL case and a supported failure fingerprint, reason,
 owner and expiry; they cannot excuse Rust assertions, timeouts, missing execution
 or cleanup violations. Keep an approved disposition separate from this run's raw
 failures; a same-input failure and pass remain inconsistent, and targeted passes
-must not overwrite a full run's raw result. See [failure and evidence boundaries](docs/guides/development/test-governance.md#失败与结论边界).
+must not overwrite a full run's raw result. See [failure and evidence boundaries](docs/zh/developer-guide/testing/test-governance.md#失败与结论边界).
 
 For SQL suites, read the first failure rather than the failure count: one
 failing statement can leave the shared server in a state where later cases fail
@@ -1368,12 +1375,12 @@ suspected case against a clean server before attributing it to the change.
 ### 8.6 Rust Test Organization
 
 Where a Rust test lives, what it may depend on and who supplies its input are
-decided by the [Rust test organization guide](docs/guides/development/rust-test-organization.md).
+decided by the [Rust test organization guide](docs/zh/developer-guide/testing/rust-test-organization.md).
 Existing neighbours predate it and are not examples. Before writing a test,
-choose its layer ([layer selection](docs/guides/development/rust-test-organization.md#选层)):
+choose its layer ([layer selection](docs/zh/developer-guide/testing/rust-test-organization.md#选层)):
 an end-to-end statement result belongs to the SQL suites and a single
 function's values to Functions. Then answer the
-[placement procedure](docs/guides/development/rust-test-organization.md#放置判定程序):
+[placement procedure](docs/zh/developer-guide/testing/rust-test-organization.md#放置判定程序):
 
 1. Whose property does the assertion protect? The crate that must change when
    it fails owns the test. Judge each test function by the production entries
@@ -1412,7 +1419,7 @@ allowed set above.
 Existing tests are not migrated in batches. A change that alters the behaviour a
 legacy test protects, retires what it tests, or replaces it with new tests
 migrates that test in the same change, following
-[migrating existing tests](docs/guides/development/rust-test-organization.md#存量测试的迁移):
+[migrating existing tests](docs/zh/developer-guide/testing/rust-test-organization.md#存量测试的迁移):
 judge it per test function, rewrite it onto the public entry where possible,
 delete the replaced test, and record, in the plan and the PR description,
 which test now asserts each protected property or which retirement ends it.
@@ -1424,8 +1431,8 @@ the guide differ.
 - **工作签发、退出与启动入口**：先读 ADR-0218，再看
   `novarocks/control-runtime/src/{exit_work.rs,exit_custody.rs,obligation.rs}`、
   `novarocks/worker/src/host.rs`、
-  `novarocks/worker/src/control_runtime/participation_host/work_issuer.rs` 与
-  `novarocks/native-adapter/src/worker_task_execution/participation_host.rs`。
+  `novarocks/worker/src/control_runtime/node_execution_host/work_issuer.rs` 与
+  `novarocks/native-adapter/src/worker_task_execution/node_execution_host.rs`。
   Task 实际资源退出见 Execution `runtime/task/resources.rs`；
   sink、RF、exchange 与 scan 分别沿自身受控入口和原 join owner。
   裸启动禁令查根 `clippy.toml`，近邻配置不合并；先确认实际 owner 与生命周期，
@@ -1464,7 +1471,7 @@ the guide differ.
   `novarocks/server/coordinator/src/catalog_application/statement.rs`.
   Current governed statement custody starts at `novarocks/server/coordinator/src/query/statement_action.rs`;
   inspect the read/write/mutation/CTAS/MV Actions, shared `statement_computation.rs` and
-  `statement_publication.rs` in that directory. Provider rewrite session custody is in
+  `statement_publication.rs` in that directory. Connector rewrite session custody is in
   `query_execution/distributed_rewrite.rs`; the former empty `QueryExecutionService` injection
   chain is retired.
   Common logical execution policy and identity are in `novarocks/query/statements/src/coordination/**`.
@@ -1474,7 +1481,7 @@ the guide differ.
   局部组件通过不证明真实 FE/BE 调用面或最终全工作区验证完成。
 - **Iceberg 数据文件成形与写集容量**见
   [ADR-0235](docs/adr/ADR-0235-iceberg-write-layout-and-data-plane-capacity.md)。
-  路由从 Provider `commit/partition_key.rs` 到 SQL `planner/distributed/build/contract_lowering.rs`，
+  路由从 Connector `commit/partition_key.rs` 到 SQL `planner/distributed/build/contract_lowering.rs`，
   在 LocalCompiler `lowering.rs` 冻结局部布局，由 RPC 适配器的 `compiled_writer_binding.rs` 绑定执行能力，
   由 Execution 的 `write_layout_key.rs`、`write_spread.rs` 与原写入交换消费。
   配置和 writer 生命周期见 Iceberg `catalog_config.rs`、`commit/write_stack/{control,execution}.rs`。
@@ -1503,13 +1510,13 @@ the guide differ.
   `catalog_control/orphan_files.rs::delete_candidates` 按实际批调用或单文件调用分别授权。
   领取 journal、候选分组和授权均不代表已确认提交。分离后不能启动新业务变更。
   精确 operation-owned cleanup 与扫描 GC 各自使用原授权。显式 `EXECUTE remove_orphan_files`
-  由原 Iceberg Provider 核对准确表对象、固定截止时间、完整有效文件名后逐批删除，
+  由原 Iceberg Connector 核对准确表对象、固定截止时间、完整有效文件名后逐批删除，
   保留已确认的部分回执直至实际退出。自有 ref 成熟回收、首次观察状态族与无表锚 CTAS 根扫描均已退役。
   CTAS 确定失败时由原写会话或建表 operation 按准确所有权处理对象。Unknown 和崩溃遗留对象保留。
   写语句沿原查询或会话期限，Connector 请求及清理仍各按原有期限和预算运行。
   三项元数据维护的提交、删除与 SQL 结果契约见 [ADR-0243](docs/adr/ADR-0243-statement-authorized-iceberg-metadata-maintenance.md)。
   必要业务事实与原 receipt/cause 由同 canonical `ConnectorWriteNeededReady` Arc 保管；
-  `query_execution/write_session/publication_call.rs` 保留同一 Provider F 到真实退出，安全 GC 由同 Call 的残留继续驱动。
+  `query_execution/write_session/publication_call.rs` 保留同一 Connector F 到真实退出，安全 GC 由同 Call 的残留继续驱动。
   NeededReady、cleanup Pending/Observed、实际 F 退出及库存 Disposed 不可互换；封存必要 finalize 失败不能授权最终 CTAS publication。
 - **Execution semantics/operator behavior**：先核对 `novarocks/execution/local-compiler/src/**` 和
   `novarocks/execution/local-program/src/**`，再看 Execution `exec/pipeline/builder/compiled.rs`、
@@ -1522,13 +1529,13 @@ the guide differ.
 - **Statistics collection/publication**: inspect
   `novarocks/server/coordinator/src/statistics/{application,attempt_executor,service,read,publication}.rs`,
   `query_execution/statistics/preparation.rs`, and `query_execution/internal_result_cpu/scoped_statistics.rs`.
-  Check statement permit release at settlement. Follow actual CPU and Provider work, captured bindings and retained results through physical exit.
+  Check statement permit release at settlement. Follow actual CPU and Connector work, captured bindings and retained results through physical exit.
   `query_execution/maintenance/io_admission.rs` separates ordinary refusal from actual quiescence.
   Structural migration does not establish whole-family cluster qualification or resolve recorded failures.
 - **Materialized views**: inspect `novarocks/server/coordinator/src/query/{mv_action,mv_read_action}.rs`,
   `novarocks/maintenance/mv/src/{service,process_runtime}.rs` and
   `novarocks/server/coordinator/src/mv/service.rs` for Action routing, the product gate,
-  process-local readiness and provider activation. Provider publication, Current projection,
+  process-local readiness and connector activation. Connector publication, Current projection,
   cumulative effect, necessary finalization and physical retirement retain separate facts.
   MV query rewrite is an optimizer concern under `novarocks/sql/planner/src/optimizer/**`.
 - **Distributed task execution**: 先读
@@ -1554,7 +1561,7 @@ the guide differ.
   or runtime fallback.
 - **Connector scan execution**：从
   `novarocks/connector/api/src/connector/read_stack/page_stream.rs` 查看流契约和 `ConnectorTurn`。
-  `novarocks/worker/src/typed_connector_runtime/stream.rs` 在同一流内管理 split 领取、
+  `novarocks/worker/src/connector_scan_source/stream.rs` 在同一流内管理 split 领取、
   后继预备及退出。 `novarocks/execution/kernel/src/exec/operators/scan/stream_source.rs`
   使用宿主观察区分协作与外部等待。每个 scan Driver poll 一条流，fan-out 由 builder
   在 scan 分支内装配，原 close 观察真正退出。
@@ -1618,7 +1625,7 @@ through `provenance` and `related` only.
 
 ## 12. Project Development Workflow and Knowledge Base
 
-Before execution, follow [test governance](docs/guides/development/test-governance.md)
+Before execution, follow [test governance](docs/zh/developer-guide/testing/test-governance.md)
 for the project approval Git snapshot, a new attempt location and retention.
 Before cleanup or finish, verify the recorded evidence handoff and recoverability.
 These conventions do not authorize push, PR, upload or automatic deletion.
@@ -1697,11 +1704,11 @@ Plan 与 execute 按 §8.5 确定 Workspace 影响范围与 SQL/System 功能验
 `features: []` 并填写 `workspace_evidence`。执行者把获批块复制为尝试目录中的 JSON 文件，按实际 diff 补
 `inputs` 的容器说明。新增功能只追加并注明 `added_during_execution: true` 和理由，获批条目完整保留。
 发布时将最终块放入 PR，核对获批条目和目标运行的冻结副本。最终组合记录写明实际完成的验证及尚无运行材料的联合全量。
-已获批计划的明确必跑项仍须执行。格式与示例见 [测试治理](docs/guides/development/test-governance.md#功能声明发现与开发入口)。
+已获批计划的明确必跑项仍须执行。格式与示例见 [测试治理](docs/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口)。
 
 A plan task that adds Rust tests also states their placement: which existing
 subject file it extends, or why a new file is needed, following
-[test placement in plans](docs/guides/development/rust-test-organization.md#plan-中的测试落点).
+[test placement in plans](docs/zh/developer-guide/testing/rust-test-organization.md#plan-中的测试落点).
 When the task changes legacy tests, the plan also lists which tests it migrates
 or deletes and, for each protected property, which test takes it over or which
 retirement ends it.
@@ -1722,7 +1729,7 @@ README 的 SQL 表由原生声明生成。相关 Rust owner/helper/input 改动�
 由领域维护者每周手工运行，相关 owner/fixture 改动必跑。三套 SSB/TPC correctness 保持每周手工完整轮次及显式执行。
 选择、相容批次、证据的改动用 TPC-H `q2` 验证混合批次。若改动触及 READY 解析、publication/ETag、物理 warehouse/fixture 或
 原输入绑定作者，用对应 READY 配置完整执行 SSB、TPC-H、TPC-DS，保留各套原生结果和清理。MV/OPTIMIZE 沿既有 suite。
-周期调度与共享证据服务尚未交付，G7a/G7b 已取消。详见 [测试治理](docs/guides/development/test-governance.md)。
+周期调度与共享证据服务尚未交付，G7a/G7b 已取消。详见 [测试治理](docs/zh/developer-guide/testing/test-governance.md)。
 
 FE preparation 只保留带独立 secret 鉴权的 `/statement/{arm,peek,drain}` 功能观测；运行级 `/arm`、`/drain` 与专用计时钩子退出。内部 statement 观测由实际开发 cfg 编入，还需本次实际角色会话的独立观察授权；普通产品没有该内部路由。
 
@@ -1740,7 +1747,7 @@ Server CLI 保留 `novarocks-server`，SQL CLI 保留原 manifest/package；Syst
 
 默认功能 CI 使用原生 `--list-default` 场景集。开发与完整验证都从同一个显式 Server 启动
 各角色及其后继。显式和暂停场景由原生声明列举，选择和保留规则见
-[测试治理](docs/guides/development/test-governance.md#构建选择与控制授权)。
+[测试治理](docs/zh/developer-guide/testing/test-governance.md#构建选择与控制授权)。
 HMS 私有完整矩阵缺输入仍记 `NOT_RUN`，局部单测不替代原输入与真实退出。
 
 RWM-10c 承接 LNP-3A/LNP-3D、MV storage-contract 与 System 中非聚合冷恢复、配置/paused、Unknown、

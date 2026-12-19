@@ -19,7 +19,7 @@ use super::*;
 use crate::query_execution::mv_assembly::refresh_preparation::async_facts::PreparationError as RefreshError;
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo;
 use novarocks_connector_api::connector::ConnectorOperationControl;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LocalConnectorBindingKey};
 use novarocks_mv::persistence::rebuild_classification::{
     DefinitionAnalysisFailure, RebuildEvidence, ReplacementEvidence,
 };
@@ -54,7 +54,7 @@ pub(crate) struct PlannedRequestedRefresh {
     pub(crate) plan: RefreshPlan,
     /// Original canonical syntax admitted against the retained source views.
     pub(crate) canonical_query: Arc<ast::Query>,
-    pub(crate) target_binding: ConnectorProviderBindingKey,
+    pub(crate) target_binding: LocalConnectorBindingKey,
     pub(crate) storage_target: MvTargetBinding,
     pub(crate) full_overwrite: bool,
     pub(crate) refresh_start_ms: u64,
@@ -490,8 +490,8 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     )
     .map_err(RefreshError::from)?;
     let lease = target_binding.planning_pin();
-    let target_binding_key = ConnectorProviderBindingKey {
-        instance_id: lease.binding().descriptor().instance_id.clone(),
+    let target_binding_key = LocalConnectorBindingKey {
+        catalog_name: lease.binding().descriptor().catalog_name.clone(),
         incarnation: lease.binding().incarnation(),
     };
     let force_source = full_sources
@@ -2077,7 +2077,7 @@ mod partition_planning_tests {
         }
     }
 
-    /// The MV target's partitioning is the provider's own typed observation,
+    /// The MV target's partitioning is the connector's own typed observation,
     /// carried by the exact target binding. The retired schema contract used to
     /// keep a second copy; it is gone.
     fn identity_partition() -> MvPartitionContract {
@@ -2180,7 +2180,7 @@ mod partition_planning_tests {
             io.original_result_scope(&context).unwrap(),
         ));
         let source_revision = projection.source_revision();
-        let instance = source_revision.target.instance_id.clone();
+        let instance = source_revision.target.catalog_name.clone();
         let binding =
             novarocks_catalog::test_support::test_control_binding_for(instance.clone(), 8)
                 .with_catalog_properties(crate::mv::domain::test_admission::catalog_properties(

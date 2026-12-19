@@ -23,7 +23,7 @@ use novarocks_connector_api::connector::{
     ConnectorMetadataMaintenancePlanningRequest,
 };
 use novarocks_connector_types::{
-    ConnectorInstanceId, ConnectorProviderId, ConnectorTableHandle, ProviderBindingEpoch,
+    CatalogName, ConnectorName, ConnectorTableHandle, LocalConnectorBindingEpoch,
 };
 
 use crate::access_binding::IcebergReadBinding;
@@ -63,7 +63,7 @@ type MaintenanceFixture = (
     tokio::runtime::Runtime,
     RestTestCatalog,
     IcebergMetadataMaintenanceAdapter,
-    ConnectorProviderBindingKey,
+    LocalConnectorBindingKey,
 );
 
 fn adapter() -> MaintenanceFixture {
@@ -119,9 +119,9 @@ fn adapter_with_catalog(warehouse: RestTestCatalog) -> MaintenanceFixture {
         )
         .expect("control runtime"),
     );
-    let key = ConnectorProviderBindingKey {
-        instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
-        incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+    let key = LocalConnectorBindingKey {
+        catalog_name: CatalogName::parse("ice").expect("instance"),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
     };
     runtime
         .novarocks_catalog()
@@ -132,12 +132,12 @@ fn adapter_with_catalog(warehouse: RestTestCatalog) -> MaintenanceFixture {
 }
 
 fn plan(
-    key: ConnectorProviderBindingKey,
+    key: LocalConnectorBindingKey,
     operation_id: ConnectorMutationOperationId,
     table_payload: &'static [u8],
 ) -> ConnectorMetadataMaintenancePlan {
     let table =
-        ConnectorTableHandle::try_new(key.instance_id.clone(), Bytes::from_static(table_payload))
+        ConnectorTableHandle::try_new(key.catalog_name.clone(), Bytes::from_static(table_payload))
             .expect("table handle");
     let request = ConnectorMetadataMaintenancePlanningRequest::try_new(
         operation_id,
@@ -295,13 +295,13 @@ async fn append_fixture_file(
         )
         .unwrap(),
     ];
-    let provider = crate::metadata::IcebergMetadata::new(
+    let connector = crate::metadata::IcebergMetadata::new(
         adapter.descriptor.clone(),
         adapter.key.incarnation,
         Arc::clone(&adapter.runtime),
     );
     crate::commit::run::append_contents_for_test(
-        provider,
+        connector,
         table,
         contents,
         "main".into(),
@@ -312,11 +312,11 @@ async fn append_fixture_file(
 }
 
 fn local_planning_request(
-    key: &ConnectorProviderBindingKey,
+    key: &LocalConnectorBindingKey,
     expire: bool,
 ) -> ConnectorMetadataMaintenancePlanningRequest {
     let table = ConnectorTableHandle::try_new(
-        key.instance_id.clone(),
+        key.catalog_name.clone(),
         Bytes::from_static(br#"{"namespace":"maintenance_test","table":"t","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#),
     )
     .expect("table handle");
@@ -372,7 +372,7 @@ fn metadata_maintenance_keeps_plans_and_receipts_out_of_table_locations() {
             .expect("no-op plan");
         assert_eq!(inventory_without_private_artifacts(&root), before);
         let payload: IcebergMetadataMaintenancePlanPayloadV1 =
-            decode_canonical_json(plan.provider_payload(), "test plan").expect("plan payload");
+            decode_canonical_json(plan.connector_payload(), "test plan").expect("plan payload");
         assert!(payload.evaluation_time_ms > 0);
         assert_eq!(payload.table_uuid, table.metadata().uuid().to_string());
         let outcome = executor
@@ -418,7 +418,7 @@ fn metadata_maintenance_keeps_plans_and_receipts_out_of_table_locations() {
             assert!(receipt.summary().rewritten_items > 0);
         }
         let payload: serde_json::Value =
-            serde_json::from_slice(receipt.provider_payload()).expect("receipt JSON");
+            serde_json::from_slice(receipt.connector_payload()).expect("receipt JSON");
         assert_eq!(payload.as_object().expect("receipt object").len(), 7);
         assert_eq!(
             payload["frozen_request_digest_hex"].as_str().unwrap().len(),
@@ -444,7 +444,7 @@ fn metadata_maintenance_rejected_payload_leaves_no_artifacts_and_fresh_attempt_a
             .expect("plan");
         let before = inventory_without_private_artifacts(&root);
         let mut payload: IcebergMetadataMaintenancePlanPayloadV1 =
-            decode_canonical_json(plan.provider_payload(), "test plan").expect("payload");
+            decode_canonical_json(plan.connector_payload(), "test plan").expect("payload");
         payload.operation_kind = "mismatched-operation".to_string();
         let invalid_plan = ConnectorMetadataMaintenancePlan::try_new(
             &request,
@@ -452,7 +452,7 @@ fn metadata_maintenance_rejected_payload_leaves_no_artifacts_and_fresh_attempt_a
             plan.summary(),
             canonical_json(&payload, "test invalid plan").expect("encode payload"),
         )
-        .expect("invalid provider plan");
+        .expect("invalid connector plan");
         let error = executor
             .block_on(
                 adapter.execute(
@@ -460,7 +460,7 @@ fn metadata_maintenance_rejected_payload_leaves_no_artifacts_and_fresh_attempt_a
                         .expect("execute request"),
                 ),
             )
-            .expect_err("provider payload must be validated without a cache");
+            .expect_err("connector payload must be validated without a cache");
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
         assert_eq!(inventory_without_private_artifacts(&root), before);
 
@@ -474,7 +474,7 @@ fn metadata_maintenance_rejected_payload_leaves_no_artifacts_and_fresh_attempt_a
                 "rewrite-conflict"
             },
         );
-        let fixed_payload = plan.provider_payload().clone();
+        let fixed_payload = plan.connector_payload().clone();
         let fixed_intent = plan.intent_digest();
         let execute_plan = plan.clone();
         let outcome = executor
@@ -489,7 +489,7 @@ fn metadata_maintenance_rejected_payload_leaves_no_artifacts_and_fresh_attempt_a
             outcome,
             ExternalMutationOutcome::KnownCommitted { .. }
         ));
-        assert_eq!(plan.provider_payload(), &fixed_payload);
+        assert_eq!(plan.connector_payload(), &fixed_payload);
         assert_eq!(plan.intent_digest(), fixed_intent);
         inventory_without_private_artifacts(&root);
     }
@@ -582,8 +582,8 @@ fn real_maintenance_lease(
 }
 
 struct ObservationCpu {
-    descriptor: ConnectorInstanceDescriptor,
-    epoch: novarocks_connector_types::ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    epoch: novarocks_connector_types::LocalConnectorBindingEpoch,
     calls: std::sync::atomic::AtomicUsize,
     first_receipt: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     footer: Mutex<tokio::sync::oneshot::Receiver<()>>,
@@ -591,10 +591,10 @@ struct ObservationCpu {
 }
 // Component-only CPU executor: runs the real private phase. The independent
 // footer verifies Source custody, not the FA Work/physical CPU admission.
-impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ObservationCpu {
+impl novarocks_connector_api::connector::ConnectorMetadataCpuPort for ObservationCpu {
     fn submit_metadata_in(
         &self,
-        input: &mut Option<novarocks_connector_api::connector::ProviderMetadataCpuInput>,
+        input: &mut Option<novarocks_connector_api::connector::ConnectorMetadataCpuInput>,
     ) -> Result<(), ConnectorError> {
         use std::sync::atomic::Ordering;
         let source = input.as_ref().expect("original phase");
@@ -866,10 +866,10 @@ fn response_loss_terminal_replay_is_idempotent_and_plan_bound() {
         assert_eq!(replayed.digest(), evidence.digest());
     }
 
-    // This is a fully valid competing provider plan for the same operation,
+    // This is a fully valid competing connector plan for the same operation,
     // rather than an undecodable test payload which can fail another gate.
     let mut competing_payload: IcebergMetadataMaintenancePlanPayloadV1 =
-        decode_canonical_json(exact_plan.provider_payload(), "test fixed intent").unwrap();
+        decode_canonical_json(exact_plan.connector_payload(), "test fixed intent").unwrap();
     competing_payload.evaluation_time_ms += 1;
     let conflicting = ConnectorMetadataMaintenancePlan::try_new(
         &request,
@@ -880,7 +880,7 @@ fn response_loss_terminal_replay_is_idempotent_and_plan_bound() {
     .unwrap();
     adapter
         .payload_for_plan(&conflicting)
-        .expect("competing provider plan is valid");
+        .expect("competing connector plan is valid");
     assert_eq!(conflicting.request_digest(), exact_plan.request_digest());
     assert_ne!(conflicting.intent_digest(), exact_plan.intent_digest());
     assert_ne!(conflicting.plan_digest(), exact_plan.plan_digest());
@@ -895,7 +895,7 @@ fn response_loss_terminal_replay_is_idempotent_and_plan_bound() {
     assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
     assert_eq!(error.message(), "Maintenance replay changes the fixed plan");
     // A malformed payload without a terminal entry remains a distinct
-    // provider-payload validation failure and never claims this operation.
+    // connector-payload validation failure and never claims this operation.
     let malformed = plan(
         key,
         novarocks_connector_types::testkit::connector_mutation_operation_id(),
@@ -930,9 +930,9 @@ fn response_loss_terminal_replay_is_idempotent_and_plan_bound() {
 #[test]
 fn foreign_generation_is_rejected_before_catalog_access() {
     let (executor, _warehouse, adapter, key) = adapter();
-    let foreign_key = ConnectorProviderBindingKey {
-        instance_id: key.instance_id,
-        incarnation: ProviderBindingEpoch::from_bytes([8; 16]),
+    let foreign_key = LocalConnectorBindingKey {
+        catalog_name: key.catalog_name,
+        incarnation: LocalConnectorBindingEpoch::from_bytes([8; 16]),
     };
     let foreign = plan(
         foreign_key,
@@ -952,13 +952,13 @@ fn foreign_generation_is_rejected_before_catalog_access() {
 }
 
 #[test]
-fn provider_descriptor_remains_exact_for_terminal_receipts() {
+fn connector_descriptor_remains_exact_for_terminal_receipts() {
     let (_executor, _warehouse, adapter, key) = adapter();
     assert_eq!(
-        adapter.descriptor.provider_id,
-        ConnectorProviderId::parse("iceberg").expect("provider")
+        adapter.descriptor.connector_name,
+        ConnectorName::parse("iceberg").expect("connector")
     );
-    assert_eq!(adapter.descriptor.instance_id, key.instance_id);
+    assert_eq!(adapter.descriptor.catalog_name, key.catalog_name);
 }
 
 fn admission_runtime(
@@ -1024,9 +1024,9 @@ fn admission_context() -> novarocks_connector_api::connector::ConnectorRequestCo
 }
 
 fn admission_table(
-    instance: novarocks_connector_types::ConnectorInstanceId,
+    selected_catalog_name: novarocks_connector_types::CatalogName,
 ) -> ConnectorTableHandle {
-    ConnectorTableHandle::try_new(instance, Bytes::from_static(br#"{"namespace":"db","table":"absent","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).expect("table handle")
+    ConnectorTableHandle::try_new(selected_catalog_name, Bytes::from_static(br#"{"namespace":"db","table":"absent","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).expect("table handle")
 }
 
 fn assert_admission_left_no_io(warehouse: &tempfile::TempDir, listener: &std::net::TcpListener) {
@@ -1045,18 +1045,18 @@ fn assert_admission_left_no_io(warehouse: &tempfile::TempDir, listener: &std::ne
 #[test]
 fn planning_refuses_hms_before_maintenance_artifacts() {
     let (executor, warehouse, runtime, listener) = admission_runtime("hive");
-    let key = ConnectorProviderBindingKey {
-        instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
-        incarnation: ProviderBindingEpoch::from_bytes([8; 16]),
+    let key = LocalConnectorBindingKey {
+        catalog_name: CatalogName::parse("ice").expect("instance"),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([8; 16]),
     };
     let adapter = IcebergMetadataMaintenanceAdapter::new(key.clone(), runtime).expect("adapter");
     for operation in [
         ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(admission_table(
-            key.instance_id.clone(),
+            key.catalog_name.clone(),
         ))
         .expect("rewrite manifests"),
         ConnectorMetadataMaintenanceOperation::expire_table_versions(
-            admission_table(key.instance_id.clone()),
+            admission_table(key.catalog_name.clone()),
             None,
             Some(1),
         )

@@ -28,7 +28,7 @@ use novarocks_cluster_types::UniqueId;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_types::CatalogHandle;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-use novarocks_execution_types::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{ExchangeEdgeId, NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::{QueryExecutionId, StageId};
 use novarocks_query::api::{BackendScanWork, PlanScanIdentity};
 use novarocks_query::coordination::{
@@ -45,7 +45,7 @@ use super::{PreparedDistributedTemplate, RequestBoundTemplate, derive_task_key};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct BoundManifestBackend {
     target: LiveWorkerTarget,
-    backend_idx: usize,
+    worker_index: usize,
     process_id: WorkerProcessId,
     endpoint: RuntimeEndpoint,
 }
@@ -55,8 +55,8 @@ impl BoundManifestBackend {
         &self.target
     }
 
-    pub(crate) const fn backend_idx(&self) -> usize {
-        self.backend_idx
+    pub(crate) const fn worker_index(&self) -> usize {
+        self.worker_index
     }
 
     pub(crate) const fn process_id(&self) -> WorkerProcessId {
@@ -98,16 +98,16 @@ impl BoundWriterCohort {
     }
 }
 
-/// One exact scheduled participation and its complete frozen backend facts.
+/// One exact scheduled node execution and its complete frozen backend facts.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct BoundManifestParticipation {
-    participation: ParticipationRef,
+pub(crate) struct BoundManifestNodeExecution {
+    node_execution: NodeExecutionRef,
     backend: BoundManifestBackend,
 }
 
-impl BoundManifestParticipation {
-    pub(crate) const fn participation(&self) -> ParticipationRef {
-        self.participation
+impl BoundManifestNodeExecution {
+    pub(crate) const fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
 
     pub(crate) const fn backend(&self) -> &BoundManifestBackend {
@@ -170,7 +170,7 @@ impl BoundManifestScanWork {
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct BoundManifestTask {
     identity: TaskIdentity,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     fragment_id: FragmentId,
     instance_index: usize,
     task_key: UniqueId,
@@ -183,8 +183,8 @@ impl BoundManifestTask {
         self.identity
     }
 
-    pub(crate) const fn participation(&self) -> ParticipationRef {
-        self.participation
+    pub(crate) const fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
 
     pub(crate) const fn fragment_id(&self) -> FragmentId {
@@ -376,7 +376,7 @@ pub(crate) struct TaskManifestBinding {
     eligible_backends: Box<[WorkerProcessId]>,
     compiled_template: RequestBoundTemplate,
     tasks: Box<[BoundManifestTask]>,
-    participations: Box<[BoundManifestParticipation]>,
+    node_executions: Box<[BoundManifestNodeExecution]>,
     edges: Box<[BoundManifestEdge]>,
     root: TaskIdentity,
 }
@@ -388,7 +388,7 @@ impl std::fmt::Debug for TaskManifestBinding {
             .field("execution", &self.execution)
             .field("topology_revision", &self.topology_revision)
             .field("task_count", &self.tasks.len())
-            .field("context_count", &self.participations.len())
+            .field("context_count", &self.node_executions.len())
             .field("edge_count", &self.edges.len())
             .field("root", &self.root)
             .finish_non_exhaustive()
@@ -406,10 +406,10 @@ impl TaskManifestBinding {
             self.execution == schedule.execution()
                 && self.root == schedule.root()
                 && self
-                    .participations
+                    .node_executions
                     .iter()
-                    .map(|participation| participation.participation())
-                    .eq(schedule.participations().iter().copied())
+                    .map(|node_execution| node_execution.node_execution())
+                    .eq(schedule.node_executions().iter().copied())
                 && self.tasks.len()
                     == schedule
                         .fragments()
@@ -426,7 +426,7 @@ impl TaskManifestBinding {
                         bound.fragment_id == fragment.fragment_id()
                             && bound.identity.stage_id() == fragment.stage_id()
                             && bound.identity == task.identity()
-                            && bound.participation == task.participation()
+                            && bound.node_execution == task.node_execution()
                             && bound.instance_index == task.instance_index()
                             && bound.scan_work.len() == task.scan_work().len()
                             && bound
@@ -533,7 +533,7 @@ impl TaskManifestBinding {
 
     /// Bind the finite protocol recipe to the SAME schedule issued by the
     /// actual QA activation. This never invokes the fixture scheduler
-    /// or reconstructs task/participation identities from matching numbers.
+    /// or reconstructs task/node execution identities from matching numbers.
     #[cfg(test)]
     pub(crate) fn protocol_fixture_with_schedule_for_test(
         actual: &AttemptSchedule,
@@ -659,8 +659,8 @@ impl TaskManifestBinding {
         let mut task_identities = BTreeSet::new();
         let mut tasks_by_fragment = BTreeMap::<FragmentId, Vec<TaskIdentity>>::new();
         let mut task_fragment = BTreeMap::<TaskIdentity, FragmentId>::new();
-        let mut expected_participations = BTreeSet::new();
-        let mut participation_by_backend = BTreeMap::<WorkerProcessId, ParticipationRef>::new();
+        let mut expected_node_executions = BTreeSet::new();
+        let mut node_execution_by_backend = BTreeMap::<WorkerProcessId, NodeExecutionRef>::new();
         let mut fragment_tasks = BTreeMap::<FragmentId, Vec<ProjectedTask>>::new();
         let mut fragment_scan_assignments =
             BTreeMap::<PlanScanIdentity, BTreeMap<usize, ProjectedScanAssignment>>::new();
@@ -704,7 +704,7 @@ impl TaskManifestBinding {
                     expected_execution,
                     fragment.stage_id,
                     task.identity,
-                    task.participation,
+                    task.node_execution,
                 )?;
                 if !instance_indices.insert(task.instance_index) {
                     return Err(contract_error(format!(
@@ -731,14 +731,15 @@ impl TaskManifestBinding {
                         task.identity
                     )));
                 }
-                if let Some(previous) = participation_by_backend.insert(backend, task.participation)
-                    && previous != task.participation
+                if let Some(previous) =
+                    node_execution_by_backend.insert(backend, task.node_execution)
+                    && previous != task.node_execution
                 {
                     return Err(contract_error(format!(
-                        "attempt manifest backend process {backend} is assigned multiple participations"
+                        "attempt manifest backend process {backend} is assigned multiple node executions"
                     )));
                 }
-                expected_participations.insert(task.participation);
+                expected_node_executions.insert(task.node_execution);
                 tasks_by_fragment
                     .entry(fragment.fragment_id)
                     .or_default()
@@ -798,7 +799,7 @@ impl TaskManifestBinding {
                 }
                 bound_tasks.push(BoundManifestTask {
                     identity: task.identity,
-                    participation: task.participation,
+                    node_execution: task.node_execution,
                     fragment_id: fragment.fragment_id,
                     instance_index: task.instance_index,
                     task_key,
@@ -824,36 +825,36 @@ impl TaskManifestBinding {
             ));
         }
 
-        let actual_participations = schedule
-            .participations
+        let actual_node_executions = schedule
+            .node_executions
             .iter()
             .copied()
             .collect::<BTreeSet<_>>();
-        if actual_participations.len() != schedule.participations.len() {
-            return Err(contract_error("attempt manifest repeats a participation"));
+        if actual_node_executions.len() != schedule.node_executions.len() {
+            return Err(contract_error("attempt manifest repeats a node execution"));
         }
-        if actual_participations != expected_participations {
+        if actual_node_executions != expected_node_executions {
             return Err(contract_error(format!(
-                "attempt manifest participation set mismatch: expected={expected_participations:?} actual={actual_participations:?}"
+                "attempt manifest node execution set mismatch: expected={expected_node_executions:?} actual={actual_node_executions:?}"
             )));
         }
-        let mut bound_participations = Vec::with_capacity(schedule.participations.len());
-        for participation in schedule.participations {
-            if participation.query_execution_id() != expected_execution {
+        let mut bound_node_executions = Vec::with_capacity(schedule.node_executions.len());
+        for node_execution in schedule.node_executions {
+            if node_execution.query_execution_id() != expected_execution {
                 return Err(contract_error(format!(
-                    "attempt manifest participation {participation} belongs to another execution"
+                    "attempt manifest node execution {node_execution} belongs to another execution"
                 )));
             }
             let backend = endpoint_by_process
-                .get(&participation.worker_process_id())
+                .get(&node_execution.worker_process_id())
                 .cloned()
                 .ok_or_else(|| {
                     contract_error(format!(
-                        "attempt manifest participation {participation} names a backend absent from the frozen endpoint snapshot"
+                        "attempt manifest node execution {node_execution} names a backend absent from the frozen endpoint snapshot"
                     ))
                 })?;
-            bound_participations.push(BoundManifestParticipation {
-                participation,
+            bound_node_executions.push(BoundManifestNodeExecution {
+                node_execution,
                 backend,
             });
         }
@@ -884,7 +885,7 @@ impl TaskManifestBinding {
             eligible_backends,
             compiled_template: bound_template,
             tasks: bound_tasks.into_boxed_slice(),
-            participations: bound_participations.into_boxed_slice(),
+            node_executions: bound_node_executions.into_boxed_slice(),
             edges: bound_edges.into_boxed_slice(),
             root: schedule.root,
         })
@@ -910,13 +911,13 @@ impl TaskManifestBinding {
         self.catalog_management_mode
     }
 
-    pub(crate) fn participation_catalogs(
+    pub(crate) fn node_execution_catalogs(
         &self,
-    ) -> BTreeMap<ParticipationRef, BTreeSet<CatalogHandle>> {
-        let mut catalogs = BTreeMap::<ParticipationRef, BTreeSet<CatalogHandle>>::new();
+    ) -> BTreeMap<NodeExecutionRef, BTreeSet<CatalogHandle>> {
+        let mut catalogs = BTreeMap::<NodeExecutionRef, BTreeSet<CatalogHandle>>::new();
         for task in self.tasks() {
             catalogs
-                .entry(task.participation())
+                .entry(task.node_execution())
                 .or_default()
                 .extend(task.catalog_handles().iter().cloned());
         }
@@ -999,8 +1000,8 @@ impl TaskManifestBinding {
             novarocks_resource_api::DependencyFactError,
         >,
     > + 'a {
-        self.participations.iter().flat_map(move |participation| {
-            let descriptor = participation.backend().target().descriptor();
+        self.node_executions.iter().flat_map(move |node_execution| {
+            let descriptor = node_execution.backend().target().descriptor();
             [
                 descriptor.endpoint().rpc_endpoint(),
                 descriptor.control_endpoint().rpc_endpoint(),
@@ -1048,8 +1049,8 @@ impl TaskManifestBinding {
         select_remote_writer_sender(self.writer_cohorts(), self.root, &self.edges)
     }
 
-    pub(crate) fn participations(&self) -> &[BoundManifestParticipation] {
-        &self.participations
+    pub(crate) fn node_executions(&self) -> &[BoundManifestNodeExecution] {
+        &self.node_executions
     }
 
     pub(crate) fn edges(&self) -> &[BoundManifestEdge] {
@@ -1149,7 +1150,7 @@ struct ProjectedScanWork {
 #[derive(Debug)]
 struct ProjectedTask {
     identity: TaskIdentity,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     instance_index: usize,
     scan_work: Vec<ProjectedScanWork>,
 }
@@ -1177,7 +1178,7 @@ struct ScheduleFacts {
     execution: QueryExecutionId,
     fragments: Vec<ProjectedFragment>,
     edges: Vec<ProjectedEdge>,
-    participations: Vec<ParticipationRef>,
+    node_executions: Vec<NodeExecutionRef>,
     root: TaskIdentity,
 }
 
@@ -1303,7 +1304,7 @@ impl ScheduleFacts {
                         .iter()
                         .map(|task| ProjectedTask {
                             identity: task.identity(),
-                            participation: task.participation(),
+                            node_execution: task.node_execution(),
                             instance_index: task.instance_index(),
                             scan_work: task
                                 .scan_work()
@@ -1343,7 +1344,7 @@ impl ScheduleFacts {
                     sender_count: edge.sender_count(),
                 })
                 .collect(),
-            participations: schedule.participations().to_vec(),
+            node_executions: schedule.node_executions().to_vec(),
             root: schedule.root(),
         }
     }
@@ -1372,7 +1373,7 @@ fn validate_backend_snapshot(
         })?;
         let backend = BoundManifestBackend {
             target: target.clone(),
-            backend_idx: target.backend_idx(),
+            worker_index: target.worker_index(),
             process_id: process,
             endpoint: endpoint.clone(),
         };
@@ -1394,7 +1395,7 @@ fn validate_task_identity(
     execution: QueryExecutionId,
     stage_id: StageId,
     identity: TaskIdentity,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
 ) -> Result<(), DistributedQueryError> {
     if identity.query_execution_id() != execution {
         return Err(contract_error(format!(
@@ -1407,10 +1408,10 @@ fn validate_task_identity(
         )));
     }
     identity
-        .verify_participation(participation)
+        .verify_node_execution(node_execution)
         .map_err(|error| {
             contract_error(format!(
-                "attempt manifest task {identity} differs from participation {participation}: {error}"
+                "attempt manifest task {identity} differs from node execution {node_execution}: {error}"
             ))
         })
 }
@@ -1727,7 +1728,7 @@ fn validate_schedule_execution(
 
 /// Only the existing development test graph calls this value fixture. Its
 /// supplied Result/Stream bytes and neutral control DAG remain separate; no
-/// provider, runtime or application preparation ticket is manufactured.
+/// connector, runtime or application preparation ticket is manufactured.
 #[cfg(test)]
 fn protocol_fixture_inputs(
     execution: QueryExecutionId,
@@ -1762,12 +1763,12 @@ fn protocol_fixture_inputs(
                 .iter()
                 .map(|placement| {
                     processes
-                        .get(&placement.backend_idx)
+                        .get(&placement.worker_index)
                         .copied()
                         .ok_or_else(|| {
                             contract_error(format!(
                                 "protocol fixture backend {} lacks its original process",
-                                placement.backend_idx
+                                placement.worker_index
                             ))
                         })
                 })
@@ -1891,7 +1892,7 @@ fn protocol_fixture_material(
     let mut placed_endpoints = BTreeMap::new();
     for placement in schedule.by_fragment.values().flatten() {
         if let Some(previous) =
-            placed_endpoints.insert(placement.backend_idx, placement.endpoint.clone())
+            placed_endpoints.insert(placement.worker_index, placement.endpoint.clone())
             && previous != placement.endpoint
         {
             return Err(contract_error(
@@ -1957,7 +1958,7 @@ mod tests {
     use novarocks_cluster_types::UniqueId;
     use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-    use novarocks_execution_types::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
+    use novarocks_execution_types::{ExchangeEdgeId, NodeExecutionRef, TaskIdentity};
     use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
     use novarocks_query::api::{PlanScanIdentity, PlanSeal};
 
@@ -1983,19 +1984,19 @@ mod tests {
         stage: u32,
         id: u32,
         backend: WorkerProcessId,
-    ) -> (TaskIdentity, ParticipationRef) {
+    ) -> (TaskIdentity, NodeExecutionRef) {
         let identity = TaskIdentity::new(
             execution,
             StageId::new(stage).expect("nonzero stage"),
             TaskId::new(id).expect("nonzero task"),
             backend,
         );
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             execution,
             novarocks_cluster_types::testkit::coordinator_process_id(),
             backend,
         );
-        (identity, participation)
+        (identity, node_execution)
     }
 
     fn scan_identity() -> PlanScanIdentity {
@@ -2041,10 +2042,10 @@ mod tests {
         (0..count)
             .map(|index| {
                 let backend = novarocks_cluster_types::testkit::worker_process_id();
-                let (identity, participation) = task(execution, 1, index as u32 + 1, backend);
+                let (identity, node_execution) = task(execution, 1, index as u32 + 1, backend);
                 ProjectedTask {
                     identity,
-                    participation,
+                    node_execution,
                     instance_index: index,
                     scan_work: Vec::new(),
                 }
@@ -2108,14 +2109,14 @@ mod tests {
         struct NoFacts;
         #[async_trait::async_trait]
         impl SqlCompletionFactSource for NoFacts {
-            type Access = crate::query_execution::provider_read_facts::FrozenProviderRead;
+            type Access = crate::query_execution::connector_read_facts::FrozenConnectorReadAccess;
 
             async fn resolve(
                 &self,
                 _: &SqlNeedBatch,
                 _: &ReadAccessSink<Self::Access>,
             ) -> Result<SqlFactBatch, novarocks_sql::compiler::SqlCompileError> {
-                panic!("the literal SQL fixture must not request provider facts")
+                panic!("the literal SQL fixture must not request connector facts")
             }
         }
 
@@ -2234,7 +2235,7 @@ mod tests {
         );
 
         // Finite component-only request-bound fixture. All static facts
-        // and template affinity above came from the real encoder; no provider,
+        // and template affinity above came from the real encoder; no connector,
         // runtime, application request ticket or activation is opened here.
         super::super::RequestBoundTemplate {
             execution,
@@ -2279,7 +2280,7 @@ mod tests {
         // This existing component seam projects one task per real fragment at
         // the fixture's original DOP=1 and exact selected backend. It does not
         // construct QA's move-only AttemptSchedule or alter the compiled graph.
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             execution,
             novarocks_cluster_types::testkit::coordinator_process_id(),
             backend,
@@ -2304,7 +2305,7 @@ mod tests {
                     stage_id,
                     tasks: vec![ProjectedTask {
                         identity,
-                        participation,
+                        node_execution,
                         instance_index: 0,
                         scan_work: Vec::new(),
                     }],
@@ -2355,7 +2356,7 @@ mod tests {
             execution,
             fragments,
             edges,
-            participations: vec![participation],
+            node_executions: vec![node_execution],
             root,
         }
     }
@@ -2407,7 +2408,7 @@ mod tests {
             assert_eq!(manifest.root(), root);
             assert_eq!(manifest.topology_revision(), 84);
             assert_eq!(manifest.tasks().len(), 2);
-            assert_eq!(manifest.participations().len(), 1);
+            assert_eq!(manifest.node_executions().len(), 1);
             assert_eq!(manifest.eligible_backends(), expected_eligible);
             assert_eq!(manifest.eligible_backends().as_ptr(), original_eligible);
             assert!(manifest.eligible_backends().contains(&other_process));
@@ -2425,7 +2426,7 @@ mod tests {
                     .tasks()
                     .iter()
                     .all(|task| task.identity().worker_process_id() == process
-                        && task.participation() == manifest.participations()[0].participation())
+                        && task.node_execution() == manifest.node_executions()[0].node_execution())
             );
             let edge = &manifest.edges()[0];
             assert_eq!(
@@ -2445,7 +2446,10 @@ mod tests {
             assert_eq!(edge.producers()[0].sender_ordinal(), 0);
             assert_eq!(edge.destinations(), &[root]);
             assert_eq!(edge.sender_count().get(), 1);
-            assert_eq!(manifest.participations()[0].backend().process_id(), process);
+            assert_eq!(
+                manifest.node_executions()[0].backend().process_id(),
+                process
+            );
         }
     }
 
@@ -2488,13 +2492,13 @@ mod tests {
         assert!(manifest.eligible_backends().contains(&unplaced_process));
         assert!(manifest.eligible_backends().contains(&other_process));
         assert_eq!(
-            manifest.participations().len(),
+            manifest.node_executions().len(),
             1,
-            "eligible candidates are not participant participations"
+            "only placed workers belong to the node execution roster"
         );
         assert_eq!(
-            manifest.participations()[0]
-                .participation()
+            manifest.node_executions()[0]
+                .node_execution()
                 .worker_process_id(),
             process
         );
@@ -2757,15 +2761,15 @@ mod tests {
     }
 
     #[test]
-    fn task_identity_rejects_foreign_stage_and_participation_process() {
+    fn task_identity_rejects_foreign_stage_and_node_execution_process() {
         let execution = execution();
         let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let (identity, participation) = task(execution, 1, 1, backend);
+        let (identity, node_execution) = task(execution, 1, 1, backend);
         let wrong_stage = validate_task_identity(
             execution,
             StageId::new(2).expect("stage"),
             identity,
-            participation,
+            node_execution,
         )
         .expect_err("stage mismatch must fail closed");
         assert!(
@@ -2774,7 +2778,7 @@ mod tests {
                 .contains("differs from its fragment stage")
         );
 
-        let foreign_participation = ParticipationRef::new(
+        let foreign_node_execution = NodeExecutionRef::new(
             execution,
             novarocks_cluster_types::testkit::coordinator_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
@@ -2783,10 +2787,10 @@ mod tests {
             execution,
             StageId::new(1).expect("stage"),
             identity,
-            foreign_participation,
+            foreign_node_execution,
         )
-        .expect_err("participation process mismatch must fail closed");
-        assert!(error.message().contains("differs from participation"));
+        .expect_err("node execution process mismatch must fail closed");
+        assert!(error.message().contains("differs from node execution"));
     }
 
     fn prepared_edge(source: u32, target: u32, exchange: i32) -> PreparedManifestFacts {
@@ -2958,7 +2962,7 @@ mod tests {
         for fragment in plan.fragments().values() {
             // Two placements deliberately share static facts but never Task identity.
             for instance in 0..2 {
-                let (identity, participation) = task(
+                let (identity, node_execution) = task(
                     execution,
                     fragment.id().get(),
                     ordinal,
@@ -2967,7 +2971,7 @@ mod tests {
                 ordinal += 1;
                 tasks.push(super::BoundManifestTask {
                     identity,
-                    participation,
+                    node_execution,
                     fragment_id: fragment.id().get(),
                     instance_index: instance,
                     task_key: UniqueId::new(1, ordinal as i64),
@@ -3070,7 +3074,7 @@ mod tests {
         for fragment in plan.fragments().values() {
             // Two placements deliberately share static facts but never Task identity.
             for instance in 0..2 {
-                let (identity, participation) = task(
+                let (identity, node_execution) = task(
                     execution,
                     fragment.id().get(),
                     ordinal,
@@ -3079,7 +3083,7 @@ mod tests {
                 ordinal += 1;
                 tasks.push(super::BoundManifestTask {
                     identity,
-                    participation,
+                    node_execution,
                     fragment_id: fragment.id().get(),
                     instance_index: instance,
                     task_key: UniqueId::new(1, ordinal as i64),
@@ -3223,13 +3227,13 @@ mod tests {
             template, execution, schedule, revision, backends, eligible,
         )
         .unwrap();
-        assert_eq!(manifest.participations().len(), 1);
+        assert_eq!(manifest.node_executions().len(), 1);
         assert_eq!(
             manifest.tasks().len(),
             2,
             "the original real encoder supplies both fragments on the same participant"
         );
-        let endpoint = manifest.participations()[0]
+        let endpoint = manifest.node_executions()[0]
             .backend()
             .endpoint()
             .rpc_endpoint();
@@ -3304,15 +3308,15 @@ mod tests {
             changed.root().worker_process_id()
         );
         assert!(manifest.validate_schedule(&changed).is_err());
-        let (_, different_participation) = control_binding_fixture(execution, &processes, 0);
-        assert_eq!(original.root(), different_participation.root());
+        let (_, different_node_execution) = control_binding_fixture(execution, &processes, 0);
+        assert_eq!(original.root(), different_node_execution.root());
         assert_ne!(
-            original.participations(),
-            different_participation.participations()
+            original.node_executions(),
+            different_node_execution.node_executions()
         );
         assert!(
             manifest
-                .validate_schedule(&different_participation)
+                .validate_schedule(&different_node_execution)
                 .is_err(),
             "same root identity is not the same exact schedule"
         );

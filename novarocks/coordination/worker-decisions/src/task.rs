@@ -22,7 +22,7 @@ use crate::{
     proposal_summary::{ConclusionState, Diagnostics, ProposalSummary},
 };
 use novarocks_execution_types::{
-    DynamicFilterAdvertisement, OperatorStatistics, TaskResourceFacts, TaskStatus, TaskWriterFacts,
+    DynamicFilterAdvertisement, OperatorStats, TaskResourceFacts, TaskStatus, TaskWriterFacts,
 };
 use novarocks_execution_types::{OperationOutcome, TaskIdentity, TaskOutputFacts, TaskState};
 use std::num::NonZeroU64;
@@ -44,10 +44,10 @@ pub struct TaskRecord {
     pub pending_reply_outcome: Option<OperationOutcome>,
     /// Original entity decision time, shared only by its actual Create waiters.
     pub creation_decided_at: Option<crate::retention::MonotonicInstant>,
-    pub creation_reply: Option<std::sync::Arc<crate::participation::ParticipationReplyBody>>,
+    pub creation_reply: Option<std::sync::Arc<crate::node_execution::NodeExecutionReplyBody>>,
     pub initial_domain_receipts: std::sync::Arc<Vec<novarocks_execution_types::TaskDomainReceipt>>,
     pub creation_refusal: Option<AdmissionRefusal>,
-    pub(crate) initial_creation: Option<crate::participation::InitialCreation>,
+    pub(crate) initial_creation: Option<crate::node_execution::InitialCreation>,
     pub state: TaskState,
     pub version: u64,
     pub installed: bool,
@@ -59,9 +59,9 @@ pub struct TaskRecord {
     pub pending_execution_counters: Option<novarocks_execution_types::TaskExecutionCounters>,
     pub writer: Option<TaskWriterFacts>,
     pub filter_advertisement: Option<DynamicFilterAdvertisement>,
-    pub operator_statistics: Vec<OperatorStatistics>,
-    pub operator_statistics_truncated: bool,
-    pub(crate) final_operator_statistics: Option<crate::participation::TerminalStatistics>,
+    pub operator_stats: Vec<OperatorStats>,
+    pub operator_stats_truncated: bool,
+    pub(crate) final_operator_stats: Option<crate::node_execution::TerminalStatistics>,
     /// One original terminal observation seals final statistics against late samples.
     pub statistics_sealed: bool,
     pub terminal_observation_received: bool,
@@ -131,9 +131,9 @@ impl TaskRecord {
             split_progress: Default::default(),
             writer: None,
             filter_advertisement: None,
-            operator_statistics: Vec::new(),
-            operator_statistics_truncated: false,
-            final_operator_statistics: None,
+            operator_stats: Vec::new(),
+            operator_stats_truncated: false,
+            final_operator_stats: None,
             statistics_sealed: false,
             terminal_observation_received: false,
             normal_close_validated: false,
@@ -173,7 +173,7 @@ impl TaskRecord {
             && self.physical_exit_ready()
             && self.waiting_replies.is_empty()
     }
-    pub(crate) fn compose_status(&self) -> Result<TaskStatus, crate::participation::CoreError> {
+    pub(crate) fn compose_status(&self) -> Result<TaskStatus, crate::node_execution::CoreError> {
         let termination = match self.conclusion.accepted.as_ref() {
             Some(novarocks_execution_types::TaskConclusion::Terminated(detail)) => {
                 Some(detail.clone())
@@ -202,7 +202,7 @@ impl TaskRecord {
         status: TaskStatus,
         final_info: Option<crate::retention::FrozenFinalTaskInfo>,
         applied_watermarks: Option<crate::domain::TaskWatermarks>,
-    ) -> Result<crate::retention::DecidedTask, crate::participation::CoreError> {
+    ) -> Result<crate::retention::DecidedTask, crate::node_execution::CoreError> {
         if !self.accepted()
             || self.phase != CreationPhase::Retained
             || !self.state.is_terminal()
@@ -210,11 +210,11 @@ impl TaskRecord {
             || !self.proposals.is_empty()
             || self.initial_creation.is_some()
             || self.scheduled_close_generation.is_some()
-            || !self.operator_statistics.is_empty()
+            || !self.operator_stats.is_empty()
             || self.creation_reply.is_none()
             || self.creation_decided_at.is_none()
         {
-            return Err(crate::participation::CoreError::IllegalFact);
+            return Err(crate::node_execution::CoreError::IllegalFact);
         }
         Ok(crate::retention::DecidedTask {
             applied_watermarks,
@@ -254,8 +254,8 @@ fn compose_status(
     resources: TaskResourceFacts,
     writer: Option<TaskWriterFacts>,
     filter: Option<DynamicFilterAdvertisement>,
-) -> Result<TaskStatus, crate::participation::CoreError> {
-    use crate::participation::CoreError;
+) -> Result<TaskStatus, crate::node_execution::CoreError> {
+    use crate::node_execution::CoreError;
     let mut status = TaskStatus::try_new_with_installed(
         identity,
         novarocks_execution_types::TaskStatusVersion::new(version)

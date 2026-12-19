@@ -25,7 +25,7 @@ use std::collections::HashSet;
 /// operator factories consume this value but do not define the public
 /// fragment-construction contract.
 #[derive(Clone)]
-pub struct DataStreamSinkFactoryInput {
+pub struct DataStreamSinkOperatorFactoryInput {
     pub dest_node_id: i32,
     pub delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
     pub output_partition_type: DataStreamPartitionType,
@@ -33,7 +33,7 @@ pub struct DataStreamSinkFactoryInput {
     pub destinations: Vec<TaskDestination>,
 }
 
-impl DataStreamSinkFactoryInput {
+impl DataStreamSinkOperatorFactoryInput {
     pub fn try_from_static_program(
         dest_node_id: i32,
         output_partition_type: DataStreamPartitionType,
@@ -135,7 +135,7 @@ mod tests {
     fn negative_stream_slot_preserves_the_actual_integer_failure() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
         use std::error::Error;
-        let failure = super::DataStreamSinkFactoryInput::try_new(
+        let failure = super::DataStreamSinkOperatorFactoryInput::try_new(
             17,
             DataStreamPartitionType::Unpartitioned,
             novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,

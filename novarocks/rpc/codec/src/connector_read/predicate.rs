@@ -2,7 +2,7 @@
 //!
 //! A `TupleDomain` is keyed by [`ValidatedColumnHandle`], a structurally
 //! validated carrier over the closed column-handle oneof. Protocol never
-//! interprets which provider a column belongs to; ordering is by canonical
+//! interprets which connector a column belongs to; ordering is by canonical
 //! bytes so a decoded predicate is deterministic.
 
 use std::collections::BTreeMap;
@@ -28,28 +28,28 @@ use super::{
 ///
 /// Equality and ordering use the canonical encoding of the closed oneof, so
 /// the same column is the same key regardless of who built the message, and no
-/// provider interpretation is required to use it as a predicate key.
+/// connector interpretation is required to use it as a predicate key.
 #[derive(Clone, Debug)]
 pub struct ValidatedColumnHandle {
     raw: dto::ColumnHandle,
-    provider_payload: ConnectorEncodedPayload,
+    connector_payload: ConnectorEncodedPayload,
     canonical: Arc<[u8]>,
 }
 
 impl ValidatedColumnHandle {
     pub fn parse(raw: dto::ColumnHandle, path: FieldPath) -> Result<Self, ProtocolError> {
-        let provider_payload = crate::connector_common::decode_embedded_connector_payload(
-            raw.provider_payload.as_ref(),
+        let connector_payload = crate::connector_common::decode_embedded_connector_payload(
+            raw.connector_payload.as_ref(),
             ConnectorCodecCategory::ReadColumn,
-            raw.provider_payload
+            raw.connector_payload
                 .as_ref()
                 .map_or(0, prost::Message::encoded_len),
-            path.field("provider_payload"),
+            path.field("connector_payload"),
         )?;
         let canonical = Arc::from(raw.encode_to_vec());
         Ok(Self {
             raw,
-            provider_payload,
+            connector_payload,
             canonical,
         })
     }
@@ -67,8 +67,8 @@ impl ValidatedColumnHandle {
         &self.canonical
     }
 
-    pub const fn provider_payload(&self) -> &ConnectorEncodedPayload {
-        &self.provider_payload
+    pub const fn connector_payload(&self) -> &ConnectorEncodedPayload {
+        &self.connector_payload
     }
 }
 
@@ -478,8 +478,7 @@ mod tests {
     use bytes::Bytes;
     use novarocks_connector_types::ConnectorValue;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId,
-        ConnectorProviderId,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader, ConnectorName,
     };
 
     use super::*;
@@ -491,9 +490,9 @@ mod tests {
     fn column(field_id: i32) -> dto::ColumnHandle {
         let payload = ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                ConnectorProviderId::parse("iceberg").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
                 CatalogHandle::new(
-                    ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                    CatalogName::try_from_canonical("lake").unwrap(),
                     CatalogVersion::from_bytes([7; 32]),
                 ),
                 ConnectorCodecCategory::ReadColumn,
@@ -501,7 +500,7 @@ mod tests {
             Bytes::copy_from_slice(&field_id.to_be_bytes()),
         );
         dto::ColumnHandle {
-            provider_payload: Some(crate::connector_common::encode_connector_payload_message(
+            connector_payload: Some(crate::connector_common::encode_connector_payload_message(
                 &payload,
             )),
         }
@@ -606,7 +605,7 @@ mod tests {
     #[test]
     fn an_absent_column_handle_variant_is_a_missing_field() {
         let empty = dto::ColumnHandle {
-            provider_payload: None,
+            connector_payload: None,
         };
         assert_eq!(
             ValidatedColumnHandle::parse(empty, root())

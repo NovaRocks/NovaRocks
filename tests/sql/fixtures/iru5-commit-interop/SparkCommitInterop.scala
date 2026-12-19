@@ -293,7 +293,7 @@ object Iru5SparkCommitInterop {
     val liveDvs = dvs(t, snapshot)
     if (phase != "append") {
       require(t.properties().get("novarocks.update.mode") == "merge-on-read",
-        "The Nova provider must admit the configured MoR update/merge strategy")
+        "The NovaRocks connector must admit the configured MoR update/merge strategy")
       val addedDvs = spark.sql(s"SELECT data_file.file_path, data_file.content_offset, " +
         s"data_file.content_size_in_bytes, data_file.referenced_data_file FROM $qualified.entries " +
         s"WHERE status=1 AND snapshot_id=${snapshot.snapshotId()} AND data_file.content=1 " +

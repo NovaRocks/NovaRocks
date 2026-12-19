@@ -29,13 +29,13 @@ pub use unit_refs::{ProgramRootRef, ProgramUnitId};
 mod batch_sequence;
 mod compiled;
 mod compiled_origins;
+mod connector_column_links;
 mod contract;
 mod creation;
 mod failure_projection;
 mod layout;
 mod program;
 mod provenance;
-mod provider_links;
 mod requirements;
 mod resolved_calls;
 mod runtime_filter;
@@ -69,6 +69,7 @@ pub use novarocks_execution_types::{
 mod frozen_aggregate;
 pub use frozen_aggregate::{FrozenAggregateSelection, FrozenAggregateSelectionError};
 
+pub use connector_column_links::ConnectorLinkError;
 pub use program::{
     AggregateTopNFilter, AnalyticOutputColumn, AssertRowsMode, ChangeEventOutputExpr,
     ChangeEventSpec, FilterConsumerAtExpr, FilterConsumerAtJoinKey, FilterProducerAtExpr,
@@ -86,7 +87,6 @@ pub use program::{
     WriterGroupedUnpivotPlan, WriterPartialAggregateCall,
 };
 pub use provenance::*;
-pub use provider_links::ProviderLinkError;
 pub use requirements::{
     BindingRequirement, BindingRequirements, BindingRequirementsCompileError,
     BindingRequirementsError, ProgramNodeId, ScanSourceKind,

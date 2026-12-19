@@ -45,7 +45,7 @@ INSERT INTO ${case_db}.sqlx1_timeout_cleanup VALUES ROW(3, 3);
 -- @expect_sql_code=query.execution.deadline_exceeded
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.deadline_exceeded]
--- @be_log_be_count_at_least=NOVAROCKS_PARTICIPATION_ABORT_APPLIED,3
+-- @be_log_be_count_at_least=NOVAROCKS_NODE_EXECUTION_ABORT_APPLIED,3
 SET SESSION query_max_run_time = '1s';
 SELECT COUNT(*)
 FROM ${case_db}.sqlx1_timeout_cleanup

@@ -17,7 +17,7 @@
 
 use std::fmt;
 
-use crate::connector::{CatalogHandle, CatalogProperties, ConnectorProviderId};
+use crate::connector::{CatalogHandle, CatalogProperties, ConnectorName};
 
 /// Validated, deterministic, credential-free materialization input.
 ///
@@ -46,8 +46,8 @@ impl NormalizedCatalogProperties {
         self.properties.handle()
     }
 
-    pub const fn provider_id(&self) -> &ConnectorProviderId {
-        self.properties.provider_id()
+    pub const fn connector_name(&self) -> &ConnectorName {
+        self.properties.connector_name()
     }
 
     pub const fn as_catalog_properties(&self) -> &CatalogProperties {
@@ -64,7 +64,7 @@ impl fmt::Debug for NormalizedCatalogProperties {
         formatter
             .debug_struct("NormalizedCatalogProperties")
             .field("handle", self.properties.handle())
-            .field("provider_id", &self.properties.provider_id())
+            .field("connector_name", &self.properties.connector_name())
             .field(
                 "config_format_version",
                 &self.properties.config_format_version(),

@@ -87,7 +87,7 @@ async fn read_error_hands_same_tail_to_residual_after_preparation() {
         }
     }
     assert!(bootstrap_ready, "the original MIO/Root must actually admit");
-    let provider = CoordinatorCompletionCustody::new();
+    let connector = CoordinatorCompletionCustody::new();
     let cause = SharedFailureCause::from_static_detail(
         novarocks_connector_types::ConnectorError::new(
             novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
@@ -119,11 +119,11 @@ async fn read_error_hands_same_tail_to_residual_after_preparation() {
     let mut action = ReadStatementAction {
         planning_cpu: planning_cpu.clone(),
         preparation_health: None,
-        provider: provider.clone(),
-        provider_close: Some(
-            Box::pin(close_provider(provider.clone(), planning_cpu)) as ProviderClose
+        connector: connector.clone(),
+        connector_close: Some(
+            Box::pin(close_connector(connector.clone(), planning_cpu)) as ConnectorClose
         ),
-        provider_close_result: None,
+        connector_close_result: None,
         tail: Some(Box::new(ReadTail {
             services: ReadServices::new(io),
             read_stage: ReadStageTail::new(stage),
@@ -152,7 +152,7 @@ async fn read_error_hands_same_tail_to_residual_after_preparation() {
             .is_pending()
     );
     assert!(!action.completed_preparation);
-    assert!(action.provider_close_result.is_none());
+    assert!(action.connector_close_result.is_none());
     assert_eq!(capacity.snapshot().held_positions, [1, 0, 0, 0]);
     assert_eq!(control.snapshot().root_responsibilities, 1);
     assert!(!action.result_transferred);
@@ -190,7 +190,7 @@ async fn read_error_hands_same_tail_to_residual_after_preparation() {
     .await
     .expect("same original close must receive its actual footer")
     .unwrap();
-    drop(provider);
+    drop(connector);
     // The test's observer retains the cancellation cell after Work exits.
     // Release it before requiring the original fixed storage to fully drain.
     drop(cancellation);

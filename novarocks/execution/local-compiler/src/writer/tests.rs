@@ -19,7 +19,7 @@
 
 use crate::testkit::writer::*;
 use crate::writer::admit_writer_family;
-use crate::{FragmentCompileError, validate_fragment_providers};
+use crate::{FragmentCompileError, validate_fragment_connectors};
 use novarocks_connector_types::*;
 use novarocks_iceberg_functions::{
     ICEBERG_THETA_AGGREGATE_NAME, ICEBERG_THETA_IMPLEMENTATION_IDENTITY,
@@ -45,7 +45,7 @@ fn a_partitioned_writer_input_is_refused_at_more_than_one_driver() {
     let mut control =
         CompileCheckpoints::try_new(&FixtureControl, CompilePhase::LowerProgram).unwrap();
     let recipe =
-        validate_fragment_providers(Arc::clone(&fixture.writer), &providers(), &FixtureControl)
+        validate_fragment_connectors(Arc::clone(&fixture.writer), &connectors(), &FixtureControl)
             .unwrap();
     let recipe = recipe.writes().get(&fixture.writer_node).cloned();
     let mut writer = fixture.writer.fragment().nodes()[&fixture.writer_node].clone();
@@ -98,7 +98,7 @@ fn a_writer_family_node_below_its_fragment_root_is_refused() {
     let mut control =
         CompileCheckpoints::try_new(&FixtureControl, CompilePhase::LowerProgram).unwrap();
     let recipe =
-        validate_fragment_providers(Arc::clone(&fixture.writer), &providers(), &FixtureControl)
+        validate_fragment_connectors(Arc::clone(&fixture.writer), &connectors(), &FixtureControl)
             .unwrap();
     let recipe = recipe.writes().get(&fixture.writer_node).cloned();
     let mut writer = fixture.writer.fragment().nodes()[&fixture.writer_node].clone();
@@ -132,7 +132,7 @@ fn unsupported_writer_statistics_shapes_are_refused_by_name() {
         CompileCheckpoints::try_new(&FixtureControl, CompilePhase::LowerProgram).unwrap();
     let dop = NonZeroUsize::new(1).unwrap();
     let recipe =
-        validate_fragment_providers(Arc::clone(&fixture.writer), &providers(), &FixtureControl)
+        validate_fragment_connectors(Arc::clone(&fixture.writer), &connectors(), &FixtureControl)
             .unwrap();
     let recipe = recipe.writes().get(&fixture.writer_node).cloned();
     let writer = fixture.writer.fragment().nodes()[&fixture.writer_node].clone();
@@ -239,7 +239,7 @@ fn writer_statistics_read_projected_values_and_reject_the_original_source_port()
     };
     target.partial_aggregates[0].input = target.target_fields[0].input;
     let recipe =
-        validate_fragment_providers(Arc::clone(&fixture.writer), &providers(), &FixtureControl)
+        validate_fragment_connectors(Arc::clone(&fixture.writer), &connectors(), &FixtureControl)
             .unwrap();
     assert_eq!(
         unsupported(

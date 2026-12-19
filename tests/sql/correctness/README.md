@@ -37,7 +37,7 @@ suites. Ask
 `cargo run --locked --profile dev --target-dir target --manifest-path tests/sql/runner/Cargo.toml --bin novarocks-sql-test -- --list-suites` for the
 authoritative current list.
 
-列表无需启动产品或建立会话。规范入口先联合准备 workspace tests/bins，再直接运行已绑定的 SQL runner。普通与有限控制步骤用同一主 `NOVAROCKS_BIN`，主缓存属于当前 worktree 的 `target/`。每个实际角色读取自己的 `--build-info`，保留已知与 unknown 字段及实际退出。 [SQL 入口](../README.md) · [构建选择](../../../docs/guides/development/test-governance.md#构建选择与控制授权)
+列表无需启动产品或建立会话。规范入口先联合准备 workspace tests/bins，再直接运行已绑定的 SQL runner。普通与有限控制步骤用同一主 `NOVAROCKS_BIN`，主缓存属于当前 worktree 的 `target/`。每个实际角色读取自己的 `--build-info`，保留已知与 unknown 字段及实际退出。 [SQL 入口](../README.md) · [构建选择](../../../docs/zh/developer-guide/testing/test-governance.md#构建选择与控制授权)
 
 <!-- sql-suite-map:start -->
 | Suite | Default primary feature | Tier and prerequisites |
@@ -65,7 +65,7 @@ authoritative current list.
 | `mv-rewrite` | `mv.rewrite` | admission<br>private MV REST |
 | `mv-storage` | `mv.storage` | admission / full<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_mv<br>private MV REST<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs.<br>fixture: Coordinator crash after confirmed publication with a private REST Catalog and MinIO.<br>fixture: Coordinator restart with a private REST Catalog and MinIO.<br>fixture: Physical publication recovery after coordinator restart with a private REST Catalog and MinIO.<br>fixture: Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation.<br>fixture: Requires a private REST Catalog and MinIO with an external target writer. |
 | `optimizer` | `optimizer.plan` | admission<br>3 real BEs<br>catalogs: ice_rest |
-| `paimon` | `paimon` | full<br>catalogs: ice_rest<br>fixture: Requires external Spark/Paimon-authored append-only and primary-key fixtures; provider suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14.<br>DISABLED: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14 |
+| `paimon` | `paimon` | full<br>catalogs: ice_rest<br>fixture: Requires external Spark/Paimon-authored append-only and primary-key fixtures; connector suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14.<br>DISABLED: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14 |
 | `project` | `projection` | admission<br>catalogs: ice_rest |
 | `query-lifecycle` | `task.lifecycle` | admission<br>3 real BEs<br>catalogs: ice_rest |
 | `runtime-filter` | `runtime-filter` | admission<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest |
@@ -117,7 +117,7 @@ declarations. Prepare the shared project using the [fixture guide](../../../dock
 
 文档图指令 `@mv_rest_document_graph=<namespace>.<table>,publications=N,slot-changes=M` 分别计数保留的唯一发布与明确槽变更；REST 成功提交默认 `1+N+M`，外部过期后显式给累计 `table-commits`。每次检查递归 LIST 表目录 `metadata/novarocks-documents/` 与私有仓库 `_novarocks/document-staging/`，拒绝文档对象与 LIST 失败，不读历史 metadata。`logical-rows`、`total-records` 和 `delete-files-min` 用于 DV 的逻辑行数断言；旧 `deferred-sidecars-min` 不再接受。用例与 runner 由 MV owner 维护，publication/配置/持久格式变更必跑；显式独占成员在 1FE+3BE 私有 fixture 上 verify，故障 shell 负责临时文件退出，runner 负责角色与 fixture 收尾。单元测试手写冻结格式向量，不依赖产品 codec 或 recording。
 
-`mv_storage_contract_shared_document_revisions.sql` 的 package/provenance CALL 由独立 REST oracle 承接：CREATE 验证当前 D/L/B 闭包与配置槽，两次发布验证紧凑 P 严格布局及共享同一 B/D/L，历史解释也从当前属性池解析。只服务旧图形的两个 CALL、对应 result_contains 和两处观察授权 tag 成对退出；spine 与 LNP-3A/LNP-3D 的实际 wipe/restart 性质继续保留。测试入口本身、system 的普通产物拒绝与恢复消费者由各自 owner 维护。历史 G2 收据见 [G2 验证记录](../../../docs/guides/development/tst-g2-validation-status.md)，不代表新格式 SQL 已运行。
+`mv_storage_contract_shared_document_revisions.sql` 的 package/provenance CALL 由独立 REST oracle 承接：CREATE 验证当前 D/L/B 闭包与配置槽，两次发布验证紧凑 P 严格布局及共享同一 B/D/L，历史解释也从当前属性池解析。只服务旧图形的两个 CALL、对应 result_contains 和两处观察授权 tag 成对退出；spine 与 LNP-3A/LNP-3D 的实际 wipe/restart 性质继续保留。测试入口本身、system 的普通产物拒绝与恢复消费者由各自 owner 维护。历史 G2 收据见 [G2 验证记录](../../../docs/zh/developer-guide/testing/history/tst-g2-validation-status.md)，不代表新格式 SQL 已运行。
 
 | 唯一后续产品 owner | 必须承接的现有保护 |
 |---|---|
@@ -237,7 +237,7 @@ matches another case's row, fails instead of passing.
 
 ## 递归执行类型与 schema 交接
 
-此类变更的长期合同见 [ADR-0176](../../../docs/adr/ADR-0176-recursive-execution-types-and-independent-storage-ownership.md)，API 见 [执行类型指南](../../../docs/guides/development/typed-execution-types.md)。SQL 用例维护用户结果与错误；creator 报价、首因和最后引用退出由对应 Rust owner-local 测试维护，不向 SQL runner 添加类型作者或资源内部断言。
+此类变更的长期合同见 [ADR-0176](../../../docs/adr/ADR-0176-recursive-execution-types-and-independent-storage-ownership.md)，API 见 [执行类型指南](../../../docs/zh/developer-guide/development/typed-execution-types.md)。SQL 用例维护用户结果与错误；creator 报价、首因和最后引用退出由对应 Rust owner-local 测试维护，不向 SQL runner 添加类型作者或资源内部断言。
 
 可按行为面选择现有用例：
 
@@ -248,7 +248,7 @@ matches another case's row, fails instead of passing.
 | 聚合领域 | aggregate / array_agg_json_semantic_schema；opaque_result_domain_handoff | collection 子节点与 opaque 结果领域交接 |
 | 字典 | low-cardinality / null_roundtrip；agg_collection_string_dict_semantics | 编码适配后的值和 NULL，不使用字典编号充当值身份 |
 | NULL 保证 | join / join_left_outer_null_fill；join_full_outer_null_fill | 公开声明反映实际 NULL 扩展，root 精确校验 |
-| 外部字段 | iceberg-ddl / schema_evolution_nested；schema_evolution_reorder | provider 字段身份与演进，不把来源属性当执行类型 |
+| 外部字段 | iceberg-ddl / schema_evolution_nested；schema_evolution_reorder | connector 字段身份与演进，不把来源属性当执行类型 |
 | 写入边界与往返 | iceberg-dml / variant_insert；variant_mutations；write_adaptation_types | Variant 明确拒绝；非 Variant target/source 事实及领域读回 |
 
 涉及冻结 wire、跨 BE exchange 或真实退出时使用现有 `--cluster-mode cross-process --cluster-size 3` 路径；需要 REST/MinIO/Spark 的用例消费原 fixture publication。纯语义或 creator/refusal 的问题优先在所属 crate 验证。实际 case 发现数以 runner 当前发现为准，零命中不算通过；上述示例不代替所属变更冻结的完整必跑集合。

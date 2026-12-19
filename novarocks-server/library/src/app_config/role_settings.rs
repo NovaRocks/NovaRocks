@@ -355,8 +355,8 @@ pub(crate) fn apply_runtime_and_state(
         "catalog-bind-max-failed" => catalog_bind_max_failed: "Count",
         "catalog-bind-failed-retention-ms" => catalog_bind_failed_retention_ms: "Milliseconds",
         "catalog-bind-transient-retry-cooldown-ms" => catalog_bind_transient_retry_cooldown_ms: "Milliseconds",
-        "catalog-bind-provider-max-concurrent" => catalog_bind_provider_max_concurrent: "Count",
-        "catalog-bind-provider-min-interval-ms" => catalog_bind_provider_min_interval_ms: "Milliseconds",
+        "catalog-bind-provider-max-concurrent" => catalog_bind_connector_max_concurrent: "Count",
+        "catalog-bind-provider-min-interval-ms" => catalog_bind_connector_min_interval_ms: "Milliseconds",
         "task-preparation-max-workers" => task_preparation_max_workers: "Count",
         "result-retained-bytes-per-root" => result_retained_bytes_per_root: "Bytes",
         "result-retained-bytes-per-process" => result_retained_bytes_per_process: "Bytes",
@@ -664,7 +664,7 @@ fn project_memory(
         let layout = WorkerMemoryLayout::with_cache_budget(process_bound, requested_headroom, requested_node_bytes, runtime.cache.page_cache_capacity)
             .map_err(|error| {
                 if private_process_bound || private_headroom || private_node || private_cache {
-                    anyhow::anyhow!("The configured process memory bound, heap headroom, page-cache-capacity and node query limit are incompatible")
+                    anyhow::anyhow!("The configured process memory bound, heap headroom, page-cache-capacity and per-node query memory limit are incompatible")
                 } else {
                     anyhow::anyhow!("{error}. Check novarocks.runtime.mem-limit, memory.heap-headroom-per-node, query.max-memory-per-node and {CACHE_CAPACITY}")
                 }
@@ -692,7 +692,7 @@ fn project_memory(
             },
             EnforcedProperty {
                 declaration: node_limit,
-                key: ProtectionKey::NodeQueryMemory,
+                key: ProtectionKey::QueryMemoryPerNode,
                 raw: raw_node.as_ref(),
                 requested_bytes: requested_node_bytes,
                 basis,
@@ -720,7 +720,7 @@ fn project_memory(
     });
 
     for (declaration, key) in [
-        (node_limit, ProtectionKey::NodeQueryMemory),
+        (node_limit, ProtectionKey::QueryMemoryPerNode),
         (
             public_declaration("query.max-memory"),
             ProtectionKey::QueryUserMemory,
@@ -730,7 +730,7 @@ fn project_memory(
             ProtectionKey::QueryTotalMemory,
         ),
     ] {
-        if (key == ProtectionKey::NodeQueryMemory) == backend {
+        if (key == ProtectionKey::QueryMemoryPerNode) == backend {
             continue;
         }
         let request = protection_property_request(declaration);
@@ -922,7 +922,9 @@ fn protection_property_request(declaration: &PropertyDeclaration) -> ProtectionR
 
 fn trino_memory_default(key: ProtectionKey) -> &'static str {
     match key {
-        ProtectionKey::HeapHeadroom | ProtectionKey::NodeQueryMemory => "30% of Trino JVM max heap",
+        ProtectionKey::HeapHeadroom | ProtectionKey::QueryMemoryPerNode => {
+            "30% of Trino JVM max heap"
+        }
         ProtectionKey::QueryUserMemory => "20GB",
         ProtectionKey::QueryTotalMemory => "Twice query.max-memory",
     }

@@ -620,7 +620,7 @@ impl IcebergCommitOperation {
             ))
     }
 
-    /// The exact provider publication declares this received object outside manifests.
+    /// The exact connector publication declares this received object outside manifests.
     #[cfg(test)]
     pub(crate) fn adopt_operation_reference(&self, object: ObjectIdentity) -> Result<()> {
         self.inner

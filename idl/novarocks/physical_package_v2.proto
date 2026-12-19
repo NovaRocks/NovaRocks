@@ -31,7 +31,7 @@ import "call_request.proto";
 import "result.proto";
 
 // One immutable, task-independent local package. This does not carry remote
-// execution graphs, prepared handles, live providers, placement or capabilities.
+// execution graphs, prepared handles, live connectors, placement or capabilities.
 // Tables are sparse definition namespaces: zero/MAX IDs are valid; entry count,
 // not maximum ID, bounds storage. Singular references require presence and all
 // ordered occurrences/repeated references survive. Duplicate definitions fail.
@@ -48,9 +48,9 @@ message FragmentPackage {
   repeated novarocks.call_request.IpcConstantPool constants = 6;
   repeated FunctionBindingDefinition function_bindings = 7;
   repeated AggregateBindingDefinition aggregate_bindings = 8;
-  repeated ProviderBindingDefinition provider_bindings = 9;
-  repeated ConnectorPayloadDefinition provider_payloads = 10;
-  repeated ProviderReadReferenceDefinition read_references = 11;
+  repeated ConnectorBindingDefinition connector_bindings = 9;
+  repeated ConnectorPayloadDefinition connector_payloads = 10;
+  repeated ConnectorReadReferenceDefinition read_references = 11;
   repeated RelationDefinition relations = 12;
   reserved 13;
   reserved "expression_control";
@@ -62,10 +62,10 @@ message FragmentPackage {
   repeated FrozenReadScan scans = 19;
   repeated FrozenWriterRecipe writes = 20;
   repeated PlanAnnotation annotations = 21;
-  // Provider public residual expressions use this separate real vocabulary;
+  // Connector public residual expressions use this separate real vocabulary;
   // these IDs do not name engine expressions or engine function overloads.
   repeated ConnectorExpressionDefinition connector_expressions = 22;
-  // Provider-authored source facts have a separate sparse namespace.
+  // Connector-authored source facts have a separate sparse namespace.
   repeated PublicSourceSchemaFactsDefinition public_source_schemas = 23;
   novarocks.physical_type_v2.SourceFieldTable source_fields = 24;
   repeated SystemRelationUnits system_relation_units = 25;
@@ -192,19 +192,20 @@ message TopNPhase {
     uint32 final_sequence_id = 3;
   }
 }
-message ProviderBindingDefinition {
+message ConnectorBindingDefinition {
   uint32 id = 1;
-  string provider_id = 2;
-  string instance_id = 3;
+  string connector_name = 2;
+  reserved 3;
+  reserved "instance_id";
   novarocks.catalog.CatalogHandle catalog = 4;
 }
 message ConnectorPayloadDefinition {
   uint32 id = 1;
   novarocks.connector_common.ConnectorEncodedPayload payload = 2;
 }
-message ProviderReadReferenceDefinition {
+message ConnectorReadReferenceDefinition {
   uint32 id = 1;
-  optional uint32 provider_binding_id = 2;
+  optional uint32 connector_binding_id = 2;
   bytes input_version = 3;
   ConnectorRelationKind kind = 4;
   optional uint32 table_payload_id = 5;
@@ -271,7 +272,7 @@ message ValueOrigin {
   reserved 10;
   reserved "logical_summary";
   oneof kind {
-    ProviderFieldOrigin provider_field = 1;
+    ConnectorFieldOrigin connector_field = 1;
     ExpressionOrigin expression = 2;
     NullExtendedOrigin null_extended = 3;
     AggregateStateOrigin aggregate_state = 4;
@@ -325,7 +326,7 @@ enum DeliveryRequirement {
   DELIVERY_REQUIREMENT_DEMAND_DRIVEN = 1;
   DELIVERY_REQUIREMENT_MUST_DRAIN = 2;
 }
-message ProviderFieldOrigin {
+message ConnectorFieldOrigin {
   optional uint32 scan_node_id = 1;
   optional uint32 column_payload_id = 2;
 }
@@ -686,14 +687,14 @@ message ScanNode {
   optional uint32 relation_id = 2;
   reserved 3;
   reserved "read_budget";
-  repeated ProviderOutput provider_outputs = 4;
+  repeated ConnectorOutput connector_outputs = 4;
   reserved 5;
   reserved "residual_expr_ids";
   repeated uint32 residual_roots = 7;
   reserved 6;
   reserved "derived_value_ids";
 }
-message ProviderOutput {
+message ConnectorOutput {
   optional uint32 column_payload_id = 1;
   optional uint32 value_id = 2;
 }
@@ -1050,7 +1051,7 @@ message WriterTarget {
   repeated WriterAggregateCall partial_aggregates = 7;
 }
 message WriterTargetField {
-  bytes token = 1; // Exact32bytes provider field identity.
+  bytes token = 1; // Exact32bytes connector field identity.
   string provider_name = 2;
   optional uint32 input_value_id = 3;
   optional uint32 value_type_id = 4;
@@ -1576,8 +1577,8 @@ message RuntimeFilterPolicy {
   uint32 max_retries = 4;
 }
 
-// Complete public provider input paired with one actual physical scan node.
-// Provider-private canonicalization authenticates this whole input separately;
+// Complete public connector input paired with one actual physical scan node.
+// Connector-private canonicalization authenticates this whole input separately;
 // opaque payload bytes never stand in for these public facts.
 message FrozenReadScan {
   optional uint32 node_id = 1;
@@ -1586,7 +1587,7 @@ message FrozenReadScan {
   ConnectorReadPublicFacts public_facts = 4;
 }
 message ConnectorReadRecipe {
-  optional uint32 provider_binding_id = 1;
+  optional uint32 connector_binding_id = 1;
   ConnectorRelationKind kind = 2;
   optional uint32 table_payload_id = 3;
   optional uint32 view_payload_id = 4;
@@ -1630,14 +1631,14 @@ message ConnectorReadPublicFacts {
   ConnectorReadStaticFacts source = 1;
   optional string metadata_kind = 2;
   // Retired single-schema and root-label execution authors. Complete value
-  // meaning and provider source facts occupy distinct mandatory namespaces.
+  // meaning and connector source facts occupy distinct mandatory namespaces.
   reserved 3, 4;
   reserved "schema_id", "logical_types";
   // Distinct execution and source owners; neither reference substitutes for the other.
   optional uint32 execution_schema_id = 5;
   optional uint32 source_schema_id = 6;
 }
-// A shape is an ordered metadata-free SchemaDefinition, with provider names
+// A shape is an ordered metadata-free SchemaDefinition, with connector names
 // and physical structure. It is never a declaration of execution semantics.
 message PublicSourceSchemaFactsDefinition {
   optional uint32 id = 1;
@@ -1655,7 +1656,7 @@ message PublicSourceFieldFactsDefinition {
   repeated novarocks.arrow_type.ArrowFieldMetadataEntry attributes = 4;
 }
 message SourceInitialDefault {
-  // Provider-authored canonical JSON; the generic contract does not derive it
+  // Connector-authored canonical JSON; the generic contract does not derive it
   // by interpreting an arbitrary metadata key or supply an absent default.
   optional string json = 1;
 }
@@ -1667,7 +1668,7 @@ message ConnectorReadStaticFacts {
   ConnectorReadArtifactCoverage artifact_coverage = 4;
   bytes coverage_evidence = 5;
 }
-// This existing provider public evidence remains distinct from the retired
+// This existing connector public evidence remains distinct from the retired
 // physical-plan sealed artifact placeholder graph.
 message ConnectorReadArtifactCoverage {
   oneof kind {
@@ -1684,7 +1685,7 @@ message ConnectorReadProperties {
   ConnectorReadDistribution distribution = 1;
   repeated ConnectorReadOrderingKey ordering = 2;
 }
-// The provider's existing distribution vocabulary has its own algorithms and
+// The connector's existing distribution vocabulary has its own algorithms and
 // bucket proof domain. It is not an engine exchange Distribution.
 message ConnectorReadDistribution {
   oneof kind {
@@ -1730,8 +1731,8 @@ message ConnectorReadOrderingKey {
   NullOrdering null_ordering = 3;
 }
 
-// Flat form of the existing provider residual-expression algebra. Names here
-// are provider public ConnectorFunctionName, never engine function resolution.
+// Flat form of the existing connector residual-expression algebra. Names here
+// are connector public ConnectorFunctionName, never engine function resolution.
 // IDs are a package-wide namespace separate from engine ExpressionDefinition.
 message ConnectorExpressionDefinition {
   uint32 id = 1;
@@ -1763,18 +1764,18 @@ message ConnectorCallExpression {
 
 message FrozenWriteLayoutRecipe {
   optional uint32 node_id = 1;
-  optional uint32 provider_binding_id = 2;
+  optional uint32 connector_binding_id = 2;
   optional uint32 recipe_payload_id = 3;
   // Concatenated 32-byte field tokens, in the node's key input order.
   bytes input_field_tokens = 4;
 }
 message FrozenWriterRecipe {
   optional uint32 node_id = 1;
-  optional uint32 provider_binding_id = 2;
+  optional uint32 connector_binding_id = 2;
   optional uint32 handle_payload_id = 3;
   ConnectorWriteInputShape input = 4;
 }
-// All five existing provider roles retain ordered, exact Arrow Field references.
+// All five existing connector roles retain ordered, exact Arrow Field references.
 // No coarse comparable type, packed role guess or runtime writer is encoded.
 // Writer schema depth/aggregate-byte bounds belong to its existing owner; the
 // decoder must not apply the read owner's unrelated per-type node-count gate.

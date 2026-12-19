@@ -3,8 +3,8 @@
   "task": "MEM-1-M07",
   "frozen_before_execution": false,
   "original_input": {
-    "path": "docs/testing/mem-1-m07/inputs/cl-listing-freeze-v3.json",
-    "sha256": "e279724dc4ab2ce34dfdef5f3a939ad3f0f05ed076c36c5c60a7b7d7c6c1a3d3"
+    "path": "tests/system-test-runner/fixtures/mem-1-m07/inputs/cl-listing-freeze-v3.json",
+    "sha256": "e54a9026de02980e86d889747da1c9bb00b238761dd41377871921c0116035e8"
   },
   "normal": {
     "namespaces": 32,
@@ -40,7 +40,7 @@
     "iceberg_tag": "apache-iceberg-1.10.1",
     "iceberg_build_version": "1.11.0-SNAPSHOT"
   },
-  "producer_sha256": "42e2cb1c4b75691ba3afff5c1ac58ad2ea4c080c086a5f330e9a0789f42d49ff",
+  "producer_sha256": "6d20652611729d342281e384a35ac73347627ae6eea5d26fe8188bea5ef35a9a",
   "binding": {
     "compose_project": null,
     "fixture_id": null,

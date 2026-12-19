@@ -3313,7 +3313,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageCredentialScopePrefix,
+        CatalogHandle, CatalogName, CatalogVersion, StorageCredentialScopePrefix,
     };
 
     use super::*;
@@ -3470,7 +3470,7 @@ mod tests {
     fn authority_id(scope: &str) -> StorageAuthorityId {
         StorageAuthorityId::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse("lake").unwrap(),
+                CatalogName::parse("lake").unwrap(),
                 CatalogVersion::from_bytes([0x11; 32]),
             ),
             StorageCredentialScopePrefix::try_from_normalized(scope).unwrap(),
@@ -4439,7 +4439,7 @@ mod tests {
         let authority = Arc::new(StorageAuthority::new(
             StorageAuthorityId::new(
                 CatalogHandle::new(
-                    ConnectorInstanceId::parse("lake").unwrap(),
+                    CatalogName::parse("lake").unwrap(),
                     CatalogVersion::from_bytes([0x11; 32]),
                 ),
                 StorageCredentialScopePrefix::try_from_normalized("s3://warehouse/sales/orders/")
@@ -4639,7 +4639,7 @@ mod tests {
         let authority = Arc::new(StorageAuthority::new(
             StorageAuthorityId::new(
                 CatalogHandle::new(
-                    ConnectorInstanceId::parse("lake").unwrap(),
+                    CatalogName::parse("lake").unwrap(),
                     CatalogVersion::from_bytes([0x11; 32]),
                 ),
                 StorageCredentialScopePrefix::try_from_normalized("s3://warehouse/sales/orders/")

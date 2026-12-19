@@ -1076,7 +1076,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         self.dictionary_batch_inner(schema, id, batch, body, false)
     }
     /// Online decoding additionally preadmits alignment repair payloads. The
-    /// existing constant/provider observer keeps its independent byte policy.
+    /// existing constant/connector observer keeps its independent byte policy.
     pub fn dictionary_batch_with_repair_payload(
         &mut self,
         schema: &Schema,

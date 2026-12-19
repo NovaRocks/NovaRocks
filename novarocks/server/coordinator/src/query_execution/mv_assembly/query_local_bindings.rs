@@ -159,7 +159,7 @@ fn bind_target_query_read(
                 metadata
                     .source_read_facts()
                     .cloned()
-                    .ok_or("MV RowDelta target lost its original provider access provenance")
+                    .ok_or("MV RowDelta target lost its original connector access provenance")
             })
             .transpose()?,
     };
@@ -186,7 +186,7 @@ fn bind_target_query_read(
         )?
         .into_resolved_table();
         // The direct state scan and the content writer both consume the
-        // provider observation of the same fixed original target.
+        // connector observation of the same fixed original target.
         let frozen_snapshot_materializations = frozen_snapshot_id
             .filter(|_| retain_original_source)
             .map(|snapshot| (snapshot, target_read))
@@ -223,7 +223,7 @@ pub(crate) fn bind_private_aggregate_content_target(
 
     let identity = target.identity();
     let table = TableIdentity::new(
-        identity.instance_id.as_str(),
+        identity.catalog_name.as_str(),
         &identity.namespace,
         &identity.table,
     );
@@ -329,7 +329,7 @@ pub(crate) fn bind_private_aggregate_state_target(
 ) -> Result<novarocks_sql::compiler::SqlMvContentApplyTarget, String> {
     let identity = target.identity();
     let table = TableIdentity::new(
-        identity.instance_id.as_str(),
+        identity.catalog_name.as_str(),
         &identity.namespace,
         &identity.table,
     );

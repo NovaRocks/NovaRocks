@@ -18,7 +18,7 @@
 use arrow_schema::Field;
 
 /// The one metadata key that says what a field *is* rather than where it came
-/// from: every other entry an Arrow field may carry is a provider's own
+/// from: every other entry an Arrow field may carry is a connector's own
 /// bookkeeping.
 use crate::NR_LOGICAL_TYPE_KEY;
 

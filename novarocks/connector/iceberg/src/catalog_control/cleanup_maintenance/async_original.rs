@@ -27,7 +27,7 @@ use std::{
 use novarocks_connector_api::connector::{
     ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncOutput as Output,
     ConnectorCleanupAsyncSource, ConnectorCleanupAsyncStart as Start, ConnectorMetadata,
-    ProviderMetadataCpuPort,
+    ConnectorMetadataCpuPort,
 };
 use novarocks_connector_types::{ConnectorTableObjectBindingFailure, LakePublicationDisposition};
 
@@ -45,7 +45,7 @@ struct Body {
 }
 struct Original {
     deletions: Arc<Deletions>,
-    cpu: Arc<dyn ProviderMetadataCpuPort>,
+    cpu: Arc<dyn ConnectorMetadataCpuPort>,
     body: Mutex<Option<Body>>,
 }
 struct Loan<'a> {
@@ -126,15 +126,15 @@ pub(super) fn install_in(
     adapter: &IcebergCleanupMaintenanceAdapter,
     start: &mut Option<Start>,
     metadata: Arc<dyn ConnectorMetadata>,
-    cpu: Arc<dyn ProviderMetadataCpuPort>,
+    cpu: Arc<dyn ConnectorMetadataCpuPort>,
     target: &mut Option<ConnectorCleanupAsyncExecution>,
 ) -> Result<(), ConnectorError> {
     let input = start
         .as_ref()
         .ok_or_else(|| invalid("cleanup start is absent"))?;
     if target.is_some()
-        || input.table.instance_id != adapter.key.instance_id
-        || metadata.instance_id() != &adapter.key.instance_id
+        || input.table.catalog_name != adapter.key.catalog_name
+        || metadata.catalog_name() != &adapter.key.catalog_name
     {
         return Err(invalid(
             "cleanup start does not match exact original generation",
@@ -155,7 +155,7 @@ pub(super) fn install_in(
         return Err(invalid("cleanup changed its original absolute deadline"));
     }
     let (metadata_key, metadata_type) =
-        metadata.provider_metadata_cpu_author().ok_or_else(|| {
+        metadata.connector_metadata_cpu_author().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
                 "cleanup metadata has no original CPU author",

@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Acceptance for connector scans their pipeline driver polls.
+//! Acceptance for connector scans their driver polls.
 //!
-//! A typed scan's CPU work runs on the driver that polls its page stream;
+//! A connector scan's CPU work runs on the driver that polls its page stream;
 //! while the stream waits on an object read it returns `Pending`, and the
 //! driver's worker is free for other work (ADR-0159). On a real 1FE+3BE
 //! deployment:

@@ -54,7 +54,7 @@ pub struct RefreshCapabilities {
 
 impl RefreshCapabilities {
     /// Reconstruct refresh capabilities from canonical D/L facts and the exact
-    /// provider observation that L was validated against.
+    /// connector observation that L was validated against.
     ///
     /// `relation_occurrence_count` and `has_join` describe D's immutable
     /// relation shape: a join pair may start with one empty side, while a
@@ -205,7 +205,7 @@ mod tests {
             capabilities.apply_key_value_type,
             Some(ApplyKeyValueType::Int64)
         );
-        // The physical name is the provider's, never a persisted one.
+        // The physical name is the connector's, never a persisted one.
         assert_eq!(
             capabilities.apply_key_column.as_deref(),
             Some("__nova_row_id")

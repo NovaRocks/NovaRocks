@@ -172,7 +172,7 @@ fn diagnostic_selects_nonzero_ordinal_and_exact_largeint_without_unused_pool_out
 }
 
 #[test]
-fn diagnostic_keeps_typed_null_json_and_provider_metadata() {
+fn diagnostic_keeps_typed_null_json_and_connector_metadata() {
     let metadata = HashMap::from([("provider.id".to_owned(), "42".to_owned())]);
     let ty = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
@@ -276,7 +276,7 @@ fn diagnostic_observes_wide_actual_fields_and_ordinary_date_failure_tail() {
         .collect::<Vec<_>>();
     let array = StructArray::new(fields.into(), arrays, None);
     let metadata = (0..320)
-        .map(|n| (format!("provider.{n}"), format!("value{n}")))
+        .map(|n| (format!("connector.{n}"), format!("value{n}")))
         .collect();
     let ty = FunctionValueType::new(array.data_type().clone(), false);
     let p = typed_pool(Arc::new(array), ty, metadata);

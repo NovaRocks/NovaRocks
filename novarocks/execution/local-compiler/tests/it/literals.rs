@@ -18,12 +18,12 @@
 use crate::fragment_fixture::rng_subset;
 use crate::project_fixture::*;
 use arrow_schema::{DataType, TimeUnit};
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::ExprKind;
 use novarocks_functions::ConstantValue;
 use novarocks_local_compiler::{
-    FragmentCompileError, compile_fragment, validate_fragment_providers,
+    FragmentCompileError, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
@@ -148,11 +148,11 @@ fn compile_literal(
     package: Arc<FragmentPackage>,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     compile_fragment(
-        validate_fragment_providers(package, &providers, &FixtureControl).unwrap(),
+        validate_fragment_connectors(package, &connectors, &FixtureControl).unwrap(),
         &rng_subset(),
         options(1),
         control,

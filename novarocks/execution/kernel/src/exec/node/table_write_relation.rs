@@ -101,7 +101,7 @@ fn relation_connector(source: ConnectorError) -> ExecutionFailure {
 
 /// Exact ordinary-aggregate boundary inside the composite write dataflow.
 ///
-/// The enum is deliberately provider-neutral: it names only execution work,
+/// The enum is deliberately connector-neutral: it names only execution work,
 /// while the application-owned guard decides whether a query-scoped test fault
 /// rejects that work. A guard may reject; it cannot manufacture a partial or
 /// final value and therefore cannot become a data fallback.
@@ -826,7 +826,7 @@ impl RootWriteResultRelationSchema {
 
 /// Canonical commit-fragment egress port.
 ///
-/// `TableWriter` hands one finished provider fragment to its owner and receives
+/// `TableWriter` hands one finished connector fragment to its owner and receives
 /// the canonical carrier bytes back. The execution layer never performs that
 /// encoding itself: it cannot reach the generated wire crates, so the backend
 /// installs the implementation for the exact catalog generation this query
@@ -845,14 +845,14 @@ pub trait ConnectorCommitFragmentEncoder: Send + Sync {
 ///
 /// `TableFinish` receives opaque canonical bytes from many senders. It must
 /// reject a foreign, truncated, or non-canonical carrier before it enters the
-/// prepared write set, but it must not decode one into a provider domain
-/// object: that happens only in the coordinator, on the provider's own control
+/// prepared write set, but it must not decode one into a connector domain
+/// object: that happens only in the coordinator, on the connector's own control
 /// binding. The implementation therefore performs a structural check and
 /// nothing more.
 pub trait ConnectorCommitFragmentCarrierValidator: Send + Sync {
     /// Structurally verify that `encoded` is a canonical, in-bounds commit
-    /// fragment carrier of the provider expected for `target`, without
-    /// decoding it into a provider value.
+    /// fragment carrier of the connector expected for `target`, without
+    /// decoding it into a connector value.
     fn validate(&self, target: WriteTargetOrdinal, encoded: &[u8]) -> Result<(), ConnectorError>;
 }
 

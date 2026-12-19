@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact frozen publication facts for provider-private recovery envelopes.
+//! Exact frozen publication facts for connector-private recovery envelopes.
 //!
 //! These records grant no cleanup or I/O authority. Only the live operation
 //! ledger can authorize deletion; decoded facts support read-only adjudication.

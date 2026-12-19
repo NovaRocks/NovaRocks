@@ -6,7 +6,9 @@ use crate::query::compiler::CoordinatorQueryCompilerError;
 use crate::system_tables::SystemValueRef;
 use arrow::datatypes::DataType;
 use novarocks_catalog_types::naming::{INFORMATION_SCHEMA, SYSTEM_CATALOG};
-use novarocks_connector_api::connector::{ConnectorOperationControl, DiscoveryColumnProjection};
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, DiscoveryColumnProjection, DiscoveryTableColumnsUnavailable,
+};
 use novarocks_query::{
     sql::{
         catalog::SessionCatalogService,
@@ -79,7 +81,13 @@ pub(super) struct ShowRows {
     _bytes: ResultPayloadBytes,
 }
 
-fn show_provider_error(error: SystemTableError) -> CoordinatorQueryCompilerError {
+fn show_connector_error(error: SystemTableError) -> CoordinatorQueryCompilerError {
+    let error = match error {
+        SystemTableError::Connector(error) => {
+            DiscoveryTableColumnsUnavailable::restore(error).into()
+        }
+        other => other,
+    };
     CoordinatorQueryCompilerError::from_compile(sql_error(error))
 }
 
@@ -180,13 +188,37 @@ fn table_scope(
 }
 
 impl CoordinatorSystemTableFacts {
+    pub(super) async fn discover_show_columns(
+        &self,
+        catalog: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<DiscoveredRelation>, CoordinatorQueryCompilerError> {
+        self.discover_relation(
+            catalog,
+            schema,
+            table,
+            None,
+            DiscoveryProjection {
+                columns: Some(DiscoveryColumnProjection {
+                    data_type: true,
+                    comment: true,
+                    default_expression: false,
+                }),
+                view_definition: false,
+            },
+        )
+        .await
+        .map_err(show_connector_error)
+    }
+
     pub(in crate::query_execution::completion_facts) async fn prepare_show_query(
         &self,
         show: ShowInput,
         functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         inputs: &SessionPropertyInputs,
     ) -> Result<PreparedShowQuery, CoordinatorQueryCompilerError> {
-        let names = self.catalog_names().map_err(show_provider_error)?;
+        let names = self.catalog_names().map_err(show_connector_error)?;
         let context = &self.scope.connector_context;
         let mut facts = ShowFacts::default();
         let (query, private_relation) = match &show.action {
@@ -199,12 +231,12 @@ impl CoordinatorSystemTableFacts {
                 if catalog != SYSTEM_CATALOG
                     && !self
                         .supports_discovery(&catalog)
-                        .map_err(show_provider_error)?
+                        .map_err(show_connector_error)?
                 {
                     // The addressed catalog authors its own capability refusal.
                     self.schema_names(&catalog, context)
                         .await
-                        .map_err(show_provider_error)?;
+                        .map_err(show_connector_error)?;
                 }
                 (
                     QueryShape::new(node.span)
@@ -255,25 +287,11 @@ impl CoordinatorSystemTableFacts {
                     }
                 } else {
                     facts.relation = Some(
-                        self.discover_relation(
-                            &catalog,
-                            &schema,
-                            &table,
-                            None,
-                            DiscoveryProjection {
-                                columns: Some(DiscoveryColumnProjection {
-                                    data_type: true,
-                                    comment: true,
-                                    default_expression: false,
-                                }),
-                                view_definition: false,
-                            },
-                        )
-                        .await
-                        .map_err(show_provider_error)?
-                        .ok_or_else(|| {
-                            missing_table(&show, node.span, &catalog, &schema, &table)
-                        })?,
+                        self.discover_show_columns(&catalog, &schema, &table)
+                            .await?
+                            .ok_or_else(|| {
+                                missing_table(&show, node.span, &catalog, &schema, &table)
+                            })?,
                     );
                 }
                 facts.schema = Some((catalog.clone(), schema.clone()));
@@ -451,7 +469,7 @@ impl CoordinatorSystemTableFacts {
             .connector_context
             .original_operation_control()
             .check_active()
-            .map_err(|error| show_provider_error(error.into()))
+            .map_err(|error| show_connector_error(error.into()))
     }
 
     fn require_show_catalog(
@@ -490,7 +508,7 @@ impl CoordinatorSystemTableFacts {
         } else {
             self.schema_exists(catalog, schema, &self.scope.connector_context)
                 .await
-                .map_err(show_provider_error)?
+                .map_err(show_connector_error)?
         };
         if !exists {
             return Err(show_error(
@@ -592,7 +610,7 @@ struct ShowRowsBuilder {
 }
 
 fn overflow() -> CoordinatorQueryCompilerError {
-    show_provider_error(work_error(WorkError::ArithmeticOverflow))
+    show_connector_error(work_error(WorkError::ArithmeticOverflow))
 }
 
 impl ShowRowsBuilder {
@@ -611,7 +629,7 @@ impl ShowRowsBuilder {
                     u64::try_from(layout.size()).map_err(|_| WorkError::ArithmeticOverflow)?,
                 )
             })
-            .map_err(|error| show_provider_error(work_error(error)))?;
+            .map_err(|error| show_connector_error(work_error(error)))?;
         Ok(Self {
             kind,
             rows: Vec::with_capacity(count),
@@ -643,7 +661,7 @@ impl ShowRowsBuilder {
     fn reserve_text(&mut self, bytes: usize) -> Result<(), CoordinatorQueryCompilerError> {
         self.bytes
             .try_grow(u64::try_from(bytes).map_err(|_| overflow())?)
-            .map_err(|error| show_provider_error(work_error(error)))
+            .map_err(|error| show_connector_error(work_error(error)))
     }
 
     fn text_row(&mut self, values: &[&str]) -> Result<(), CoordinatorQueryCompilerError> {

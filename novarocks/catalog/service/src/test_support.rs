@@ -26,21 +26,21 @@ use novarocks_connector_api::connector::{
     ConnectorTableMetadata, ConnectorTableRequest,
 };
 use novarocks_connector_types::{
-    ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle,
-    ConnectorTableHandle, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorControlRuntimeId, ConnectorError,
+    ConnectorErrorKind, ConnectorName, ConnectorScanHandle, ConnectorTableHandle,
+    LocalConnectorBinding, LocalConnectorBindingEpoch,
 };
 
 use crate::ConnectorWriteStackPin;
 
 struct TestControl {
-    instance_id: ConnectorInstanceId,
-    incarnation: ProviderBindingEpoch,
+    catalog_name: CatalogName,
+    incarnation: LocalConnectorBindingEpoch,
 }
 
 impl ConnectorMetadata for TestControl {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.catalog_name
     }
 
     fn namespace_exists(
@@ -69,15 +69,15 @@ impl ConnectorMetadata for TestControl {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
-        Err(novarocks_connector_types::PureProviderCompileError::Provider(unsupported()))
+        Err(novarocks_connector_types::PureConnectorCompileError::Connector(unsupported()))
     }
 }
 
 impl ConnectorScanPlanning for TestControl {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.catalog_name
     }
 
     fn begin_scan(
@@ -102,11 +102,11 @@ impl ConnectorExecutionDistribution for TestControl {
     fn declaration(
         &self,
         _context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<ConnectorProviderBinding, ConnectorError> {
-        ConnectorProviderBinding::try_new(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("valid static provider identity"),
-            self.instance_id.as_str(),
+    ) -> Result<LocalConnectorBinding, ConnectorError> {
+        LocalConnectorBinding::try_new(
+            novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("valid static connector identity"),
+            self.catalog_name.as_str(),
             self.incarnation.to_bytes(),
             "default",
         )
@@ -114,33 +114,33 @@ impl ConnectorExecutionDistribution for TestControl {
     }
 }
 
-/// Builds a minimal control binding for a test-only provider factory.
+/// Builds a minimal control binding for a test-only connector factory.
 pub fn test_control_binding(incarnation: u8) -> ConnectorControlBinding {
     test_control_binding_for(
-        ConnectorInstanceId::parse("catalog.analytics").expect("static instance ID"),
+        CatalogName::parse("catalog.analytics").expect("static catalog name"),
         incarnation,
     )
 }
 
 /// Builds a minimal control binding for an arbitrary test catalog identity.
 pub fn test_control_binding_for(
-    instance_id: ConnectorInstanceId,
+    catalog_name: CatalogName,
     incarnation: u8,
 ) -> ConnectorControlBinding {
-    let provider = Arc::new(TestControl {
-        instance_id,
-        incarnation: ProviderBindingEpoch::from_bytes([incarnation; 16]),
+    let connector = Arc::new(TestControl {
+        catalog_name,
+        incarnation: LocalConnectorBindingEpoch::from_bytes([incarnation; 16]),
     });
     ConnectorControlBinding::try_new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").expect("static provider ID"),
-            instance_id: provider.instance_id.clone(),
+        CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").expect("static connector name"),
+            catalog_name: connector.catalog_name.clone(),
         },
-        provider.incarnation,
+        connector.incarnation,
         novarocks_connector_types::testkit::connector_control_runtime_id(),
-        provider.clone(),
-        provider.clone(),
-        provider,
+        connector.clone(),
+        connector.clone(),
+        connector,
         None,
     )
     .expect("test control binding")

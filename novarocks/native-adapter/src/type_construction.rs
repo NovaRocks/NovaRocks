@@ -16,7 +16,7 @@
 // under the License.
 
 //! Type construction uses the original stop view and the active Task or
-//! Participation allocation scope. Tests can observe logical layout lifetimes.
+//! NodeExecution allocation scope. Tests can observe logical layout lifetimes.
 use novarocks_connector_api::connector::ConnectorStopView;
 #[cfg(any(test, novarocks_dev_controls))]
 use novarocks_execution::runtime::layout_probe::LayoutProbe;

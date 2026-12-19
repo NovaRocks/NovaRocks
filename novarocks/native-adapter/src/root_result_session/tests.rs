@@ -42,27 +42,27 @@ use crate::worker_task_execution::tests::node_fixture::{
 };
 use novarocks_execution::runtime::task_control::TaskExecutionControl;
 use novarocks_execution_types::{
-    CreateTask, CreationContent, ExchangeTopology, FrozenBytes, OperationOutcome, ParticipationRef,
+    CreateTask, CreationContent, ExchangeTopology, FrozenBytes, NodeExecutionRef, OperationOutcome,
     TaskCreationInput, TaskDescriptor, TaskOperationId,
 };
 use novarocks_worker::{
-    FinalParticipationEvidence, HostRejection, ParticipationHost, PreparedTaskInstallation,
+    FinalNodeExecutionEvidence, HostRejection, NodeExecutionHost, PreparedTaskInstallation,
     RunnableTask, SharedFactsRequest, TaskExecutionHost, TaskIngressRetirement,
-    TaskPreparationContext, TaskStatusReporter, WorkerCreateReply, WorkerParticipationReplyBody,
+    TaskPreparationContext, TaskStatusReporter, WorkerCreateReply, WorkerNodeExecutionReplyBody,
 };
 
-struct RootParticipationHost;
-impl ParticipationHost for RootParticipationHost {
+struct RootNodeExecutionHost;
+impl NodeExecutionHost for RootNodeExecutionHost {
     fn materialize(&self, _: SharedFactsRequest<'_>) -> Result<(), HostRejection> {
         Ok(())
     }
-    fn release(&self, _: ParticipationRef) -> FinalParticipationEvidence {
-        FinalParticipationEvidence::none()
+    fn release(&self, _: NodeExecutionRef) -> FinalNodeExecutionEvidence {
+        FinalNodeExecutionEvidence::none()
     }
     fn advance_shared_domain(
         &self,
-        _: ParticipationRef,
-        _: &novarocks_execution_types::ParticipationDomainUpdate,
+        _: NodeExecutionRef,
+        _: &novarocks_execution_types::NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection> {
         unreachable!("Root fixture has no shared-domain updates")
     }
@@ -100,9 +100,9 @@ impl CreationContent for RootAssignment {
 type RootPreparationCallback = Box<dyn for<'a> FnOnce(TaskPreparationContext<'a>) + Send>;
 struct RootCallbackHost(Mutex<Option<RootPreparationCallback>>);
 impl TaskExecutionHost for RootCallbackHost {
-    fn close_participation_admission(&self, _: ParticipationRef) {}
+    fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
 
-    fn forget_participation_admission(&self, _: ParticipationRef) {}
+    fn forget_node_execution_admission(&self, _: NodeExecutionRef) {}
     fn install_receiver(
         &self,
         _: &TaskDescriptor,
@@ -151,7 +151,7 @@ impl TaskExecutionHost for RootCallbackHost {
 }
 pub(crate) struct OriginalRootNode {
     node: Mutex<Option<RpcNodeFixture>>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     task: TaskIdentity,
     release: Arc<(Mutex<bool>, Condvar)>,
     // The test host owns its actual born outputs until the same close
@@ -188,7 +188,7 @@ impl Drop for OriginalRootNode {
         // of publishing Installed, so its original host must close that
         // retained output before waiting for the real preparation exit.
         for original in original_roots {
-            original.close(RootRetentionClose::ParticipationAborted);
+            original.close(RootRetentionClose::NodeExecutionAborted);
             drop(original);
         }
         self.release_body();
@@ -224,19 +224,19 @@ pub(crate) fn in_original_preparation<R: Send + 'static>(
             assert!(*guard, "the original Root preparation must be released");
         },
     )))));
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         task.query_execution_id(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         task.worker_process_id(),
     );
     let node = RpcNodeFixture::start(
         task.worker_process_id(),
-        factory_from_host(Arc::new(RootParticipationHost)),
+        factory_from_host(Arc::new(RootNodeExecutionHost)),
         execution,
         health,
         1,
     );
-    node.establish(participation);
+    node.establish(node_execution);
     let descriptor = TaskDescriptor::try_new(
         task,
         novarocks_cluster_types::UniqueId::new(907, 908),
@@ -248,7 +248,7 @@ pub(crate) fn in_original_preparation<R: Send + 'static>(
     let created = node.create(
         CreateTask::try_new(
             novarocks_execution_types::testkit::task_operation_id(),
-            participation,
+            node_execution,
             descriptor,
             vec![],
         )
@@ -260,7 +260,7 @@ pub(crate) fn in_original_preparation<R: Send + 'static>(
     );
     assert!(matches!(
         created.reply(),
-        WorkerCreateReply::Participation(WorkerParticipationReplyBody::Create {
+        WorkerCreateReply::NodeExecution(WorkerNodeExecutionReplyBody::Create {
             outcome: OperationOutcome::Accepted,
             ..
         })
@@ -278,7 +278,7 @@ pub(crate) fn in_original_preparation<R: Send + 'static>(
         value,
         Arc::new(OriginalRootNode {
             node: Mutex::new(Some(node)),
-            participation,
+            node_execution,
             task,
             release,
             original_roots: Mutex::new(Vec::new()),
@@ -352,7 +352,7 @@ pub(super) fn open_root_in_preparation_with_memory(
         observation,
     );
     if result.is_err() {
-        channel.close(RootRetentionClose::ParticipationAborted);
+        channel.close(RootRetentionClose::NodeExecutionAborted);
     }
     result
 }
@@ -372,9 +372,9 @@ impl OriginalRootTask {
         };
         drop(
             await_original(control.abort(
-                novarocks_execution_types::AbortParticipation::new(
+                novarocks_execution_types::AbortNodeExecution::new(
                     novarocks_execution_types::testkit::task_operation_id(),
-                    self.node.participation,
+                    self.node.node_execution,
                     cause,
                 ),
                 deadline,
@@ -729,7 +729,7 @@ fn sealing_an_installed_root_retires_its_dormant_producer() {
     fixture
         .session
         .channel()
-        .close(RootRetentionClose::ParticipationAborted);
+        .close(RootRetentionClose::NodeExecutionAborted);
     assert_eq!(
         fixture.session.producer_exit_progress(),
         RootWorkExitProgress::Pending
@@ -1116,12 +1116,12 @@ fn rpc_root_published_end_wakeup_panic_keeps_normal_end_and_channel_metadata_cus
     }
 
     let fixture = Fixture::new(false);
-    // This local encoding fixture explicitly supplies the Participation owner
+    // This local encoding fixture explicitly supplies the NodeExecution owner
     // required for the same successful handoff as production installation.
     fixture
         .session
         .channel()
-        .mark_participation_owned()
+        .mark_node_execution_owned()
         .unwrap();
     let metadata_before_fault = fixture
         .session
@@ -1228,7 +1228,7 @@ fn rpc_root_published_end_wakeup_panic_keeps_normal_end_and_channel_metadata_cus
     assert_eq!(fixture.observations(), ["finished"]);
     assert_eq!(
         fixture.session.producer_state(),
-        RootProducerState::ParticipationHeld
+        RootProducerState::NodeExecutionHeld
     );
     assert_eq!(fixture.session.channel().snapshot().end_sequence, Some(1));
     assert_eq!(fixture.session.channel().snapshot().consumed_through, 0);
@@ -1661,7 +1661,7 @@ fn input_resource_fixture(
             crate::root_producer_pool::test_job_observation(),
         )
         .unwrap();
-        session.channel().mark_participation_owned().unwrap();
+        session.channel().mark_node_execution_owned().unwrap();
         session
     });
     node.retain_root_for_teardown(session.channel().clone());
@@ -1705,7 +1705,7 @@ fn accepted_safe_sibling(
             crate::root_producer_pool::test_job_observation(),
         )
         .unwrap();
-        session.channel().mark_participation_owned().unwrap();
+        session.channel().mark_node_execution_owned().unwrap();
         session
     });
     node.retain_root_for_teardown(session.channel().clone());
@@ -1900,7 +1900,7 @@ fn rpc_chunk_unknown_exit_keeps_funding_and_allows_accepted_sibling_exit() {
             crate::root_producer_pool::RootProducerPoolFailure::Turn,
         );
         assert_eq!(safe.producer_exit_progress(), RootWorkExitProgress::Exited);
-        assert_eq!(safe.producer_state(), RootProducerState::ParticipationHeld);
+        assert_eq!(safe.producer_state(), RootProducerState::NodeExecutionHeld);
         assert_eq!(safe.channel().snapshot().end_sequence, Some(1));
         let safe_ownership = safe.channel().try_ownership_snapshot().unwrap().unwrap();
         assert_eq!(safe_ownership.producers_running, 0);

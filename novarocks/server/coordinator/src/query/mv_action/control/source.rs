@@ -35,7 +35,7 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{ConnectorError, ConnectorMutationOperationId};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_mv::{
-    ports::{MvProviderFailure, MvProviderFailureKind},
+    ports::{MvConnectorFailure, MvConnectorFailureKind},
     product::MvTarget,
 };
 use novarocks_query::{
@@ -67,7 +67,7 @@ pub(super) enum Phase {
 type OriginalFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub(super) struct ControlSource {
     body: Mutex<Option<Box<Body>>>,
-    response: Mutex<Option<Result<(), MvProviderFailure>>>,
+    response: Mutex<Option<Result<(), MvConnectorFailure>>>,
     active: AtomicBool,
     physical_closed: AtomicBool,
     poisoned: AtomicBool,
@@ -99,7 +99,7 @@ struct Body {
     public_view: Option<novarocks_connector_types::ConnectorCurrentView>,
     exact_management_target: Option<novarocks_mv::management::ManagedMvTarget>,
     operation: Option<ConnectorCatalogMutationOperation>,
-    finalization_failure: Option<MvProviderFailure>,
+    finalization_failure: Option<MvConnectorFailure>,
     #[cfg(novarocks_dev_controls)]
     document_expiry_claim: Option<crate::mv::test_controls::DocumentExpiryClaim>,
 }
@@ -202,7 +202,7 @@ impl ControlSource {
         let cpu = input
             .services
             .blocking
-            .provider_creator_cpu()
+            .connector_creator_cpu()
             .map_err(super::super::original_error)?;
         let runtime = input.services.blocking.runtime().clone();
         let target = crate::mv::activity::canonical_mv_target(request.target());
@@ -262,7 +262,7 @@ impl ControlSource {
     pub(super) fn receive_business_refusal(&self, error: novarocks_workload_control::WorkError) {
         let _ = self.business_refusal.set(error);
     }
-    fn check_business_refusal(&self) -> Result<(), MvProviderFailure> {
+    fn check_business_refusal(&self) -> Result<(), MvConnectorFailure> {
         match self.business_refusal.get() {
             Some(error) => Err(shared(SharedFailureCause::new(error.clone()))),
             None => self
@@ -296,14 +296,14 @@ impl ControlSource {
             ready: false,
         }
     }
-    pub(super) fn take_response(&self) -> Result<(), MvProviderFailure> {
+    pub(super) fn take_response(&self) -> Result<(), MvConnectorFailure> {
         self.response
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take()
             .expect("original phase response")
     }
-    async fn run(&self, phase: Phase) -> Result<(), MvProviderFailure> {
+    async fn run(&self, phase: Phase) -> Result<(), MvConnectorFailure> {
         let mut body = self.loan();
         match phase {
             Phase::Prepare => self.prepare(&mut body).await,
@@ -319,7 +319,7 @@ impl ControlSource {
         }
     }
 
-    fn start_publication(&self) -> Result<(), MvProviderFailure> {
+    fn start_publication(&self) -> Result<(), MvConnectorFailure> {
         if self.call.started() {
             return Ok(());
         }
@@ -381,19 +381,19 @@ impl ControlSource {
     pub(super) fn poll_publication(
         &self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), MvProviderFailure>> {
+    ) -> Poll<Result<(), MvConnectorFailure>> {
         if let Err(error) = self.start_publication() {
             return Poll::Ready(Err(error));
         }
         self.poll_progress(cx);
-        let (needed, validation, raw, provider_call_started) = {
+        let (needed, validation, raw, connector_call_started) = {
             let o = self.call.receiving.observation();
             (
                 o.needed_committed().cloned(),
                 o.needed_validation().cloned(),
                 o.validated_outcome()
                     .map(|r| r.cloned().map_err(Clone::clone)),
-                o.provider_call_started(),
+                o.connector_call_started(),
             )
         };
         if let Some(Err(error)) = validation {
@@ -408,7 +408,7 @@ impl ControlSource {
                 }
             }
             // DROP still retires its public name after actual Applied,
-            // even when Provider necessary finalization reports failure.
+            // even when Connector necessary finalization reports failure.
             return Poll::Ready(Ok(()));
         }
         match raw {
@@ -432,18 +432,18 @@ impl ControlSource {
                 }
                 Poll::Ready(Err(rekind(
                     mutation(failure),
-                    MvProviderFailureKind::KnownUncommitted,
+                    MvConnectorFailureKind::KnownUncommitted,
                 )))
             }
             Some(Ok(ExternalMutationOutcome::CommitUnknown { failure, .. })) => Poll::Ready(Err(
-                rekind(mutation(failure), MvProviderFailureKind::CommitUnknown),
+                rekind(mutation(failure), MvConnectorFailureKind::CommitUnknown),
             )),
             Some(Err(error)) => Poll::Ready(Err(rekind(
                 connector(error),
-                if provider_call_started {
-                    MvProviderFailureKind::CommitUnknown
+                if connector_call_started {
+                    MvConnectorFailureKind::CommitUnknown
                 } else {
-                    MvProviderFailureKind::KnownUncommitted
+                    MvConnectorFailureKind::KnownUncommitted
                 },
             ))),
             None => {
@@ -459,17 +459,17 @@ impl ControlSource {
                 error.map_or(Poll::Pending, |error| {
                     Poll::Ready(Err(rekind(
                         connector(error),
-                        if provider_call_started {
-                            MvProviderFailureKind::CommitUnknown
+                        if connector_call_started {
+                            MvConnectorFailureKind::CommitUnknown
                         } else {
-                            MvProviderFailureKind::KnownUncommitted
+                            MvConnectorFailureKind::KnownUncommitted
                         },
                     )))
                 })
             }
         }
     }
-    pub(super) fn finalization_failure(&self) -> Option<MvProviderFailure> {
+    pub(super) fn finalization_failure(&self) -> Option<MvConnectorFailure> {
         self.loan().finalization_failure.clone()
     }
     pub(super) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
@@ -514,7 +514,7 @@ impl ControlSource {
                 return Poll::Pending;
             }
             let observation = call.receiving.observation();
-            if observation.provider_call_started() && !observation.provider_exited() {
+            if observation.connector_call_started() && !observation.connector_call_exited() {
                 return Poll::Pending;
             }
         }
@@ -523,7 +523,7 @@ impl ControlSource {
         self.physical_closed.store(true, Ordering::Release);
         for call in calls.into_iter().filter(|call| call.started()) {
             let o = call.receiving.observation();
-            if o.provider_call_started()
+            if o.connector_call_started()
                 && !matches!(
                     o.validated_outcome(),
                     Some(Ok(ExternalMutationOutcome::KnownCommitted {
@@ -572,28 +572,28 @@ fn observation_effect(
         })) => Some(E::KnownCommitted),
         Some(Ok(ExternalMutationOutcome::KnownUncommitted { .. })) => Some(E::KnownUncommitted),
         Some(Ok(ExternalMutationOutcome::CommitUnknown { .. })) => Some(E::CommitUnknown),
-        _ if o.provider_call_started() => Some(E::CommitUnknown),
+        _ if o.connector_call_started() => Some(E::CommitUnknown),
         _ => None,
     }
 }
-fn invalid(message: impl ToString) -> MvProviderFailure {
-    MvProviderFailure::new(MvProviderFailureKind::InvalidRequest, message.to_string())
+fn invalid(message: impl ToString) -> MvConnectorFailure {
+    MvConnectorFailure::new(MvConnectorFailureKind::InvalidRequest, message.to_string())
 }
-fn shared(cause: SharedFailureCause) -> MvProviderFailure {
-    MvProviderFailure::new(MvProviderFailureKind::Unavailable, cause.detail())
+fn shared(cause: SharedFailureCause) -> MvConnectorFailure {
+    MvConnectorFailure::new(MvConnectorFailureKind::Unavailable, cause.detail())
         .with_original_failure(cause)
 }
-fn connector(error: ConnectorError) -> MvProviderFailure {
+fn connector(error: ConnectorError) -> MvConnectorFailure {
     let original = crate::mv::domain::application::MvApplicationError::from_connector(
         crate::mv::domain::application::MvApplicationErrorKind::Engine,
         error,
     );
-    MvProviderFailure::new(MvProviderFailureKind::Unavailable, original.to_string())
+    MvConnectorFailure::new(MvConnectorFailureKind::Unavailable, original.to_string())
         .with_original_failure(original.original_failure().unwrap().clone())
 }
 fn ddl_failure(
     failure: novarocks_failure_types::connector_reason::CatalogDdlFailure,
-) -> MvProviderFailure {
+) -> MvConnectorFailure {
     connector(
         ConnectorError::from_domain(
             novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
@@ -602,7 +602,7 @@ fn ddl_failure(
         .with_public_failure_detail(),
     )
 }
-fn mutation(error: ConnectorMutationFailure) -> MvProviderFailure {
+fn mutation(error: ConnectorMutationFailure) -> MvConnectorFailure {
     match error.connector_source() {
         Some(source) => connector(source.clone()),
         None => shared(SharedFailureCause::new(error)),
@@ -610,7 +610,7 @@ fn mutation(error: ConnectorMutationFailure) -> MvProviderFailure {
 }
 fn document_failure(
     error: novarocks_mv::persistence::documents::MvDocumentError,
-) -> MvProviderFailure {
+) -> MvConnectorFailure {
     use novarocks_connector_api::connector::KeyedDocumentReadError;
     use novarocks_connector_types::ConnectorErrorKind as K;
     use novarocks_mv::persistence::documents::MvDocumentError;
@@ -625,22 +625,22 @@ fn document_failure(
         MvDocumentError::Connector(error) => {
             let kind = match error.kind() {
                 K::Unsupported | K::NotFound | K::InvalidRequest => {
-                    MvProviderFailureKind::InvalidRequest
+                    MvConnectorFailureKind::InvalidRequest
                 }
-                K::CorruptData => MvProviderFailureKind::Corruption,
-                _ => MvProviderFailureKind::Unavailable,
+                K::CorruptData => MvConnectorFailureKind::Corruption,
+                _ => MvConnectorFailureKind::Unavailable,
             };
-            MvProviderFailure::new(kind, message).with_original_failure(
+            MvConnectorFailure::new(kind, message).with_original_failure(
                 crate::mv::domain::application::connector_failure_cause(error),
             )
         }
-        _ => MvProviderFailure::new(MvProviderFailureKind::Corruption, message),
+        _ => MvConnectorFailure::new(MvConnectorFailureKind::Corruption, message),
     }
 }
 fn finalization_failure(
     effect: ExternalMutationEffect,
     error: ConnectorMutationFailure,
-) -> MvProviderFailure {
+) -> MvConnectorFailure {
     let error = mutation(error);
     if effect == ExternalMutationEffect::Applied {
         necessary(error)
@@ -648,11 +648,11 @@ fn finalization_failure(
         error
     }
 }
-fn necessary(error: MvProviderFailure) -> MvProviderFailure {
-    rekind(error, MvProviderFailureKind::KnownCommittedFinalizeFailed)
+fn necessary(error: MvConnectorFailure) -> MvConnectorFailure {
+    rekind(error, MvConnectorFailureKind::KnownCommittedFinalizeFailed)
 }
-fn rekind(error: MvProviderFailure, kind: MvProviderFailureKind) -> MvProviderFailure {
-    let mut result = MvProviderFailure::new(kind, error.to_string())
+fn rekind(error: MvConnectorFailure, kind: MvConnectorFailureKind) -> MvConnectorFailure {
+    let mut result = MvConnectorFailure::new(kind, error.to_string())
         .with_compile_control(error.compile_control_error());
     if let Some(cause) = error.original_failure() {
         result = result.with_original_failure(cause.clone())

@@ -18,7 +18,7 @@
 //! Flat CREATE-time persistence facts projected from SQL analysis.
 //!
 //! These values preserve semantic order and occurrence qualification without
-//! exposing or copying the analyzer tree. Provider stable identities
+//! exposing or copying the analyzer tree. Connector stable identities
 //! are intentionally absent: the application joins them from the exact
 //! CREATE-time observations.
 
@@ -163,7 +163,7 @@ impl SqlMvPersistenceRelationOccurrenceFacts {
         self.read_selection
     }
 
-    /// Stable SQL occurrence identity. The provider authors the object identity.
+    /// Stable SQL occurrence identity. The connector authors the object identity.
     pub fn canonical_bytes(&self) -> Vec<u8> {
         let mut writer = CanonicalFactWriter::new("novarocks.sql.mv-occurrence", 1);
         writer.u32(self.occurrence_id.get());
@@ -181,7 +181,7 @@ impl SqlMvPersistenceRelationOccurrenceFacts {
     }
 
     /// Every exact requested leaf, including fields below an independently
-    /// consumed subtree. The provider declares how that specific path reads.
+    /// consumed subtree. The connector declares how that specific path reads.
     pub fn proof_paths(&self) -> &[SqlMvFieldPath] {
         &self.proof_paths
     }
@@ -209,8 +209,8 @@ impl SqlMvFieldCoordinate {
     }
 }
 
-/// A provider projection request in one analyzed scan's exact schema.
-/// Only the provider's field IDs and type facts carry durable identity.
+/// A connector projection request in one analyzed scan's exact schema.
+/// Only the connector's field IDs and type facts carry durable identity.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SqlMvFieldPath {
     fields: Vec<SqlMvFieldCoordinate>,

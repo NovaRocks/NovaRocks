@@ -67,7 +67,7 @@ fn release_query_options() -> novarocks::QueryOptions {
         query_max_run_time_ms: Some(300_000),
         enable_profile: true,
         pipeline_dop: 8,
-        node_query_memory_limit_bytes: Some(512 << 20),
+        query_memory_limit_per_node_bytes: Some(512 << 20),
         runtime_filter_scan_wait_time_ms: Some(1500),
         runtime_filter_wait_timeout_ms: Some(3000),
 
@@ -181,7 +181,7 @@ fn release_worker_process_id() -> novarocks::WorkerProcessId {
 
 fn release_creation_metadata() -> novarocks::CreationMetadata {
     novarocks::CreationMetadata {
-        participation: Some(novarocks::ParticipationRef {
+        node_execution: Some(novarocks::NodeExecutionRef {
             query_execution_id: Some(release_query_execution_id()),
             coordinator_process_id: Some(novarocks::CoordinatorProcessId {
                 value: vec![1, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 2],
@@ -241,7 +241,7 @@ fn release_create_task_carrier_fixtures_decode() {
         .expect("CreationMetadata fixture decodes");
     assert_eq!(fragment.package.as_ref(), b"opaque release package");
     assert_eq!(
-        metadata.participation.as_ref().unwrap().query_execution_id,
+        metadata.node_execution.as_ref().unwrap().query_execution_id,
         Some(release_query_execution_id())
     );
     assert_eq!(
@@ -389,14 +389,14 @@ fn release_create_task_carrier_fixtures_decode() {
 /// remaining carrier.
 #[test]
 fn release_query_options_fixture_round_trips_through_creation_header() {
-    let establish = novarocks::ParticipationCreationHeader {
+    let establish = novarocks::NodeExecutionCreationHeader {
         catalog_assignment: None,
         query_options: Some(release_query_options()),
         ..Default::default()
     };
     let decoded =
-        novarocks::ParticipationCreationHeader::decode(establish.encode_to_vec().as_slice())
-            .expect("ParticipationCreationHeader fixture decodes");
+        novarocks::NodeExecutionCreationHeader::decode(establish.encode_to_vec().as_slice())
+            .expect("NodeExecutionCreationHeader fixture decodes");
     assert_eq!(decoded.query_options, Some(release_query_options()));
 }
 

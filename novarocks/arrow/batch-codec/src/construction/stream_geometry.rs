@@ -137,7 +137,7 @@ struct Counts {
 }
 impl Counts {
     fn field(&mut self, field: &Field) -> Result<(), IpcGeometryError> {
-        // This consumer is the typed execution stream. Provider/source schemas
+        // This consumer is the typed execution stream. Connector/source schemas
         // retain their separate original annotation/provenance codec.
         if !field.metadata().is_empty() {
             return Err(IpcGeometryError::SourceModel);

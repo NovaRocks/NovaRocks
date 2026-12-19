@@ -19,7 +19,7 @@
 //!
 //! A logical field nests several JSON containers. The default Serde limit of
 //! 128 containers cannot represent the admitted logical depth of 64. Validate
-//! the complete input with the provider's iterative, finitely bounded scanner
+//! the complete input with the connector's iterative, finitely bounded scanner
 //! before decoding the original SDK types. This does not change logical type
 //! admission, discard history, or retry a failed parse with another policy.
 
@@ -183,7 +183,7 @@ fn table_header(bytes: &[u8], document: Document) -> Option<TableHeader> {
     }
 }
 
-/// Provider-private schema re-parsing, including field/default projections.
+/// Connector-private schema re-parsing, including field/default projections.
 /// Outer table documents must select their own envelope explicitly.
 pub(crate) fn from_slice<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, Error> {
     from_slice_document(bytes, Document::Schema)
@@ -304,7 +304,7 @@ mod tests {
         .metadata;
         let encoded = serde_json::to_vec(&metadata).unwrap();
         // Establish that the regression really crosses Serde's physical
-        // container limit, independently of the provider decoder.
+        // container limit, independently of the connector decoder.
         assert!(serde_json::from_slice::<TableMetadata>(&encoded).is_err());
         let decoded: TableMetadata =
             from_slice_document(&encoded, Document::TableMetadata).unwrap();

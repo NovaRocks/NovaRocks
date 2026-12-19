@@ -99,7 +99,7 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
 
     fn bind_publication_generation(
         &self,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     ) -> Result<(), ConnectorError> {
         self.delegate.publication_generation.bind(generation)
     }
@@ -110,7 +110,7 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
         _operation: super::admission::CatalogOperation,
         _staged_expectation: Option<super::StagedPublicationExpectation>,
         _descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        _generation: novarocks_connector_types::ProviderBindingEpoch,
+        _generation: novarocks_connector_types::LocalConnectorBindingEpoch,
         _preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> super::publication_send::PreparationResult<super::publication_send::PreparedPublication>
     {
@@ -277,6 +277,17 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
         table: CatalogTableName,
         binding: crate::access_binding::IcebergReadBinding,
     ) -> Result<crate::loaded_table::IcebergLoadedTable, ConnectorError> {
+        self.observe_table_for_read(table, binding, super::SnapshotLoading::All)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn observe_table_for_read(
+        &self,
+        table: CatalogTableName,
+        binding: crate::access_binding::IcebergReadBinding,
+        _snapshots: super::SnapshotLoading,
+    ) -> Result<crate::loaded_table::IcebergLoadedTable, super::TableLoadError> {
         let context = binding.request_context().cloned().ok_or_else(|| {
             ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
@@ -303,12 +314,16 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
         &self,
         table: CatalogTableName,
     ) -> Result<crate::loaded_table::IcebergLoadedTable, ConnectorError> {
-        self.delegate.load_table(&table).await.map(|table| {
-            crate::loaded_table::IcebergLoadedTable::new(
-                table,
-                crate::loaded_table::IcebergAccessDelegation::static_binding(),
-            )
-        })
+        self.delegate
+            .load_table(&table)
+            .await
+            .map_err(ConnectorError::from)
+            .map(|table| {
+                crate::loaded_table::IcebergLoadedTable::new(
+                    table,
+                    crate::loaded_table::IcebergAccessDelegation::static_binding(),
+                )
+            })
     }
 
     async fn view_exists_for_request(

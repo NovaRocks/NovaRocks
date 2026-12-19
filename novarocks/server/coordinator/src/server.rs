@@ -62,7 +62,7 @@ type ShutdownSignal = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 pub struct CoordinatorApplicationOpenConfig {
     pub execution: CoordinatorExecutionConfig,
     pub backend_open: ClusterWorkerOpenConfig,
-    /// Provider-owned FE control role factories composed by the server root.
+    /// Connector-owned FE control role factories composed by the server root.
     pub connector_control_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
     /// Server-owned deployment trust capability. It is mandatory for every
     /// production FE RPC channel and authenticated worker announcement.
@@ -129,7 +129,7 @@ struct CoordinatorRoleProducts {
     catalog_application: Arc<dyn novarocks_catalog::CatalogApplicationPort>,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     connector_control: Arc<dyn novarocks_connector_api::connector::ConnectorControlRegistry>,
-    typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+    connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
     query_control: novarocks_query::session_control::QueryControlService,
     logical_execution_launcher:
         Arc<dyn crate::query_execution::logical_execution::LogicalExecutionLauncher>,
@@ -247,7 +247,7 @@ async fn build_coordinator_role_products(
     let connector_control = host.connector_control_registry();
     // Constructor-supplied, exactly once: query preparation receives the
     // registry here and never resolves it from the host at request time.
-    let typed_connector_control = host.typed_connector_control();
+    let connector_control_host = host.connector_control_host();
     let system_relations = system_catalog;
     use novarocks_query::query_control::QueryApplicationControl;
     let process = host.coordinator_process_id();
@@ -313,13 +313,13 @@ async fn build_coordinator_role_products(
             .and_then(|session| session.mv.clone()),
     });
     let mv_rewrite_index = mv_rewrite.index.clone();
-    let mv_activation = core_capabilities::mv_refresh_provider_activation(
-        core_capabilities::MvRefreshProviderActivationPorts::new(
+    let mv_activation = core_capabilities::mv_refresh_connector_activation(
+        core_capabilities::MvRefreshConnectorActivationPorts::new(
             Arc::clone(&function_catalog),
             Arc::clone(&catalog_service),
             Arc::clone(&catalog_application),
             Arc::clone(&connector_control),
-            Arc::clone(&typed_connector_control),
+            Arc::clone(&connector_control_host),
             Arc::clone(&unified_statistics),
             topology.clone(),
             Arc::clone(&mv_rewrite),
@@ -343,7 +343,7 @@ async fn build_coordinator_role_products(
         Arc::clone(&catalog_service),
         Some(Arc::clone(&catalog_application)),
         Arc::clone(&connector_control),
-        Arc::clone(&typed_connector_control),
+        Arc::clone(&connector_control_host),
         Arc::clone(&mv_storage_observation),
         Arc::clone(&maintenance_service),
         host.constant_policy(),
@@ -356,7 +356,7 @@ async fn build_coordinator_role_products(
             apply_operations_bytes,
             catalog_service.clone(),
             Some(catalog_application.clone()),
-            typed_connector_control.clone(),
+            connector_control_host.clone(),
             unified_statistics.clone(),
             mv_rewrite_index.clone(),
             mv_storage_observation.clone(),
@@ -381,7 +381,7 @@ async fn build_coordinator_role_products(
                 apply_operations_bytes,
                 catalog_service.clone(),
                 Some(catalog_application.clone()),
-                typed_connector_control.clone(),
+                connector_control_host.clone(),
                 unified_statistics.clone(),
                 mv_rewrite_index.clone(),
                 mv_storage_observation.clone(),
@@ -434,7 +434,7 @@ async fn build_coordinator_role_products(
             apply_operations_bytes,
             catalog_service.clone(),
             Some(catalog_application.clone()),
-            typed_connector_control.clone(),
+            connector_control_host.clone(),
             unified_statistics.clone(),
             mv_rewrite_index.clone(),
             mv_storage_observation.clone(),
@@ -444,7 +444,7 @@ async fn build_coordinator_role_products(
             system_relations.clone(),
             host.required_constant_interpreter(),
         ),
-        connector_control: typed_connector_control.clone(),
+        connector_control: connector_control_host.clone(),
         blocking: host.connector_blocking_io_supervisor(),
         data: host.write_data_runtime(),
         #[cfg(novarocks_dev_controls)]
@@ -464,7 +464,7 @@ async fn build_coordinator_role_products(
         catalog_application,
         function_catalog,
         connector_control,
-        typed_connector_control,
+        connector_control_host,
         query_control,
         logical_execution_launcher,
         topology,
@@ -494,7 +494,7 @@ fn build_coordinator_query_session_factory_from_role_products(
     let catalog_application = Arc::clone(&products.catalog_application);
     let function_catalog = Arc::clone(&products.function_catalog);
     let connector_control = Arc::clone(&products.connector_control);
-    let typed_connector_control = Arc::clone(&products.typed_connector_control);
+    let connector_control_host = Arc::clone(&products.connector_control_host);
     let topology = products.topology.clone();
     let role = products.role;
     let view_service = Arc::clone(&products.view_service);
@@ -511,7 +511,7 @@ fn build_coordinator_query_session_factory_from_role_products(
             Arc::clone(&catalog_service),
             Some(Arc::clone(&catalog_application)),
             Arc::clone(&connector_control),
-            Arc::clone(&typed_connector_control),
+            Arc::clone(&connector_control_host),
             Arc::clone(&unified_statistics),
             topology.clone(),
             view_service.clone(),
@@ -567,7 +567,7 @@ fn build_coordinator_query_session_factory_from_role_products(
             Arc::clone(&catalog_service),
             Some(Arc::clone(&catalog_application)),
             Arc::clone(&connector_control),
-            Arc::clone(&products.typed_connector_control),
+            Arc::clone(&products.connector_control_host),
             mv_service,
             Arc::clone(&mv_storage_observation),
             host.constant_policy(),
@@ -595,7 +595,7 @@ fn build_coordinator_query_session_factory_from_role_products(
             Arc::clone(&catalog_service),
             Some(catalog_application),
             connector_control,
-            typed_connector_control,
+            connector_control_host,
             unified_statistics,
             mv_storage_observation,
             mv_rewrite.index.clone(),
@@ -1590,7 +1590,7 @@ mod tests {
                 identity_function_catalog(),
                 crate::application::test_constant_policy(),
             )
-            .try_with_empty_provider_read_profile_for_test()
+            .try_with_empty_connector_read_profile_for_test()
             .unwrap(),
             coordinator_backend_open_config(),
             Vec::new(),
@@ -1841,9 +1841,9 @@ mod tests {
     impl novarocks_connector_api::connector::ConnectorControlRoleBindingFactory
         for EchoingControlRoleFactory
     {
-        fn provider_id(&self) -> novarocks_connector_types::ConnectorProviderId {
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("static provider ID")
+        fn connector_name(&self) -> novarocks_connector_types::ConnectorName {
+            novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("static connector name")
         }
 
         fn normalize_and_validate(
@@ -1865,7 +1865,7 @@ mod tests {
         fn open_catalog(
             &self,
             identity: novarocks_connector_api::connector::CatalogScopeIdentity,
-        ) -> Arc<dyn novarocks_connector_api::connector::ProviderCatalogControlFactory> {
+        ) -> Arc<dyn novarocks_connector_api::connector::ConnectorCatalogControlFactory> {
             Arc::new(EchoingCatalogFactory { identity })
         }
     }
@@ -1874,7 +1874,7 @@ mod tests {
         identity: novarocks_connector_api::connector::CatalogScopeIdentity,
     }
 
-    impl novarocks_connector_api::connector::ProviderCatalogControlFactory for EchoingCatalogFactory {
+    impl novarocks_connector_api::connector::ConnectorCatalogControlFactory for EchoingCatalogFactory {
         fn materialize(
             &self,
             properties: novarocks_connector_api::connector::NormalizedCatalogProperties,
@@ -1889,12 +1889,12 @@ mod tests {
             use futures::FutureExt;
 
             assert_eq!(
-                properties.as_catalog_properties().provider_id(),
-                self.identity.provider_id(),
+                properties.as_catalog_properties().connector_name(),
+                self.identity.connector_name(),
             );
             assert_eq!(
                 properties.handle().catalog_name(),
-                self.identity.instance_id(),
+                self.identity.catalog_name(),
             );
 
             async move {
@@ -1931,7 +1931,7 @@ mod tests {
             .with_session_property_registry_for_test(Arc::new(
                 novarocks_query::sql::session::registry::SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(
                     novarocks_query::sql::session::registry::EmptyCatalogPropertyDeclarationFactory::new(
-                        novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+                        novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
                     ),
                 )]).unwrap(),
             )),
@@ -1959,8 +1959,8 @@ mod tests {
                 "cp2-cutover",
             ))
             .expect("open coordinator query session");
-        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse("warehouse")
-            .expect("instance ID");
+        let catalog_name =
+            novarocks_connector_types::CatalogName::parse("warehouse").expect("catalog name");
 
         let result = session
             .execute_statement(
@@ -1970,7 +1970,7 @@ mod tests {
             .expect("CREATE CATALOG publishes the development definition");
         settle_governed_completion(result);
         assert!(matches!(
-            products.catalog_application.admit_catalog(&instance_id),
+            products.catalog_application.admit_catalog(&catalog_name),
             CatalogAdmission::Ready(_)
         ));
         session.close();
@@ -2021,7 +2021,7 @@ mod tests {
             .expect("DROP CATALOG retires the development catalog");
         settle_governed_completion(result);
         assert!(matches!(
-            products.catalog_application.admit_catalog(&instance_id),
+            products.catalog_application.admit_catalog(&catalog_name),
             CatalogAdmission::Absent
         ));
         session.close();
@@ -2073,7 +2073,7 @@ mod tests {
             .expect("typed CREATE CATALOG admission");
         settle_governed_completion(created);
         assert!(matches!(
-            products.catalog_application.admit_catalog(&instance_id),
+            products.catalog_application.admit_catalog(&catalog_name),
             CatalogAdmission::Ready(_)
         ));
         session.close();
@@ -2606,13 +2606,13 @@ mod tests {
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::PermissionsExt;
 
-        fn complete_empty_provider_execution_config() -> Result<CoordinatorExecutionConfig> {
+        fn complete_empty_connector_execution_config() -> Result<CoordinatorExecutionConfig> {
             CoordinatorExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).unwrap(),
                 identity_function_catalog(),
                 crate::application::test_constant_policy(),
             )
-            .try_with_empty_provider_read_profile_for_test()
+            .try_with_empty_connector_read_profile_for_test()
             .map_err(anyhow::Error::new)
         }
 
@@ -2709,7 +2709,7 @@ mod tests {
         }
 
         async fn run_unbound_entry_case(rearm: bool) -> Result<()> {
-            let execution_config = complete_empty_provider_execution_config()?;
+            let execution_config = complete_empty_connector_execution_config()?;
             let directory = tempfile::Builder::new()
                 .prefix("g2-real-entry-")
                 .tempdir_in("/tmp")?;
@@ -2951,7 +2951,7 @@ mod tests {
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn real_entry_finite_input_survives_unbound_drain_and_bound_successors() -> Result<()>
         {
-            let execution_config = complete_empty_provider_execution_config()?;
+            let execution_config = complete_empty_connector_execution_config()?;
             let directory = tempfile::Builder::new()
                 .prefix("g2-real-entry-")
                 .tempdir_in("/tmp")?;

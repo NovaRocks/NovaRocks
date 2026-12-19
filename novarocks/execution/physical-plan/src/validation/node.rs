@@ -25,8 +25,8 @@ use novarocks_connector_types::{
 };
 
 use crate::{
-    AggregatePhase, Distribution, ExprKind, Fragment, FrozenCallError, FunctionKind, NodeId,
-    NodeKind, PhysicalNode, ProviderColumnReference, ProviderReadReference, Relation, RootOrdinal,
+    AggregatePhase, ConnectorColumnReference, ConnectorReadReference, Distribution, ExprKind,
+    Fragment, FrozenCallError, FunctionKind, NodeId, NodeKind, PhysicalNode, Relation, RootOrdinal,
     RowMultiplicity, ValueDef, ValueId, ValueOrigin,
 };
 
@@ -127,12 +127,12 @@ pub(crate) fn validate_value(
             }
         }
 
-        ValueOrigin::ProviderField { scan_node, field } => {
+        ValueOrigin::ConnectorField { scan_node, field } => {
             match fragment.nodes().get(scan_node) {
                 Some(node) if matches!(node.kind, NodeKind::Scan { .. }) => {}
                 Some(_) => errors.push(ValidationError::new(
                     &path,
-                    "provider field origin does not reference a scan node",
+                    "connector field origin does not reference a scan node",
                 )),
                 None => errors.push(ValidationError::new(
                     &path,
@@ -412,9 +412,9 @@ pub(crate) fn validate_node_output_closure(
     }
     let exact = match &node.kind {
         NodeKind::Scan {
-            provider_outputs, ..
+            connector_outputs, ..
         } => {
-            validate_scan_output_coverage(node, provider_outputs, path, errors);
+            validate_scan_output_coverage(node, connector_outputs, path, errors);
             None
         }
         NodeKind::Filter { .. }
@@ -554,12 +554,12 @@ pub(crate) fn validate_node_output_closure(
 
 pub(crate) fn validate_scan_output_coverage(
     node: &PhysicalNode,
-    provider_outputs: &[(ProviderColumnReference, ValueId)],
+    connector_outputs: &[(ConnectorColumnReference, ValueId)],
     path: &str,
     errors: &mut ValidationContext,
 ) {
     let expected = ValuePortIndex::new(
-        &provider_outputs
+        &connector_outputs
             .iter()
             .map(|(_, value)| *value)
             .collect::<Vec<_>>(),
@@ -568,7 +568,7 @@ pub(crate) fn validate_scan_output_coverage(
     if actual.occurrences != expected.occurrences {
         errors.push(ValidationError::new(
             path,
-            "scan output port does not exactly cover its provider value occurrences",
+            "scan output port does not exactly cover its connector value occurrences",
         ));
     }
 }
@@ -723,7 +723,7 @@ pub(crate) fn value_origin_allowed(
             ValueOrigin::JoinMark { node: owner },
         ) => *owner == node.id,
 
-        (NodeKind::Scan { .. }, ValueOrigin::ProviderField { scan_node, .. }) => {
+        (NodeKind::Scan { .. }, ValueOrigin::ConnectorField { scan_node, .. }) => {
             *scan_node == node.id
         }
         (
@@ -841,22 +841,22 @@ pub(crate) fn validate_node_semantics(
     match &node.kind {
         NodeKind::Scan {
             relation,
-            provider_outputs,
+            connector_outputs,
             residuals,
             ..
         } => {
             validate_relation(fragment, node, relation, path, errors);
-            if provider_outputs.len() != relation.schema().len() {
+            if connector_outputs.len() != relation.schema().len() {
                 errors.push(ValidationError::new(
                     path,
-                    "provider output mapping does not cover the exact relation schema",
+                    "connector output mapping does not cover the exact relation schema",
                 ));
             }
-            for ((column, value), field) in provider_outputs.iter().zip(relation.schema()) {
+            for ((column, value), field) in connector_outputs.iter().zip(relation.schema()) {
                 if column != &field.column {
                     errors.push(ValidationError::new(
                         path,
-                        "provider output column differs from the relation schema ordinal",
+                        "connector output column differs from the relation schema ordinal",
                     ));
                 }
                 match fragment.values().get(value) {
@@ -864,12 +864,12 @@ pub(crate) fn validate_node_semantics(
                         if definition.ty == field.ty
                             && matches!(
                                 &definition.origin,
-                                ValueOrigin::ProviderField { scan_node, field: origin }
+                                ValueOrigin::ConnectorField { scan_node, field: origin }
                                     if *scan_node == node.id && origin == column
                             ) => {}
                     Some(_) => errors.push(ValidationError::new(
                         path,
-                        "provider output value has inconsistent type or origin",
+                        "connector output value has inconsistent type or origin",
                     )),
                     None => require_value(fragment, *value, path, errors),
                 }
@@ -1584,7 +1584,7 @@ pub(crate) fn validate_node_semantics(
                 if field.provider_name.is_empty() {
                     errors.push(ValidationError::new(
                         path,
-                        "table writer target field has an empty provider name",
+                        "table writer target field has an empty connector name",
                     ));
                 }
                 if !target_tokens.insert(&field.token) {
@@ -1597,7 +1597,7 @@ pub(crate) fn validate_node_semantics(
                     // A field states the type its target accepts, and the
                     // value it reads must have the same complete shape. NULL
                     // differences are row obligations of the constructing
-                    // writer projection, before Provider I/O.
+                    // writer projection, before Connector I/O.
                     Some(value)
                         if !super::write_assignment_projection_matches(
                             &value.ty,
@@ -3447,18 +3447,10 @@ pub(crate) fn validate_scan_predicate_contract(
 }
 
 pub(crate) fn validate_read_reference(
-    reference: &ProviderReadReference,
+    reference: &ConnectorReadReference,
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    let descriptor = reference.binding.descriptor();
-    let catalog = reference.binding.catalog_handle();
-    if &descriptor.instance_id != catalog.catalog_name() {
-        errors.push(ValidationError::new(
-            path,
-            "provider instance and catalog handle identify different bindings",
-        ));
-    }
     validate_encoded_payload(
         Some(reference),
         reference.relation.table(),
@@ -3476,8 +3468,8 @@ pub(crate) fn validate_read_reference(
 }
 
 pub(crate) fn validate_column_reference(
-    relation: Option<&ProviderReadReference>,
-    column: &ProviderColumnReference,
+    relation: Option<&ConnectorReadReference>,
+    column: &ConnectorColumnReference,
     path: &str,
     errors: &mut ValidationContext,
 ) {
@@ -3491,7 +3483,7 @@ pub(crate) fn validate_column_reference(
 }
 
 pub(crate) fn validate_encoded_payload(
-    relation: Option<&ProviderReadReference>,
+    relation: Option<&ConnectorReadReference>,
     payload: &ConnectorEncodedPayload,
     allowed_categories: &[ConnectorCodecCategory],
     path: &str,
@@ -3500,22 +3492,22 @@ pub(crate) fn validate_encoded_payload(
     if payload.payload().is_empty() {
         errors.push(ValidationError::new(
             path,
-            "provider-private payload must be non-empty",
+            "connector-private payload must be non-empty",
         ));
     }
     if !allowed_categories.contains(&payload.header().category()) {
         errors.push(ValidationError::new(
             path,
-            "provider-private payload has the wrong category",
+            "connector-private payload has the wrong category",
         ));
     }
     if let Some(relation) = relation
-        && (payload.header().provider_id() != &relation.binding.descriptor().provider_id
+        && (payload.header().connector_name() != relation.binding.connector_name()
             || payload.header().catalog() != relation.binding.catalog_handle())
     {
         errors.push(ValidationError::new(
             path,
-            "provider-private payload header differs from the exact relation binding",
+            "connector-private payload header differs from the exact relation binding",
         ));
     }
 }

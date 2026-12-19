@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned Parquet field-identity and Iceberg name-mapping helpers.
+//! Connector-owned Parquet field-identity and Iceberg name-mapping helpers.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -37,7 +37,7 @@ use crate::scan_model::{IcebergSchemaDef, IcebergSchemaFieldDef};
 
 /// Convert one frozen Iceberg schema into its bound source carriers.
 /// The decoder checks widths and field identities in this schema before
-/// the provider projects ordinary Fixed bytes into SQL VARBINARY.
+/// the connector projects ordinary Fixed bytes into SQL VARBINARY.
 pub fn sql_read_schema_from_iceberg(
     iceberg_schema: &crate::iceberg::spec::Schema,
 ) -> Result<SchemaRef, String> {
@@ -101,7 +101,7 @@ fn sql_read_field(
     if let Some(label) = logical.metadata_value() {
         metadata.insert(NR_LOGICAL_TYPE_KEY, label);
     }
-    // Clone the actual field, including provider annotations and dictionary
+    // Clone the actual field, including connector annotations and dictionary
     // identity; replace only the carrier already authored by this read owner.
     Ok(field
         .clone()
@@ -210,7 +210,7 @@ fn sql_read_data_type(
 /// Validates and canonically encodes an Iceberg name mapping.
 ///
 /// Name mappings are physical Iceberg schema facts.  Keeping validation and
-/// canonical serialization with the provider prevents catalog mutation and
+/// canonical serialization with the connector prevents catalog mutation and
 /// write planning callers from each accepting a slightly different mapping.
 pub fn canonical_name_mapping(raw: &str) -> Result<String, String> {
     encode_name_mapping(&parse_name_mapping(raw)?)
@@ -324,7 +324,7 @@ pub(crate) fn apply_name_mapping(
     )))
 }
 
-/// Re-annotate a read output schema with the provider-owned field facts carried
+/// Re-annotate a read output schema with the connector-owned field facts carried
 /// by the frozen Iceberg schema: parquet field IDs and each column's
 /// spec-encoded initial default. iceberg-rust's Arrow conversion drops initial
 /// defaults, so without this a data file written before `ADD COLUMN ... DEFAULT`

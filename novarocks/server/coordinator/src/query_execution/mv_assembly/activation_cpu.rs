@@ -18,15 +18,15 @@
 //! Closed pure turns of the original MV write activation.
 //! Actual catalog, statistics and read observations stay in the async driver.
 
-use super::refresh_preparation::io_gate::{contract_error, provider_error};
+use super::refresh_preparation::io_gate::{connector_error, contract_error};
 use crate::mv::domain::application::MvApplicationError;
 use crate::mv::domain::iceberg_refresh::async_preparation::private_aggregate_refresh::{
     AggregateScopedRepairKind, AppendOnlyAggregateKind,
 };
 use crate::query_execution::{
+    connector_read_facts::FrozenConnectorReadAccess,
     mv_write::{PreparedMvWriteAssembly, PreparedMvWriteParts},
     package_freeze::CompiledPackageCarrier,
-    provider_read_facts::FrozenProviderRead,
     write_session::ConnectorWriteSession,
 };
 use novarocks_connector_api::connector::StatisticsRequiredAggregation;
@@ -34,7 +34,7 @@ use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_query::preparation::{CompletedPhysicalPlanCandidate, FinalPlanRuntimeAccess};
 use novarocks_sql::{
     compiler::{
-        ProviderReadFact, ProviderReadNeed, SessionOptimizerSettings, SqlCapturedCatalog,
+        ConnectorReadFact, ConnectorReadNeed, SessionOptimizerSettings, SqlCapturedCatalog,
         SqlCompileControl, SqlCompileError, SqlImvPlanningInput, SqlImvRewriteSnapshotHandle,
     },
     planning::{
@@ -420,9 +420,9 @@ pub(crate) enum MvWriteContinuation {
     Incremental(DmlChangeStreamCompletion),
 }
 
-pub(crate) struct MvWriteProviderNeeds {
+pub(crate) struct MvWriteConnectorNeeds {
     pub(crate) continuation: MvWriteContinuation,
-    pub(crate) needs: Box<[ProviderReadNeed]>,
+    pub(crate) needs: Box<[ConnectorReadNeed]>,
 }
 
 impl MvWriteAnalysis {
@@ -430,7 +430,7 @@ impl MvWriteAnalysis {
         self,
         statistics: &DmlStatisticsSnapshot,
         control: SqlCompileControl,
-    ) -> Result<MvWriteProviderNeeds, SqlCompileError> {
+    ) -> Result<MvWriteConnectorNeeds, SqlCompileError> {
         let (continuation, needs) = match self {
             Self::First(analyzed, required, ordinal) => {
                 let (completion, needs) = begin_final_mv_first_refresh_connector_write_plan(
@@ -465,7 +465,7 @@ impl MvWriteAnalysis {
                 (MvWriteContinuation::Incremental(completion), needs)
             }
         };
-        Ok(MvWriteProviderNeeds {
+        Ok(MvWriteConnectorNeeds {
             continuation,
             needs,
         })
@@ -475,8 +475,8 @@ impl MvWriteAnalysis {
 pub(crate) struct MvWriteFinishInput {
     pub(crate) capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     pub(crate) continuation: Option<MvWriteContinuation>,
-    pub(crate) facts: Option<Vec<ProviderReadFact>>,
-    pub(crate) access: Option<FinalPlanRuntimeAccess<FrozenProviderRead>>,
+    pub(crate) facts: Option<Vec<ConnectorReadFact>>,
+    pub(crate) access: Option<FinalPlanRuntimeAccess<FrozenConnectorReadAccess>>,
     pub(crate) session: Arc<ConnectorWriteSession>,
     pub(crate) carrier: CompiledPackageCarrier,
     pub(crate) options: novarocks_rpc_codec::lifecycle::QueryOptions,
@@ -495,7 +495,7 @@ impl MvWriteFinishInput {
                         handle: self
                             .session
                             .encode_writer_handle_payload(target.handle())
-                            .map_err(provider_error)?,
+                            .map_err(connector_error)?,
                     })
                 })
                 .collect::<Result<Vec<_>, MvApplicationError>>()?,
@@ -504,7 +504,7 @@ impl MvWriteFinishInput {
         let version = crate::query_execution::physical_encoding::mint_plan_version();
         let dop = crate::query_execution::contract::completed_plan_dop_domain(None)
             .map_err(contract_error)?;
-        let reads = novarocks_sql::planning::dml::DmlFinalizedProviderReadSet::try_new(
+        let reads = novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new(
             self.facts.take().expect("original read facts"),
         )
         .map_err(contract_error)?;
@@ -551,7 +551,7 @@ impl MvWriteFinishInput {
                 MvApplicationError::from_compile(compile)
             })?;
         // Encoding and exact mapping checks borrow the original capabilities.
-        // No Provider generation or read Source moves onto the worker stack.
+        // No Connector generation or read Source moves onto the worker stack.
         let access = self.access.as_ref().expect("original MV read access");
         let encoded =
             crate::query_execution::physical_encoding::encode_completed_write_plan_borrowed(
@@ -599,7 +599,7 @@ impl MvWritePreparePublicationInput {
         let change = self
             .session
             .received_mv_row_change(metadata_only, &self.context)
-            .map_err(provider_error)?
+            .map_err(connector_error)?
             .ok_or_else(|| contract_error("MV writer omitted the exact logical row change"))?;
         let change = match (self.admitted.partition_removal(), change) {
             (Some(removal), ConnectorWriteRowChange::Replace(inserted)) => {
@@ -624,7 +624,7 @@ impl MvWritePreparePublicationInput {
             };
         let rows = change
             .apply(self.admitted.previous_logical_rows())
-            .map_err(provider_error)?;
+            .map_err(connector_error)?;
         crate::mv::bind_publication_documents(
             &self.intent,
             self.admitted.as_ref(),
@@ -633,7 +633,7 @@ impl MvWritePreparePublicationInput {
         )?;
         self.session
             .freeze_mv_command_rows(command_rows)
-            .map_err(provider_error)
+            .map_err(connector_error)
     }
 }
 
@@ -654,7 +654,7 @@ pub(crate) enum MvWriteActivationRequest {
 }
 pub(crate) enum MvWriteActivationOutput {
     Analyzed(Box<MvWriteAnalysis>),
-    ProviderNeeds(Box<MvWriteProviderNeeds>),
+    ConnectorNeeds(Box<MvWriteConnectorNeeds>),
     Static(Box<PreparedMvWriteParts>),
     PublicationPrepared,
     Create(Box<super::create_publication::CreatePublicationOutput>),
@@ -721,7 +721,7 @@ impl MvWriteActivationOriginal {
                 .expect("original MV analyzed input")
                 .optimize(statistics, control.clone())
                 .map_err(MvApplicationError::from_compile)
-                .map(|needs| MvWriteActivationOutput::ProviderNeeds(Box::new(needs))),
+                .map(|needs| MvWriteActivationOutput::ConnectorNeeds(Box::new(needs))),
             MvWriteActivationRequest::Finish(input) => input
                 .finish()
                 .map(|parts| MvWriteActivationOutput::Static(Box::new(parts))),

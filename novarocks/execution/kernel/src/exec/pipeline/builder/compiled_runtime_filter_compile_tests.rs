@@ -22,7 +22,7 @@
 //! membership filter: the join's build key produces it and the probe scan's
 //! `v0` consumes it as a blocking scan-source filter. It is authored with the
 //! real physical builders, extracted as a checked package whose cuts number
-//! both endpoints, provider-validated and compiled by local-compiler, then
+//! both endpoints, connector-validated and compiled by local-compiler, then
 //! prepared by the compiled pipeline builder.
 //!
 //! The Task's runtime-filter session is a loopback double: it collects what
@@ -30,8 +30,8 @@
 //! that membership to the scan's subscription.
 
 use novarocks_connector_api::{
-    ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-    PureProviderProgramDefinition,
+    ConnectorReadProgramCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+    PureConnectorProgramDefinition,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroUsize;
@@ -44,7 +44,7 @@ use novarocks_connector_types::ConnectorScalarValue;
 use novarocks_connector_types::*;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{
     BindingRequirement, FilterConsumerActivation, KernelAbiVersion, LocalProgram, ProgramNodeKind,
@@ -95,13 +95,10 @@ fn int64() -> ValueType {
 }
 
 fn binding() -> ConnectorReadBinding {
-    let instance = ConnectorInstanceId::parse("lake").unwrap();
+    let instance = CatalogName::parse("lake").unwrap();
     ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("alpha").unwrap(),
-            instance_id: instance.clone(),
-        },
         CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+        ConnectorName::parse("alpha").unwrap(),
     )
 }
 
@@ -109,7 +106,7 @@ fn payload(category: ConnectorCodecCategory, value: &'static [u8]) -> ConnectorE
     let binding = binding();
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -125,8 +122,8 @@ fn relation_payload() -> ConnectorReadRelationPayload {
     )
 }
 
-fn columns() -> [ProviderColumnReference; 2] {
-    [b"c0" as &'static [u8], b"c1"].map(|bytes| ProviderColumnReference {
+fn columns() -> [ConnectorColumnReference; 2] {
+    [b"c0" as &'static [u8], b"c1"].map(|bytes| ConnectorColumnReference {
         column_payload: payload(ConnectorCodecCategory::ReadColumn, bytes),
     })
 }
@@ -169,7 +166,7 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
         builder
             .add_value(
                 int64(),
-                ValueOrigin::ProviderField {
+                ValueOrigin::ConnectorField {
                     scan_node: SCAN,
                     field,
                 },
@@ -180,9 +177,9 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
         .add_scan(
             SCAN,
             NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(Relation::Data(DataRelation {
-                    read: ProviderReadReference {
+                    read: ConnectorReadReference {
                         binding: binding(),
                         input_version: ExactInputVersion::try_new([9]).unwrap(),
                         relation: relation_payload(),
@@ -199,7 +196,7 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
                     predicate_guarantees: Box::default(),
                     provided_properties: singleton(),
                 })),
-                provider_outputs: columns.iter().cloned().zip(scan).collect(),
+                connector_outputs: columns.iter().cloned().zip(scan).collect(),
                 residuals: Box::default(),
             },
             Box::from(scan),
@@ -477,24 +474,24 @@ impl ConnectorReadProgramCompiler for Port {
         &self,
         input: &FrozenConnectorRead,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<ConnectorError>> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+    ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<ConnectorError>> {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         work.step()?;
         work.finish()?;
         Ok(input.scan().recipe().clone())
     }
 }
 
-fn providers() -> PureProviderProgramCatalog<ConnectorError> {
-    let provider = ConnectorProviderId::parse("alpha").unwrap();
-    PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+fn connectors() -> PureConnectorProgramCatalog<ConnectorError> {
+    let connector = ConnectorName::parse("alpha").unwrap();
+    PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             true,
             false,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             Some(Arc::new(Port)
                 as Arc<
                     dyn ConnectorReadProgramCompiler<Error = ConnectorError>,
@@ -533,7 +530,7 @@ fn compile(dop: usize) -> Arc<LocalProgram> {
     }
     let mut packages = extract_fragment_packages(
         &plan,
-        &BTreeMap::from([(ProviderReadOccurrenceId::new(0), read)]),
+        &BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]),
         &BTreeMap::new(),
         &pruning,
         &admissions,
@@ -541,7 +538,7 @@ fn compile(dop: usize) -> Arc<LocalProgram> {
     )
     .unwrap_or_else(|error| panic!("the runtime-filter package extracts: {error:?}"));
     let package = Arc::new(packages.remove(&FRAGMENT).unwrap());
-    let validated = validate_fragment_providers(package, &providers(), &FixtureControl).unwrap();
+    let validated = validate_fragment_connectors(package, &connectors(), &FixtureControl).unwrap();
     let functions = crate::test_catalogue::random();
     let options = LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(dop).unwrap(),

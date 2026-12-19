@@ -17,10 +17,10 @@
 
 //! The connector-neutral table-maintenance product state machine.
 //!
-//! Provider and query adapters retain opaque sessions and execute their
+//! Connector and query adapters retain opaque sessions and execute their
 //! physical effects.  This module owns the business ordering around those
 //! effects: target conflict rights, cleanup execution, rewrite cohort/commit
-//! transitions, and the interpretation of terminal provider facts.
+//! transitions, and the interpretation of terminal connector facts.
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -35,7 +35,7 @@ use crate::{
     MaintenanceEffectId, MaintenanceTarget,
 };
 
-/// A provider-neutral rewrite intent.  SQL lowering remains outside this crate;
+/// A connector-neutral rewrite intent.  SQL lowering remains outside this crate;
 /// this value is the product's execution decision after lowering.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RewriteIntent {
@@ -49,7 +49,7 @@ pub struct RewritePlanFacts {
     pub input_bytes: u64,
 }
 
-/// Receipt facts proven by the provider. `None` remains unknown, never zero.
+/// Receipt facts proven by the connector. `None` remains unknown, never zero.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RewriteReceiptFacts {
     pub target_snapshot_id: Option<i64>,
@@ -60,7 +60,7 @@ pub struct RewriteReceiptFacts {
     pub output_rows: Option<u64>,
 }
 
-/// Provider commit fact after a rewrite call.
+/// Connector commit fact after a rewrite call.
 /// A local diagnostic or one immutable originating failure, never a reclassification.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RewriteFailure {
@@ -142,7 +142,7 @@ pub enum RewriteAbort {
 pub type MaintenanceFuture<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-/// Opaque provider/session for one product-owned rewrite transition.
+/// Opaque connector/session for one product-owned rewrite transition.
 pub trait DistributedRewriteSession: Send {
     fn plan_facts(&self) -> RewritePlanFacts;
     fn execute_cohort<'a>(
@@ -164,7 +164,7 @@ pub trait DistributedRewriteSession: Send {
 /// One owned-ref fact eligible for the GC first-observation safety window.
 /// The only adapter surface needed by the table-maintenance product.
 ///
-/// Implementations may own provider leases, encoders, and query clients,
+/// Implementations may own connector leases, encoders, and query clients,
 /// but return only typed effect facts. The Product owns activity gates, worker
 /// lifecycle, and commit terminal interpretation.
 pub trait TableMaintenanceEffectPort: Sync {
@@ -177,8 +177,8 @@ pub trait TableMaintenanceEffectPort: Sync {
         request: MaintenanceActionRequest,
     ) -> crate::product::MaintenanceFuture<'a, Result<MaintenanceActionOutcome, TerminalError>>;
     /// Executes one automatic metadata effect using the caller-frozen identity.
-    /// Adapters must report the provider's actual terminal classification.
-    /// Success is `KnownCommitted` only when the provider proves a commit;
+    /// Adapters must report the connector's actual terminal classification.
+    /// Success is `KnownCommitted` only when the connector proves a commit;
     /// an effect-free action is `NoOpWithoutCommit`.
     /// A failure before any effect uses `PreEffectFailed`; a possible
     /// effect must never be represented by that state.
@@ -203,7 +203,7 @@ pub trait TableMaintenanceEffectPort: Sync {
         Result<Box<dyn DistributedRewriteSession + 'a>, String>,
     >;
     /// Plans one automatic distributed rewrite with the caller-frozen identity.
-    /// Any failure after a possible provider call needs its true terminal
+    /// Any failure after a possible connector call needs its true terminal
     /// classification, including `CommitUnknown` when commitment is uncertain.
     fn execute_cleanup<'a>(
         &'a self,
@@ -310,7 +310,7 @@ impl TableMaintenanceProduct {
         let plan = session.plan_facts();
         if plan.noop {
             // An effect-free plan creates no output files or rows. These
-            // counts are known zeros, unlike absent provider commit facts.
+            // counts are known zeros, unlike absent connector commit facts.
             let receipt = RewriteReceiptFacts {
                 output_data_files: Some(0),
                 output_delete_files: Some(0),
@@ -326,7 +326,7 @@ impl TableMaintenanceProduct {
                 return abort_rewrite_terminal(session.as_mut(), error).await;
             }
         }
-        // A plain error cannot prove that a provider commit request was
+        // A plain error cannot prove that a connector commit request was
         // unapplied. Only a typed KnownUncommitted receipt grants that fact.
         match session
             .commit()
@@ -751,13 +751,13 @@ mod tests {
         assert_eq!(id.to_bytes(), [7; 16]);
 
         let port = AutomaticPort {
-            metadata: Err(TerminalError::commit_unknown("provider receipt lost")),
+            metadata: Err(TerminalError::commit_unknown("connector receipt lost")),
             ..AutomaticPort::new()
         };
         let error = product
             .execute_automatic_action(&port, request, id)
             .await
-            .expect_err("provider unknown is terminal");
+            .expect_err("connector unknown is terminal");
         assert_eq!(error.state, MaintenanceJobState::CommitUnknown);
         assert_eq!(port.seen(), vec![id]);
     }
@@ -1019,7 +1019,7 @@ mod tests {
         }
     }
 
-    // Transfer the sentinel's sole strong reference into the provider session.
+    // Transfer the sentinel's sole strong reference into the connector session.
     // A retained result or adapter must not keep attempt-owned content alive.
     struct ReleaseRewritePort {
         content: Mutex<Option<Arc<()>>>,
@@ -1159,7 +1159,7 @@ mod tests {
                 vec!["plan", "cohort", "commit"],
             ),
             (
-                "provider finalization failure",
+                "connector finalization failure",
                 Some(MaintenanceJobState::KnownCommittedFinalizationFailed),
                 vec!["plan", "cohort", "commit"],
             ),
@@ -1206,9 +1206,9 @@ mod tests {
                 abort_fails: name.ends_with("abort failure"),
                 commit: match name {
                     "commit error" => Err("commit reply lost".into()),
-                    "provider finalization failure" => Ok(RewriteCommit::KnownCommitted {
+                    "connector finalization failure" => Ok(RewriteCommit::KnownCommitted {
                         effect: novarocks_coordination_types::ExecutionEffect::External,
-                        finalization_failed: Some("provider finalize failed".into()),
+                        finalization_failed: Some("connector finalize failed".into()),
                     }),
                     "uncommitted" | "uncommitted abort failure" => {
                         Ok(RewriteCommit::KnownUncommitted {

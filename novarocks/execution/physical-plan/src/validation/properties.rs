@@ -1454,7 +1454,7 @@ fn derive_node_output_properties_from(
             {
                 errors.push(ValidationError::new(
                     path,
-                    "scan output requires single-copy provider work ownership",
+                    "scan output requires single-copy connector work ownership",
                 ));
             }
             Some(relation.provided_properties().clone())

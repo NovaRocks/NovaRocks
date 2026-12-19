@@ -166,7 +166,7 @@ fn query_options() -> novarocks::QueryOptions {
         query_max_run_time_ms: Some(300_000),
         enable_profile: true,
         pipeline_dop: 8,
-        node_query_memory_limit_bytes: Some(512 << 20),
+        query_memory_limit_per_node_bytes: Some(512 << 20),
         runtime_filter_scan_wait_time_ms: Some(1500),
         runtime_filter_wait_timeout_ms: Some(3000),
 
@@ -192,7 +192,7 @@ fn query_options() -> novarocks::QueryOptions {
 #[test]
 fn query_memory_request_preserves_presence_on_its_rpc_tag() {
     let query_mem_limit_only = novarocks::QueryOptions {
-        node_query_memory_limit_bytes: Some(0),
+        query_memory_limit_per_node_bytes: Some(0),
         ..Default::default()
     };
     let fields = encoded_field_numbers(&query_mem_limit_only);
@@ -268,7 +268,7 @@ fn create_task_carriers_separate_frozen_plan_from_task_assignment() {
         package: b"opaque package".to_vec().into(),
     };
     let metadata = novarocks::CreationMetadata {
-        participation: None,
+        node_execution: None,
         descriptor: Some(novarocks::TaskDescriptor {
             topology: Some(topology()),
             ..Default::default()
@@ -314,7 +314,7 @@ fn create_task_carriers_separate_frozen_plan_from_task_assignment() {
 
 #[test]
 fn shared_header_and_ordered_receipts_have_independent_presence() {
-    let header = novarocks::ParticipationCreationHeader {
+    let header = novarocks::NodeExecutionCreationHeader {
         envelope: Some(Default::default()),
         ..Default::default()
     };

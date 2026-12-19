@@ -18,7 +18,7 @@
 //! Pure domain facts. Confidential content remains in driver custody.
 use novarocks_execution_types::{
     ContentFingerprint, CredentialDomainId, CredentialEpoch, DomainConflict, DomainProgression,
-    DomainVersion, EdgeOpenVersion, EdgeSendPermission, ExchangeEdgeId, ParticipationDomainReceipt,
+    DomainVersion, EdgeOpenVersion, EdgeSendPermission, ExchangeEdgeId, NodeExecutionDomainReceipt,
     PlanNodeId, PlanNodeSplitReceipt, SplitOffer, SplitSequence, SplitWatermark, TaskDomainReceipt,
     TaskIdentity,
 };
@@ -371,7 +371,7 @@ impl TaskDomains {
     }
     /// Frozen descriptor sets transfer into the actor in constant time. Their
     /// structural decoding, duplicate checks and resource charge precede this
-    /// handoff; no initial metadata traversal is hidden in ParticipationCore.
+    /// handoff; no initial metadata traversal is hidden in NodeExecutionCore.
     pub fn from_frozen_shape(
         split_members: BTreeSet<PlanNodeId>,
         members: BTreeSet<ExchangeEdgeId>,
@@ -535,7 +535,7 @@ impl CredentialState {
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ParticipationDomainInput {
+pub enum NodeExecutionDomainInput {
     Catalog {
         version: DomainVersion,
         fingerprint: ContentFingerprint,
@@ -547,12 +547,12 @@ pub enum ParticipationDomainInput {
     Credential(CredentialInput),
 }
 #[derive(Clone, Debug, Default)]
-pub struct ParticipationDomains {
+pub struct NodeExecutionDomains {
     catalog: ScalarDomain,
     shared_filter: ScalarDomain,
     credential: Option<CredentialState>,
 }
-impl ParticipationDomains {
+impl NodeExecutionDomains {
     pub const fn credential(&self) -> Option<CredentialState> {
         self.credential
     }
@@ -567,17 +567,17 @@ impl ParticipationDomains {
             credential: Some(credential),
         }
     }
-    pub fn classify(&self, input: ParticipationDomainInput) -> DomainProgression {
+    pub fn classify(&self, input: NodeExecutionDomainInput) -> DomainProgression {
         match input {
-            ParticipationDomainInput::Catalog {
+            NodeExecutionDomainInput::Catalog {
                 version,
                 fingerprint,
             } => self.catalog.classify(version, fingerprint),
-            ParticipationDomainInput::Filter {
+            NodeExecutionDomainInput::Filter {
                 version,
                 fingerprint,
             } => self.shared_filter.classify(version, fingerprint),
-            ParticipationDomainInput::Credential(input) => self.credential.map_or(
+            NodeExecutionDomainInput::Credential(input) => self.credential.map_or(
                 DomainProgression::Conflict(DomainConflict::UnknownMember),
                 |current| current.classify(input),
             ),
@@ -585,7 +585,7 @@ impl ParticipationDomains {
     }
     pub fn apply(
         &mut self,
-        input: ParticipationDomainInput,
+        input: NodeExecutionDomainInput,
     ) -> Result<DomainProgression, DomainConflict> {
         let progression = self.classify(input);
         if let DomainProgression::Conflict(c) = progression {
@@ -593,15 +593,15 @@ impl ParticipationDomains {
         }
         if progression == DomainProgression::Apply {
             match input {
-                ParticipationDomainInput::Catalog {
+                NodeExecutionDomainInput::Catalog {
                     version,
                     fingerprint,
                 } => self.catalog = self.catalog.apply(version, fingerprint),
-                ParticipationDomainInput::Filter {
+                NodeExecutionDomainInput::Filter {
                     version,
                     fingerprint,
                 } => self.shared_filter = self.shared_filter.apply(version, fingerprint),
-                ParticipationDomainInput::Credential(input) => {
+                NodeExecutionDomainInput::Credential(input) => {
                     self.credential = Some(CredentialState {
                         credential_domain_id: input.credential_domain_id,
                         epoch: input.epoch,
@@ -614,23 +614,23 @@ impl ParticipationDomains {
     }
     pub fn receipt(
         &self,
-        input: ParticipationDomainInput,
+        input: NodeExecutionDomainInput,
         progression: DomainProgression,
-    ) -> ParticipationDomainReceipt {
+    ) -> NodeExecutionDomainReceipt {
         match input {
-            ParticipationDomainInput::Catalog { .. } => {
-                ParticipationDomainReceipt::CatalogBinding {
+            NodeExecutionDomainInput::Catalog { .. } => {
+                NodeExecutionDomainReceipt::CatalogBinding {
                     accepted_version: self.catalog.accepted_version(),
                     progression,
                 }
             }
-            ParticipationDomainInput::Filter { .. } => {
-                ParticipationDomainReceipt::SharedDynamicFilter {
+            NodeExecutionDomainInput::Filter { .. } => {
+                NodeExecutionDomainReceipt::SharedDynamicFilter {
                     accepted_version: self.shared_filter.accepted_version(),
                     progression,
                 }
             }
-            ParticipationDomainInput::Credential(input) => ParticipationDomainReceipt::Credential {
+            NodeExecutionDomainInput::Credential(input) => NodeExecutionDomainReceipt::Credential {
                 credential_domain_id: input.credential_domain_id,
                 accepted_epoch: self.credential.map_or(input.epoch, |c| c.epoch),
                 progression,

@@ -25,7 +25,7 @@ mod view;
 
 use crate::{
     rpc::transport::MemoryInfoError,
-    topology::{ClusterWorkerService, MemoryMember},
+    topology::{CoordinatorNodeManager, MemoryMember},
 };
 pub(crate) use manager::{Manager, Subscription};
 use novarocks_cluster_types::WorkerProcessId;
@@ -68,7 +68,7 @@ struct Round<'a> {
     stopped: &'a tokio::sync::watch::Receiver<bool>,
     registry: &'a OriginalRegistry,
     limits: ClusterMemoryLimits,
-    topology: &'a ClusterWorkerService,
+    topology: &'a CoordinatorNodeManager,
     members: &'a BTreeMap<WorkerProcessId, MemoryMember>,
     telemetry: &'a mut Telemetry,
 }
@@ -123,7 +123,7 @@ impl Arbitration {
 
     fn run(
         &mut self,
-        topology: &ClusterWorkerService,
+        topology: &CoordinatorNodeManager,
         members: &BTreeMap<WorkerProcessId, MemoryMember>,
         view: &ClusterMemoryView,
         fresh: &BTreeSet<WorkerProcessId>,

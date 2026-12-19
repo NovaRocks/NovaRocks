@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! DELETE retains the original typed statement and signed Provider facts.
+//! DELETE retains the original typed statement and signed Connector facts.
 
 use super::write_action::{self, WriteCompletion, WriteStatementFamily, WriteStatementStart};
 use super::*;
@@ -84,7 +84,7 @@ fn completion_for_statement(statement: &OwnedDeleteStatement) -> WriteCompletion
 struct PreparationInput {
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
     statement: OwnedDeleteStatement,
-    target: crate::catalog_application::resolver::TargetBackend,
+    target: crate::catalog_application::resolver::ResolvedTableTarget,
     reference: String,
     context: ConnectorRequestContext,
     execution: novarocks_query::admitted_query_context::QueryExecutionContext,
@@ -128,12 +128,12 @@ pub(crate) fn prepare(
         }
     };
     let stack = kernel
-        .typed_connector_control()
+        .connector_control_host()
         .acquire_exact_write_stack(planning_pin.control_runtime_id())
         .map_err(|e| e.to_string())?;
     let profile = stack.session().io_profile().map_err(|e| e.to_string())?;
     drop(stack);
-    // Use the existing Provider profile for this source metadata backing.
+    // Use the existing Connector profile for this source metadata backing.
     // Retained payload and Root admission keep their original owners.
     let source_bytes = profile.geometry().metadata_bytes().get();
     let io =
@@ -173,7 +173,7 @@ pub(crate) fn prepare(
 fn prepare_row(
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
     input: DeleteStatementInput,
-    target: crate::catalog_application::resolver::TargetBackend,
+    target: crate::catalog_application::resolver::ResolvedTableTarget,
     reference: String,
     planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     io: Arc<MetadataIoAdmission>,

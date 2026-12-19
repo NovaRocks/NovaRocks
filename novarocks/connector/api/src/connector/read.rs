@@ -29,8 +29,8 @@ use bytes::Bytes;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ConnectorError, ConnectorErrorKind, ConnectorPredicateDisposition, ConnectorProviderBindingKey,
-    ConnectorRequestContext, ConnectorScanHandle, ConnectorSplit, ConnectorStaticPredicate,
+    ConnectorError, ConnectorErrorKind, ConnectorPredicateDisposition, ConnectorRequestContext,
+    ConnectorScanHandle, ConnectorSplit, ConnectorStaticPredicate, LocalConnectorBindingKey,
     SharedConnectorReadSession,
 };
 
@@ -40,7 +40,7 @@ const CHANGE_PARTITION_FIELD_BYTES: usize = 24;
 
 #[derive(Clone, Debug)]
 pub struct ConnectorScan {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     selection: ConnectorScanSelection,
     admission: ConnectorScanAdmission,
     handle: ConnectorScanHandle,
@@ -54,7 +54,7 @@ pub struct ConnectorScan {
 
 impl ConnectorScan {
     pub fn try_new_snapshot(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         selector: ConnectorReadSelector,
         handle: ConnectorScanHandle,
         output_schema: SchemaRef,
@@ -71,14 +71,14 @@ impl ConnectorScan {
     }
 
     fn try_new(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         selection: ConnectorScanSelection,
         admission: ConnectorScanAdmission,
         handle: ConnectorScanHandle,
         output_schema: SchemaRef,
         predicate_dispositions: Vec<ConnectorPredicateDisposition>,
     ) -> Result<Self, ConnectorError> {
-        if handle.owner() != &owner.instance_id {
+        if handle.owner() != &owner.catalog_name {
             return Err(invalid(
                 "connector scan handle owner does not match the exact control generation",
             ));
@@ -104,7 +104,7 @@ impl ConnectorScan {
 
     pub fn validate(
         &self,
-        expected_owner: &ConnectorProviderBindingKey,
+        expected_owner: &LocalConnectorBindingKey,
         expected_selection: ConnectorScanSelection,
     ) -> Result<(), ConnectorError> {
         if &self.owner != expected_owner {
@@ -117,7 +117,7 @@ impl ConnectorScan {
                 "connector scan selection does not match the expected read",
             ));
         }
-        if self.handle.owner() != &self.owner.instance_id {
+        if self.handle.owner() != &self.owner.catalog_name {
             return Err(corrupt("connector scan handle owner changed after sealing"));
         }
         let selection_digest = connector_scan_selection_digest(self.selection);
@@ -139,7 +139,7 @@ impl ConnectorScan {
         Ok(())
     }
 
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
 
@@ -164,7 +164,7 @@ impl ConnectorScan {
     }
 }
 
-/// Provider facts about one exact source window, frozen before projection.
+/// Connector facts about one exact source window, frozen before projection.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorChangeWindowFacts {
     NotIncremental(ConnectorChangeWindowNotIncrementalReason),
@@ -562,14 +562,14 @@ fn hash_bytes(digest: &mut Sha256, bytes: &[u8]) {
 }
 
 fn connector_scan_seal_digest(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     selection_digest: [u8; 32],
     handle_digest: [u8; 32],
     admission_digest: [u8; 32],
 ) -> [u8; 32] {
     let mut digest = Sha256::new();
     digest.update(b"novarocks.connector.scan.seal.v1\0");
-    hash_bytes(&mut digest, owner.instance_id.as_str().as_bytes());
+    hash_bytes(&mut digest, owner.catalog_name.as_str().as_bytes());
     digest.update(owner.incarnation.to_bytes());
     digest.update(selection_digest);
     digest.update(handle_digest);
@@ -585,9 +585,9 @@ fn corrupt(message: impl Into<String>) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::CorruptData, message)
 }
 
-/// SQL-owned intent for a provider-neutral read. Providers may use this to
+/// SQL-owned intent for a connector-neutral read. Connectors may use this to
 /// reject read handles that are valid for ordinary scans but unsafe for a
-/// specialized consumer, without exposing provider payloads to Core.
+/// specialized consumer, without exposing connector payloads to Core.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ConnectorReadPurpose {
     #[default]
@@ -671,17 +671,17 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::connector::{ConnectorInstanceId, ProviderBindingEpoch};
+    use crate::connector::{CatalogName, LocalConnectorBindingEpoch};
 
-    fn owner() -> ConnectorProviderBindingKey {
-        ConnectorProviderBindingKey {
-            instance_id: ConnectorInstanceId::parse("iceberg.test").expect("instance ID"),
-            incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+    fn owner() -> LocalConnectorBindingKey {
+        LocalConnectorBindingKey {
+            catalog_name: CatalogName::parse("iceberg.test").expect("catalog name"),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
         }
     }
 
-    fn handle(owner: &ConnectorProviderBindingKey, payload: &'static [u8]) -> ConnectorScanHandle {
-        ConnectorScanHandle::try_new(owner.instance_id.clone(), Bytes::from_static(payload))
+    fn handle(owner: &LocalConnectorBindingKey, payload: &'static [u8]) -> ConnectorScanHandle {
+        ConnectorScanHandle::try_new(owner.catalog_name.clone(), Bytes::from_static(payload))
             .expect("scan handle")
     }
 

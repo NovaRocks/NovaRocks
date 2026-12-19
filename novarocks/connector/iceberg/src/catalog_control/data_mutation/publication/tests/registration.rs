@@ -19,7 +19,7 @@ mod rest;
 
 use super::*;
 use crate::catalog_control::add_files::tests::fixtures::SourceHttpFixture;
-use crate::catalog_control::data_mutation::tests::exact_provider_with_table;
+use crate::catalog_control::data_mutation::tests::exact_connector_with_table;
 use crate::iceberg::spec::{
     DataFile, FormatVersion, NestedField, PrimitiveType, TableProperties, Type,
 };
@@ -92,12 +92,12 @@ fn context(stop: &ConnectorStopOwner) -> ConnectorRequestContext {
     .unwrap()
 }
 
-fn read_table(provider: &IcebergMetadata) -> crate::iceberg::table::Table {
-    provider
+fn read_table(connector: &IcebergMetadata) -> crate::iceberg::table::Table {
+    connector
         .runtime()
         .control_state()
         .invalidate_table_cache("db", "t");
-    provider
+    connector
         .runtime()
         .load_table_for_request("db", "t", &table_context())
         .unwrap()
@@ -106,16 +106,16 @@ fn read_table(provider: &IcebergMetadata) -> crate::iceberg::table::Table {
 
 fn request(
     adapter: &IcebergDataMutationAdapter,
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     location: impl Into<Arc<str>>,
     context: ConnectorRequestContext,
     budget: &Arc<Budget>,
 ) -> ConnectorDataMutationExecuteRequest {
-    let table = provider
+    let table = connector
         .load_table(
             ConnectorTableRequest {
                 table: ConnectorTableIdentity {
-                    instance_id: provider.descriptor().instance_id.clone(),
+                    catalog_name: connector.descriptor().catalog_name.clone(),
                     namespace: "db".into(),
                     table: "t".into(),
                 },
@@ -181,14 +181,14 @@ fn external_file(
 }
 
 fn execute(
-    provider: &Arc<IcebergMetadata>,
+    connector: &Arc<IcebergMetadata>,
     location: impl Into<Arc<str>>,
     budget: &Arc<Budget>,
 ) -> ExternalMutationOutcome<ConnectorDataMutationReceipt> {
-    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(provider)).unwrap();
+    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(connector)).unwrap();
     let req = request(
         &adapter,
-        provider,
+        connector,
         location,
         context(&ConnectorStopOwner::new()),
         budget,
@@ -267,7 +267,7 @@ fn live_files(
 #[test]
 fn registration_publishes_real_footer_metrics_and_preserves_external_data() {
     for version in [FormatVersion::V1, FormatVersion::V2] {
-        let (runtime, _warehouse, provider) = exact_provider_with_table(
+        let (runtime, _warehouse, connector) = exact_connector_with_table(
             version,
             NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
             vec![],
@@ -284,13 +284,13 @@ fn registration_publishes_real_footer_metrics_and_preserves_external_data() {
         let location = format!("file://{}", file.display());
         let budget = Budget::new(8 * 1024 * 1024);
         assert_committed(
-            execute(&provider, location.clone(), &budget),
+            execute(&connector, location.clone(), &budget),
             1,
             3,
             original.len() as u64,
         );
         assert_eq!(budget.held.load(Ordering::SeqCst), 0);
-        let table = read_table(&provider);
+        let table = read_table(&connector);
         assert_eq!(table.metadata().format_version(), version);
         let [registered]: [DataFile; 1] = live_files(&runtime, &table).try_into().unwrap();
         assert_eq!(registered.file_path(), location);
@@ -306,14 +306,14 @@ fn registration_publishes_real_footer_metrics_and_preserves_external_data() {
         );
         assert_eq!(registered.record_count(), 3);
         assert_failure(
-            execute(&provider, location.clone(), &budget),
+            execute(&connector, location.clone(), &budget),
             connector_reason::ICEBERG_COMMIT_ERROR,
             &format!("Failed to add files: File already exists: {location}"),
         );
         assert_eq!(budget.held.load(Ordering::SeqCst), 0);
         assert_eq!(std::fs::read(&file).unwrap(), original);
         assert_eq!(
-            read_table(&provider).metadata().current_snapshot_id(),
+            read_table(&connector).metadata().current_snapshot_id(),
             table.metadata().current_snapshot_id()
         );
     }
@@ -339,15 +339,15 @@ fn registration_rejects_missing_parquet_field_ids_before_rest_commit() {
                 )
             })
             .collect();
-        let (_runtime, warehouse, provider) = exact_provider_with_table(
+        let (_runtime, warehouse, connector) = exact_connector_with_table(
             FormatVersion::V2,
             NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
             properties,
             None,
         );
-        let before = read_table(&provider);
+        let before = read_table(&connector);
         let budget = Budget::new(8 * 1024 * 1024);
-        let result = execute(&provider, format!("file://{}", source.display()), &budget);
+        let result = execute(&connector, format!("file://{}", source.display()), &budget);
         let ExternalMutationOutcome::KnownUncommitted {
             failure,
             cleanup: ExternalMutationFinalization::Complete,
@@ -364,7 +364,7 @@ fn registration_rejects_missing_parquet_field_ids_before_rest_commit() {
                 .requests_to("POST", "/v1/namespaces/db/tables/t")
                 .is_empty()
         );
-        let after = read_table(&provider);
+        let after = read_table(&connector);
         assert_eq!(after.metadata_location(), before.metadata_location());
         assert_eq!(after.metadata(), before.metadata());
         assert_eq!(std::fs::read(&source).unwrap(), original);
@@ -374,7 +374,7 @@ fn registration_rejects_missing_parquet_field_ids_before_rest_commit() {
 
 #[test]
 fn registration_accepts_an_empty_source_through_rest() {
-    let (runtime, _warehouse, provider) = exact_provider_with_table(
+    let (runtime, _warehouse, connector) = exact_connector_with_table(
         FormatVersion::V2,
         NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
         vec![],
@@ -384,7 +384,7 @@ fn registration_accepts_an_empty_source_through_rest() {
     let budget = Budget::new(8 * 1024 * 1024);
     assert_committed(
         execute(
-            &provider,
+            &connector,
             format!("file://{}", dir.path().display()),
             &budget,
         ),
@@ -392,7 +392,7 @@ fn registration_accepts_an_empty_source_through_rest() {
         0,
         0,
     );
-    let empty = read_table(&provider);
+    let empty = read_table(&connector);
     assert!(live_files(&runtime, &empty).is_empty());
     let property = TableProperties::PROPERTY_DEFAULT_NAME_MAPPING;
     assert!(!empty.metadata().properties().contains_key(property));
@@ -402,7 +402,7 @@ fn registration_accepts_an_empty_source_through_rest() {
 
 #[test]
 fn bad_footer_precedes_required_column_and_budget_refuses_without_publication() {
-    let (_runtime, _warehouse, provider) = exact_provider_with_table(
+    let (_runtime, _warehouse, connector) = exact_connector_with_table(
         FormatVersion::V2,
         NestedField::required(1, "value", Type::Primitive(PrimitiveType::Long)),
         vec![],
@@ -420,7 +420,7 @@ fn bad_footer_precedes_required_column_and_budget_refuses_without_publication() 
     let generous = Budget::new(8 * 1024 * 1024);
     assert_failure(
         execute(
-            &provider,
+            &connector,
             format!("file://{}", dir.path().display()),
             &generous,
         ),
@@ -432,7 +432,7 @@ fn bad_footer_precedes_required_column_and_budget_refuses_without_publication() 
     );
     assert_failure(
         execute(
-            &provider,
+            &connector,
             format!("file://{}", nullable.display()),
             &generous,
         ),
@@ -442,14 +442,14 @@ fn bad_footer_precedes_required_column_and_budget_refuses_without_publication() 
     assert_eq!(generous.held.load(Ordering::SeqCst), 0);
 
     let tight = Budget::new(1);
-    let outcome = execute(&provider, format!("file://{}", nullable.display()), &tight);
+    let outcome = execute(&connector, format!("file://{}", nullable.display()), &tight);
     assert!(
         matches!(outcome, ExternalMutationOutcome::KnownUncommitted { failure, .. }
         if failure.kind() == ConnectorMutationFailureKind::ResourceExhausted)
     );
     assert_eq!(tight.held.load(Ordering::SeqCst), 0);
     assert!(
-        read_table(&provider)
+        read_table(&connector)
             .metadata()
             .current_snapshot()
             .is_none()
@@ -469,7 +469,7 @@ fn large_footer_properties() -> WriterProperties {
 
 #[test]
 fn registration_accepts_more_than_the_retired_file_and_footer_extents() {
-    let (runtime, _warehouse, provider) = exact_provider_with_table(
+    let (runtime, _warehouse, connector) = exact_connector_with_table(
         FormatVersion::V2,
         NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
         vec![],
@@ -500,13 +500,13 @@ fn registration_accepts_more_than_the_retired_file_and_footer_extents() {
         4097 * std::fs::metadata(small).unwrap().len() + 8 * std::fs::metadata(big).unwrap().len();
     let budget = Budget::new(64 * 1024 * 1024);
     assert_committed(
-        execute(&provider, format!("file://{}", source.display()), &budget),
+        execute(&connector, format!("file://{}", source.display()), &budget),
         4105,
         4105,
         bytes,
     );
     assert_eq!(budget.held.load(Ordering::SeqCst), 0);
-    assert_eq!(live_files(&runtime, &read_table(&provider)).len(), 4105);
+    assert_eq!(live_files(&runtime, &read_table(&connector)).len(), 4105);
     assert_eq!(std::fs::read_dir(source).unwrap().count(), 4105);
 }
 
@@ -516,13 +516,13 @@ fn cancellation_during_source_stat_keeps_the_original_until_actual_exit() {
     let local = write_external_parquet(dir.path(), vec![7, 8]);
     let source = SourceHttpFixture::new(std::fs::read(local).unwrap());
     let target = rest::RestTarget::with_s3(source.config());
-    let provider = Arc::clone(&target.provider);
-    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&provider)).unwrap();
+    let connector = Arc::clone(&target.connector);
+    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&connector)).unwrap();
     let stop = ConnectorStopOwner::new();
     let budget = Budget::new(8 * 1024 * 1024);
     let req = request(
         &adapter,
-        &provider,
+        &connector,
         "s3://source-bucket/incoming/a.parquet",
         context(&stop),
         &budget,
@@ -558,7 +558,7 @@ fn cancellation_during_source_stat_keeps_the_original_until_actual_exit() {
     assert!(requests.iter().all(|request| request.range.is_none()));
     assert_eq!(budget.held.load(Ordering::SeqCst), 0);
     assert!(
-        read_table(&provider)
+        read_table(&connector)
             .metadata()
             .current_snapshot()
             .is_none()
@@ -567,20 +567,20 @@ fn cancellation_during_source_stat_keeps_the_original_until_actual_exit() {
 
 #[test]
 fn registration_uses_the_planned_version_gate_during_a_concurrent_upgrade() {
-    let (runtime, warehouse, provider) = exact_provider_with_empty_table();
+    let (runtime, warehouse, connector) = exact_connector_with_empty_table();
     let dir = tempfile::tempdir().unwrap();
     let input = write_external_parquet(dir.path(), vec![1, 3]);
-    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&provider)).unwrap();
+    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&connector)).unwrap();
     let budget = Budget::new(8 * 1024 * 1024);
     let source = format!("file://{}", input.display());
     let req = request(
         &adapter,
-        &provider,
+        &connector,
         source,
         context(&ConnectorStopOwner::new()),
         &budget,
     );
-    let table = read_table(&provider);
+    let table = read_table(&connector);
     runtime.block_on(async {
         let endpoint = format!("{}/v1/namespaces/db/tables/t", warehouse.uri());
         let request = crate::rest_protocol::wire::CommitTableRequest {
@@ -618,7 +618,7 @@ fn registration_uses_the_planned_version_gate_during_a_concurrent_upgrade() {
         2,
         std::fs::metadata(input).unwrap().len(),
     );
-    let updated = read_table(&provider);
+    let updated = read_table(&connector);
     assert_eq!(updated.metadata().format_version(), FormatVersion::V3);
     assert_eq!(live_files(&runtime, &updated)[0].record_count(), 2);
     assert_eq!(budget.held.load(Ordering::SeqCst), 0);
@@ -673,13 +673,13 @@ fn run_footer_stop(use_deadline: bool) {
         permit_exit: Mutex::new(Some(permit)),
     });
     let target = rest::RestTarget::with_s3_spawner(source.config(), spawner);
-    let provider = Arc::clone(&target.provider);
-    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&provider)).unwrap();
+    let connector = Arc::clone(&target.connector);
+    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&connector)).unwrap();
     let budget = Budget::new(8 * 1024 * 1024);
     let owner = ConnectorStopOwner::new();
     let mut req = request(
         &adapter,
-        &provider,
+        &connector,
         source.source(),
         context(&owner),
         &budget,
@@ -735,7 +735,7 @@ fn run_footer_stop(use_deadline: bool) {
     assert_eq!(budget.held.load(Ordering::SeqCst), 0);
     assert_eq!(source.bytes(), std::fs::read(&original).unwrap());
     assert!(
-        read_table(&provider)
+        read_table(&connector)
             .metadata()
             .current_snapshot()
             .is_none()
@@ -744,19 +744,19 @@ fn run_footer_stop(use_deadline: bool) {
 
 #[test]
 fn registration_refuses_a_rebound_table_before_list_or_footer_admission() {
-    let (_runtime, _warehouse, provider) = exact_provider_with_empty_table();
-    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&provider)).unwrap();
+    let (_runtime, _warehouse, connector) = exact_connector_with_empty_table();
+    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&connector)).unwrap();
     let budget = Budget::new(8 * 1024 * 1024);
     let dir = tempfile::tempdir().unwrap();
     let missing = format!("file://{}/absent", dir.path().display());
     let req = request(
         &adapter,
-        &provider,
+        &connector,
         missing,
         context(&ConnectorStopOwner::new()),
         &budget,
     );
-    let original = read_table(&provider);
+    let original = read_table(&connector);
     let replacement = original
         .metadata()
         .clone()
@@ -771,13 +771,13 @@ fn registration_refuses_a_rebound_table_before_list_or_footer_admission() {
         serde_json::to_vec(&replacement).unwrap(),
     )
     .unwrap();
-    assert_eq!(read_table(&provider).metadata().uuid(), replacement.uuid());
+    assert_eq!(read_table(&connector).metadata().uuid(), replacement.uuid());
     assert_failure(
         adapter.execute(req).unwrap(),
         connector_reason::ICEBERG_COMMIT_ERROR,
         "Failed to add files: Target table was replaced",
     );
-    let current = read_table(&provider);
+    let current = read_table(&connector);
     assert_eq!(current.metadata().uuid(), replacement.uuid());
     assert!(current.metadata().current_snapshot().is_none());
     assert_eq!(budget.held.load(Ordering::SeqCst), 0);
@@ -787,7 +787,7 @@ fn registration_refuses_a_rebound_table_before_list_or_footer_admission() {
 fn a_known_leaf_id_outside_its_bound_ancestry_does_not_produce_pruning_metrics() {
     use arrow::array::StructArray;
     use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
-    let (runtime, _warehouse, provider) = exact_provider_with_empty_table();
+    let (runtime, _warehouse, connector) = exact_connector_with_empty_table();
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("unbound-nested.parquet");
     let child = Arc::new(
@@ -817,12 +817,12 @@ fn a_known_leaf_id_outside_its_bound_ancestry_does_not_produce_pruning_metrics()
 
     let budget = Budget::new(8 * 1024 * 1024);
     assert_committed(
-        execute(&provider, format!("file://{}", file.display()), &budget),
+        execute(&connector, format!("file://{}", file.display()), &budget),
         1,
         2,
         std::fs::metadata(&file).unwrap().len(),
     );
-    let files = live_files(&runtime, &read_table(&provider));
+    let files = live_files(&runtime, &read_table(&connector));
     assert!(!files[0].null_value_counts().contains_key(&1));
     assert!(!files[0].lower_bounds().contains_key(&1));
     assert!(!files[0].upper_bounds().contains_key(&1));

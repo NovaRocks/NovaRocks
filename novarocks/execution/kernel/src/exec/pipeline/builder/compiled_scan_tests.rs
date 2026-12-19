@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A compiled provider Scan runs from its Task's bound scan operation: one
+//! A compiled connector Scan runs from its Task's bound scan operation: one
 //! driver polls the scan stream, the residual is a compiled filter over the
 //! scan's own output, and the projection publishes SQL names. Results are
 //! compared with an oracle computed from the scripted rows.

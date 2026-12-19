@@ -20,8 +20,8 @@ use crate::physical_connector_payload_v2::{
     ConnectorPayloadProjectionLimits, decode_connector_payloads, encode_connector_payloads,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName,
 };
 use novarocks_scalar_types::PureCompileControl;
 use std::sync::Mutex;
@@ -76,9 +76,9 @@ fn limits() -> ValueOriginProjectionLimits {
 fn payload(category: ConnectorCodecCategory, bytes: &[u8]) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("catalog_a").unwrap(),
+                CatalogName::try_from_canonical("catalog_a").unwrap(),
                 CatalogVersion::from_bytes([3; 32]),
             ),
             category,
@@ -86,24 +86,24 @@ fn payload(category: ConnectorCodecCategory, bytes: &[u8]) -> ConnectorEncodedPa
         bytes.to_vec().into(),
     )
 }
-fn provider(category: ConnectorCodecCategory, bytes: &[u8]) -> physical::ValueOrigin {
-    physical::ValueOrigin::ProviderField {
+fn connector(category: ConnectorCodecCategory, bytes: &[u8]) -> physical::ValueOrigin {
+    physical::ValueOrigin::ConnectorField {
         scan_node: physical::NodeId::new(0),
-        field: physical::ProviderColumnReference {
+        field: physical::ConnectorColumnReference {
             column_payload: payload(category, bytes),
         },
     }
 }
 fn original(origin: &physical::ValueOrigin) -> &ConnectorEncodedPayload {
     match origin {
-        physical::ValueOrigin::ProviderField { field, .. } => &field.column_payload,
-        _ => panic!("fixture is not ProviderField"),
+        physical::ValueOrigin::ConnectorField { field, .. } => &field.column_payload,
+        _ => panic!("fixture is not ConnectorField"),
     }
 }
 fn wrap(kind: wire::value_origin::Kind) -> wire::ValueOrigin {
     wire::ValueOrigin { kind: Some(kind) }
 }
-fn nonprovider_cases() -> Vec<(physical::ValueOrigin, wire::ValueOrigin)> {
+fn nonconnector_cases() -> Vec<(physical::ValueOrigin, wire::ValueOrigin)> {
     vec![
         (
             physical::ValueOrigin::JoinMark {
@@ -275,7 +275,7 @@ fn value_origin_complete_nine_variants_have_independent_wire_and_typed_receiving
     let control = Control::default();
     let empty = encode_connector_payloads(&[], 0, ns_limits(), &control).unwrap();
     let received_empty = decode_connector_payloads(&[], 0, ns_limits(), &control).unwrap();
-    for (source, expected) in nonprovider_cases() {
+    for (source, expected) in nonconnector_cases() {
         let (wire, encoded_facts) = encode_value_origin(&source, &empty, SOURCE, limits()).unwrap();
         assert_eq!(wire, expected);
         let (decoded, decoded_facts) =
@@ -285,12 +285,12 @@ fn value_origin_complete_nine_variants_have_independent_wire_and_typed_receiving
         assert_eq!(encoded_facts.allocation_requests_upper_bound, 0);
         assert_eq!(decoded_facts.allocation_requests_upper_bound, 0);
     }
-    let source = provider(ConnectorCodecCategory::ReadColumn, &[255, 0, 17]);
+    let source = connector(ConnectorCodecCategory::ReadColumn, &[255, 0, 17]);
     let inputs = [(u32::MAX, original(&source))];
     let namespace =
         encode_connector_payloads(&inputs, NAMESPACE_SOURCE, ns_limits(), &control).unwrap();
-    let expected = wrap(wire::value_origin::Kind::ProviderField(
-        wire::ProviderFieldOrigin {
+    let expected = wrap(wire::value_origin::Kind::ConnectorField(
+        wire::ConnectorFieldOrigin {
             scan_node_id: Some(0),
             column_payload_id: Some(u32::MAX),
         },
@@ -313,8 +313,16 @@ fn value_origin_complete_nine_variants_have_independent_wire_and_typed_receiving
         namespace_payload.payload().as_ptr()
     );
     assert_eq!(
-        original(&decoded).header().provider_id().as_str().as_ptr(),
-        namespace_payload.header().provider_id().as_str().as_ptr()
+        original(&decoded)
+            .header()
+            .connector_name()
+            .as_str()
+            .as_ptr(),
+        namespace_payload
+            .header()
+            .connector_name()
+            .as_str()
+            .as_ptr()
     );
 }
 #[test]
@@ -408,9 +416,9 @@ fn value_origin_all_four_aggregate_phases_and_seven_writer_kinds_are_exact() {
     }
 }
 #[test]
-fn value_origin_provider_encoding_requires_exact_unique_original_owner_not_equal_payload_or_first_alias()
+fn value_origin_connector_encoding_requires_exact_unique_original_owner_not_equal_payload_or_first_alias()
  {
-    let source = provider(ConnectorCodecCategory::ReadColumn, &[9]);
+    let source = connector(ConnectorCodecCategory::ReadColumn, &[9]);
     let equal_other_owner = original(&source).clone();
     assert_eq!(&equal_other_owner, original(&source));
     let control = Control::default();
@@ -434,7 +442,7 @@ fn value_origin_provider_encoding_requires_exact_unique_original_owner_not_equal
     ));
     // Neutral purpose is preserved, not authenticated or retagged by origin
     // projection. The mandatory Fragment owner rejects an invalid read purpose.
-    let source = provider(ConnectorCodecCategory::WriteHandle, &[]);
+    let source = connector(ConnectorCodecCategory::WriteHandle, &[]);
     let inputs = [(0, original(&source))];
     let namespace =
         encode_connector_payloads(&inputs, NAMESPACE_SOURCE, ns_limits(), &control).unwrap();
@@ -461,20 +469,20 @@ fn value_origin_every_required_reference_kind_phase_and_writer_enum_refuses_with
     let namespace = decode_connector_payloads(&[], 0, ns_limits(), &control).unwrap();
     let mut invalids = vec![
         wire::ValueOrigin { kind: None },
-        wrap(wire::value_origin::Kind::ProviderField(
-            wire::ProviderFieldOrigin {
+        wrap(wire::value_origin::Kind::ConnectorField(
+            wire::ConnectorFieldOrigin {
                 scan_node_id: None,
                 column_payload_id: Some(0),
             },
         )),
-        wrap(wire::value_origin::Kind::ProviderField(
-            wire::ProviderFieldOrigin {
+        wrap(wire::value_origin::Kind::ConnectorField(
+            wire::ConnectorFieldOrigin {
                 scan_node_id: Some(0),
                 column_payload_id: None,
             },
         )),
-        wrap(wire::value_origin::Kind::ProviderField(
-            wire::ProviderFieldOrigin {
+        wrap(wire::value_origin::Kind::ConnectorField(
+            wire::ConnectorFieldOrigin {
                 scan_node_id: Some(0),
                 column_payload_id: Some(u32::MAX),
             },
@@ -597,9 +605,9 @@ fn exact(facts: ValueOriginProjectionFacts) -> ValueOriginProjectionLimits {
     }
 }
 #[test]
-fn value_origin_all_request_work_and_source_limits_precede_clone_and_cover_empty_nonprovider() {
+fn value_origin_all_request_work_and_source_limits_precede_clone_and_cover_empty_nonconnector() {
     let control = Control::default();
-    let source = provider(ConnectorCodecCategory::ReadColumn, &[1, 2, 3]);
+    let source = connector(ConnectorCodecCategory::ReadColumn, &[1, 2, 3]);
     let inputs = [(0, original(&source))];
     let encoded =
         encode_connector_payloads(&inputs, NAMESPACE_SOURCE, ns_limits(), &control).unwrap();
@@ -628,7 +636,7 @@ fn value_origin_all_request_work_and_source_limits_precede_clone_and_cover_empty
     assert!(decode_value_origin(&wire, &decoded, NAMESPACE_SOURCE, limits()).is_err());
     assert!(work_bound(usize::MAX, false).is_err());
     assert!(add(usize::MAX, 1).is_err());
-    let source = provider(ConnectorCodecCategory::ReadColumn, &[]);
+    let source = connector(ConnectorCodecCategory::ReadColumn, &[]);
     let inputs = [(0, original(&source))];
     let encoded =
         encode_connector_payloads(&inputs, NAMESPACE_SOURCE, ns_limits(), &control).unwrap();
@@ -661,7 +669,7 @@ fn every_prefix(mut invoke: impl FnMut(&Control) -> Result<(), Error>, ordinary:
 }
 #[test]
 fn value_origin_both_directions_and_ordinary_tails_keep_every_original_namespace_control_prefix() {
-    let source = provider(ConnectorCodecCategory::ReadColumn, &[0, 255]);
+    let source = connector(ConnectorCodecCategory::ReadColumn, &[0, 255]);
     let inputs = [(u32::MAX, original(&source))];
     every_prefix(
         |control| {
@@ -674,8 +682,8 @@ fn value_origin_both_directions_and_ordinary_tails_keep_every_original_namespace
     let control = Control::default();
     let namespace =
         encode_connector_payloads(&inputs, NAMESPACE_SOURCE, ns_limits(), &control).unwrap();
-    let expected = wrap(wire::value_origin::Kind::ProviderField(
-        wire::ProviderFieldOrigin {
+    let expected = wrap(wire::value_origin::Kind::ConnectorField(
+        wire::ConnectorFieldOrigin {
             scan_node_id: Some(0),
             column_payload_id: Some(u32::MAX),
         },
@@ -701,8 +709,8 @@ fn value_origin_both_directions_and_ordinary_tails_keep_every_original_namespace
         },
         true,
     );
-    let missing = wrap(wire::value_origin::Kind::ProviderField(
-        wire::ProviderFieldOrigin {
+    let missing = wrap(wire::value_origin::Kind::ConnectorField(
+        wire::ConnectorFieldOrigin {
             scan_node_id: Some(0),
             column_payload_id: Some(7),
         },
@@ -723,7 +731,7 @@ fn value_origin_both_directions_and_ordinary_tails_keep_every_original_namespace
 #[test]
 fn value_origin_real_namespace_floor_and_unique_source_scan_observe_quantum_without_max_id_storage()
 {
-    let source = provider(ConnectorCodecCategory::ReadColumn, &[9]);
+    let source = connector(ConnectorCodecCategory::ReadColumn, &[9]);
     let others: Vec<_> = (0..320)
         .map(|_| payload(ConnectorCodecCategory::ReadColumn, &[9]))
         .collect();
@@ -742,8 +750,8 @@ fn value_origin_real_namespace_floor_and_unique_source_scan_observe_quantum_with
         .0;
     assert_eq!(
         result,
-        wrap(wire::value_origin::Kind::ProviderField(
-            wire::ProviderFieldOrigin {
+        wrap(wire::value_origin::Kind::ConnectorField(
+            wire::ConnectorFieldOrigin {
                 scan_node_id: Some(0),
                 column_payload_id: Some(u32::MAX)
             }
@@ -770,9 +778,9 @@ fn value_origin_real_namespace_floor_and_unique_source_scan_observe_quantum_with
 }
 
 #[test]
-fn value_origin_composing_preflight_keeps_provider_unique_until_admitted_emission() {
+fn value_origin_composing_preflight_keeps_connector_unique_until_admitted_emission() {
     let control = Control::default();
-    let origin = provider(ConnectorCodecCategory::ReadColumn, &[0, 255, 1]);
+    let origin = connector(ConnectorCodecCategory::ReadColumn, &[0, 255, 1]);
     let inputs = [(u32::MAX, original(&origin))];
     let encoded =
         encode_connector_payloads(&inputs, NAMESPACE_SOURCE, ns_limits(), &control).unwrap();
@@ -815,7 +823,7 @@ fn value_origin_composing_preflight_keeps_provider_unique_until_admitted_emissio
     );
     meter.finish().unwrap();
 
-    for (origin, expected) in nonprovider_cases() {
+    for (origin, expected) in nonconnector_cases() {
         let mut encode_meter = CompileCheckpoints::try_new(&control, CompilePhase::Encode).unwrap();
         let before =
             preflight_encode_observed(&origin, &encoded, SOURCE, limits(), &mut encode_meter)
@@ -840,7 +848,7 @@ fn value_origin_composing_preflight_keeps_provider_unique_until_admitted_emissio
 
 #[test]
 fn value_origin_composing_original_meter_keeps_all_preflight_and_emission_control_prefixes() {
-    let origin = provider(ConnectorCodecCategory::ReadColumn, &[0, 255]);
+    let origin = connector(ConnectorCodecCategory::ReadColumn, &[0, 255]);
     let inputs = [(u32::MAX, original(&origin))];
     every_prefix(
         |control| {
@@ -864,8 +872,8 @@ fn value_origin_composing_original_meter_keeps_all_preflight_and_emission_contro
     for ordinary in [false, true] {
         let mut input = wire;
         if ordinary {
-            input.kind = Some(wire::value_origin::Kind::ProviderField(
-                wire::ProviderFieldOrigin {
+            input.kind = Some(wire::value_origin::Kind::ConnectorField(
+                wire::ConnectorFieldOrigin {
                     scan_node_id: Some(0),
                     column_payload_id: Some(7),
                 },

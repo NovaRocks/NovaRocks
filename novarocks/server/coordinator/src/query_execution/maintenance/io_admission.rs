@@ -16,7 +16,7 @@
 // under the License.
 
 //! Same metadata Source and dynamically retained original request cells.
-//! Provider I/O never owns the WorkOwner. Every foreign poll/Drop/wake occurs
+//! Connector I/O never owns the WorkOwner. Every foreign poll/Drop/wake occurs
 //! after the metadata mutex is released, with original custody restored on unwind.
 
 use futures::task::AtomicWaker;
@@ -576,8 +576,8 @@ impl MetadataIoQuiescence {
     }
 }
 
-// Keep the selected Provider routes in the same initial
-// Root capture. No origin is inferred from a scope, vocabulary or provider name.
+// Keep the selected Connector routes in the same initial
+// Root capture. No origin is inferred from a scope, vocabulary or connector name.
 pub(super) fn extend_original_dependencies(
     dependencies: &mut Vec<SharedDependency>,
     actual: &[SharedDependency],
@@ -621,7 +621,7 @@ impl MetadataIoAdmission {
         )
     }
 
-    /// Borrow the original Root owner and the selected Provider's actual
+    /// Borrow the original Root owner and the selected Connector's actual
     /// dependencies. SDK geometry and future commit concurrency are not an
     /// authority for this metadata Source's preparation or I/O.
     pub(crate) fn for_original_source(
@@ -629,12 +629,12 @@ impl MetadataIoAdmission {
         mut initial_dependencies: Vec<SharedDependency>,
     ) -> Result<Arc<Self>, WorkError> {
         // This Source actually performs local preparation and retains its
-        // original metadata on this host, including for a pure Provider whose
-        // external dependency set is empty. This does not invent Provider I/O.
+        // original metadata on this host, including for a pure Connector whose
+        // external dependency set is empty. This does not invent Connector I/O.
         if !initial_dependencies.contains(&SharedDependency::LocalHost) {
             initial_dependencies.push(SharedDependency::LocalHost);
         }
-        // Start with the actual local Body. Provider requests carry their own
+        // Start with the actual local Body. Connector requests carry their own
         // observed growth and do not inherit a process result quota.
         let body_bytes = Self::body_metadata_bytes()?;
         let configured_bytes = NonZeroU64::new(body_bytes).ok_or(WorkError::ArithmeticOverflow)?;
@@ -972,7 +972,7 @@ impl MetadataIoAdmission {
                 body.failure.get_or_insert_with(|| error.clone());
                 continue;
             }
-            // Capture the actual Provider route before waking this request.
+            // Capture the actual Connector route before waking this request.
             // Independent storage lifetimes stay with the inventory and buffers.
             for route in cell.requested.iter().chain(cell.extension.iter()) {
                 if !body.bound.contains(route) {
@@ -1413,9 +1413,9 @@ impl ConnectorIoAdmissionPort for MetadataIoAdmission {
         if body.unstarted_withdrawing || body.unstarted_withdrawn {
             return Err(error(&WorkError::Released));
         }
-        // Configuration describes the real Provider source. It grants no I/O:
+        // Configuration describes the real Connector source. It grants no I/O:
         // request/poll_admitted still install each exact selected dependency
-        // into this same Root before a Provider can start that request.
+        // into this same Root before a Connector can start that request.
         let _ = profile;
         if !self.settlement.load(AtomicOrdering::Acquire) {
             body.root.check().map_err(|failure| error(&failure))?;
@@ -1678,7 +1678,7 @@ mod original_governor_tests {
     }
 
     #[test]
-    fn provider_retention_and_publication_fact_survive_the_original_progress_loan() {
+    fn connector_retention_and_publication_fact_survive_the_original_progress_loan() {
         use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
         let (control, root) = original_governor();
         let scope = root.owner.scope();
@@ -1833,16 +1833,16 @@ mod original_governor_tests {
     }
 
     #[test]
-    fn cleanup_initial_domains_keep_provider_and_supplied_original_store_facts() {
+    fn cleanup_initial_domains_keep_connector_and_supplied_original_store_facts() {
         let (control, root) = original_governor();
-        let provider = SharedDependency::Network(
+        let connector = SharedDependency::Network(
             novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
                 &url::Url::parse("https://cleanup-catalog.example.test:8443/root").unwrap(),
             )
             .unwrap(),
         );
-        let mut dependencies = vec![provider.clone()];
-        // This input is the provider-declared route, not one inferred by MIO
+        let mut dependencies = vec![connector.clone()];
+        // This input is the connector-declared route, not one inferred by MIO
         // from a WorkScope or vocabulary. SQLite's actual declaration has its
         // own factory/instance test; this component exercises Source capture.
         let store_facts = vec![SharedDependency::LocalHost];
@@ -1864,7 +1864,7 @@ mod original_governor_tests {
             let original = source.original.lock().unwrap();
             let body = original.as_ref().unwrap();
             let full = body.full.as_ref().unwrap();
-            assert!(full.contains(&provider));
+            assert!(full.contains(&connector));
             assert!(full.contains(&SharedDependency::LocalHost));
             assert_eq!(full.len(), 2);
         }
@@ -2048,8 +2048,8 @@ mod original_governor_tests {
         {
             let body = source.original.lock().unwrap();
             let body = body.as_ref().unwrap();
-            // Provider facts remain exact; this Source also performs its own
-            // local preparation before any Provider operation can begin.
+            // Connector facts remain exact; this Source also performs its own
+            // local preparation before any Connector operation can begin.
             assert_eq!(
                 body.initial_dependencies,
                 vec![selected.clone(), SharedDependency::LocalHost]
@@ -2225,7 +2225,7 @@ mod original_governor_tests {
     }
 
     #[test]
-    fn bootstrap_root_payload_and_provider_domains_are_proved_before_ready() {
+    fn bootstrap_root_payload_and_connector_domains_are_proved_before_ready() {
         let (control, root) = original_governor();
         let scope = root.owner.scope();
         let source_bytes = MetadataIoAdmission::body_metadata_bytes().unwrap();

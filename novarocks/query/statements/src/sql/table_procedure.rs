@@ -24,7 +24,7 @@ pub use retention::ProcedureRetentionDuration;
 
 use novarocks_connector_types::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion};
 use novarocks_connector_types::{
-    ConnectorDataSize, ConnectorProviderId, DdlPropertyType, DdlPropertyValue,
+    ConnectorDataSize, ConnectorName, DdlPropertyType, DdlPropertyValue,
 };
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
@@ -306,16 +306,16 @@ const ICEBERG: &[TableProcedure] = &[
     },
 ];
 
-/// Resolve against the already selected catalog provider. Catalog/table
-/// resolution, privileges and Provider execution are the caller's owners.
+/// Resolve against the already selected catalog connector. Catalog/table
+/// resolution, privileges and Connector execution are the caller's owners.
 pub fn resolve_table_procedure(
-    provider: &ConnectorProviderId,
+    connector: &ConnectorName,
     name: &Ident,
 ) -> Result<&'static TableProcedure, QueryServiceError> {
-    resolve_table_procedure_name(provider, &name.value, name.quoted)
+    resolve_table_procedure_name(connector, &name.value, name.quoted)
 }
 
-/// Classify a declared statement shape before catalog admission. The provider
+/// Classify a declared statement shape before catalog admission. The connector
 /// still resolves the procedure against the retained catalog generation.
 pub fn declared_table_procedure_kind(name: &Ident) -> Option<TableProcedureKind> {
     lookup_iceberg_procedure(&canonical(&name.value, name.quoted)).map(TableProcedure::kind)
@@ -326,12 +326,12 @@ fn lookup_iceberg_procedure(canonical: &str) -> Option<&'static TableProcedure> 
 }
 
 fn resolve_table_procedure_name(
-    provider: &ConnectorProviderId,
+    connector: &ConnectorName,
     name: &str,
     quoted: bool,
 ) -> Result<&'static TableProcedure, QueryServiceError> {
     let canonical = canonical(name, quoted);
-    if provider.as_str() == "iceberg"
+    if connector.as_str() == "iceberg"
         && let Some(procedure) = lookup_iceberg_procedure(&canonical)
     {
         return Ok(procedure);
@@ -807,7 +807,7 @@ pub fn invalid_procedure_argument(
     error(INVALID_ARGUMENT, Some((source, span)), message, None)
 }
 
-/// Project an argument rejected by the selected provider after binding.
+/// Project an argument rejected by the selected connector after binding.
 pub fn invalid_procedure_request(
     cause: SharedFailureCause,
     message: impl Into<String>,

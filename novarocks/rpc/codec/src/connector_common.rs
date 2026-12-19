@@ -15,14 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Strict outer codec for provider-owned connector payloads.
+//! Strict outer codec for connector-owned connector payloads.
 
 use bytes::Bytes;
 use novarocks_connector_types::{
-    CATALOG_VERSION_BYTES, CatalogHandle, CatalogVersion, ConnectorCodecCategory,
+    CATALOG_VERSION_BYTES, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
     ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorDecodeLimits,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath, ConnectorInstanceId,
-    ConnectorProviderId,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath, ConnectorName,
 };
 use novarocks_proto::{catalog as catalog_dto, connector_common as dto};
 use prost::Message;
@@ -33,8 +32,8 @@ pub fn encode_connector_payload(value: &ConnectorEncodedPayload) -> Vec<u8> {
     encode_connector_payload_message(value).encode_to_vec()
 }
 
-/// Materialize the public protobuf envelope around provider-private bytes.
-/// Purpose-specific carriers use this helper so they never know a provider's
+/// Materialize the public protobuf envelope around connector-private bytes.
+/// Purpose-specific carriers use this helper so they never know a connector's
 /// private message type.
 pub fn encode_connector_payload_message(
     value: &ConnectorEncodedPayload,
@@ -42,7 +41,7 @@ pub fn encode_connector_payload_message(
     let header = value.header();
     dto::ConnectorEncodedPayload {
         header: Some(dto::ConnectorEnvelopeHeader {
-            provider_id: header.provider_id().as_str().to_owned(),
+            connector_name: header.connector_name().as_str().to_owned(),
             catalog: Some(catalog_dto::CatalogHandle {
                 catalog_name: header.catalog().catalog_name().as_str().to_owned(),
                 version: header.catalog().version().as_bytes().to_vec(),
@@ -93,17 +92,17 @@ fn finish_owned_connector_payload(
     let catalog_path = header_path.field("catalog");
     ledger.charge_items(7)?;
     ledger.check_depth(3)?;
-    ledger.charge_scalar(raw_header.provider_id.len())?;
-    let provider_id = ConnectorProviderId::parse(&raw_header.provider_id).map_err(|_| {
+    ledger.charge_scalar(raw_header.connector_name.len())?;
+    let connector_name = ConnectorName::parse(&raw_header.connector_name).map_err(|_| {
         invalid(
-            header_path.field("provider_id"),
-            "invalid provider identity",
+            header_path.field("connector_name"),
+            "invalid connector identity",
         )
     })?;
     ledger.charge_scalar(raw_catalog.catalog_name.len())?;
     ledger.charge_scalar(raw_catalog.version.len())?;
     let catalog_name =
-        ConnectorInstanceId::try_from_canonical(&raw_catalog.catalog_name).map_err(|_| {
+        CatalogName::try_from_canonical(&raw_catalog.catalog_name).map_err(|_| {
             invalid(
                 catalog_path.field("catalog_name"),
                 "invalid catalog identity",
@@ -119,13 +118,13 @@ fn finish_owned_connector_payload(
     ledger.charge_retained(
         raw.payload
             .len()
-            .saturating_add(raw_header.provider_id.len())
+            .saturating_add(raw_header.connector_name.len())
             .saturating_add(raw_catalog.catalog_name.len())
             .saturating_add(CATALOG_VERSION_BYTES),
     )?;
     Ok(ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            provider_id,
+            connector_name,
             CatalogHandle::new(catalog_name, CatalogVersion::from_bytes(version)),
             category,
         ),
@@ -134,7 +133,7 @@ fn finish_owned_connector_payload(
 }
 
 /// Validate an envelope that has already been decoded as part of a larger
-/// protobuf carrier. Provider payload semantics remain untouched here.
+/// protobuf carrier. Connector payload semantics remain untouched here.
 pub fn decode_connector_payload_message(
     raw: dto::ConnectorEncodedPayload,
     limits: ConnectorDecodeLimits,
@@ -146,7 +145,7 @@ pub fn decode_connector_payload_message(
 
 /// Decode one envelope embedded in a purpose-specific carrier and prove that
 /// it belongs to the category selected by that carrier. The installed binding
-/// performs the later provider and catalog checks.
+/// performs the later connector and catalog checks.
 pub fn decode_embedded_connector_payload(
     raw: Option<&dto::ConnectorEncodedPayload>,
     expected_category: ConnectorCodecCategory,
@@ -201,7 +200,7 @@ fn check_embedded_envelope_size(
         ProtocolError::new(
             (*path).clone(),
             ProtocolErrorKind::MissingField,
-            "provider payload must be present",
+            "connector payload must be present",
         )
     })?;
     let encoded_len = raw.encoded_len();
@@ -209,7 +208,7 @@ fn check_embedded_envelope_size(
         return Err(ProtocolError::new(
             (*path).clone(),
             ProtocolErrorKind::OutOfRange,
-            format!("provider payload exceeds {max_encoded_bytes} encoded bytes"),
+            format!("connector payload exceeds {max_encoded_bytes} encoded bytes"),
         ));
     }
     Ok(())
@@ -264,7 +263,7 @@ fn decode_category(
     })
 }
 
-/// Reject unspecified and unknown categories before any provider lookup.
+/// Reject unspecified and unknown categories before any connector lookup.
 /// This checks the neutral envelope grammar and grants no private authority.
 pub fn decode_connector_category(value: i32) -> Option<ConnectorCodecCategory> {
     match dto::ConnectorPayloadCategory::try_from(value) {
@@ -426,14 +425,14 @@ mod compile_control_adapter_tests {
             CompileControlError::DeadlineExceeded,
             CompileControlError::ResourceExhausted,
         ] {
-            let provider = ConnectorCodecError::from(cause.clone())
+            let connector = ConnectorCodecError::from(cause.clone())
                 .with_path(ConnectorFieldPath::root("columns").index(17));
-            let expected_detail = provider.to_string();
+            let expected_detail = connector.to_string();
             let outer = FieldPath::root("fragment")
                 .field("scans")
                 .index(3)
-                .field("provider_payload");
-            let error = connector_error(outer.clone(), provider);
+                .field("connector_payload");
+            let error = connector_error(outer.clone(), connector);
             assert_eq!(error.path(), &outer);
             assert_eq!(
                 error.kind(),
@@ -456,7 +455,7 @@ mod compile_control_adapter_tests {
         use novarocks_execution_types::failure::{FailureProjection, SharedFailureCause};
         let raw = novarocks_connector_types::ConnectorError::new(
             novarocks_connector_types::ConnectorErrorKind::CorruptData,
-            "provider detail",
+            "connector detail",
         );
         let codec =
             ConnectorCodecError::from_domain(ConnectorFieldPath::root("columns").index(17), raw);
@@ -566,14 +565,14 @@ mod compile_control_adapter_tests {
                 ProtocolErrorKind::VersionMismatch,
             ),
         ];
-        for (provider_kind, expected_kind) in categories {
-            let provider = ConnectorCodecError::new(
+        for (connector_kind, expected_kind) in categories {
+            let connector = ConnectorCodecError::new(
                 ConnectorFieldPath::root("payload").field("header"),
-                provider_kind,
+                connector_kind,
                 "pure compilation was cancelled; pure compilation deadline was exceeded; pure compilation work budget was exhausted",
             );
-            let expected_detail = provider.to_string();
-            let error = connector_error(FieldPath::root("scan"), provider);
+            let expected_detail = connector.to_string();
+            let error = connector_error(FieldPath::root("scan"), connector);
             assert_eq!(error.kind(), &expected_kind);
             assert_eq!(error.detail(), expected_detail);
             assert!(error.source().is_none());
@@ -583,7 +582,7 @@ mod compile_control_adapter_tests {
     fn commit_envelope() -> dto::ConnectorEncodedPayload {
         dto::ConnectorEncodedPayload {
             header: Some(dto::ConnectorEnvelopeHeader {
-                provider_id: "test".into(),
+                connector_name: "test".into(),
                 catalog: Some(catalog_dto::CatalogHandle {
                     catalog_name: "lake".into(),
                     version: vec![9; 32],
@@ -604,7 +603,7 @@ mod compile_control_adapter_tests {
         let mut missing_catalog = valid.clone();
         let header = missing_catalog.header.as_mut().unwrap();
         header.catalog = None;
-        header.provider_id.clear();
+        header.connector_name.clear();
         cases.push(missing_catalog);
         let mut bad_version = valid.clone();
         bad_version
@@ -648,7 +647,7 @@ mod compile_control_adapter_tests {
     fn both_embedded_entries_keep_size_refusal_before_decoding() {
         let raw = commit_envelope();
         let bound = raw.encoded_len() - 1;
-        let path = FieldPath::root("fragment").field("provider_payload");
+        let path = FieldPath::root("fragment").field("connector_payload");
         let borrowed = decode_embedded_connector_payload(
             Some(&raw),
             ConnectorCodecCategory::CommitFragment,
@@ -707,9 +706,9 @@ mod compile_control_adapter_tests {
 
         let payload = ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                ConnectorProviderId::parse("paimon").unwrap(),
+                ConnectorName::parse("paimon").unwrap(),
                 CatalogHandle::new(
-                    ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                    CatalogName::try_from_canonical("lake").unwrap(),
                     CatalogVersion::from_bytes([4; 32]),
                 ),
                 ConnectorCodecCategory::ReadSplit,

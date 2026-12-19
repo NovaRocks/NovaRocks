@@ -1370,7 +1370,7 @@ impl SqlResolvedMvRefreshInput {
     ///
     /// This is a read-only, flat semantic projection of the same analyzed
     /// query used for refresh planning. It is deliberately not an AST or plan:
-    /// provider object, schema, and field identities remain application-owned
+    /// connector object, schema, and field identities remain application-owned
     /// observations that are joined to these occurrence-qualified SQL facts.
     pub fn create_persistence_facts(&self) -> Result<SqlMvCreatePersistenceFacts, AnalyzeError> {
         super::mv_persistence::project_create_persistence_facts(&self.0, &self.1, &self.2)
@@ -1468,7 +1468,7 @@ impl SqlResolvedMvRefreshInput {
 
     /// Derive qualified join lineage from opaque analysis and application-owned
     /// observed schemas. SQL owns alias interpretation and predicate ordering;
-    /// Core retains the provider observations and persistence mapping.
+    /// Core retains the connector observations and persistence mapping.
     pub fn join_schema_lineage_facts(
         &self,
         scope: SqlMvLineageScope,
@@ -1610,8 +1610,8 @@ pub struct SqlMvAggregateCallFacts {
     visible_source_index: usize,
 }
 
-/// Immutable provider-schema facts admitted into SQL lineage analysis. This
-/// value contains no provider handle, catalog snapshot, or mutable schema.
+/// Immutable connector-schema facts admitted into SQL lineage analysis. This
+/// value contains no connector handle, catalog snapshot, or mutable schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SqlMvObservedSchemaFacts {
     fields: Vec<SqlMvObservedFieldFacts>,
@@ -1627,7 +1627,7 @@ impl SqlMvObservedSchemaFacts {
     }
 }
 
-/// One observed provider field projected as a plain immutable SQL fact.
+/// One observed connector field projected as a plain immutable SQL fact.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SqlMvObservedFieldFacts {
     field_id: i32,
@@ -1686,7 +1686,7 @@ pub enum SqlMvExpressionLineageKind {
     Mixed,
 }
 
-/// One qualified provider field referenced by SQL lineage.
+/// One qualified connector field referenced by SQL lineage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SqlMvQualifiedFieldLineageFacts {
     table_fqn: String,
@@ -2453,7 +2453,7 @@ pub struct SqlMvJoinColumnRef {
 }
 
 /// One equality predicate of a definition's join, in the definition's own
-/// vocabulary. It names no field identity: resolving these to the provider's
+/// vocabulary. It names no field identity: resolving these to the connector's
 /// opaque field identities is the persistence owner's job, because only the
 /// definition document holds them and only it knows which occurrence each
 /// qualifier is.
@@ -6205,7 +6205,7 @@ fn iceberg_ref_from_scan(scan: &crate::analysis::ScanRelation) -> Result<TableId
     match &scan.table.source {
         // The IMV contract only needs the admitted SQL identity.  It must not
         // retain an Iceberg scan descriptor merely to rediscover the base
-        // table; execution later obtains provider facts from this source's
+        // table; execution later obtains connector facts from this source's
         // request-local binding.
         ScanSource::Sql(source)
             if matches!(

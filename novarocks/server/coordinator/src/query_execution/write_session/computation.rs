@@ -223,7 +223,7 @@ impl WriteComputationDecode {
         })?;
         let validated = ValidatedCommitFragment::parse(raw, path)
             .map_err(RootWriteDecodeFailure::source)?
-            .retain_provider_payload(receipt);
+            .retain_connector_payload(receipt);
         self.decoder
             .decode_commit_fragment(&validated, author)
             .map_err(|error| RootWriteDecodeFailure::source(OriginalFragmentCodecFailure(error)))
@@ -342,7 +342,7 @@ impl WriteReceivingPort {
     ) -> Result<(), ConnectorError> {
         let session = self.session()?;
         // Exclude the FE terminal claim through the synchronous handoff.
-        // Leave the terminal lock usable if the original Provider unwinds.
+        // Leave the terminal lock usable if the original Connector unwinds.
         let terminal = session.receiving_terminal_guard()?;
         let arrival = catch_unwind(AssertUnwindSafe(|| {
             session.write_stack_pin.session().arrive_write_fragments(
@@ -590,7 +590,7 @@ impl ConnectorWriteSession {
             control.confirm_write_received(self.plan.commit_session(), &query)
         }));
         if !matches!(confirmation, Ok(Ok(()))) {
-            // Preserve the pending attempt until the Provider confirms receipt.
+            // Preserve the pending attempt until the Connector confirms receipt.
             drop(accumulated);
             drop(production);
             drop(_terminal);

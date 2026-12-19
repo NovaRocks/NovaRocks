@@ -44,7 +44,7 @@ pub struct IcebergS3DeploymentInput<'a> {
 }
 
 /// Process-local settings for an enabled S3 filesystem. An absent endpoint
-/// remains absent until the admitted provider selects an actual endpoint.
+/// remains absent until the admitted connector selects an actual endpoint.
 #[derive(Clone)]
 pub struct IcebergS3Deployment {
     role: ClusterRole,

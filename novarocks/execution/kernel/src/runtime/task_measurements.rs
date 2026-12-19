@@ -28,7 +28,7 @@ const SAMPLE_INTERVAL_NS: i64 = 100_000_000;
 
 use novarocks_connector_api::connector::ConnectorIoBytes;
 use novarocks_execution_types::{
-    FINAL_TASK_INFO_MAX_OPERATORS, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStatistics,
+    FINAL_TASK_INFO_MAX_OPERATORS, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStats,
     PlanNodeId, SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskExecutionCounters, TaskResourceFacts,
     result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
 };
@@ -245,7 +245,7 @@ impl TaskExecutionMeasurements {
 
     /// Attach optional diagnostics produced by the original requested profile.
     /// No profile counter supplies the independently measured row positions.
-    pub fn attach_profile_diagnostics(&self, rows: Vec<OperatorStatistics>) {
+    pub fn attach_profile_diagnostics(&self, rows: Vec<OperatorStats>) {
         let mut operators = self.operators.lock().expect("Task operator inventory");
         let mut projected: BTreeMap<_, _> = rows
             .into_iter()
@@ -290,7 +290,7 @@ impl TaskExecutionMeasurements {
 
     /// The original Task completion owner calls this after its work actually
     /// stopped. Only the kept physical operator prefix is copied out.
-    pub fn operator_snapshot(&self) -> (Vec<OperatorStatistics>, bool) {
+    pub fn operator_snapshot(&self) -> (Vec<OperatorStats>, bool) {
         let operators = self.operators.lock().expect("Task operator inventory");
         // Protobuf base row: one-byte tags, up to ten bytes per varint
         // (signed node ID, input/output rows, time and peak), label with
@@ -320,7 +320,7 @@ impl TaskExecutionMeasurements {
 struct TaskOperators {
     entries: BTreeMap<(i32, SafeDetail), Arc<OperatorMeasurement>>,
     truncated: bool,
-    profile_diagnostics: BTreeMap<(i32, SafeDetail), OperatorStatistics>,
+    profile_diagnostics: BTreeMap<(i32, SafeDetail), OperatorStats>,
 }
 
 /// A label and node have one set of accumulators per original Task. Driver
@@ -338,10 +338,10 @@ pub struct OperatorMeasurement {
 }
 
 fn attach_diagnostics(
-    mut row: OperatorStatistics,
-    profile: &OperatorStatistics,
+    mut row: OperatorStats,
+    profile: &OperatorStats,
     remaining_bytes: &mut usize,
-) -> OperatorStatistics {
+) -> OperatorStats {
     if let Some(wall_time) = profile.wall_time() {
         row = row.with_wall_time(wall_time);
     }
@@ -446,8 +446,8 @@ impl OperatorMeasurement {
         self.received.add(rows);
     }
 
-    fn snapshot(&self, node: i32, label: SafeDetail) -> OperatorStatistics {
-        let mut row = OperatorStatistics::new(node, label);
+    fn snapshot(&self, node: i32, label: SafeDetail) -> OperatorStats {
+        let mut row = OperatorStats::new(node, label);
         if let Some(instances) = self.instances.lock().expect("operator instances").as_ref() {
             let peak = instances
                 .iter()
@@ -528,7 +528,7 @@ mod tests {
 
         let (without_profile, _) = task.operator_snapshot();
         task.attach_profile_diagnostics(vec![
-            OperatorStatistics::new(2, SafeDetail::new("ScanSource").unwrap())
+            OperatorStats::new(2, SafeDetail::new("ScanSource").unwrap())
                 .with_rows(99, 99)
                 .with_peak_memory_bytes(99)
                 .with_counters(vec![
@@ -571,8 +571,7 @@ mod tests {
             sources: Box::from([novarocks_local_program::DiagnosticSourceNodeId::new(2)]),
         });
         task.attach_profile_diagnostics(vec![
-            OperatorStatistics::new(2, SafeDetail::new("profile").unwrap())
-                .with_peak_memory_bytes(12),
+            OperatorStats::new(2, SafeDetail::new("profile").unwrap()).with_peak_memory_bytes(12),
         ]);
         let (rows, truncated) = task.operator_snapshot();
         assert!(!truncated);
@@ -583,8 +582,8 @@ mod tests {
     #[test]
     fn counter_clipping_preserves_the_independently_measured_peak() {
         let sample =
-            OperatorStatistics::new(1, SafeDetail::new("scan").unwrap()).with_peak_memory_bytes(64);
-        let diagnostics = OperatorStatistics::new(1, SafeDetail::new("scan").unwrap())
+            OperatorStats::new(1, SafeDetail::new("scan").unwrap()).with_peak_memory_bytes(64);
+        let diagnostics = OperatorStats::new(1, SafeDetail::new("scan").unwrap())
             .with_peak_memory_bytes(128)
             .with_counters(vec![counter("optional", 7)]);
         let mut remaining = 0;

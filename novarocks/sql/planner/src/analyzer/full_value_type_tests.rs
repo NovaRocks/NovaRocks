@@ -1039,7 +1039,7 @@ fn nested_json_conversion_preserves_source_facts_before_same_domain_cast() {
         original.value_type,
         crate::test_value_types::string_list(false, true, false)
     );
-    // Provider layout facts are independent of the canonical analyzed value.
+    // Connector layout facts are independent of the canonical analyzed value.
     let source = SourceCatalog
         .resolve_table_for_analysis(None, "default", "source")
         .unwrap();
@@ -1049,13 +1049,16 @@ fn nested_json_conversion_preserves_source_facts_before_same_domain_cast() {
         .iter()
         .find(|column| column.name == "ja_meta")
         .unwrap();
-    let DataType::List(provider_item) = &declared.data_type else {
+    let DataType::List(connector_item) = &declared.data_type else {
         panic!("provider source list");
     };
-    assert_eq!(provider_item.name(), "source_item");
-    assert!(!provider_item.is_nullable());
+    assert_eq!(connector_item.name(), "source_item");
+    assert!(!connector_item.is_nullable());
     assert_eq!(
-        provider_item.metadata().get("provider").map(String::as_str),
+        connector_item
+            .metadata()
+            .get("provider")
+            .map(String::as_str),
         Some("retained-source")
     );
     for (cast, mode) in [

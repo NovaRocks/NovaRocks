@@ -18,42 +18,35 @@
 use std::sync::Arc;
 
 use novarocks_connector_api::connector::write_stack::{
-    ConnectorCommitFragment, ConnectorWriteQueryIdentity, ProviderWriteRuntime,
+    ConnectorCommitFragment, ConnectorWriteQueryIdentity, TypedConnectorWriteRuntime,
     WriteRuntimeAdapter, validate_write_fragment_targets,
 };
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorErrorKind, ConnectorName,
 };
 
-struct TestProvider {
-    descriptor: ConnectorInstanceDescriptor,
-    catalog: CatalogHandle,
+struct TestConnector {
+    binding: novarocks_connector_types::ConnectorWriteBinding,
 }
 
-impl ProviderWriteRuntime for TestProvider {
+impl TypedConnectorWriteRuntime for TestConnector {
     type CommitSession = ();
     type WriterHandle = ();
     type CommitFragment = usize;
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog
+    fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+        &self.binding
     }
 }
 
-fn adapter() -> WriteRuntimeAdapter<TestProvider> {
-    let instance_id = ConnectorInstanceId::parse("write_arrival_test").expect("instance id");
-    WriteRuntimeAdapter::new(Arc::new(TestProvider {
-        descriptor: ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("test").expect("provider id"),
-            instance_id: instance_id.clone(),
-        },
-        catalog: CatalogHandle::new(instance_id, CatalogVersion::from_bytes([3; 32])),
+fn adapter() -> WriteRuntimeAdapter<TestConnector> {
+    let catalog_name = CatalogName::parse("write_arrival_test").expect("catalog name");
+    WriteRuntimeAdapter::new(Arc::new(TestConnector {
+        binding: novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
+            ConnectorName::parse("test").expect("connector name"),
+        ),
     }))
 }
 

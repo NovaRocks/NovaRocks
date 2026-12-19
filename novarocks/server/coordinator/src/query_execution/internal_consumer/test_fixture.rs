@@ -27,8 +27,8 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{
     CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
-    CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-    CredentialConsumerRole, StorageCredentialScopePrefix,
+    CatalogName, CatalogProperties, CatalogVersion, ConnectorName, CredentialConsumerRole,
+    StorageCredentialScopePrefix,
 };
 use novarocks_coordination_types::ExecutionEffect;
 use novarocks_execution_types::QueryExecutionId;
@@ -74,7 +74,7 @@ pub(crate) async fn internal_profile_encoded_description(
 async fn original_profile_completed_plan(
     scope: &novarocks_workload_control::WorkScope,
 ) -> novarocks_query::preparation::CompletedPlanWithAccess<
-    crate::query_execution::provider_read_facts::FrozenProviderRead,
+    crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
 > {
     original_literal_completed_plan(scope, novarocks_result_types::FrozenRootOutput::CountOnly)
         .await
@@ -87,7 +87,7 @@ async fn original_literal_completed_plan(
     scope: &novarocks_workload_control::WorkScope,
     root_output: novarocks_result_types::FrozenRootOutput,
 ) -> novarocks_query::preparation::CompletedPlanWithAccess<
-    crate::query_execution::provider_read_facts::FrozenProviderRead,
+    crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
 > {
     use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
     use novarocks_query::preparation::{
@@ -101,7 +101,7 @@ async fn original_literal_completed_plan(
     struct LiteralSqlComponentFacts;
     #[async_trait::async_trait]
     impl SqlCompletionFactSource for LiteralSqlComponentFacts {
-        type Access = crate::query_execution::provider_read_facts::FrozenProviderRead;
+        type Access = crate::query_execution::connector_read_facts::FrozenConnectorReadAccess;
         async fn resolve(
             &self,
             _: &SqlNeedBatch,
@@ -141,7 +141,7 @@ async fn original_literal_completed_plan(
         .expect("the original literal SQL component completes without external facts")
         .freeze_root_output(root_output)
         .unwrap_or_else(|(error, original_access)| {
-            // No Debug requirement on opaque Provider capabilities. This
+            // No Debug requirement on opaque Connector capabilities. This
             // original literal fixture has no external read sidecar entries.
             drop(original_access);
             panic!("freeze the original SQL component carrier: {error:?}");
@@ -190,7 +190,7 @@ pub(crate) fn internal_statistics_description_with_candidate() -> (
 }
 
 /// Seal the SAME original structural component through the existing pure
-/// package validators. No SQL source journal or provider access is fabricated.
+/// package validators. No SQL source journal or connector access is fabricated.
 pub(crate) fn internal_statistics_encoded_description(
     carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -367,10 +367,10 @@ pub(crate) fn original_credentials(execution: QueryExecutionId) -> Arc<AttemptCr
 pub(crate) fn offer_original_credentials(sink: &dyn ConnectorVendedCredentialLeaseSink) {
     let properties = CatalogProperties::new(
         CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("catalog.handoff").unwrap(),
+            CatalogName::try_from_canonical("catalog.handoff").unwrap(),
             CatalogVersion::from_bytes([0x24; 32]),
         ),
-        ConnectorProviderId::parse("iceberg").unwrap(),
+        ConnectorName::parse("iceberg").unwrap(),
         1,
         vec![],
         vec![

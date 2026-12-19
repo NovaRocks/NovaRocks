@@ -20,7 +20,7 @@
 //! A column handle is the only physical binding this stack uses: a base
 //! column's Iceberg field ID, the dereference path of field IDs below it, and
 //! the exact Iceberg types of both ends. No ordinal, no name fallback, and no
-//! provider-private payload participates in identity, so a rename or a
+//! connector-private payload participates in identity, so a rename or a
 //! reordering of the table schema cannot silently rebind a read.
 //!
 //! Column handles are also the key type of every [`TupleDomain`] the Iceberg
@@ -1309,9 +1309,9 @@ pub(super) mod tests {
             ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
         };
         use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
-            ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId,
-            ConnectorProviderId, MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
+            CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+            ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorName,
+            MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
         };
         let depth = novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
         let mut field = NestedField::optional(
@@ -1329,9 +1329,9 @@ pub(super) mod tests {
         let column = IcebergColumnHandle::base_column(&field).unwrap();
         let payload = IcebergReadWireCodec.encode_private(&column).unwrap();
         let header = ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap(),
+            ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogVersion::from_bytes([7; 32]),
             ),
             ConnectorCodecCategory::ReadColumn,

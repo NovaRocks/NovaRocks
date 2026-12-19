@@ -5,6 +5,10 @@ domain: [architecture-vocabulary]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0352
+    scope: "Connector calls use connector_call_started. The separation of dispatch, invocation, sends and outcomes remains active."
+    link: "ADR-0352-name-node-execution-connector-bindings-and-operators.md"
 date: 2026-12-15
 provenance:
   - "discussion: 2026-12-15 区分内部工作分派、外部请求和发布证据"

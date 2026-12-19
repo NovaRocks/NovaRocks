@@ -49,7 +49,7 @@ fn rebuild_is_not_a_table_procedure() {
 
 #[test]
 fn table_procedure_argument_shape_preserves_pin_error_identities() {
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let connector = ConnectorName::parse("iceberg").unwrap();
     for (sql, expected) in [
         (
             "expire_snapshots(1, retain_last => 2)",
@@ -74,7 +74,7 @@ fn table_procedure_argument_shape_preserves_pin_error_identities() {
             panic!("procedure argument syntax")
         };
         let procedure =
-            resolve_table_procedure(&provider, call.name.parts.last().unwrap()).unwrap();
+            resolve_table_procedure(&connector, call.name.parts.last().unwrap()).unwrap();
         let args = call
             .arguments
             .iter()
@@ -99,7 +99,7 @@ fn table_procedure_argument_shape_preserves_pin_error_identities() {
     let Expr::Identifier(name) = parse_expression("missing_procedure").unwrap() else {
         panic!("real procedure identifier");
     };
-    let error = resolve_table_procedure(&provider, &name).unwrap_err();
+    let error = resolve_table_procedure(&connector, &name).unwrap_err();
     let user = error.user_error().unwrap();
     assert_eq!(user.code().as_str(), "sql.admit.table_procedure_not_found");
     assert!(user.location().is_none());
@@ -107,11 +107,11 @@ fn table_procedure_argument_shape_preserves_pin_error_identities() {
 
 #[test]
 fn equality_delete_resolution_matches_the_build_profile() {
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let connector = ConnectorName::parse("iceberg").unwrap();
     let Expr::Identifier(name) = parse_expression("add_equality_delete").unwrap() else {
         panic!("real procedure name");
     };
-    let result = resolve_table_procedure(&provider, &name);
+    let result = resolve_table_procedure(&connector, &name);
     #[cfg(novarocks_dev_controls)]
     assert!(result.unwrap().dev_only());
     #[cfg(not(novarocks_dev_controls))]

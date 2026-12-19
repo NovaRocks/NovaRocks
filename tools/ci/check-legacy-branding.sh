@@ -20,16 +20,13 @@ set -euo pipefail
 
 REPO_ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 LEGACY_PATTERN='[sS][tT][aA][rR][uU][sS][tT]'
-EXCLUDED_PATHS=(
-  ':(exclude)docs/workflow/archive/**'
-)
 
 if [ "$#" -gt 1 ] || ! git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "usage: tools/ci/check-legacy-branding.sh [repo-root]" >&2
   exit 2
 fi
 
-content_matches="$(git -C "$REPO_ROOT" grep -I -n -E "$LEGACY_PATTERN" -- . "${EXCLUDED_PATHS[@]}" || true)"
+content_matches="$(git -C "$REPO_ROOT" grep -I -n -E "$LEGACY_PATTERN" -- . || true)"
 if [ -n "$content_matches" ]; then
   echo "error: active tracked content still uses the retired pre-NovaRocks brand:" >&2
   printf '%s\n' "$content_matches" >&2
@@ -38,11 +35,6 @@ fi
 
 path_matches=()
 while IFS= read -r path; do
-  case "$path" in
-    docs/workflow/archive/*)
-      continue
-      ;;
-  esac
   if printf '%s\n' "$path" | grep -Eiq "$LEGACY_PATTERN"; then
     path_matches+=("$path")
   fi

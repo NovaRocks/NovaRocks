@@ -196,7 +196,7 @@ mod tests {
     use bytes::Bytes;
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorTableMetadata};
     use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorTableDefinitionColumn, ConnectorTableDefinitionFacts,
+        CatalogName, ConnectorTableDefinitionColumn, ConnectorTableDefinitionFacts,
         ConnectorTableDefinitionStructField, ConnectorTableDefinitionType, ConnectorTableHandle,
         ConnectorTableIdentity, ConnectorTablePlanningFacts,
     };
@@ -220,7 +220,7 @@ mod tests {
         data_type: ConnectorTableDefinitionType,
         nullable: bool,
     ) -> ConnectorTableMetadata {
-        let instance_id = ConnectorInstanceId::parse("cat").expect("instance ID");
+        let catalog_name = CatalogName::parse("cat").expect("catalog name");
         let schema = Arc::new(Schema::new(vec![Field::new(
             "id",
             DataType::Int32,
@@ -243,7 +243,7 @@ mod tests {
         crate::connector::schema_creation::declared_test_metadata(
             novarocks_connector_api::connector::ConnectorTableMetadataHeader {
                 identity: ConnectorTableIdentity {
-                    instance_id: instance_id.clone(),
+                    catalog_name: catalog_name.clone(),
                     namespace: Arc::from("ns"),
                     table: Arc::from("tbl"),
                 },
@@ -251,7 +251,7 @@ mod tests {
                 definition_facts,
                 version: None,
                 statistics_data_version: None,
-                table: ConnectorTableHandle::try_new(instance_id, Bytes::from_static(b"table"))
+                table: ConnectorTableHandle::try_new(catalog_name, Bytes::from_static(b"table"))
                     .expect("table handle"),
             },
             schema,

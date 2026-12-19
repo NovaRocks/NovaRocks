@@ -52,7 +52,7 @@ ANALYZE ice_rest.ns_${uuid0}.orders;
 SELECT 1;
 
 -- query 7
--- The provider-owned published artifact and table data remain readable after
+-- The connector-owned published artifact and table data remain readable after
 -- the FE restart; this observation never consults old job state.
 -- @skip_result_check=true
 -- @result_rows_where=column_name=id
@@ -69,7 +69,7 @@ SHOW STATS FOR ice_rest.ns_${uuid0}.orders;
 ANALYZE ice_rest.ns_${uuid0}.orders;
 
 -- query 9
--- A completed maintenance command must leave provider-owned lake truth that
+-- A completed maintenance command must leave connector-owned lake truth that
 -- survives a process restart.  It must not recover an old FE job record.
 -- @restart_fe_after_step=true
 -- @order_sensitive=true

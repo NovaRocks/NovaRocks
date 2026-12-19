@@ -213,11 +213,11 @@ impl Inventory {
     fn accept_name(
         &mut self,
         namespace: &ConnectorNamespaceIdentity,
-        instance: &novarocks_connector_types::ConnectorInstanceId,
+        selected_catalog_name: &novarocks_connector_types::CatalogName,
         schema: &str,
         name: &Arc<str>,
     ) -> Result<(), ConnectorError> {
-        if instance != &namespace.instance_id
+        if selected_catalog_name != &namespace.catalog_name
             || schema != namespace.namespace.as_ref()
             || name.is_empty()
             || !self.names.insert(name.clone())
@@ -268,7 +268,7 @@ impl PublicMvViewCursor {
             )
         })?;
         let namespace = ConnectorNamespaceIdentity {
-            instance_id: pin.binding().descriptor().instance_id.clone(),
+            catalog_name: pin.binding().descriptor().catalog_name.clone(),
             namespace: self.namespace.clone(),
         };
         let page = views
@@ -287,7 +287,7 @@ impl PublicMvViewCursor {
             context.check_active()?;
             self.inventory.accept_name(
                 &namespace,
-                &item.instance_id,
+                &item.catalog_name,
                 &item.namespace,
                 &item.view,
             )?;
@@ -324,7 +324,7 @@ impl RawMvTableCursor {
     ) -> Self {
         Self {
             namespace: ConnectorNamespaceIdentity {
-                instance_id: pin.binding().descriptor().instance_id.clone(),
+                catalog_name: pin.binding().descriptor().catalog_name.clone(),
                 namespace: namespace.into(),
             },
             current: Vec::new().into_iter(),
@@ -362,7 +362,7 @@ impl RawMvTableCursor {
                 context.check_active()?;
                 self.inventory.accept_name(
                     &self.namespace,
-                    &table.instance_id,
+                    &table.catalog_name,
                     &table.namespace,
                     &table.table,
                 )?;
@@ -571,7 +571,7 @@ pub(crate) async fn prepare_namespace_cascade(
     use novarocks_connector_types::ConnectorMutationOperationId;
     use novarocks_connector_types::{ConnectorObjectKind, DropPolicy};
     let context = crate::connector::context_for_planning_pin_typed(pin, context)?;
-    if namespace.instance_id != pin.binding().descriptor().instance_id {
+    if namespace.catalog_name != pin.binding().descriptor().catalog_name {
         return Err(orphan_refused(
             "Iceberg CASCADE must use its original catalog binding",
         ));
@@ -674,7 +674,7 @@ pub(crate) async fn prepare_namespace_cascade(
             {
                 return Err(orphan_refused(format!(
                     "Schema contains a protected managed table '{}.{}.{}'",
-                    table.instance_id.as_str(),
+                    table.catalog_name.as_str(),
                     table.namespace,
                     table.table
                 )));

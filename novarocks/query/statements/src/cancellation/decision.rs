@@ -158,7 +158,7 @@ impl StatementDecision {
         &self.view
     }
 
-    /// Only final failures belong here. A provider still resolving an
+    /// Only final failures belong here. A connector still resolving an
     /// ambiguous result or a retryable intermediate step must not call this.
     pub fn fail(&self, error: QueryServiceError) -> bool {
         self.record(error, false)
@@ -203,7 +203,7 @@ impl StatementDecision {
     }
 
     /// Select the original primary failure without losing facts that only
-    /// became known while the provider was closing.
+    /// became known while the connector was closing.
     pub fn select_error(&self, observed: QueryServiceError) -> QueryServiceError {
         let mut selected = match self.first().map(|first| first.cause) {
             Some(StatementFailure::Error(error)) => (*error).clone(),

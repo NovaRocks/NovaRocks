@@ -21,7 +21,7 @@ use std::num::NonZeroU64;
 
 use super::proto;
 use crate::worker_node_projection::{encode_frame, observation_projection};
-use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 
 use novarocks_execution_types::task_execution::status::TaskStatus;
 
@@ -80,7 +80,7 @@ fn rpc_root_payload_ceiling_fits_the_actual_grpc_response_envelope() {
 }
 
 struct CoveredFixture {
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     source: ObservationSource,
     next_subscription: u64,
 }
@@ -134,7 +134,7 @@ fn covered_fixture() -> (CoveredFixture, TaskIdentity, TaskIdentity) {
     )
     .expect("nonzero query");
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         execution,
         novarocks_cluster_types::testkit::coordinator_process_id(),
         backend,
@@ -150,8 +150,8 @@ fn covered_fixture() -> (CoveredFixture, TaskIdentity, TaskIdentity) {
     let projection = observation_projection();
     (
         CoveredFixture {
-            participation,
-            source: ObservationSource::new(participation, projection.max_frame_bytes.get()),
+            node_execution,
+            source: ObservationSource::new(node_execution, projection.max_frame_bytes.get()),
             next_subscription: 1,
         },
         identity(1),
@@ -160,11 +160,11 @@ fn covered_fixture() -> (CoveredFixture, TaskIdentity, TaskIdentity) {
 }
 
 fn revision_request(
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     resume_revision: u64,
 ) -> proto::SubscribeTaskStatusRequest {
     encode_revision_status_subscription(RevisionStatusSubscription {
-        participation,
+        node_execution,
         generation: NonZeroU64::new(7).unwrap(),
         resume_revision,
     })
@@ -175,7 +175,7 @@ fn revision_stream_catches_up_and_reconnects_from_the_applied_bookmark() {
     let (mut fixture, a, b) = covered_fixture();
     fixture.publish(TaskStatus::created(a));
     let id = fixture
-        .subscribe(revision_request(fixture.participation, 0))
+        .subscribe(revision_request(fixture.node_execution, 0))
         .expect("covered subscription opens");
     let mut saw_status = false;
     for _ in 0..2 {
@@ -230,7 +230,7 @@ fn revision_stream_catches_up_and_reconnects_from_the_applied_bookmark() {
     assert!(bookmark.sequence > 0);
     assert_eq!(bookmark.covered_prefix, 2);
     assert_eq!(bookmark.source_cut, 2);
-    let mut resume = revision_request(fixture.participation, bookmark.covered_prefix);
+    let mut resume = revision_request(fixture.node_execution, bookmark.covered_prefix);
     resume.generation = 8;
     let next = fixture.subscribe(resume).unwrap();
     assert!(
@@ -244,8 +244,8 @@ fn revision_stream_catches_up_and_reconnects_from_the_applied_bookmark() {
 fn revision_subscription_refuses_future_cut_and_invalid_generation() {
     let (mut fixture, a, _) = covered_fixture();
     fixture.publish(TaskStatus::created(a));
-    let future = revision_request(fixture.participation, 2);
-    let mut missing = revision_request(fixture.participation, 0);
+    let future = revision_request(fixture.node_execution, 2);
+    let mut missing = revision_request(fixture.node_execution, 0);
     missing.generation = 0;
     for request in [future, missing] {
         assert_eq!(

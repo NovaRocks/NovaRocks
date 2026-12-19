@@ -20,7 +20,7 @@
 //! The MV application module owns refresh domain facts; this module owns the
 //! assembly vocabulary those facts are dispatched through.  Keeping the two
 //! apart lets the MV application port stay with the MV domain while the
-//! sealed encoding carrier and its provider activation port travel with the
+//! sealed encoding carrier and its connector activation port travel with the
 //! rest of query assembly.
 
 use novarocks_connector_api::connector::ConnectorWriteReceipt;
@@ -46,7 +46,7 @@ pub struct PreparedMvWriteAssembly {
 
 impl PreparedMvWriteAssembly {
     /// The commit authority of this write, so a caller that fails between
-    /// assembly and dispatch can release it rather than leaving the provider
+    /// assembly and dispatch can release it rather than leaving the connector
     /// holding a session for a plan that will never run.
     pub(crate) fn write_session(
         &self,
@@ -121,7 +121,7 @@ impl PreparedMvWriteParts {
     pub(crate) fn bind_access(
         self,
         access: novarocks_query::preparation::FinalPlanRuntimeAccess<
-            crate::query_execution::provider_read_facts::FrozenProviderRead,
+            crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
         >,
         session: std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
     ) -> PreparedMvWriteAssembly {
@@ -168,14 +168,14 @@ pub(crate) fn encode_compile_error(
     }
 }
 
-/// Provider activation and fragment preparation for a SQL-shaped
+/// Connector activation and fragment preparation for a SQL-shaped
 /// refresh artifact. The coordinator owns intent persistence, write-session
 /// admission, assembly, execution, commit, publication, and cleanup;
 /// the port returns only an exact sealed encoding carrier after the lease is
 /// retained.
-pub trait MvRefreshProviderActivation: Send + Sync {
+pub trait MvRefreshConnectorActivation: Send + Sync {
     /// Install one original write-preparation source from already received
-    /// facts. Construction performs no Provider I/O, polling or execution.
+    /// facts. Construction performs no Connector I/O, polling or execution.
     fn prepare_write_source(
         &self,
         request: crate::query_execution::mv_assembly::OriginalMvWritePreparationRequest,

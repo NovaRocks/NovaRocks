@@ -71,14 +71,14 @@ fn address(descriptor: &WorkerProcessDescriptor) -> RpcEndpoint {
     descriptor.control_endpoint().rpc_endpoint().clone()
 }
 
-fn register(service: &ClusterWorkerService, descriptor: &WorkerProcessDescriptor, now: Instant) {
+fn register(service: &CoordinatorNodeManager, descriptor: &WorkerProcessDescriptor, now: Instant) {
     service
         .register(address(descriptor), descriptor.process_id(), Some(now))
         .unwrap();
 }
 
 fn complete(
-    service: &ClusterWorkerService,
+    service: &CoordinatorNodeManager,
     registered: &WorkerProcessDescriptor,
     outcome: HeartbeatOutcome,
     now: Instant,
@@ -90,7 +90,7 @@ fn complete(
     );
 }
 
-fn only_process(service: &ClusterWorkerService) -> WorkerProcessId {
+fn only_process(service: &CoordinatorNodeManager) -> WorkerProcessId {
     let snapshot = service.snapshot().unwrap();
     let [target] = snapshot.targets() else {
         panic!("expected exactly one placement target");
@@ -100,7 +100,7 @@ fn only_process(service: &ClusterWorkerService) -> WorkerProcessId {
 
 #[test]
 fn registration_alone_does_not_establish_a_process_or_wake_the_first_pull_twice() {
-    let service = ClusterWorkerService::new_transient_for_test(1);
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
     let p = descriptor(9010, 9011);
     let q = descriptor(9020, 9011);
     let now = Instant::now();
@@ -147,7 +147,7 @@ fn registration_alone_does_not_establish_a_process_or_wake_the_first_pull_twice(
 
 #[test]
 fn registration_expires_at_thirty_seconds_despite_a_successful_pull() {
-    let service = ClusterWorkerService::new_transient_for_test(1);
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
     let p = descriptor(9010, 9011);
     let now = Instant::now() + Duration::from_secs(1);
     register(&service, &p, now);
@@ -183,7 +183,7 @@ fn registration_expires_at_thirty_seconds_despite_a_successful_pull() {
 
 #[test]
 fn replacement_is_single_direction_and_survives_expiry_for_original_observers() {
-    let service = ClusterWorkerService::new_transient_for_test(2);
+    let service = CoordinatorNodeManager::new_transient_for_test(2);
     // Allocate IDs in reverse order so ordering cannot determine replacement.
     let r = descriptor(9030, 9011);
     let q = descriptor(9020, 9011);
@@ -268,7 +268,7 @@ fn replacement_is_single_direction_and_survives_expiry_for_original_observers() 
 
 #[test]
 fn failures_update_the_first_observation_and_withdraw_only_new_placement_at_threshold() {
-    let service = ClusterWorkerService::new_transient_for_test(2);
+    let service = CoordinatorNodeManager::new_transient_for_test(2);
     let p = descriptor(9010, 9011);
     let now = Instant::now();
     register(&service, &p, now);
@@ -316,7 +316,7 @@ fn failures_update_the_first_observation_and_withdraw_only_new_placement_at_thre
 
 #[test]
 fn invalid_endpoint_deployment_and_changed_descriptor_cannot_become_a_successor() {
-    let service = ClusterWorkerService::new_transient_for_test(1);
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
     let p = descriptor(9010, 9011);
     let now = Instant::now();
     register(&service, &p, now);
@@ -355,7 +355,7 @@ fn invalid_endpoint_deployment_and_changed_descriptor_cannot_become_a_successor(
 
 #[test]
 fn a_data_endpoint_conflict_cannot_replace_the_existing_owner() {
-    let service = ClusterWorkerService::new_transient_for_test(1);
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
     let p = descriptor(9010, 9011);
     let q = descriptor(9010, 9012);
     service.observe_backend_for_test(&p);
@@ -387,7 +387,7 @@ fn a_data_endpoint_conflict_cannot_replace_the_existing_owner() {
 
 #[test]
 fn draining_is_latched_and_repeated_heartbeat_does_not_revise_placement() {
-    let service = ClusterWorkerService::new_transient_for_test(1);
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
     let p = descriptor(9010, 9011);
     service.observe_backend_for_test(&p);
     let snapshot = service.snapshot().unwrap();
@@ -423,7 +423,7 @@ fn draining_is_latched_and_repeated_heartbeat_does_not_revise_placement() {
 fn same_process_changing_installation_id_is_a_descriptor_conflict() {
     use novarocks_rpc_codec::membership::WorkerProcessDescriptor as WireDescriptor;
 
-    let service = ClusterWorkerService::new_transient_for_test(1);
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
     let original = descriptor(9010, 9011);
     let mut raw = WireDescriptor::from_contract(original.clone())
         .as_proto()
@@ -452,7 +452,7 @@ fn same_process_changing_installation_id_is_a_descriptor_conflict() {
 
 #[test]
 fn version_mismatch_is_visible_without_changing_the_placement_revision() {
-    let service = ClusterWorkerService::new_transient_for_test(1);
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
     let p = descriptor_at(
         novarocks_cluster_types::testkit::worker_process_id(),
         9010,
@@ -482,7 +482,7 @@ fn version_mismatch_is_visible_without_changing_the_placement_revision() {
 
 #[test]
 fn placement_ordinals_follow_the_owned_data_endpoints() {
-    let service = ClusterWorkerService::new_transient_for_test(1);
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
     let higher = descriptor(9012, 9020);
     let lower = descriptor(9010, 9021);
     service.observe_backend_for_test(&higher);
@@ -492,7 +492,7 @@ fn placement_ordinals_follow_the_owned_data_endpoints() {
     let replacement = descriptor(9010, 9021);
     service.observe_backend_for_test(&replacement);
     assert!(
-        matches!(service.validate_snapshot(&current), Err(WorkerTopologyValidationError::GenerationChanged { backend_idx: 0, captured_generation, current_generation, .. }) if captured_generation == lower.process_id() && current_generation == replacement.process_id())
+        matches!(service.validate_snapshot(&current), Err(WorkerTopologyValidationError::GenerationChanged { worker_index: 0, captured_generation, current_generation, .. }) if captured_generation == lower.process_id() && current_generation == replacement.process_id())
     );
     assert_eq!(
         service.snapshot().unwrap().targets()[1].process_id(),
@@ -502,7 +502,7 @@ fn placement_ordinals_follow_the_owned_data_endpoints() {
 
 #[test]
 fn installation_conflicts_track_current_processes_and_known_endpoints() {
-    let service = ClusterWorkerService::new_transient_for_test(1);
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
     let coordinator = CoordinatorNodeIdentity::new(
         "coordinator".into(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -615,7 +615,7 @@ fn installation_conflicts_track_current_processes_and_known_endpoints() {
 
 #[test]
 fn coordinator_conflict_uses_only_published_http_and_expires_with_registration() {
-    let service = ClusterWorkerService::new_transient_for_test(1);
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
     let coordinator = CoordinatorNodeIdentity::new(
         "worker-9011".into(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -657,7 +657,7 @@ fn coordinator_conflict_uses_only_published_http_and_expires_with_registration()
 
 #[test]
 fn management_snapshot_switches_from_starting_to_live_topology() {
-    let service = Arc::new(ClusterWorkerService::new_transient_for_test(1));
+    let service = Arc::new(CoordinatorNodeManager::new_transient_for_test(1));
     let reader = LateBoundWorkerClusterSnapshotReader::new(NodeVersion::try_new(VERSION).unwrap());
     assert_eq!(
         reader.backend_cluster_snapshot().eligible_backend_count(),
@@ -688,7 +688,7 @@ async fn a_pending_address_does_not_serialize_periodic_and_first_pulls() {
     let p_addr = address(&p);
     let responders = BTreeMap::from([(address(&q), q.clone()), (address(&r), r.clone())]);
     let (witness, mut probes) = tokio::sync::mpsc::unbounded_channel();
-    let mut service = ClusterWorkerService::new(
+    let mut service = CoordinatorNodeManager::new(
         &ClusterWorkerOpenConfig::new(
             ClusterRole::Coordinator,
             NodeVersion::try_new(VERSION).unwrap(),
@@ -731,7 +731,7 @@ async fn a_pending_address_does_not_serialize_periodic_and_first_pulls() {
 
 #[tokio::test]
 async fn shared_deadline_retains_the_same_heartbeat_join_for_retry() {
-    let service = ClusterWorkerService::new_transient_for_test(1);
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
     let (release, held) = tokio::sync::oneshot::channel();
     *service.heartbeat_task.lock().unwrap() = Some(tokio::spawn(async {
         held.await.unwrap();
@@ -752,7 +752,7 @@ async fn shared_deadline_retains_the_same_heartbeat_join_for_retry() {
 
 #[test]
 fn memory_membership_survives_drain_but_not_a_coalesced_exit_and_reentry() {
-    let service = ClusterWorkerService::new_transient_for_test(1);
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
     let mut changes = service.subscribe_memory_changes();
     let p = descriptor(9010, 9011);
     let now = Instant::now();
@@ -819,7 +819,7 @@ fn memory_membership_survives_drain_but_not_a_coalesced_exit_and_reentry() {
 
 #[test]
 fn a_verified_but_incompatible_draining_process_cannot_supply_memory_readings() {
-    let service = ClusterWorkerService::new_transient_for_test(1);
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
     let p = descriptor_at(
         novarocks_cluster_types::testkit::worker_process_id(),
         9010,

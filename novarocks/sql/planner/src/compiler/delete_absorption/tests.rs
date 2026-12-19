@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Inspect the private provider request before negotiation can alter its disposition.
+// Inspect the private connector request before negotiation can alter its disposition.
 
 use super::*;
 use crate::catalog::ResolvedAnalyzerTable;

@@ -18,8 +18,8 @@
 //! Exercise the original preparation and catalog callback, including the
 //! original CPU port and its close obligation across all split batches.
 use super::{
+    connector,
     fixtures::{file_metrics_fixture, snapshot_mut},
-    provider,
 };
 use crate::typed_boundary::tests::fixtures::CASES;
 use crate::typed_read::IcebergRuntimeRelation;
@@ -29,9 +29,9 @@ use std::sync::atomic::Ordering;
 
 #[test]
 fn prepared_to_selects_files_from_its_original_manifest_after_append() {
-    let (executor, _warehouse, provider) = provider();
+    let (executor, _warehouse, connector) = connector();
     executor.block_on(async {
-        let fixture = file_metrics_fixture(&provider).await;
+        let fixture = file_metrics_fixture(&connector).await;
         fixture.observe(|value| {
             let next_id = fixture.to.checked_add(1).unwrap();
             let mut next = snapshot_mut(value, fixture.to).clone();

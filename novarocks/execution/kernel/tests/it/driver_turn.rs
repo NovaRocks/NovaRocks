@@ -32,7 +32,7 @@ use novarocks_execution::{
     exec::{
         chunk::{Chunk, ChunkSchema, ChunkSlotSchema},
         pipeline::{
-            driver::{DriverState, PipelineDriver},
+            driver::{Driver, DriverState},
             driver_step::DriverStep,
             input::{PreparedInput, RawInput},
             operator::{BlockedReason, InputEncodingPolicy, OperatorLifecycle},
@@ -169,7 +169,7 @@ impl SinkKernel for Receiver {
     }
 }
 
-fn driver(admission: Admission) -> (PipelineDriver, Trace, Weak<dyn Array>) {
+fn driver(admission: Admission) -> (Driver, Trace, Weak<dyn Array>) {
     let trace = Trace::default();
     let array: ArrayRef = Arc::new(Int64Array::from(vec![42]));
     let original = Arc::downgrade(&array);
@@ -184,7 +184,7 @@ fn driver(admission: Admission) -> (PipelineDriver, Trace, Weak<dyn Array>) {
     );
     let batch = RecordBatch::try_new(schema.arrow_schema_ref(), vec![array]).unwrap();
     let chunk = Chunk::try_new_with_chunk_schema(batch, schema).unwrap();
-    let driver = PipelineDriver::new(
+    let driver = Driver::new(
         1,
         vec![
             Box::new(Source::new(OneChunk {
@@ -205,7 +205,7 @@ fn driver(admission: Admission) -> (PipelineDriver, Trace, Weak<dyn Array>) {
     (driver, trace, original)
 }
 
-fn finish(driver: &mut PipelineDriver) {
+fn finish(driver: &mut Driver) {
     for _ in 0..16 {
         match driver.process(Duration::ZERO) {
             DriverState::Ready => {}

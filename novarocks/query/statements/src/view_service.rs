@@ -43,7 +43,7 @@ pub(crate) struct StoredView {
 }
 
 /// Immutable original local view facts. Holding a snapshot neither polls a
-/// service nor grants a provider, scan, or resource capability.
+/// service nor grants a connector, scan, or resource capability.
 #[derive(Clone, Debug)]
 pub struct LocalViewSnapshot {
     entries: Arc<HashMap<SessionViewKey, StoredView>>,
@@ -87,7 +87,7 @@ impl LocalViewSnapshot {
 ///
 /// `CREATE VIEW` and `DROP VIEW` use this process-local registry; catalog
 /// enumeration reads an immutable snapshot of it. A deployment that
-/// needs durable views defines them in an external catalog, whose provider owns
+/// needs durable views defines them in an external catalog, whose connector owns
 /// them as its own truth.
 pub struct QueryViewService {
     registry: RwLock<Arc<HashMap<SessionViewKey, StoredView>>>,

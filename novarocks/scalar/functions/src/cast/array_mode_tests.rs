@@ -1638,7 +1638,7 @@ mod common_retention {
     fn common_retained_projection_requests_match_actual_creator_in_both_cache_shapes() {
         use novarocks_scalar_types::{ValueConstructionRequest, ValueTypeStorageLifetime};
         use std::{alloc::Layout, convert::Infallible};
-        // Raw provider annotations are not part of canonical FVT. Keep this
+        // Raw connector annotations are not part of canonical FVT. Keep this
         // source declaration independent instead of asserting raw tags on FVT.
         let raw_leaf = Arc::new(
             arrow_schema::Field::new("provider-name", DataType::Decimal128(20, 1), true)

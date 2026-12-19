@@ -773,7 +773,7 @@ mod tests {
     #[test]
     fn shutdown_retires_the_owned_runtime_filter_worker_after_actual_exit() {
         let runtime = test_worker_data_runtime();
-        let mut owner = novarocks_worker::ParticipationWorkTestOwner::new();
+        let mut owner = novarocks_worker::NodeExecutionWorkTestOwner::new();
         let sink =
             GrpcRuntimeFilterEnvelopeSink::new(runtime.clone(), owner.runtime_filter_sender());
         assert!(
@@ -920,7 +920,7 @@ mod tests {
 
     fn full_completion_channel_stops(retry: bool) {
         let runtime = test_worker_data_runtime();
-        let mut owner = novarocks_worker::ParticipationWorkTestOwner::new();
+        let mut owner = novarocks_worker::NodeExecutionWorkTestOwner::new();
         let worker = runtime.spawn_with_obligation(owner.runtime_filter_sender(), async move {
             let request = request();
             let identity = *request.envelope.envelope.route_identity();

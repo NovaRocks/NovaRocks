@@ -30,7 +30,7 @@ use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::catalog_application::query_catalog::CatalogServiceSource;
 use crate::catalog_application::query_materializer::{
     OriginalCatalogLookup, QueryLocalTableOverlay,
-    build_catalog_service_provider_with_bindings_and_query_local_overlays,
+    build_catalog_service_connector_with_bindings_and_query_local_overlays,
 };
 use crate::mv::domain::application::MvApplicationError;
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
@@ -232,7 +232,7 @@ impl MvRefreshPreparationOriginal {
     }
 
     /// The closed InternalResultCpu turn is the only caller. Every suspension
-    /// below is on the named I/O gate, never on an external Provider future.
+    /// below is on the named I/O gate, never on an external Connector future.
     pub(crate) fn run_once(&self) {
         assert!(
             !self.poisoned.swap(true, Ordering::AcqRel),
@@ -384,7 +384,7 @@ pub(super) async fn capture_catalog_with_source_history(
         .bindings
         .capture_local_views(|| input.ports.view_service().catalog_snapshot())
         .map_err(MvApplicationError::from_compile)?;
-    let materializer = build_catalog_service_provider_with_bindings_and_query_local_overlays(
+    let materializer = build_catalog_service_connector_with_bindings_and_query_local_overlays(
         input.current_catalog.as_deref(),
         input.ports.catalog_service().as_ref(),
         input.ports.connector_control(),

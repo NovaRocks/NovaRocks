@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Explicit, role-local resources for Iceberg provider generations.
+//! Explicit, role-local resources for Iceberg connector generations.
 //!
 //! Construction belongs to the server composition root.  These values never
 //! discover a runtime or credentials from process-global state.
@@ -55,7 +55,7 @@ impl IcebergCatalogRuntime {
         &self.iceberg_runtime
     }
 
-    /// Runs one provider future on the explicitly injected runtime without
+    /// Runs one connector future on the explicitly injected runtime without
     /// probing the caller's Tokio context. A dedicated joining thread keeps a
     /// synchronous SPI factory safe when it is invoked from a runtime worker.
     pub fn block_on<F>(&self, future: F) -> Result<F::Output, String>

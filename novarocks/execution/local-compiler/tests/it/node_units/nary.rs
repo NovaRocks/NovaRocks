@@ -19,7 +19,7 @@ use super::RefusingControl;
 use crate::units;
 use crate::units::PureUnitFixture;
 use arrow_schema::DataType;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
@@ -28,7 +28,7 @@ use novarocks_functions::{
     PureCallPreparation, PureEngineFunctionCatalog, ScopedExpressionEffects,
 };
 use novarocks_local_compiler::{
-    FragmentCompileError, compile_fragment, validate_fragment_providers,
+    FragmentCompileError, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::{
@@ -366,10 +366,10 @@ fn compile(
     functions: &PureEngineFunctionCatalog,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     compile_fragment(
-        validate_fragment_providers(package, &providers, &Control).unwrap(),
+        validate_fragment_connectors(package, &connectors, &Control).unwrap(),
         functions,
         novarocks_local_compiler::testkit::options(),
         control,

@@ -90,7 +90,7 @@ pub(crate) fn exact_requested_write_fields_at_schema(
     )
 }
 
-/// Borrow an already-authored provider declaration at the same frozen schema.
+/// Borrow an already-authored connector declaration at the same frozen schema.
 /// Source fields still come from the original format projection.
 pub(crate) fn exact_requested_write_fields_from_declaration(
     document: &crate::schema_mapping::nominal_declaration::TableNominalDocument,
@@ -455,7 +455,7 @@ impl WriteValueFailure {
             ),
             Self::Type(cause)=>ConnectorError::new(ConnectorErrorKind::Internal,format!("writer Field clone source is invalid: {cause:?}")),
             Self::Control(cause) => crate::metadata::metadata_creation_error(
-                novarocks_connector_types::PureProviderCompileError::Control(cause),
+                novarocks_connector_types::PureConnectorCompileError::Control(cause),
             ),
             Self::Resource(cause) => ConnectorError::new(
                 if matches!(cause, novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel) {
@@ -487,7 +487,7 @@ pub(crate) fn writer_value_with_nullable(
         .map_err(WriteValueFailure::into_error)
 }
 
-/// Metadata roles are authored by the existing provider declaration, not the
+/// Metadata roles are authored by the existing connector declaration, not the
 /// SQL proposal's carrier or attributes. Original proposal fields stay intact.
 pub(crate) fn exact_metadata_write_fields(
     _metadata: &TableMetadata,
@@ -509,7 +509,7 @@ pub(crate) fn exact_metadata_write_fields(
                     .eq_ignore_ascii_case(field.field().name())
             })
             .ok_or_else(|| {
-                invalid_write_activation("writer identity field has no provider metadata role")
+                invalid_write_activation("writer identity field has no connector metadata role")
             })?;
         let value = crate::schema_mapping::catalog_value::metadata_column(role, creation)
             .map_err(crate::metadata::metadata_creation_error)?;
@@ -873,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn frozen_write_fields_keep_provider_uuid_variant_and_declared_opaque_domains() {
+    fn frozen_write_fields_keep_connector_uuid_variant_and_declared_opaque_domains() {
         let metadata = metadata(HashMap::from([(
             crate::schema_mapping::nominal_declaration::PROPERTY.into(),
             r#"{"version":1,"fields":[{"id":3,"domain":"hll"},{"id":4,"domain":"bitmap"}]}"#.into(),
@@ -898,7 +898,7 @@ mod tests {
                 ValueLogicalType::Physical,
             ),
         ];
-        // Names select the frozen provider fields. A caller's placeholder
+        // Names select the frozen connector fields. A caller's placeholder
         // carrier cannot author their target type or logical domain.
         let requests = expected
             .iter()
@@ -916,7 +916,7 @@ mod tests {
         .expect("exact write fields");
         let authored =
             crate::scalar_integer_domain::metadata_sql_schema(&metadata, metadata.current_schema())
-                .expect("provider schema");
+                .expect("connector schema");
         for (ordinal, (request, (name, carrier, domain))) in fields.iter().zip(expected).enumerate()
         {
             assert_eq!(
@@ -931,10 +931,10 @@ mod tests {
             assert_eq!(
                 request
                     .execution_type()
-                    .expect("provider complete declaration")
+                    .expect("connector complete declaration")
                     .clone(),
                 FunctionValueType::try_with_logical_type(carrier, true, domain)
-                    .expect("expected provider type")
+                    .expect("expected connector type")
             );
         }
     }
@@ -1176,7 +1176,7 @@ mod tests {
     }
 
     #[test]
-    fn frozen_write_fields_reject_conflicting_provider_domain_declarations() {
+    fn frozen_write_fields_reject_conflicting_connector_domain_declarations() {
         for (name, domain) in [("plain_fixed", "hll"), ("uuid", "bitmap")] {
             let metadata = metadata(HashMap::from([(
                 crate::schema_mapping::nominal_declaration::PROPERTY.into(),
@@ -1193,7 +1193,7 @@ mod tests {
             let error = crate::metadata::with_pure_schema_creation(&context(), |creation| {
                 exact_requested_write_fields(&metadata, &[request], creation)
             })
-            .expect_err("a conflicting provider declaration cannot be silently erased");
+            .expect_err("a conflicting connector declaration cannot be silently erased");
             assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
         }
     }

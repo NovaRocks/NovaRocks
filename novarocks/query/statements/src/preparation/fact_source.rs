@@ -25,15 +25,15 @@
 //!
 //! Each kind of question goes to exactly one owner, named by a port. Keeping
 //! them separate is what stops the catalog from being asked for statistics, or
-//! a provider from being consulted about a materialized view - and it means an
+//! a connector from being consulted about a materialized view - and it means an
 //! owner can be exercised on its own, without standing up the others.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use novarocks_sql::compiler::{
-    CatalogRelationFact, CatalogRelationNeed, MaterializedViewFact, MaterializedViewNeed,
-    ProviderReadFact, ProviderReadNeed, SqlCompileError, SqlFactBatch, SqlNeedBatch,
+    CatalogRelationFact, CatalogRelationNeed, ConnectorReadFact, ConnectorReadNeed,
+    MaterializedViewFact, MaterializedViewNeed, SqlCompileError, SqlFactBatch, SqlNeedBatch,
     StatisticsFact, StatisticsNeed, SystemTableSnapshotFact, SystemTableSnapshotNeed,
     TableSequenceArgumentFact, TableSequenceArgumentNeed,
 };
@@ -70,24 +70,24 @@ pub trait MaterializedViewFactPort: Send + Sync {
     ) -> Result<Vec<MaterializedViewFact>, SqlCompileError>;
 }
 
-/// Negotiates and freezes each scan's read with its provider.
+/// Negotiates and freezes each scan's read with its connector.
 ///
 /// Unlike the others, answering here is not a lookup: the owner negotiates what
-/// the provider will take on and then commits it, and what it commits is what
+/// the connector will take on and then commits it, and what it commits is what
 /// the plan is built against. A freeze also yields the capability to perform
 /// that read, which never travels with the facts - it is deposited in the sink
 /// as each read is frozen, so a freeze that fails on its third read of four
 /// still leaves the first two accounted for.
 #[async_trait]
-pub trait ProviderReadFactPort: Send + Sync {
+pub trait ConnectorReadFactPort: Send + Sync {
     /// What performing one frozen read requires at runtime.
     type Access: Send;
 
-    async fn resolve_provider_reads(
+    async fn resolve_connector_reads(
         &self,
-        needs: &[ProviderReadNeed],
+        needs: &[ConnectorReadNeed],
         taken: &ReadAccessSink<Self::Access>,
-    ) -> Result<Vec<ProviderReadFact>, String>;
+    ) -> Result<Vec<ConnectorReadFact>, String>;
 }
 
 /// Materializes optimized system-table occurrences in the original statement scope.
@@ -122,7 +122,7 @@ pub struct QueryCompletionFactSource<A> {
     catalog: Arc<dyn CatalogFactPort>,
     statistics: Arc<dyn StatisticsFactPort>,
     materialized_views: Arc<dyn MaterializedViewFactPort>,
-    provider_reads: Arc<dyn ProviderReadFactPort<Access = A>>,
+    connector_reads: Arc<dyn ConnectorReadFactPort<Access = A>>,
     system_tables: Arc<dyn SystemTableSnapshotFactPort>,
     table_sequence: Option<Arc<dyn TableSequenceArgumentFactPort>>,
     table_changes: Option<Arc<dyn TableChangesFactPort>>,
@@ -133,14 +133,14 @@ impl<A> QueryCompletionFactSource<A> {
         catalog: Arc<dyn CatalogFactPort>,
         statistics: Arc<dyn StatisticsFactPort>,
         materialized_views: Arc<dyn MaterializedViewFactPort>,
-        provider_reads: Arc<dyn ProviderReadFactPort<Access = A>>,
+        connector_reads: Arc<dyn ConnectorReadFactPort<Access = A>>,
         system_tables: Arc<dyn SystemTableSnapshotFactPort>,
     ) -> Self {
         Self {
             catalog,
             statistics,
             materialized_views,
-            provider_reads,
+            connector_reads,
             system_tables,
             table_sequence: None,
             table_changes: None,
@@ -231,18 +231,18 @@ impl<A: Send + Sync> SqlCompletionFactSource for QueryCompletionFactSource<A> {
                         .map_err(Into::into)
                 })
                 .map(|facts| SqlFactBatch::MaterializedViews(facts.into_boxed_slice())),
-            SqlNeedBatch::ProviderInputs {
+            SqlNeedBatch::ConnectorInputs {
                 reads,
                 system_tables,
             } => {
                 let reads = if reads.is_empty() {
                     Vec::new()
                 } else {
-                    self.provider_reads
-                        .resolve_provider_reads(reads, taken)
+                    self.connector_reads
+                        .resolve_connector_reads(reads, taken)
                         .await
                         .and_then(|facts| {
-                            expect_one_answer_each("provider read", reads.len(), facts)
+                            expect_one_answer_each("connector read", reads.len(), facts)
                         })
                         .map_err(SqlCompileError::from)?
                 };
@@ -256,18 +256,18 @@ impl<A: Send + Sync> SqlCompletionFactSource for QueryCompletionFactSource<A> {
                     expect_one_answer_each("system table", system_tables.len(), facts)
                         .map_err(SqlCompileError::from)?
                 };
-                Ok(SqlFactBatch::ProviderInputs {
+                Ok(SqlFactBatch::ConnectorInputs {
                     reads: reads.into_boxed_slice(),
                     system_tables: system_tables.into_boxed_slice(),
                 })
             }
-            SqlNeedBatch::ProviderReads(needs) => self
-                .provider_reads
-                .resolve_provider_reads(needs, taken)
+            SqlNeedBatch::ConnectorReads(needs) => self
+                .connector_reads
+                .resolve_connector_reads(needs, taken)
                 .await
-                .and_then(|facts| expect_one_answer_each("provider read", needs.len(), facts))
+                .and_then(|facts| expect_one_answer_each("connector read", needs.len(), facts))
                 .map_err(Into::into)
-                .map(|facts| SqlFactBatch::ProviderReads(facts.into_boxed_slice())),
+                .map(|facts| SqlFactBatch::ConnectorReads(facts.into_boxed_slice())),
         }
     }
 }
@@ -353,14 +353,14 @@ mod tests {
     }
 
     #[async_trait]
-    impl ProviderReadFactPort for Silent {
+    impl ConnectorReadFactPort for Silent {
         type Access = ();
 
-        async fn resolve_provider_reads(
+        async fn resolve_connector_reads(
             &self,
-            _: &[ProviderReadNeed],
+            _: &[ConnectorReadNeed],
             _: &ReadAccessSink<()>,
-        ) -> Result<Vec<ProviderReadFact>, String> {
+        ) -> Result<Vec<ConnectorReadFact>, String> {
             Ok(Vec::new())
         }
     }
@@ -400,8 +400,8 @@ mod tests {
             SqlNeedBatch::CatalogRelations(Box::default()),
             SqlNeedBatch::Statistics(Box::default()),
             SqlNeedBatch::MaterializedViews(Box::default()),
-            SqlNeedBatch::ProviderReads(Box::default()),
-            SqlNeedBatch::ProviderInputs {
+            SqlNeedBatch::ConnectorReads(Box::default()),
+            SqlNeedBatch::ConnectorInputs {
                 reads: Box::default(),
                 system_tables: Box::default(),
             },

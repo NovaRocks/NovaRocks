@@ -17,10 +17,10 @@
 
 use super::*;
 use crate::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-    ConnectorWriteInputShape, ConnectorWriteRecipeDraft,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteBinding,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+    ConnectorWriteRecipeDraft,
 };
 use arrow_schema::{IntervalUnit, TimeUnit, UnionFields, UnionMode};
 use bytes::Bytes;
@@ -59,7 +59,7 @@ struct Control {
 }
 impl PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert_eq!(phase, CompilePhase::ProviderValidation);
+        assert_eq!(phase, CompilePhase::ConnectorValidation);
         assert!(units <= 256);
         let mut trace = self.trace.lock().unwrap();
         let at = trace.len();
@@ -77,7 +77,7 @@ fn trace(c: &Control) -> Vec<u32> {
     c.trace.lock().unwrap().clone()
 }
 fn observed(field: &Field, depth: usize, bytes: &mut usize, c: &Control) -> Result<(), Error> {
-    let mut work = CompileCheckpoints::try_new(c, CompilePhase::ProviderValidation)?;
+    let mut work = CompileCheckpoints::try_new(c, CompilePhase::ConnectorValidation)?;
     let result = validate_write_field_schema_observed::<Error>(field, depth, bytes, || {
         work.step().map_err(Error::from)
     });
@@ -118,16 +118,16 @@ fn parity(field: &Field, depth: usize, start: usize) -> usize {
     calls
 }
 fn draft(field: Field) -> ConnectorWriteRecipeDraft {
-    let instance = ConnectorInstanceId::try_from_canonical("writer-law").unwrap();
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("fixture").unwrap(),
-        instance_id: instance.clone(),
+    let selected_catalog_name = CatalogName::try_from_canonical("writer-law").unwrap();
+    let descriptor = CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("fixture").unwrap(),
+        catalog_name: selected_catalog_name.clone(),
     };
-    let catalog = CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32]));
-    let binding = ConnectorWriteBinding::new(descriptor.clone(), catalog.clone());
+    let catalog = CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32]));
+    let binding = ConnectorWriteBinding::new(catalog.clone(), descriptor.connector_name.clone());
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            descriptor.provider_id,
+            descriptor.connector_name,
             catalog,
             ConnectorCodecCategory::WriteHandle,
         ),

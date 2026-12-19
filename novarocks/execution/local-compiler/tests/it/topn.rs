@@ -21,7 +21,7 @@ use arrow_schema::{DataType, Field};
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_compiler::testkit::fragment::*;
 use novarocks_local_compiler::testkit::ordering::*;
-use novarocks_local_compiler::testkit::values::{build, checked_pool, compile_options, providers};
+use novarocks_local_compiler::testkit::values::{build, checked_pool, compile_options, connectors};
 use novarocks_local_compiler::{FragmentCompileError, compile_fragment};
 use novarocks_local_program::{LocalSortMode, ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{
@@ -38,7 +38,7 @@ fn compile(
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
     compile_fragment(
-        providers(package),
+        connectors(package),
         &crate::fragment_fixture::rng_subset(),
         compile_options(),
         control,
@@ -589,7 +589,7 @@ fn partial_and_final_topn_keep_one_sort_order_root_per_occurrence() {
 }
 
 /// `SELECT v0, v1 FROM lake ORDER BY v0 DESC NULLS FIRST LIMIT 2 OFFSET 1`
-/// as the planner splits it: a runtime-split provider scan pruned by a
+/// as the planner splits it: a runtime-split connector scan pruned by a
 /// Partial TopN, gathered, and finished by its Final TopN. The whole plan is
 /// validated, so the sequence pairing is a checked fact, and each fragment
 /// compiles on its own.
@@ -597,14 +597,14 @@ mod scan_split {
     use arrow_schema::DataType;
 
     use novarocks_connector_api::{
-        ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-        PureProviderProgramDefinition,
+        ConnectorReadProgramCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+        PureConnectorProgramDefinition,
     };
     use novarocks_connector_types::*;
     use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
     use novarocks_local_compiler::testkit::fragment::UnitFixture;
     use novarocks_local_compiler::{
-        FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
+        FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_connectors,
     };
     use novarocks_local_program::{
         KernelAbiVersion, LocalProgram, LocalSortMode, ProgramNodeKind, StaticSinkProgram,
@@ -644,9 +644,9 @@ mod scan_split {
             &self,
             input: &FrozenConnectorRead,
             control: &dyn PureCompileControl,
-        ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<ConnectorError>>
+        ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<ConnectorError>>
         {
-            let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+            let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
             let original = input.scan().recipe();
             work.step()?;
             work.finish()?;
@@ -656,23 +656,23 @@ mod scan_split {
                 original.columns().to_vec(),
             )
             .map_err(|error| {
-                PureProviderCompileError::Provider(ConnectorError::new(
+                PureConnectorCompileError::Connector(ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
                     error.to_string(),
                 ))
             })
         }
     }
-    fn providers() -> PureProviderProgramCatalog<ConnectorError> {
-        let provider = ConnectorProviderId::parse("alpha").unwrap();
-        PureProviderProgramCatalog::try_new(
-            &[PureProviderManifestEntry::new(
-                provider.clone(),
+    fn connectors() -> PureConnectorProgramCatalog<ConnectorError> {
+        let connector = ConnectorName::parse("alpha").unwrap();
+        PureConnectorProgramCatalog::try_new(
+            &[PureConnectorManifestEntry::new(
+                connector.clone(),
                 true,
                 false,
             )],
-            vec![PureProviderProgramDefinition::new(
-                provider,
+            vec![PureConnectorProgramDefinition::new(
+                connector,
                 Some(Arc::new(Port)
                     as Arc<
                         dyn ConnectorReadProgramCompiler<Error = ConnectorError>,
@@ -699,17 +699,17 @@ mod scan_split {
             payload(&binding, ConnectorCodecCategory::ReadTable, b"table"),
             payload(&binding, ConnectorCodecCategory::ReadView, b"view"),
         );
-        let columns = [b"c0" as &'static [u8], b"c1"].map(|bytes| ProviderColumnReference {
+        let columns = [b"c0" as &'static [u8], b"c1"].map(|bytes| ConnectorColumnReference {
             column_payload: payload(&binding, ConnectorCodecCategory::ReadColumn, bytes),
         });
         let mut producer = FragmentBuilder::new(PRODUCER);
-        let provider = columns
+        let connector = columns
             .iter()
             .map(|column| {
                 producer
                     .add_value(
                         int64(),
-                        ValueOrigin::ProviderField {
+                        ValueOrigin::ConnectorField {
                             scan_node: SCAN,
                             field: column.clone(),
                         },
@@ -728,9 +728,9 @@ mod scan_split {
             .add_scan(
                 SCAN,
                 NodeKind::Scan {
-                    occurrence: ProviderReadOccurrenceId::new(0),
+                    occurrence: ConnectorReadOccurrenceId::new(0),
                     relation: Box::new(Relation::Data(DataRelation {
-                        read: ProviderReadReference {
+                        read: ConnectorReadReference {
                             binding: binding.clone(),
                             input_version: ExactInputVersion::try_new([9]).unwrap(),
                             relation: relation.clone(),
@@ -746,21 +746,21 @@ mod scan_split {
                             ordering: Box::default(),
                         },
                     })),
-                    provider_outputs: columns
+                    connector_outputs: columns
                         .iter()
                         .cloned()
-                        .zip(provider.iter().copied())
+                        .zip(connector.iter().copied())
                         .collect(),
                     residuals: Box::default(),
                 },
-                provider.clone().into_boxed_slice(),
+                connector.clone().into_boxed_slice(),
             )
             .unwrap();
         let key = producer
             .add_root(
                 PARTIAL,
                 int64(),
-                ExprKind::input(provider[0]),
+                ExprKind::input(connector[0]),
                 RootScope::Port(0),
                 EvaluationDemand::Value,
             )
@@ -790,7 +790,7 @@ mod scan_split {
             .map_err(|error| error.to_string())?;
 
         let mut consumer = FragmentBuilder::new(CONSUMER);
-        let imports = provider
+        let imports = connector
             .iter()
             .map(|&source| {
                 let imported = consumer
@@ -858,7 +858,7 @@ mod scan_split {
             source: EdgeSource {
                 port: novarocks_physical_plan::FragmentOutputPort::Root,
                 fragment: PRODUCER,
-                projection: provider.clone().into_boxed_slice(),
+                projection: connector.clone().into_boxed_slice(),
             },
             destination: EdgeDestination {
                 fragment: CONSUMER,
@@ -932,7 +932,7 @@ mod scan_split {
             public_schema(),
         );
         let scans = BTreeMap::from([(
-            ProviderReadOccurrenceId::new(0),
+            ConnectorReadOccurrenceId::new(0),
             FrozenConnectorRead::try_new(scan, public).unwrap(),
         )]);
         let mut pruning = BTreeMap::new();
@@ -959,8 +959,8 @@ mod scan_split {
         package: FragmentPackage,
         root_sink_dop: Option<usize>,
     ) -> Result<LocalProgram, FragmentCompileError> {
-        let validated = validate_fragment_providers(Arc::new(package), &providers(), &Good)
-            .expect("pure provider validation");
+        let validated = validate_fragment_connectors(Arc::new(package), &connectors(), &Good)
+            .expect("pure connector validation");
         compile_fragment(
             validated,
             &crate::fragment_fixture::rng_subset(),

@@ -30,7 +30,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
-    CreationContent, ExchangeTopology, FrozenBytes, ParticipationRef, TaskDescriptor, TaskIdentity,
+    CreationContent, ExchangeTopology, FrozenBytes, NodeExecutionRef, TaskDescriptor, TaskIdentity,
     TaskOperationId,
 };
 use std::{
@@ -191,16 +191,16 @@ impl Fixture {
             .unwrap();
         let loader = reserve_role(&scope, &capacity, WorkKind::Business, true);
         let input_role = reserve_role(&scope, &loader.capacity, WorkKind::Cleanup, false);
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(7501, 7502), AttemptId::new(1).unwrap()).unwrap(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
         );
         let task = TaskIdentity::new(
-            participation.query_execution_id(),
+            node_execution.query_execution_id(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            participation.worker_process_id(),
+            node_execution.worker_process_id(),
         );
         let descriptor = TaskDescriptor::try_new(
             task,
@@ -216,7 +216,7 @@ impl Fixture {
         let request = Arc::new(
             CreateTask::try_new(
                 TaskOperationId::try_from_bytes(op).unwrap(),
-                participation,
+                node_execution,
                 descriptor,
                 domains,
             )

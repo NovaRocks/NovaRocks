@@ -80,7 +80,7 @@ use crate::test_controls::{RpcFaultClaim, RpcTestControls};
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_dev_controls::QueryLifecycleFaultKind;
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::task_execution::operation::OperationOutcome;
 use novarocks_proto::novarocks as proto;
 
@@ -88,7 +88,7 @@ use novarocks_proto::novarocks as proto;
 // caller-supplied header or by an unauthenticated socket count.
 pub(crate) struct SubscriptionWitness {
     connection: crate::rpc_server::SubscriptionConnection,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     generation: u64,
 }
 
@@ -104,7 +104,7 @@ impl SubscriptionWitness {
         .map_err(|e| tonic::Status::invalid_argument(e.to_string()))?;
         Ok(Self {
             connection,
-            participation: decoded.participation,
+            node_execution: decoded.node_execution,
             generation: decoded.generation.get(),
         })
     }
@@ -116,11 +116,11 @@ impl SubscriptionWitness {
         if !self.connection.scope.is_active() {
             return;
         }
-        let execution = self.participation.query_execution_id();
+        let execution = self.node_execution.query_execution_id();
         eprintln!(
             "{} backend={} execution_id={}:{}:{} generation={} connection_id={} peer={} event={event}",
-            novarocks_observation_markers::PARTICIPATION_SUBSCRIPTION,
-            self.participation.worker_process_id(),
+            novarocks_observation_markers::NODE_EXECUTION_SUBSCRIPTION,
+            self.node_execution.worker_process_id(),
             execution.query_id().high(),
             execution.query_id().low(),
             execution.attempt_id().get(),
@@ -155,15 +155,19 @@ impl Drop for SubscriptionWitness {
     }
 }
 
-pub(crate) fn participation_fault(
+pub(crate) fn node_execution_fault(
     controls: &RpcTestControls,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     kind: QueryLifecycleFaultKind,
     marker: &str,
 ) -> Result<Option<RpcFaultClaim>, tonic::Status> {
-    let execution = participation.query_execution_id();
-    let Some(scope) =
-        match_persistent(controls, kind, execution, participation.worker_process_id())?
+    let execution = node_execution.query_execution_id();
+    let Some(scope) = match_persistent(
+        controls,
+        kind,
+        execution,
+        node_execution.worker_process_id(),
+    )?
     else {
         return Ok(None);
     };
@@ -181,13 +185,13 @@ pub(crate) fn participation_fault(
     Ok(Some(scope))
 }
 
-pub(crate) async fn hold_participation(
+pub(crate) async fn hold_node_execution(
     controls: &RpcTestControls,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     kind: QueryLifecycleFaultKind,
     marker: &str,
 ) -> Result<(), tonic::Status> {
-    if let Some(scope) = participation_fault(controls, participation, kind, marker)? {
+    if let Some(scope) = node_execution_fault(controls, node_execution, kind, marker)? {
         scope
             .wait_for_action_end()
             .await
@@ -199,12 +203,12 @@ pub(crate) async fn hold_participation(
 /// Called only on the blocking host without a registry or transport lock.
 pub(crate) fn hold_on_host(
     controls: &RpcTestControls,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     kind: QueryLifecycleFaultKind,
     marker: &str,
 ) -> Result<(), String> {
     let Some(scope) =
-        participation_fault(controls, participation, kind, marker).map_err(|e| e.to_string())?
+        node_execution_fault(controls, node_execution, kind, marker).map_err(|e| e.to_string())?
     else {
         return Ok(());
     };
@@ -219,7 +223,7 @@ pub(crate) fn hold_on_host(
 pub(crate) fn completed_first_batch(
     controls: &RpcTestControls,
     backend: novarocks_cluster_types::WorkerProcessId,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     response: &proto::ApplyTaskOperationsResponse,
 ) -> Result<(), tonic::Status> {
     let receipt = response
@@ -233,20 +237,20 @@ pub(crate) fn completed_first_batch(
     .map_err(|e| tonic::Status::internal(e.to_string()))?
     .outcome();
     let accepted=response.receipts.iter().filter(|r|matches!(r.result.as_ref(),Some(proto::task_operation_receipt::Result::Verdict(v)) if v.outcome==proto::TaskOperationOutcome::Accepted as i32)).count();
-    let execution = participation.query_execution_id();
+    let execution = node_execution.query_execution_id();
     eprintln!(
         "{} backend={backend} requested_backend={} execution_id={}:{}:{} tasks={} accepted={accepted} outcome={outcome:?}",
-        novarocks_observation_markers::PARTICIPATION_FIRST_BATCH,
-        participation.worker_process_id(),
+        novarocks_observation_markers::NODE_EXECUTION_FIRST_BATCH,
+        node_execution.worker_process_id(),
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
         response.receipts.len()
     );
-    creation_header_ack_dropped(controls, participation, outcome)
+    creation_header_ack_dropped(controls, node_execution, outcome)
 }
 
-/// Selects a finite direct hold only for the exact nominated admission participation.
+/// Selects a finite direct hold only for the exact nominated admission node execution.
 pub fn claim_rpc_ingress_hold(
     controls: &RpcTestControls,
     budget: novarocks_rpc_codec::TransportBudget,
@@ -289,7 +293,7 @@ fn claim_batch_hold(
     .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
     if let Some(header) = operations.creation_header {
         return controls
-            .claim_participation_hold(action, header.participation(), token)
+            .claim_node_execution_hold(action, header.node_execution(), token)
             .map_err(tonic::Status::failed_precondition);
     }
     Ok(None)
@@ -450,21 +454,21 @@ fn read_release_with_end(
     Err("Hold session closed or original deadline elapsed".into())
 }
 
-/// Drops the acknowledgement of one applied `ParticipationCreationHeader`.
+/// Drops the acknowledgement of one applied `NodeExecutionCreationHeader`.
 pub fn creation_header_ack_dropped(
     controls: &RpcTestControls,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     outcome: OperationOutcome,
 ) -> Result<(), tonic::Status> {
     if outcome != OperationOutcome::Accepted {
         return Ok(());
     }
-    drop_participation_ack(
+    drop_node_execution_ack(
         controls,
-        QueryLifecycleFaultKind::ParticipationCreationHeaderAckDrop,
-        novarocks_observation_markers::PARTICIPATION_HEADER_ACK_DROPPED,
-        "runner-owned ParticipationCreationHeader acknowledgement dropped after the participation was installed",
-        participation,
+        QueryLifecycleFaultKind::NodeExecutionCreationHeaderAckDrop,
+        novarocks_observation_markers::NODE_EXECUTION_HEADER_ACK_DROPPED,
+        "runner-owned NodeExecutionCreationHeader acknowledgement dropped after the node execution was installed",
+        node_execution,
     )
 }
 
@@ -598,19 +602,19 @@ pub fn record_task_execution_failure(
 /// a concurrent Create can release the original attempt before replacement.
 pub fn arm_restart_after_creation_header(
     controls: &RpcTestControls,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
 ) -> Result<(), tonic::Status> {
-    let execution = participation.query_execution_id();
+    let execution = node_execution.query_execution_id();
     let Some(scope) = match_persistent(
         controls,
-        QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader,
+        QueryLifecycleFaultKind::RestartAfterNodeExecutionCreationHeader,
         execution,
-        participation.worker_process_id(),
+        node_execution.worker_process_id(),
     )?
     else {
         return Ok(());
     };
-    controls.arm_restart(participation, scope);
+    controls.arm_restart(node_execution, scope);
     Ok(())
 }
 
@@ -619,24 +623,24 @@ const RESTART_POLL: std::time::Duration = std::time::Duration::from_millis(1);
 
 pub fn restart_after_creation_header(
     controls: &RpcTestControls,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     outcome: OperationOutcome,
 ) -> Result<(), tonic::Status> {
     if !matches!(
         outcome,
         OperationOutcome::Accepted | OperationOutcome::Idempotent
     ) {
-        controls.disarm_restart(participation);
+        controls.disarm_restart(node_execution);
         return Ok(());
     }
-    let execution = participation.query_execution_id();
-    let Some(scope) = controls.restart_claim(participation) else {
+    let execution = node_execution.query_execution_id();
+    let Some(scope) = controls.restart_claim(node_execution) else {
         return Ok(());
     };
     if outcome == OperationOutcome::Accepted {
         eprintln!(
             "{} execution_id={}:{}:{} backend_index={} process_id={} token={}",
-            novarocks_observation_markers::PARTICIPATION_HEADER_OBSERVED,
+            novarocks_observation_markers::NODE_EXECUTION_HEADER_OBSERVED,
             execution.query_id().high(),
             execution.query_id().low(),
             execution.attempt_id().get(),
@@ -648,17 +652,17 @@ pub fn restart_after_creation_header(
     notify_runner_of_restart_after_header(&scope)?;
     wait_for_runner_owned_restart(&scope);
     if outcome == OperationOutcome::Accepted {
-        controls.disarm_restart(participation);
+        controls.disarm_restart(node_execution);
     }
     Ok(())
 }
 
 /// The original RPC retains the actual Worker delivery while its
 /// already-applied creation header waits for the runner. Idempotent replays enter
-/// the same hold; they cannot make an unacknowledged participation ControlReady.
+/// the same hold; they cannot make an unacknowledged node execution ControlReady.
 pub async fn restart_after_creation_header_async(
     controls: &RpcTestControls,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     outcome: OperationOutcome,
     original_deadline: std::time::Instant,
 ) -> Result<(), tonic::Status> {
@@ -666,10 +670,10 @@ pub async fn restart_after_creation_header_async(
         outcome,
         OperationOutcome::Accepted | OperationOutcome::Idempotent
     ) {
-        controls.disarm_restart(participation);
+        controls.disarm_restart(node_execution);
         return Ok(());
     }
-    let Some(scope) = controls.restart_claim(participation) else {
+    let Some(scope) = controls.restart_claim(node_execution) else {
         return Ok(());
     };
     if scope
@@ -678,14 +682,14 @@ pub async fn restart_after_creation_header_async(
     {
         // Dropping one RPC does not retire its finite action. Once the actual
         // action ends, a later replay must not reconnect its old rendezvous.
-        controls.disarm_restart(participation);
+        controls.disarm_restart(node_execution);
         return Ok(());
     }
     if outcome == OperationOutcome::Accepted {
-        let execution = participation.query_execution_id();
+        let execution = node_execution.query_execution_id();
         eprintln!(
             "{} execution_id={}:{}:{} backend_index={} process_id={} token={}",
-            novarocks_observation_markers::PARTICIPATION_HEADER_OBSERVED,
+            novarocks_observation_markers::NODE_EXECUTION_HEADER_OBSERVED,
             execution.query_id().high(),
             execution.query_id().low(),
             execution.attempt_id().get(),
@@ -695,10 +699,10 @@ pub async fn restart_after_creation_header_async(
         );
     }
     notify_runner_of_restart_after_header_async(&scope, original_deadline).await?;
-    wait_for_restart_after_creation_header_async(controls, participation, original_deadline)
+    wait_for_restart_after_creation_header_async(controls, node_execution, original_deadline)
         .await?;
     if outcome == OperationOutcome::Accepted {
-        controls.disarm_restart(participation);
+        controls.disarm_restart(node_execution);
     }
     Ok(())
 }
@@ -707,10 +711,10 @@ pub async fn restart_after_creation_header_async(
 /// original request deadline. No spawned work outlives the original RPC.
 pub async fn wait_for_restart_after_creation_header_async(
     controls: &RpcTestControls,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     original_deadline: std::time::Instant,
 ) -> Result<(), tonic::Status> {
-    let Some(scope) = controls.restart_claim(participation) else {
+    let Some(scope) = controls.restart_claim(node_execution) else {
         return Ok(());
     };
     let cancellation = scope.cancellation();
@@ -720,11 +724,11 @@ pub async fn wait_for_restart_after_creation_header_async(
     let release = novarocks_dev_controls::trigger_path(
         scope.root(),
         scope.backend_index,
-        QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader,
+        QueryLifecycleFaultKind::RestartAfterNodeExecutionCreationHeader,
     )
     .with_extension("release");
     while cancellation.is_active() && std::time::Instant::now() < deadline {
-        if !restart_after_creation_header_holds_task_creation(controls, participation) {
+        if !restart_after_creation_header_holds_task_creation(controls, node_execution) {
             return Ok(());
         }
         // The original selected action may end while its role remains alive.
@@ -808,23 +812,23 @@ async fn notify_runner_of_restart_after_header_async(
 }
 
 /// A retry can carry the same header or only the pending task. Fence both
-/// forms until this participation's restart rendezvous completes.
+/// forms until this node execution's restart rendezvous completes.
 pub fn restart_after_creation_header_holds_task_creation(
     controls: &RpcTestControls,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
 ) -> bool {
-    controls.restart_claim(participation).is_some()
+    controls.restart_claim(node_execution).is_some()
 }
 
-/// Waits for the exact runner-owned restart that holds this participation's task
+/// Waits for the exact runner-owned restart that holds this node execution's task
 /// creation. The scope was validated when the accepted creation header armed the
 /// hold, so the registry can call this at its linearization point without
 /// re-reading fault configuration while it owns its lock.
 pub fn wait_for_restart_after_creation_header(
     controls: &RpcTestControls,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
 ) {
-    if let Some(scope) = controls.restart_claim(participation) {
+    if let Some(scope) = controls.restart_claim(node_execution) {
         wait_for_runner_owned_restart(&scope);
     }
 }
@@ -833,12 +837,12 @@ pub fn wait_for_restart_after_creation_header(
 pub struct RestartAfterHeaderTaskCreationGate(pub std::sync::Arc<RpcTestControls>);
 
 impl novarocks_worker::TaskCreationGate for RestartAfterHeaderTaskCreationGate {
-    fn holds_task_creation(&self, participation: ParticipationRef) -> bool {
-        restart_after_creation_header_holds_task_creation(&self.0, participation)
+    fn holds_task_creation(&self, node_execution: NodeExecutionRef) -> bool {
+        restart_after_creation_header_holds_task_creation(&self.0, node_execution)
     }
 
-    fn wait_for_task_creation_release(&self, participation: ParticipationRef) {
-        wait_for_restart_after_creation_header(&self.0, participation);
+    fn wait_for_task_creation_release(&self, node_execution: NodeExecutionRef) {
+        wait_for_restart_after_creation_header(&self.0, node_execution);
     }
 }
 
@@ -854,7 +858,7 @@ fn wait_for_runner_owned_restart(scope: &RpcFaultClaim) {
     let release = novarocks_dev_controls::trigger_path(
         root,
         scope.backend_index,
-        QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader,
+        QueryLifecycleFaultKind::RestartAfterNodeExecutionCreationHeader,
     )
     .with_extension("release");
     let deadline = std::time::Instant::now() + RESTART_WAIT;
@@ -1578,15 +1582,15 @@ fn claim_feedback_perturbation(
 /// carried.
 pub fn task_status_subscription_dropped(
     controls: &RpcTestControls,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     generation: u64,
 ) -> Result<bool, tonic::Status> {
-    let execution = participation.query_execution_id();
+    let execution = node_execution.query_execution_id();
     let Some(scope) = claim(
         controls,
         QueryLifecycleFaultKind::TaskStatusSubscriptionDrop,
         execution,
-        participation.worker_process_id(),
+        node_execution.worker_process_id(),
     )?
     else {
         return Ok(false);
@@ -1594,7 +1598,7 @@ pub fn task_status_subscription_dropped(
     scope
         .record_hit()
         .map_err(tonic::Status::failed_precondition)?;
-    scope.record_stream_drop(participation, generation);
+    scope.record_stream_drop(node_execution, generation);
     eprintln!(
         "{} execution_id={}:{}:{} backend_index={} token={}",
         novarocks_observation_markers::TASK_STATUS_SUBSCRIPTION_DROPPED,
@@ -1607,15 +1611,21 @@ pub fn task_status_subscription_dropped(
     Ok(true)
 }
 
-fn drop_participation_ack(
+fn drop_node_execution_ack(
     controls: &RpcTestControls,
     kind: QueryLifecycleFaultKind,
     marker: &str,
     detail: &'static str,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
 ) -> Result<(), tonic::Status> {
-    let execution = participation.query_execution_id();
-    let Some(scope) = claim(controls, kind, execution, participation.worker_process_id())? else {
+    let execution = node_execution.query_execution_id();
+    let Some(scope) = claim(
+        controls,
+        kind,
+        execution,
+        node_execution.worker_process_id(),
+    )?
+    else {
         return Ok(());
     };
     scope
@@ -1801,12 +1811,12 @@ pub fn hold_rpc_task_preparation(
     hold_socket(&path, marker.as_bytes(), &mut claim, deadline)
 }
 
-/// Holds a real typed reader's original asynchronous close. Ending the exact
-/// nominated action releases its owner without altering the provider result.
+/// Holds a real connector reader's original asynchronous close. Ending the exact
+/// nominated action releases its owner without altering the connector result.
 pub(crate) fn connector_reader_close_hold(
     controls: std::sync::Arc<RpcTestControls>,
     identity: TaskIdentity,
-) -> novarocks_worker::typed_connector_runtime::ReaderCloseHold {
+) -> novarocks_worker::connector_scan_source::ReaderCloseHold {
     std::sync::Arc::new(move |plan_node, split_sequence| {
         let controls = std::sync::Arc::clone(&controls);
         Box::pin(async move {
@@ -1855,7 +1865,9 @@ async fn hold_connector_reader_close(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_controls::tests::{bind_fixture, controlled, end_fixture, participation, task};
+    use crate::test_controls::tests::{
+        bind_fixture, controlled, end_fixture, node_execution, task,
+    };
     use std::os::unix::net::UnixListener;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -2207,9 +2219,9 @@ mod tests {
         // to the attempted action rather than a process-global registry.
         let claim = fixture
             .controls
-            .claim_participation_hold(
+            .claim_node_execution_hold(
                 "ingress-hold",
-                participation(&fixture),
+                node_execution(&fixture),
                 Some(&fixture.token),
             )
             .unwrap()
@@ -2269,8 +2281,8 @@ mod tests {
     }
     #[test]
     fn restart_after_establish_hold_is_exact_and_released_with_its_establish() {
-        let fixture = controlled("restart-after-participation-creation-header");
-        let kind = QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader;
+        let fixture = controlled("restart-after-node-execution-creation-header");
+        let kind = QueryLifecycleFaultKind::RestartAfterNodeExecutionCreationHeader;
         novarocks_dev_controls::target_binding::StatementExecutionBinding::new(
             "rpc-tests".into(),
             fixture.token.clone(),
@@ -2286,8 +2298,8 @@ mod tests {
             &fixture.token,
         ))
         .unwrap();
-        let exact = participation(&fixture);
-        let other = ParticipationRef::new(
+        let exact = node_execution(&fixture);
+        let other = NodeExecutionRef::new(
             fixture.execution,
             fixture.coordinator,
             novarocks_cluster_types::testkit::worker_process_id(),
@@ -2311,10 +2323,10 @@ mod tests {
     #[tokio::test]
     async fn async_restart_holds_applied_replay_and_creation_until_the_original_action_ends() {
         use tokio::io::AsyncReadExt;
-        let fixture = controlled("restart-after-participation-creation-header");
-        let kind = QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader;
+        let fixture = controlled("restart-after-node-execution-creation-header");
+        let kind = QueryLifecycleFaultKind::RestartAfterNodeExecutionCreationHeader;
         let binding = bind_fixture(&fixture, kind);
-        let exact = participation(&fixture);
+        let exact = node_execution(&fixture);
         arm_restart_after_creation_header(&fixture.controls, exact).unwrap();
         let deadline = fixture
             .controls
@@ -2363,12 +2375,12 @@ mod tests {
             |cx| match std::future::Future::poll(creation.as_mut(), cx) {
                 std::task::Poll::Pending => std::task::Poll::Ready(()),
                 std::task::Poll::Ready(result) => {
-                    panic!("creation passed the held exact participation: {result:?}")
+                    panic!("creation passed the held exact node execution: {result:?}")
                 }
             },
         )
         .await;
-        let foreign = ParticipationRef::new(
+        let foreign = NodeExecutionRef::new(
             fixture.execution,
             fixture.coordinator,
             novarocks_cluster_types::testkit::worker_process_id(),
@@ -2403,12 +2415,12 @@ mod tests {
 
     #[tokio::test]
     async fn async_restart_unapplied_establish_disarms_without_claiming_a_hit() {
-        let fixture = controlled("restart-after-participation-creation-header");
+        let fixture = controlled("restart-after-node-execution-creation-header");
         bind_fixture(
             &fixture,
-            QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader,
+            QueryLifecycleFaultKind::RestartAfterNodeExecutionCreationHeader,
         );
-        let exact = participation(&fixture);
+        let exact = node_execution(&fixture);
         arm_restart_after_creation_header(&fixture.controls, exact).unwrap();
         let deadline = fixture
             .controls
@@ -2441,12 +2453,12 @@ mod tests {
     #[tokio::test]
     async fn async_restart_role_close_returns_the_original_socket_wait_without_peer_eof() {
         use tokio::io::AsyncReadExt;
-        let mut fixture = controlled("restart-after-participation-creation-header");
+        let mut fixture = controlled("restart-after-node-execution-creation-header");
         bind_fixture(
             &fixture,
-            QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader,
+            QueryLifecycleFaultKind::RestartAfterNodeExecutionCreationHeader,
         );
-        let exact = participation(&fixture);
+        let exact = node_execution(&fixture);
         arm_restart_after_creation_header(&fixture.controls, exact).unwrap();
         let deadline = fixture
             .controls
@@ -2490,10 +2502,10 @@ mod tests {
     #[tokio::test]
     async fn async_restart_dropped_original_does_not_reenter_the_ended_action_on_replay() {
         use tokio::io::AsyncReadExt;
-        let mut fixture = controlled("restart-after-participation-creation-header");
-        let kind = QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader;
+        let mut fixture = controlled("restart-after-node-execution-creation-header");
+        let kind = QueryLifecycleFaultKind::RestartAfterNodeExecutionCreationHeader;
         let binding = bind_fixture(&fixture, kind);
-        let exact = participation(&fixture);
+        let exact = node_execution(&fixture);
         arm_restart_after_creation_header(&fixture.controls, exact).unwrap();
         let deadline = fixture
             .controls

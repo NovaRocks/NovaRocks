@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exercise private cursor state across independent provider responses.
+//! Exercise private cursor state across independent connector responses.
 use super::*;
 
 #[test]
@@ -39,21 +39,21 @@ fn paged_inventory_allows_empty_progress_but_rejects_cycles_and_duplicate_names(
     assert!(pages.accept_page(Some("a".into()), 0).is_err());
     let mut pages = Inventory::new(ConnectorListingMode::Page(None));
     let scope = ConnectorNamespaceIdentity {
-        instance_id: novarocks_connector_types::ConnectorInstanceId::parse("lake").unwrap(),
+        catalog_name: novarocks_connector_types::CatalogName::parse("lake").unwrap(),
         namespace: "sales".into(),
     };
     let name = "view".into();
     pages
-        .accept_name(&scope, &scope.instance_id, "sales", &name)
+        .accept_name(&scope, &scope.catalog_name, "sales", &name)
         .unwrap();
     assert!(
         pages
-            .accept_name(&scope, &scope.instance_id, "sales", &name)
+            .accept_name(&scope, &scope.catalog_name, "sales", &name)
             .is_err()
     );
     assert!(
         pages
-            .accept_name(&scope, &scope.instance_id, "other", &"not_here".into())
+            .accept_name(&scope, &scope.catalog_name, "other", &"not_here".into())
             .is_err()
     );
 }
@@ -64,14 +64,14 @@ use novarocks_connector_api::connector::{
     read_stack::ConnectorReadSchemaCreation,
 };
 use novarocks_connector_types::{
-    ConnectorInstanceDescriptor, ConnectorMvInventoryTablePage, ConnectorObjectKind,
-    ConnectorViewMetadataValue, ProviderBindingEpoch, PureProviderCompileError,
+    CatalogConnectorBinding, ConnectorMvInventoryTablePage, ConnectorObjectKind,
+    ConnectorViewMetadataValue, LocalConnectorBindingEpoch, PureConnectorCompileError,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
 struct StateOwnerInventory {
-    descriptor: ConnectorInstanceDescriptor,
-    epoch: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    epoch: LocalConnectorBindingEpoch,
     owner: ConnectorTableIdentity,
     owner_id: ConnectorTableObjectId,
     removed_first: AtomicBool,
@@ -143,10 +143,10 @@ impl ConnectorViewMetadata for StateOwnerInventory {
         panic!("no classified view listing")
     }
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.epoch
     }
     fn view_exists(&self, _: ConnectorViewRequest) -> Result<bool, ConnectorError> {
@@ -162,7 +162,7 @@ impl ConnectorViewMetadata for StateOwnerInventory {
         &self,
         _: ConnectorViewRequest,
         _: &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<ConnectorViewMetadataValue, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorViewMetadataValue, PureConnectorCompileError<ConnectorError>> {
         panic!("no view load")
     }
 }

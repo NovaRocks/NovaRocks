@@ -15,21 +15,21 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId};
+use crate::{CatalogName, ConnectorError, ConnectorErrorKind};
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
 use std::{fmt, sync::Arc};
 
-/// Largest provider-owned reconciliation payload accepted by the control plane.
+/// Largest connector-owned reconciliation payload accepted by the control plane.
 pub const MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES: usize = 64 * 1024;
 
-/// Bounded provider-produced commit fact that an application owner may persist
-/// and pass back to the provider without understanding its payload.
+/// Bounded connector-produced commit fact that an application owner may persist
+/// and pass back to the connector without understanding its payload.
 /// Design: ADR-0036 (docs/adr/ADR-0036-frontend-mv-refresh-lifecycle.md)
 ///
-/// `snapshot_id` is deliberately optional: snapshot-oriented providers can
+/// `snapshot_id` is deliberately optional: snapshot-oriented connectors can
 /// expose the existing typed fact needed by MV bookkeeping, while other
-/// providers keep the version entirely opaque.
+/// connectors keep the version entirely opaque.
 #[derive(Clone, Eq, PartialEq)]
 pub struct ConnectorCommittedVersion {
     payload: Bytes,
@@ -118,7 +118,7 @@ pub enum DropPolicy {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ConnectorViewIdentity {
-    pub instance_id: ConnectorInstanceId,
+    pub catalog_name: CatalogName,
     pub namespace: Arc<str>,
     pub view: Arc<str>,
 }
@@ -142,12 +142,12 @@ pub struct ConnectorViewDefinition {
     /// normalization, qualification, or printing.
     pub raw_sql: Arc<str>,
     /// The catalog used to resolve unqualified names when the definition was
-    /// created. Third-party metadata may omit this provider-specific fact.
+    /// created. Third-party metadata may omit this connector-specific fact.
     pub default_catalog: Option<Arc<str>>,
     /// The namespace used to resolve unqualified names when the definition was
     /// created.
     pub default_namespace: Arc<str>,
-    /// Ordered output from the original SQL/provider type author. There is no
+    /// Ordered output from the original SQL/connector type author. There is no
     /// independent names-only schema that can diverge from these values.
     pub columns: Arc<[ConnectorViewColumn]>,
 }
@@ -293,7 +293,7 @@ pub enum ConnectorSchemaChange {
 
 /// Who is requesting a table property mutation.
 ///
-/// The distinction is a permission boundary, not a hint: providers reject
+/// The distinction is a permission boundary, not a hint: connectors reject
 /// engine-reserved keys for `UserStatement` and accept them for `EngineOwned`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectorPropertyAuthority {

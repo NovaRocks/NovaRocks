@@ -45,7 +45,7 @@ pub(crate) fn resolve(
     {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
-            "commit observations belong to different provider or table scopes",
+            "commit observations belong to different connector or table scopes",
         ));
     }
     if let UnknownCommitIdentity::SnapshotSend(send) = &evidence.identity {

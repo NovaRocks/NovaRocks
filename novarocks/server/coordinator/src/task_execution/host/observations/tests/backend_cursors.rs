@@ -52,7 +52,7 @@ use tokio::runtime::Handle;
 #[derive(Clone, Copy)]
 enum Case {
     LatestApplied,
-    ParticipationFact,
+    NodeExecutionFact,
     TaskReconciliation,
     DroppedStatus,
 }
@@ -71,11 +71,11 @@ async fn actual_revision_reopen(case: Case) {
         Some(capture.clone()),
     );
     let mut peer = Loopback::start().await;
-    let participation = f.key.participation;
+    let node_execution = f.key.node_execution;
     let task = f.input.root_binding().root();
-    let has_status = !matches!(case, Case::ParticipationFact);
-    let has_participation = matches!(case, Case::ParticipationFact | Case::TaskReconciliation);
-    let eof = matches!(case, Case::ParticipationFact | Case::DroppedStatus);
+    let has_status = !matches!(case, Case::NodeExecutionFact);
+    let has_node_execution = matches!(case, Case::NodeExecutionFact | Case::TaskReconciliation);
+    let eof = matches!(case, Case::NodeExecutionFact | Case::DroppedStatus);
     let original_status = TaskStatus::created(task);
     let original_receipt = TaskFinalCounters::actual_stopped(
         task,
@@ -83,7 +83,7 @@ async fn actual_revision_reopen(case: Case) {
         novarocks_execution_types::TaskExecutionCounters::default(),
     );
     let first_generation = NonZeroU64::new(3).unwrap();
-    let initial_cut = if has_participation { 2 } else { 1 };
+    let initial_cut = if has_node_execution { 2 } else { 1 };
     let mut events = Vec::new();
     if has_status {
         events.push(CoveredStatusStreamEvent {
@@ -91,7 +91,7 @@ async fn actual_revision_reopen(case: Case) {
             source_revision: None,
         });
     }
-    if has_participation {
+    if has_node_execution {
         events.push(CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::FinalCounters(original_receipt),
             source_revision: None,
@@ -133,14 +133,14 @@ async fn actual_revision_reopen(case: Case) {
     let grant = capacity
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
-    let source = SubscriptionSource::from_parent(participation, &scope, f.input.clone()).unwrap();
+    let source = SubscriptionSource::from_parent(node_execution, &scope, f.input.clone()).unwrap();
     let source_scope = source.scope().unwrap();
     let request = Arc::new(SubscriptionRequest {
-        participation,
+        node_execution,
         generation: first_generation,
         resume: 0,
     });
-    let mut policy = CoveredSubscription::new(participation, IdSeed::new(32, 1), 4).unwrap();
+    let mut policy = CoveredSubscription::new(node_execution, IdSeed::new(32, 1), 4).unwrap();
     policy.activate();
     assert_eq!(
         policy
@@ -152,7 +152,7 @@ async fn actual_revision_reopen(case: Case) {
     );
     let mut data_runtime = CoordinatorDataRuntime::new(Handle::current());
     let client = Client::for_backend_in(
-        Arc::from([peer.descriptor(participation.worker_process_id())]),
+        Arc::from([peer.descriptor(node_execution.worker_process_id())]),
         0,
         data_runtime.clone(),
     );
@@ -177,13 +177,13 @@ async fn actual_revision_reopen(case: Case) {
         FieldPath::root("first_original_subscription"),
     )
     .unwrap();
-    assert_eq!(physical.participation, participation);
+    assert_eq!(physical.node_execution, node_execution);
     assert_eq!(physical.generation, first_generation);
     assert_eq!(physical.resume_revision, 0);
     assert_eq!(observed.len(), events.len() + usize::from(eof));
     let mut applied_resume = 0;
     for (row, expected) in observed.iter().zip(events.iter()) {
-        assert_eq!(row.participation, participation);
+        assert_eq!(row.node_execution, node_execution);
         assert_eq!(row.generation, first_generation);
         match (&row.event, &expected.fact) {
             (
@@ -332,7 +332,7 @@ async fn actual_revision_reopen(case: Case) {
             || f.input
                 .read_state(
                     StreamKey {
-                        participation,
+                        node_execution,
                         generation: second_generation,
                     },
                     token(8),
@@ -352,7 +352,7 @@ async fn actual_revision_reopen(case: Case) {
         FieldPath::root("same_applied_cursor_successor"),
     )
     .unwrap();
-    assert_eq!(second_physical.participation, participation);
+    assert_eq!(second_physical.node_execution, node_execution);
     assert_eq!(second_physical.generation, second_generation);
     assert_eq!(second_physical.resume_revision, applied_resume);
     assert!(Arc::ptr_eq(
@@ -428,11 +428,11 @@ async fn covered_automatic_reconnect_uses_the_applied_revision_without_restartin
     actual_revision_reopen(Case::LatestApplied).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_participation_aware_stream_retains_final_counters_and_reconnects_from_its_revision() {
-    actual_revision_reopen(Case::ParticipationFact).await;
+async fn a_node_execution_aware_stream_retains_final_counters_and_reconnects_from_its_revision() {
+    actual_revision_reopen(Case::NodeExecutionFact).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_reconciliation_reopens_one_stream_and_uses_the_applied_participation_revision() {
+async fn task_reconciliation_reopens_one_stream_and_uses_the_applied_node_execution_revision() {
     actual_revision_reopen(Case::TaskReconciliation).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

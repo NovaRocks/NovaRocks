@@ -46,28 +46,28 @@ impl ObjectPath {
     }
 }
 
-/// Query-owned identity of the provider and encoding used for one opaque fact.
+/// Query-owned identity of the connector and encoding used for one opaque fact.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct ProviderFactFormat {
-    provider: Arc<str>,
+pub struct ConnectorFactFormat {
+    connector: Arc<str>,
     format: Arc<str>,
     version: u16,
 }
 
-impl ProviderFactFormat {
-    pub fn try_new(provider: impl Into<Arc<str>>, format: impl Into<Arc<str>>) -> Option<Self> {
-        Self::try_new_versioned(provider, format, 1)
+impl ConnectorFactFormat {
+    pub fn try_new(connector: impl Into<Arc<str>>, format: impl Into<Arc<str>>) -> Option<Self> {
+        Self::try_new_versioned(connector, format, 1)
     }
 
     pub fn try_new_versioned(
-        provider: impl Into<Arc<str>>,
+        connector: impl Into<Arc<str>>,
         format: impl Into<Arc<str>>,
         version: u16,
     ) -> Option<Self> {
-        let provider = provider.into();
+        let connector = connector.into();
         let format = format.into();
-        if provider.is_empty()
-            || provider.len() > MAX_IDENTITY_BYTES
+        if connector.is_empty()
+            || connector.len() > MAX_IDENTITY_BYTES
             || format.is_empty()
             || format.len() > MAX_IDENTITY_BYTES
             || version == 0
@@ -75,14 +75,14 @@ impl ProviderFactFormat {
             return None;
         }
         Some(Self {
-            provider,
+            connector,
             format,
             version,
         })
     }
 
-    pub fn provider(&self) -> &str {
-        &self.provider
+    pub fn connector(&self) -> &str {
+        &self.connector
     }
 
     pub fn format(&self) -> &str {
@@ -98,13 +98,13 @@ macro_rules! encoded_binding_fact {
     ($name:ident) => {
         #[derive(Clone, Debug, Eq, PartialEq)]
         pub struct $name {
-            format: ProviderFactFormat,
+            format: ConnectorFactFormat,
             value: Arc<[u8]>,
         }
 
         impl $name {
             pub fn try_new(
-                format: ProviderFactFormat,
+                format: ConnectorFactFormat,
                 value: impl Into<Arc<[u8]>>,
             ) -> Option<Self> {
                 let value = value.into();
@@ -114,7 +114,7 @@ macro_rules! encoded_binding_fact {
                 Some(Self { format, value })
             }
 
-            pub const fn format_identity(&self) -> &ProviderFactFormat {
+            pub const fn format_identity(&self) -> &ConnectorFactFormat {
                 &self.format
             }
 
@@ -124,12 +124,12 @@ macro_rules! encoded_binding_fact {
 
             #[allow(
                 dead_code,
-                reason = "catalog generation uses a process-local format while semantic facts use this provider conversion"
+                reason = "catalog generation uses a process-local format while semantic facts use this connector conversion"
             )]
-            fn from_provider_fact(fact: &ConnectorSemanticFact) -> Option<Self> {
+            fn from_connector_fact(fact: &ConnectorSemanticFact) -> Option<Self> {
                 Self::try_new(
-                    ProviderFactFormat::try_new_versioned(
-                        fact.provider().as_str(),
+                    ConnectorFactFormat::try_new_versioned(
+                        fact.connector().as_str(),
                         fact.format(),
                         fact.version(),
                     )?,
@@ -234,15 +234,15 @@ impl ExactBindingReceiptStore {
             return Err("exact binding receipt token belongs to another query".to_string());
         }
         let descriptor = planning_pin.binding().descriptor();
-        if table.owner() != &descriptor.instance_id {
+        if table.owner() != &descriptor.catalog_name {
             return Err(
                 "exact binding receipt table handle belongs to another Connector instance"
                     .to_string(),
             );
         }
-        let provider = descriptor.provider_id.as_str();
+        let connector = descriptor.connector_name.as_str();
         let format = |kind: &str| {
-            ProviderFactFormat::try_new(provider, kind)
+            ConnectorFactFormat::try_new(connector, kind)
                 .ok_or_else(|| "Connector binding fact format is invalid".to_string())
         };
         let object = ObjectPath::try_new(object)
@@ -263,21 +263,21 @@ impl ExactBindingReceiptStore {
             Err(error) => return Err(error.to_string()),
         };
         if semantic_revision.as_ref().is_some_and(|revision| {
-            revision.object_identity().provider() != &descriptor.provider_id
-                || revision.data_version().provider() != &descriptor.provider_id
+            revision.object_identity().connector() != &descriptor.connector_name
+                || revision.data_version().connector() != &descriptor.connector_name
         }) {
             return Err(
-                "provider-issued Connector semantic revision names another provider".to_string(),
+                "connector-issued Connector semantic revision names another connector".to_string(),
             );
         }
         let object_identity = semantic_revision
             .as_ref()
-            .and_then(|revision| ObjectIdentity::from_provider_fact(revision.object_identity()));
+            .and_then(|revision| ObjectIdentity::from_connector_fact(revision.object_identity()));
         let data_version = semantic_revision
             .as_ref()
-            .and_then(|revision| DataVersion::from_provider_fact(revision.data_version()));
+            .and_then(|revision| DataVersion::from_connector_fact(revision.data_version()));
         if semantic_revision.is_some() && (object_identity.is_none() || data_version.is_none()) {
-            return Err("provider-issued Connector semantic revision is invalid".to_string());
+            return Err("connector-issued Connector semantic revision is invalid".to_string());
         }
         let receipt = ExactObjectBinding {
             object,
@@ -292,8 +292,8 @@ impl ExactBindingReceiptStore {
         self.register_receipt(binding, receipt)
     }
 
-    /// Register a provider-frozen read that has no separately materialized
-    /// table selector. The frozen source facts remain opaque in the provider
+    /// Register a connector-frozen read that has no separately materialized
+    /// table selector. The frozen source facts remain opaque in the connector
     /// read request; this receipt only binds the synthetic SQL relation to the
     /// exact control generation that must serve those facts.
     pub fn register_frozen_connector_binding(
@@ -306,9 +306,9 @@ impl ExactBindingReceiptStore {
             return Err("exact binding receipt token belongs to another query".to_string());
         }
         let descriptor = planning_pin.binding().descriptor();
-        let provider = descriptor.provider_id.as_str();
+        let connector = descriptor.connector_name.as_str();
         let format = |kind: &str| {
-            ProviderFactFormat::try_new(provider, kind)
+            ConnectorFactFormat::try_new(connector, kind)
                 .ok_or_else(|| "Connector binding fact format is invalid".to_string())
         };
         let object = ObjectPath::try_new(object)
@@ -404,7 +404,7 @@ mod seal_transfer_tests {
     use super::*;
 
     fn receipt(table: &str) -> ExactObjectBinding {
-        let format = ProviderFactFormat::try_new("iceberg", "connector-control-runtime/v1")
+        let format = ConnectorFactFormat::try_new("iceberg", "connector-control-runtime/v1")
             .expect("valid typed fact format");
         let generation = CatalogGeneration::try_new(format, Arc::<[u8]>::from([7_u8; 16]))
             .expect("valid typed generation");

@@ -31,7 +31,7 @@ use novarocks_attempt::publication::{
 use novarocks_attempt::{input::FinalTaskInfoRef, start::PayloadRef};
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_coordination_types::{AttemptComputationCut, MonotonicClock};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_execution_types::root_result::RootResultEnd;
 use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use std::num::NonZeroU64;
@@ -39,14 +39,14 @@ use std::num::NonZeroU64;
 struct OriginalRecords {
     activation: AttemptActivationIdentity,
     root: TaskIdentity,
-    parts: Vec<ParticipationRef>,
+    parts: Vec<NodeExecutionRef>,
     fragments: Vec<(TaskIdentity, crate::query_execution::artifact::FragmentId)>,
     rows: BTreeMap<PayloadRef, OwnedPayload>,
 }
 enum OwnedPayload {
     RuntimeFilter(
         AttemptActivationIdentity,
-        ParticipationRef,
+        NodeExecutionRef,
         QueryTerminalProfileContributionTelemetry,
     ),
     SplitProfile(AttemptActivationIdentity, TaskIdentity, SplitSourceProfile),
@@ -59,7 +59,7 @@ impl OriginalRecords {
         Self {
             activation,
             root: collector.root,
-            parts: collector.expected_participations.to_vec(),
+            parts: collector.expected_node_executions.to_vec(),
             fragments: collector.expected_fragments.to_vec(),
             rows: BTreeMap::new(),
         }
@@ -69,7 +69,7 @@ impl OriginalRecords {
         Self {
             activation,
             root: graph.root_identity(),
-            parts: graph.participations().copied().collect(),
+            parts: graph.node_executions().copied().collect(),
             fragments: graph
                 .tasks()
                 .map(|task| (task.identity(), task.fragment_id()))
@@ -83,7 +83,7 @@ impl OriginalDiagnosticRecords for OriginalRecords {
         OriginalDiagnosticBinding {
             activation: self.activation,
             root: self.root,
-            participations: &self.parts,
+            node_executions: &self.parts,
             fragments: &self.fragments,
         }
     }
@@ -93,10 +93,10 @@ impl OriginalDiagnosticRecords for OriginalRecords {
             | DiagnosticPayloadAddress::SplitProfile(reference) => reference,
         };
         Some(match self.rows.get(&reference)? {
-            OwnedPayload::RuntimeFilter(activation, participation, telemetry) => {
+            OwnedPayload::RuntimeFilter(activation, node_execution, telemetry) => {
                 OriginalDiagnosticPayload::RuntimeFilter {
                     activation: *activation,
-                    participation: *participation,
+                    node_execution: *node_execution,
                     telemetry: telemetry.clone(),
                 }
             }
@@ -268,7 +268,7 @@ fn core_publication_preserves_absent_pending_failed_and_source_gone_without_a_li
         assert!(rf.is_complete());
         assert!(
             rf.contributions().is_empty(),
-            "all released with no contribution is complete empty data"
+            "complete diagnostics may have no contributions"
         );
         match observation {
             SplitDiagnosticObservation::Absent => assert!(
@@ -368,7 +368,7 @@ fn sources_for_graph(
     records: &OriginalRecords,
 ) -> Result<
     (
-        ParticipationRuntimeFilterContributions,
+        NodeExecutionRuntimeFilterContributions,
         ProfileSplitDiagnostic,
     ),
     TaskExecutionError,
@@ -377,7 +377,7 @@ fn sources_for_graph(
         .tasks()
         .map(|task| task.identity())
         .collect::<Vec<_>>();
-    let parts = graph.participations().copied().collect::<Vec<_>>();
+    let parts = graph.node_executions().copied().collect::<Vec<_>>();
     let fragments = graph
         .tasks()
         .map(|task| (task.identity(), task.fragment_id()))
@@ -387,7 +387,7 @@ fn sources_for_graph(
         original,
         DiagnosticSelectionBinding {
             tasks: &expected,
-            participations: &parts,
+            node_executions: &parts,
             fragments: &fragments,
         },
         cut,

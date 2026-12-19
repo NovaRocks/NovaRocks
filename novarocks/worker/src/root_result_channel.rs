@@ -211,7 +211,7 @@ impl novarocks_execution_types::failure::FailureProjection for RootProducerFailu
     }
 }
 
-pub enum ParticipationRootRoute {
+pub enum NodeExecutionRootRoute {
     Read(RootChannelRead),
     AwaitTerminalControl { accepted_consumed: u64 },
     Preparing,
@@ -1005,7 +1005,7 @@ struct ChannelState {
     payloads: VecDeque<RootResultData>,
     retiring_payloads: Option<VecDeque<RootResultData>>,
     lifetime: RootResultLifetime,
-    participation_owned: bool,
+    node_execution_owned: bool,
     finishing: bool,
     failed: Option<RootFailureObservation>,
     output_rows: u64,
@@ -1369,7 +1369,7 @@ impl RootResultChannel {
                     stream,
                     payloads,
                     retiring_payloads: None,
-                    participation_owned: false,
+                    node_execution_owned: false,
                     finishing: false,
                     failed: None,
                     output_rows: 0,
@@ -1519,12 +1519,12 @@ impl RootResultChannel {
     }
     /// Called by the creation transaction after the exact context takes this
     /// channel. A provisional preparation channel is never a readable route.
-    pub fn mark_participation_owned(&self) -> Result<(), RootChannelError> {
+    pub fn mark_node_execution_owned(&self) -> Result<(), RootChannelError> {
         let mut state = self.state.lock().unwrap();
         if !state.lifetime.allows_read() {
             return Err(RootChannelError::Closed);
         }
-        state.participation_owned = true;
+        state.node_execution_owned = true;
         self.try_handoff(&mut state);
         Ok(())
     }
@@ -1595,7 +1595,7 @@ impl RootResultChannel {
             return RootProducerState::AwaitTerminalControl;
         }
         if state.lifetime.root_finished() {
-            RootProducerState::ParticipationHeld
+            RootProducerState::NodeExecutionHeld
         } else if state.finishing {
             RootProducerState::Finishing
         } else {
@@ -1976,7 +1976,7 @@ impl RootResultChannel {
             return Ok(None);
         }
         let state = self.state.lock().unwrap();
-        if !state.participation_owned {
+        if !state.node_execution_owned {
             return Err(RootChannelError::Identity);
         }
         Ok((!state.lifetime.allows_read()).then(|| state.stream.snapshot().consumed_through))
@@ -1995,7 +1995,7 @@ impl RootResultChannel {
         }
         self.run_owned(|| {
             let state = self.state.lock().unwrap();
-            if !state.participation_owned {
+            if !state.node_execution_owned {
                 return Err(RootChannelError::Identity);
             }
             if !state.lifetime.allows_read() {
@@ -2075,7 +2075,7 @@ impl RootResultChannel {
         let progress;
         let (reply, acknowledged_end, retired) = {
             let mut state = self.state.lock().unwrap();
-            if !state.participation_owned {
+            if !state.node_execution_owned {
                 return Err(RootChannelError::Identity);
             }
             if !state.lifetime.allows_read() {
@@ -2176,7 +2176,7 @@ impl RootResultChannel {
         let progress;
         let (accepted, acknowledged_end, retired) = {
             let mut state = self.state.lock().unwrap();
-            if !state.participation_owned {
+            if !state.node_execution_owned {
                 return Err(RootChannelError::Identity);
             }
             if !state.lifetime.allows_read() {
@@ -2220,14 +2220,14 @@ impl RootResultChannel {
         }
     }
     fn try_handoff(&self, state: &mut ChannelState) {
-        if state.participation_owned
+        if state.node_execution_owned
             && self.physical.producer_exited.load(Ordering::Acquire)
             && state.lifetime.end().is_some()
             && state.lifetime.allows_read()
         {
             state
                 .lifetime
-                .handoff_to_participation()
+                .handoff_to_node_execution()
                 .expect("exact root context takes completed producer");
         }
     }
@@ -2445,7 +2445,7 @@ mod tests {
         let metadata = channel
             .try_reserve_metadata(std::mem::size_of::<RootMetadataReservation>())
             .unwrap();
-        channel.close(RootRetentionClose::ParticipationReleased);
+        channel.close(RootRetentionClose::NodeExecutionReleased);
         let (entered, resume) =
             notification_checkpoint(&channel, RootNotificationTestPoint::OwnerExitCommitted);
         let exit = std::thread::spawn(move || drop(metadata));
@@ -2471,7 +2471,7 @@ mod tests {
     #[test]
     fn pending_notification_pass_has_no_physical_idle_gap() {
         let (channel, _) = channel(facts());
-        channel.close(RootRetentionClose::ParticipationReleased);
+        channel.close(RootRetentionClose::NodeExecutionReleased);
         let weak = Arc::downgrade(&channel.physical);
         let once = AtomicBool::new(true);
         let calls = Arc::new(AtomicUsize::new(0));
@@ -2510,8 +2510,8 @@ mod tests {
     #[test]
     fn sealed_empty_batch_and_late_wakes_obey_the_join_cut() {
         let (channel, _) = channel(facts());
-        channel.seal_reads(RootRetentionClose::ParticipationReleased);
-        channel.seal_reads(RootRetentionClose::ParticipationReleased);
+        channel.seal_reads(RootRetentionClose::NodeExecutionReleased);
+        channel.seal_reads(RootRetentionClose::NodeExecutionReleased);
         assert!(
             !channel.physical_idle(),
             "the first empty seal still has real finish work"
@@ -2530,7 +2530,7 @@ mod tests {
         // These public repeated seal calls must not manufacture another empty
         // retirement or call a foreign observer, even before the join cut.
         channel.finish_seal();
-        channel.seal_reads(RootRetentionClose::ParticipationAborted);
+        channel.seal_reads(RootRetentionClose::NodeExecutionAborted);
         channel.finish_seal();
         assert_eq!(calls.load(Ordering::Acquire), 0);
         assert!(channel.try_join_physical());
@@ -2594,7 +2594,7 @@ mod tests {
                 })
             });
             funding_entered.recv().unwrap();
-            channel.close(RootRetentionClose::ParticipationAborted);
+            channel.close(RootRetentionClose::NodeExecutionAborted);
             assert_eq!(channel.physical.retained_reservations.count(), 1);
             let (notified, notification) = std::sync::mpsc::sync_channel(1);
             let subscription = channel.writable_observable().subscribe(Arc::new(move || {
@@ -2637,7 +2637,7 @@ mod tests {
     #[tokio::test]
     async fn ownership_snapshot_distinguishes_ack_from_last_alias_and_producer_exit() {
         let (channel, _) = channel(facts());
-        channel.mark_participation_owned().unwrap();
+        channel.mark_node_execution_owned().unwrap();
         let producer = channel.start_producer().unwrap();
         channel.request_finish().unwrap();
         publish(&channel, b"abc", true);
@@ -2684,7 +2684,7 @@ mod tests {
         );
         // The original offered body alias also keeps its read/delivery guard.
         assert_eq!((acknowledged.segments, acknowledged.deliveries), (1, 1));
-        channel.close(RootRetentionClose::ParticipationReleased);
+        channel.close(RootRetentionClose::NodeExecutionReleased);
         assert_eq!(channel.try_ownership_snapshot().unwrap().unwrap().sealed, 1);
         assert!(!channel.physical_idle());
         drop(alias);
@@ -2785,7 +2785,7 @@ mod tests {
                 .load(Ordering::Acquire),
             covered
         );
-        channel.close(RootRetentionClose::ParticipationAborted);
+        channel.close(RootRetentionClose::NodeExecutionAborted);
         assert!(matches!(
             metadata.try_grow(1),
             Err(RootChannelError::Closed)
@@ -3072,7 +3072,7 @@ mod tests {
         for secondary in [false, true] {
             let (channel, budget) = channel(FrozenRootOutput::CountOnly);
             let health = channel.physical.health.clone();
-            channel.mark_participation_owned().unwrap();
+            channel.mark_node_execution_owned().unwrap();
             let producer = channel.start_producer().unwrap();
             channel.request_finish().unwrap();
             channel.publish_end().unwrap();
@@ -3097,7 +3097,7 @@ mod tests {
                 health.clone(),
             )
             .unwrap();
-            sibling.mark_participation_owned().unwrap();
+            sibling.mark_node_execution_owned().unwrap();
             let sibling_producer = sibling.start_producer().unwrap();
             let gate = Arc::new(Gate {
                 open: Mutex::new(false),
@@ -3163,11 +3163,11 @@ mod tests {
                 }
             );
             assert_eq!(fault.fact().reason().code(), 163);
-            assert_eq!(encoder_state, RootProducerState::ParticipationHeld);
+            assert_eq!(encoder_state, RootProducerState::NodeExecutionHeld);
             assert!(!original_idle);
             assert!(charged > 0);
             assert!(sibling_exited);
-            assert_eq!(sibling_state, RootProducerState::ParticipationHeld);
+            assert_eq!(sibling_state, RootProducerState::NodeExecutionHeld);
             assert_eq!(health.failure(), Some(fault));
             assert_eq!(drops.load(Ordering::SeqCst), 1);
             assert_eq!(secondary_drops.load(Ordering::SeqCst), 0);
@@ -3402,7 +3402,7 @@ mod tests {
             1024 * 1024,
             "suballocation does not create another wallet or charge"
         );
-        channel.close(RootRetentionClose::ParticipationReleased);
+        channel.close(RootRetentionClose::NodeExecutionReleased);
         assert!(!channel.physical_idle());
         drop(first);
         assert!(!channel.physical_idle());
@@ -3490,7 +3490,7 @@ mod tests {
     #[tokio::test]
     async fn immutable_replay_atomic_end_and_finish_ignore_consumer_ack() {
         let (channel, budget) = channel(facts());
-        channel.mark_participation_owned().unwrap();
+        channel.mark_node_execution_owned().unwrap();
         let producer = channel.start_producer().unwrap();
         channel.note_rows(7).unwrap();
         channel.request_finish().unwrap();
@@ -3499,7 +3499,7 @@ mod tests {
         assert!(producer.finish_encoder().is_none());
         assert_eq!(
             channel.producer_state(),
-            RootProducerState::ParticipationHeld
+            RootProducerState::NodeExecutionHeld
         );
         let first = channel.read(&read(&channel, Some(1), 0)).await.unwrap();
         let replay = channel.read(&read(&channel, Some(1), 0)).await.unwrap();
@@ -3508,7 +3508,7 @@ mod tests {
         assert_eq!(data(&first).end_after_data().unwrap().sequence.get(), 2);
         assert_eq!(data(&first).end_after_data().unwrap().output_rows, 7);
         // Closing is legal without any final ACK and cannot erase RootFinished.
-        channel.close(RootRetentionClose::ParticipationReleased);
+        channel.close(RootRetentionClose::NodeExecutionReleased);
         assert_eq!(channel.snapshot().consumed_through, 0);
         assert!(!channel.physical_idle());
         drop(first);
@@ -3521,7 +3521,7 @@ mod tests {
     #[tokio::test]
     async fn applied_ack_survives_not_ready_and_lost_reply_with_backing_held() {
         let (channel, budget) = channel(facts());
-        channel.mark_participation_owned().unwrap();
+        channel.mark_node_execution_owned().unwrap();
         publish(&channel, b"a", false);
         let first = channel.read(&read(&channel, Some(1), 0)).await.unwrap();
         let alias = data(&first).body().clone();
@@ -3560,7 +3560,7 @@ mod tests {
             Arc::new(ExecutionHealth::default()),
         )
         .unwrap();
-        channel.mark_participation_owned().unwrap();
+        channel.mark_node_execution_owned().unwrap();
         (channel, budget)
     }
 
@@ -3655,11 +3655,11 @@ mod tests {
     #[tokio::test]
     async fn seal_before_ack_preserves_the_applied_frontier() {
         let (channel, _) = channel(facts());
-        channel.mark_participation_owned().unwrap();
+        channel.mark_node_execution_owned().unwrap();
         publish(&channel, b"a", false);
         drop(channel.read(&read(&channel, Some(1), 0)).await.unwrap());
         let admitted = channel.begin_read(&read(&channel, None, 1)).unwrap();
-        channel.close(RootRetentionClose::ParticipationReleased);
+        channel.close(RootRetentionClose::NodeExecutionReleased);
         assert_eq!(admitted.apply_consumed(), Err(RootChannelError::Closed));
         assert_eq!(admitted.accepted_consumed(), 0);
         let reply = admitted.read().await.unwrap();
@@ -3672,7 +3672,7 @@ mod tests {
     #[test]
     fn ack_pregrant_refuses_unoffered_data_without_retiring_it() {
         let (channel, budget) = channel(facts());
-        channel.mark_participation_owned().unwrap();
+        channel.mark_node_execution_owned().unwrap();
         publish(&channel, b"a", false);
         let retained = budget.retained_bytes_for_test();
         let admitted = channel.begin_read(&read(&channel, None, 1)).unwrap();
@@ -3689,7 +3689,7 @@ mod tests {
     #[tokio::test]
     async fn aliases_hold_delivery_positions_after_handler_and_ack() {
         let (channel, _) = channel(facts());
-        channel.mark_participation_owned().unwrap();
+        channel.mark_node_execution_owned().unwrap();
         publish(&channel, b"a", false);
         let first = channel.read(&read(&channel, Some(1), 0)).await.unwrap();
         let alias = data(&first).body().clone();
@@ -3704,7 +3704,7 @@ mod tests {
             Err(RootChannelError::Capacity(_))
         ));
         assert_eq!(channel.physical.deliveries.load(Ordering::Acquire), 2);
-        channel.close(RootRetentionClose::ParticipationReleased);
+        channel.close(RootRetentionClose::NodeExecutionReleased);
         assert_eq!(channel.physical.segments.load(Ordering::Acquire), 2);
         assert!(!channel.physical_idle());
         drop(alias);
@@ -3714,7 +3714,7 @@ mod tests {
     #[tokio::test]
     async fn full_window_has_reserved_standalone_end_and_rejects_bad_ack_gap() {
         let (channel, _) = channel(facts());
-        channel.mark_participation_owned().unwrap();
+        channel.mark_node_execution_owned().unwrap();
         publish(&channel, b"a", false);
         publish(&channel, b"b", false);
         assert!(channel.try_segment().unwrap().is_none());
@@ -3744,9 +3744,9 @@ mod tests {
         ));
     }
     #[tokio::test]
-    async fn participation_seal_wakes_long_poll_and_waits_actual_guard_exit() {
+    async fn node_execution_seal_wakes_long_poll_and_waits_actual_guard_exit() {
         let (channel, _) = channel(facts());
-        channel.mark_participation_owned().unwrap();
+        channel.mark_node_execution_owned().unwrap();
         let request = RootResultRead::try_new(
             channel.spec.task,
             channel.spec.contract.profile(),
@@ -3780,7 +3780,7 @@ mod tests {
             channel.read(&read(&channel, Some(1), 0)).await,
             Err(RootChannelError::Identity)
         ));
-        channel.mark_participation_owned().unwrap();
+        channel.mark_node_execution_owned().unwrap();
         let mismatch = RootResultRead::try_new(
             channel.spec.task,
             RootProfileId::V1,
@@ -3799,7 +3799,7 @@ mod tests {
     #[tokio::test]
     async fn count_zero_overflow_and_actual_producer_exit() {
         let (channel, _) = channel(FrozenRootOutput::CountOnly);
-        channel.mark_participation_owned().unwrap();
+        channel.mark_node_execution_owned().unwrap();
         let producer = channel.start_producer().unwrap();
         assert!(matches!(
             channel.try_segment(),
@@ -3820,12 +3820,12 @@ mod tests {
         ));
         drop(end);
         let (empty, _) = super::tests::channel(FrozenRootOutput::CountOnly);
-        empty.mark_participation_owned().unwrap();
+        empty.mark_node_execution_owned().unwrap();
         let producer = empty.start_producer().unwrap();
         empty.request_finish().unwrap();
         empty.publish_end().unwrap();
         assert!(producer.finish_encoder().is_none());
-        assert_eq!(empty.producer_state(), RootProducerState::ParticipationHeld);
+        assert_eq!(empty.producer_state(), RootProducerState::NodeExecutionHeld);
         let end = empty.read(&read(&empty, Some(1), 0)).await.unwrap();
         assert!(matches!(
             end.reply().outcome,
@@ -3859,7 +3859,7 @@ mod tests {
     #[tokio::test]
     async fn encoder_finish_without_end_records_failure_and_cannot_publish_success() {
         let (channel, _) = channel(facts());
-        channel.mark_participation_owned().unwrap();
+        channel.mark_node_execution_owned().unwrap();
         let producer = channel.start_producer().unwrap();
         assert!(!channel.physical_idle());
         let original = producer
@@ -3913,7 +3913,7 @@ mod tests {
     async fn a_builder_admitted_before_failure_cannot_publish_data_or_end() {
         for with_end in [false, true] {
             let (channel, _) = channel(facts());
-            channel.mark_participation_owned().unwrap();
+            channel.mark_node_execution_owned().unwrap();
             let producer = channel.start_producer().unwrap();
             let mut builder = channel.try_segment().unwrap().unwrap();
             builder.output()[0] = b'x';
@@ -3940,7 +3940,7 @@ mod tests {
         let ResultWriteAdmission::Granted(mut credit) = channel.try_reserve(4096).unwrap() else {
             panic!("admitted credit");
         };
-        channel.close(RootRetentionClose::ParticipationReleased);
+        channel.close(RootRetentionClose::NodeExecutionReleased);
         assert!(!channel.physical_idle());
         assert_eq!(channel.physical.retained_reservations.count(), 1);
         credit.shrink_to(0).unwrap();
@@ -3956,12 +3956,12 @@ mod tests {
     #[tokio::test]
     async fn channel_metadata_and_wallet_follow_last_response_body_alias() {
         let (channel, budget) = channel(facts());
-        channel.mark_participation_owned().unwrap();
+        channel.mark_node_execution_owned().unwrap();
         publish(&channel, b"x", false);
         let delivery = channel.read(&read(&channel, Some(1), 0)).await.unwrap();
         let alias = data(&delivery).body().clone();
         drop(delivery);
-        channel.close(RootRetentionClose::ParticipationReleased);
+        channel.close(RootRetentionClose::NodeExecutionReleased);
         drop(channel);
         let expected =
             1024 * 1024 + crate::root_result_channel::ROOT_SEGMENT_BACKING_BYTES as usize;
@@ -4072,16 +4072,16 @@ mod tests {
                 matches!(root.producer_state(), RootProducerState::Failed(ref observation) if observation.fact() == first_fact)
             );
         }
-        root.close(RootRetentionClose::ParticipationAborted);
+        root.close(RootRetentionClose::NodeExecutionAborted);
         assert!(root.physical_idle());
         assert_eq!(exits.load(Ordering::SeqCst), 1);
     }
 
     #[test]
-    fn ordinary_producer_token_drop_never_proves_encoder_exit_or_participation_handoff() {
+    fn ordinary_producer_token_drop_never_proves_encoder_exit_or_node_execution_handoff() {
         for with_end in [false, true] {
             let (root, _) = channel(FrozenRootOutput::CountOnly);
-            root.mark_participation_owned().unwrap();
+            root.mark_node_execution_owned().unwrap();
             let references = Arc::strong_count(&root);
             let producer = root.start_producer().unwrap();
             assert_eq!(Arc::strong_count(&root), references + 1);
@@ -4099,7 +4099,7 @@ mod tests {
             assert!(state.failed.is_none(), "token loss is not a producer exit");
             assert_eq!(
                 state.lifetime.validate_task_retirement(),
-                Err(novarocks_execution_types::root_lifetime::RootLifetimeError::ParticipationNotHolding)
+                Err(novarocks_execution_types::root_lifetime::RootLifetimeError::NodeExecutionNotHolding)
             );
             drop(state);
             let snapshot = root.try_ownership_snapshot().unwrap().unwrap();
@@ -4107,18 +4107,18 @@ mod tests {
                 (snapshot.producers_running, snapshot.producers_exited),
                 (1, 0)
             );
-            assert_ne!(root.producer_state(), RootProducerState::ParticipationHeld);
+            assert_ne!(root.producer_state(), RootProducerState::NodeExecutionHeld);
             assert!(!root.physical_idle());
         }
     }
 
     #[test]
-    fn explicit_encoder_finish_follows_actual_builder_drop_and_allows_exact_participation_handoff()
+    fn explicit_encoder_finish_follows_actual_builder_drop_and_allows_exact_node_execution_handoff()
     {
-        for participation_first in [false, true] {
+        for node_execution_first in [false, true] {
             let (root, budget) = channel(facts());
-            if participation_first {
-                root.mark_participation_owned().unwrap();
+            if node_execution_first {
+                root.mark_node_execution_owned().unwrap();
             }
             let producer = root.start_producer().unwrap();
             let builder = root.try_segment().unwrap().unwrap();
@@ -4138,11 +4138,11 @@ mod tests {
             assert!(!root.physical.producer_exited.load(Ordering::Acquire));
             assert!(producer.finish_encoder().is_none());
             assert!(root.physical.producer_exited.load(Ordering::Acquire));
-            if !participation_first {
+            if !node_execution_first {
                 assert_eq!(root.producer_state(), RootProducerState::Finishing);
-                root.mark_participation_owned().unwrap();
+                root.mark_node_execution_owned().unwrap();
             }
-            assert_eq!(root.producer_state(), RootProducerState::ParticipationHeld);
+            assert_eq!(root.producer_state(), RootProducerState::NodeExecutionHeld);
             assert!(root.state.lock().unwrap().lifetime.root_finished());
             assert!(
                 root.state
@@ -4157,7 +4157,7 @@ mod tests {
                 (snapshot.producers_running, snapshot.producers_exited),
                 (0, 1)
             );
-            root.close(RootRetentionClose::ParticipationReleased);
+            root.close(RootRetentionClose::NodeExecutionReleased);
             assert!(root.physical_idle());
             drop(root);
             assert_eq!(budget.retained_bytes_for_test(), 0);
@@ -4165,17 +4165,17 @@ mod tests {
     }
 
     #[test]
-    fn participation_cancellation_does_not_replace_explicit_encoder_exit() {
+    fn node_execution_cancellation_does_not_replace_explicit_encoder_exit() {
         let (root, _) = channel(FrozenRootOutput::CountOnly);
-        root.mark_participation_owned().unwrap();
+        root.mark_node_execution_owned().unwrap();
         let producer = root.start_producer().unwrap();
         root.request_finish().unwrap();
         root.publish_end().unwrap();
-        root.close(RootRetentionClose::ParticipationAborted);
+        root.close(RootRetentionClose::NodeExecutionAborted);
         assert!(root.is_closed());
         assert!(!root.physical.producer_exited.load(Ordering::Acquire));
         assert!(!root.state.lock().unwrap().lifetime.root_finished());
-        assert_ne!(root.producer_state(), RootProducerState::ParticipationHeld);
+        assert_ne!(root.producer_state(), RootProducerState::NodeExecutionHeld);
         assert!(!root.physical_idle());
         let snapshot = root.try_ownership_snapshot().unwrap().unwrap();
         assert_eq!(
@@ -4183,11 +4183,11 @@ mod tests {
             (1, 0)
         );
         // A cancelled encoder still must actually relinquish its inputs and
-        // then explicitly finish. Closed retention never grants ParticipationHeld.
+        // then explicitly finish. Closed retention never grants NodeExecutionHeld.
         assert!(producer.finish_encoder().is_none());
         assert!(root.physical.producer_exited.load(Ordering::Acquire));
         assert!(!root.state.lock().unwrap().lifetime.root_finished());
-        assert_ne!(root.producer_state(), RootProducerState::ParticipationHeld);
+        assert_ne!(root.producer_state(), RootProducerState::NodeExecutionHeld);
         let snapshot = root.try_ownership_snapshot().unwrap().unwrap();
         assert_eq!(
             (snapshot.producers_running, snapshot.producers_exited),

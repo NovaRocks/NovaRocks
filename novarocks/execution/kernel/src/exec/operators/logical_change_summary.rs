@@ -20,7 +20,7 @@
 mod verification_root;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
-pub(crate) use verification_root::VerificationSummarySourceFactory;
+pub(crate) use verification_root::VerificationSummarySourceOperatorFactory;
 
 use crate::{
     exec::{
@@ -460,11 +460,11 @@ impl Drop for SummaryUnitObligation {
         }
     }
 }
-pub(crate) struct SummarySourceFactory {
+pub(crate) struct SummarySourceOperatorFactory {
     state: TaskSummaryState,
     layout: StaticLayout,
 }
-impl SummarySourceFactory {
+impl SummarySourceOperatorFactory {
     pub(crate) fn new(state: TaskSummaryState, layout: StaticLayout) -> ExecutionResult<Self> {
         validate_layout(state.kind(), &layout)?;
         Ok(Self { state, layout })
@@ -474,7 +474,7 @@ fn validate_layout(kind: SummaryKind, layout: &StaticLayout) -> ExecutionResult<
     novarocks_local_program::validate_summary_layout(kind, layout)
         .map_err(|_| summary_failure(SummaryFailure::Schema(kind)))
 }
-impl OperatorFactory for SummarySourceFactory {
+impl OperatorFactory for SummarySourceOperatorFactory {
     fn name(&self) -> &str {
         "TypedSummary"
     }
@@ -492,7 +492,7 @@ impl OperatorFactory for SummarySourceFactory {
                 .and_then(|()| self.state.validate_claimed_units())
                 .err()
         };
-        Box::new(Source::new(SummarySource {
+        Box::new(Source::new(SummarySourceOperator {
             state: self.state.clone(),
             layout: self.layout.clone(),
             schema: None,
@@ -504,7 +504,7 @@ impl OperatorFactory for SummarySourceFactory {
         }))
     }
 }
-struct SummarySource {
+struct SummarySourceOperator {
     state: TaskSummaryState,
     layout: StaticLayout,
     schema: Option<ChunkSchemaRef>,
@@ -514,7 +514,7 @@ struct SummarySource {
     #[cfg(novarocks_dev_controls)]
     diagnostics: Option<crate::runtime::writer_diagnostics::WriterDiagnostics>,
 }
-impl OperatorLifecycle for SummarySource {
+impl OperatorLifecycle for SummarySourceOperator {
     fn name(&self) -> &str {
         "TypedSummary"
     }
@@ -548,7 +548,7 @@ impl OperatorLifecycle for SummarySource {
         Ok(())
     }
 }
-impl SourceKernel for SummarySource {
+impl SourceKernel for SummarySourceOperator {
     fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
         // The contributors own all incoming data. This source only publishes
         // the finished reduction after every contributor has settled.
@@ -1451,7 +1451,7 @@ pub(crate) mod tests {
             assembly.seal().unwrap();
             let _one = state.contributor(0).unwrap();
             assert!(
-                SummarySourceFactory::new(state, summary_layout_for(kind))
+                SummarySourceOperatorFactory::new(state, summary_layout_for(kind))
                     .unwrap()
                     .create(1, 0)
                     .prepare()
@@ -1465,7 +1465,7 @@ pub(crate) mod tests {
         let runtime = RuntimeState::default();
         let state = TaskSummaryState::new(SummaryKind::WriteCounts, 1).unwrap();
         let mut contributor = state.contributor(0).unwrap();
-        let mut source = SummarySourceFactory::new(state, summary_layout())
+        let mut source = SummarySourceOperatorFactory::new(state, summary_layout())
             .unwrap()
             .create(1, 0);
         source.set_construction_factory(creator(&runtime));
@@ -1501,7 +1501,7 @@ pub(crate) mod tests {
         let state = TaskSummaryState::new(kind, 1).unwrap();
         state.contributor(0).unwrap().finish().unwrap();
         let runtime = RuntimeState::default();
-        let mut source = SummarySourceFactory::new(state, summary_layout_for(kind))
+        let mut source = SummarySourceOperatorFactory::new(state, summary_layout_for(kind))
             .unwrap()
             .create(1, 0);
         source.set_construction_factory(creator(&runtime));
@@ -1659,7 +1659,7 @@ pub(crate) mod tests {
                 let mut contributors = (0..units)
                     .map(|ordinal| state.contributor(ordinal).unwrap())
                     .collect::<Vec<_>>();
-                let mut source = SummarySourceFactory::new(state, summary_layout_for(kind))
+                let mut source = SummarySourceOperatorFactory::new(state, summary_layout_for(kind))
                     .unwrap()
                     .create(1, 0);
                 source.set_construction_factory(creator(&runtime));
@@ -1735,7 +1735,7 @@ pub(crate) mod tests {
                 .map(|ordinal| state.contributor(ordinal).unwrap())
                 .collect::<Vec<_>>();
             let runtime = RuntimeState::default();
-            let mut source = SummarySourceFactory::new(state, summary_layout_for(kind))
+            let mut source = SummarySourceOperatorFactory::new(state, summary_layout_for(kind))
                 .unwrap()
                 .create(1, 0);
             source.set_construction_factory(creator(&runtime));
@@ -1777,7 +1777,7 @@ pub(crate) mod tests {
             contributors[1].finish().unwrap();
             assert!(contributors[1].finish().is_err());
             let runtime = RuntimeState::default();
-            let mut source = SummarySourceFactory::new(state.clone(), summary_layout())
+            let mut source = SummarySourceOperatorFactory::new(state.clone(), summary_layout())
                 .unwrap()
                 .create(1, 0);
             source.set_construction_factory(creator(&runtime));
@@ -1794,7 +1794,7 @@ pub(crate) mod tests {
             );
             assert!(source.drive_for_test(&runtime).unwrap().output.is_none());
             assert!(
-                SummarySourceFactory::new(state, summary_layout())
+                SummarySourceOperatorFactory::new(state, summary_layout())
                     .unwrap()
                     .create(1, 0)
                     .prepare()

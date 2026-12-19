@@ -648,7 +648,7 @@ fn exact_closure(
     else {
         return Ok(missing(next));
     };
-    let valid = closure_matches_roster(schedule.participations(), receipt.closure());
+    let valid = closure_matches_roster(schedule.node_executions(), receipt.closure());
     if receipt.activation() != activation || !valid {
         return Err(QueryExecutionError::new(
             novarocks_coordination_types::QueryExecutionErrorKind::Failed,
@@ -661,7 +661,7 @@ fn exact_closure(
     )))
 }
 fn closure_matches_roster(
-    expected: &[novarocks_execution_types::ParticipationRef],
+    expected: &[novarocks_execution_types::NodeExecutionRef],
     closure: &AttemptConvergenceClosure,
 ) -> bool {
     use std::collections::BTreeSet;
@@ -674,15 +674,15 @@ fn closure_matches_roster(
             rows.len() == expected.len()
                 && rows
                     .iter()
-                    .map(|(participation, _)| participation)
+                    .map(|(node_execution, _)| node_execution)
                     .collect::<BTreeSet<_>>()
                     == frozen
         }
         AttemptConvergenceClosure::RemoteTrackingEnded {
-            exact_participations,
+            exact_node_executions,
         } => {
-            exact_participations.len() == expected.len()
-                && exact_participations.iter().collect::<BTreeSet<_>>() == frozen
+            exact_node_executions.len() == expected.len()
+                && exact_node_executions.iter().collect::<BTreeSet<_>>() == frozen
         }
     }
 }

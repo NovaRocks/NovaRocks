@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! CREATE borrows its one pure reader and original Provider publication Source.
+//! CREATE borrows its one pure reader and original Connector publication Source.
 
 use super::{CommandInput, MvPhaseFailure, MvWake, original_error, service};
 use crate::{
@@ -34,7 +34,7 @@ use crate::{
                 async_original::{MvRefreshPreparationOriginal, MvRefreshPreparationOutput},
                 io_gate::{
                     MvRefreshPreparationIo, MvRefreshPreparationServices,
-                    provider_error as preparation_provider_error,
+                    connector_error as preparation_connector_error,
                 },
                 turn_custody::{MvRefreshTurnCustody, MvTurnFailure},
             },
@@ -45,7 +45,7 @@ use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorRequestContext, ExternalMutationEffect,
 };
 use novarocks_mv::{
-    ports::{MvCreateProgressPort, MvProviderFailure, MvProviderFailureKind},
+    ports::{MvConnectorFailure, MvConnectorFailureKind, MvCreateProgressPort},
     product::{
         MvCommand, MvCreateCommand, MvCreatePublicationOutcome, MvCreatedTarget,
         MvOperationContext, MvProductError, MvProductErrorKind, MvStagedTarget, MvTarget,
@@ -74,7 +74,7 @@ struct Preparation {
     received: bool,
 }
 
-/// The command Root retains this cell before any reader or Provider poll.
+/// The command Root retains this cell before any reader or Connector poll.
 pub(super) struct MvCreateStepOriginal {
     input: Arc<CommandInput>,
     io: Arc<MetadataIoAdmission>,
@@ -126,7 +126,7 @@ impl MvCreateStepOriginal {
         let cpu = input
             .services
             .blocking
-            .provider_creator_cpu()
+            .connector_creator_cpu()
             .map_err(original_error)?;
         Ok(Self {
             input,
@@ -234,7 +234,7 @@ impl MvCreateStepOriginal {
                 .as_deref()
                 .ok_or_else(|| service("CREATE requires its selected catalog"))?,
         )
-        .map_err(|error| domain_failure(preparation_provider_error(error)))?;
+        .map_err(|error| domain_failure(preparation_connector_error(error)))?;
         self.planning = Some(planning.clone());
         let reader = MvRefreshPreparationOriginal::for_create(
             MvCreatePreparationInput {
@@ -423,7 +423,7 @@ impl MvCreateStepOriginal {
                 Err(error) => return self.select(Err(domain_failure(error))),
             };
             // Stable Source, immutable command and product transition precede
-            // every management/Provider/CPU publication poll.
+            // every management/Connector/CPU publication poll.
             self.source = Some(source);
             p.result.take();
             self.transition = Some(MvCreateTransition::new(
@@ -582,7 +582,7 @@ impl MvCreateProgressPort for CreatePort<'_> {
         cx: &mut Context<'_>,
         operation: MvOperationContext,
         _: &MvCommand,
-    ) -> Poll<Result<MvStagedTarget, MvProviderFailure>> {
+    ) -> Poll<Result<MvStagedTarget, MvConnectorFailure>> {
         let result = std::task::ready!(poll_phase(
             self.source,
             self.phase,
@@ -591,13 +591,13 @@ impl MvCreateProgressPort for CreatePort<'_> {
             cx
         ));
         self.receive(&result);
-        result.map_err(|error| provider_failure(&error))?;
+        result.map_err(|error| connector_failure(&error))?;
         let target = self
             .source
             .staged_target()
-            .map_err(|error| provider_failure(&CreatePhaseFailure::from(error)))?;
+            .map_err(|error| connector_failure(&CreatePhaseFailure::from(error)))?;
         if target.staged_operation_id != operation.operation_id {
-            return Poll::Ready(Err(contract_provider("CREATE staged another operation")));
+            return Poll::Ready(Err(contract_connector("CREATE staged another operation")));
         }
         Poll::Ready(Ok(target))
     }
@@ -606,7 +606,7 @@ impl MvCreateProgressPort for CreatePort<'_> {
         cx: &mut Context<'_>,
         _: MvOperationContext,
         _: &MvStagedTarget,
-    ) -> Poll<Result<MvCreatePublicationOutcome, MvProviderFailure>> {
+    ) -> Poll<Result<MvCreatePublicationOutcome, MvConnectorFailure>> {
         let result = std::task::ready!(poll_phase(
             self.source,
             self.phase,
@@ -621,7 +621,7 @@ impl MvCreateProgressPort for CreatePort<'_> {
         let outcome = self
             .source
             .product_publication_outcome()
-            .map_err(|error| provider_failure(&CreatePhaseFailure::from(error)))?;
+            .map_err(|error| connector_failure(&CreatePhaseFailure::from(error)))?;
         Poll::Ready(select_publication_outcome(outcome, result))
     }
     fn poll_abort_staged_target(
@@ -629,7 +629,7 @@ impl MvCreateProgressPort for CreatePort<'_> {
         cx: &mut Context<'_>,
         _: MvOperationContext,
         _: &MvStagedTarget,
-    ) -> Poll<Result<(), MvProviderFailure>> {
+    ) -> Poll<Result<(), MvConnectorFailure>> {
         let result = std::task::ready!(poll_phase(
             self.source,
             self.phase,
@@ -638,14 +638,14 @@ impl MvCreateProgressPort for CreatePort<'_> {
             cx
         ));
         self.receive(&result);
-        Poll::Ready(result.map_err(|error| provider_failure(&error)))
+        Poll::Ready(result.map_err(|error| connector_failure(&error)))
     }
     fn poll_register_target(
         &mut self,
         cx: &mut Context<'_>,
         _: MvOperationContext,
         _: &MvCreatedTarget,
-    ) -> Poll<Result<(), MvProviderFailure>> {
+    ) -> Poll<Result<(), MvConnectorFailure>> {
         let result = std::task::ready!(poll_phase(
             self.source,
             self.phase,
@@ -654,19 +654,19 @@ impl MvCreateProgressPort for CreatePort<'_> {
             cx
         ));
         self.receive(&result);
-        Poll::Ready(result.map_err(|error| provider_failure(&error)))
+        Poll::Ready(result.map_err(|error| connector_failure(&error)))
     }
 }
 fn select_publication_outcome(
     outcome: Option<MvCreatePublicationOutcome>,
     result: Result<(), CreatePhaseFailure>,
-) -> Result<MvCreatePublicationOutcome, MvProviderFailure> {
+) -> Result<MvCreatePublicationOutcome, MvConnectorFailure> {
     if matches!(outcome, Some(MvCreatePublicationOutcome::NoOp)) {
         return Ok(MvCreatePublicationOutcome::NoOp);
     }
-    result.map_err(|error| provider_failure(&error))?;
+    result.map_err(|error| connector_failure(&error))?;
     outcome.ok_or_else(|| {
-        contract_provider("CREATE publish completed without an original validated verdict")
+        contract_connector("CREATE publish completed without an original validated verdict")
     })
 }
 fn phase_failure(error: CreatePhaseFailure) -> MvPhaseFailure {
@@ -678,19 +678,19 @@ fn phase_failure(error: CreatePhaseFailure) -> MvPhaseFailure {
 fn domain_failure(error: MvApplicationError) -> MvPhaseFailure {
     phase_failure(error.into())
 }
-fn contract_provider(message: &str) -> MvProviderFailure {
-    MvProviderFailure::new(MvProviderFailureKind::Corruption, message)
+fn contract_connector(message: &str) -> MvConnectorFailure {
+    MvConnectorFailure::new(MvConnectorFailureKind::Corruption, message)
 }
-fn provider_failure(error: &CreatePhaseFailure) -> MvProviderFailure {
+fn connector_failure(error: &CreatePhaseFailure) -> MvConnectorFailure {
     let kind = match error.domain.as_ref().map(MvApplicationError::kind) {
-        Some(MvApplicationErrorKind::CommitUnknown) => MvProviderFailureKind::CommitUnknown,
+        Some(MvApplicationErrorKind::CommitUnknown) => MvConnectorFailureKind::CommitUnknown,
         Some(MvApplicationErrorKind::KnownCommittedFinalizeFailed) => {
-            MvProviderFailureKind::KnownCommittedFinalizeFailed
+            MvConnectorFailureKind::KnownCommittedFinalizeFailed
         }
-        Some(MvApplicationErrorKind::Unavailable) => MvProviderFailureKind::Unavailable,
-        Some(MvApplicationErrorKind::InvalidRequest) => MvProviderFailureKind::InvalidRequest,
-        Some(MvApplicationErrorKind::BindingInvalidated) => MvProviderFailureKind::TargetReplaced,
-        _ => MvProviderFailureKind::KnownUncommitted,
+        Some(MvApplicationErrorKind::Unavailable) => MvConnectorFailureKind::Unavailable,
+        Some(MvApplicationErrorKind::InvalidRequest) => MvConnectorFailureKind::InvalidRequest,
+        Some(MvApplicationErrorKind::BindingInvalidated) => MvConnectorFailureKind::TargetReplaced,
+        _ => MvConnectorFailureKind::KnownUncommitted,
     };
     // Product carries domain diagnostics, not an already rendered SQL code.
     // The final typed command/service boundaries own public projection.
@@ -699,7 +699,7 @@ fn provider_failure(error: &CreatePhaseFailure) -> MvProviderFailure {
         .as_ref()
         .map(MvApplicationError::message)
         .unwrap_or_else(|| error.service.message());
-    let mut failure = MvProviderFailure::new(kind, message)
+    let mut failure = MvConnectorFailure::new(kind, message)
         .with_compile_control(error.service.compile_control_error())
         .with_analyze_error(
             error
@@ -782,7 +782,7 @@ mod tests {
             dependencies: Vec::new(),
         }
     }
-    /// This is a Product ordering fixture, not a Provider/Root capability. It
+    /// This is a Product ordering fixture, not a Connector/Root capability. It
     /// consumes the SAME production result-selection author used by CreatePort.
     struct NoOpPort {
         failure: CreatePhaseFailure,
@@ -795,7 +795,7 @@ mod tests {
             _: &mut Context<'_>,
             operation: MvOperationContext,
             command: &MvCommand,
-        ) -> Poll<Result<MvStagedTarget, MvProviderFailure>> {
+        ) -> Poll<Result<MvStagedTarget, MvConnectorFailure>> {
             self.events.push("stage");
             let MvCommand::Create(command) = command else {
                 panic!("CREATE")
@@ -810,7 +810,7 @@ mod tests {
             _: &mut Context<'_>,
             _: MvOperationContext,
             _: &MvStagedTarget,
-        ) -> Poll<Result<MvCreatePublicationOutcome, MvProviderFailure>> {
+        ) -> Poll<Result<MvCreatePublicationOutcome, MvConnectorFailure>> {
             self.events.push("publish");
             self.primary = Some(phase_failure(self.failure.clone()));
             Poll::Ready(select_publication_outcome(
@@ -823,7 +823,7 @@ mod tests {
             _: &mut Context<'_>,
             _: MvOperationContext,
             _: &MvStagedTarget,
-        ) -> Poll<Result<(), MvProviderFailure>> {
+        ) -> Poll<Result<(), MvConnectorFailure>> {
             panic!("NoOp cannot abort")
         }
         fn poll_register_target(
@@ -831,7 +831,7 @@ mod tests {
             _: &mut Context<'_>,
             _: MvOperationContext,
             _: &MvCreatedTarget,
-        ) -> Poll<Result<(), MvProviderFailure>> {
+        ) -> Poll<Result<(), MvConnectorFailure>> {
             panic!("NoOp cannot register")
         }
     }
@@ -930,7 +930,7 @@ mod create_contract_tests {
     use novarocks_sql::compiler::SqlCompileError;
 
     #[test]
-    fn create_preanalysis_control_survives_provider_product_and_coordinator_bridges() {
+    fn create_preanalysis_control_survives_connector_product_and_coordinator_bridges() {
         for control in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,
@@ -946,7 +946,7 @@ mod create_contract_tests {
                 failure.domain.as_ref().unwrap().compile_control_error(),
                 Some(control.clone())
             );
-            let product = provider_failure(&failure).into_product_error();
+            let product = connector_failure(&failure).into_product_error();
             let selected = select_product_result(&Err(product), &None).unwrap_err();
             assert_eq!(
                 selected.service.compile_control_error(),
@@ -960,7 +960,7 @@ mod create_contract_tests {
     }
 
     #[test]
-    fn create_analysis_refusal_survives_provider_product_and_coordinator_bridges() {
+    fn create_analysis_refusal_survives_connector_product_and_coordinator_bridges() {
         for compile in [
             SqlCompileError::from(FunctionBindingError::UnavailableImplementation(
                 FunctionOverloadId::try_new("fixture/mv/create/missing-pure-v1").unwrap(),
@@ -993,7 +993,7 @@ mod create_contract_tests {
                 failure.domain.as_ref().unwrap().analyze_error(),
                 Some(expected)
             );
-            let product = provider_failure(&failure).into_product_error();
+            let product = connector_failure(&failure).into_product_error();
             let selected = select_product_result(&Err(product), &None).unwrap_err();
             assert_eq!(
                 selected.domain.as_ref().unwrap().analyze_error(),
@@ -1004,7 +1004,7 @@ mod create_contract_tests {
     }
 
     /// Product ordering fixture, using the current phase projection and result
-    /// selection. It grants no Provider, Root, or publication capability.
+    /// selection. It grants no Connector, Root, or publication capability.
     struct Effects {
         finalize: bool,
         abort_fails: bool,
@@ -1013,12 +1013,12 @@ mod create_contract_tests {
         events: Vec<&'static str>,
     }
     impl Effects {
-        fn refusal(&mut self) -> MvProviderFailure {
+        fn refusal(&mut self) -> MvConnectorFailure {
             let failure =
                 CreatePhaseFailure::from(MvApplicationError::from_compile(self.compile.clone()));
             self.primary
                 .get_or_insert_with(|| phase_failure(failure.clone()));
-            provider_failure(&failure)
+            connector_failure(&failure)
         }
     }
     impl MvCreateProgressPort for Effects {
@@ -1027,7 +1027,7 @@ mod create_contract_tests {
             _: &mut Context<'_>,
             operation: MvOperationContext,
             command: &MvCommand,
-        ) -> Poll<Result<MvStagedTarget, MvProviderFailure>> {
+        ) -> Poll<Result<MvStagedTarget, MvConnectorFailure>> {
             self.events.push("stage");
             let MvCommand::Create(create) = command else {
                 panic!("the actual CREATE owner must pass its CREATE command");
@@ -1042,7 +1042,7 @@ mod create_contract_tests {
             _: &mut Context<'_>,
             _: MvOperationContext,
             staged: &MvStagedTarget,
-        ) -> Poll<Result<MvCreatePublicationOutcome, MvProviderFailure>> {
+        ) -> Poll<Result<MvCreatePublicationOutcome, MvConnectorFailure>> {
             self.events.push("publish");
             if !self.finalize {
                 return Poll::Ready(Err(self.refusal()));
@@ -1060,11 +1060,11 @@ mod create_contract_tests {
             _: &mut Context<'_>,
             _: MvOperationContext,
             _: &MvStagedTarget,
-        ) -> Poll<Result<(), MvProviderFailure>> {
+        ) -> Poll<Result<(), MvConnectorFailure>> {
             self.events.push("abort");
             Poll::Ready(if self.abort_fails {
-                Err(MvProviderFailure::new(
-                    MvProviderFailureKind::Unavailable,
+                Err(MvConnectorFailure::new(
+                    MvConnectorFailureKind::Unavailable,
                     "abort failed",
                 ))
             } else {
@@ -1076,7 +1076,7 @@ mod create_contract_tests {
             _: &mut Context<'_>,
             _: MvOperationContext,
             _: &MvCreatedTarget,
-        ) -> Poll<Result<(), MvProviderFailure>> {
+        ) -> Poll<Result<(), MvConnectorFailure>> {
             self.events.push("register");
             Poll::Ready(Err(self.refusal()))
         }
@@ -1333,10 +1333,10 @@ mod create_contract_tests {
             service: raw.clone(),
             domain: None,
         };
-        // This is a Product result-selection fixture, not a Root, Provider or
+        // This is a Product result-selection fixture, not a Root, Connector or
         // lifecycle author. Its typed settled aggregate grants no new effect.
         let product = MvProductError::new(
-            MvProductErrorKind::ProviderKnownUncommitted,
+            MvProductErrorKind::ConnectorKnownUncommitted,
             "original CPU refusal; staged target abort failed: abort failed",
         );
         let selected = select_product_result(&Err(product.clone()), &Some(primary)).unwrap_err();

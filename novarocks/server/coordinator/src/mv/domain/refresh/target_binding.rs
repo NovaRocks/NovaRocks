@@ -19,7 +19,7 @@
 //!
 //! Before SPI-5I the MV apply path threaded
 //! `(IcebergCatalogEntry, Arc<dyn Catalog>, IcebergLoadedTable)` through every
-//! refresh function and read provider `TableMetadata` directly. This module
+//! refresh function and read connector `TableMetadata` directly. This module
 //! replaces that triple with a single value that carries only:
 //!
 //!   - the neutral [`ConnectorTableMetadata`] loaded from one exact generation
@@ -31,7 +31,7 @@
 //!
 //! Core never interprets the opaque handle. Physical storage facts a writer
 //! needs (table location, sequence numbers, partition spec objects) are
-//! deliberately absent — they belong to Provider write preparation.
+//! deliberately absent — they belong to Connector write preparation.
 
 use std::sync::Arc;
 
@@ -40,7 +40,7 @@ use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableColumnRole,
+    CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableColumnRole,
     ConnectorTableHandle, ConnectorTableIdentity, ConnectorTablePlanningFacts,
 };
 
@@ -49,7 +49,7 @@ use novarocks_catalog_types::naming::TableIdentity;
 use crate::mv::domain::storage_observation::MvRefreshTargetObservation;
 use novarocks_mv::persistence::schema::MvPartitionContract;
 
-/// One MV target, resolved once against a single provider generation.
+/// One MV target, resolved once against a single connector generation.
 ///
 /// Cloning is cheap enough for the refresh call chain: the metadata's schema is
 /// an `Arc`, and the observation's payload is bounded by its own validator.
@@ -117,7 +117,7 @@ impl MvTargetBinding {
         &self.metadata
     }
 
-    /// Opaque provider handle. Core passes it through and never decodes it.
+    /// Opaque connector handle. Core passes it through and never decodes it.
     pub const fn handle(&self) -> &ConnectorTableHandle {
         &self.metadata.table
     }
@@ -131,8 +131,8 @@ impl MvTargetBinding {
     /// Connector metadata freezes the read schema, which may append synthetic
     /// row-lineage fields such as `_file`, `_pos`, and `_row_id`. Those fields
     /// are query inputs, not declared target fields, and therefore have no
-    /// provider field IDs. The planning facts identify them without exposing
-    /// provider vocabulary. Hidden ordinary fields remain because MV apply
+    /// connector field IDs. The planning facts identify them without exposing
+    /// connector vocabulary. Hidden ordinary fields remain because MV apply
     /// keys and aggregate state are declared physical target fields.
     pub fn physical_write_schema(&self) -> Result<SchemaRef, String> {
         mv_target_physical_write_schema(
@@ -183,10 +183,10 @@ pub(crate) fn validate_target_lease(
     table: &TableIdentity,
     exact_lease: &ConnectorControlPlanningPin,
 ) -> Result<(), ConnectorError> {
-    let expected_instance = ConnectorInstanceId::parse(&table.catalog).map_err(|error| {
+    let expected_instance = CatalogName::parse(&table.catalog).map_err(|error| {
         ConnectorError::new(ConnectorErrorKind::InvalidRequest, error.to_string())
     })?;
-    if exact_lease.binding().descriptor().instance_id != expected_instance {
+    if exact_lease.binding().descriptor().catalog_name != expected_instance {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
             format!(

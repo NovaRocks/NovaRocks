@@ -26,7 +26,7 @@ use crate::compiler::{CatalogQualification, SqlCompileControl};
 use crate::planner::table::{SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef};
 use arrow::datatypes::DataType;
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_connector_types::{ConnectorProviderBinding, ConnectorProviderId};
+use novarocks_connector_types::{ConnectorName, LocalConnectorBinding};
 use novarocks_scalar_types::FunctionValueType;
 use std::sync::Arc;
 
@@ -34,21 +34,21 @@ fn query(sql: &str) -> ast::Query {
     novarocks_sql_parser::parser::parse_query(sql).expect("SQL fixture must parse")
 }
 
-fn instance(name: &str) -> ConnectorInstanceId {
-    ConnectorInstanceId::try_from_canonical(name).unwrap()
+fn instance(name: &str) -> CatalogName {
+    CatalogName::try_from_canonical(name).unwrap()
 }
 
-pub(super) fn ready(provider: &str, catalog: &str, epoch: u8) -> CatalogQualification {
-    let provider = ConnectorProviderId::parse(provider).unwrap();
-    let binding = ConnectorProviderBinding::try_new(
-        provider.clone(),
+pub(super) fn ready(connector: &str, catalog: &str, epoch: u8) -> CatalogQualification {
+    let connector = ConnectorName::parse(connector).unwrap();
+    let binding = LocalConnectorBinding::try_new(
+        connector.clone(),
         catalog,
         [epoch; 16],
         "unit-test-binding",
     )
     .unwrap();
     CatalogQualification::Ready {
-        provider,
+        connector,
         binding: binding.binding_key().clone(),
     }
 }
@@ -94,7 +94,7 @@ fn assert_metadata_need(
     need: &CatalogRelationNeed,
     identity: TableIdentity,
     kind: SqlMetadataTableKind,
-    binding: &ConnectorProviderBindingKey,
+    binding: &LocalConnectorBindingKey,
 ) {
     assert_eq!(need.relation(), &identity);
     assert_eq!(need.target(), CatalogLookupTarget::IcebergMetadata { kind });
@@ -226,7 +226,7 @@ fn quoted_metadata_refuses_a_fact_without_the_admitted_catalog_binding() {
 }
 
 #[test]
-fn observed_initial_absence_and_other_providers_keep_the_original_name_error() {
+fn observed_initial_absence_and_other_connectors_keep_the_original_name_error() {
     let control = SqlCompileControl::unbounded();
     for suffix in ["files", "entries", "history", "manifests", "partitions"] {
         let source = format!(r#"SELECT 1 FROM ice.sales."orders${suffix}""#);
@@ -415,7 +415,7 @@ fn quoted_partitions_analyze_a_files_view_with_the_exact_catalog_binding() {
                 ..
             } = outer.from.as_ref().unwrap()
             else {
-                panic!("partitions must expand its provider-authored aggregation");
+                panic!("partitions must expand its connector-authored aggregation");
             };
             assert_eq!(alias, "p");
             let QueryBody::Select(inner) = &partitions.body else {

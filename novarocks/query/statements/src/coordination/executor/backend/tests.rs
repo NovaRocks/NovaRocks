@@ -620,7 +620,7 @@ async fn activation_health_reaches_original_custody_before_future_drop_without_a
         assert!(custody.retire().is_err());
         assert_eq!(convergences.load(Ordering::SeqCst), 0);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
-        // These fixture objects own no actual provider/Scope work. Explicit
+        // These fixture objects own no actual connector/Scope work. Explicit
         // probe disposition is not an original Backend resource-exit receipt.
         drop(custody);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -717,12 +717,12 @@ async fn successful_backend_output_survives_original_activation_future_drop_pani
         crate::coordination::runtime_registry::install_backend_component_runtime(
             &handle,
             execution(1),
-            schedule.participations().to_vec(),
+            schedule.node_executions().to_vec(),
         );
     let original_activation =
         AttemptActivationIdentity::from_parts(issued.actor().get(), execution(1), 23);
     let reservation = handle
-        .reserve_active_backend_owner(&registration, execution(1), schedule.participations())
+        .reserve_active_backend_owner(&registration, execution(1), schedule.node_executions())
         .unwrap();
     let mut custody = crate::api::BackendDormantCustody::test_owner(DormantFixture {
         observed_activation: None,
@@ -2144,7 +2144,7 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
             crate::coordination::runtime_registry::install_backend_component_runtime_for_original(
                 &registry.handle(),
                 execution(1),
-                schedule.participations().to_vec(),
+                schedule.node_executions().to_vec(),
                 Some(source.clone()),
             );
         let initial_activation =
@@ -2464,7 +2464,7 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         crate::coordination::runtime_registry::install_backend_component_runtime_for_original(
             &registry.handle(),
             execution(1),
-            initial_schedule.participations().to_vec(),
+            initial_schedule.node_executions().to_vec(),
             Some(source.clone()),
         );
     // One initial Registry registration; the second return has the SAME
@@ -2482,7 +2482,7 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
     };
     let exact_schedule = build_attempt_schedule(
         execution(ordinal),
-        initial_schedule.participations()[0].coordinator_process_id(),
+        initial_schedule.node_executions()[0].coordinator_process_id(),
         &[initial_schedule.root().worker_process_id()],
         &original_facts,
         #[cfg(novarocks_dev_controls)]
@@ -2490,8 +2490,8 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
     )
     .unwrap();
     assert_eq!(
-        exact_schedule.participations()[0].coordinator_process_id(),
-        initial_schedule.participations()[0].coordinator_process_id()
+        exact_schedule.node_executions()[0].coordinator_process_id(),
+        initial_schedule.node_executions()[0].coordinator_process_id()
     );
     let expected = AttemptActivationIdentity::from_parts(
         issued.actor().get(),
@@ -2503,7 +2503,7 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         .reserve_active_backend_owner(
             &registration,
             expected.execution(),
-            exact_schedule.participations(),
+            exact_schedule.node_executions(),
         )
         .unwrap();
     let port_drops = Arc::new(AtomicUsize::new(0));

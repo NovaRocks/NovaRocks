@@ -134,7 +134,7 @@ impl FailureContext {
                 failure: novarocks_coordination_types::ExecutionFailure::from_input(
                     novarocks_attempt::port_projection::owner_failure(),
                 ),
-                unknown_participations: self.lifecycle.started_participations(),
+                unknown_node_executions: self.lifecycle.started_node_executions(),
                 unresolved_actions,
             },
         };

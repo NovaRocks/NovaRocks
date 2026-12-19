@@ -20,7 +20,7 @@
 use crate::fixtures::rng_subset as functions;
 use crate::testkit::fragment::*;
 use crate::testkit::ordering::*;
-use crate::testkit::values::{checked_pool, compile_options, providers};
+use crate::testkit::values::{checked_pool, compile_options, connectors};
 use crate::topn::lower_topn;
 use crate::{FragmentCompileError, compile_fragment};
 
@@ -34,7 +34,12 @@ fn compile(
     package: Arc<FragmentPackage>,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    compile_fragment(providers(package), &functions(), compile_options(), control)
+    compile_fragment(
+        connectors(package),
+        &functions(),
+        compile_options(),
+        control,
+    )
 }
 fn component(
     package: &FragmentPackage,

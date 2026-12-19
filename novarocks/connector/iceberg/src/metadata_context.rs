@@ -53,7 +53,7 @@ fn classified_original_error(error: ConnectorError) -> (ConnectorErrorKind, Stri
 
 static NEXT_ATTEMPT_METADATA_CACHE_OWNER: AtomicU64 = AtomicU64::new(1);
 
-/// Provider-private, attempt-local successful metadata observation cache. Only
+/// Connector-private, attempt-local successful metadata observation cache. Only
 /// resource-free frozen facts may enter it: retaining a request-bound FileIO
 /// here would keep its own `ConnectorRequestScope` alive through a strong cycle.
 #[derive(Default)]
@@ -293,7 +293,7 @@ impl IcebergMetadataContext {
         self.control_state.configuration().read
     }
 
-    /// Construct one fully local provider generation.  REST and HMS client
+    /// Construct one fully local connector generation.  REST and HMS client
     /// initialization is polled only through the runtime injected by server
     /// composition, so factory construction remains deterministic in every
     /// coordinator role.
@@ -835,7 +835,7 @@ impl IcebergMetadataContext {
         namespace: &str,
         table: &str,
         request_context: &ConnectorRequestContext,
-    ) -> Result<IcebergPhysicalTable, ConnectorError> {
+    ) -> Result<IcebergPhysicalTable, crate::catalog::TableLoadError> {
         self.observe_discovery_table_with_snapshots(
             namespace,
             table,
@@ -853,7 +853,7 @@ impl IcebergMetadataContext {
         table: &str,
         request_context: &ConnectorRequestContext,
         snapshots: crate::catalog::SnapshotLoading,
-    ) -> Result<IcebergPhysicalTable, ConnectorError> {
+    ) -> Result<IcebergPhysicalTable, crate::catalog::TableLoadError> {
         ConnectorOperationControl::check_active(request_context)?;
         let loaded = self
             .observe_table_original_with_snapshots_async(
@@ -866,6 +866,7 @@ impl IcebergMetadataContext {
             )
             .await?;
         self.scope_original_observed_table(loaded, request_context)
+            .map_err(Into::into)
     }
 
     fn scope_observed_table(
@@ -899,7 +900,7 @@ impl IcebergMetadataContext {
         Ok(scoped)
     }
 
-    /// Request-scoped variant retaining provider error classification for the
+    /// Request-scoped variant retaining connector error classification for the
     /// typed read boundary, where `NotFound` remains distinct from a control
     /// failure. Vended materialization still stays request-local and bypasses
     /// the physical-table cache.
@@ -1323,7 +1324,7 @@ impl IcebergMetadataContext {
             );
         };
         // The request cache freezes every read-only planning observation in
-        // one request scope, including the metadata/statistics/typed-scan
+        // one request scope, including the metadata/statistics/connector-scan
         // paths before an attempt collector exists. A terminal write context
         // deliberately drops that collector and retains a replacement storage
         // resolver; it must reload through that resolver rather than reuse the
@@ -1514,7 +1515,7 @@ impl IcebergMetadataContext {
             false,
         )
         .await
-        .map_err(classified_original_error)
+        .map_err(|error| classified_original_error(error.into()))
     }
 
     async fn observe_table_original_with_snapshots_async(
@@ -1525,7 +1526,7 @@ impl IcebergMetadataContext {
         request_context: Option<&ConnectorRequestContext>,
         snapshots: crate::catalog::SnapshotLoading,
         exact_discovery: bool,
-    ) -> Result<IcebergPhysicalTable, ConnectorError> {
+    ) -> Result<IcebergPhysicalTable, crate::catalog::TableLoadError> {
         let ident = TableIdent::from_strs([namespace, table]).map_err(|error| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -1552,6 +1553,7 @@ impl IcebergMetadataContext {
             request_context,
             snapshots,
         )
+        .map_err(Into::into)
     }
 
     async fn read_observation(
@@ -1559,15 +1561,17 @@ impl IcebergMetadataContext {
         target: crate::catalog::CatalogTableName,
         binding: Option<crate::access_binding::IcebergReadBinding>,
         snapshots: crate::catalog::SnapshotLoading,
-    ) -> Result<crate::loaded_table::IcebergLoadedTable, novarocks_connector_types::ConnectorError>
-    {
+    ) -> Result<crate::loaded_table::IcebergLoadedTable, crate::catalog::TableLoadError> {
         match binding {
             Some(binding) => {
                 catalog
-                    .load_table_for_read_with_snapshots(target, binding, snapshots)
+                    .observe_table_for_read(target, binding, snapshots)
                     .await
             }
-            None => catalog.load_table_with_snapshots(target, snapshots).await,
+            None => catalog
+                .load_table_with_snapshots(target, snapshots)
+                .await
+                .map_err(Into::into),
         }
     }
 
@@ -2003,9 +2007,9 @@ impl std::fmt::Debug for IcebergMetadataContext {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("IcebergMetadataContext")
-            .field("control_state", &"<provider catalog state>")
+            .field("control_state", &"<connector catalog state>")
             .field("resources", &self.resources)
-            .field("catalog", &"<provider catalog client>")
+            .field("catalog", &"<connector catalog client>")
             .finish()
     }
 }
@@ -2301,7 +2305,7 @@ mod tests {
         let created = runtime.block_on(
             crate::catalog::admission_test_support::create_static_fixture_table(
                 &context,
-                novarocks_connector_types::ProviderBindingEpoch::from_bytes([9; 16]),
+                novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes([9; 16]),
                 crate::catalog::CatalogNamespaceName::new("analytics"),
                 crate::iceberg::TableCreation::builder()
                     .name("frozen".to_string())

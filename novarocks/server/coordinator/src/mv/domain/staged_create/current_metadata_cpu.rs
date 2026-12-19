@@ -19,8 +19,8 @@
 use crate::query_execution::internal_result_cpu::InternalResultCpu;
 use crate::wake::StatusIntakeWake;
 use novarocks_connector_api::connector::{
-    ConnectorControlPlanningPin, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
-    ProviderMetadataCpuPort,
+    ConnectorControlPlanningPin, ConnectorMetadataCpuPort, ConnectorTableObjectBinding,
+    ConnectorTableObjectCaptureRequest,
 };
 use novarocks_connector_types::ConnectorError;
 use novarocks_query::{api::StatementBackendHealthFailure, cancellation::QueryCancellationView};
@@ -56,7 +56,7 @@ impl CurrentBindingMetadataCpu {
     pub(crate) fn port_for(
         &self,
         lease: &ConnectorControlPlanningPin,
-    ) -> Result<Arc<dyn ProviderMetadataCpuPort>, WorkError> {
+    ) -> Result<Arc<dyn ConnectorMetadataCpuPort>, WorkError> {
         let window = self.window.try_clone()?;
         self.cpu.planning_metadata_cpu_port(
             &self.root,
@@ -72,13 +72,13 @@ impl CurrentBindingMetadataCpu {
 #[derive(Debug)]
 pub(crate) enum CaptureFailure {
     Admission(WorkError),
-    Provider(ConnectorError),
+    Connector(ConnectorError),
 }
 impl CaptureFailure {
     pub(crate) fn into_application(self) -> crate::mv::domain::application::MvApplicationError {
         use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
         match self {
-            Self::Provider(error) => {
+            Self::Connector(error) => {
                 MvApplicationError::from_connector(MvApplicationErrorKind::Engine, error)
             }
             Self::Admission(error) => {
@@ -121,6 +121,6 @@ impl CurrentMetadataCapture {
         let port = factory.port_for(lease).map_err(CaptureFailure::Admission)?;
         self.capture_with_port(lease, port, request)
             .await
-            .map_err(CaptureFailure::Provider)
+            .map_err(CaptureFailure::Connector)
     }
 }

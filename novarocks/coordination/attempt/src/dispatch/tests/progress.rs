@@ -185,9 +185,9 @@ fn original_sixty_six_create_burst_preserves_lifecycle_in_the_same_rotation() {
     let task = crate::test_support::remote(1);
     let op = OperationIds::new(IdSeed::new(11, 2)).issue();
     let control =
-        OperationIntent::AbortParticipation(novarocks_execution_types::AbortParticipation::new(
+        OperationIntent::AbortNodeExecution(novarocks_execution_types::AbortNodeExecution::new(
             op,
-            task.participation(),
+            task.node_execution(),
             novarocks_execution_types::AbortCause::QueryFailed,
         ));
     assert_eq!(member.worker_process_id(), control.worker_process_id());

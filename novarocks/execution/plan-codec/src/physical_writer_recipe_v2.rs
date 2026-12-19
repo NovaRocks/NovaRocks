@@ -16,7 +16,7 @@
 // under the License.
 
 //! Complete writer recipe representation through the original borrowed-input
-//! constructor. Namespace/source loans are exact; this is not provider sealing,
+//! constructor. Namespace/source loans are exact; this is not connector sealing,
 //! package certification, a control scope or a host memory grant.
 
 use crate::{
@@ -25,18 +25,18 @@ use crate::{
     btree_resources_v2,
     host_projection_v2::ProjectionFailure,
     physical_binding_v2::BindingCodecError,
+    physical_connector_binding_v2::{
+        ConnectorBindingCodecError, DecodedConnectorBindings, EncodedConnectorBindings,
+    },
     physical_connector_payload_v2::{
         ConnectorPayloadCodecError, DecodedConnectorPayloads, EncodedConnectorPayloads,
-    },
-    physical_provider_binding_v2::{
-        DecodedProviderBindings, EncodedProviderBindings, ProviderBindingCodecError,
     },
     physical_type_v2::{DecodedTypeTable, EncodedTypeTable, TypeCodecError},
 };
 use novarocks_connector_types::{
     ConnectorError, ConnectorWriteFieldBinding, ConnectorWriteFieldRef, ConnectorWriteFieldToken,
     ConnectorWriteInputRef, ConnectorWriteInputShape, ConnectorWriteLayoutRecipeDraft,
-    ConnectorWriteRecipeDraft, PureProviderCompileError, WriterOwnedCreationFailure,
+    ConnectorWriteRecipeDraft, PureConnectorCompileError, WriterOwnedCreationFailure,
     WriterOwnedResourceFacts,
 };
 use novarocks_physical_plan::NodeId;
@@ -52,8 +52,8 @@ type E = WriterRecipeCodecError;
 pub enum WriterRecipeCodecError {
     Control(CompileControlError),
     ConstructionResource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
-    Provider(ConnectorError),
-    Binding(ProviderBindingCodecError),
+    Connector(ConnectorError),
+    Binding(ConnectorBindingCodecError),
     Payload(ConnectorPayloadCodecError),
     Type(TypeCodecError),
     Index(BindingCodecError),
@@ -65,7 +65,7 @@ impl fmt::Display for E {
         match self {
             Self::Control(e) => e.fmt(f),
             Self::ConstructionResource(e) => write!(f, "writer construction layout: {e:?}"),
-            Self::Provider(e) => e.fmt(f),
+            Self::Connector(e) => e.fmt(f),
             Self::Binding(e) => e.fmt(f),
             Self::Payload(e) => e.fmt(f),
             Self::Type(e) => e.fmt(f),
@@ -79,7 +79,7 @@ impl std::error::Error for WriterRecipeCodecError {
         match self {
             Self::Control(source) => Some(source),
             Self::ConstructionResource(source) => Some(source),
-            Self::Provider(source) => Some(source),
+            Self::Connector(source) => Some(source),
             Self::Binding(source) => Some(source),
             Self::Payload(source) => Some(source),
             Self::Type(source) => Some(source),
@@ -93,10 +93,10 @@ impl From<CompileControlError> for E {
         Self::Control(e)
     }
 }
-impl From<ProviderBindingCodecError> for E {
-    fn from(e: ProviderBindingCodecError) -> Self {
+impl From<ConnectorBindingCodecError> for E {
+    fn from(e: ConnectorBindingCodecError) -> Self {
         match e {
-            ProviderBindingCodecError::Control(c) => Self::Control(c),
+            ConnectorBindingCodecError::Control(c) => Self::Control(c),
             e => Self::Binding(e),
         }
     }
@@ -125,11 +125,11 @@ impl From<BindingCodecError> for E {
         }
     }
 }
-impl From<PureProviderCompileError<ConnectorError>> for E {
-    fn from(e: PureProviderCompileError<ConnectorError>) -> Self {
+impl From<PureConnectorCompileError<ConnectorError>> for E {
+    fn from(e: PureConnectorCompileError<ConnectorError>) -> Self {
         match e {
-            PureProviderCompileError::Control(c) => Self::Control(c),
-            PureProviderCompileError::Provider(e) => Self::Provider(e),
+            PureConnectorCompileError::Control(c) => Self::Control(c),
+            PureConnectorCompileError::Connector(e) => Self::Connector(e),
         }
     }
 }
@@ -142,11 +142,11 @@ macro_rules! decode_failure {
 }
 decode_failure!(
     CompileControlError,
-    ProviderBindingCodecError,
+    ConnectorBindingCodecError,
     ConnectorPayloadCodecError,
     TypeCodecError,
     BindingCodecError,
-    PureProviderCompileError<ConnectorError>
+    PureConnectorCompileError<ConnectorError>
 );
 fn created_failure<H>(error: WriterOwnedCreationFailure<H>) -> Failure<H> {
     match error {
@@ -231,12 +231,12 @@ pub struct WriterRecipeSource<'source> {
     pub field_ids: &'source [u32],
 }
 pub struct WriterRecipeEncodeContext<'loan, 'source, 'control> {
-    pub bindings: &'loan EncodedProviderBindings<'source, 'control>,
+    pub bindings: &'loan EncodedConnectorBindings<'source, 'control>,
     pub payloads: &'loan EncodedConnectorPayloads<'source, 'control>,
     pub types: &'loan EncodedTypeTable<'source>,
 }
 pub struct WriterRecipeDecodeContext<'loan, 'wire, 'control> {
-    pub bindings: &'loan DecodedProviderBindings<'wire, 'control>,
+    pub bindings: &'loan DecodedConnectorBindings<'wire, 'control>,
     pub payloads: &'loan DecodedConnectorPayloads<'wire, 'control>,
     pub types: &'loan DecodedTypeTable,
 }
@@ -608,11 +608,11 @@ fn decode_group<'a>(
     Ok(output)
 }
 
-// A layout recipe borrows the same provider and payload namespaces as a writer.
+// A layout recipe borrows the same connector and payload namespaces as a writer.
 // Its only additional backing is the exact sequence of input tokens.
 pub(crate) fn encode_write_layouts_in(
     sources: &std::collections::BTreeMap<NodeId, ConnectorWriteLayoutRecipeDraft>,
-    bindings: &EncodedProviderBindings<'_, '_>,
+    bindings: &EncodedConnectorBindings<'_, '_>,
     payloads: &EncodedConnectorPayloads<'_, '_>,
     source: usize,
     limits: impl Into<Option<WriterRecipeProjectionLimits>>,
@@ -629,7 +629,7 @@ pub(crate) fn encode_write_layouts_in(
     let facts = model.combined(&Default::default(), limits)?;
     let mut output = reserve(sources.len(), work)?;
     for (node, recipe) in sources {
-        let provider_binding_id = bindings.write_source_id_observed(recipe.binding(), work)?;
+        let connector_binding_id = bindings.write_source_id_observed(recipe.binding(), work)?;
         let recipe_payload_id = payloads.source_id_observed(recipe.payload(), work)?;
         let mut input_field_tokens = reserve(mul(recipe.inputs().len(), 32)?, work)?;
         for token in recipe.inputs() {
@@ -638,7 +638,7 @@ pub(crate) fn encode_write_layouts_in(
         }
         output.push(wire::FrozenWriteLayoutRecipe {
             node_id: Some(node.get()),
-            provider_binding_id: Some(provider_binding_id),
+            connector_binding_id: Some(connector_binding_id),
             recipe_payload_id: Some(recipe_payload_id),
             input_field_tokens,
         });
@@ -652,7 +652,7 @@ pub(crate) fn encode_write_layouts_in(
 
 pub(crate) fn decode_write_layouts_in(
     sources: &[wire::FrozenWriteLayoutRecipe],
-    bindings: &DecodedProviderBindings<'_, '_>,
+    bindings: &DecodedConnectorBindings<'_, '_>,
     payloads: &DecodedConnectorPayloads<'_, '_>,
     source: usize,
     limits: impl Into<Option<WriterRecipeProjectionLimits>>,
@@ -699,15 +699,15 @@ pub(crate) fn decode_write_layouts_in(
     let node = recipe
         .node_id
         .ok_or(E::InvalidShape("write layout node ID is absent"))?;
-    let binding_id = recipe.provider_binding_id.ok_or(E::InvalidShape(
-        "write layout provider binding ID is absent",
+    let binding_id = recipe.connector_binding_id.ok_or(E::InvalidShape(
+        "write layout connector binding ID is absent",
     ))?;
     let payload_id = recipe
         .recipe_payload_id
         .ok_or(E::InvalidShape("write layout payload ID is absent"))?;
     let binding = bindings
         .write_binding_observed(binding_id, work)?
-        .ok_or(E::InvalidShape("write layout provider binding is missing"))?;
+        .ok_or(E::InvalidShape("write layout connector binding is missing"))?;
     let payload = payloads
         .payload_observed(payload_id, work)?
         .ok_or(E::InvalidShape("write layout payload is missing"))?;
@@ -718,7 +718,7 @@ pub(crate) fn decode_write_layouts_in(
     }
     work.flush()?;
     let draft = ConnectorWriteLayoutRecipeDraft::try_new(binding.clone(), payload.clone(), inputs)
-        .map_err(E::Provider)?;
+        .map_err(E::Connector)?;
     let output = std::collections::BTreeMap::from([(NodeId::new(node), draft)]);
     work.step()?;
     Ok((
@@ -765,9 +765,9 @@ pub fn encode_writer_recipes_observed(
         add(256, mul(source, 4)?)?,
     )?)?;
     model.gate(limits, admit)?;
-    let provider_floor = context.bindings.retained_floor_observed(work)?;
+    let connector_floor = context.bindings.retained_floor_observed(work)?;
     let payload_floor = context.payloads.retained_floor_observed(work)?;
-    observed(model.floor(provider_floor.max(payload_floor)), work)?;
+    observed(model.floor(connector_floor.max(payload_floor)), work)?;
     let field_roots = context.types.source_counts().1;
     let mut storage_count = 0;
     for recipe in sources {
@@ -886,7 +886,7 @@ pub fn encode_writer_recipes_observed(
     let _index = BindingIndex::prepare(sources.len(), |i| sources[i].node.get(), work)?;
     let mut output = reserve(sources.len(), work)?;
     for recipe in sources {
-        let provider = context
+        let connector_binding_id = context
             .bindings
             .write_source_id_observed(recipe.recipe.binding(), work)?;
         let payload = context
@@ -910,7 +910,7 @@ pub fn encode_writer_recipes_observed(
         )?;
         output.push(wire::FrozenWriterRecipe {
             node_id: Some(recipe.node.get()),
-            provider_binding_id: Some(provider),
+            connector_binding_id: Some(connector_binding_id),
             handle_payload_id: Some(payload),
             input: Some(wire_shape(shape, first, second)),
         });
@@ -922,7 +922,7 @@ pub fn encode_writer_recipes_observed(
 }
 
 /// Decode owned Drafts through the original law/owned-copy author. This does
-/// not seal them with a provider compiler, certify a Package or install writers.
+/// not seal them with a connector compiler, certify a Package or install writers.
 /// Temporary FieldRef vectors borrow original decoded Arc<Field> contents.
 pub fn decode_writer_recipes_observed(
     definitions: &[wire::FrozenWriterRecipe],
@@ -1016,11 +1016,11 @@ fn decode_writer_recipes_core<H, F: ValueSchemaCreationFactory<H>>(
         add(256, mul(source, 4)?)?,
     )?)?;
     model.gate(limits, admit)?;
-    let provider_floor = context.bindings.retained_floor_observed(work)?;
+    let connector_floor = context.bindings.retained_floor_observed(work)?;
     let payload_floor = context.payloads.retained_floor_observed(work)?;
     observed(
         model.floor(
-            provider_floor
+            connector_floor
                 .max(payload_floor)
                 .max(context.types.necessary_source_fields_retained_floor()?),
         ),
@@ -1048,8 +1048,8 @@ fn decode_writer_recipes_core<H, F: ValueSchemaCreationFactory<H>>(
         )?;
         observed(
             definition
-                .provider_binding_id
-                .ok_or(E::InvalidShape("writer provider binding ID is absent")),
+                .connector_binding_id
+                .ok_or(E::InvalidShape("writer connector binding ID is absent")),
             work,
         )?;
         observed(
@@ -1094,15 +1094,15 @@ fn decode_writer_recipes_core<H, F: ValueSchemaCreationFactory<H>>(
         model.gate(limits, admit)?;
         work.step()?;
         // No output is allocated before required source references resolve.
-        let provider = context.bindings.write_binding_observed(
+        let connector = context.bindings.write_binding_observed(
             definition
-                .provider_binding_id
-                .expect("preflight required provider ID"),
+                .connector_binding_id
+                .expect("preflight required connector name"),
             work,
         )?;
         observed(
-            provider.ok_or(E::InvalidShape(
-                "writer provider binding ID is absent from namespace",
+            connector.ok_or(E::InvalidShape(
+                "writer connector binding ID is absent from namespace",
             )),
             work,
         )?;
@@ -1204,15 +1204,15 @@ fn decode_writer_recipes_core<H, F: ValueSchemaCreationFactory<H>>(
     )?;
     let mut output = reserve(definitions.len(), work)?;
     for definition in definitions {
-        let provider = context.bindings.write_binding_observed(
+        let connector = context.bindings.write_binding_observed(
             definition
-                .provider_binding_id
-                .expect("preflight required provider ID"),
+                .connector_binding_id
+                .expect("preflight required connector name"),
             work,
         )?;
-        let provider = observed(
-            provider.ok_or(E::InvalidShape(
-                "writer provider binding ID is absent from namespace",
+        let connector = observed(
+            connector.ok_or(E::InvalidShape(
+                "writer connector binding ID is absent from namespace",
             )),
             work,
         )?;
@@ -1255,7 +1255,7 @@ fn decode_writer_recipes_core<H, F: ValueSchemaCreationFactory<H>>(
         };
         let recipe = if let Some(factory) = factory {
             ConnectorWriteRecipeDraft::try_new_from_borrowed_input_with_factory_in(
-                provider,
+                connector,
                 payload,
                 &input,
                 constructor_source,
@@ -1266,7 +1266,7 @@ fn decode_writer_recipes_core<H, F: ValueSchemaCreationFactory<H>>(
             .map_err(created_failure)?
         } else {
             ConnectorWriteRecipeDraft::try_new_from_borrowed_input_observed(
-                provider,
+                connector,
                 payload,
                 &input,
                 constructor_source,

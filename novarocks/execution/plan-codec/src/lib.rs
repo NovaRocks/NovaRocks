@@ -17,7 +17,7 @@
 
 //! Deterministic final-physical-plan-to-protobuf encoding for the FE/BE
 //! boundary. The encoder consumes a completed physical plan and exact frozen
-//! provider facts. It has no SQL compiler or Coordinator runtime dependency.
+//! connector facts. It has no SQL compiler or Coordinator runtime dependency.
 
 mod allocation_exit_v2;
 mod arrow_metadata_v2;
@@ -52,9 +52,9 @@ pub mod physical_package_metadata_v2;
 pub mod physical_package_v2;
 pub(crate) mod physical_summary_v2;
 pub use physical_package_v2::PhysicalEncodeError;
+pub mod physical_connector_binding_v2;
+pub mod physical_connector_read_v2;
 pub mod physical_properties_v2;
-pub mod physical_provider_binding_v2;
-pub mod physical_provider_read_v2;
 pub mod physical_public_source_schema_v2;
 pub mod physical_read_scan_v2;
 pub mod physical_relation_v2;

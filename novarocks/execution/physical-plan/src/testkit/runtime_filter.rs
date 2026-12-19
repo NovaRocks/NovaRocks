@@ -133,19 +133,19 @@ pub fn scan_lineage_filter(
     through_filter: bool,
     through_project: bool,
     through_inner_join: bool,
-    second_provider_field: bool,
+    second_connector_field: bool,
     fixture_constants: &mut crate::testkit::constant_fixture::ConstantFixture,
 ) -> (Fragment, RuntimeFilter, Option<ValueId>) {
     let fragment_id = FragmentId::new(101);
     let binding = connector_binding();
-    let first_column = ProviderColumnReference {
+    let first_column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 41),
     };
-    let second_column = ProviderColumnReference {
+    let second_column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 42),
     };
     let mut relation = metadata_relation(&binding, first_column.clone());
-    if second_provider_field {
+    if second_connector_field {
         let schema = Box::from([
             RelationField {
                 column: first_column.clone(),
@@ -164,14 +164,14 @@ pub fn scan_lineage_filter(
 
     let mut builder = FragmentBuilder::new(fragment_id);
     let scan = builder.reserve_node_id().unwrap();
-    let provider_outputs = relation
+    let connector_outputs = relation
         .schema()
         .iter()
         .map(|field| {
             let value = builder
                 .add_value(
                     field.ty.clone(),
-                    ValueOrigin::ProviderField {
+                    ValueOrigin::ConnectorField {
                         scan_node: scan,
                         field: field.column.clone(),
                     },
@@ -180,7 +180,7 @@ pub fn scan_lineage_filter(
             (field.column.clone(), value)
         })
         .collect::<Vec<_>>();
-    let scan_values = provider_outputs
+    let scan_values = connector_outputs
         .iter()
         .map(|(_, value)| *value)
         .collect::<Vec<_>>();
@@ -196,9 +196,9 @@ pub fn scan_lineage_filter(
                 columns: scan_values.clone().into_boxed_slice(),
             },
             kind: NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(relation),
-                provider_outputs: provider_outputs.into_boxed_slice(),
+                connector_outputs: connector_outputs.into_boxed_slice(),
                 residuals: Box::default(),
             },
         })
@@ -579,7 +579,7 @@ pub fn cross_fragment_scan_lineage_plan(
         }
     }
     let source_owns_value = |value: &ValueDef| match value.origin {
-        ValueOrigin::ProviderField { scan_node, .. } => source_nodes.contains(&scan_node),
+        ValueOrigin::ConnectorField { scan_node, .. } => source_nodes.contains(&scan_node),
         ValueOrigin::Expr { node, .. } | ValueOrigin::NodeOutput { node, .. } => {
             source_nodes.contains(&node)
         }
@@ -715,7 +715,7 @@ pub fn local_runtime_filter_cuts(fragment: &Fragment, filter: &RuntimeFilter) ->
 pub fn aggregate_topn_filter() -> (Fragment, RuntimeFilter) {
     let fragment_id = FragmentId::new(105);
     let binding = connector_binding();
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 51),
     };
     let mut relation = metadata_relation(&binding, column.clone());
@@ -728,7 +728,7 @@ pub fn aggregate_topn_filter() -> (Fragment, RuntimeFilter) {
     let scan_value = builder
         .add_value(
             ty(DataType::Int64, false),
-            ValueOrigin::ProviderField {
+            ValueOrigin::ConnectorField {
                 scan_node: scan,
                 field: column.clone(),
             },
@@ -746,9 +746,9 @@ pub fn aggregate_topn_filter() -> (Fragment, RuntimeFilter) {
                 columns: Box::from([scan_value]),
             },
             kind: NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(relation),
-                provider_outputs: Box::from([(column, scan_value)]),
+                connector_outputs: Box::from([(column, scan_value)]),
                 residuals: Box::default(),
             },
         })

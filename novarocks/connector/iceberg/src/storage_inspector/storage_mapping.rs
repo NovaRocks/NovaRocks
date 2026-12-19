@@ -11,7 +11,7 @@ use novarocks_connector_api::connector::{
     ConnectorTableMetadata,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ProviderSourceType,
+    ConnectorError, ConnectorErrorKind, ConnectorSourceType, LocalConnectorBindingKey,
 };
 use novarocks_connector_types::{
     MvCurrentStorageMapping, MvObservedStorageMapping, MvStorageColumnDeclaration,
@@ -63,7 +63,7 @@ impl IcebergStorageInspector {
                 super::validate_context(context)?;
                 let field = fields
                     .iter()
-                    .find(|field| field.provider_field_id() == &column.field_id)
+                    .find(|field| field.connector_field_id() == &column.field_id)
                     .ok_or_else(|| invalid("MV output has no exact prepared Iceberg field"))?;
                 let storage = field.source_type();
                 let declaration = field
@@ -111,8 +111,8 @@ impl IcebergStorageInspector {
                 corrupt("current MV storage mapping requires committed Iceberg metadata")
             })?;
         let schema = if let Some(snapshot) = snapshot {
-            let owner = ConnectorProviderBindingKey {
-                instance_id: exact_lease.binding().descriptor().instance_id.clone(),
+            let owner = LocalConnectorBindingKey {
+                catalog_name: exact_lease.binding().descriptor().catalog_name.clone(),
                 incarnation: exact_lease.binding().incarnation(),
             };
             if !matches!(
@@ -136,7 +136,7 @@ impl IcebergStorageInspector {
             &schema,
             &format!(
                 "{}.{}.{}",
-                metadata.identity.instance_id.as_str(),
+                metadata.identity.catalog_name.as_str(),
                 metadata.identity.namespace,
                 metadata.identity.table
             ),
@@ -183,7 +183,7 @@ impl IcebergStorageInspector {
 pub(crate) fn declare_column(
     table: &TableMetadata,
     field: &NestedField,
-    storage: &ProviderSourceType,
+    storage: &ConnectorSourceType,
     declarations: &TableNominalDocument,
     context: &ConnectorRequestContext,
 ) -> Result<MvStorageColumnDeclaration, ConnectorError> {
@@ -223,7 +223,7 @@ pub(crate) fn declare_column(
 fn storage_column_declaration(
     table: &TableMetadata,
     field: &NestedField,
-    storage: &ProviderSourceType,
+    storage: &ConnectorSourceType,
     read_type: ValueTypeRef,
     write_type: ValueTypeRef,
 ) -> MvStorageColumnDeclaration {
@@ -232,17 +232,17 @@ fn storage_column_declaration(
         FormatVersion::V2 => 2,
         FormatVersion::V3 => 3,
     };
-    let mut provider_declaration =
+    let mut connector_declaration =
         CanonicalFactWriter::new("novarocks.iceberg.mv.storage-column", 1);
-    provider_declaration.bytes(&storage.canonical_bytes());
-    provider_declaration.boolean(field.required);
-    provider_declaration.value_type(&read_type);
-    provider_declaration.value_type(&write_type);
-    let provider_declaration = Bytes::from(provider_declaration.finish());
+    connector_declaration.bytes(&storage.canonical_bytes());
+    connector_declaration.boolean(field.required);
+    connector_declaration.value_type(&read_type);
+    connector_declaration.value_type(&write_type);
+    let connector_declaration = Bytes::from(connector_declaration.finish());
     MvStorageColumnDeclaration {
         read_type,
         write_type,
-        provider_declaration,
+        connector_declaration,
         storage_format_version,
         encode_identity: Bytes::from_static(b"novarocks.iceberg.ordinary-value-write/v1"),
         decode_identity: Bytes::from_static(b"novarocks.iceberg.ordinary-value-read/v1"),
@@ -252,7 +252,7 @@ fn storage_column_declaration(
 
 fn map_column(
     column: &MvStorageColumnRequest,
-    storage: &ProviderSourceType,
+    storage: &ConnectorSourceType,
     storage_nullable: bool,
     declaration: &MvStorageColumnDeclaration,
 ) -> Result<MvObservedStorageMapping, ConnectorError> {
@@ -384,7 +384,7 @@ mod tests {
         table: &TableMetadata,
     ) -> Vec<(
         Arc<NestedField>,
-        ProviderSourceType,
+        ConnectorSourceType,
         MvStorageColumnDeclaration,
     )> {
         let context = ConnectorRequestContext::try_new(
@@ -472,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_byte_views_leave_provider_mapping_bytes_stable() {
+    fn ordinary_byte_views_leave_connector_mapping_bytes_stable() {
         let table = table(FormatVersion::V3);
         let fields = mappings(&table);
         let context = ConnectorRequestContext::try_new(
@@ -522,8 +522,8 @@ mod tests {
         let old_mapping = map_column(&request, source, !field.required, &old).unwrap();
         let view_mapping = map_column(&request, source, !field.required, actual).unwrap();
         assert_eq!(
-            old_mapping.declaration.provider_declaration,
-            view_mapping.declaration.provider_declaration
+            old_mapping.declaration.connector_declaration,
+            view_mapping.declaration.connector_declaration
         );
         assert_eq!(old_mapping.pushdown, view_mapping.pushdown);
     }

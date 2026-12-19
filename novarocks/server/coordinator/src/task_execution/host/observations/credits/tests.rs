@@ -32,7 +32,7 @@ use std::{
 
 fn stream() -> StreamKey {
     StreamKey {
-        participation: ParticipationRef::new(
+        node_execution: NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(2, 3), AttemptId::new(1).unwrap()).unwrap(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
@@ -80,7 +80,7 @@ fn pool(
     work.start().unwrap();
     let credits = ObservationCredits::bind(
         budget,
-        streams.iter().map(|key| key.participation),
+        streams.iter().map(|key| key.node_execution),
         &work,
         &mut reservation,
         None,
@@ -140,7 +140,7 @@ fn insufficient_observation_bytes_leave_the_original_positions_untouched() {
     assert!(matches!(
         ObservationCredits::bind(
             budget,
-            [stream().participation],
+            [stream().node_execution],
             &work,
             &mut reservation,
             None
@@ -414,9 +414,9 @@ fn read_progress_retires_only_the_generations_covered_by_each_actual_occurrence(
         .unwrap()
         .into_standing_input()
         .unwrap();
-    let progress = ReadProgressInput::new(&registration, old.participation, standing);
+    let progress = ReadProgressInput::new(&registration, old.node_execution, standing);
     let report = |key: StreamKey, revision| ReadProgressSnapshot {
-        participation: key.participation,
+        node_execution: key.node_execution,
         generation: key.generation,
         resumed_at: MonotonicInstant::from_origin(Duration::from_millis(revision)),
         resume_revision: NonZeroU64::new(revision).unwrap(),

@@ -226,7 +226,7 @@ async fn right_from_metadata(
     if from == to && original.from_revision() == Some(original.to_revision()) {
         return Ok(Some(window.to_metadata().clone()));
     }
-    // The provider authors this snapshot's statistics version under the same
+    // The connector authors this snapshot's statistics version under the same
     // original table observation and operation scope.
     let request = ConnectorReadSourcePreparationRequest::snapshot(
         original.name().clone(),

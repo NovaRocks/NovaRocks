@@ -18,7 +18,7 @@
 //! Lower typed table statements to the existing command and binding owners.
 
 use novarocks_connector_types::{
-    ConnectorProviderId, DdlPropertyChange, DdlPropertyDeclaration, DdlPropertyValue,
+    ConnectorName, DdlPropertyChange, DdlPropertyDeclaration, DdlPropertyValue,
 };
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use novarocks_sql::semantic::{
@@ -272,7 +272,7 @@ pub fn prepare_trino_analyze(
                         .find(|property| property.name.value.eq_ignore_ascii_case("columns"))
                         .and_then(|property| property.value.as_ref())
                     else {
-                        return invariant("ANALYZE columns provider default contains NULL");
+                        return invariant("ANALYZE columns connector default contains NULL");
                     };
                     QueryServiceError::from_user_error(DdlPropertyScope::Analyze.to_user_error(
                         source,
@@ -380,13 +380,13 @@ pub fn lower_trino_show_branches(
     ))
 }
 
-/// The original target owner supplies the exact selected provider. The result
+/// The original target owner supplies the exact selected connector. The result
 /// retains the procedure's typed binding and any borrowed write input. The
 /// procedure executor still owns defaults, time policy and the actual effect.
 pub fn bind_trino_table_execute<'a>(
     source: &str,
     statement: &'a ast::TrinoTableExecute,
-    provider: &ConnectorProviderId,
+    connector: &ConnectorName,
     constants: &mut dyn DdlPropertyConstantPort,
     catalog: &str,
     control: &dyn PureCompileControl,
@@ -405,7 +405,7 @@ pub fn bind_trino_table_execute<'a>(
             "ALTER TABLE EXECUTE with a query period",
         ));
     }
-    let procedure = resolve_table_procedure(provider, &statement.procedure_name)?;
+    let procedure = resolve_table_procedure(connector, &statement.procedure_name)?;
     if let Some(selection) = &statement.selection {
         use super::table_procedure::TableProcedureKind;
         if matches!(

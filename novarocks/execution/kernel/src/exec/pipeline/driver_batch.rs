@@ -687,7 +687,7 @@ pub(crate) enum Poll {
 }
 
 pub(crate) struct Retirement {
-    driver: Option<ManuallyDrop<PipelineDriver>>,
+    driver: Option<ManuallyDrop<Driver>>,
     measurement_phase: super::super::driver::DriverMeasurementPhase,
     completion: Option<ManuallyDrop<Arc<DriverGroupCompletion>>>,
     context: Option<ManuallyDrop<Arc<TaskContext>>>,
@@ -1238,7 +1238,7 @@ mod tests {
             drops: kernel_drops.clone(),
             observable: observable.clone(),
         };
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             id,
             vec![Box::new(Source::new(kernel))],
             None,
@@ -1546,7 +1546,7 @@ mod tests {
             storage: Some(data),
             observable: Arc::new(Observable::new()),
         };
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             id,
             vec![Box::new(Source::new(kernel))],
             None,

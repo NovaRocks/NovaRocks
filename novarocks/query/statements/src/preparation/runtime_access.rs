@@ -40,7 +40,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use novarocks_physical_plan::{NodeKind, PhysicalPlan, ProviderReadOccurrenceId};
+use novarocks_physical_plan::{ConnectorReadOccurrenceId, NodeKind, PhysicalPlan};
 use novarocks_sql::binding::SqlTableBindingId;
 
 use super::final_plan::CompletedPhysicalPlanCandidate;
@@ -57,7 +57,7 @@ pub struct FrozenReadAccess<A> {
 /// Where a capability goes the moment it is taken.
 ///
 /// A freeze yields its capability before it yields the facts that describe it,
-/// and everything after that point can still fail: the provider can refuse the
+/// and everything after that point can still fail: the connector can refuse the
 /// next read, the compiler can reject the answer, the statement can be
 /// cancelled. Depositing on the spot means no capability is ever in flight when
 /// that happens, so a half-finished freeze leaves nothing behind that its owner
@@ -73,7 +73,7 @@ pub struct ReadAccessSink<A> {
 
 struct TakenState<A> {
     open: bool,
-    entries: Vec<(ProviderReadOccurrenceId, FrozenReadAccess<A>)>,
+    entries: Vec<(ConnectorReadOccurrenceId, FrozenReadAccess<A>)>,
 }
 
 type Taken<A> = Arc<Mutex<TakenState<A>>>;
@@ -109,7 +109,7 @@ impl<A> ReadAccessSink<A> {
     /// already in hand. A closed sink returns the access to its caller.
     pub fn deposit(
         &self,
-        occurrence: ProviderReadOccurrenceId,
+        occurrence: ConnectorReadOccurrenceId,
         access: FrozenReadAccess<A>,
     ) -> Result<(), FrozenReadAccess<A>> {
         deposit(&self.taken, occurrence, access)
@@ -160,7 +160,7 @@ impl<A> ReadAccessSink<A> {
         })
     }
 
-    fn into_entries(self) -> Vec<(ProviderReadOccurrenceId, FrozenReadAccess<A>)> {
+    fn into_entries(self) -> Vec<(ConnectorReadOccurrenceId, FrozenReadAccess<A>)> {
         let mut taken = lock(&self.taken);
         taken.open = false;
         std::mem::take(&mut taken.entries)
@@ -176,7 +176,7 @@ pub struct ReadAccessDeposit<A> {
 impl<A> ReadAccessDeposit<A> {
     pub fn deposit(
         &self,
-        occurrence: ProviderReadOccurrenceId,
+        occurrence: ConnectorReadOccurrenceId,
         access: FrozenReadAccess<A>,
     ) -> Result<(), FrozenReadAccess<A>> {
         deposit(&self.taken, occurrence, access)
@@ -185,7 +185,7 @@ impl<A> ReadAccessDeposit<A> {
 
 fn deposit<A>(
     taken: &Taken<A>,
-    occurrence: ProviderReadOccurrenceId,
+    occurrence: ConnectorReadOccurrenceId,
     access: FrozenReadAccess<A>,
 ) -> Result<(), FrozenReadAccess<A>> {
     let mut taken = lock(taken);
@@ -206,7 +206,7 @@ fn lock<A>(taken: &Taken<A>) -> std::sync::MutexGuard<'_, TakenState<A>> {
 /// Capabilities for every scan of one completed plan.
 #[derive(Debug)]
 pub struct FinalPlanRuntimeAccess<A> {
-    by_occurrence: BTreeMap<ProviderReadOccurrenceId, FrozenReadAccess<A>>,
+    by_occurrence: BTreeMap<ConnectorReadOccurrenceId, FrozenReadAccess<A>>,
 }
 
 impl<A> Default for FinalPlanRuntimeAccess<A> {
@@ -222,7 +222,7 @@ impl<A> FinalPlanRuntimeAccess<A> {
         Self::default()
     }
 
-    pub fn get(&self, occurrence: ProviderReadOccurrenceId) -> Option<&FrozenReadAccess<A>> {
+    pub fn get(&self, occurrence: ConnectorReadOccurrenceId) -> Option<&FrozenReadAccess<A>> {
         self.by_occurrence.get(&occurrence)
     }
 
@@ -245,7 +245,7 @@ impl<A> FinalPlanRuntimeAccess<A> {
     /// somewhere - a per-attempt access plan, say - has to take them rather
     /// than read them. The occurrence comes along because that is how the plan
     /// addresses the scan each one belongs to.
-    pub fn into_occurrences(self) -> BTreeMap<ProviderReadOccurrenceId, FrozenReadAccess<A>> {
+    pub fn into_occurrences(self) -> BTreeMap<ConnectorReadOccurrenceId, FrozenReadAccess<A>> {
         self.by_occurrence
     }
 }
@@ -269,7 +269,7 @@ impl<A> CompletedPlanWithAccess<A> {
         candidate: CompletedPhysicalPlanCandidate,
         access: FinalPlanRuntimeAccess<A>,
     ) -> Result<Self, (FinalPlanAccessError, FinalPlanRuntimeAccess<A>)> {
-        let scans = provider_read_occurrences(candidate.plan());
+        let scans = connector_read_occurrences(candidate.plan());
         for occurrence in &scans {
             if !access.by_occurrence.contains_key(occurrence) {
                 let error = FinalPlanAccessError::ScanWithoutAccess {
@@ -330,8 +330,8 @@ impl<A> CompletedPlanWithAccess<A> {
     }
 }
 
-/// Every provider-read occurrence the plan scans.
-fn provider_read_occurrences(plan: &PhysicalPlan) -> Vec<ProviderReadOccurrenceId> {
+/// Every connector-read occurrence the plan scans.
+fn connector_read_occurrences(plan: &PhysicalPlan) -> Vec<ConnectorReadOccurrenceId> {
     let mut occurrences = plan
         .fragments()
         .values()
@@ -350,16 +350,16 @@ fn provider_read_occurrences(plan: &PhysicalPlan) -> Vec<ProviderReadOccurrenceI
 pub enum FinalPlanAccessError {
     /// The plan scans a read nothing was frozen for, so it cannot execute.
     ScanWithoutAccess {
-        occurrence: ProviderReadOccurrenceId,
+        occurrence: ConnectorReadOccurrenceId,
     },
     /// A capability was frozen for a read the plan does not scan, so nobody
     /// would ever use or release it.
     AccessWithoutScan {
-        occurrence: ProviderReadOccurrenceId,
+        occurrence: ConnectorReadOccurrenceId,
     },
     /// One occurrence was frozen twice, where the plan expects one freeze.
     FrozenTwice {
-        occurrence: ProviderReadOccurrenceId,
+        occurrence: ConnectorReadOccurrenceId,
     },
 }
 
@@ -368,17 +368,17 @@ impl std::fmt::Display for FinalPlanAccessError {
         match self {
             Self::ScanWithoutAccess { occurrence } => write!(
                 formatter,
-                "plan scans provider read occurrence {} with no frozen access",
+                "plan scans connector read occurrence {} with no frozen access",
                 occurrence.get()
             ),
             Self::AccessWithoutScan { occurrence } => write!(
                 formatter,
-                "frozen access for provider read occurrence {} that the plan does not scan",
+                "frozen access for connector read occurrence {} that the plan does not scan",
                 occurrence.get()
             ),
             Self::FrozenTwice { occurrence } => write!(
                 formatter,
-                "provider read occurrence {} was frozen more than once",
+                "connector read occurrence {} was frozen more than once",
                 occurrence.get()
             ),
         }
@@ -409,7 +409,7 @@ mod tests {
         }
     }
 
-    /// A plan over literal rows scans no provider, so it needs no capability.
+    /// A plan over literal rows scans no connector, so it needs no capability.
     async fn values_candidate() -> CompletedPhysicalPlanCandidate {
         completed_values_plan([9; 16]).await.candidate().clone()
     }
@@ -418,7 +418,7 @@ mod tests {
     async fn a_capability_nothing_scans_is_refused() {
         let candidate = values_candidate().await;
         let sink = ReadAccessSink::new();
-        sink.deposit(ProviderReadOccurrenceId::new(7), an_access())
+        sink.deposit(ConnectorReadOccurrenceId::new(7), an_access())
             .expect("open sink");
         let access = sink
             .try_into_access()
@@ -449,9 +449,9 @@ mod tests {
     #[test]
     fn one_occurrence_frozen_twice_returns_both_capabilities() {
         let sink = ReadAccessSink::new();
-        sink.deposit(ProviderReadOccurrenceId::new(1), an_access())
+        sink.deposit(ConnectorReadOccurrenceId::new(1), an_access())
             .expect("open sink");
-        sink.deposit(ProviderReadOccurrenceId::new(1), an_access())
+        sink.deposit(ConnectorReadOccurrenceId::new(1), an_access())
             .expect("open sink");
         let (error, returned) = sink
             .try_into_access()
@@ -471,7 +471,7 @@ mod tests {
             reason = "This test owns and joins the concurrent access transfer so the original account and caller remain observable."
         )]
         std::thread::spawn(move || {
-            slip.deposit(ProviderReadOccurrenceId::new(5), an_access())
+            slip.deposit(ConnectorReadOccurrenceId::new(5), an_access())
                 .expect("open sink")
         })
         .join()
@@ -490,7 +490,7 @@ mod tests {
             reason = "This test owns and joins the concurrent access transfer so the original account and caller remain observable."
         )]
         let access = std::thread::spawn(move || {
-            slip.deposit(ProviderReadOccurrenceId::new(5), an_access())
+            slip.deposit(ConnectorReadOccurrenceId::new(5), an_access())
                 .expect_err("closed plan owner must reject a late read")
         })
         .join()
@@ -513,7 +513,7 @@ mod tests {
             )]
             let depositor = std::thread::spawn(move || {
                 depositor_barrier.wait();
-                slip.deposit(ProviderReadOccurrenceId::new(5), an_access())
+                slip.deposit(ConnectorReadOccurrenceId::new(5), an_access())
             });
             barrier.wait();
             let collected = sink.into_taken();
@@ -534,7 +534,7 @@ mod tests {
             sink.deposits()
         };
         assert!(
-            slip.deposit(ProviderReadOccurrenceId::new(5), an_access())
+            slip.deposit(ConnectorReadOccurrenceId::new(5), an_access())
                 .is_err()
         );
     }
@@ -544,14 +544,14 @@ mod tests {
     #[test]
     fn each_occurrence_keeps_its_own_capability() {
         let sink = ReadAccessSink::new();
-        sink.deposit(ProviderReadOccurrenceId::new(4), an_access())
+        sink.deposit(ConnectorReadOccurrenceId::new(4), an_access())
             .expect("open sink");
-        sink.deposit(ProviderReadOccurrenceId::new(2), an_access())
+        sink.deposit(ConnectorReadOccurrenceId::new(2), an_access())
             .expect("open sink");
         let access = sink.try_into_access().expect("distinct occurrences");
         assert_eq!(access.len(), 2);
-        assert!(access.get(ProviderReadOccurrenceId::new(2)).is_some());
-        assert!(access.get(ProviderReadOccurrenceId::new(4)).is_some());
-        assert!(access.get(ProviderReadOccurrenceId::new(3)).is_none());
+        assert!(access.get(ConnectorReadOccurrenceId::new(2)).is_some());
+        assert!(access.get(ConnectorReadOccurrenceId::new(4)).is_some());
+        assert!(access.get(ConnectorReadOccurrenceId::new(3)).is_none());
     }
 }

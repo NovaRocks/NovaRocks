@@ -95,7 +95,7 @@ struct DetachedLifecycle {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ReadyConvergencePublished {
     cut: ComputationReadyToken,
-    all_participations_closed: bool,
+    all_node_executions_closed: bool,
     remote_tracking_ended: bool,
     local_resources_exited: bool,
 }
@@ -209,7 +209,7 @@ impl LogicalAttemptBindingCell {
             ));
         }
         Ok(Some((
-            original.all_participations_closed,
+            original.all_node_executions_closed,
             original.remote_tracking_ended,
             original.local_resources_exited,
         )))
@@ -746,7 +746,7 @@ impl ConsumerObservationPort for LogicalAttemptBindingCell {
     fn convergence(
         &self,
         activation: AttemptActivationIdentity,
-        all_participations_closed: bool,
+        all_node_executions_closed: bool,
         remote_tracking_ended: bool,
         local_resources_exited: bool,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
@@ -756,7 +756,7 @@ impl ConsumerObservationPort for LogicalAttemptBindingCell {
             let mut state = row.state.lock().unwrap_or_else(|e| e.into_inner());
             let original = ReadyConvergencePublished {
                 cut,
-                all_participations_closed,
+                all_node_executions_closed,
                 remote_tracking_ended,
                 local_resources_exited,
             };
@@ -824,7 +824,7 @@ impl LogicalHostPorts for BoundLogicalPorts {
                 execution_id: original.activation.execution(),
                 primary_error: None,
                 failure: original.accepted_failure,
-                worker_participations_converged: original.all_participations_closed,
+                worker_node_executions_converged: original.all_node_executions_closed,
                 runtime_filter: detached.snapshot,
             });
             Ok(())

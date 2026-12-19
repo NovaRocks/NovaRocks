@@ -16,7 +16,7 @@
 // under the License.
 
 //! The compiled package borrows the shared semantic namespace. Physical
-//! carriers and provider source fields remain independent original facts.
+//! carriers and connector source fields remain independent original facts.
 use super::TypeCodecError as E;
 use crate::{
     host_projection_v2::ProjectionFailure,

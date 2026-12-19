@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{LocalCompileOptions, testkit::fragment::*, validate_fragment_providers};
+use crate::{LocalCompileOptions, testkit::fragment::*, validate_fragment_connectors};
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::{DataType, Field};
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::ConstantPool;
 use novarocks_local_program::KernelAbiVersion;
@@ -60,11 +60,11 @@ pub fn compile_options() -> LocalCompileOptions {
         constants: policy(),
     }
 }
-pub fn providers(package: Arc<FragmentPackage>) -> crate::ProviderValidatedFragment {
+pub fn connectors(package: Arc<FragmentPackage>) -> crate::ConnectorValidatedFragment {
     let catalog =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control::good())
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control::good())
             .unwrap();
-    validate_fragment_providers(package, &catalog, &Control::good()).unwrap()
+    validate_fragment_connectors(package, &catalog, &Control::good()).unwrap()
 }
 pub fn build(
     pools: &[ConstantPool],

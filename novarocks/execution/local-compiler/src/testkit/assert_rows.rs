@@ -17,10 +17,10 @@
 
 use crate::testkit::units::PureUnitFixture;
 use crate::testkit::units::project;
-use crate::{FragmentCompileError, compile_fragment, validate_fragment_providers};
+use crate::{FragmentCompileError, compile_fragment, validate_fragment_connectors};
 use arrow_array::{Array, ListArray};
 use arrow_schema::{DataType, Field};
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::ExprKind;
 use novarocks_functions::{ConstantPool, PureEngineFunctionCatalog};
 use novarocks_physical_plan::{
@@ -296,9 +296,9 @@ pub fn compile(
     functions: &PureEngineFunctionCatalog,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let checked =
-        validate_fragment_providers(source.package.clone(), &providers, &Control).unwrap();
+        validate_fragment_connectors(source.package.clone(), &connectors, &Control).unwrap();
     compile_fragment(checked, functions, crate::testkit::options(), control)
 }

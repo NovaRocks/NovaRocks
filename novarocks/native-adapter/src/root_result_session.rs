@@ -789,7 +789,7 @@ impl RpcRootResultSession {
                     source,
                 })
             })?
-            + novarocks_execution::exec::operators::RootResultSinkFactory::metadata_capacity_bytes(
+            + novarocks_execution::exec::operators::RootResultSinkOperatorFactory::metadata_capacity_bytes(
                 novarocks_execution_types::root_result::MAX_ROOT_DRIVERS as usize,
             )
             .map_err(io_error)?
@@ -1914,7 +1914,7 @@ impl RootSessionState {
             }
             1 => {
                 if !self.state().completed {
-                    self.channel.close(RootRetentionClose::ParticipationAborted);
+                    self.channel.close(RootRetentionClose::NodeExecutionAborted);
                     #[cfg(test)]
                     {
                         let observer = self.after_cleanup_close.lock().unwrap().take();

@@ -303,8 +303,8 @@ pub struct RuntimeConfig {
     pub catalog_bind_max_failed: usize,
     pub catalog_bind_failed_retention_ms: u64,
     pub catalog_bind_transient_retry_cooldown_ms: u64,
-    pub catalog_bind_provider_max_concurrent: usize,
-    pub catalog_bind_provider_min_interval_ms: u64,
+    pub catalog_bind_connector_max_concurrent: usize,
+    pub catalog_bind_connector_min_interval_ms: u64,
     pub query_control_pre_start_timeout_ms: u64,
     pub query_control_task_update_rpc_timeout_ms: u64,
     pub query_control_task_update_retry_error_duration_ms: u64,
@@ -603,10 +603,10 @@ fn default_catalog_bind_failed_retention_ms() -> u64 {
 fn default_catalog_bind_transient_retry_cooldown_ms() -> u64 {
     1_000
 }
-fn default_catalog_bind_provider_max_concurrent() -> usize {
+fn default_catalog_bind_connector_max_concurrent() -> usize {
     4
 }
-fn default_catalog_bind_provider_min_interval_ms() -> u64 {
+fn default_catalog_bind_connector_min_interval_ms() -> u64 {
     0
 }
 
@@ -802,7 +802,7 @@ fn validate_query_control_config(runtime: &RuntimeConfig) -> Result<()> {
     }
     if runtime.catalog_materialization_max_inflight == 0
         || runtime.catalog_bind_max_failed == 0
-        || runtime.catalog_bind_provider_max_concurrent == 0
+        || runtime.catalog_bind_connector_max_concurrent == 0
     {
         bail!("catalog materialization and bind capacities must be greater than 0");
     }
@@ -1041,8 +1041,9 @@ impl Default for RuntimeConfig {
             catalog_bind_failed_retention_ms: default_catalog_bind_failed_retention_ms(),
             catalog_bind_transient_retry_cooldown_ms:
                 default_catalog_bind_transient_retry_cooldown_ms(),
-            catalog_bind_provider_max_concurrent: default_catalog_bind_provider_max_concurrent(),
-            catalog_bind_provider_min_interval_ms: default_catalog_bind_provider_min_interval_ms(),
+            catalog_bind_connector_max_concurrent: default_catalog_bind_connector_max_concurrent(),
+            catalog_bind_connector_min_interval_ms: default_catalog_bind_connector_min_interval_ms(
+            ),
             query_control_pre_start_timeout_ms: default_query_control_pre_start_timeout_ms(),
             query_control_task_update_rpc_timeout_ms:
                 default_query_control_task_update_rpc_timeout_ms(),

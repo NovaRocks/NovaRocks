@@ -24,7 +24,7 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptRequestToken, LogicalToAttempt, MonotonicInstant,
 };
 use novarocks_execution_types::{
-    CreateTaskReceipt, OperationKind, ParticipationReceipt, ParticipationRef, ReleaseOutcome,
+    CreateTaskReceipt, NodeExecutionReceipt, NodeExecutionRef, OperationKind, ReleaseOutcome,
     TaskFinalCounters, TaskIdentity, TaskOperationId, TaskStatus, UpdateTaskReceipt,
 };
 use std::num::NonZeroU64;
@@ -35,9 +35,9 @@ pub enum AckPayload {
     None,
     Create(Box<CreateTaskReceipt>),
     Update(UpdateTaskReceipt),
-    Participation(ParticipationReceipt),
+    NodeExecution(NodeExecutionReceipt),
     Release {
-        receipt: ParticipationReceipt,
+        receipt: NodeExecutionReceipt,
         outcome: ReleaseOutcome,
     },
 }
@@ -131,7 +131,7 @@ pub struct ObservationOpening {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReceivedObservation {
-    pub participation: ParticipationRef,
+    pub node_execution: NodeExecutionRef,
     pub generation: NonZeroU64,
     pub received_at: MonotonicInstant,
     pub opening: ObservationOpening,
@@ -181,7 +181,7 @@ pub enum ReceptionCoverage {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReadStateSnapshot {
     pub request: AttemptRequestToken,
-    pub participation: ParticipationRef,
+    pub node_execution: NodeExecutionRef,
     pub generation: NonZeroU64,
     pub snapshot_at: MonotonicInstant,
     /// Actual first open-future poll and successful open, from the same
@@ -209,7 +209,7 @@ pub struct ReadStateSnapshot {
 /// Late phase delivery cannot reopen a generation whose stream already closed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SubscriptionPhaseSnapshot {
-    pub participation: ParticipationRef,
+    pub node_execution: NodeExecutionRef,
     pub generation: NonZeroU64,
     pub opening_started_at: MonotonicInstant,
     pub opened_at: Option<MonotonicInstant>,
@@ -220,7 +220,7 @@ pub struct SubscriptionPhaseSnapshot {
 /// waiting on a paused snapshot may restore its original measurement deadline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReadProgressSnapshot {
-    pub participation: ParticipationRef,
+    pub node_execution: NodeExecutionRef,
     pub generation: NonZeroU64,
     pub resumed_at: MonotonicInstant,
     pub resume_revision: NonZeroU64,
@@ -290,7 +290,7 @@ pub enum ExecutorFact {
     /// stream closure and CloseSubscription's effect completion.
     SubscriptionExited {
         effect: AttemptActionId,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         generation: NonZeroU64,
     },
     Observations(ObservationBatch),
@@ -301,7 +301,7 @@ pub enum ExecutorFact {
     /// change notifications alone cannot stand in for this correlated sample.
     ProcessSnapshot {
         request: novarocks_coordination_types::AttemptRequestToken,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         sampled_at: MonotonicInstant,
         observation: MembershipObservation,
     },
@@ -337,9 +337,9 @@ pub enum ExecutorFact {
         task: TaskIdentity,
         result: Result<(), AttemptFailure>,
     },
-    ParticipationInfoFinished {
+    NodeExecutionInfoFinished {
         request: AttemptRequestToken,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         result: Result<PayloadRef, DiagnosticReadFailure>,
     },
     DiagnosticsFinished {
@@ -361,7 +361,7 @@ pub enum MembershipObservation {
 #[derive(Clone, Debug)]
 pub struct MembershipView {
     pub revision: u64,
-    pub processes: std::collections::BTreeMap<ParticipationRef, MembershipObservation>,
+    pub processes: std::collections::BTreeMap<NodeExecutionRef, MembershipObservation>,
 }
 
 /// Passive identities copied from the original mailbox claim and source cut.

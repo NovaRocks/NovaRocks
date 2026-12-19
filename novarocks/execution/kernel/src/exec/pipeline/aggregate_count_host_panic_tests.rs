@@ -190,7 +190,7 @@ fn original_count_overflow_real_driver_owner_stops_without_replay_and_releases_b
     ));
     let completion = DriverGroupCompletion::new(1, runtime.error_state());
     let task = DriverRunner::new(
-        PipelineDriver::new(
+        Driver::new(
             1,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                 CountMergeSource {

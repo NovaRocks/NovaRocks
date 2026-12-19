@@ -18,8 +18,8 @@
 //! Transport-neutral connector read runtime contracts.
 //!
 //! The public values in this module deliberately reveal only a binding and
-//! neutral scheduling or planning facts.  Their provider payloads are private
-//! to this crate.  A provider supplies concrete associated types to the
+//! neutral scheduling or planning facts.  Their connector payloads are private
+//! to this crate.  A connector supplies concrete associated types to the
 //! generic adapter in the sibling module; FE and BE consume only these values
 //! and the service traits below.
 
@@ -96,7 +96,7 @@ macro_rules! opaque_handle {
 }
 
 opaque_handle!(
-    /// A provider-bound table handle whose payload is intentionally inaccessible.
+    /// A connector-bound table handle whose payload is intentionally inaccessible.
     ///
     /// ```compile_fail
     /// use crate::connector::read_stack::ConnectorReadTableHandle;
@@ -136,7 +136,7 @@ impl Debug for ConnectorReadSplit {
     }
 }
 
-/// A column's equality and ordering delegate to its provider's concrete
+/// A column's equality and ordering delegate to its connector's concrete
 /// `ColumnHandle`, without exposing that payload outside the adapter.
 #[derive(Clone)]
 pub struct ConnectorReadColumnHandle {
@@ -145,7 +145,7 @@ pub struct ConnectorReadColumnHandle {
     comparison: Arc<dyn ErasedColumnComparison>,
 }
 
-/// Private provider-erased ordering for an opaque column payload. It is never
+/// Private connector-erased ordering for an opaque column payload. It is never
 /// derived from wire bytes, pointer identity, or a role-visible token.
 trait ErasedColumnComparison: Send + Sync {
     fn compare(&self, left: &OpaquePayload, right: &OpaquePayload) -> Option<Ordering>;
@@ -195,13 +195,13 @@ impl PartialOrd for ConnectorReadColumnHandle {
 impl Ord for ConnectorReadColumnHandle {
     fn cmp(&self, other: &Self) -> Ordering {
         (
-            self.binding.descriptor().provider_id.as_str(),
-            self.binding.descriptor().instance_id.as_str(),
+            self.binding.connector_name().as_str(),
+            self.binding.catalog_handle().catalog_name().as_str(),
             self.binding.catalog_handle().version().as_bytes(),
         )
             .cmp(&(
-                other.binding.descriptor().provider_id.as_str(),
-                other.binding.descriptor().instance_id.as_str(),
+                other.binding.connector_name().as_str(),
+                other.binding.catalog_handle().catalog_name().as_str(),
                 other.binding.catalog_handle().version().as_bytes(),
             ))
             .then_with(|| {
@@ -214,7 +214,7 @@ impl Ord for ConnectorReadColumnHandle {
 
 impl ColumnHandle for ConnectorReadColumnHandle {}
 
-/// Neutral scheduling facts carried alongside a provider split.
+/// Neutral scheduling facts carried alongside a connector split.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorReadSplitFacts {
     remotely_accessible: bool,
@@ -588,9 +588,9 @@ impl ConnectorReadOpenedRelation {
     }
 }
 
-/// One completed Provider relation observation, consumed by its exact original
+/// One completed Connector relation observation, consumed by its exact original
 /// adapter. No schema observer, executable callback, grant, or pending F lives
-/// in this carrier. The original Provider/SDK backing has independent custody.
+/// in this carrier. The original Connector/SDK backing has independent custody.
 pub struct ConnectorReadRelationPreparation {
     binding: ConnectorReadBinding,
     facts: Box<dyn Any + Send + Sync>,
@@ -641,7 +641,7 @@ pub trait ConnectorReadMetadata: Send + Sync {
         &'a self,
         _session: &'a ConnectorSession,
         _request: &'a ConnectorReadSourcePreparationRequest,
-        _cpu: &'a Arc<dyn crate::connector::ProviderMetadataCpuPort>,
+        _cpu: &'a Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
         _original: &'a crate::connector::ConnectorOriginalResultScope,
         _owner: &'a mut Option<crate::connector::ConnectorProcessLocalPayload>,
     ) -> ConnectorPreparedSourceReadFuture<'a> {
@@ -691,7 +691,7 @@ pub trait ConnectorReadMetadata: Send + Sync {
     fn binding(&self) -> &ConnectorReadBinding;
 
     /// Freeze an opaque table with the transaction of its exact installed
-    /// provider binding.  Roles can retain the resulting relation but cannot
+    /// connector binding.  Roles can retain the resulting relation but cannot
     /// inspect or manufacture its transaction payload.
     fn relation(
         &self,
@@ -711,7 +711,7 @@ pub trait ConnectorReadMetadata: Send + Sync {
     /// Freeze the complete MV target at its admitted object and snapshot.
     /// A missing snapshot is not permission to select another version. `None`
     /// requires the target to remain empty. This is separate from historical
-    /// table reads so providers can use their current-ref observation scope.
+    /// table reads so connectors can use their current-ref observation scope.
     fn get_mv_target_handle(
         &self,
         _session: &ConnectorSession,
@@ -721,7 +721,7 @@ pub trait ConnectorReadMetadata: Send + Sync {
     ) -> Result<Option<ConnectorReadTableHandle>, ConnectorError> {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
-            "provider read generation does not support frozen MV target reads",
+            "connector read generation does not support frozen MV target reads",
         ))
     }
 
@@ -732,8 +732,8 @@ pub trait ConnectorReadMetadata: Send + Sync {
         pinned: &ConnectorPinnedFileSet,
     ) -> Result<Option<ConnectorReadTableHandle>, ConnectorError>;
 
-    /// Freeze a Known MV target partition selection on a provider-validated
-    /// exact target and snapshot. Providers that cannot prove file selection
+    /// Freeze a Known MV target partition selection on a connector-validated
+    /// exact target and snapshot. Connectors that cannot prove file selection
     /// must return a snapshot-pinned unrestricted handle.
     fn get_mv_target_partition_handle(
         &self,
@@ -743,7 +743,7 @@ pub trait ConnectorReadMetadata: Send + Sync {
     ) -> Result<Option<ConnectorReadTableHandle>, ConnectorError> {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
-            "provider read generation does not support MV target partition selection",
+            "connector read generation does not support MV target partition selection",
         ))
     }
 
@@ -776,7 +776,7 @@ pub trait ConnectorReadMetadata: Send + Sync {
     ///
     /// Asked at freeze, with the frozen handle and the assignment columns in
     /// assignment order, repeats included. The answer has one field per column
-    /// and is an immutable fact of that read: the provider's pure read compiler
+    /// and is an immutable fact of that read: the connector's pure read compiler
     /// later checks the frozen public schema against this same author, so a
     /// caller carries it unchanged and never derives one from SQL names or
     /// engine types. Like `freeze`, this enumerates no splits and returns no
@@ -789,7 +789,7 @@ pub trait ConnectorReadMetadata: Send + Sync {
         _creation: &mut super::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         super::ConnectorReadPublicSchema,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
@@ -798,7 +798,7 @@ pub trait ConnectorReadMetadata: Send + Sync {
         .into())
     }
 
-    /// Offer a provider an ordered list of pushdowns and learn what it takes on.
+    /// Offer a connector an ordered list of pushdowns and learn what it takes on.
     ///
     /// This is the one way a caller asks that question. It is pure and
     /// repeatable: the same offer against the same handle answers the same way
@@ -841,13 +841,13 @@ pub trait ConnectorReadMetadata: Send + Sync {
 }
 
 /// One request-bound FE view of an exact connector read control generation.
-/// The opaque request context never crosses a wire; it lets a provider bind
+/// The opaque request context never crosses a wire; it lets a connector bind
 /// response-vended object-store access while preserving the generation-scoped
 /// codec and registration lease.
 #[derive(Clone)]
 pub struct ConnectorReadRequestControl {
     metadata: Arc<dyn ConnectorReadMetadata>,
-    splits: Arc<dyn ConnectorReadSplitManager>,
+    splits: Arc<dyn ConnectorSplitManager>,
     binding: ConnectorReadBinding,
     attempt_access: ConnectorReadAttemptAccessMode,
 }
@@ -856,14 +856,14 @@ pub struct ConnectorReadRequestControl {
 enum ConnectorReadAttemptAccessMode {
     Unsupported,
     Static(ConnectorReadBinding),
-    Provider(Arc<dyn ConnectorReadAttemptAccessSealer>),
+    Connector(Arc<dyn ConnectorReadAttemptAccessSealer>),
 }
 
 impl ConnectorReadRequestControl {
     /// Construct a request view that explicitly rejects attempt replacement.
     pub fn unsupported_attempt_access(
         metadata: Arc<dyn ConnectorReadMetadata>,
-        splits: Arc<dyn ConnectorReadSplitManager>,
+        splits: Arc<dyn ConnectorSplitManager>,
     ) -> Self {
         let binding = metadata.binding().clone();
         Self {
@@ -875,11 +875,11 @@ impl ConnectorReadRequestControl {
     }
 
     /// Construct a request view whose installed metadata and split services are
-    /// sufficient for every attempt. This is an explicit provider contract;
+    /// sufficient for every attempt. This is an explicit connector contract;
     /// absence of a request factory does not imply static access.
     pub fn static_attempt_access(
         metadata: Arc<dyn ConnectorReadMetadata>,
-        splits: Arc<dyn ConnectorReadSplitManager>,
+        splits: Arc<dyn ConnectorSplitManager>,
         binding: ConnectorReadBinding,
     ) -> Self {
         Self {
@@ -890,11 +890,11 @@ impl ConnectorReadRequestControl {
         }
     }
 
-    /// Construct a request view whose provider validates the final handle and
+    /// Construct a request view whose connector validates the final handle and
     /// reacquires the next attempt's request-scoped access.
-    pub fn provider_reacquire_attempt_access(
+    pub fn connector_reacquire_attempt_access(
         metadata: Arc<dyn ConnectorReadMetadata>,
-        splits: Arc<dyn ConnectorReadSplitManager>,
+        splits: Arc<dyn ConnectorSplitManager>,
         sealer: Arc<dyn ConnectorReadAttemptAccessSealer>,
     ) -> Self {
         let binding = metadata.binding().clone();
@@ -902,7 +902,7 @@ impl ConnectorReadRequestControl {
             metadata,
             splits,
             binding,
-            attempt_access: ConnectorReadAttemptAccessMode::Provider(sealer),
+            attempt_access: ConnectorReadAttemptAccessMode::Connector(sealer),
         }
     }
 
@@ -914,12 +914,12 @@ impl ConnectorReadRequestControl {
         Arc::clone(&self.metadata)
     }
 
-    pub fn splits(&self) -> Arc<dyn ConnectorReadSplitManager> {
+    pub fn splits(&self) -> Arc<dyn ConnectorSplitManager> {
         Arc::clone(&self.splits)
     }
 
     /// Seal the final rewritten-target predicate while this request still
-    /// owns the matching provider sealer. The resulting fact carries no read
+    /// owns the matching connector sealer. The resulting fact carries no read
     /// authority and can outlive this request control.
     pub fn rewritten_target_fact(
         &self,
@@ -932,7 +932,7 @@ impl ConnectorReadRequestControl {
             ));
         }
         match &self.attempt_access {
-            ConnectorReadAttemptAccessMode::Provider(sealer) => {
+            ConnectorReadAttemptAccessMode::Connector(sealer) => {
                 sealer.rewritten_target_fact(frozen)
             }
             _ => Err(ConnectorError::new(
@@ -957,14 +957,14 @@ impl ConnectorReadRequestControl {
         reference: Option<&str>,
     ) -> Result<Option<ConnectorDeleteTargetFacts>, ConnectorError> {
         match &self.attempt_access {
-            ConnectorReadAttemptAccessMode::Provider(sealer) => {
+            ConnectorReadAttemptAccessMode::Connector(sealer) => {
                 sealer.observe_delete_target(original, reference)
             }
             _ => Ok(None),
         }
     }
 
-    /// Ask the original provider for the exact partition proof behind DELETE.
+    /// Ask the original connector for the exact partition proof behind DELETE.
     pub async fn seal_delete_condition(
         &self,
         frozen: &ConnectorReadTableHandle,
@@ -976,7 +976,7 @@ impl ConnectorReadRequestControl {
             ));
         }
         match &self.attempt_access {
-            ConnectorReadAttemptAccessMode::Provider(sealer) => {
+            ConnectorReadAttemptAccessMode::Connector(sealer) => {
                 sealer.seal_delete_condition(frozen).await
             }
             _ => Ok(ConnectorDeleteConditionOutcome::Refused {
@@ -985,8 +985,8 @@ impl ConnectorReadRequestControl {
         }
     }
 
-    /// Seal the final, already-negotiated handle into a provider-owned
-    /// per-attempt access source. Providers without request-vended access use
+    /// Seal the final, already-negotiated handle into a connector-owned
+    /// per-attempt access source. Connectors without request-vended access use
     /// an exact static rebind to these same generation services.
     pub fn seal_attempt_access(
         &self,
@@ -1002,7 +1002,7 @@ impl ConnectorReadRequestControl {
             ));
         }
         match &self.attempt_access {
-            ConnectorReadAttemptAccessMode::Provider(sealer) => {
+            ConnectorReadAttemptAccessMode::Connector(sealer) => {
                 let seal = Arc::new(());
                 let source = sealer.seal(
                     frozen,
@@ -1039,7 +1039,7 @@ impl ConnectorReadRequestControl {
     }
 }
 
-/// Provider-owned predicate evidence bound to an exact rewritten-target scan.
+/// Connector-owned predicate evidence bound to an exact rewritten-target scan.
 pub type ConnectorRewrittenTargetFact = crate::connector::ConnectorProcessLocalPayload;
 
 /// Read-only facts from the exact admitted main DELETE observation.
@@ -1049,7 +1049,7 @@ pub struct ConnectorDeleteTargetFacts {
     pub row_delete_strategy: Option<crate::connector::ConnectorRowMutationStrategy>,
 }
 
-/// The provider's disposition after the fully offered predicate was negotiated.
+/// The connector's disposition after the fully offered predicate was negotiated.
 #[derive(Clone, Debug)]
 pub enum ConnectorDeleteConditionOutcome {
     Empty,
@@ -1062,7 +1062,7 @@ pub enum ConnectorDeleteConditionOutcome {
     },
 }
 
-/// Provider-owned factory sealed against one exact, final read handle.
+/// Connector-owned factory sealed against one exact, final read handle.
 pub trait ConnectorReadAttemptAccessSealer: Send + Sync {
     fn seal(
         &self,
@@ -1103,7 +1103,7 @@ pub trait ConnectorReadAttemptAccessSealer: Send + Sync {
 }
 
 /// Authority issued only after a request control verifies one exact final
-/// handle and installed generation. The provider may attach its private
+/// handle and installed generation. The connector may attach its private
 /// reacquirer but cannot replace the frozen handle.
 pub struct ConnectorReadAttemptAccessMint {
     frozen: ConnectorReadTableHandle,
@@ -1142,12 +1142,12 @@ pub trait ConnectorReadAttemptAccessReacquirer: Send + Sync {
 /// operations or return a replacement handle.
 #[derive(Clone)]
 pub struct ConnectorReadAttemptRuntime {
-    splits: Arc<dyn ConnectorReadSplitManager>,
+    splits: Arc<dyn ConnectorSplitManager>,
     binding: ConnectorReadBinding,
 }
 
 impl ConnectorReadAttemptRuntime {
-    pub fn new(splits: Arc<dyn ConnectorReadSplitManager>) -> Self {
+    pub fn new(splits: Arc<dyn ConnectorSplitManager>) -> Self {
         let binding = splits.binding().clone();
         Self { splits, binding }
     }
@@ -1156,13 +1156,13 @@ impl ConnectorReadAttemptRuntime {
         &self.binding
     }
 
-    pub fn splits(&self) -> Arc<dyn ConnectorReadSplitManager> {
+    pub fn splits(&self) -> Arc<dyn ConnectorSplitManager> {
         Arc::clone(&self.splits)
     }
 }
 
 /// Opaque process-local access source paired with the exact final handle it
-/// was sealed from. No credential or provider payload is exposed.
+/// was sealed from. No credential or connector payload is exposed.
 #[derive(Clone)]
 pub struct ConnectorReadAttemptAccessSource {
     frozen: ConnectorReadTableHandle,
@@ -1209,7 +1209,7 @@ impl ConnectorReadAttemptAccessSource {
 }
 
 struct StaticConnectorReadAttemptAccess {
-    splits: Arc<dyn ConnectorReadSplitManager>,
+    splits: Arc<dyn ConnectorSplitManager>,
     binding: ConnectorReadBinding,
 }
 
@@ -1250,7 +1250,7 @@ fn check_attempt_request_active(request: &ConnectorAttemptContext) -> Result<(),
 
 /// Connector-owned factory for a request-bound coordinator read view. The
 /// factory is retained by the exact installed control; a role can request a
-/// view but cannot inspect or construct provider payloads.
+/// view but cannot inspect or construct connector payloads.
 pub trait ConnectorReadRequestControlFactory: Send + Sync {
     fn planning_io_geometry(
         &self,
@@ -1283,7 +1283,7 @@ pub trait ConnectorReadRequestControlFactory: Send + Sync {
     ) -> Result<ConnectorReadRequestControl, ConnectorError>;
 }
 
-pub trait ConnectorReadSplitSource: Send {
+pub trait ConnectorSplitSource: Send {
     fn profile_snapshot(&self) -> super::SplitSourceProfile {
         super::SplitSourceProfile::default()
     }
@@ -1325,7 +1325,7 @@ pub trait ConnectorReadSplitSource: Send {
 
 /// Owned original open input. The stable initializer retains the returned F;
 /// cancellation of a borrowing waiter does not discard its source construction.
-pub struct ConnectorReadSplitOpenRequest {
+pub struct ConnectorSplitOpenRequest {
     session: ConnectorSession,
     columns: Vec<ConnectorReadAssignment>,
     dynamic_filter_columns: BTreeSet<ConnectorReadColumnHandle>,
@@ -1334,7 +1334,7 @@ pub struct ConnectorReadSplitOpenRequest {
     preparation: Option<ConnectorReadSplitPreparation>,
     enumeration_coverage: bool,
 }
-impl ConnectorReadSplitOpenRequest {
+impl ConnectorSplitOpenRequest {
     pub const fn new(
         session: ConnectorSession,
         table: ConnectorReadTableHandle,
@@ -1385,19 +1385,19 @@ impl ConnectorReadSplitOpenRequest {
         )
     }
 }
-pub type ConnectorReadSplitOpenFuture =
-    futures::future::BoxFuture<'static, Result<Box<dyn ConnectorReadSplitSource>, ConnectorError>>;
+pub type ConnectorSplitOpenFuture =
+    futures::future::BoxFuture<'static, Result<Box<dyn ConnectorSplitSource>, ConnectorError>>;
 
-pub trait ConnectorReadSplitManager: Send + Sync {
+pub trait ConnectorSplitManager: Send + Sync {
     fn binding(&self) -> &ConnectorReadBinding;
-    /// Install any Provider opening source into the caller's stable slot
+    /// Install any Connector opening source into the caller's stable slot
     /// before returning its borrowing Future. The caller retains that source
     /// through raw receipt, actual CPU/IO exit and foreign Future Drop.
     fn get_splits(
         &self,
-        request: ConnectorReadSplitOpenRequest,
+        request: ConnectorSplitOpenRequest,
         original_owner: &mut Option<crate::connector::ConnectorProcessLocalPayload>,
-    ) -> ConnectorReadSplitOpenFuture;
+    ) -> ConnectorSplitOpenFuture;
 }
 
 /// A role-local lease that keeps one exact read-control registration alive.
@@ -1407,11 +1407,11 @@ pub trait ConnectorReadSplitManager: Send + Sync {
 /// dropping the generation can remove exactly its local slot without turning
 /// registry retirement into a Host or RPC operation.
 ///
-/// This is deliberately a marker: it carries no provider payload, wire value,
+/// This is deliberately a marker: it carries no connector payload, wire value,
 /// or role authority.
 pub trait ConnectorReadRegistrationPin: Send + Sync {}
 
-pub trait ConnectorReadPageSourceProvider: Send + Sync {
+pub trait ConnectorPageSourceProvider: Send + Sync {
     /// Opens one split as a page stream the host polls with `turn`.
     /// Opening must not wait for I/O: the
     /// stream opens its input when it is first polled.
@@ -1446,23 +1446,23 @@ pub trait ConnectorReadPageSourceProvider: Send + Sync {
 /// metadata callers cannot obtain one from a request context.
 ///
 /// ```compile_fail
-/// use crate::connector::read_stack::ConnectorAdmittedReadProviderFactory;
+/// use crate::connector::read_stack::ConnectorPageSourceProviderFactory;
 /// use crate::connector::ConnectorRequestContext;
-/// let factory: &dyn ConnectorAdmittedReadProviderFactory = todo!();
+/// let factory: &dyn ConnectorPageSourceProviderFactory = todo!();
 /// let request: &ConnectorRequestContext = todo!();
 /// let _ = factory.create_page_source_provider(request);
 /// ```
 ///
 /// ```compile_fail
-/// use crate::connector::read_stack::ConnectorAdmittedReadProviderFactory;
+/// use crate::connector::read_stack::ConnectorPageSourceProviderFactory;
 /// use crate::connector::ConnectorRequestContext;
-/// let factory: &dyn ConnectorAdmittedReadProviderFactory = todo!();
+/// let factory: &dyn ConnectorPageSourceProviderFactory = todo!();
 /// let request: &ConnectorRequestContext = todo!();
 /// let options: crate::connector::read_stack::ConnectorPageSourceProviderOptions = todo!();
 /// let _ = factory.create_page_source_provider(request, request.clone(), options);
 /// ```
-pub trait ConnectorAdmittedReadProviderFactory: Send + Sync {
-    /// Exact catalog generation whose task-owned provider this factory opens.
+pub trait ConnectorPageSourceProviderFactory: Send + Sync {
+    /// Exact catalog generation whose task-owned connector this factory opens.
     fn binding(&self) -> &ConnectorReadBinding;
 
     fn create_page_source_provider(
@@ -1470,7 +1470,7 @@ pub trait ConnectorAdmittedReadProviderFactory: Send + Sync {
         request: &ConnectorRequestContext,
         resources: ConnectorExecutionResources,
         options: super::ConnectorPageSourceProviderOptions,
-    ) -> Result<Arc<dyn ConnectorReadPageSourceProvider>, ConnectorError>;
+    ) -> Result<Arc<dyn ConnectorPageSourceProvider>, ConnectorError>;
 }
 
 // These helpers are intentionally crate-private.  Concrete connectors use the

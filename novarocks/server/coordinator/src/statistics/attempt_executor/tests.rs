@@ -20,8 +20,7 @@ use bytes::Bytes;
 use novarocks_connector_api::connector::StatisticsArtifactIdentity;
 use novarocks_connector_api::connector::{ExternalMutationEffect, StatisticsSessionFuture};
 use novarocks_connector_types::{
-    ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorName, LocalConnectorBindingEpoch,
 };
 use novarocks_connector_types::{
     StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt,
@@ -82,11 +81,11 @@ fn unknown_statistics_preserves_original_cause_and_never_claims_finalization() {
             failure: cause.clone(),
             evidence: ExternalMutationEvidence::try_new(
                 1,
-                ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                    instance_id: ConnectorInstanceId::parse("ice.main").unwrap(),
+                CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("iceberg").unwrap(),
+                    catalog_name: CatalogName::parse("ice.main").unwrap(),
                 },
-                ProviderBindingEpoch::from_bytes([7; 16]),
+                LocalConnectorBindingEpoch::from_bytes([7; 16]),
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 "statistics-publish",
                 Bytes::from_static(b"original evidence"),
@@ -113,7 +112,7 @@ struct PublicationCloseGate {
 }
 
 struct EmptyCollectionSession {
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     finish_calls: Arc<AtomicUsize>,
     close_calls: Arc<AtomicUsize>,
     settled: bool,
@@ -137,11 +136,11 @@ impl EmptyCollectionSession {
     }
 }
 impl AsyncStatisticsCollectionSession for EmptyCollectionSession {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
-        ProviderBindingEpoch::from_bytes([7; 16])
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
+        LocalConnectorBindingEpoch::from_bytes([7; 16])
     }
     fn operation_id(&self) -> ConnectorMutationOperationId {
         ConnectorMutationOperationId::from_bytes([8; 16])
@@ -254,9 +253,9 @@ fn empty_session_with_phases(
     let closes = Arc::new(AtomicUsize::new(0));
     let original = SessionSlot {
         session: Some(Box::new(EmptyCollectionSession {
-            descriptor: ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("ice.main").unwrap(),
+            descriptor: CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("ice.main").unwrap(),
             },
             finish_calls: finishes.clone(),
             close_calls: closes.clone(),
@@ -276,7 +275,7 @@ fn empty_session_with_phases(
         closes,
     )
 }
-/// Provider component futures only. The caller supplies the read-only
+/// Connector component futures only. The caller supplies the read-only
 /// observation of its actual original Source, never a fabricated failure.
 pub(crate) struct StatisticsLateSupervisionProbes(Vec<LateSupervisionProbe>);
 struct LateSupervisionProbe {
@@ -380,8 +379,8 @@ impl StatisticsLateSupervisionProbes {
                 let slot = probe.slot.lock().await;
                 assert_eq!(slot.publication.is_some(), phase == 2);
                 assert!(
-                    slot.provider_failure.is_none(),
-                    "original supervision failure is not a Provider refusal"
+                    slot.connector_failure.is_none(),
+                    "original supervision failure is not a Connector refusal"
                 );
             }
             let cpu = Arc::new(CloseOnlyCpu::default());
@@ -402,7 +401,7 @@ impl StatisticsLateSupervisionProbes {
                 owned_objects_disposed: true,
             }) = &slot.close
             else {
-                panic!("same original Provider close must actually settle");
+                panic!("same original Connector close must actually settle");
             };
             assert_eq!(
                 matches!(outcome, ExternalMutationOutcome::KnownCommitted { .. }),
@@ -488,11 +487,11 @@ impl StatisticsCpuPort for CloseOnlyCpu {
 }
 
 async fn publish_and_close(
-    provider_result: Result<(), ConnectorError>,
+    connector_result: Result<(), ConnectorError>,
 ) -> Arc<tokio::sync::Mutex<SessionSlot>> {
     use futures::FutureExt;
 
-    let wait_for_cpu = provider_result.is_err();
+    let wait_for_cpu = connector_result.is_err();
     let cpu = Arc::new(CloseOnlyCpu {
         pending_once: wait_for_cpu,
         ..Default::default()
@@ -500,7 +499,7 @@ async fn publish_and_close(
     let release = Arc::new(tokio::sync::Notify::new());
     let gate = PublicationCloseGate {
         release: release.clone(),
-        result: provider_result,
+        result: connector_result,
     };
     let (slot, finishes, closes) = empty_session(false, Some(gate));
     let context = crate::connector::test_request_context();
@@ -525,7 +524,7 @@ async fn publish_and_close(
         context,
         cpu.clone(),
     ));
-    // The provider still holds the session lock. Observe only the counters here.
+    // The connector still holds the session lock. Observe only the counters here.
     assert!(
         closing.as_mut().now_or_never().is_none(),
         "NeededReady cannot invent actual close"
@@ -551,7 +550,7 @@ async fn publish_and_close(
 }
 
 #[tokio::test]
-async fn publication_readiness_waits_for_real_provider_close_and_cpu_exit() {
+async fn publication_readiness_waits_for_real_connector_close_and_cpu_exit() {
     let slot = publish_and_close(Ok(())).await;
     let original = slot.lock().await;
     assert!(original.close_failure.is_none());
@@ -565,7 +564,7 @@ async fn publication_readiness_waits_for_real_provider_close_and_cpu_exit() {
 }
 
 #[tokio::test]
-async fn publication_survives_provider_close_failure_and_cpu_exit() {
+async fn publication_survives_connector_close_failure_and_cpu_exit() {
     let error = ConnectorError::new(
         novarocks_connector_types::ConnectorErrorKind::Unavailable,
         "statistics provider close failed after publication",
@@ -663,9 +662,9 @@ async fn cancellation_before_finish_never_dispatches_publication() {
         let context = crate::connector::connector_request_context(stop.view()).unwrap();
         let slot = Arc::new(tokio::sync::Mutex::new(SessionSlot {
             session: Some(Box::new(EmptyCollectionSession {
-                descriptor: ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                    instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+                descriptor: CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("iceberg").unwrap(),
+                    catalog_name: CatalogName::parse("ice").unwrap(),
                 },
                 finish_calls: finishes.clone(),
                 close_calls: Arc::new(AtomicUsize::new(0)),
@@ -686,7 +685,7 @@ async fn cancellation_before_finish_never_dispatches_publication() {
         assert_eq!(finishes.load(Ordering::SeqCst), 0);
         let original = slot.lock().await;
         assert!(original.publication.is_none());
-        let cause = original.provider_failure.as_ref().unwrap();
+        let cause = original.connector_failure.as_ref().unwrap();
         assert_eq!(
             StatisticsApplicationError::from_connector_error(cause.clone())
                 .to_query_service_error()
@@ -705,7 +704,7 @@ fn explicit_statistics_columns_keep_missing_duplicate_and_ambiguous_rejections()
             uuid::Uuid::now_v7(),
         )
         .unwrap(),
-        connector_instance_id: "ice".into(),
+        connector_catalog_name: "ice".into(),
         namespace: "db".into(),
         table: "t".into(),
         object_id: vec![1],

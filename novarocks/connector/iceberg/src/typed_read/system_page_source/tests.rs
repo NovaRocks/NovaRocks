@@ -1110,7 +1110,7 @@ fn int_column(columns: &[ArrayRef], index: usize) -> Vec<Option<i32>> {
 }
 
 #[test]
-fn refs_excludes_provider_private_refs() {
+fn refs_excludes_connector_private_refs() {
     let (runtime, binding, context) = runtime_and_binding();
     let dir = tempfile::tempdir().expect("tempdir");
     let warehouse = runtime.block_on(build_warehouse(dir.path(), binding.clone()));
@@ -2035,7 +2035,7 @@ fn drop_partition_source(warehouse: &mut Warehouse) {
 }
 
 #[test]
-fn renamed_partition_has_one_type_across_alias_provider_frozen_split_and_be() {
+fn renamed_partition_has_one_type_across_alias_connector_frozen_split_and_be() {
     use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
     use novarocks_scalar_types::ValueTypeStorageLifetime;
     let (runtime, binding, context) = runtime_and_binding();
@@ -2084,12 +2084,12 @@ fn renamed_partition_has_one_type_across_alias_provider_frozen_split_and_be() {
     )
     .unwrap();
     let alias = crate::metadata_batch_reader::metadata_output_schema(&alias).unwrap();
-    let provider_schema =
+    let connector_schema =
         system_relation_schema_with_metadata(IcebergSystemTableType::Files, &warehouse.metadata)
             .unwrap();
-    assert_eq!(alias.fields(), provider_schema.fields());
+    assert_eq!(alias.fields(), connector_schema.fields());
     assert_eq!(
-        provider_schema
+        connector_schema
             .field_with_name("partition")
             .unwrap()
             .data_type(),
@@ -2107,9 +2107,9 @@ fn renamed_partition_has_one_type_across_alias_provider_frozen_split_and_be() {
         &expected,
     );
     let be = FilesSplitRelation::of(&split.scan, &split, &columns).unwrap();
-    assert_eq!(be.scan.source_schema().fields(), provider_schema.fields());
+    assert_eq!(be.scan.source_schema().fields(), connector_schema.fields());
     let pages = files_pages(&runtime, &provider(&binding, &context), &split, &columns).unwrap();
-    let partition = pages[0][provider_schema.index_of("partition").unwrap()]
+    let partition = pages[0][connector_schema.index_of("partition").unwrap()]
         .as_any()
         .downcast_ref::<StructArray>()
         .unwrap();

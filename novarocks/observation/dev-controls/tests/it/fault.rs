@@ -85,8 +85,8 @@ fn runner_parser_rejects_non_rfo_kinds() {
         Some(QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop)
     );
     assert_eq!(
-        parse_runner_rfo_kind("participation-creation-header-ack-drop"),
-        Some(QueryLifecycleFaultKind::ParticipationCreationHeaderAckDrop)
+        parse_runner_rfo_kind("node-execution-creation-header-ack-drop"),
+        Some(QueryLifecycleFaultKind::NodeExecutionCreationHeaderAckDrop)
     );
     assert_eq!(
         parse_runner_rfo_kind("create-task-ack-drop"),
@@ -102,8 +102,8 @@ fn runner_parser_rejects_non_rfo_kinds() {
         Some(QueryLifecycleFaultKind::TaskExecutionFailure)
     );
     assert_eq!(
-        parse_runner_rfo_kind("restart-after-participation-creation-header"),
-        Some(QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader)
+        parse_runner_rfo_kind("restart-after-node-execution-creation-header"),
+        Some(QueryLifecycleFaultKind::RestartAfterNodeExecutionCreationHeader)
     );
     assert_eq!(
         parse_runner_rfo_kind("create-task-rejected-after-apply"),

@@ -59,7 +59,7 @@ use super::direct_execution_controls::{
 
 use super::rpc::{
     RawUnaryConnection, RawUnaryResponse, authorization_header, heartbeat_catalog_mode,
-    raw_creation_header, raw_operation_envelope, raw_participation, raw_unary_response,
+    raw_creation_header, raw_node_execution, raw_operation_envelope, raw_unary_response,
     raw_unary_response_until,
 };
 
@@ -107,7 +107,7 @@ struct RegistryContentionControl {
 #[derive(Clone, PartialEq, Message)]
 struct PaddedOperations {
     #[prost(message, optional, tag = "3")]
-    creation_header: Option<proto::ParticipationCreationHeader>,
+    creation_header: Option<proto::NodeExecutionCreationHeader>,
     #[prost(uint64, tag = "2")]
     response_max_bytes: u64,
     #[prost(bytes, tag = "2047")]
@@ -142,7 +142,7 @@ impl Scenario for ApplyReplyCapacityRefusal {
         use proto::task_control_operation::Control;
 
         let session = RawBackendSession::establish(context, 0)?;
-        let participation = session.participation_under(session.coordinator, 1);
+        let node_execution = session.node_execution_under(session.coordinator, 1);
         let result = (|| {
             let operation = |control| proto::TaskControlOperation {
                 envelope: Some(raw_operation_envelope(1_000)),
@@ -151,9 +151,9 @@ impl Scenario for ApplyReplyCapacityRefusal {
             // Cancel can report a full task status. Release now only reports closure.
             let operations = vec![
                 control_cancel(session.backend).operations.remove(0),
-                operation(Control::ReleaseParticipation(
-                    proto::ReleaseParticipationRequest {
-                        participation: Some(participation.clone()),
+                operation(Control::ReleaseNodeExecution(
+                    proto::ReleaseNodeExecutionRequest {
+                        node_execution: Some(node_execution.clone()),
                     },
                 )),
             ];
@@ -220,7 +220,7 @@ impl Scenario for ApplyReplyCapacityRefusal {
             );
             ensure!(
                 outcome(release)? == proto::TaskOperationOutcome::Accepted
-                    && matches!(receipt_verdict(release)?.ack.as_ref(),Some(proto::task_operation_verdict::Ack::ReleaseParticipation(ack)) if ack.participation.as_ref()==Some(&participation) && ack.outcome==proto::ReleaseParticipationOutcome::Released as i32),
+                    && matches!(receipt_verdict(release)?.ack.as_ref(),Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack)) if ack.node_execution.as_ref()==Some(&node_execution) && ack.outcome==proto::ReleaseNodeExecutionOutcome::Released as i32),
                 "independent Release failed: {release:?}"
             );
             context.action("a bounded control response carried the exact Cancel refusal and the sibling Release acknowledgement");
@@ -228,7 +228,7 @@ impl Scenario for ApplyReplyCapacityRefusal {
         })();
         let release = session.release(context).and_then(|outcome| {
             ensure!(
-                outcome == proto::ReleaseParticipationOutcome::AlreadyTerminal,
+                outcome == proto::ReleaseNodeExecutionOutcome::AlreadyTerminal,
                 "normal Release with the full receive limit did not settle: {outcome:?}"
             );
             Ok(())
@@ -389,7 +389,7 @@ fn verify_real_batches(context: &mut ScenarioContext) -> Result<()> {
                         .context("missing header envelope")?
                         .operation_id
                 && outcome(&ack)? == proto::TaskOperationOutcome::Accepted
-                && matches!(receipt_verdict(&ack)?.ack.as_ref(), Some(Ack::Participation(value)) if value.participation==header.participation),
+                && matches!(receipt_verdict(&ack)?.ack.as_ref(), Some(Ack::NodeExecution(value)) if value.node_execution==header.node_execution),
             "incorrect creation header acknowledgement: {ack:?}"
         );
         ensure!(
@@ -562,7 +562,7 @@ impl Scenario for QueryMessageBounds {
         let response = heartbeat.message.context("heartbeat omitted response")?;
         super::rpc::verify_heartbeat_process(&response, backend)?;
         let binary = raw_creation_header(
-            raw_participation(backend),
+            raw_node_execution(backend),
             heartbeat_catalog_mode(&response)?,
         );
         for size in [
@@ -624,7 +624,7 @@ impl Scenario for QueryMessageBounds {
             control: Some(proto::task_control_operation::Control::CancelTask(
                 proto::CancelTaskRequest {
                     identity: Some(proto::TaskIdentity {
-                        query_execution_id: raw_participation(backend).query_execution_id,
+                        query_execution_id: raw_node_execution(backend).query_execution_id,
                         stage_id: 1,
                         task_id: 1,
                         worker_process_id: Some(proto::WorkerProcessId {
@@ -974,7 +974,7 @@ impl Scenario for BlockingSaturationControl {
             "RPC ingress deadline changed after freeze"
         );
         // Positively observe the initial real owner inventory; do not assume
-        // that a freshly launched process has no active Participation custody.
+        // that a freshly launched process has no active NodeExecution custody.
         wait_execution_custody(context, 0.0)?;
         let operations = held_operations(&intent, &control_connector, &authorization, backend)?;
         let (operation, _) = header_operation(
@@ -986,13 +986,13 @@ impl Scenario for BlockingSaturationControl {
         let releasable_query = intent
             .queries
             .get(8)
-            .context("missing declared control Participation")?;
-        let releasable = establish_declared_participation(
+            .context("missing declared control NodeExecution")?;
+        let releasable = establish_declared_node_execution(
             &connector,
             &control_connector,
             &authorization,
             backend,
-            releasable_query.participation(backend),
+            releasable_query.node_execution(backend),
             context.deadline(),
         )?;
         let mut listener = RawUnaryConnection::connect_until(&connector, context.deadline())?;
@@ -1000,13 +1000,13 @@ impl Scenario for BlockingSaturationControl {
         let expiring_query = intent
             .queries
             .get(9)
-            .context("missing declared timer Participation")?;
-        let expiring = establish_declared_participation(
+            .context("missing declared timer NodeExecution")?;
+        let expiring = establish_declared_node_execution(
             &connector,
             &control_connector,
             &authorization,
             backend,
-            expiring_query.participation(backend),
+            expiring_query.node_execution(backend),
             context.deadline(),
         )?;
         let before_expiry = wait_execution_custody(context, 2.0)?;
@@ -1047,7 +1047,7 @@ impl Scenario for BlockingSaturationControl {
             context.action("ninth ordinary request visibly waited at the RPC ingress gate");
 
             // Management sampling cannot deliver a Worker input to this
-            // Participation. Its actual execution Scope must disappear BEFORE a
+            // NodeExecution. Its actual execution Scope must disappear BEFORE a
             // typed RPC probe could itself observe the loss of the client.
             let after_expiry = wait_execution_custody(context, 1.0)?;
             ensure!(
@@ -1086,32 +1086,32 @@ impl Scenario for BlockingSaturationControl {
                     intent.deadline,
                 )?,
                 &probe_id,
-                proto::TaskOperationOutcome::ParticipationTerminalReceipt,
-                "original timer Participation",
+                proto::TaskOperationOutcome::NodeExecutionTerminalReceipt,
+                "original timer NodeExecution",
             )?;
-            let Some(proto::task_operation_verdict::Ack::ReleaseParticipation(ack)) =
+            let Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack)) =
                 &receipt_verdict(&timer)?.ack
             else {
-                anyhow::bail!("timer Participation omitted its typed Participation receipt");
+                anyhow::bail!("timer NodeExecution omitted its typed NodeExecution receipt");
             };
             ensure!(
-                ack.participation.as_ref() == Some(&expiring)
+                ack.node_execution.as_ref() == Some(&expiring)
                     && ack.termination_cause
-                        == Some(proto::ParticipationAbortCause::Abandoned as i32)
-                    && ack.outcome == proto::ReleaseParticipationOutcome::AlreadyTerminal as i32
+                        == Some(proto::NodeExecutionAbortCause::Abandoned as i32)
+                    && ack.outcome == proto::ReleaseNodeExecutionOutcome::AlreadyTerminal as i32
                     && matches!(
-                        proto::ParticipationState::try_from(ack.state),
-                        Ok(proto::ParticipationState::Aborting
-                            | proto::ParticipationState::TerminalRetained)
+                        proto::NodeExecutionState::try_from(ack.state),
+                        Ok(proto::NodeExecutionState::Aborting
+                            | proto::NodeExecutionState::TerminalRetained)
                     ),
-                "the already-retired timer Participation changed identity/state: {ack:?}"
+                "the already-retired timer NodeExecution changed identity/state: {ack:?}"
             );
             fs::write(
                 context
                     .scenario_root()
                     .join("ordinary-full-original-timer.json"),
                 serde_json::to_vec_pretty(
-                    &serde_json::json!({"participation":format!("{expiring:?}"),
+                    &serde_json::json!({"node_execution":format!("{expiring:?}"),
 "task_client_timeout_ms":3000,
                     "before_probe_execution_custody":after_expiry,
                     "before_expiry_execution_custody":before_expiry,
@@ -1120,7 +1120,7 @@ impl Scenario for BlockingSaturationControl {
             )?;
             context.action("execution custody fell from two to one before a typed probe confirmed abandonment, while the subscribed sibling remained active");
 
-            // No task was created in this participation. A typed Worker refusal proves
+            // No task was created in this node execution. A typed Worker refusal proves
             // control-lane progress without claiming that a real task was canceled.
             let cancel_request = control_cancel(backend);
             let cancel_id = cancel_request.operations[0]
@@ -1171,22 +1171,22 @@ impl Scenario for BlockingSaturationControl {
                 proto::TaskOperationOutcome::Accepted,
                 "Release",
             )?;
-            let Some(proto::task_operation_verdict::Ack::ReleaseParticipation(ack)) =
+            let Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack)) =
                 &receipt_verdict(&receipt)?.ack
             else {
                 anyhow::bail!("Release control omitted its typed acknowledgement: {receipt:?}");
             };
             ensure!(
-                ack.participation.as_ref() == Some(&releasable)
-                    && proto::ReleaseParticipationOutcome::try_from(ack.outcome)
-                        == Ok(proto::ReleaseParticipationOutcome::Released)
+                ack.node_execution.as_ref() == Some(&releasable)
+                    && proto::ReleaseNodeExecutionOutcome::try_from(ack.outcome)
+                        == Ok(proto::ReleaseNodeExecutionOutcome::Released)
                     && matches!(
-                        proto::ParticipationState::try_from(ack.state)?,
-                        proto::ParticipationState::Releasing
-                            | proto::ParticipationState::TerminalRetained
+                        proto::NodeExecutionState::try_from(ack.state)?,
+                        proto::NodeExecutionState::Releasing
+                            | proto::NodeExecutionState::TerminalRetained
                     )
                     && ack.termination_cause.is_none(),
-                "task-free participation did not release normally under ordinary saturation: {ack:?}"
+                "task-free node execution did not release normally under ordinary saturation: {ack:?}"
             );
             context.action("the subscribed sibling acknowledged Release under ordinary saturation");
 
@@ -1671,8 +1671,8 @@ impl Scenario for DisposalControl {
         let result = waiter.finish_after(pending.finish_after(primary));
         let cleanup = (|| -> Result<()> {
             ensure!(
-                session.release(context)? == proto::ReleaseParticipationOutcome::Released,
-                "original Participation did not release"
+                session.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+                "original NodeExecution did not release"
             );
             super::result_delivery_support::await_idle(
                 context,
@@ -1723,8 +1723,8 @@ impl Scenario for RegistryContentionControl {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        // One original Participation's already Accepted preparation is the held
-        // host action. The second Participation uses the same live backend/poller.
+        // One original NodeExecution's already Accepted preparation is the held
+        // host action. The second NodeExecution uses the same live backend/poller.
         Ok(Some(self.intent.freeze(
             "preparation-hold",
             2,
@@ -1750,7 +1750,7 @@ impl Scenario for RegistryContentionControl {
         let query = intent
             .queries
             .first()
-            .context("missing held Participation identity")?;
+            .context("missing held NodeExecution identity")?;
         let held =
             RawBackendSession::establish_declared(context, 0, query.query_id, query.coordinator)?;
         intent.verify_worker(0, held.backend)?;
@@ -1761,18 +1761,18 @@ impl Scenario for RegistryContentionControl {
         create.exchange_input = true;
         ensure_accepted(&held, &create)?;
         rendezvous.await_entered(&held, &create, context.deadline())?;
-        context.action("one Participation's exact Accepted preparation entered its supervised backend host action; no poller or registry lock is held");
+        context.action("one NodeExecution's exact Accepted preparation entered its supervised backend host action; no poller or registry lock is held");
 
         let query = intent
             .queries
             .get(1)
-            .context("missing sibling Participation identity")?;
+            .context("missing sibling NodeExecution identity")?;
         let sibling =
             RawBackendSession::establish_declared(context, 0, query.query_id, query.coordinator)?;
         intent.verify_worker(0, sibling.backend)?;
         ensure!(
             held.backend == sibling.backend && held.query_id != sibling.query_id,
-            "host-action isolation must use two actual Participations on the same backend"
+            "host-action isolation must use two actual NodeExecutions on the same backend"
         );
         let header = sibling
             .creation_header
@@ -1784,7 +1784,7 @@ impl Scenario for RegistryContentionControl {
             "sibling header replay failed: {replay:?}"
         );
         ensure!(
-            sibling.release(context)? == proto::ReleaseParticipationOutcome::Released,
+            sibling.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
             "same-backend sibling did not actually release while the host action was held"
         );
         context.action("same-backend sibling replayed its original header and acknowledged closure during the held host action");
@@ -1814,17 +1814,17 @@ impl Scenario for RegistryContentionControl {
         await_installed(context, &held, &create)?;
         let identities = vec![raw_create_identity(&create)];
         ensure!(
-            held.release(context)? == proto::ReleaseParticipationOutcome::Released,
-            "held Participation did not actually release after its host action exited"
+            held.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+            "held NodeExecution did not actually release after its host action exited"
         );
         observe_all_canceled_and_stopped(context, &held, &identities)?;
         super::result_delivery_support::await_idle(
             context,
-            "participation-host-action",
+            "node-execution-host-action",
             "after-original-release",
             epoch,
         )?;
-        context.action("the original held host action exited, installed and normally stopped its exact Task, and both Participations released with the existing owner-idle barrier");
+        context.action("the original held host action exited, installed and normally stopped its exact Task, and both NodeExecutions released with the existing owner-idle barrier");
         Ok(())
     }
 }
@@ -2061,7 +2061,7 @@ fn held_operations(
     connector: &RpcEndpointConnector,
     authorization: &str,
     backend: WorkerProcessId,
-) -> Result<Vec<(proto::ParticipationCreationHeader, String)>> {
+) -> Result<Vec<(proto::NodeExecutionCreationHeader, String)>> {
     let heartbeat: RawUnaryResponse<proto::HeartbeatResponse> = raw_unary_response_until(
         connector,
         HEARTBEAT_PATH,
@@ -2089,7 +2089,7 @@ fn held_operations(
                 .get(hold.query_index)
                 .context("hold query outside frozen set")?;
             Ok((
-                raw_creation_header(query.participation(backend), mode),
+                raw_creation_header(query.node_execution(backend), mode),
                 hold.token.clone(),
             ))
         })
@@ -2102,7 +2102,7 @@ fn header_operation(
     backend: WorkerProcessId,
     deadline: Instant,
 ) -> Result<(
-    proto::ParticipationCreationHeader,
+    proto::NodeExecutionCreationHeader,
     novarocks_execution_types::CatalogManagementMode,
 )> {
     let heartbeat: RawUnaryResponse<proto::HeartbeatResponse> = raw_unary_response_until(
@@ -2120,21 +2120,21 @@ fn header_operation(
     super::rpc::verify_heartbeat_process(&response, backend)?;
     let catalog_mode = heartbeat_catalog_mode(&response)?;
     Ok((
-        raw_creation_header(raw_participation(backend), catalog_mode),
+        raw_creation_header(raw_node_execution(backend), catalog_mode),
         catalog_mode,
     ))
 }
 
-fn establish_declared_participation(
+fn establish_declared_node_execution(
     connector: &RpcEndpointConnector,
     control_connector: &RpcEndpointConnector,
     authorization: &str,
     backend: WorkerProcessId,
-    target_participation: proto::ParticipationRef,
+    target_node_execution: proto::NodeExecutionRef,
     deadline: Instant,
-) -> Result<proto::ParticipationRef> {
+) -> Result<proto::NodeExecutionRef> {
     let (_, mode) = header_operation(control_connector, authorization, backend, deadline)?;
-    let establish = raw_creation_header(target_participation.clone(), mode);
+    let establish = raw_creation_header(target_node_execution.clone(), mode);
     ensure!(
         establish.catalog_assignment.is_some() && establish.initial_runtime_filter.is_some(),
         "original Establish omitted its catalog or runtime-filter domain"
@@ -2146,30 +2146,30 @@ fn establish_declared_participation(
     // Establish installs these actual three initial domains. Even empty
     // catalog/filter content receives its first-version Apply receipt.
     let expected_domains = vec![
-        proto::ParticipationDomainReceipt {
+        proto::NodeExecutionDomainReceipt {
             progression: proto::AcceptedDomainProgression::Apply as i32,
             receipt: Some(
-                proto::participation_domain_receipt::Receipt::CatalogBinding(
+                proto::node_execution_domain_receipt::Receipt::CatalogBinding(
                     proto::ScalarDomainReceipt {
                         accepted_version: novarocks_execution_types::DomainVersion::FIRST.get(),
                     },
                 ),
             ),
         },
-        proto::ParticipationDomainReceipt {
+        proto::NodeExecutionDomainReceipt {
             progression: proto::AcceptedDomainProgression::Apply as i32,
             receipt: Some(
-                proto::participation_domain_receipt::Receipt::SharedDynamicFilter(
+                proto::node_execution_domain_receipt::Receipt::SharedDynamicFilter(
                     proto::ScalarDomainReceipt {
                         accepted_version: novarocks_execution_types::DomainVersion::FIRST.get(),
                     },
                 ),
             ),
         },
-        proto::ParticipationDomainReceipt {
+        proto::NodeExecutionDomainReceipt {
             progression: proto::AcceptedDomainProgression::Apply as i32,
-            receipt: Some(proto::participation_domain_receipt::Receipt::Credential(
-                proto::ParticipationCredentialReceipt {
+            receipt: Some(proto::node_execution_domain_receipt::Receipt::Credential(
+                proto::NodeExecutionCredentialReceipt {
                     credential_domain_id: credential.credential_domain_id,
                     accepted_epoch: credential.epoch,
                 },
@@ -2188,24 +2188,24 @@ fn establish_declared_participation(
         outcome(&receipt)? == proto::TaskOperationOutcome::Accepted,
         "header refused: {receipt:?}"
     );
-    let Some(proto::task_operation_verdict::Ack::Participation(ack)) =
+    let Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) =
         receipt_verdict(&receipt)?.ack.clone()
     else {
-        anyhow::bail!("Establish omitted its typed participation acknowledgement");
+        anyhow::bail!("Establish omitted its typed node execution acknowledgement");
     };
     ensure!(
-        ack.participation.as_ref() == Some(&target_participation)
-            && proto::ParticipationState::try_from(ack.state)
-                == Ok(proto::ParticipationState::Active)
+        ack.node_execution.as_ref() == Some(&target_node_execution)
+            && proto::NodeExecutionState::try_from(ack.state)
+                == Ok(proto::NodeExecutionState::Active)
             && ack.termination_cause.is_none()
             && ack.accepted_domains == expected_domains,
-        "Establish did not install the exact active participation and initial facts: {ack:?}"
+        "Establish did not install the exact active node execution and initial facts: {ack:?}"
     );
-    Ok(target_participation)
+    Ok(target_node_execution)
 }
 
 /// Read management-only original execution custody. A timer proof must be
-/// recorded before any application input could itself advance that Participation.
+/// recorded before any application input could itself advance that NodeExecution.
 fn node_hot_resources(rows: &[Value]) -> Result<[f64; 4]> {
     ensure!(
         metric(rows, "novarocks_worker_node_snapshot_available", &[])? == 1.0,
@@ -2249,7 +2249,7 @@ fn wait_execution_custody(context: &mut ScenarioContext, expected: f64) -> Resul
             let actual = metric(
                 &rows,
                 "novarocks_execution_quiescence",
-                &[("resource", "participations_with_execution_custody")],
+                &[("resource", "node_executions_with_execution_custody")],
             )?;
             if actual == expected {
                 return Ok(rows);
@@ -2275,7 +2275,7 @@ fn control_cancel(backend: WorkerProcessId) -> proto::ApplyTaskControlOperations
             control: Some(proto::task_control_operation::Control::CancelTask(
                 proto::CancelTaskRequest {
                     identity: Some(proto::TaskIdentity {
-                        query_execution_id: raw_participation(backend).query_execution_id,
+                        query_execution_id: raw_node_execution(backend).query_execution_id,
                         stage_id: 1,
                         task_id: 1,
                         worker_process_id: Some(proto::WorkerProcessId {
@@ -2318,16 +2318,16 @@ fn exact_probe_receipt(
 }
 
 fn control_release(
-    target_participation: proto::ParticipationRef,
+    target_node_execution: proto::NodeExecutionRef,
 ) -> proto::ApplyTaskControlOperationsRequest {
     proto::ApplyTaskControlOperationsRequest {
         response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
         operations: vec![proto::TaskControlOperation {
             envelope: Some(raw_operation_envelope(15_000)),
             control: Some(
-                proto::task_control_operation::Control::ReleaseParticipation(
-                    proto::ReleaseParticipationRequest {
-                        participation: Some(target_participation),
+                proto::task_control_operation::Control::ReleaseNodeExecution(
+                    proto::ReleaseNodeExecutionRequest {
+                        node_execution: Some(target_node_execution),
                     },
                 ),
             ),
@@ -2357,7 +2357,7 @@ impl HeldOrdinary {
     fn start(
         connector: &RpcEndpointConnector,
         authorization: &str,
-        operations: Vec<(proto::ParticipationCreationHeader, String)>,
+        operations: Vec<(proto::NodeExecutionCreationHeader, String)>,
         backend: WorkerProcessId,
         deadline: Instant,
     ) -> Result<Self> {
@@ -2592,7 +2592,7 @@ fn probe(
 }
 
 fn pad_ordinary(
-    operation: proto::ParticipationCreationHeader,
+    operation: proto::NodeExecutionCreationHeader,
     target: usize,
 ) -> Result<PaddedOperations> {
     let mut request = PaddedOperations {

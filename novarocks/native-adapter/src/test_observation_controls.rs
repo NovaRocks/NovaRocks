@@ -31,8 +31,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-mod participation;
-pub(crate) use participation::ParticipationObservationOutput;
+mod node_execution;
+pub(crate) use node_execution::NodeExecutionObservationOutput;
 
 pub const DOMAIN: &str = "execution-observation";
 const MAX_EVENTS: usize = 16_384;
@@ -41,7 +41,7 @@ const MAX_EVENTS: usize = 16_384;
 enum Action {
     TaskProtocol,
     RootAcknowledgement,
-    ParticipationLifecycle,
+    NodeExecutionLifecycle,
     Reader,
     Writer,
     CatalogMaterialization,
@@ -57,8 +57,8 @@ impl Action {
             value if value == ObservationAction::RootAcknowledgement.as_str() => {
                 Self::RootAcknowledgement
             }
-            value if value == ObservationAction::ParticipationLifecycle.as_str() => {
-                Self::ParticipationLifecycle
+            value if value == ObservationAction::NodeExecutionLifecycle.as_str() => {
+                Self::NodeExecutionLifecycle
             }
             value if value == ObservationAction::ReaderMarker.as_str() => Self::Reader,
             value if value == ObservationAction::WriterMarker.as_str() => Self::Writer,
@@ -80,7 +80,7 @@ impl Action {
         match self {
             Self::TaskProtocol => ObservationAction::TaskProtocol.as_str(),
             Self::RootAcknowledgement => ObservationAction::RootAcknowledgement.as_str(),
-            Self::ParticipationLifecycle => ObservationAction::ParticipationLifecycle.as_str(),
+            Self::NodeExecutionLifecycle => ObservationAction::NodeExecutionLifecycle.as_str(),
             Self::Reader => ObservationAction::ReaderMarker.as_str(),
             Self::Writer => ObservationAction::WriterMarker.as_str(),
             Self::CatalogMaterialization => ObservationAction::CatalogMaterialization.as_str(),
@@ -174,9 +174,9 @@ impl WorkerObservationControls {
             if direct && (bind || action.injection()) {
                 return Err("direct Query identity requires a BE observation action".into());
             }
-            if direct && action == Action::ParticipationLifecycle {
+            if direct && action == Action::NodeExecutionLifecycle {
                 return Err(
-                    "Participation lifecycle observation requires the selected statement binding"
+                    "NodeExecution lifecycle observation requires the selected statement binding"
                         .into(),
                 );
             }
@@ -310,9 +310,9 @@ impl WorkerObservationControls {
                     .filter(|n| *n > 0 && *n <= MAX_EVENTS)
                     .ok_or("Execution observation grant needs a bounded positive max_events")?
             };
-            if !bind && action == Action::ParticipationLifecycle && max_events < 2 {
+            if !bind && action == Action::NodeExecutionLifecycle && max_events < 2 {
                 return Err(
-                    "Participation lifecycle grant needs both observation positions".into(),
+                    "NodeExecution lifecycle grant needs both observation positions".into(),
                 );
             }
             if actions.iter().any(|old| {
@@ -596,8 +596,8 @@ impl WorkerObservationControls {
         if action.injection() {
             return Err("catalog injection cannot be granted by observation".into());
         }
-        if action == Action::ParticipationLifecycle {
-            return Err("Participation lifecycle uses the independent private output".into());
+        if action == Action::NodeExecutionLifecycle {
+            return Err("NodeExecution lifecycle uses the independent private output".into());
         }
         for authorized in &self.actions {
             if authorized.bind
@@ -956,36 +956,36 @@ mod tests {
     }
 
     #[test]
-    fn participation_output_publishes_exact_ordered_facts_and_rejects_foreign_execution() {
-        use novarocks_dev_controls::target_binding::ParticipationObservationRecord;
-        use novarocks_execution_types::task_execution::identity::ParticipationRef;
+    fn node_execution_output_publishes_exact_ordered_facts_and_rejects_foreign_execution() {
+        use novarocks_dev_controls::target_binding::NodeExecutionObservationRecord;
+        use novarocks_execution_types::task_execution::identity::NodeExecutionRef;
         use novarocks_worker::{
-            ParticipationAbortOrigin, ParticipationLifecycleEvent, ParticipationLifecycleFact,
+            NodeExecutionAbortOrigin, NodeExecutionLifecycleEvent, NodeExecutionLifecycleFact,
         };
 
-        let action = ObservationAction::ParticipationLifecycle.as_str();
+        let action = ObservationAction::NodeExecutionLifecycle.as_str();
         let session = Session::new(vec![grant(action)], SessionRole::Worker);
         session.bind(action, execution(1), session.process());
         let mut output =
-            ParticipationObservationOutput::start(Arc::new(session.controls().unwrap()))
+            NodeExecutionObservationOutput::start(Arc::new(session.controls().unwrap()))
                 .unwrap()
                 .unwrap();
         let observer = output.observer();
         let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
-        let expired = ParticipationLifecycleEvent {
-            participation: ParticipationRef::new(execution(1), coordinator, session.process()),
+        let expired = NodeExecutionLifecycleEvent {
+            node_execution: NodeExecutionRef::new(execution(1), coordinator, session.process()),
             close_epoch: 2,
-            fact: ParticipationLifecycleFact::LocalAbandoned,
+            fact: NodeExecutionLifecycleFact::LocalAbandoned,
         };
-        observer.try_observe(ParticipationLifecycleEvent {
-            participation: ParticipationRef::new(execution(2), coordinator, session.process()),
+        observer.try_observe(NodeExecutionLifecycleEvent {
+            node_execution: NodeExecutionRef::new(execution(2), coordinator, session.process()),
             ..expired
         });
         observer.try_observe(expired);
         let binding = binding_path(&session.root, action, 2, "statement-run");
         let limit = session.role.scope().deadline();
         let expiry = loop {
-            match ParticipationObservationRecord::Abandoned.read_private(&binding) {
+            match NodeExecutionObservationRecord::Abandoned.read_private(&binding) {
                 Ok(line) => break line,
                 Err(error)
                     if error.kind() == std::io::ErrorKind::NotFound
@@ -999,18 +999,18 @@ mod tests {
         assert!(expiry.contains("execution_id=7:9:1 "));
         assert!(expiry.ends_with("close_epoch=2\n"));
         assert!(
-            ParticipationObservationRecord::TerminationCompleted
+            NodeExecutionObservationRecord::TerminationCompleted
                 .read_private(&binding)
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
         );
-        observer.try_observe(ParticipationLifecycleEvent {
-            fact: ParticipationLifecycleFact::AbortConverged(
-                ParticipationAbortOrigin::LocalAbandonment,
+        observer.try_observe(NodeExecutionLifecycleEvent {
+            fact: NodeExecutionLifecycleFact::AbortConverged(
+                NodeExecutionAbortOrigin::LocalAbandonment,
             ),
             ..expired
         });
         output.join().unwrap();
-        let convergence = ParticipationObservationRecord::TerminationCompleted
+        let convergence = NodeExecutionObservationRecord::TerminationCompleted
             .read_private(&binding)
             .unwrap();
         assert!(convergence.contains("execution_id=7:9:1 "));
@@ -1028,31 +1028,31 @@ mod tests {
     }
 
     #[test]
-    fn participation_output_preserves_external_same_name_abort_without_expiry() {
-        use novarocks_dev_controls::target_binding::ParticipationObservationRecord;
+    fn node_execution_output_preserves_external_same_name_abort_without_expiry() {
+        use novarocks_dev_controls::target_binding::NodeExecutionObservationRecord;
         use novarocks_execution_types::task_execution::{
-            identity::ParticipationRef, status::AbortCause,
+            identity::NodeExecutionRef, status::AbortCause,
         };
         use novarocks_worker::{
-            ParticipationAbortOrigin, ParticipationLifecycleEvent, ParticipationLifecycleFact,
+            NodeExecutionAbortOrigin, NodeExecutionLifecycleEvent, NodeExecutionLifecycleFact,
         };
 
-        let action = ObservationAction::ParticipationLifecycle.as_str();
+        let action = ObservationAction::NodeExecutionLifecycle.as_str();
         let session = Session::new(vec![grant(action)], SessionRole::Worker);
         session.bind(action, execution(1), session.process());
         let mut output =
-            ParticipationObservationOutput::start(Arc::new(session.controls().unwrap()))
+            NodeExecutionObservationOutput::start(Arc::new(session.controls().unwrap()))
                 .unwrap()
                 .unwrap();
-        output.observer().try_observe(ParticipationLifecycleEvent {
-            participation: ParticipationRef::new(
+        output.observer().try_observe(NodeExecutionLifecycleEvent {
+            node_execution: NodeExecutionRef::new(
                 execution(1),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 session.process(),
             ),
             close_epoch: 2,
-            fact: ParticipationLifecycleFact::AbortConverged(
-                ParticipationAbortOrigin::RequestOrPolicy {
+            fact: NodeExecutionLifecycleFact::AbortConverged(
+                NodeExecutionAbortOrigin::RequestOrPolicy {
                     cause: AbortCause::Abandoned,
                 },
             ),
@@ -1060,12 +1060,12 @@ mod tests {
         output.join().unwrap();
         let binding = binding_path(&session.root, action, 2, "statement-run");
         assert!(
-            ParticipationObservationRecord::Abandoned
+            NodeExecutionObservationRecord::Abandoned
                 .read_private(&binding)
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
         );
         assert!(
-            ParticipationObservationRecord::TerminationCompleted
+            NodeExecutionObservationRecord::TerminationCompleted
                 .read_private(&binding)
                 .unwrap()
                 .ends_with("close_epoch=2 cause=ABANDONED\n")
@@ -1075,50 +1075,50 @@ mod tests {
             SessionRole::Worker,
         );
         assert!(
-            ParticipationObservationOutput::start(Arc::new(ordinary.controls().unwrap()))
+            NodeExecutionObservationOutput::start(Arc::new(ordinary.controls().unwrap()))
                 .unwrap()
                 .is_none()
         );
     }
 
     #[test]
-    fn participation_output_reports_a_private_publication_conflict_on_join() {
-        use novarocks_dev_controls::target_binding::ParticipationObservationRecord;
-        use novarocks_execution_types::task_execution::identity::ParticipationRef;
-        use novarocks_worker::{ParticipationLifecycleEvent, ParticipationLifecycleFact};
+    fn node_execution_output_reports_a_private_publication_conflict_on_join() {
+        use novarocks_dev_controls::target_binding::NodeExecutionObservationRecord;
+        use novarocks_execution_types::task_execution::identity::NodeExecutionRef;
+        use novarocks_worker::{NodeExecutionLifecycleEvent, NodeExecutionLifecycleFact};
 
-        let action = ObservationAction::ParticipationLifecycle.as_str();
+        let action = ObservationAction::NodeExecutionLifecycle.as_str();
         let session = Session::new(vec![grant(action)], SessionRole::Worker);
         session.bind(action, execution(1), session.process());
         let binding = binding_path(&session.root, action, 2, "statement-run");
         let initial = format!(
             "{} example=immutable\n",
-            ParticipationObservationRecord::Abandoned.marker()
+            NodeExecutionObservationRecord::Abandoned.marker()
         );
-        ParticipationObservationRecord::Abandoned
+        NodeExecutionObservationRecord::Abandoned
             .write_private(&binding, &initial)
             .unwrap();
         let mut output =
-            ParticipationObservationOutput::start(Arc::new(session.controls().unwrap()))
+            NodeExecutionObservationOutput::start(Arc::new(session.controls().unwrap()))
                 .unwrap()
                 .unwrap();
-        output.observer().try_observe(ParticipationLifecycleEvent {
-            participation: ParticipationRef::new(
+        output.observer().try_observe(NodeExecutionLifecycleEvent {
+            node_execution: NodeExecutionRef::new(
                 execution(1),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 session.process(),
             ),
             close_epoch: 2,
-            fact: ParticipationLifecycleFact::LocalAbandoned,
+            fact: NodeExecutionLifecycleFact::LocalAbandoned,
         });
         assert!(
             output
                 .join()
                 .unwrap_err()
-                .contains("publish Participation observation")
+                .contains("publish NodeExecution observation")
         );
         assert_eq!(
-            ParticipationObservationRecord::Abandoned
+            NodeExecutionObservationRecord::Abandoned
                 .read_private(&binding)
                 .unwrap(),
             initial

@@ -24,19 +24,19 @@ use prost::Message;
 fn creation_decodes_wide_frozen_topology_and_exact_assignment() {
     use crate::creation::take_task_assignment;
     use crate::descriptor::encode_task_descriptor;
-    use crate::identity::{encode_participation_ref, encode_task_identity};
+    use crate::identity::{encode_node_execution_ref, encode_task_identity};
     use crate::operation::{DecodedOperation, decode_operation, encode_create_task};
     use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{
-        FrozenBytes, OperationEnvelope, OperationKind, ParticipationRef, TaskIdentity,
+        FrozenBytes, NodeExecutionRef, OperationEnvelope, OperationKind, TaskIdentity,
     };
     use novarocks_proto::common;
 
     let execution =
         QueryExecutionId::new(QueryId::new(11, 12), AttemptId::new(3).unwrap()).unwrap();
     let process = novarocks_cluster_types::testkit::worker_process_id();
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         execution,
         novarocks_cluster_types::testkit::coordinator_process_id(),
         process,
@@ -126,7 +126,7 @@ fn creation_decodes_wide_frozen_topology_and_exact_assignment() {
     let decode = |descriptor, assignment| -> Result<_, ProtocolError> {
         let metadata = FrozenBytes::freeze_encoded(
             novarocks::CreationMetadata {
-                participation: Some(encode_participation_ref(participation)),
+                node_execution: Some(encode_node_execution_ref(node_execution)),
                 descriptor: Some(descriptor),
                 initial_domains: Vec::new(),
                 assignment: Some(assignment),

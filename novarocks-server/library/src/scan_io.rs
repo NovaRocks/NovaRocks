@@ -214,7 +214,7 @@ pub struct ScanIoServices {
 }
 
 impl ScanIoServices {
-    /// The scan I/O runtime itself: typed scan streams are polled and closed
+    /// The scan I/O runtime itself: connector scan streams are polled and closed
     /// inside its context.
     pub(crate) fn runtime_handle(&self) -> tokio::runtime::Handle {
         self.handle.clone()

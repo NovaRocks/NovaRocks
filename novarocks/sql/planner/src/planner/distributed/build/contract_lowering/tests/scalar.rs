@@ -490,7 +490,7 @@ fn physical_constant(
 
 #[test]
 fn scalar_journal_real_sql_retains_same_owner_binding_and_request_loans() {
-    // This goes through the real analyzer, optimizer, provider/statistics
+    // This goes through the real analyzer, optimizer, connector/statistics
     // completion and final draft. The table column prevents constant folding.
     let owner = crate::compiler::compile_authored_aggregate_for_test(
         installed![Text],

@@ -40,7 +40,7 @@ pub enum TaskReadError {
     Runtime(RuntimeError),
 }
 
-/// A read-only binding outlives executable Work and may be retained by participation
+/// A read-only binding outlives executable Work and may be retained by node execution
 /// feedback/statistics observers. Its live owner is weak; its sealed value is
 /// neutral and owns neither source, runtime, callback nor capacity authority.
 pub(crate) struct TaskReadBinding {
@@ -179,19 +179,19 @@ impl TaskLifetime {
     }
 }
 
-/// One immutable publication per participation. Receivers only own the
+/// One immutable publication per node execution. Receivers only own the
 /// diagnostic value and a wakeup, never the execution host or the stream.
-pub(crate) type FinalParticipationResult =
-    Result<crate::FinalParticipationEvidence, novarocks_execution_types::OperationOutcome>;
+pub(crate) type FinalNodeExecutionResult =
+    Result<crate::FinalNodeExecutionEvidence, novarocks_execution_types::OperationOutcome>;
 pub(crate) type FinalInfoExpiry =
     Arc<std::sync::OnceLock<novarocks_worker_decisions::retention::RetentionOrigin>>;
-pub(crate) type FinalParticipationRead =
-    tokio::sync::watch::Receiver<Option<FinalParticipationResult>>;
+pub(crate) type FinalNodeExecutionRead =
+    tokio::sync::watch::Receiver<Option<FinalNodeExecutionResult>>;
 /// Failure cleanup and a real sealing worker can finish concurrently.
 /// Every early and late reader must observe the same first decision.
-pub(crate) fn publish_final_participation(
-    sender: &tokio::sync::watch::Sender<Option<FinalParticipationResult>>,
-    result: FinalParticipationResult,
+pub(crate) fn publish_final_node_execution(
+    sender: &tokio::sync::watch::Sender<Option<FinalNodeExecutionResult>>,
+    result: FinalNodeExecutionResult,
 ) -> bool {
     sender.send_if_modified(|value| {
         if value.is_some() {
@@ -201,10 +201,10 @@ pub(crate) fn publish_final_participation(
         true
     })
 }
-pub(crate) async fn await_final_participation(
-    mut read: FinalParticipationRead,
+pub(crate) async fn await_final_node_execution(
+    mut read: FinalNodeExecutionRead,
     deadline: std::time::Instant,
-) -> FinalParticipationResult {
+) -> FinalNodeExecutionResult {
     use novarocks_execution_types::OperationOutcome;
     if std::time::Instant::now() >= deadline {
         return Err(OperationOutcome::OperationTimedOut);

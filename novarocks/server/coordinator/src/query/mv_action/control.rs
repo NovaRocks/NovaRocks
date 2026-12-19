@@ -27,7 +27,7 @@ use crate::{
     query_execution::maintenance::io_admission::MetadataIoAdmission,
 };
 use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_mv::ports::MvProviderFailure;
+use novarocks_mv::ports::MvConnectorFailure;
 use novarocks_query::{
     api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     session_control::GovernedActionContext,
@@ -316,7 +316,7 @@ fn poll_phase(
     obligation: &mut Option<PhaseObligation>,
     phase: Phase,
     cx: &mut Context<'_>,
-) -> Poll<Result<(), MvProviderFailure>> {
+) -> Poll<Result<(), MvConnectorFailure>> {
     if obligation.is_none() {
         *obligation = Some(source.phase(phase));
     }

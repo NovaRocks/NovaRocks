@@ -129,7 +129,7 @@ impl Wake for SourceReadiness {
 }
 
 /// Factory for the scan source of a scan that hands its driver one stream.
-pub(crate) struct StreamScanSourceFactory {
+pub(crate) struct StreamScanSourceOperatorFactory {
     name: String,
 
     limit: Option<usize>,
@@ -138,7 +138,7 @@ pub(crate) struct StreamScanSourceFactory {
     filter: ScanOutputFilter,
 }
 
-impl StreamScanSourceFactory {
+impl StreamScanSourceOperatorFactory {
     /// The direct ordered lane owns residual/live/membership/limit before
     /// the original whole-chunk handoff; no downstream residual is installed.
     pub(crate) fn new_compiled_ordered(
@@ -146,9 +146,7 @@ impl StreamScanSourceFactory {
         op: Arc<dyn ScanOp>,
         runtime_filters: Option<Arc<CompiledRuntimeFilterConsumers>>,
         ordered: crate::exec::operators::runtime_filter::CompiledOrderedScanFactory,
-        residual: Option<
-            crate::exec::operators::compiled_expression::CompiledFilterProcessorFactory,
-        >,
+        residual: Option<crate::exec::operators::compiled_expression::FilterOperatorFactory>,
         limit: Option<usize>,
         host: crate::runtime_filter::OrderedTopNAllocationHost,
         control: crate::exec::operators::compiled_expression::RuntimeKernelControl,
@@ -191,7 +189,7 @@ impl StreamScanSourceFactory {
     }
 }
 
-impl OperatorFactory for StreamScanSourceFactory {
+impl OperatorFactory for StreamScanSourceOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -868,7 +866,7 @@ impl SourceKernel for StreamScanSourceOperator {
                 Ok(StepResult::new(None, NextStep::Finished, 0))
             }
             Poll::Ready(Some(Err(error))) => {
-                // Provider close may run synchronous stop hooks. Publish
+                // Connector close may run synchronous stop hooks. Publish
                 // the actual read cause before starting that cleanup.
                 ctx.report_failure(error.clone());
                 let _already_reported_exit_unwind = self.end_delivery();

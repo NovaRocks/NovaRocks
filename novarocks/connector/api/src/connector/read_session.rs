@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral, coordinator-local ownership of prepared connector reads.
+//! Connector-neutral, coordinator-local ownership of prepared connector reads.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -40,7 +40,7 @@ impl ConnectorReadSessionFinalizationContext {
     }
 }
 
-/// Provider callback for a remote read prepared while planning splits.
+/// Connector callback for a remote read prepared while planning splits.
 pub trait ConnectorReadSession: Send + Sync {
     fn start(&self, context: &ConnectorRequestContext) -> Result<(), ConnectorError>;
 
@@ -65,7 +65,7 @@ struct ReadSessionInner {
     state: Mutex<SessionState>,
 }
 
-/// A cloneable FE-local lease whose provider side effects remain at-most-once.
+/// A cloneable FE-local lease whose connector side effects remain at-most-once.
 #[must_use = "a prepared connector read session must be finished or aborted on drop"]
 #[derive(Clone)]
 pub struct SharedConnectorReadSession {

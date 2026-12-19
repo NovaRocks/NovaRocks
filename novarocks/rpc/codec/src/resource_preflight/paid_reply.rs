@@ -112,12 +112,12 @@ fn text_backing(size: usize) -> Result<usize, ResourcePreflightError> {
 fn typed_size(id: &str) -> usize {
     use novarocks_execution_types::{
         identity::TaskIdentity,
-        operation::{ParticipationDomainReceipt, PlanNodeSplitReceipt, TaskDomainReceipt},
+        operation::{NodeExecutionDomainReceipt, PlanNodeSplitReceipt, TaskDomainReceipt},
     };
     match id {
         "novarocks.TaskDomainReceipt" => size_of::<TaskDomainReceipt>(),
         "novarocks.TaskSplitPlanNodeReceipt" => size_of::<PlanNodeSplitReceipt>(),
-        "novarocks.ParticipationDomainReceipt" => size_of::<ParticipationDomainReceipt>(),
+        "novarocks.NodeExecutionDomainReceipt" => size_of::<NodeExecutionDomainReceipt>(),
         // Decoding builds the ordered typed vector and freezes it in an Arc.
         "novarocks.SplitProgress" => {
             2 * size_of::<novarocks_execution_types::SplitProgress>() + 2 * size_of::<usize>()

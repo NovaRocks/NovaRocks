@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Iceberg's concrete write domain for the provider-neutral write stack.
+//! Iceberg's concrete write domain for the connector-neutral write stack.
 //!
 //! Three values live here, and each one owns its cross-field validation in its
 //! constructor so an invalid value cannot be built at all:
@@ -135,7 +135,7 @@ impl IcebergWriteBranch {
 
 /// Every SQL-level write shape Iceberg supports, mapped onto one commit op.
 ///
-/// This enum is provider-private on purpose: the neutral write stack never
+/// This enum is connector-private on purpose: the neutral write stack never
 /// learns how Iceberg represents row mutations or distributed rewrites.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum IcebergWriteFlavor {
@@ -176,7 +176,7 @@ impl IcebergWriteFlavor {
 
     /// The single external commit op this flavor performs.
     ///
-    /// The mapping is the one the provider already commits today: a
+    /// The mapping is the one the connector already commits today: a
     /// deletion-vector mutation lands on `MaterializedRowDelta` because a Puffin
     /// artifact makes the delta file-based, and a distributed rewrite lands on
     /// `SelectedRewrite` because its input file set is frozen at planning.
@@ -349,7 +349,7 @@ const fn publication_commit_op_kind(
 /// publication owns only its data branch while a `RowMutation` one owns the
 /// branches a row mutation needs. Deriving it from the sealed publication facts
 /// keeps the planner's check and the handle's reading the same source, instead
-/// of a second provider flavor that would say the same thing twice.
+/// of a second connector flavor that would say the same thing twice.
 ///
 /// A row-mutation publication is admitted for the union of the delete branches,
 /// not for one of them: which delete branch it seals is the branch planner's
@@ -434,7 +434,7 @@ impl IcebergFrozenRewriteBranchInput {
 
 /// What an *empty* prepared write set means for one sealed session.
 ///
-/// The decision stays inside the provider on purpose. A generic coordinator that
+/// The decision stays inside the connector on purpose. A generic coordinator that
 /// guessed from "there were no fragments" would have to invent a policy for a
 /// publication that asked to abort, and would turn a rewrite with nothing to
 /// rewrite into a failure.
@@ -762,7 +762,7 @@ impl IcebergWriterOutput {
     }
 }
 
-/// Complete provider schema JSON; its allocation retains the original scoped holder.
+/// Complete connector schema JSON; its allocation retains the original scoped holder.
 #[derive(Clone, Debug)]
 pub(crate) enum IcebergDataSchema {
     Owned(String),
@@ -1470,7 +1470,7 @@ impl IcebergEqualityDeleteColumnFacts {
     }
 }
 
-/// Complete provider schema projection in equality-key input order.
+/// Complete connector schema projection in equality-key input order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IcebergEqualityDeleteRecipe {
     columns: Vec<IcebergEqualityDeleteColumnFacts>,
@@ -2233,7 +2233,7 @@ pub struct IcebergWriteCommitSession {
     /// interpret the artifacts the backends staged.
     staged_metadata: Option<Arc<crate::iceberg::spec::TableMetadata>>,
     /// Source facts remain pinned across retries, independently of latest M.
-    /// This is a provider-private runtime value, never a serialized handle.
+    /// This is a connector-private runtime value, never a serialized handle.
     source_metadata: Option<Arc<crate::iceberg::spec::TableMetadata>>,
     /// The frozen input file set of every sealed rewrite branch, in ordinal
     /// order. Present exactly on a distributed rewrite, which is the one flavor
@@ -2246,7 +2246,7 @@ pub struct IcebergWriteCommitSession {
     /// admitted with one.
     repartition: Option<crate::commit::write_stack::repartition::IcebergPreparedRepartition>,
     /// Exact collect-on-write artifact identities frozen for each logical
-    /// target. These remain provider-private session facts; only the cloneable
+    /// target. These remain connector-private session facts; only the cloneable
     /// aggregate requirements are exposed to FE planning.
     statistics_expectations: BTreeMap<
         WriteTargetOrdinal,
@@ -2379,7 +2379,7 @@ impl IcebergSessionFacts {
     }
 }
 
-/// The terminal state a write session may reach. It mirrors the provider's
+/// The terminal state a write session may reach. It mirrors the connector's
 /// existing commit verdicts exactly: a session never reports a commit it did
 /// not observe, and an unknown outcome stays unknown until reconciliation
 /// resolves it.
@@ -3658,8 +3658,8 @@ mod tests {
         use crate::iceberg::spec::{FormatVersion, Operation, Snapshot, Summary};
         use novarocks_connector_api::connector::aggregate_state_table_name;
         use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorMutationOperationId,
-            ConnectorTableIdentity, ConnectorTableObjectId, ProviderBindingEpoch,
+            CatalogHandle, CatalogName, CatalogVersion, ConnectorMutationOperationId,
+            ConnectorTableIdentity, ConnectorTableObjectId, LocalConnectorBindingEpoch,
         };
 
         let (_executor, runtime) = super::super::tests::unreachable_rest_runtime();
@@ -3707,7 +3707,7 @@ mod tests {
                 .unwrap()
                 .metadata,
         );
-        let instance = ConnectorInstanceId::parse("unit").unwrap();
+        let selected_catalog_name = CatalogName::parse("unit").unwrap();
         let table_name = aggregate_state_table_name(ConnectorMutationOperationId::from_bytes(
             *uuid::Uuid::now_v7().as_bytes(),
         ));
@@ -3752,10 +3752,13 @@ mod tests {
             };
             let declaration = admitted_document_publication_declaration(
                 &runtime,
-                ProviderBindingEpoch::from_bytes([7; 16]),
-                CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([1; 32])),
+                LocalConnectorBindingEpoch::from_bytes([7; 16]),
+                CatalogHandle::new(
+                    selected_catalog_name.clone(),
+                    CatalogVersion::from_bytes([1; 32]),
+                ),
                 ConnectorTableIdentity {
-                    instance_id: instance.clone(),
+                    catalog_name: selected_catalog_name.clone(),
                     namespace: "db".into(),
                     table: table_name.clone().into(),
                 },

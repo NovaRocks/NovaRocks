@@ -15,35 +15,35 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact BE role-launch test composition and joined provider cleanup.
+//! Exact BE role-launch test composition and joined connector cleanup.
 use crate::management_http::{MANAGEMENT_RESPONSE_DOMAIN, ManagementResponseObservation};
-use crate::test_observation_controls::ParticipationObservationOutput;
+use crate::test_observation_controls::NodeExecutionObservationOutput;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_dev_controls::liveness::{PreparedRoleSession, RoleSessionOwner};
 use novarocks_dev_controls::scope::{ProcessBinding, SessionScope};
 use std::sync::Arc;
 
 pub type WriterFragmentPathDigest = fn(&[u8]) -> Option<String>;
-pub type ProviderCloseHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
-pub type ProviderBindHook =
-    Arc<dyn Fn(&SessionScope) -> Result<Option<ProviderCloseHook>, String> + Send + Sync>;
+pub type ConnectorCloseHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+pub type ConnectorBindHook =
+    Arc<dyn Fn(&SessionScope) -> Result<Option<ConnectorCloseHook>, String> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct BackendTestSessionConfig {
     prepared: PreparedRoleSession,
-    provider_bind: Option<ProviderBindHook>,
+    connector_bind: Option<ConnectorBindHook>,
     writer_fragment_path_digest: Option<WriterFragmentPathDigest>,
 }
 impl BackendTestSessionConfig {
     pub fn new(prepared: PreparedRoleSession) -> Self {
         Self {
             prepared,
-            provider_bind: None,
+            connector_bind: None,
             writer_fragment_path_digest: None,
         }
     }
-    pub fn with_provider_bind(mut self, bind: ProviderBindHook) -> Self {
-        self.provider_bind = Some(bind);
+    pub fn with_connector_bind(mut self, bind: ConnectorBindHook) -> Self {
+        self.connector_bind = Some(bind);
         self
     }
     pub fn with_writer_fragment_path_digest(mut self, digest: WriterFragmentPathDigest) -> Self {
@@ -101,17 +101,17 @@ impl BackendTestSessionConfig {
                 .with_writer_fragment_path_digest(self.writer_fragment_path_digest),
             ))
         };
-        let participation_output = match &observation {
-            Some(controls) => ParticipationObservationOutput::start(Arc::clone(controls))?,
+        let node_execution_output = match &observation {
+            Some(controls) => NodeExecutionObservationOutput::start(Arc::clone(controls))?,
             None => None,
         };
-        let close = match &self.provider_bind {
+        let close = match &self.connector_bind {
             Some(bind) => bind(scope)?,
             None => {
                 if !scope.grants_for("iceberg-observation").is_empty()
                     || !scope.grants_for("storage-authority").is_empty()
                 {
-                    return Err("provider test capabilities require the Server binding".into());
+                    return Err("connector test capabilities require the Server binding".into());
                 }
                 None
             }
@@ -121,7 +121,7 @@ impl BackendTestSessionConfig {
                 let observed = scope.clone();
                 let rollback = close.clone();
                 match std::thread::Builder::new()
-                    .name("backend-test-provider-cleanup".into())
+                    .name("backend-test-connector-cleanup".into())
                     .spawn(move || {
                         observed.wait_closed();
                         close()
@@ -133,7 +133,7 @@ impl BackendTestSessionConfig {
                         return Err(match rollback() {
                             Ok(()) => primary,
                             Err(cleanup) => {
-                                format!("{primary}; provider cleanup rollback: {cleanup}")
+                                format!("{primary}; connector cleanup rollback: {cleanup}")
                             }
                         });
                     }
@@ -147,7 +147,7 @@ impl BackendTestSessionConfig {
             probe,
             observation,
             management_response,
-            participation_output,
+            node_execution_output,
             cleanup,
             failures: Vec::new(),
         })
@@ -160,7 +160,7 @@ pub(crate) struct BackendTestSession {
     pub(crate) observation:
         Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
     pub(crate) management_response: Option<ManagementResponseObservation>,
-    participation_output: Option<ParticipationObservationOutput>,
+    node_execution_output: Option<NodeExecutionObservationOutput>,
     cleanup: Option<std::thread::JoinHandle<Result<(), String>>>,
     failures: Vec<String>,
 }
@@ -169,16 +169,16 @@ impl BackendTestSession {
         self.role.scope()
     }
 
-    pub(crate) fn participation_observer(
+    pub(crate) fn node_execution_observer(
         &self,
-    ) -> Option<Arc<dyn novarocks_worker::ParticipationLifecycleObserver>> {
-        self.participation_output
+    ) -> Option<Arc<dyn novarocks_worker::NodeExecutionLifecycleObserver>> {
+        self.node_execution_output
             .as_ref()
-            .map(ParticipationObservationOutput::observer)
+            .map(NodeExecutionObservationOutput::observer)
     }
 
     pub(crate) fn close_role_and_join(&mut self) -> Result<(), String> {
-        if let Some(output) = &self.participation_output {
+        if let Some(output) = &self.node_execution_output {
             output.close_ingress();
         }
         if let Err(error) = self.role.close_and_join() {
@@ -190,7 +190,7 @@ impl BackendTestSession {
                 Ok(Err(error)) => self.failures.push(error),
                 Err(_) => self
                     .failures
-                    .push("backend test provider cleanup panicked".into()),
+                    .push("backend test connector cleanup panicked".into()),
             }
         }
         if self.failures.is_empty() {
@@ -200,8 +200,8 @@ impl BackendTestSession {
         }
     }
 
-    pub(crate) fn join_participation_output(&mut self) -> Result<(), String> {
-        self.participation_output
+    pub(crate) fn join_node_execution_output(&mut self) -> Result<(), String> {
+        self.node_execution_output
             .take()
             .map_or(Ok(()), |mut output| output.join())
     }
@@ -211,8 +211,8 @@ impl Drop for BackendTestSession {
         if let Err(error) = self.close_role_and_join() {
             tracing::error!(%error, "backend test-session cleanup failed");
         }
-        if let Err(error) = self.join_participation_output() {
-            tracing::error!(%error, "Participation observation output cleanup failed");
+        if let Err(error) = self.join_node_execution_output() {
+            tracing::error!(%error, "NodeExecution observation output cleanup failed");
         }
     }
 }

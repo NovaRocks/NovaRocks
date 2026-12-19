@@ -1229,7 +1229,7 @@ mod all_definition_source;
 #[test]
 fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
     use crate::exec::chunk::ChunkSchema;
-    use crate::exec::operators::compiled_table_function::CompiledTableFunctionProcessorFactory;
+    use crate::exec::operators::compiled_table_function::TableFunctionOperatorFactory;
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
     use crate::runtime::runtime_state::RuntimeErrorState;
@@ -1239,7 +1239,7 @@ fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
     let program = single_program(&rows(), &Spec::unnest(false), false).unwrap();
     let weak = Arc::downgrade(&program);
     let root = program.graph().root();
-    let factory = CompiledTableFunctionProcessorFactory::try_new(
+    let factory = TableFunctionOperatorFactory::try_new(
         program.clone(),
         root,
         Arc::new(RuntimeErrorState::default()),
@@ -1355,13 +1355,13 @@ fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
 
 #[test]
 fn compiled_table_prepare_preserves_real_memory_refusal_before_input() {
-    use crate::exec::operators::compiled_table_function::CompiledTableFunctionProcessorFactory;
+    use crate::exec::operators::compiled_table_function::TableFunctionOperatorFactory;
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task::ExecutionFailureCause;
     let program = single_program(&rows(), &Spec::unnest(false), false).unwrap();
-    let factory = CompiledTableFunctionProcessorFactory::try_new(
+    let factory = TableFunctionOperatorFactory::try_new(
         program.clone(),
         program.graph().root(),
         Arc::new(RuntimeErrorState::default()),

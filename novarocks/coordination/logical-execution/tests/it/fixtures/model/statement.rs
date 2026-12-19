@@ -16,7 +16,7 @@
 // under the License.
 
 //! External caller/publication facts after an actual LP-accepted verification cut.
-//! No variant below is a LogicalInput or a production provider/Work capability.
+//! No variant below is a LogicalInput or a production connector/Work capability.
 //! The model's verification metadata publication is not a FA PreparedWrite contract.
 use super::{
     Seed,

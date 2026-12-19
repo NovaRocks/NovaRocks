@@ -39,15 +39,15 @@ use crate::catalog_application::query_catalog::connector_table_materialization_f
 use crate::catalog_application::query_materializer::{
     QueryLocalTableOverlay, connector_query_binding_from_materialization,
 };
-use crate::catalog_application::resolver::TargetBackend;
+use crate::catalog_application::resolver::ResolvedTableTarget;
 use crate::connector::write_target::ConnectorWriteTargetBinding;
 use crate::dml::error::DmlExecutionError;
 use crate::query_execution::compiler::{self, DmlQueryExecutionKernel};
 use crate::query_execution::completion_facts::{
     CoordinatorCompletionCustody, StatementFactScope, install_coordinator_fact_source,
 };
+use crate::query_execution::connector_read_facts;
 use crate::query_execution::kernels::DmlExecutionKernel;
-use crate::query_execution::provider_read_facts;
 
 pub(crate) enum DeletePath {
     Empty,
@@ -76,7 +76,7 @@ impl DeletePath {
 
 pub(crate) async fn select_delete_path(
     state: &DmlExecutionKernel,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     planning: ConnectorControlPlanningPin,
     statement: &super::PreparedPredicateDelete,
     context: &RequestContext,
@@ -93,19 +93,19 @@ pub(crate) async fn select_delete_path(
 
 async fn prove_delete_path(
     state: &DmlExecutionKernel,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     original: &ConnectorWriteTargetBinding,
     statement: &super::PreparedPredicateDelete,
     context: &RequestContext,
     connector: &ConnectorRequestContext,
     facts: &CoordinatorCompletionCustody,
 ) -> Result<DeleteDecision, DmlExecutionError> {
-    let observation = provider_read_facts::observe_delete_target(
-        state.typed_connector_control(),
+    let observation = connector_read_facts::observe_delete_target(
+        state.connector_control_host(),
         original,
         connector,
     )
-    .map_err(project_provider_error)?
+    .map_err(project_connector_error)?
     .ok_or_else(|| "Iceberg DELETE target has no original observation".to_owned())?;
     let mut decision = DeleteDecision {
         path: DeletePath::RowLevel,
@@ -139,7 +139,7 @@ async fn prove_delete_path(
     .map_err(|error| error.to_string())?
     .with_query_local_overlays(vec![overlay])
     .with_snapshot_planning_owned(control.clone(), execution.cancellation().clone());
-    let session = compiler::typed_connector_session(connector)?;
+    let session = compiler::connector_session(connector)?;
     install_coordinator_fact_source(
         facts,
         state.completion_fact_owners()?,
@@ -204,16 +204,16 @@ async fn prove_delete_path(
         DeleteAbsorption::AllRows => DeletePath::all_rows(),
         DeleteAbsorption::RowLevel => DeletePath::RowLevel,
         DeleteAbsorption::Filter(need) => {
-            let answer = provider_read_facts::probe_delete_filter(
+            let answer = connector_read_facts::probe_delete_filter(
                 &need,
-                state.typed_connector_control(),
+                state.connector_control_host(),
                 &bindings,
                 connector,
                 original.metadata(),
                 &session,
             )
             .await
-            .map_err(project_provider_error)?;
+            .map_err(project_connector_error)?;
             match answer {
                 ConnectorDeleteConditionOutcome::Empty => DeletePath::Empty,
                 ConnectorDeleteConditionOutcome::Condition { payload, digest } => {
@@ -236,14 +236,14 @@ async fn prove_delete_path(
 }
 
 pub(crate) fn original_target_overlay(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     original: &ConnectorWriteTargetBinding,
 ) -> Result<QueryLocalTableOverlay, String> {
     original_target_overlay_with_read(target, original, None)
 }
 
 pub(crate) fn original_target_explain_overlay(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     original: &ConnectorWriteTargetBinding,
     reference: Option<String>,
 ) -> Result<QueryLocalTableOverlay, String> {
@@ -251,7 +251,7 @@ pub(crate) fn original_target_explain_overlay(
 }
 
 fn original_target_overlay_with_read(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     original: &ConnectorWriteTargetBinding,
     explain_reference: Option<Option<String>>,
 ) -> Result<QueryLocalTableOverlay, String> {
@@ -288,7 +288,7 @@ fn original_target_overlay_with_read(
 }
 
 pub(crate) fn predicate_query(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     predicate: Option<ast::Expr>,
 ) -> Result<ast::Query, String> {
     let name = build::object_name(
@@ -308,7 +308,7 @@ pub(crate) fn predicate_query(
     Ok(build::query(ast::SetExpr::Select(ast::AstBox::new(select))))
 }
 
-fn project_provider_error(error: provider_read_facts::ProviderReadError) -> DmlExecutionError {
+fn project_connector_error(error: connector_read_facts::ConnectorReadError) -> DmlExecutionError {
     match error.into_original_cause() {
         Ok(cause) => DmlExecutionError::Compilation(cause),
         Err(error) => error.to_string().into(),

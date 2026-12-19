@@ -303,7 +303,7 @@ impl AttemptTransportSource {
     pub(crate) fn with_ports(
         mut self,
         endpoints: Arc<super::super::port::AttemptPortEndpoints>,
-        establish: Arc<super::AttemptEstablishMaterial>,
+        creation_header: Arc<super::AttemptCreationHeaderMaterial>,
         receipts: Arc<super::super::port::abort::AbortReceiptTable>,
         reader: super::super::port::control::ControlReaderObligation,
         logical: &crate::query_execution::logical_binding::BoundLogicalPorts,
@@ -324,7 +324,12 @@ impl AttemptTransportSource {
             .publications
             .bind_ports(endpoints.clone());
         self.ports = Some(OriginalPortJobs::new(
-            endpoints, establish, receipts, reader, logical, link,
+            endpoints,
+            creation_header,
+            receipts,
+            reader,
+            logical,
+            link,
         ));
         self
     }
@@ -520,8 +525,8 @@ impl AttemptTransportSource {
             let member = reserve(self.backend_source).map(|position| {
                 let receipt = BackendReceiptInput::new(key, operation.kind(), position);
                 let mut member = SendMemberReport::new(receipt, self.payloads.failure_records());
-                if let OperationIntent::AbortParticipation(request) = operation {
-                    member.retain_abort_receipt(request.participation());
+                if let OperationIntent::AbortNodeExecution(request) = operation {
+                    member.retain_abort_receipt(request.node_execution());
                 }
                 member
             });
@@ -1376,7 +1381,7 @@ impl EffectSource for AttemptTransportSource {
             && let Some(original) = self
                 .diagnostics
                 .as_ref()
-                .and_then(|records| records.take_participation_records())
+                .and_then(|records| records.take_node_execution_records())
         {
             releases.retain(ReleaseCapture::Original(Box::new(original)));
             units += 1;
@@ -1802,7 +1807,7 @@ impl EffectSource for AttemptTransportSource {
             && let Some(original) = self
                 .ports
                 .as_mut()
-                .and_then(OriginalPortJobs::take_establish_after_producer_exit)
+                .and_then(OriginalPortJobs::take_creation_header_after_producer_exit)
         {
             releases.retain(ReleaseCapture::Original(Box::new(original)));
             units += 1;

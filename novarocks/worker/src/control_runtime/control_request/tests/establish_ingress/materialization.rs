@@ -22,39 +22,39 @@ mod node_task_flow;
 
 use super::*;
 use crate::{
-    FinalParticipationEvidence, HostRejection, ParticipationHostFactory, ParticipationHostInstance,
+    FinalNodeExecutionEvidence, HostRejection, NodeExecutionHostFactory, NodeExecutionHostInstance,
     SharedFactsRequest,
     control_runtime::{
-        participation_executors::{ParticipationExecutorStartRefusal, ParticipationExecutors},
-        participation_host::PARTICIPATION_BOOTSTRAP_STORAGE,
+        node_execution_executors::{NodeExecutionExecutorStartRefusal, NodeExecutionExecutors},
+        node_execution_host::NODE_EXECUTION_BOOTSTRAP_STORAGE,
     },
     control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits},
 };
-use novarocks_execution_types::ParticipationState;
-use novarocks_worker_decisions::participation::ParticipationConfig;
+use novarocks_execution_types::NodeExecutionState;
+use novarocks_worker_decisions::node_execution::NodeExecutionConfig;
 use std::{
     sync::{Condvar, Mutex},
     time::Instant,
 };
 
-fn participation_actor() -> ActorId {
+fn node_execution_actor() -> ActorId {
     ActorId::new(4).unwrap()
 }
 const BRIDGE_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,
     batches: 1,
-    effects: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
+    effects: crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
     work: 1,
     captures: 1,
     cuts: 0,
     replies: 0,
     completions: 0,
 };
-fn start_original_participation_executors(
+fn start_original_node_execution_executors(
     f: &mut Fixture,
-) -> Result<ParticipationExecutors, ParticipationExecutorStartRefusal> {
+) -> Result<NodeExecutionExecutors, NodeExecutionExecutorStartRefusal> {
     let one = NonZeroUsize::new(1).unwrap();
-    // One physical Participation M job per simultaneously held Establish R; the
+    // One physical NodeExecution M job per simultaneously held Establish R; the
     // remaining original R position belongs to the control request.
     let jobs = NonZeroUsize::new(f.positions.checked_sub(1).unwrap()).unwrap();
     let limits = crate::control_runtime::host_executor::HostExecutorLimits {
@@ -65,7 +65,7 @@ fn start_original_participation_executors(
     let capacity = f.root.task_capacity_signal().unwrap();
     f.root
         .service()
-        .start_participation_executors(limits, limits, capacity)
+        .start_node_execution_executors(limits, limits, capacity)
 }
 
 #[test]
@@ -73,9 +73,9 @@ fn the_same_instance_waits_for_materialization_exit_while_its_control_plane_clos
     node_flow::blocked_materialization_keeps_control_live();
 }
 #[test]
-fn accepted_creator_retires_its_original_rpc_while_active_participation_keeps_the_credential_holder()
+fn accepted_creator_retires_its_original_rpc_while_active_node_execution_keeps_the_credential_holder()
  {
-    node_flow::accepted_creator_retains_only_participation_custody();
+    node_flow::accepted_creator_retains_only_node_execution_custody();
 }
 #[test]
 fn a_core_release_before_queued_materialization_never_calls_factory_and_retires_the_original_roles()

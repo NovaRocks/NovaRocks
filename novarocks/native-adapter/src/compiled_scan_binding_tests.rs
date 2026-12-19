@@ -18,10 +18,10 @@
 //! The compiled scan binder against the installed fixture read execution,
 //! and a compiled scan package for host-level tests.
 //!
-//! The fixture read execution belongs to provider `fixture` over catalog
+//! The fixture read execution belongs to connector `fixture` over catalog
 //! `test.typed` at generation `[1; 32]`; its codec decodes every column
-//! payload as one provider column. Its pure program compiler keeps the
-//! frozen private bytes, because the fixture provider has none.
+//! payload as one connector column. Its pure program compiler keeps the
+//! frozen private bytes, because the fixture connector has none.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -30,17 +30,16 @@ use arrow::datatypes::{DataType, Field, Schema};
 use bytes::Bytes;
 use novarocks_connector_api::connector::ConnectorStopOwner;
 use novarocks_connector_api::{
-    ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-    PureProviderProgramDefinition,
+    ConnectorReadProgramCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+    PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderId, ConnectorReadArtifactCoverage, ConnectorReadBinding,
-    ConnectorReadInputVersion, ConnectorReadProperties, ConnectorReadPublicFacts,
-    ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft, ConnectorReadStaticFacts,
-    ConnectorValueType, Domain, PureProviderCompileError, StaticScanAssignment,
-    StaticScanDynamicFilter, TupleDomain,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorName, ConnectorReadArtifactCoverage,
+    ConnectorReadBinding, ConnectorReadInputVersion, ConnectorReadProperties,
+    ConnectorReadPublicFacts, ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft,
+    ConnectorReadStaticFacts, ConnectorValueType, Domain, PureConnectorCompileError,
+    StaticScanAssignment, StaticScanDynamicFilter, TupleDomain,
 };
 use novarocks_execution::exec::node::scan::BoundScanRanges;
 
@@ -50,13 +49,13 @@ use novarocks_scalar_types::{
 };
 
 use super::*;
-use crate::typed_connector_test_support::test_support;
+use crate::connector_scan_test_support::test_support;
 
 /// The physical scan node every fixture scan is addressed by.
 pub(crate) const SCAN_NODE: i32 = 10;
 
-// The fixture provider owns one complete metadata generation. This exact
-// opaque coverage statement belongs to that fixture, not a product provider.
+// The fixture connector owns one complete metadata generation. This exact
+// opaque coverage statement belongs to that fixture, not a product connector.
 const FIXTURE_METADATA_COVERAGE: &[u8] = b"fixture.metadata/complete-generation-1";
 
 struct Unbounded;
@@ -66,7 +65,7 @@ impl PureCompileControl for Unbounded {
     }
 }
 
-/// The fixture provider's pure read compiler: it validates nothing private
+/// The fixture connector's pure read compiler: it validates nothing private
 /// and keeps the frozen bytes, so the public facts pass unchanged.
 struct FixturePort;
 impl ConnectorReadProgramCompiler for FixturePort {
@@ -75,25 +74,25 @@ impl ConnectorReadProgramCompiler for FixturePort {
         &self,
         input: &FrozenConnectorRead,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<ConnectorError>> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+    ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<ConnectorError>> {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         work.step()?;
         work.finish()?;
         Ok(input.scan().recipe().clone())
     }
 }
 
-/// The pure provider catalog that seals fixture reads.
-pub(crate) fn fixture_providers() -> PureProviderProgramCatalog<ConnectorError> {
-    let provider = ConnectorProviderId::parse("fixture").unwrap();
-    PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+/// The pure connector catalog that seals fixture reads.
+pub(crate) fn fixture_connectors() -> PureConnectorProgramCatalog<ConnectorError> {
+    let connector = ConnectorName::parse("fixture").unwrap();
+    PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             true,
             false,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             Some(Arc::new(FixturePort)
                 as Arc<
                     dyn ConnectorReadProgramCompiler<Error = ConnectorError>,
@@ -105,15 +104,12 @@ pub(crate) fn fixture_providers() -> PureProviderProgramCatalog<ConnectorError> 
     .unwrap()
 }
 
-/// A read binding over the fixture catalog generation, owned by `provider`.
-fn binding(provider: &str) -> ConnectorReadBinding {
-    let instance = ConnectorInstanceId::try_from_canonical("test.typed").unwrap();
+/// A read binding over the fixture catalog generation, owned by `connector`.
+fn binding(connector: &str) -> ConnectorReadBinding {
+    let selected_catalog_name = CatalogName::try_from_canonical("test.typed").unwrap();
     ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse(provider).unwrap(),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([1; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([1; 32])),
+        ConnectorName::parse(connector).unwrap(),
     )
 }
 
@@ -124,7 +120,7 @@ fn payload(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -139,7 +135,7 @@ fn column_payloads(binding: &ConnectorReadBinding) -> Vec<ConnectorEncodedPayloa
         .collect()
 }
 
-/// The provider's projected fields, which a compiled scan layout keeps.
+/// The connector's projected fields, which a compiled scan layout keeps.
 fn public_schema() -> Schema {
     Schema::new_with_metadata(
         ["v0", "v1"]
@@ -182,21 +178,21 @@ fn bounded_source_attributes(entries: Vec<(String, String)>) -> (HashMap<String,
 fn source_fixture_work(
     work: &mut CompileCheckpoints<'_>,
     units: usize,
-) -> Result<(), PureProviderCompileError<ConnectorError>> {
+) -> Result<(), PureConnectorCompileError<ConnectorError>> {
     for _ in 0..units {
         work.step()?;
     }
     Ok(())
 }
 
-/// One complete frozen read of `v0, v1` owned by `provider`.
+/// One complete frozen read of `v0, v1` owned by `connector`.
 fn frozen_read(
-    provider: &str,
+    connector: &str,
     unenforced: TupleDomain<ScanColumnId>,
     dynamic_filters: Vec<StaticScanDynamicFilter>,
 ) -> FrozenConnectorRead {
     frozen_read_kind(
-        provider,
+        connector,
         unenforced,
         dynamic_filters,
         ConnectorReadRelationKind::Table,
@@ -204,12 +200,12 @@ fn frozen_read(
 }
 
 fn frozen_read_kind(
-    provider: &str,
+    connector: &str,
     unenforced: TupleDomain<ScanColumnId>,
     dynamic_filters: Vec<StaticScanDynamicFilter>,
     kind: ConnectorReadRelationKind,
 ) -> FrozenConnectorRead {
-    let binding = binding(provider);
+    let binding = binding(connector);
     let draft = ConnectorReadRelationRecipeDraft::try_new(
         binding.clone(),
         ConnectorReadRelationPayload::new(
@@ -255,7 +251,7 @@ pub(crate) fn freeze_scan_fields(
     ids: Option<[i32; 2]>,
 ) -> FrozenConnectorRead {
     let kind = scan.recipe().relation().kind();
-    // Complete execution semantics and original provider attributes have
+    // Complete execution semantics and original connector attributes have
     // independent authors, even where their physical shapes agree.
     let original = public_schema();
     let shape_schema = Arc::new(Schema::new(
@@ -293,7 +289,7 @@ pub(crate) fn freeze_scan_fields(
                 &std::collections::HashMap::<String, String>::from(field.metadata())
             );
             let mut work =
-                CompileCheckpoints::try_new(&Unbounded, CompilePhase::ProviderValidation).unwrap();
+                CompileCheckpoints::try_new(&Unbounded, CompilePhase::ConnectorValidation).unwrap();
             let facts = novarocks_connector_types::ConnectorSourceFieldFacts::try_new_observed(
                 Box::from([ordinal as u32]),
                 ids.map(|values| values[ordinal]),
@@ -304,8 +300,8 @@ pub(crate) fn freeze_scan_fields(
                 source_bytes,
                 |_| {
                     Unbounded
-                        .checkpoint(CompilePhase::ProviderValidation, 0)
-                        .map_err(PureProviderCompileError::<ConnectorError>::Control)
+                        .checkpoint(CompilePhase::ConnectorValidation, 0)
+                        .map_err(PureConnectorCompileError::<ConnectorError>::Control)
                 },
                 |units| source_fixture_work(&mut work, units),
             )
@@ -321,15 +317,15 @@ pub(crate) fn freeze_scan_fields(
         &std::collections::HashMap::<String, String>::from(original.metadata())
     );
     let mut work =
-        CompileCheckpoints::try_new(&Unbounded, CompilePhase::ProviderValidation).unwrap();
+        CompileCheckpoints::try_new(&Unbounded, CompilePhase::ConnectorValidation).unwrap();
     let source_facts = novarocks_connector_types::ConnectorSourceSchemaFacts::try_new_observed_with_source_invoice(
         shape,
         schema_attributes,
         fields,
         storage,
         schema_source_bytes,
-        |_| Unbounded.checkpoint(CompilePhase::ProviderValidation, 0)
-            .map_err(PureProviderCompileError::<ConnectorError>::Control),
+        |_| Unbounded.checkpoint(CompilePhase::ConnectorValidation, 0)
+            .map_err(PureConnectorCompileError::<ConnectorError>::Control),
         |units| source_fixture_work(&mut work, units),
     ).unwrap();
     work.finish().unwrap();
@@ -360,8 +356,8 @@ pub(crate) fn freeze_scan_fields(
 }
 
 fn recipe(read: &FrozenConnectorRead) -> ConnectorReadProgramRecipe {
-    ConnectorReadProgramRecipe::try_compile_with_provider(read, &FixturePort, &Unbounded)
-        .expect("the fixture provider seals its read")
+    ConnectorReadProgramRecipe::try_compile_with_connector(read, &FixturePort, &Unbounded)
+        .expect("the fixture connector seals its read")
 }
 
 pub(crate) fn layout() -> StaticLayout {
@@ -390,7 +386,7 @@ pub(crate) fn layout() -> StaticLayout {
 }
 
 fn bind(
-    runtime: &TypedScanRuntime,
+    runtime: &ConnectorScanRuntime,
     recipe: &ConnectorReadProgramRecipe,
     layout: &StaticLayout,
 ) -> Result<Arc<dyn ScanSource>, CompiledScanBindingError> {
@@ -406,7 +402,7 @@ fn bind(
 /// Binds a scan whose consumer sites are `consumers`, under the package
 /// binding table `endpoints`.
 fn bind_filtered(
-    runtime: &TypedScanRuntime,
+    runtime: &ConnectorScanRuntime,
     recipe: &ConnectorReadProgramRecipe,
     consumers: &[FilterConsumerAtExpr],
     endpoints: &CompiledRuntimeFilterEndpoints,
@@ -420,7 +416,7 @@ fn bind_filtered(
         layout,
         &CompiledScanTaskFacts {
             control: &Unbounded,
-            identity: &crate::typed_connector_test_support::test_support::operation_identity(),
+            identity: &crate::connector_scan_test_support::test_support::operation_identity(),
             measurements: None,
             #[cfg(novarocks_dev_controls)]
             observation_controls: None,
@@ -573,7 +569,7 @@ fn scan_source_binding() -> CompiledRuntimeFilterEndpoints {
 }
 
 fn refusal(
-    runtime: &TypedScanRuntime,
+    runtime: &ConnectorScanRuntime,
     recipe: &ConnectorReadProgramRecipe,
     layout: &StaticLayout,
 ) -> CompiledScanBindingError {
@@ -584,7 +580,7 @@ fn refusal(
 }
 
 /// Nothing was registered for the scan node when this registration wins.
-fn assert_unregistered(runtime: &TypedScanRuntime) {
+fn assert_unregistered(runtime: &ConnectorScanRuntime) {
     runtime
         .register_read_execution(SCAN_NODE, test_support::installed_read_execution())
         .expect("a refused bind registers no read execution");
@@ -592,14 +588,14 @@ fn assert_unregistered(runtime: &TypedScanRuntime) {
 
 #[test]
 fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
-    let runtime = test_support::typed_scan_runtime();
+    let runtime = test_support::connector_scan_runtime();
     let source = bind(
         &runtime,
         &recipe(&frozen_read("fixture", TupleDomain::all(), vec![])),
         &layout(),
     )
     .expect("the fixture read binds");
-    assert_eq!(source.profile_name().as_deref(), Some("TypedConnectorScan"));
+    assert_eq!(source.profile_name().as_deref(), Some("ConnectorScan"));
     // Split delivery decodes against the execution this scan node registered.
     let duplicate = runtime
         .register_read_execution(SCAN_NODE, test_support::installed_read_execution())
@@ -610,11 +606,11 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
             plan_node_id: SCAN_NODE
         }
     );
-    // The provider opens only once admission installed the Task memory context.
+    // The connector opens only once admission installed the Task memory context.
     let early = source
         .bind(BoundScanRanges::None)
         .err()
-        .expect("no provider before admission");
+        .expect("no connector before admission");
     assert_eq!(
         novarocks_execution_types::failure::FailureProjection::failure_fact(&early),
         novarocks_execution_types::failure::FailureProjection::failure_fact(
@@ -657,7 +653,7 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
 
 #[test]
 fn system_table_read_registers_the_split_execution() {
-    let runtime = test_support::typed_scan_runtime();
+    let runtime = test_support::connector_scan_runtime();
     let read = frozen_read_kind(
         "fixture",
         TupleDomain::all(),
@@ -665,7 +661,7 @@ fn system_table_read_registers_the_split_execution() {
         ConnectorReadRelationKind::SystemTable,
     );
     let source = bind(&runtime, &recipe(&read), &layout()).expect("system table binds");
-    assert_eq!(source.profile_name().as_deref(), Some("TypedConnectorScan"));
+    assert_eq!(source.profile_name().as_deref(), Some("ConnectorScan"));
     assert!(
         runtime
             .register_read_execution(SCAN_NODE, test_support::installed_read_execution())
@@ -677,7 +673,7 @@ fn system_table_read_registers_the_split_execution() {
 fn unsupported_relation_kinds_keep_their_binding_refusal() {
     use novarocks_execution_types::failure::FailureProjection;
     let kind = ConnectorReadRelationKind::MergeTable;
-    let runtime = test_support::typed_scan_runtime();
+    let runtime = test_support::connector_scan_runtime();
     let read = frozen_read_kind("fixture", TupleDomain::all(), vec![], kind);
     let error = refusal(&runtime, &recipe(&read), &layout());
     assert_eq!(
@@ -689,7 +685,7 @@ fn unsupported_relation_kinds_keep_their_binding_refusal() {
 
 #[test]
 fn a_table_function_relation_binds_the_installed_execution() {
-    let runtime = test_support::typed_scan_runtime();
+    let runtime = test_support::connector_scan_runtime();
     let read = frozen_read_kind(
         "fixture",
         TupleDomain::all(),
@@ -697,14 +693,14 @@ fn a_table_function_relation_binds_the_installed_execution() {
         ConnectorReadRelationKind::TableFunction,
     );
     let source = bind(&runtime, &recipe(&read), &layout()).expect("table function binds");
-    assert_eq!(source.profile_name().as_deref(), Some("TypedConnectorScan"));
+    assert_eq!(source.profile_name().as_deref(), Some("ConnectorScan"));
 }
 
 #[test]
 fn a_compiled_read_of_another_binding_is_refused_before_registration() {
-    // Same catalog generation, another provider: the installed execution of
+    // Same catalog generation, another connector: the installed execution of
     // that catalog is not the one this read was frozen and sealed for.
-    let runtime = test_support::typed_scan_runtime();
+    let runtime = test_support::connector_scan_runtime();
     let error = refusal(
         &runtime,
         &recipe(&frozen_read("other", TupleDomain::all(), vec![])),
@@ -720,7 +716,7 @@ fn a_compiled_read_of_another_binding_is_refused_before_registration() {
     assert_unregistered(&runtime);
 }
 
-// The fixture codec decodes both column payloads as one provider column, so
+// The fixture codec decodes both column payloads as one connector column, so
 // ordinals 0 and 1 assign the same column. Its predicate is stated once, at
 // ordinal 0; a later ordinal is not that statement and is never merged.
 #[test]
@@ -732,7 +728,7 @@ fn facts_about_a_column_assigned_twice_are_bound_at_its_first_ordinal() {
         )]))
         .unwrap()
     };
-    let runtime = test_support::typed_scan_runtime();
+    let runtime = test_support::connector_scan_runtime();
     bind(
         &runtime,
         &recipe(&frozen_read("fixture", at(0), vec![])),
@@ -740,7 +736,7 @@ fn facts_about_a_column_assigned_twice_are_bound_at_its_first_ordinal() {
     )
     .expect("the first ordinal states the column's predicate");
 
-    let runtime = test_support::typed_scan_runtime();
+    let runtime = test_support::connector_scan_runtime();
     let error = refusal(
         &runtime,
         &recipe(&frozen_read("fixture", at(1), vec![])),
@@ -749,20 +745,20 @@ fn facts_about_a_column_assigned_twice_are_bound_at_its_first_ordinal() {
     assert!(
         error
             .detail()
-            .contains("stated at ordinal 1 of a provider column first assigned at ordinal 0"),
+            .contains("stated at ordinal 1 of a connector column first assigned at ordinal 0"),
         "{error}"
     );
     assert_unregistered(&runtime);
 }
 
 // The connector prunes nothing in this milestone, so a filtered read binds
-// the same typed source as an unfiltered one once its frozen dynamic filter
+// the same connector source as an unfiltered one once its frozen dynamic filter
 // names exactly the scan's consumer binding of that filter.
 #[test]
 fn a_compiled_read_binds_dynamic_filters_that_match_its_consumer_bindings() {
     let layout = layout();
     let key = ScanMembershipKey::new(&layout);
-    let runtime = test_support::typed_scan_runtime();
+    let runtime = test_support::connector_scan_runtime();
     let source = bind_filtered(
         &runtime,
         &recipe(&frozen_read(
@@ -775,7 +771,7 @@ fn a_compiled_read_binds_dynamic_filters_that_match_its_consumer_bindings() {
         &layout,
     )
     .expect("dynamic filter 7 is binding 3's");
-    assert_eq!(source.profile_name().as_deref(), Some("TypedConnectorScan"));
+    assert_eq!(source.profile_name().as_deref(), Some("ConnectorScan"));
     runtime
         .register_read_execution(SCAN_NODE, test_support::installed_read_execution())
         .expect_err("the filtered scan registered its read execution");
@@ -820,7 +816,7 @@ fn dynamic_filters_that_do_not_match_the_consumer_bindings_are_refused_before_re
             Refusal::UnnumberedScanBinding { binding: 4 },
         ),
     ] {
-        let runtime = test_support::typed_scan_runtime();
+        let runtime = test_support::connector_scan_runtime();
         let error = match bind_filtered(
             &runtime,
             &recipe,
@@ -844,7 +840,7 @@ fn dynamic_filters_that_do_not_match_the_consumer_bindings_are_refused_before_re
 
 #[test]
 fn reads_a_compiled_scan_cannot_run_are_refused_before_registration() {
-    let runtime = test_support::typed_scan_runtime();
+    let runtime = test_support::connector_scan_runtime();
     let narrow = StaticLayout::try_new(
         Arc::new(Schema::new(vec![public_schema().field(0).clone()])),
         Arc::from([SlotId::new(1)]),
@@ -863,7 +859,7 @@ fn reads_a_compiled_scan_cannot_run_are_refused_before_registration() {
 }
 
 /// The v2 bytes of a producer package `SELECT v0, v1 FROM t WHERE v0 > 7`
-/// over the fixture provider, streaming to a Gather receiver. Returns the
+/// over the fixture connector, streaming to a Gather receiver. Returns the
 /// bytes and the receiver node.
 pub(crate) fn scan_producer_package() -> (Vec<u8>, u32) {
     scan_producer_package_kind(ConnectorReadRelationKind::Table)
@@ -907,16 +903,16 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32) {
         .columns()
         .iter()
         .cloned()
-        .map(|column_payload| ProviderColumnReference { column_payload })
+        .map(|column_payload| ConnectorColumnReference { column_payload })
         .collect::<Vec<_>>();
     let mut builder = FragmentBuilder::new(PRODUCER);
-    let provider = columns
+    let connector = columns
         .iter()
         .map(|column| {
             builder
                 .add_value(
                     int64(),
-                    ValueOrigin::ProviderField {
+                    ValueOrigin::ConnectorField {
                         scan_node: SCAN,
                         field: column.clone(),
                     },
@@ -941,7 +937,7 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32) {
     let column = builder
         .unit(SCAN)
         .unwrap()
-        .add(None, int64(), ExprKind::input(provider[0]))
+        .add(None, int64(), ExprKind::input(connector[0]))
         .unwrap();
     // The v2 encoder publishes literals only as checked constants: `7` is
     // the one row of its own pool.
@@ -988,10 +984,10 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32) {
         .add_scan(
             SCAN,
             NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(if kind == ConnectorReadRelationKind::SystemTable {
                     Relation::Metadata(MetadataRelation {
-                        read: ProviderReadReference {
+                        read: ConnectorReadReference {
                             binding: binding.clone(),
                             input_version: ExactInputVersion::try_new(version).unwrap(),
                             relation: relation_payload,
@@ -1019,7 +1015,7 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32) {
                     })
                 } else {
                     Relation::Data(DataRelation {
-                        read: ProviderReadReference {
+                        read: ConnectorReadReference {
                             binding: binding.clone(),
                             input_version: ExactInputVersion::try_new(version).unwrap(),
                             relation: relation_payload,
@@ -1044,14 +1040,14 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32) {
                         },
                     })
                 }),
-                provider_outputs: columns
+                connector_outputs: columns
                     .iter()
                     .cloned()
-                    .zip(provider.iter().copied())
+                    .zip(connector.iter().copied())
                     .collect(),
                 residuals: Box::from([residual]),
             },
-            provider.clone().into_boxed_slice(),
+            connector.clone().into_boxed_slice(),
         )
         .unwrap();
     let dop = PipelineDopDomain {
@@ -1086,7 +1082,7 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32) {
     )
     .unwrap();
     let mut consumer = FragmentBuilder::new(CONSUMER);
-    let imports = provider
+    let imports = connector
         .iter()
         .map(|&source| {
             let imported = consumer
@@ -1134,7 +1130,7 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32) {
         source: EdgeSource {
             port: novarocks_physical_plan::FragmentOutputPort::Root,
             fragment: PRODUCER,
-            projection: provider.clone().into_boxed_slice(),
+            projection: connector.clone().into_boxed_slice(),
         },
         destination: EdgeDestination {
             fragment: CONSUMER,
@@ -1197,7 +1193,7 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32) {
             },
         );
     }
-    let scans = BTreeMap::from([(ProviderReadOccurrenceId::new(0), read)]);
+    let scans = BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]);
     let mut packages = extract_fragment_packages(
         &plan,
         &scans,
@@ -1221,9 +1217,12 @@ fn duplicate_read_registration_keeps_the_original_capability() {
     use novarocks_worker::read_attempt::{ReadExecutionRegistrationError, TaskReadBindingRegistry};
     let context = TaskReadBindingRegistry::new();
     let first = test_support::installed_read_execution();
-    let original = first.provider_factory();
+    let original = first.page_source_provider_factory();
     let second = test_support::installed_read_execution();
-    assert!(!Arc::ptr_eq(&original, &second.provider_factory()));
+    assert!(!Arc::ptr_eq(
+        &original,
+        &second.page_source_provider_factory()
+    ));
     context.register(SCAN_NODE, first).expect("first binding");
     assert!(
         context.resolve(SCAN_NODE).is_none(),
@@ -1237,5 +1236,8 @@ fn duplicate_read_registration_keeps_the_original_capability() {
     );
     context.publish();
     let resolved = context.resolve(SCAN_NODE).expect("published original");
-    assert!(Arc::ptr_eq(&original, &resolved.provider_factory()));
+    assert!(Arc::ptr_eq(
+        &original,
+        &resolved.page_source_provider_factory()
+    ));
 }

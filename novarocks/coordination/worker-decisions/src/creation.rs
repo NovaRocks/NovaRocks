@@ -18,7 +18,7 @@
 //! Neutral admission intents. The embedding actor executes the port inline.
 use novarocks_execution_types::operation::DomainFailureOutcome;
 use novarocks_execution_types::{
-    OperationDomainFailure, OperationOutcome, ParticipationRef, TaskIdentity,
+    NodeExecutionRef, OperationDomainFailure, OperationOutcome, TaskIdentity,
 };
 use std::num::NonZeroU64;
 
@@ -40,13 +40,13 @@ impl CreationCost {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdmissionNeed {
     Preparation {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: TaskIdentity,
         generation: NonZeroU64,
         bytes: u64,
     },
-    Participation {
-        participation: ParticipationRef,
+    NodeExecution {
+        node_execution: NodeExecutionRef,
         generation: NonZeroU64,
     },
 }

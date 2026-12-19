@@ -16,7 +16,7 @@
 // under the License.
 
 //! Driver-local ordered RF state for the original compiled aggregate.
-//! Group identity and expression evaluation remain with that processor. The
+//! Group identity and expression evaluation remain with that operator. The
 //! helper only copies a newly inserted group's already evaluated key
 //! onto its creating host and uses the existing neutral producer lifecycle.
 
@@ -120,7 +120,7 @@ impl CompiledAggregateTopNFactory {
         }
         self.control.checkpoint(0)?;
         // Complete every boundary before constructing a session. No producer
-        // is opened until the processor reaches its original runtime bind.
+        // is opened until the operator reaches its original runtime bind.
         let session = self
             .session
             .create_for_driver_owned(dop, driver_id, &self.control)?;

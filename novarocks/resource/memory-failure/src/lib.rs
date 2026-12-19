@@ -53,7 +53,7 @@ impl FailureProjection for CapacityFailure {
     }
 }
 
-/// Resource facts from the first report to exceed a participation's limit.
+/// Resource facts from the first report to exceed the per-node query memory limit.
 #[derive(Debug)]
 pub struct ExceededMemoryLimitFailure(pub ExceededMemoryLimit);
 

@@ -141,7 +141,7 @@ impl Scenario for AggregateConformance {
             })
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::DuringExecution(
-                "Bind the selected provider observations and its exact query results",
+                "Bind the selected connector observations and its exact query results",
             ));
         declaration.owned_inputs.push(OwnedInput {
             path: format!("{LEAVES}/{assertions}"),
@@ -157,7 +157,7 @@ impl Scenario for AggregateConformance {
             self.case,
             ConformanceCase::JoinEmptyScope | ConformanceCase::Hll(_)
         ) {
-            declaration.with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            declaration.with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)
         } else {
             declaration
         }

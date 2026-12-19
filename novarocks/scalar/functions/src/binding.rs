@@ -1267,7 +1267,7 @@ impl FunctionDefinition {
             .map(|binding| binding.declaration.as_ref())
     }
 
-    /// Borrow the original immutable binding author. A provider can attach its
+    /// Borrow the original immutable binding author. A connector can attach its
     /// typed pure CPU to the same declaration without recreating resolution or
     /// electing another family. This loan does not certify effects or kernels.
     pub fn binding_resolver(&self) -> Option<&FunctionBindingResolverOwner> {

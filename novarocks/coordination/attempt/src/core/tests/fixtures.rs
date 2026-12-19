@@ -23,7 +23,7 @@ use novarocks_coordination_types::{
     AttemptActivation, AttemptCompletionPolicy, AttemptLifecyclePolicy,
 };
 use novarocks_execution_types::{
-    ParticipationReceipt, ParticipationState, operation::OperationResult,
+    NodeExecutionReceipt, NodeExecutionState, operation::OperationResult,
 };
 pub(super) fn id(value: u64) -> NonZeroU64 {
     NonZeroU64::new(value).unwrap()
@@ -34,7 +34,7 @@ pub(super) fn start() -> AttemptStart {
     let mut headers = BTreeMap::new();
     for (index, task) in graph.tasks.values().enumerate() {
         headers.insert(
-            task.participation,
+            task.node_execution,
             FrozenHeader {
                 material: PayloadRef(id(index as u64 + 20)),
                 has_runtime_filter: false,
@@ -145,15 +145,15 @@ pub(super) fn worker(
     }
 }
 pub(super) fn confirmed(op: &OperationIntent) -> OperationReply {
-    let OperationIntent::CreationHeader { participation, .. } = op else {
+    let OperationIntent::CreationHeader { node_execution, .. } = op else {
         panic!("expected header")
     };
     worker(
         op,
         OperationOutcome::Accepted,
-        AckPayload::Participation(ParticipationReceipt::new(
-            *participation,
-            ParticipationState::Active,
+        AckPayload::NodeExecution(NodeExecutionReceipt::new(
+            *node_execution,
+            NodeExecutionState::Active,
         )),
     )
 }

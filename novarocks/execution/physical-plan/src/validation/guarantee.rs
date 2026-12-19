@@ -17,13 +17,13 @@
 
 //! A final semantic gate for guarantees lacking their own function proof.
 //! The closed comparison proof uses the guaranteed root's own exact inputs
-//! and claim. Other scalar calls still lack a provider proof.
+//! and claim. Other scalar calls still lack a connector proof.
 
 use super::{FragmentPropertyError, ValidationContext, ValidationError, ValidationErrors};
 use crate::{
     ExprId, ExprKind, ExprNode, Fragment, NodeId, NodeKind, PlanLimits,
     PropertyProofProjectionFacts, PropertyProofProjectionLimits, RootOrdinal,
-    StaticFunctionArgument, ValueOrigin, supports_provider_scan_comparison,
+    StaticFunctionArgument, ValueOrigin, supports_connector_scan_comparison,
 };
 use arrow_schema::DataType;
 use novarocks_expression_types::{BoundExprSet, RootScope};
@@ -233,7 +233,7 @@ pub(super) fn validate_guarantees_observed(
                 .definition(root.definition)
                 .ok_or_else(|| resource(limits))?;
             if matches!(definition.kind, ExprKind::FunctionCall { .. }) {
-                if !prove_provider_comparison(
+                if !prove_connector_comparison(
                     fragment,
                     node.id,
                     unit,
@@ -281,7 +281,7 @@ fn missing_function_proof(node: NodeId, limits: PlanLimits) -> FragmentPropertyE
     FragmentPropertyError::Structure(ValidationErrors::from_collector(errors))
 }
 
-fn prove_provider_comparison(
+fn prove_connector_comparison(
     fragment: &Fragment,
     scan: NodeId,
     unit: &BoundExprSet,
@@ -297,7 +297,7 @@ fn prove_provider_comparison(
         return Ok(false);
     };
     if operator == OperatorFunction::InList {
-        return prove_provider_membership(fragment, scan, unit, ordinal, definition, work);
+        return prove_connector_membership(fragment, scan, unit, ordinal, definition, work);
     }
     let [left, right] = args.as_ref() else {
         return Ok(false);
@@ -319,19 +319,19 @@ fn prove_provider_comparison(
     } else {
         return Ok(false);
     };
-    let provider_value = fragment.values().get(&column);
+    let connector_value = fragment.values().get(&column);
     work.step()?;
-    if !matches!(provider_value.map(|value| &value.origin),
-        Some(ValueOrigin::ProviderField { scan_node, .. }) if *scan_node == scan)
+    if !matches!(connector_value.map(|value| &value.origin),
+        Some(ValueOrigin::ConnectorField { scan_node, .. }) if *scan_node == scan)
         || bound.ty.nullable()
-        || !supports_provider_scan_comparison(&left.ty)
-        || !supports_provider_scan_comparison(&right.ty)
+        || !supports_connector_scan_comparison(&left.ty)
+        || !supports_connector_scan_comparison(&right.ty)
         || left.ty.data_type() != right.ty.data_type()
         || left.ty.value_type().temporal() != right.ty.value_type().temporal()
     {
         return Ok(false);
     }
-    if !prove_provider_comparison_bound(unit, bound, work)? {
+    if !prove_connector_comparison_bound(unit, bound, work)? {
         return Ok(false);
     }
     let [
@@ -381,10 +381,10 @@ fn prove_provider_comparison(
         work.step()?;
     }
 
-    prove_provider_call_effects(unit, ordinal, definition, false, work)
+    prove_connector_call_effects(unit, ordinal, definition, false, work)
 }
 
-fn prove_provider_comparison_bound(
+fn prove_connector_comparison_bound(
     unit: &BoundExprSet,
     bound: &ExprNode,
     work: &mut CompileCheckpoints<'_>,
@@ -421,7 +421,7 @@ fn prove_provider_comparison_bound(
         && trino_can_coerce(source.ty.value_type(), bound.ty.value_type(), work)?)
 }
 
-fn prove_provider_membership(
+fn prove_connector_membership(
     fragment: &Fragment,
     scan: NodeId,
     unit: &BoundExprSet,
@@ -478,14 +478,14 @@ fn prove_provider_membership(
         || request_element != element_type
         || probe_type != &probe.ty
         || element_type.nullable()
-        || !supports_provider_scan_comparison(probe_type)
-        || !supports_provider_scan_comparison(element_type)
+        || !supports_connector_scan_comparison(probe_type)
+        || !supports_connector_scan_comparison(element_type)
         || !probe_type
             .same_physical_binding_ignoring_root_nullability_observed(element_type, || {
                 work.step()
             })?
         || !matches!(fragment.values().get(&column).map(|value| &value.origin),
-            Some(ValueOrigin::ProviderField { scan_node, .. }) if *scan_node == scan)
+            Some(ValueOrigin::ConnectorField { scan_node, .. }) if *scan_node == scan)
         || members.len() != candidates.len()
     {
         return Ok(false);
@@ -505,10 +505,10 @@ fn prove_provider_membership(
             return Ok(false);
         }
     }
-    prove_provider_call_effects(unit, ordinal, definition, true, work)
+    prove_connector_call_effects(unit, ordinal, definition, true, work)
 }
 
-fn prove_provider_call_effects(
+fn prove_connector_call_effects(
     unit: &BoundExprSet,
     ordinal: RootOrdinal,
     definition: &ExprNode,

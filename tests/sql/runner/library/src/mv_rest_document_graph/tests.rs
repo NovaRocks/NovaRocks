@@ -743,7 +743,7 @@ fn manual_b5_preserves_ordered_uses_and_rejects_damaged_source_facts() {
     assert!(source.contains("query_path: [(6, Some(0))], location: (2, None, None)"));
     for (field, index, error) in [
         ("12050807120161", 3, "another occurrence"),
-        ("12050807120161", 6, "exact Provider field path"),
+        ("12050807120161", 6, "exact Connector field path"),
         ("1a040a020101", 4, "later or recursive edge"),
         (
             "70726f76696465722d726561643a636f6c756d6e2d61",

@@ -76,16 +76,15 @@ fn pooled_task_binding_keeps_the_original_query_attempt_and_pool() {
 
 #[test]
 fn driver_bindings_share_the_original_task_scope_without_growth() {
-    use crate::exec::pipeline::driver::PipelineDriverBindings;
+    use crate::exec::pipeline::driver::DriverBindings;
     use crate::runtime::task::io::NoopTaskEventSink;
     let binding = test_query_memory_binding(
         execution(1),
         crate::runtime::execution_runtime::test_memory_manager(),
     );
-    let first = PipelineDriverBindings::new(Arc::new(NoopTaskEventSink))
-        .with_query_memory(Some(binding.clone()));
-    let second =
-        PipelineDriverBindings::new(Arc::new(NoopTaskEventSink)).with_query_memory(Some(binding));
+    let first =
+        DriverBindings::new(Arc::new(NoopTaskEventSink)).with_query_memory(Some(binding.clone()));
+    let second = DriverBindings::new(Arc::new(NoopTaskEventSink)).with_query_memory(Some(binding));
     let scope = first.query_memory().unwrap().memory_context();
     assert!(scope.same_context(second.query_memory().unwrap().memory_context()));
     assert_eq!(scope.query().outstanding_growth_bytes(), 0);
@@ -94,7 +93,7 @@ fn driver_bindings_share_the_original_task_scope_without_growth() {
 
 #[test]
 fn mem_a1_actual_runtime_builder_and_driver_transport_validate_identity_before_use() {
-    use crate::exec::pipeline::driver::{PipelineDriver, PipelineDriverBindings};
+    use crate::exec::pipeline::driver::{Driver, DriverBindings};
     use crate::runtime::execution_runtime::test_execution_runtime;
     use crate::runtime::task::io::NoopTaskEventSink;
     use crate::runtime::task::runtime_state::{RuntimeStateInputs, build_runtime_state};
@@ -152,7 +151,7 @@ fn mem_a1_actual_runtime_builder_and_driver_transport_validate_identity_before_u
             .record_ref(),
         record
     );
-    let bindings = PipelineDriverBindings::new(Arc::new(NoopTaskEventSink))
+    let bindings = DriverBindings::new(Arc::new(NoopTaskEventSink))
         .with_query_memory(state.query_memory().cloned());
     assert_eq!(
         bindings
@@ -162,13 +161,12 @@ fn mem_a1_actual_runtime_builder_and_driver_transport_validate_identity_before_u
             .record_ref(),
         record
     );
-    let driver =
-        PipelineDriver::from_prepared(1, vec![], None, vec![], state.clone(), None, bindings);
+    let driver = Driver::from_prepared(1, vec![], None, vec![], state.clone(), None, bindings);
     assert_eq!(
         driver.query_memory().unwrap().memory_context().record_ref(),
         record
     );
-    let other = PipelineDriver::new(2, vec![], None, vec![], state, None);
+    let other = Driver::new(2, vec![], None, vec![], state, None);
     assert_eq!(
         other.query_memory().unwrap().memory_context().record_ref(),
         record

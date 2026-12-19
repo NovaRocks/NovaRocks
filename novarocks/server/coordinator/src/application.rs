@@ -72,7 +72,7 @@ use crate::query_execution::lifecycle_diagnostics::{
 };
 use crate::query_execution::logical_execution::LogicalExecutionLauncher;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::topology::{ClusterWorkerOpenConfig, ClusterWorkerService};
+use crate::topology::{ClusterWorkerOpenConfig, CoordinatorNodeManager};
 use crate::workload_lifecycle::{
     CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
     CoordinatorServingLifecycle, CoordinatorServingSnapshotReader,
@@ -235,7 +235,7 @@ struct CoordinatorExecutionRuntimeOwner {
     clock: Arc<dyn novarocks_coordination_types::MonotonicClock>,
     #[expect(
         dead_code,
-        reason = "Retains the process runtime's installed original executor and Provider CPU capabilities at their original owner Drop boundary."
+        reason = "Retains the process runtime's installed original executor and Connector CPU capabilities at their original owner Drop boundary."
     )]
     connector_blocking_io: ConnectorBlockingIoSupervisor,
     supervisor: LogicalExecutionSupervisor,
@@ -316,7 +316,7 @@ impl CoordinatorExecutionRuntimeOwner {
                 },
             )?;
         connector_blocking_io
-            .install_provider_creator_cpu(internal_result_cpu_runtime.clone())
+            .install_connector_creator_cpu(internal_result_cpu_runtime.clone())
             .map_err(|error| {
                 CoordinatorApplicationError::new(
                     CoordinatorApplicationErrorKind::CoordinatorCpuOpen,
@@ -648,7 +648,7 @@ impl CoordinatorCatalogRoleRuntime {
             as Arc<dyn novarocks_connector_api::connector::ConnectorControlRegistry>
     }
 
-    pub(crate) fn typed_connector_control(&self) -> Arc<ConnectorControlHost> {
+    pub(crate) fn connector_control_host(&self) -> Arc<ConnectorControlHost> {
         Arc::clone(&self.connector_control)
     }
 
@@ -693,7 +693,7 @@ pub struct CoordinatorApplicationHost {
     data_runtime: CoordinatorDataRuntime,
     control_runtime: Option<CoordinatorControlRuntime>,
     control_membership_failure: Option<Arc<MembershipShutdownError>>,
-    topology: Option<Arc<ClusterWorkerService>>,
+    topology: Option<Arc<CoordinatorNodeManager>>,
     optimizer_query_mem_limit_bytes: u64,
     statement_clock: StatementClock,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
@@ -983,7 +983,7 @@ impl CoordinatorExecutionConfig {
     #[cfg(test)]
     pub(crate) fn with_statement_limits(mut self, workload: WorkloadConfig) -> Self {
         self.workload = workload;
-        self.try_with_empty_provider_read_profile_for_test()
+        self.try_with_empty_connector_read_profile_for_test()
             .expect("consistent statement test profile")
     }
 
@@ -1018,7 +1018,7 @@ impl CoordinatorExecutionConfig {
     /// tests whose host has no Connector factories and an empty BE topology.
     /// Other lifecycle-only tests keep their explicit original profile.
     #[cfg(test)]
-    pub(crate) fn try_with_empty_provider_read_profile_for_test(
+    pub(crate) fn try_with_empty_connector_read_profile_for_test(
         mut self,
     ) -> Result<Self, novarocks_workload_control::WorkError> {
         use crate::workload::{CoordinatorCapacityInputs, CoordinatorWorkloadCapacityProfile};
@@ -1481,7 +1481,7 @@ impl CoordinatorApplicationHost {
                     .await);
             }
         }
-        match ClusterWorkerService::open(
+        match CoordinatorNodeManager::open(
             backend,
             tokio::runtime::Handle::current(),
             host.data_runtime.clone(),
@@ -1849,12 +1849,12 @@ impl CoordinatorApplicationHost {
 
     /// Typed-read planning is carried by the same complete control host
     /// generation as generic planning. There is no parallel registry.
-    pub fn typed_connector_control(&self) -> Arc<ConnectorControlHost> {
-        self.catalog_role_runtime().typed_connector_control()
+    pub fn connector_control_host(&self) -> Arc<ConnectorControlHost> {
+        self.catalog_role_runtime().connector_control_host()
     }
 
     /// Cloneable submission handle for synchronous command edges whose
-    /// provider contracts are not asynchronous yet.
+    /// connector contracts are not asynchronous yet.
     pub(crate) fn dispatch_executor(&self) -> DispatchExecutor {
         self.execution_runtime_owner.dispatch_executor()
     }
@@ -1977,7 +1977,7 @@ impl CoordinatorApplicationHost {
         self.execution_runtime_owner.workload_observation()
     }
 
-    pub(crate) fn worker_membership_ingress(&self) -> Arc<ClusterWorkerService> {
+    pub(crate) fn worker_membership_ingress(&self) -> Arc<CoordinatorNodeManager> {
         Arc::clone(self.topology())
     }
 
@@ -2218,7 +2218,7 @@ impl CoordinatorApplicationHost {
         primary_error.map_or(Ok(()), Err)
     }
 
-    fn topology(&self) -> &Arc<ClusterWorkerService> {
+    fn topology(&self) -> &Arc<CoordinatorNodeManager> {
         self.topology
             .as_ref()
             .expect("coordinator cluster backend service is installed before host open returns")
@@ -2571,12 +2571,12 @@ mod tests {
         )
         .await
         .expect("host opens with a role-local catalog projection");
-        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse("warehouse")
-            .expect("instance id");
+        let catalog_name =
+            novarocks_connector_types::CatalogName::parse("warehouse").expect("catalog name");
         assert!(matches!(
             novarocks_catalog::CatalogApplicationPort::admit_catalog(
                 host.catalog_application_port().as_ref(),
-                &instance_id,
+                &catalog_name,
             ),
             novarocks_catalog::CatalogAdmission::Absent
         ));

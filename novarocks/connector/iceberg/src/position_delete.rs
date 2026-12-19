@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Physical Iceberg position-delete application for provider batch readers.
+//! Physical Iceberg position-delete application for connector batch readers.
 
 use arrow::array::{Array, Int64Array, StringArray};
 use novarocks_fs::{
@@ -30,7 +30,7 @@ use crate::delete_file::{IcebergDeleteFileSpec, IcebergFileContent, IcebergFileF
 pub const FILE_PATH_COLUMN: &str = "file_path";
 pub const POS_COLUMN: &str = "pos";
 
-/// Loads the delete positions attached to one provider-frozen data file using
+/// Loads the delete positions attached to one connector-frozen data file using
 /// the exact cancellation, deadline, and runtime resources of its reader.
 pub fn load_position_deletes_with_context(
     specs: &[IcebergDeleteFileSpec],
@@ -917,7 +917,7 @@ mod tests {
     }
 
     #[test]
-    fn context_loader_uses_provider_owned_file_resources() {
+    fn context_loader_uses_connector_owned_file_resources() {
         let directory = tempfile::tempdir().expect("create temporary directory");
         let delete_path = directory.path().join("deletes.parquet");
         write_delete_parquet(

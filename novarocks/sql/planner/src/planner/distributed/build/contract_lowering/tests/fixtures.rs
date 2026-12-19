@@ -19,8 +19,8 @@ use super::super::super::fixtures::{dop, stats, version};
 use super::super::*;
 use crate::analysis::SortItem;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName,
 };
 use novarocks_physical_plan::PhysicalPlan;
 
@@ -236,18 +236,15 @@ pub(super) fn finish_for_test(
 
 pub(super) fn partition_affinity() -> ConnectorWriteLayoutPreference {
     use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteFieldToken};
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
-    let instance = ConnectorInstanceId::parse("warehouse").unwrap();
-    let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([9; 32]));
-    let binding = ConnectorWriteBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
-        },
-        catalog.clone(),
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    let selected_catalog_name = CatalogName::parse("warehouse").unwrap();
+    let catalog = CatalogHandle::new(
+        selected_catalog_name.clone(),
+        CatalogVersion::from_bytes([9; 32]),
     );
+    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let recipe = ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteLayout),
+        ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteLayout),
         vec![7].into(),
     );
     let token = ConnectorWriteFieldToken::from_bytes([1; 32]);

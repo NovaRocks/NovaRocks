@@ -29,17 +29,17 @@ fn compiled_grouped_topn_steps_publish_one_candidate_at_a_time() {
     };
     let f = text_fixture(&["a".into(), "z".into()], 2);
     let tracker = LayoutProbe::new("grouped-step-candidate-output");
-    let mut processor = populated(&f, tracker.clone());
+    let mut operator = populated(&f, tracker.clone());
     let control = RuntimeErrorState::default();
     let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
-    processor
+    operator
         .finish(&mut DriverStep::new(
             &control,
             &mut work,
             &mut novarocks_value_arrays::decode::ValueConversionContext::default(),
         ))
         .unwrap();
-    let ready = processor
+    let ready = operator
         .drive(&mut DriverStep::new(
             &control,
             &mut work,
@@ -48,8 +48,8 @@ fn compiled_grouped_topn_steps_publish_one_candidate_at_a_time() {
         .unwrap();
     assert!(ready.output.is_none());
     assert!(matches!(ready.next, NextStep::Runnable));
-    assert_eq!(processor.kernel_for_test().emission, Some(0));
-    let first = processor
+    assert_eq!(operator.kernel_for_test().emission, Some(0));
+    let first = operator
         .drive(&mut DriverStep::new(
             &control,
             &mut work,
@@ -62,8 +62,8 @@ fn compiled_grouped_topn_steps_publish_one_candidate_at_a_time() {
         array_key(first.record_batch().column(0), 0),
         Some(KeyCell::Text("a".into()))
     );
-    assert_eq!(processor.kernel_for_test().emission, Some(1));
-    let last = processor
+    assert_eq!(operator.kernel_for_test().emission, Some(1));
+    let last = operator
         .drive(&mut DriverStep::new(
             &control,
             &mut work,
@@ -80,7 +80,7 @@ fn compiled_grouped_topn_steps_publish_one_candidate_at_a_time() {
     );
     let before = tracker.allocated();
     assert!(
-        processor
+        operator
             .drive(&mut DriverStep::new(
                 &control,
                 &mut work,
@@ -95,7 +95,7 @@ fn compiled_grouped_topn_steps_publish_one_candidate_at_a_time() {
     let source = input.columns()[0].clone();
     let InputResult::Rejected {
         input: returned, ..
-    } = processor.try_push(
+    } = operator.try_push(
         &mut DriverStep::new(
             &control,
             &mut work,
@@ -110,7 +110,7 @@ fn compiled_grouped_topn_steps_publish_one_candidate_at_a_time() {
         &source,
         &returned.original_for_test().columns()[0]
     ));
-    drop(processor);
+    drop(operator);
     assert!(tracker.current() > 0);
     drop(first);
     assert!(tracker.current() > 0);

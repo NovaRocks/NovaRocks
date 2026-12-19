@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The provider's partition-field string grammar, without schema binding.
+//! The connector's partition-field string grammar, without schema binding.
 
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_connector_types::ConnectorPartitionTransform;

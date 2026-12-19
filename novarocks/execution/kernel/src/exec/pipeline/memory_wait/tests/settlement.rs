@@ -18,11 +18,11 @@
 use super::{fixtures::TURN, gate::chunk};
 use crate::exec::chunk::Chunk;
 use crate::exec::operators::{
-    LocalExchangeSourceFactory,
-    local_exchanger::{LocalExchangePartitionSpec, LocalExchanger},
+    LocalExchangeSourceOperatorFactory,
+    local_exchange::{LocalExchange, LocalExchangePartitionSpec},
 };
 use crate::exec::pipeline::{
-    driver::{DriverState, PipelineDriver},
+    driver::{Driver, DriverState},
     driver_step::DriverStep,
     input::RawInput,
     operator::{BlockedReason, Operator, OperatorLifecycle},
@@ -44,7 +44,7 @@ use std::sync::{
 const MIB: u64 = 1024 * 1024;
 
 struct HandoffSink {
-    queue: Arc<LocalExchanger>,
+    queue: Arc<LocalExchange>,
     original: arrow::array::ArrayRef,
     offers: Arc<AtomicUsize>,
 }
@@ -135,7 +135,7 @@ fn a_deferred_push_preserves_its_input_while_another_edge_advances() {
     let node = runtime.node_memory();
     let manager = runtime.memory_manager();
     let pool = manager.pool_handle().unwrap();
-    let queue = LocalExchanger::new_handoff(1, 1, 1);
+    let queue = LocalExchange::new_handoff(1, 1, 1);
     queue.accept(chunk(0)).unwrap();
     let original = chunk(2);
     let original_array = original.columns()[0].clone();
@@ -161,12 +161,12 @@ fn a_deferred_push_preserves_its_input_while_another_edge_advances() {
     )
     .with_query_memory(Some(binding));
     let exchange =
-        LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
+        LocalExchange::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
     exchange.accept(chunk(1)).unwrap();
     let upstream_accepted = Arc::new(AtomicUsize::new(0));
     let offers = Arc::new(AtomicUsize::new(0));
     let operators: Vec<Box<dyn Operator>> = vec![
-        LocalExchangeSourceFactory::new(1, 1, exchange).create(1, 0),
+        LocalExchangeSourceOperatorFactory::new(1, 1, exchange).create(1, 0),
         Box::new(OtherEdgeStage {
             primed: None,
             accepted: upstream_accepted.clone(),
@@ -181,7 +181,7 @@ fn a_deferred_push_preserves_its_input_while_another_edge_advances() {
             offers: offers.clone(),
         }),
     ];
-    let mut driver = PipelineDriver::new(0, operators, None, Vec::new(), Arc::new(state), None);
+    let mut driver = Driver::new(0, operators, None, Vec::new(), Arc::new(state), None);
 
     assert_eq!(
         driver.process(TURN),

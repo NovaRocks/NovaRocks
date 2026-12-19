@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The Iceberg side of the role-facing typed connector read boundary.
+//! The Iceberg side of the role-facing connector read boundary.
 //!
 //! This module adapts the concrete Iceberg control model in [`crate::typed_read`]
-//! onto the coordinator-side provider read-runtime traits. Role code sees
+//! onto the coordinator-side connector read-runtime traits. Role code sees
 //! opaque SPI handles through `ReadRuntimeAdapter`; concrete Iceberg values
 //! remain in this module and the dedicated codec.
 //!
@@ -51,8 +51,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use novarocks_connector_api::connector::read_stack::adapter::{
-    ProviderReadColumnBinding, ProviderReadFilterApplication, ProviderReadLimitApplication,
-    ProviderReadRuntime, ProviderReadSplitSource, ProviderReadSystemTablePlan,
+    TypedConnectorReadColumnBinding, TypedConnectorReadFilterApplication,
+    TypedConnectorReadLimitApplication, TypedConnectorReadRuntime,
+    TypedConnectorReadSystemTablePlan, TypedConnectorSplitSource,
 };
 use novarocks_connector_api::connector::read_stack::{
     Assignment, ConnectorDeleteConditionOutcome, ConnectorDeleteTargetFacts,
@@ -60,7 +61,7 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorReadAttemptAccessReacquirer, ConnectorReadAttemptAccessSealer,
     ConnectorReadAttemptAccessSource, ConnectorReadAttemptRuntime, ConnectorReadPublicSchema,
     ConnectorReadRequestControl, ConnectorReadRequestControlFactory, ConnectorReadTableHandle,
-    ConnectorSession, ConnectorSplitBatch, ConnectorSplitSource, ConnectorTableHandle as _,
+    ConnectorSession, ConnectorSplitBatch, ConnectorSplitEnumerator, ConnectorTableHandle as _,
     DynamicFilterSnapshot, OrderedAssignments, SchemaTableName, SplitPruningBasis,
     SplitPruningLedger, SystemTableUnitHint,
 };
@@ -70,8 +71,8 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::ConnectorReadChangeWindow;
 use novarocks_connector_types::ConnectorReadRelationVersion;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorPinnedFileSet,
-    ConnectorTableObjectId, ProviderBindingEpoch,
+    ConnectorError, ConnectorErrorKind, ConnectorPinnedFileSet, ConnectorTableObjectId,
+    LocalConnectorBindingEpoch,
 };
 use novarocks_connector_types::{
     ConnectorExpression, ConnectorReadMetadataRequest, ConnectorReadMetadataVersion,
@@ -99,12 +100,13 @@ use crate::typed_read::read_static_facts::iceberg_final_static_facts;
 use crate::typed_read::{
     ALWAYS_BOUND_METADATA_COLUMNS, HiveTransactionHandle, ICEBERG_CHANGE_OP_COLUMN,
     IcebergChangeSplit, IcebergChangeWindowEndpoints, IcebergChangeWindowHandle,
-    IcebergChangeWindowHandleParams, IcebergChangeWindowSplitSource, IcebergColumnHandle,
+    IcebergChangeWindowHandleParams, IcebergChangeWindowSplitEnumerator, IcebergColumnHandle,
     IcebergFileFormat, IcebergMetadataColumn, IcebergPinnedDataFileSet, IcebergPlannedDataFile,
-    IcebergSplit, IcebergSplitSource, IcebergSplitSourceOptions, IcebergSystemTableReference,
-    IcebergTableHandle, IcebergTableHandleParams, ROW_LINEAGE_METADATA_COLUMNS,
-    SystemManifestSplit, SystemManifestSplitSource, SystemRelationSplit, SystemTableScan,
-    TrinoManifestFile, change_op_column_handle, plan_change_window_splits,
+    IcebergSplit, IcebergSplitEnumerator, IcebergSplitEnumeratorOptions,
+    IcebergSystemTableReference, IcebergTableHandle, IcebergTableHandleParams,
+    ROW_LINEAGE_METADATA_COLUMNS, SystemManifestSplit, SystemManifestSplitEnumerator,
+    SystemRelationSplit, SystemTableScan, TrinoManifestFile, change_op_column_handle,
+    plan_change_window_splits,
 };
 #[cfg(test)]
 use novarocks_connector_types::{
@@ -131,7 +133,7 @@ const READER_VISIBLE_TABLE_PROPERTIES: [&str; 4] = [
 
 /// One Iceberg system relation reachable as `<table>$<suffix>`.
 ///
-/// Every relation is assigned through the runtime provider split source.
+/// Every relation is assigned through the runtime connector split source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IcebergSystemRelation {
     Files,
@@ -203,9 +205,9 @@ type PreparedSourceAccesses = Arc<Mutex<Vec<PreparedSourceAccess>>>;
 /// it.
 #[derive(Clone)]
 pub struct IcebergTypedBoundary {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
-    catalog_handle: novarocks_connector_types::CatalogHandle,
+    binding: novarocks_connector_types::ConnectorReadBinding,
+    incarnation: LocalConnectorBindingEpoch,
+
     transaction: HiveTransactionHandle,
     runtime: Arc<IcebergMetadataContext>,
     /// Query-attempt-local control capability. The installed control template
@@ -217,7 +219,7 @@ pub struct IcebergTypedBoundary {
     /// capability process-local while ensuring split enumeration does not
     /// reopen REST metadata after the attempt's credential manifest is sealed.
     request_pinned_physical_tables: Option<RequestPinnedPhysicalTables>,
-    split_source_options: IcebergSplitSourceOptions,
+    split_enumerator_options: IcebergSplitEnumeratorOptions,
     prepared_source_accesses: Option<PreparedSourceAccesses>,
 }
 
@@ -243,21 +245,21 @@ impl IcebergTypedBoundary {
     /// [`crate::metadata::IcebergMetadata`] holds, so both paths
     /// observe one catalog client and one physical-table cache.
     pub fn new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
-        catalog_handle: novarocks_connector_types::CatalogHandle,
+        binding: novarocks_connector_types::ConnectorReadBinding,
+        incarnation: LocalConnectorBindingEpoch,
+
         transaction: HiveTransactionHandle,
         runtime: Arc<IcebergMetadataContext>,
     ) -> Self {
         Self {
-            descriptor,
+            binding,
             incarnation,
-            catalog_handle,
+
             transaction,
             runtime,
             request_context: None,
             request_pinned_physical_tables: None,
-            split_source_options: IcebergSplitSourceOptions::default(),
+            split_enumerator_options: IcebergSplitEnumeratorOptions::default(),
             prepared_source_accesses: None,
         }
     }
@@ -267,14 +269,13 @@ impl IcebergTypedBoundary {
     /// handle, codec payload, or wire value.
     fn for_request(&self, request_context: ConnectorRequestContext) -> Self {
         Self {
-            descriptor: self.descriptor.clone(),
+            binding: self.binding.clone(),
             incarnation: self.incarnation,
-            catalog_handle: self.catalog_handle.clone(),
             transaction: self.transaction,
             runtime: Arc::clone(&self.runtime),
             request_context: Some(request_context),
             request_pinned_physical_tables: Some(Arc::new(Mutex::new(HashMap::new()))),
-            split_source_options: self.split_source_options,
+            split_enumerator_options: self.split_enumerator_options,
             prepared_source_accesses: Some(Arc::new(Mutex::new(Vec::new()))),
         }
     }
@@ -287,14 +288,13 @@ impl IcebergTypedBoundary {
     ) -> Self {
         let tables = Arc::new(Mutex::new(HashMap::from([(name, table)])));
         Self {
-            descriptor: self.descriptor.clone(),
+            binding: self.binding.clone(),
             incarnation: self.incarnation,
-            catalog_handle: self.catalog_handle.clone(),
             transaction: self.transaction,
             runtime: Arc::clone(&self.runtime),
             request_context: Some(request_context),
             request_pinned_physical_tables: Some(tables),
-            split_source_options: self.split_source_options,
+            split_enumerator_options: self.split_enumerator_options,
             prepared_source_accesses: Some(Arc::new(Mutex::new(Vec::new()))),
         }
     }
@@ -319,13 +319,13 @@ impl IcebergTypedBoundary {
         original_source: &'a novarocks_connector_api::connector::ConnectorProcessLocalPayload,
         selector: OriginalTargetSnapshot,
     ) -> Result<(&'a IcebergObservedSourceReadFacts, SchemaRef), ConnectorError> {
-        let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: self.descriptor.instance_id.clone(),
+        let owner = novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: self.binding.catalog_handle().catalog_name().clone(),
             incarnation: self.incarnation,
         };
         original_source.validate_owner(&owner)?;
-        if table.owner() != &owner.instance_id {
-            return Err(invalid("frozen write target belongs to another provider"));
+        if table.owner() != &owner.catalog_name {
+            return Err(invalid("frozen write target belongs to another connector"));
         }
         let payload: crate::metadata::IcebergTablePayload =
             crate::file_reader::execution_payload::decode_payload(
@@ -337,7 +337,7 @@ impl IcebergTypedBoundary {
             | OriginalTargetSnapshot::MutationMatch { .. }
             | OriginalTargetSnapshot::Statement(_) => {
                 original_source
-                    .value::<IcebergObservedSourceReadFacts>(owner.instance_id.as_str())?
+                    .value::<IcebergObservedSourceReadFacts>(owner.catalog_name.as_str())?
             }
             OriginalTargetSnapshot::Current => IcebergObservedSourceReadFacts::current_all(
                 original_source,
@@ -627,20 +627,23 @@ impl IcebergTypedBoundary {
 
     /// Session knobs that change how files are cut, never what they contain.
     #[must_use]
-    pub const fn with_split_source_options(mut self, options: IcebergSplitSourceOptions) -> Self {
-        self.split_source_options = options;
+    pub const fn with_split_enumerator_options(
+        mut self,
+        options: IcebergSplitEnumeratorOptions,
+    ) -> Self {
+        self.split_enumerator_options = options;
         self
     }
 
-    pub const fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-        &self.descriptor
+    pub const fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
 
-    pub const fn incarnation(&self) -> ProviderBindingEpoch {
+    pub const fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
 
-    /// Build the provider-only bridge retained by an exact role installation.
+    /// Build the connector-only bridge retained by an exact role installation.
     /// Roles receive its SPI trait objects, never this adapter or its concrete
     /// Iceberg payload accessors.
     pub fn read_runtime_adapter(
@@ -973,10 +976,10 @@ impl IcebergTypedBoundary {
     }
 
     /// Enumerate one frozen change window as the difference of its endpoints.
-    async fn change_window_split_source(
+    async fn change_window_split_enumerator(
         &self,
         handle: &IcebergChangeWindowHandle,
-    ) -> Result<IcebergChangeWindowSplitSource, ConnectorError> {
+    ) -> Result<IcebergChangeWindowSplitEnumerator, ConnectorError> {
         let physical = self
             .load_pinned_relation_async(handle.schema_table_name())
             .await?;
@@ -994,9 +997,9 @@ impl IcebergTypedBoundary {
                 to_visible: &to_visible,
             },
             &partition_types,
-            self.split_source_options,
+            self.split_enumerator_options,
         )?;
-        Ok(IcebergChangeWindowSplitSource::new(plan))
+        Ok(IcebergChangeWindowSplitEnumerator::new(plan))
     }
 }
 
@@ -1084,9 +1087,9 @@ impl std::fmt::Debug for IcebergTypedBoundary {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("IcebergTypedBoundary")
-            .field("instance_id", &self.descriptor.instance_id)
+            .field("catalog_name", self.binding.catalog_handle().catalog_name())
             .field("runtime", &self.runtime)
-            .field("split_source_options", &self.split_source_options)
+            .field("split_enumerator_options", &self.split_enumerator_options)
             .finish()
     }
 }
@@ -1398,8 +1401,13 @@ impl ConnectorReadAttemptAccessSealer for IcebergAttemptAccessSealer {
             proof.update(digest);
             let retention = context.retain_owned_metadata()?;
             self.boundary.check_request_active()?;
-            let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: self.boundary.descriptor.instance_id.clone(),
+            let owner = novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: self
+                    .boundary
+                    .binding
+                    .catalog_handle()
+                    .catalog_name()
+                    .clone(),
                 incarnation: self.boundary.incarnation,
             };
             let payload = novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
@@ -1446,8 +1454,13 @@ impl ConnectorReadAttemptAccessSealer for IcebergAttemptAccessSealer {
             table.enforced_predicate(),
             table.unenforced_predicate(),
         )?;
-        let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: self.boundary.descriptor.instance_id.clone(),
+        let owner = novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: self
+                .boundary
+                .binding
+                .catalog_handle()
+                .catalog_name()
+                .clone(),
             incarnation: self.boundary.incarnation,
         };
         Ok(
@@ -1497,7 +1510,7 @@ struct AttemptReacquiredTableKey {
     table_changes_metadata: Option<[u8; 32]>,
 }
 
-/// Provider-private, resource-free access facts for one admitted attempt.
+/// Connector-private, resource-free access facts for one admitted attempt.
 ///
 /// Attempt initialization opens sources serially. The original reacquisition
 /// registers its lease once; repeated frozen scans reuse those exact facts.
@@ -1556,7 +1569,7 @@ impl ConnectorReadAttemptAccessReacquirer for IcebergAttemptAccessReacquirer {
             let request = request.request();
             // The enclosing SPI source checks this before dispatching us. Repeat
             // it here because a cache hit must retain the same cancellation and
-            // deadline boundary as a provider reacquisition.
+            // deadline boundary as a connector reacquisition.
             if request.is_cancelled() {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::Cancelled,
@@ -1572,7 +1585,7 @@ impl ConnectorReadAttemptAccessReacquirer for IcebergAttemptAccessReacquirer {
             let cache = request
                 .request_scope_extension_or_insert_with(AttemptReacquiredTableCache::default);
             let key = AttemptReacquiredTableKey {
-                catalog: self.template.catalog_handle.clone(),
+                catalog: self.template.binding.catalog_handle().clone(),
                 table: self.name.clone(),
                 metadata_identity: self.access.access().request_cache_identity(),
                 table_changes_metadata: self.table_changes_metadata,
@@ -1630,31 +1643,26 @@ fn iceberg_request_control(
         boundary,
         adapter: Arc::clone(&adapter),
     });
-    ConnectorReadRequestControl::provider_reacquire_attempt_access(
+    ConnectorReadRequestControl::connector_reacquire_attempt_access(
         Arc::clone(&adapter)
             as Arc<dyn novarocks_connector_api::connector::read_stack::ConnectorReadMetadata>,
-        adapter
-            as Arc<dyn novarocks_connector_api::connector::read_stack::ConnectorReadSplitManager>,
+        adapter as Arc<dyn novarocks_connector_api::connector::read_stack::ConnectorSplitManager>,
         sealer,
     )
 }
 
-/// The provider type family is entirely Iceberg-owned.  The generic SPI
+/// The connector type family is entirely Iceberg-owned.  The generic SPI
 /// adapter stores these values behind opaque handles; it is intentionally the
 /// codec, rather than an FE or BE role, that can recover them again.
-impl ProviderReadRuntime for IcebergTypedBoundary {
+impl TypedConnectorReadRuntime for IcebergTypedBoundary {
     type Table = crate::typed_read::IcebergRuntimeRelation;
     type Execution = crate::typed_read::runtime::IcebergReadExecution;
     type Column = IcebergColumnHandle;
     type Transaction = HiveTransactionHandle;
     type Split = crate::typed_read::IcebergReadSplit;
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
-        &self.catalog_handle
+    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
 
     fn transaction(&self) -> Self::Transaction {
@@ -1708,7 +1716,7 @@ pub struct IcebergPreparedRelation {
         novarocks_connector_api::connector::read_stack::ConnectorReadRelationPreparationRequest,
 }
 
-impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetadata
+impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadMetadata
     for IcebergTypedBoundary
 {
     type PreparedSourceRead = Arc<IcebergPreparedSourceRead>;
@@ -1717,18 +1725,18 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         &'a self,
         _session: &'a ConnectorSession,
         request: &'a ConnectorReadSourcePreparationRequest,
-        cpu: &'a Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        cpu: &'a Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
         original: &'a novarocks_connector_api::connector::ConnectorOriginalResultScope,
         owner: &'a mut Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
     ) -> futures::future::BoxFuture<
         'a,
         Result<
-            novarocks_connector_api::connector::read_stack::adapter::ProviderPreparedSourceRead<
+            novarocks_connector_api::connector::read_stack::adapter::TypedConnectorPreparedSourceRead<
                 Self::PreparedSourceRead,
             >,
             ConnectorError,
         >,
-    > {
+    >{
         Box::pin(async move {
             let context = self
                 .request_context
@@ -1739,13 +1747,13 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
                 return Err(invalid("source preparation owner slot is occupied"));
             }
             let source = crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal::prepared_source(
-                self.descriptor.clone(), self.incarnation, self.catalog_handle.clone(),
+                self.binding.clone(), self.incarnation,
                 Arc::clone(&self.runtime), request.clone(), context.clone(), original.clone(),
             );
             *owner = Some(
                 novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
-                    novarocks_connector_types::ConnectorProviderBindingKey {
-                        instance_id: self.descriptor.instance_id.clone(),
+                    novarocks_connector_types::LocalConnectorBindingKey {
+                        catalog_name: self.binding.catalog_handle().catalog_name().clone(),
                         incarnation: self.incarnation,
                     },
                     Arc::clone(&source),
@@ -1763,12 +1771,12 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         source: &Self::PreparedSourceRead,
         projection: ConnectorReadSourceProjection,
     ) -> Result<Self::Table, ConnectorError> {
-        let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: self.descriptor.instance_id.clone(),
+        let owner = novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: self.binding.catalog_handle().catalog_name().clone(),
             incarnation: self.incarnation,
         };
         if source.owner != owner
-            || source.catalog != self.catalog_handle
+            || &source.catalog != self.binding.catalog_handle()
             || request.name() != source.request.name()
             || request.object_id() != source.request.object_id()
             || request.selection() != source.request.selection()
@@ -1784,13 +1792,17 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         request.observed_source_facts().validate_owner(&owner)?;
         let supplied = request
             .observed_source_facts()
-            .value::<IcebergObservedSourceReadFacts>(self.descriptor.instance_id.as_str())?;
+            .value::<IcebergObservedSourceReadFacts>(
+                self.binding.catalog_handle().catalog_name().as_str(),
+            )?;
         if supplied.access.request_cache_identity() != source.access.request_cache_identity()
             || supplied.snapshots
                 != source
                     .request
                     .observed_source_facts()
-                    .value::<IcebergObservedSourceReadFacts>(self.descriptor.instance_id.as_str())?
+                    .value::<IcebergObservedSourceReadFacts>(
+                        self.binding.catalog_handle().catalog_name().as_str(),
+                    )?
                     .snapshots
         {
             return Err(invalid(
@@ -2143,12 +2155,12 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         prepared: Self::PreparedRelation,
     ) -> Result<
         Option<
-            novarocks_connector_api::connector::read_stack::adapter::ProviderReadOpenedRelation<
+            novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadOpenedRelation<
                 Self::Table,
             >,
         >,
         ConnectorError,
-    > {
+    >{
         use novarocks_connector_api::connector::read_stack::{
             ConnectorReadRelationPreparationKind as K, ConnectorReadRelationPurpose,
         };
@@ -2379,7 +2391,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
             },
         )?;
                 return Ok(Some(
-                    novarocks_connector_api::connector::read_stack::adapter::ProviderReadOpenedRelation::new(
+                    novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadOpenedRelation::new(
                         crate::typed_read::IcebergRuntimeRelation::SystemTable(
                             SystemTableScan::from_metadata(reference, metadata)?,
                         ),
@@ -2389,7 +2401,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
             }
         };
         Ok(table.map(|table| {
-            novarocks_connector_api::connector::read_stack::adapter::ProviderReadOpenedRelation::new(
+            novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadOpenedRelation::new(
                 table, None,
             )
         }))
@@ -2538,7 +2550,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         &self,
         _session: &ConnectorSession,
         table: &crate::typed_read::IcebergRuntimeRelation,
-    ) -> Result<Vec<ProviderReadColumnBinding<IcebergColumnHandle>>, ConnectorError> {
+    ) -> Result<Vec<TypedConnectorReadColumnBinding<IcebergColumnHandle>>, ConnectorError> {
         let columns: Vec<(String, IcebergColumnHandle, bool)> = match table {
             crate::typed_read::IcebergRuntimeRelation::ChangeWindow(handle) => {
                 let mut columns = Vec::with_capacity(handle.columns().len() + 1);
@@ -2644,7 +2656,9 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         };
         Ok(columns
             .into_iter()
-            .map(|(name, column, hidden)| ProviderReadColumnBinding::new(name, column, hidden))
+            .map(|(name, column, hidden)| {
+                TypedConnectorReadColumnBinding::new(name, column, hidden)
+            })
             .collect())
     }
 
@@ -2666,7 +2680,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         >,
     ) -> Result<
         ConnectorReadPublicSchema,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         match table {
             crate::typed_read::IcebergRuntimeRelation::SystemTable(scan) => {
@@ -2687,8 +2701,10 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         _session: &ConnectorSession,
         table: &crate::typed_read::IcebergRuntimeRelation,
         constraint: &Constraint<IcebergColumnHandle>,
-    ) -> Result<Option<ProviderReadFilterApplication<Self::Table, Self::Column>>, ConnectorError>
-    {
+    ) -> Result<
+        Option<TypedConnectorReadFilterApplication<Self::Table, Self::Column>>,
+        ConnectorError,
+    > {
         let crate::typed_read::IcebergRuntimeRelation::Table(handle) = table else {
             return Ok(None);
         };
@@ -2707,7 +2723,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
                 .unwrap_or_else(ConnectorExpression::constant_true),
             constraint.assignments().clone(),
         )?;
-        Ok(Some(ProviderReadFilterApplication::new(
+        Ok(Some(TypedConnectorReadFilterApplication::new(
             crate::typed_read::IcebergRuntimeRelation::Table(applied.into_handle()),
             remaining_constraint,
             remaining_expression,
@@ -2738,7 +2754,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         _session: &ConnectorSession,
         table: &crate::typed_read::IcebergRuntimeRelation,
         limit: u64,
-    ) -> Result<Option<ProviderReadLimitApplication<Self::Table>>, ConnectorError> {
+    ) -> Result<Option<TypedConnectorReadLimitApplication<Self::Table>>, ConnectorError> {
         let crate::typed_read::IcebergRuntimeRelation::Table(handle) = table else {
             return Ok(None);
         };
@@ -2750,7 +2766,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
             return Ok(None);
         }
         let guaranteed = applied.limit_guaranteed();
-        Ok(Some(ProviderReadLimitApplication::new(
+        Ok(Some(TypedConnectorReadLimitApplication::new(
             crate::typed_read::IcebergRuntimeRelation::Table(applied.into_handle()),
             guaranteed,
         )))
@@ -2760,7 +2776,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         &self,
         _session: &ConnectorSession,
         name: &SchemaTableName,
-    ) -> Result<Option<ProviderReadSystemTablePlan<Self::Table>>, ConnectorError> {
+    ) -> Result<Option<TypedConnectorReadSystemTablePlan<Self::Table>>, ConnectorError> {
         let Some((base_table, relation)) = system_relation_of(name.table_name()) else {
             return Ok(None);
         };
@@ -2788,7 +2804,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
                 snapshot_id: metadata.current_snapshot_id(),
             },
         )?;
-        Ok(Some(ProviderReadSystemTablePlan::new(
+        Ok(Some(TypedConnectorReadSystemTablePlan::new(
             crate::typed_read::IcebergRuntimeRelation::SystemTable(SystemTableScan::from_metadata(
                 reference, metadata,
             )?),
@@ -2801,7 +2817,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         session: &ConnectorSession,
         name: &SchemaTableName,
         request: &ConnectorReadMetadataRequest,
-    ) -> Result<Option<ProviderReadSystemTablePlan<Self::Table>>, ConnectorError> {
+    ) -> Result<Option<TypedConnectorReadSystemTablePlan<Self::Table>>, ConnectorError> {
         let Some((_, relation)) = system_relation_of(name.table_name()) else {
             return Ok(None);
         };
@@ -2849,11 +2865,11 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
 /// Only an exact successful None predicate proves emptiness; neither a policy
 /// label nor an unavailable observation is a substitute for that proof.
 fn known_empty_prepared_table_source(
-    request: &novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitOpenRequest<
+    request: &novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitOpenRequest<
         IcebergTypedBoundary,
     >,
-    options: IcebergSplitSourceOptions,
-) -> Result<Option<Box<dyn ProviderReadSplitSource<IcebergTypedBoundary>>>, ConnectorError> {
+    options: IcebergSplitEnumeratorOptions,
+) -> Result<Option<Box<dyn TypedConnectorSplitSource<IcebergTypedBoundary>>>, ConnectorError> {
     let crate::typed_read::IcebergRuntimeRelation::Table(handle) = request.table.as_ref() else {
         return Ok(None);
     };
@@ -2895,7 +2911,7 @@ fn known_empty_prepared_table_source(
         pruning.mark_unenumerated_unsatisfiable();
     }
     Ok(Some(Box::new(
-        IcebergRuntimeSplitSource::new(IcebergSplitSource::with_pruning(
+        IcebergRuntimeSplitSource::new(IcebergSplitEnumerator::with_pruning(
             &enumeration,
             Vec::new(),
             options,
@@ -2906,19 +2922,19 @@ fn known_empty_prepared_table_source(
     )))
 }
 
-impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitManager
+impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitManager
     for IcebergTypedBoundary
 {
     fn begin_get_splits(
         self: Arc<Self>,
-        request: novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitOpenRequest<Self>,
+        request: novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitOpenRequest<Self>,
         original_owner: &mut Option<
             novarocks_connector_api::connector::ConnectorProcessLocalPayload,
         >,
     ) -> Result<
         futures::future::BoxFuture<
             'static,
-            Result<Box<dyn ProviderReadSplitSource<Self>>, ConnectorError>,
+            Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError>,
         >,
         ConnectorError,
     > {
@@ -2950,12 +2966,12 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitM
                         frozen.table,
                         &handle,
                         context,
-                        self.split_source_options,
+                        self.split_enumerator_options,
                         preparation,
                         self.as_ref(),
                     )
                     .await?;
-                Ok(Box::new(source) as Box<dyn ProviderReadSplitSource<Self>>)
+                Ok(Box::new(source) as Box<dyn TypedConnectorSplitSource<Self>>)
             }));
         }
         if request.enumeration_coverage
@@ -3004,11 +3020,13 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitM
             // fresh loader, CPU job, Source owner or retention guard is created.
             return Ok(Box::pin(async move {
                 Ok(Box::new(IcebergRuntimeSplitSource::new(
-                    IcebergChangeWindowSplitSource::new(plan),
-                )) as Box<dyn ProviderReadSplitSource<Self>>)
+                    IcebergChangeWindowSplitEnumerator::new(plan),
+                ))
+                    as Box<dyn TypedConnectorSplitSource<Self>>)
             }));
         }
-        if let Some(empty) = known_empty_prepared_table_source(&request, self.split_source_options)?
+        if let Some(empty) =
+            known_empty_prepared_table_source(&request, self.split_enumerator_options)?
         {
             return Ok(Box::pin(async move { Ok(empty) }));
         }
@@ -3017,8 +3035,8 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitM
         )?;
         *original_owner = Some(
             novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
-                novarocks_connector_types::ConnectorProviderBindingKey {
-                    instance_id: self.descriptor.instance_id.clone(),
+                novarocks_connector_types::LocalConnectorBindingKey {
+                    catalog_name: self.binding.catalog_handle().catalog_name().clone(),
                     incarnation: self.incarnation,
                 },
                 Arc::clone(&source),
@@ -3039,7 +3057,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitM
         constraint: &'a Constraint<IcebergColumnHandle>,
     ) -> futures::future::BoxFuture<
         'a,
-        Result<Box<dyn ProviderReadSplitSource<Self>>, ConnectorError>,
+        Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError>,
     > {
         Box::pin(self.open_runtime_splits(
             table,
@@ -3065,15 +3083,15 @@ impl IcebergTypedBoundary {
         dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
         constraint: &Constraint<IcebergColumnHandle>,
         enumeration_coverage: bool,
-    ) -> Result<Box<dyn ProviderReadSplitSource<Self>>, ConnectorError> {
+    ) -> Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError> {
         if self.prepared_source_access(table)?.is_some() {
             return Err(invalid(
                 "prepared source must open through its original closed split source",
             ));
         }
-        let result: Result<Box<dyn ProviderReadSplitSource<Self>>, ConnectorError> = match table {
+        let result: Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError> = match table {
             crate::typed_read::IcebergRuntimeRelation::ChangeWindow(handle) => Ok(Box::new(
-                IcebergRuntimeSplitSource::new(self.change_window_split_source(handle).await?),
+                IcebergRuntimeSplitSource::new(self.change_window_split_enumerator(handle).await?),
             )),
             crate::typed_read::IcebergRuntimeRelation::SystemTable(scan) => {
                 self.system_relation_runtime_split_source(scan).await
@@ -3106,10 +3124,10 @@ impl IcebergTypedBoundary {
                     std::time::Duration::default()
                 };
                 Ok(Box::new(
-                    IcebergRuntimeSplitSource::new(IcebergSplitSource::with_pruning(
+                    IcebergRuntimeSplitSource::new(IcebergSplitEnumerator::with_pruning(
                         &enumeration_handle,
                         planned.files,
-                        self.split_source_options,
+                        self.split_enumerator_options,
                         planned.pruning,
                         enumeration_coverage,
                     )?)
@@ -3128,7 +3146,7 @@ impl IcebergTypedBoundary {
 
     pub(crate) fn plan_prepared_source_endpoint(
         &self,
-        request: &novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitOpenRequest<Self>,
+        request: &novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitOpenRequest<Self>,
         domain: &Arc<crate::delete_semantics::ReadDomain>,
         snapshot: crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot,
     ) -> Result<crate::catalog_control::statistics::scoped_cpu::scoped_prepared_split::PreparedSplitEndpoint, ConnectorError>{
@@ -3172,10 +3190,10 @@ impl IcebergTypedBoundary {
 
     pub(crate) fn finish_prepared_source_splits(
         &self,
-        request: novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitOpenRequest<Self>,
+        request: novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitOpenRequest<Self>,
         from: Option<crate::catalog_control::statistics::scoped_cpu::scoped_prepared_split::PreparedSplitEndpoint>,
         selected: crate::catalog_control::statistics::scoped_cpu::scoped_prepared_split::PreparedSplitEndpoint,
-    ) -> Result<Box<dyn ProviderReadSplitSource<Self>>, ConnectorError> {
+    ) -> Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError> {
         use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_split::PreparedSplitEndpoint;
         self.check_request_active()?;
         let PreparedSplitEndpoint {
@@ -3197,10 +3215,10 @@ impl IcebergTypedBoundary {
                         to_visible: &files,
                     },
                     &change_window_partition_types(handle.to_read_domain())?,
-                    self.split_source_options,
+                    self.split_enumerator_options,
                 )?;
                 Ok(Box::new(
-                    IcebergRuntimeSplitSource::new(IcebergChangeWindowSplitSource::new(plan))
+                    IcebergRuntimeSplitSource::new(IcebergChangeWindowSplitEnumerator::new(plan))
                         .with_source_retention([Some(from_retention), Some(retention)]),
                 ))
             }
@@ -3221,10 +3239,10 @@ impl IcebergTypedBoundary {
                     std::time::Duration::from_secs(1)
                 };
                 Ok(Box::new(
-                    IcebergRuntimeSplitSource::new(IcebergSplitSource::with_pruning(
+                    IcebergRuntimeSplitSource::new(IcebergSplitEnumerator::with_pruning(
                         &enumeration_handle,
                         files,
-                        self.split_source_options,
+                        self.split_enumerator_options,
                         pruning,
                         request.enumeration_coverage || handle.is_mv_content_target(),
                     )?)
@@ -3318,7 +3336,7 @@ impl IcebergTypedBoundary {
         dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
         frozen_predicate: Option<&TupleDomain<IcebergColumnHandle>>,
     ) -> Result<PlannedReadFileSet, ConnectorError> {
-        use crate::typed_read::split_source::record_pruned_data_file;
+        use crate::typed_read::split_enumerator::record_pruned_data_file;
         let mut pruning = SplitPruningLedger::default();
         let schema = handle.parse_table_schema()?;
         let pinned = handle.pinned_data_files();
@@ -3476,9 +3494,9 @@ impl<S> IcebergRuntimeSplitSource<S> {
     }
 }
 
-impl<S> ProviderReadSplitSource<IcebergTypedBoundary> for IcebergRuntimeSplitSource<S>
+impl<S> TypedConnectorSplitSource<IcebergTypedBoundary> for IcebergRuntimeSplitSource<S>
 where
-    S: ConnectorSplitSource<Column = IcebergColumnHandle> + Send,
+    S: ConnectorSplitEnumerator<Column = IcebergColumnHandle> + Send,
     S::Split: IntoIcebergRuntimeSplit,
 {
     fn profile_snapshot(
@@ -3541,7 +3559,7 @@ struct RuntimeSystemRelationSource {
     closed: bool,
 }
 
-impl ProviderReadSplitSource<IcebergTypedBoundary> for RuntimeSystemRelationSource {
+impl TypedConnectorSplitSource<IcebergTypedBoundary> for RuntimeSystemRelationSource {
     fn next_batch(
         &mut self,
         max_size: usize,
@@ -3581,7 +3599,7 @@ impl IcebergTypedBoundary {
     async fn system_relation_runtime_split_source(
         &self,
         scan: &SystemTableScan,
-    ) -> Result<Box<dyn ProviderReadSplitSource<Self>>, ConnectorError> {
+    ) -> Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError> {
         let reference = scan.reference();
         if reference.system_table_type().unit_hint() == SystemTableUnitHint::SingleUnit {
             return Ok(Box::new(RuntimeSystemRelationSource {
@@ -3596,7 +3614,7 @@ impl IcebergTypedBoundary {
             }));
         }
         let manifests = self.pinned_snapshot_manifests(reference).await?;
-        let source = SystemManifestSplitSource::try_new(scan, manifests)?;
+        let source = SystemManifestSplitEnumerator::try_new(scan, manifests)?;
         Ok(Box::new(IcebergRuntimeSplitSource::new(source)))
     }
 }
@@ -3605,7 +3623,7 @@ impl IcebergTypedBoundary {
 // ---------------------------------------------------------------------------
 
 /// Validate the persisted target identity and ordered partition contract
-/// against one provider metadata generation before any file can be excluded.
+/// against one connector metadata generation before any file can be excluded.
 pub(crate) fn validate_mv_target_partition_selection(
     metadata: &TableMetadata,
     selection: &ConnectorMvTargetPartitionSelection,
@@ -5127,9 +5145,7 @@ mod public_read_schema_tests {
 
     use novarocks_connector_api::connector::read_stack::ConnectorReadMetadata;
     use novarocks_connector_api::connector::read_stack::adapter::ReadRuntimeAdapter;
-    use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
     use super::*;
@@ -5154,7 +5170,7 @@ mod public_read_schema_tests {
         columns: &[IcebergColumnHandle],
     ) -> Result<
         ConnectorReadPublicSchema,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         let columns: Vec<_> = columns.iter().collect();
         with_creation(|creation| {
@@ -5186,14 +5202,13 @@ mod public_read_schema_tests {
             )
             .expect("metadata context"),
         );
-        let catalog_id = ConnectorInstanceId::parse("ice").expect("catalog ID");
+        let catalog_id = CatalogName::parse("ice").expect("catalog ID");
         Arc::new(IcebergTypedBoundary::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse(crate::PROVIDER_ID).expect("provider ID"),
-                instance_id: catalog_id.clone(),
-            },
-            novarocks_connector_types::testkit::provider_binding_epoch(),
-            CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
+            novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
+                ConnectorName::parse(crate::CONNECTOR_NAME).expect("connector name"),
+            ),
+            novarocks_connector_types::testkit::local_connector_binding_epoch(),
             HiveTransactionHandle::new(true, [2; 16]),
             metadata_context,
         ))
@@ -5206,9 +5221,9 @@ mod public_read_schema_tests {
     }
 
     /// What the installed metadata publishes through the type-erased boundary
-    /// is exactly the provider author's schema for the same frozen read.
+    /// is exactly the connector author's schema for the same frozen read.
     #[test]
-    fn installed_read_metadata_publishes_the_provider_authored_schema() {
+    fn installed_read_metadata_publishes_the_connector_authored_schema() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let adapter = installed_adapter(&runtime, &warehouse);
@@ -5216,7 +5231,7 @@ mod public_read_schema_tests {
         let schema = handle.parse_table_schema().expect("schema");
         let columns = vec![IcebergColumnHandle::base_column_of(&schema, 1).expect("id"); 2];
         let relation = crate::typed_read::IcebergRuntimeRelation::Table(handle);
-        let expected = public_read_schema(&relation, &columns).expect("provider schema");
+        let expected = public_read_schema(&relation, &columns).expect("connector schema");
 
         let table = adapter.wrap_table(relation);
         let columns = columns
@@ -5248,7 +5263,7 @@ mod public_read_schema_tests {
 
     /// A hidden metadata column is planned with the field the table metadata
     /// states to SQL, and its frozen read publishes the field of the handle
-    /// the read binding mints. Both are this provider's statement about the
+    /// the read binding mints. Both are this connector's statement about the
     /// same column, and the package law compares them exactly: logical type,
     /// NULL contract and Arrow data type.
     #[test]
@@ -5315,7 +5330,7 @@ mod public_read_schema_tests {
         })
         .expect_err("a merge relation has no public read schema");
         assert!(
-            matches!(error,novarocks_connector_types::PureProviderCompileError::Provider(cause) if cause.kind()==ConnectorErrorKind::Unsupported)
+            matches!(error,novarocks_connector_types::PureConnectorCompileError::Connector(cause) if cause.kind()==ConnectorErrorKind::Unsupported)
         );
     }
 }
@@ -5328,7 +5343,7 @@ mod attempt_access_tests {
     use std::time::{Duration, Instant};
 
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorName,
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
@@ -5402,7 +5417,7 @@ mod attempt_access_tests {
 
     #[test]
     fn mv_target_refs_observation_stays_request_local_and_historical_reads_use_all() {
-        use novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetadata;
+        use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadMetadata;
         let executor = tokio::runtime::Runtime::new().unwrap();
         let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let configuration = crate::catalog_config::parse_catalog_configuration(
@@ -5422,7 +5437,7 @@ mod attempt_access_tests {
             crate::resources::IcebergMetadataResources::new(binding, executor.handle().clone()),
         )
         .unwrap();
-        let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
+        let incarnation = novarocks_connector_types::testkit::local_connector_binding_epoch();
         let table = executor.block_on(
             crate::catalog::admission_test_support::create_static_fixture_table(
                 &original,
@@ -5454,14 +5469,13 @@ mod attempt_access_tests {
             original.resources().clone(),
             owner,
         ));
-        let catalog_id = ConnectorInstanceId::parse("ice").unwrap();
+        let catalog_id = CatalogName::parse("ice").unwrap();
         let template = IcebergTypedBoundary::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: catalog_id.clone(),
-            },
+            novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
+                ConnectorName::parse("iceberg").unwrap(),
+            ),
             incarnation,
-            CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
             HiveTransactionHandle::new(true, [2; 16]),
             context.clone(),
         );
@@ -5689,14 +5703,13 @@ mod attempt_access_tests {
             )
             .expect("metadata context"),
         );
-        let catalog_id = ConnectorInstanceId::parse("ice").expect("catalog ID");
+        let catalog_id = CatalogName::parse("ice").expect("catalog ID");
         let template = IcebergTypedBoundary::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").expect("provider ID"),
-                instance_id: catalog_id.clone(),
-            },
-            novarocks_connector_types::testkit::provider_binding_epoch(),
-            CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
+            novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
+                ConnectorName::parse("iceberg").expect("connector name"),
+            ),
+            novarocks_connector_types::testkit::local_connector_binding_epoch(),
             HiveTransactionHandle::new(true, [2; 16]),
             Arc::clone(&metadata_context),
         );
@@ -5733,7 +5746,7 @@ mod attempt_access_tests {
         let cache =
             attempt.request_scope_extension_or_insert_with(AttemptReacquiredTableCache::default);
         let key = AttemptReacquiredTableKey {
-            catalog: template.catalog_handle.clone(),
+            catalog: template.binding.catalog_handle().clone(),
             table: name.clone(),
             metadata_identity: access.request_cache_identity(),
             table_changes_metadata: None,
@@ -6281,14 +6294,14 @@ mod prepared_source_relation_tests {
             )
             .unwrap(),
         );
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse(crate::PROVIDER_ID)
+        let descriptor = novarocks_connector_types::CatalogConnectorBinding {
+            connector_name: novarocks_connector_types::ConnectorName::parse(crate::CONNECTOR_NAME)
                 .unwrap(),
-            instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap(),
+            catalog_name: novarocks_connector_types::CatalogName::parse("ice").unwrap(),
         };
-        let incarnation = ProviderBindingEpoch::from_bytes([0x67; 16]);
+        let incarnation = LocalConnectorBindingEpoch::from_bytes([0x67; 16]);
         let catalog = CatalogHandle::new(
-            descriptor.instance_id.clone(),
+            descriptor.catalog_name.clone(),
             novarocks_connector_types::CatalogVersion::from_bytes([0x45; 32]),
         );
         let context = ConnectorRequestContext::try_new(
@@ -6327,7 +6340,7 @@ mod prepared_source_relation_tests {
                     incarnation,
                     request: novarocks_connector_api::connector::ConnectorTableRequest {
                         table: novarocks_connector_types::ConnectorTableIdentity {
-                            instance_id: descriptor.instance_id.clone(),
+                            catalog_name: descriptor.catalog_name.clone(),
                             namespace: "db".into(),
                             table: "t".into(),
                         },
@@ -6352,7 +6365,7 @@ mod prepared_source_relation_tests {
         .unwrap();
         let revision = |id| {
             ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                descriptor.provider_id.clone(),
+                descriptor.connector_name.clone(),
                 &object,
                 Some(id),
             )
@@ -6380,8 +6393,8 @@ mod prepared_source_relation_tests {
         )
         .unwrap();
         let source = Arc::new(IcebergPreparedSourceRead {
-            owner: novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            owner: novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             catalog: catalog.clone(),
@@ -6393,9 +6406,11 @@ mod prepared_source_relation_tests {
         });
         let boundary = Arc::new(
             IcebergTypedBoundary::new(
-                descriptor,
+                novarocks_connector_types::ConnectorReadBinding::new(
+                    catalog,
+                    descriptor.connector_name,
+                ),
                 incarnation,
-                catalog,
                 HiveTransactionHandle::new(true, [0x72; 16]),
                 runtime,
             )
@@ -6424,7 +6439,7 @@ mod prepared_source_relation_tests {
 
     #[test]
     fn write_target_relation_uses_original_metadata_and_keeps_an_empty_head() {
-        use novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetadata;
+        use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadMetadata;
         use novarocks_connector_api::connector::read_stack::{
             ConnectorReadRelationPreparationKind as K, ConnectorReadRelationPreparationRequest as R,
         };
@@ -6506,14 +6521,14 @@ mod prepared_source_relation_tests {
             let rewritten =
                 adapter.wrap_table(crate::typed_read::IcebergRuntimeRelation::Table(optimized));
             let fact = request_control.rewritten_target_fact(&rewritten).unwrap();
-            let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: boundary.descriptor.instance_id.clone(),
+            let owner = novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: boundary.binding.catalog_handle().catalog_name().clone(),
                 incarnation: boundary.incarnation,
             };
             fact.validate_owner(&owner).unwrap();
             assert_eq!(
                 fact.value::<crate::commit::conflict_scope::IcebergRewrittenTargetFact>(
-                    owner.instance_id(),
+                    owner.catalog_name(),
                 )
                 .unwrap()
                 .binding,
@@ -6600,7 +6615,7 @@ mod prepared_source_relation_tests {
 
     #[test]
     fn statement_snapshot_scan_consumes_the_held_observation() {
-        use novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetadata;
+        use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadMetadata;
         use novarocks_connector_api::connector::read_stack::{
             ConnectorReadOriginalTableObservation, ConnectorReadRelationPreparationKind as K,
             ConnectorReadRelationPreparationRequest as R, ConnectorReadRelationPurpose,
@@ -6698,7 +6713,7 @@ mod prepared_source_relation_tests {
         use crate::iceberg::spec::{SnapshotReference, SnapshotRetention};
         use crate::typed_read::IcebergRuntimeRelation;
         use arrow::datatypes::DataType;
-        use novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetadata;
+        use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadMetadata;
         use novarocks_connector_api::connector::read_stack::{
             ConnectorReadOriginalTableObservation, ConnectorReadRelationPreparationKind as K,
             ConnectorReadRelationPreparationRequest as R, ConnectorReadRelationPurpose,
@@ -6894,7 +6909,7 @@ mod prepared_source_relation_tests {
     #[test]
     fn same_name_unknown_domain_and_window_cannot_fall_back_to_original_split_opening() {
         use novarocks_connector_api::connector::read_stack::adapter::{
-            ProviderReadSplitManager, ProviderReadSplitOpenRequest,
+            TypedConnectorSplitManager, TypedConnectorSplitOpenRequest,
         };
         let (_executor, _warehouse, boundary, source) = inventory_fixture();
         install_inventory(&boundary, &source);
@@ -6919,7 +6934,7 @@ mod prepared_source_relation_tests {
             let mut owner = None;
             // Synchronous refusal cannot yield a foreign F or install/take Source.
             let result = Arc::clone(&boundary).begin_get_splits(
-                ProviderReadSplitOpenRequest {
+                TypedConnectorSplitOpenRequest {
                     enumeration_coverage: false,
                     session: ConnectorSession::try_new(
                         "q",
@@ -7252,7 +7267,7 @@ mod prepared_source_relation_tests {
     #[test]
     fn metadata_only_delta_rejects_another_exact_window_before_empty_opening() {
         use novarocks_connector_api::connector::read_stack::adapter::{
-            ProviderReadSplitManager, ProviderReadSplitOpenRequest,
+            TypedConnectorSplitManager, TypedConnectorSplitOpenRequest,
         };
         let (_executor, _warehouse, boundary, mut source) = inventory_fixture();
         let metadata = source.access.metadata().clone();
@@ -7281,7 +7296,7 @@ mod prepared_source_relation_tests {
         );
         let mut owner = None;
         let result = Arc::clone(&boundary).begin_get_splits(
-            ProviderReadSplitOpenRequest {
+            TypedConnectorSplitOpenRequest {
                 enumeration_coverage: false,
                 session: ConnectorSession::try_new(
                     "q",
@@ -7329,7 +7344,7 @@ mod manifest_scan_pruning_tests {
         pruning_predicate, scan_pruning_table,
     };
     use novarocks_connector_api::connector::read_stack::adapter::{
-        ProviderReadSplitManager, ProviderReadSplitOpenRequest,
+        TypedConnectorSplitManager, TypedConnectorSplitOpenRequest,
     };
     use novarocks_connector_api::connector::read_stack::{DynamicFilterSnapshot, SplitEnumeration};
 
@@ -7366,7 +7381,7 @@ mod manifest_scan_pruning_tests {
             let mut owner = None;
             let future = Arc::clone(&boundary)
                 .begin_get_splits(
-                    ProviderReadSplitOpenRequest {
+                    TypedConnectorSplitOpenRequest {
                         session: session.clone(),
                         table: Arc::new(crate::typed_read::IcebergRuntimeRelation::Table(
                             handle.clone(),
@@ -7421,12 +7436,12 @@ mod manifest_scan_pruning_tests {
 #[cfg(test)]
 mod known_empty_prepared_source_tests {
     use super::*;
-    use novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitOpenRequest;
+    use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitOpenRequest;
 
     fn request(
         summary: TupleDomain<IcebergColumnHandle>,
-    ) -> ProviderReadSplitOpenRequest<IcebergTypedBoundary> {
-        ProviderReadSplitOpenRequest {
+    ) -> TypedConnectorSplitOpenRequest<IcebergTypedBoundary> {
+        TypedConnectorSplitOpenRequest {
             enumeration_coverage: false,
             session: ConnectorSession::try_new(
                 "q",
@@ -7449,7 +7464,7 @@ mod known_empty_prepared_source_tests {
     fn exact_none_uses_empty_source_but_nonempty_still_requires_the_original_open() {
         let request = request(TupleDomain::none());
         let mut source =
-            known_empty_prepared_table_source(&request, IcebergSplitSourceOptions::default())
+            known_empty_prepared_table_source(&request, IcebergSplitEnumeratorOptions::default())
                 .unwrap()
                 .expect("exact None has no read");
         let batch = source
@@ -7461,7 +7476,7 @@ mod known_empty_prepared_source_tests {
         assert!(
             known_empty_prepared_table_source(
                 &self::request(TupleDomain::all()),
-                IcebergSplitSourceOptions::default()
+                IcebergSplitEnumeratorOptions::default()
             )
             .unwrap()
             .is_none()
@@ -7473,7 +7488,7 @@ mod known_empty_prepared_source_tests {
 
         let mut request = request(TupleDomain::none());
         let mut source =
-            known_empty_prepared_table_source(&request, IcebergSplitSourceOptions::default())
+            known_empty_prepared_table_source(&request, IcebergSplitEnumeratorOptions::default())
                 .unwrap()
                 .expect("ordinary exact None keeps its short path");
         let (_, enumeration) = source
@@ -7490,7 +7505,7 @@ mod known_empty_prepared_source_tests {
         );
         request.enumeration_coverage = true;
         assert!(
-            known_empty_prepared_table_source(&request, IcebergSplitSourceOptions::default())
+            known_empty_prepared_table_source(&request, IcebergSplitEnumeratorOptions::default())
                 .unwrap()
                 .is_none(),
             "the complete-cover request keeps its original file inventory"
@@ -7509,7 +7524,7 @@ mod known_empty_prepared_source_tests {
         let assignment = Assignment::try_new("same", column, ConnectorValueType::BigInt).unwrap();
         request.columns = vec![assignment.clone(), assignment];
         let Err(error) =
-            known_empty_prepared_table_source(&request, IcebergSplitSourceOptions::default())
+            known_empty_prepared_table_source(&request, IcebergSplitEnumeratorOptions::default())
         else {
             panic!("known-empty read skipped original projection validation");
         };

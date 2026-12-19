@@ -194,8 +194,8 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
     use novarocks_connector_types::ConnectorDocumentFormat;
     use novarocks_connector_types::ConnectorStorageTableIdentifier;
     use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderBindingKey,
-        ProviderBindingEpoch,
+        CatalogName, ConnectorMutationOperationId, LocalConnectorBindingEpoch,
+        LocalConnectorBindingKey,
     };
 
     let artifacts = RewriteArtifacts::new();
@@ -465,9 +465,9 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
         1
     );
 
-    let owner = ConnectorProviderBindingKey {
-        instance_id: ConnectorInstanceId::parse("rewrite-test").unwrap(),
-        incarnation: ProviderBindingEpoch::from_bytes([3; 16]),
+    let owner = LocalConnectorBindingKey {
+        catalog_name: CatalogName::parse("rewrite-test").unwrap(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([3; 16]),
     };
     let view = ViewVersionConfirmation::capture(
         owner.clone(),

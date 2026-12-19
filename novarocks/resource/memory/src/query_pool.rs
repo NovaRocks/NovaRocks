@@ -222,7 +222,7 @@ impl LocalMemoryManager {
 
 impl WorkerMemory {
     fn effective_query_limit(&self, requested_bytes: Option<u64>) -> u64 {
-        let admin = self.layout.node_query_limit_bytes().get();
+        let admin = self.layout.query_memory_limit_per_node_bytes().get();
         requested_bytes.map_or(admin, |requested| requested.min(admin))
     }
 }

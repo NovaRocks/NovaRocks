@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-read scans built through the real physical builders, package
-//! extraction and pure provider validation, then compiled into the final
-//! LocalProgram owner. The provider compiler is a pure contract fixture that
+//! Connector-read scans built through the real physical builders, package
+//! extraction and pure connector validation, then compiled into the final
+//! LocalProgram owner. The connector compiler is a pure contract fixture that
 //! canonicalizes private bytes; it is not an installed Iceberg or Paimon port.
 
 use crate::LocalCompileOptions;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_physical_plan::{FragmentPackage, NodeId};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
@@ -32,7 +32,7 @@ use crate::testkit::units::PureUnitFixture;
 use arrow_schema::{DataType, Field, Schema};
 
 use novarocks_connector_api::{
-    ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramDefinition,
+    ConnectorReadProgramCompiler, PureConnectorManifestEntry, PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::*;
 use novarocks_expression_types::{ExprKind, RootScope};
@@ -92,7 +92,7 @@ pub struct Spec {
     pub sink: Sink,
 }
 impl Spec {
-    /// `SELECT v0, v1 FROM t WHERE v0 > 7` with a pruning-only provider answer.
+    /// `SELECT v0, v1 FROM t WHERE v0 > 7` with a pruning-only connector answer.
     pub fn slice() -> Self {
         Self {
             residuals: 1,
@@ -112,13 +112,10 @@ pub fn int64() -> ValueType {
     ValueType::new(DataType::Int64, false)
 }
 pub fn binding() -> ConnectorReadBinding {
-    let instance = ConnectorInstanceId::parse("lake").unwrap();
+    let selected_catalog_name = CatalogName::parse("lake").unwrap();
     ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("alpha").unwrap(),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        ConnectorName::parse("alpha").unwrap(),
     )
 }
 pub fn payload(
@@ -128,14 +125,14 @@ pub fn payload(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         ),
         value.into(),
     )
 }
-/// Provider execution projection; source IDs and attributes have their own facts.
+/// Connector execution projection; source IDs and attributes have their own facts.
 pub fn public_schema() -> Schema {
     Schema::new(vec![
         Field::new("v0", DataType::Int64, false),
@@ -229,18 +226,18 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
         payload(&binding, ConnectorCodecCategory::ReadTable, b"table"),
         payload(&binding, ConnectorCodecCategory::ReadView, b"view"),
     );
-    let columns = [b"c0" as &'static [u8], b"c1"].map(|bytes| ProviderColumnReference {
+    let columns = [b"c0" as &'static [u8], b"c1"].map(|bytes| ConnectorColumnReference {
         column_payload: payload(&binding, ConnectorCodecCategory::ReadColumn, bytes),
     });
     let mut constants = novarocks_physical_plan::ConstantPools::empty();
     let mut builder = FragmentBuilder::new(PRODUCER);
-    let provider = columns
+    let connector = columns
         .iter()
         .map(|column| {
             builder
                 .add_value(
                     int64(),
-                    ValueOrigin::ProviderField {
+                    ValueOrigin::ConnectorField {
                         scan_node: SCAN,
                         field: column.clone(),
                     },
@@ -251,7 +248,7 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
     let mut residuals = Vec::new();
     for ordinal in 0..spec.residuals {
         let column = builder
-            .fixture_definition(SCAN, int64(), ExprKind::input(provider[ordinal % 2]))
+            .fixture_definition(SCAN, int64(), ExprKind::input(connector[ordinal % 2]))
             .unwrap();
         let literal = builder
             .fixture_definition(
@@ -301,16 +298,16 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
         }]),
     };
     let mut output = if spec.reordered {
-        vec![provider[1], provider[0]]
+        vec![connector[1], connector[0]]
     } else {
-        provider.clone()
+        connector.clone()
     };
     let properties = PhysicalProperties {
         distribution: Distribution::Unconstrained,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),
     };
-    let read = ProviderReadReference {
+    let read = ConnectorReadReference {
         binding: binding.clone(),
         input_version: ExactInputVersion::try_new([9]).unwrap(),
         relation: relation_payload.clone(),
@@ -347,12 +344,12 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
         .add_scan(
             SCAN,
             NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(relation),
-                provider_outputs: columns
+                connector_outputs: columns
                     .iter()
                     .cloned()
-                    .zip(provider.iter().copied())
+                    .zip(connector.iter().copied())
                     .collect(),
                 residuals: residuals.into_boxed_slice(),
             },
@@ -366,7 +363,7 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
     if spec.filter {
         // A row-local filter over the unconstrained scan, reading `v1`.
         let column = builder
-            .fixture_definition(FILTER, int64(), ExprKind::input(provider[1]))
+            .fixture_definition(FILTER, int64(), ExprKind::input(connector[1]))
             .unwrap();
         let literal = builder
             .fixture_definition(
@@ -471,7 +468,7 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
             match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
             left: {
                 let definition = builder
-                    .fixture_definition(JOIN, int64(), ExprKind::input(provider[0]))
+                    .fixture_definition(JOIN, int64(), ExprKind::input(connector[0]))
                     .unwrap();
                 builder
                     .fixture_occurrence(
@@ -536,7 +533,7 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
                 builder
                     .add_value(
                         int64(),
-                        ValueOrigin::ProviderField {
+                        ValueOrigin::ConnectorField {
                             scan_node: SCAN2,
                             field: column.clone(),
                         },
@@ -548,9 +545,9 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
             .add_scan(
                 SCAN2,
                 NodeKind::Scan {
-                    occurrence: ProviderReadOccurrenceId::new(1),
+                    occurrence: ConnectorReadOccurrenceId::new(1),
                     relation: Box::new(Relation::Data(DataRelation {
-                        read: ProviderReadReference {
+                        read: ConnectorReadReference {
                             binding: binding.clone(),
                             input_version: ExactInputVersion::try_new([9]).unwrap(),
                             relation: relation_payload.clone(),
@@ -567,7 +564,7 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
                         predicate_guarantees: Box::default(),
                         provided_properties: properties.clone(),
                     })),
-                    provider_outputs: columns
+                    connector_outputs: columns
                         .iter()
                         .cloned()
                         .zip(second.iter().copied())
@@ -803,9 +800,9 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
         public_schema(),
     );
     let read = FrozenConnectorRead::try_new(scan, public).unwrap();
-    let mut scans = BTreeMap::from([(ProviderReadOccurrenceId::new(0), read.clone())]);
+    let mut scans = BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read.clone())]);
     if second_scan {
-        scans.insert(ProviderReadOccurrenceId::new(1), read);
+        scans.insert(ConnectorReadOccurrenceId::new(1), read);
     }
 
     let mut pruning = BTreeMap::new();
@@ -839,8 +836,8 @@ impl ConnectorReadProgramCompiler for Port {
         &self,
         input: &FrozenConnectorRead,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<ConnectorError>> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+    ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<ConnectorError>> {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         let original = input.scan().recipe();
         work.step()?;
         work.finish()?;
@@ -857,23 +854,23 @@ impl ConnectorReadProgramCompiler for Port {
             original.columns().iter().map(canonical).collect(),
         )
         .map_err(|error| {
-            PureProviderCompileError::Provider(ConnectorError::new(
+            PureConnectorCompileError::Connector(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 error.to_string(),
             ))
         })
     }
 }
-pub fn providers() -> PureProviderProgramCatalog<ConnectorError> {
-    let provider = ConnectorProviderId::parse("alpha").unwrap();
-    PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+pub fn connectors() -> PureConnectorProgramCatalog<ConnectorError> {
+    let connector = ConnectorName::parse("alpha").unwrap();
+    PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             true,
             false,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             Some(Arc::new(Port)
                 as Arc<
                     dyn ConnectorReadProgramCompiler<Error = ConnectorError>,

@@ -49,13 +49,13 @@ pub fn coordinator_action(result: OperationDispatchResult) -> CoordinatorAction 
         OperationOutcome::Accepted | OperationOutcome::Idempotent => CoordinatorAction::Settled,
         OperationOutcome::OperationTimedOut => CoordinatorAction::FailOperationClosed,
         OperationOutcome::NotReady => CoordinatorAction::RetryAfterProgress,
-        OperationOutcome::ParticipationTerminalReceipt
+        OperationOutcome::NodeExecutionTerminalReceipt
         | OperationOutcome::Gone
         | OperationOutcome::TerminalRejected => CoordinatorAction::StopSendingAndReconcile,
         OperationOutcome::OwnerFailed
         | OperationOutcome::IdentityMismatch
-        | OperationOutcome::ParticipationNotEstablished
-        | OperationOutcome::ParticipationConflict
+        | OperationOutcome::NodeExecutionNotEstablished
+        | OperationOutcome::NodeExecutionConflict
         | OperationOutcome::DomainConflict
         | OperationOutcome::InvalidStateOrRequest
         | OperationOutcome::ReplyCapacityExceeded
@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn terminal_receipts_reconcile_instead_of_overriding_task_status() {
         assert_eq!(
-            coordinator_action(receipt(OperationOutcome::ParticipationTerminalReceipt)),
+            coordinator_action(receipt(OperationOutcome::NodeExecutionTerminalReceipt)),
             CoordinatorAction::StopSendingAndReconcile
         );
         assert_eq!(

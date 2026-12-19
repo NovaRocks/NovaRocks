@@ -38,10 +38,9 @@ use novarocks_connector_api::connector::{
     MaterializationContext,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion,
-    ConnectorControlRuntimeId as Runtime, ConnectorInstanceId as Catalog,
-    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableObjectId,
-    ConnectorViewIdentity,
+    CatalogHandle, CatalogName as Catalog, CatalogProperties, CatalogProperty, CatalogVersion,
+    ConnectorControlRuntimeId as Runtime, ConnectorName, ConnectorTableObjectId,
+    ConnectorViewIdentity, LocalConnectorBindingKey,
 };
 use novarocks_iceberg::{
     access_binding::IcebergReadBinding,
@@ -90,7 +89,7 @@ struct Fixture {
     sources: Sources,
     metrics: Arc<Metrics>,
     schedule: Schedule,
-    desired: Arc<Mutex<BTreeMap<CatalogHandle, ConnectorProviderId>>>,
+    desired: Arc<Mutex<BTreeMap<CatalogHandle, ConnectorName>>>,
 }
 
 impl Fixture {
@@ -133,13 +132,13 @@ impl Fixture {
             ),
             runtime,
         );
-        let provider = ConnectorProviderId::parse("iceberg").unwrap();
+        let connector = ConnectorName::parse("iceberg").unwrap();
         let instance = Catalog::parse(name).unwrap();
         let handle = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([57; 32]));
         let properties = catalog.catalog_properties().to_vec();
         let input = CatalogProperties::new(
             handle.clone(),
-            provider.clone(),
+            connector.clone(),
             1,
             properties
                 .iter()
@@ -154,7 +153,7 @@ impl Fixture {
         );
         let source_entry_id = uuid::Uuid::now_v7();
         let catalog = factory.open_catalog(CatalogScopeIdentity::new(
-            provider.clone(),
+            connector.clone(),
             instance.clone(),
             source_entry_id,
         ));
@@ -173,15 +172,15 @@ impl Fixture {
             CatalogConfigurationObservation {
                 runtime: CatalogRuntimeObservation {
                     source_entry_id,
-                    instance_id: instance.clone(),
-                    provider_id: provider.clone(),
+                    catalog_name: instance.clone(),
+                    connector_name: connector.clone(),
                     generation: 1,
                 },
                 control_runtime_id: id,
                 configuration: Arc::new(
                     CatalogLogicalConfig::try_new(
                         instance.clone(),
-                        provider.clone(),
+                        connector.clone(),
                         name,
                         properties,
                         vec![],
@@ -190,20 +189,20 @@ impl Fixture {
                     .unwrap(),
                 ),
                 session_defaults: Arc::default(),
-                binding_key: ConnectorProviderBindingKey {
-                    instance_id: instance.clone(),
+                binding_key: LocalConnectorBindingKey {
+                    catalog_name: instance.clone(),
                     incarnation: pin.binding().incarnation(),
                 },
             },
         );
-        self.desired.lock().unwrap().insert(handle, provider);
+        self.desired.lock().unwrap().insert(handle, connector);
         (instance, id)
     }
 
     fn put(&self, name: &Catalog, id: Runtime, ns: &str, v: &str) {
         let candidate = Candidate {
             public_name: ConnectorViewIdentity {
-                instance_id: name.clone(),
+                catalog_name: name.clone(),
                 namespace: ns.into(),
                 view: v.into(),
             },

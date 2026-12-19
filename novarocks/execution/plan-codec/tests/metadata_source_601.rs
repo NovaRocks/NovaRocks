@@ -117,14 +117,17 @@ fn source_map() -> HashMap<String, String> {
 fn hashmap_conversion_drops_staging_and_metadata_clones_share_the_actual_owner() {
     let _reset = StopTracking;
     let mut source = source_map();
-    source.insert("provider_id".into(), "71".into());
+    source.insert("connector_name".into(), "71".into());
     assert!(source.capacity() >= 1 << 16);
     let metadata = Metadata::from(source);
     assert!(
         STAGING_FREED.with(Cell::get),
         "consumed HashMap buckets are not attached Metadata backing"
     );
-    assert_eq!(metadata.get("provider_id").map(String::as_str), Some("71"));
+    assert_eq!(
+        metadata.get("connector_name").map(String::as_str),
+        Some("71")
+    );
     let weak = Arc::downgrade(metadata.as_arc().unwrap());
     start();
     let mut cloned = std::hint::black_box(metadata.clone());
@@ -157,7 +160,7 @@ fn hashmap_conversion_drops_staging_and_metadata_clones_share_the_actual_owner()
     drop(metadata);
     assert!(weak.upgrade().is_some());
     assert_eq!(
-        retained_clone.get("provider_id").map(String::as_str),
+        retained_clone.get("connector_name").map(String::as_str),
         Some("71")
     );
     drop(retained_clone);

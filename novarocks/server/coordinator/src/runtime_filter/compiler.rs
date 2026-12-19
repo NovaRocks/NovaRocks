@@ -258,8 +258,8 @@ fn compile_nonempty_deployment(
     .map_err(|error| compilation_error(error.to_string()))?;
 
     let mut participants = Vec::with_capacity(input.topology.len());
-    for &backend_idx in input.topology.keys() {
-        let participant_id = participant_id(backend_idx)?;
+    for &worker_index in input.topology.keys() {
+        let participant_id = participant_id(worker_index)?;
         let install = participant_install(
             participant_id,
             &input.channels,
@@ -276,9 +276,9 @@ fn compile_nonempty_deployment(
         // empty rather than absent.
         let participant =
             if install.core_channels.is_empty() && install.routing_channels.is_empty() {
-                CoordinatorRuntimeFilterParticipant::without_local_role(backend_idx)
+                CoordinatorRuntimeFilterParticipant::without_local_role(worker_index)
             } else {
-                CoordinatorRuntimeFilterParticipant::active(backend_idx, install)
+                CoordinatorRuntimeFilterParticipant::active(worker_index, install)
             }
             .map_err(|error| compilation_error(error.to_string()))?;
         participants.push(participant);
@@ -330,13 +330,13 @@ fn sealed_topology(
     }
     let mut topology = BTreeMap::new();
     for entry in view.frozen_live_backends() {
-        if !scheduled.contains(&entry.backend_idx()) {
+        if !scheduled.contains(&entry.worker_index()) {
             continue;
         }
         let process_id = entry.process_id();
         if topology
             .insert(
-                entry.backend_idx(),
+                entry.worker_index(),
                 ParticipantTopology {
                     endpoint: entry.endpoint().to_string(),
                     process_id,
@@ -346,7 +346,7 @@ fn sealed_topology(
         {
             return Err(compilation_error(format!(
                 "runtime filter frozen topology repeats backend {}",
-                entry.backend_idx()
+                entry.worker_index()
             )));
         }
     }
@@ -438,22 +438,22 @@ fn materialize_bindings(
 ) -> Result<(BTreeMap<u32, BindingSpec>, Instances), DistributedQueryError> {
     let mut placements: BTreeMap<u32, Vec<(usize, UniqueId)>> = BTreeMap::new();
     for placement in facts.placements() {
-        if !topology.contains_key(&placement.backend_idx()) {
+        if !topology.contains_key(&placement.worker_index()) {
             return Err(compilation_error(format!(
                 "scheduled backend {} is absent from frozen topology",
-                placement.backend_idx()
+                placement.worker_index()
             )));
         }
         let instance = placement.task_key();
         if instance.high() == 0 && instance.low() == 0 {
             return Err(compilation_error(
-                "runtime filter placement has a zero fragment instance id",
+                "runtime filter placement has a zero fragment catalog name",
             ));
         }
         placements
             .entry(placement.fragment_id())
             .or_default()
-            .push((placement.backend_idx(), instance));
+            .push((placement.worker_index(), instance));
     }
     let mut bindings = BTreeMap::new();
     let mut instances = Instances::new();
@@ -527,9 +527,9 @@ fn materialize_bindings(
                 "runtime filter repeats binding {binding_id}"
             )));
         }
-        for (backend_idx, instance) in placements_for_fragment {
+        for (worker_index, instance) in placements_for_fragment {
             instances
-                .entry((channel_id, binding_id, participant_id(*backend_idx)?))
+                .entry((channel_id, binding_id, participant_id(*worker_index)?))
                 .or_default()
                 .insert(*instance);
         }
@@ -853,10 +853,10 @@ fn compile_feedback_declaration(
 
         let mut publisher_slots = Vec::new();
         for participant_id in participants {
-            let backend_idx = usize::try_from(participant_id - 1).map_err(|_| {
+            let worker_index = usize::try_from(participant_id - 1).map_err(|_| {
                 compilation_error("runtime filter feedback publisher cannot map to a backend")
             })?;
-            let backend = topology.get(&backend_idx).ok_or_else(|| {
+            let backend = topology.get(&worker_index).ok_or_else(|| {
                 compilation_error(format!(
                     "runtime filter feedback publisher references non-live participant {participant_id}"
                 ))
@@ -1786,8 +1786,8 @@ fn contribution_kinds() -> Vec<i32> {
         filter::RuntimeFilterEnvelopeKind::ProducerUnavailable as i32,
     ]
 }
-fn participant_id(backend_idx: usize) -> Result<u32, DistributedQueryError> {
-    let value = backend_idx.checked_add(1).ok_or_else(|| {
+fn participant_id(worker_index: usize) -> Result<u32, DistributedQueryError> {
+    let value = worker_index.checked_add(1).ok_or_else(|| {
         compilation_error("runtime filter backend index overflows participant identity")
     })?;
     u32::try_from(value).map_err(|_| {

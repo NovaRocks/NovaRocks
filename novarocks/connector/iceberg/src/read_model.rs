@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned Iceberg read-view model and delete applicability.
+//! Connector-owned Iceberg read-view model and delete applicability.
 
 use std::collections::HashMap;
 use std::sync::Arc;

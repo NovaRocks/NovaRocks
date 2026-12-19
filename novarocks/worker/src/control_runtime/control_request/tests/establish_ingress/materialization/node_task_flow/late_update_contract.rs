@@ -65,22 +65,22 @@ impl Drop for OriginalDomainContent {
 
 fn finish_original_task(
     scene: &Scenario<TaskResources>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     resources: &mut TaskResources,
 ) -> Result<TaskIdentity, Failure> {
-    exercise_root(scene, participation, resources, true)?;
+    exercise_root(scene, node_execution, resources, true)?;
     let task = TaskIdentity::new(
-        participation.query_execution_id(),
+        node_execution.query_execution_id(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        participation.worker_process_id(),
+        node_execution.worker_process_id(),
     );
     // No manual owner removal, fabricated receipt or terminal input:
     // the compiled Task completed and its original disposal retired it.
     if !wait_until(|| {
         scene
             .node
-            .retired_task_contract_for_test(participation, task)
+            .retired_task_contract_for_test(node_execution, task)
             == Some((false, true))
             && scene.node.registered_requests_for_test() == 0
             && resources
@@ -114,8 +114,8 @@ fn real_node_late_update_after_normal_task_retirement_returns_original_terminal_
         NodeClose::Release,
         compiled_task_geometry(),
         start_tasks,
-        move |scene, participation, resources| {
-            let task = finish_original_task(scene, participation, resources)?;
+        move |scene, node_execution, resources| {
+            let task = finish_original_task(scene, node_execution, resources)?;
             let operation = operation_number(49);
             let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
             let request = UpdateTask::try_new(
@@ -137,11 +137,11 @@ fn real_node_late_update_after_normal_task_retirement_returns_original_terminal_
                     _permit: ingress_gate.clone().try_acquire_owned().unwrap(),
                 },
             ));
-            let control = scene.task_control(participation);
+            let control = scene.task_control(node_execution);
             let result = resources._async_runtime.block_on(async {
                 tokio::time::timeout(
                     Duration::from_secs(5),
-                    control.update_task(participation, request, deadline, ingress),
+                    control.update_task(node_execution, request, deadline, ingress),
                 )
                 .await
             });
@@ -155,8 +155,8 @@ fn real_node_late_update_after_normal_task_retirement_returns_original_terminal_
                     }
                     if !matches!(
                         delivery.body(),
-                        ParticipationReplyBody::Verdict(
-                            novarocks_worker_decisions::participation::RequestResult::Outcome(
+                        NodeExecutionReplyBody::Verdict(
+                            novarocks_worker_decisions::node_execution::RequestResult::Outcome(
                                 OperationOutcome::TerminalRejected
                             )
                         )
@@ -181,7 +181,7 @@ fn real_node_late_update_after_normal_task_retirement_returns_original_terminal_
                     scene
                         .node
                         .dispose_task_domain_refusal_for_test(
-                            participation,
+                            node_execution,
                             refusal.into_original_for_test(),
                         )
                         .map_err(|original| Box::new(original) as Failure)?;
@@ -281,8 +281,8 @@ fn record_original_terminal_reply(
     }
     if !matches!(
         delivery.body(),
-        ParticipationReplyBody::Verdict(
-            novarocks_worker_decisions::participation::RequestResult::Outcome(
+        NodeExecutionReplyBody::Verdict(
+            novarocks_worker_decisions::node_execution::RequestResult::Outcome(
                 outcome
             )
         ) if *outcome == expected
@@ -312,18 +312,18 @@ fn real_node_retired_update_keeps_original_r_and_ingress_until_blocked_rich_drop
         NodeClose::Release,
         compiled_task_geometry(),
         start_tasks,
-        move |scene, participation, resources| {
+        move |scene, node_execution, resources| {
             let _release = ReleasePreparationGate(held_drop.clone());
-            let task = finish_original_task(scene, participation, resources)?;
+            let task = finish_original_task(scene, node_execution, resources)?;
             let operation = operation_number(50);
             let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
             let request =
                 original_update(task, operation, observed.clone(), Some(held_drop.clone()));
             let (ingress_gate, ingress) = original_ingress();
-            let control = scene.task_control(participation);
+            let control = scene.task_control(node_execution);
             let caller = resources._async_runtime.spawn(async move {
                 control
-                    .update_task(participation, request, deadline, ingress)
+                    .update_task(node_execution, request, deadline, ingress)
                     .await
             });
             let delivery = wait_original_update(resources, caller)?;
@@ -387,19 +387,19 @@ fn real_node_retired_update_caller_drop_before_raw_disposal_keeps_original_custo
         NodeClose::Release,
         compiled_task_geometry(),
         move |root| start_tasks_with_lifecycle_gate(root, None, Some(disposal_gate)),
-        move |scene, participation, resources| {
+        move |scene, node_execution, resources| {
             let _release = ReleasePreparationGate(held_disposal.clone());
-            let task = finish_original_task(scene, participation, resources)?;
+            let task = finish_original_task(scene, node_execution, resources)?;
             let operation = operation_number(51);
             let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
             let request = original_update(task, operation, observed.clone(), None);
             let (ingress_gate, ingress) = original_ingress();
-            let control = scene.task_control(participation);
+            let control = scene.task_control(node_execution);
             let delivery_held = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let held_by_caller = delivery_held.clone();
             let mut caller = resources._async_runtime.spawn(async move {
                 let delivery = control
-                    .update_task(participation, request, deadline, ingress)
+                    .update_task(node_execution, request, deadline, ingress)
                     .await?;
                 // Keep this original external delivery inside its actual
                 // caller Future until that Future is really cancelled.
@@ -482,10 +482,10 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
         NodeClose::Release,
         compiled_task_geometry(),
         |root| start_tasks_with_bundle(root, Some(false)),
-        move |scene, participation, resources| {
+        move |scene, node_execution, resources| {
             let held_observation = observed.clone();
             let hook: PreparingReadHeldHook = Box::new(
-                move |scene, participation, resources, task, old_request| -> Result<(), Failure> {
+                move |scene, node_execution, resources, task, old_request| -> Result<(), Failure> {
                     // The original preparing GetDynamicFilters delivery is still
                     // alive with its actual non-final-info Task-causal route;
                     // no additional Source, Work, counter or Core fact is minted.
@@ -498,7 +498,7 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
                     if !wait_until(|| {
                         held_facts = scene
                             .node
-                            .closing_task_retirement_for_test(participation, task);
+                            .closing_task_retirement_for_test(node_execution, task);
                         held_facts.is_some_and(|(payload, _, accepted, committed, open, sealed)| {
                             payload == PayloadId(9) && accepted && committed && !open && !sealed
                         })
@@ -510,7 +510,7 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
                     }
                     let attached = scene
                         .node
-                        .original_task_request_for_test(participation, old_request.author);
+                        .original_task_request_for_test(node_execution, old_request.author);
                     if attached
                         .is_none_or(|facts| facts.0 != old_request || facts.1 != task || !facts.2)
                     {
@@ -523,11 +523,11 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
                     let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
                     let request = original_update(task, operation, held_observation.clone(), None);
                     let (ingress_gate, ingress) = original_ingress();
-                    let control = scene.task_control(participation);
+                    let control = scene.task_control(node_execution);
                     let answer = resources._async_runtime.block_on(async {
                         tokio::time::timeout(
                             Duration::from_secs(5),
-                            control.update_task(participation, request, deadline, ingress),
+                            control.update_task(node_execution, request, deadline, ingress),
                         )
                         .await
                     });
@@ -538,8 +538,8 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
                                 || delivery.request_deadline_for_test() != deadline
                                 || !matches!(
                                     delivery.body(),
-                                    ParticipationReplyBody::Verdict(
-                                        novarocks_worker_decisions::participation::RequestResult::Outcome(
+                                    NodeExecutionReplyBody::Verdict(
+                                        novarocks_worker_decisions::node_execution::RequestResult::Outcome(
                                             OperationOutcome::TerminalRejected
                                         )
                                     )
@@ -572,7 +572,7 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
                             }
                             scene
                                 .node
-                                .dispose_task_domain_refusal_for_test(participation, original)
+                                .dispose_task_domain_refusal_for_test(node_execution, original)
                                 .map_err(|original| Box::new(original) as Failure)?;
                         }
                         Ok(Err(original)) => {
@@ -601,22 +601,22 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
             );
             exercise_root_with_preparing_read_hook(
                 scene,
-                participation,
+                node_execution,
                 resources,
                 true,
                 Some(hook),
             )?;
             let task = TaskIdentity::new(
-                participation.query_execution_id(),
+                node_execution.query_execution_id(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                participation.worker_process_id(),
+                node_execution.worker_process_id(),
             );
             if !wait_until(|| {
                 scene.node.registered_requests_for_test() == 0
                     && scene
                         .node
-                        .retired_task_contract_for_test(participation, task)
+                        .retired_task_contract_for_test(node_execution, task)
                         == Some((false, true))
             }) {
                 return Err(Box::new(
@@ -636,20 +636,20 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
 #[test]
 fn cancel_and_close_update_reach_their_original_targets_while_raw_disposal_is_blocked() {
     use novarocks_execution_types::{CancelTask, ExchangeEdgeId};
-    use novarocks_worker_decisions::participation::RequestResult;
+    use novarocks_worker_decisions::node_execution::RequestResult;
 
     run_node_lifecycle_with_task(
         1,
         NodeClose::Abort,
         compiled_task_geometry(),
         |root| start_tasks_with_bundle(root, Some(false)),
-        |scene, participation, resources| {
-            let task = compiled_root_task(participation);
+        |scene, node_execution, resources| {
+            let task = compiled_root_task(node_execution);
             let bundle = resources.host.bundle.as_ref().unwrap();
-            *bundle.original.lock().unwrap() = Some((Arc::downgrade(&scene.node), participation));
+            *bundle.original.lock().unwrap() = Some((Arc::downgrade(&scene.node), node_execution));
             let _prepare = ReleasePreparationGate(bundle.prepare.clone());
             let _adoption = ReleasePreparationGate(bundle.adoption.clone());
-            submit_compiled_root_create(scene, participation, task)?;
+            submit_compiled_root_create(scene, node_execution, task)?;
             if !wait_until(|| {
                 bundle.prepare.entered() && scene.node.registered_requests_for_test() == 0
             }) {
@@ -657,17 +657,17 @@ fn cancel_and_close_update_reach_their_original_targets_while_raw_disposal_is_bl
                     "original Task did not park in preparation after Create",
                 ));
             }
-            // A different Task has no causal predecessor in this Participation.
+            // A different Task has no causal predecessor in this NodeExecution.
             // Its ordinary inspection can reply before its real destructor
             // blocks the sole lifecycle worker.
             let missing = TaskIdentity::new(
-                participation.query_execution_id(),
+                node_execution.query_execution_id(),
                 StageId::new(1).unwrap(),
                 TaskId::new(2).unwrap(),
-                participation.worker_process_id(),
+                node_execution.worker_process_id(),
             );
             let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
-            let control = scene.task_control(participation);
+            let control = scene.task_control(node_execution);
             let observed = Arc::new(DisposalObservation::default());
             let gate = Arc::new(PreparationGate::default());
             let _release = ReleasePreparationGate(gate.clone());
@@ -681,7 +681,7 @@ fn cancel_and_close_update_reach_their_original_targets_while_raw_disposal_is_bl
             let refused = resources._async_runtime.block_on(async {
                 tokio::time::timeout(
                     Duration::from_secs(5),
-                    control.update_task(participation, update, deadline, ingress),
+                    control.update_task(node_execution, update, deadline, ingress),
                 )
                 .await
             });
@@ -693,7 +693,7 @@ fn cancel_and_close_update_reach_their_original_targets_while_raw_disposal_is_bl
             assert_eq!(delivery.operation(), operation_number(163));
             assert!(matches!(
                 delivery.body(),
-                ParticipationReplyBody::Verdict(RequestResult::Outcome(
+                NodeExecutionReplyBody::Verdict(RequestResult::Outcome(
                     OperationOutcome::InvalidStateOrRequest
                 ))
             ));
@@ -716,7 +716,7 @@ fn cancel_and_close_update_reach_their_original_targets_while_raw_disposal_is_bl
             let reply = resources._async_runtime.block_on(async {
                 tokio::time::timeout(
                     Duration::from_secs(5),
-                    control.update_task(participation, close, deadline, ingress),
+                    control.update_task(node_execution, close, deadline, ingress),
                 )
                 .await
             });
@@ -729,7 +729,7 @@ fn cancel_and_close_update_reach_their_original_targets_while_raw_disposal_is_bl
             assert_eq!(delivery.request_deadline_for_test(), deadline);
             assert!(matches!(
                 delivery.body(),
-                ParticipationReplyBody::Verdict(RequestResult::Outcome(
+                NodeExecutionReplyBody::Verdict(RequestResult::Outcome(
                     OperationOutcome::InvalidStateOrRequest
                 ))
             ));
@@ -754,14 +754,14 @@ fn cancel_and_close_update_reach_their_original_targets_while_raw_disposal_is_bl
                 ));
             };
             assert_eq!(delivery.operation(), operation_number(165));
-            assert!(matches!(delivery.body(), ParticipationReplyBody::Task {
+            assert!(matches!(delivery.body(), NodeExecutionReplyBody::Task {
                 outcome: OperationOutcome::Accepted, status
             } if status.identity() == task));
             drop(delivery);
             if !wait_until(|| {
                 scene
                     .node
-                    .preparation_fixture_inventory(participation, task)
+                    .preparation_fixture_inventory(node_execution, task)
                     .is_some_and(|inventory| {
                         inventory.stopped && inventory.stop_call_exited && !inventory.body_exited
                     })

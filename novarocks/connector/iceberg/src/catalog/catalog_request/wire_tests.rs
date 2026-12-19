@@ -31,7 +31,7 @@ use crate::rest_protocol::test_server::{Reply, Script, TestServer};
 use crate::rest_protocol::view_metadata::decode_test_metadata;
 use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
 use novarocks_connector_types::testkit::{
-    connector_mutation_operation_id, provider_binding_epoch, statement_operation_identity,
+    connector_mutation_operation_id, local_connector_binding_epoch, statement_operation_identity,
 };
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -118,7 +118,7 @@ async fn catalog_requests_send_raw_json_and_bind_the_exact_encoded_target() {
     )
     .await
     .unwrap();
-    let generation = provider_binding_epoch();
+    let generation = local_connector_binding_epoch();
     endpoints.publication_generation.bind(generation).unwrap();
     let namespace = || CatalogNamespaceName::discovery(NS);
     let item = || CatalogTableName::discovery(NS, NAME);

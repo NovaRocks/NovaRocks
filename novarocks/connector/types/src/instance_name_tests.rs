@@ -17,19 +17,17 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::ConnectorInstanceId;
+    use crate::CatalogName;
 
     #[test]
     fn catalog_admission_normalizes_but_wire_ingress_requires_canonical_form() {
         assert_eq!(
-            ConnectorInstanceId::parse("MyCatalog.Analytics")
-                .unwrap()
-                .as_str(),
+            CatalogName::parse("MyCatalog.Analytics").unwrap().as_str(),
             "mycatalog.analytics"
         );
-        assert!(ConnectorInstanceId::try_from_canonical("MyCatalog.Analytics").is_err());
+        assert!(CatalogName::try_from_canonical("MyCatalog.Analytics").is_err());
         assert_eq!(
-            ConnectorInstanceId::try_from_canonical("mycatalog.analytics")
+            CatalogName::try_from_canonical("mycatalog.analytics")
                 .unwrap()
                 .as_str(),
             "mycatalog.analytics"

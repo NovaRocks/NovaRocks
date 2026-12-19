@@ -39,7 +39,7 @@ impl Drop for HeldReadExit {
 }
 
 struct HeldStatisticsReader {
-    identity: Arc<ContextObservingProvider>,
+    identity: Arc<ContextObservingConnector>,
     started: mpsc::Sender<()>,
     release: Arc<tokio::sync::Notify>,
     exit: Mutex<Option<HeldReadExit>>,
@@ -48,10 +48,10 @@ struct HeldStatisticsReader {
     exact_request: AtomicBool,
 }
 impl StatisticsReader for HeldStatisticsReader {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.identity.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.identity.incarnation
     }
     fn read_statistics(
@@ -74,7 +74,7 @@ impl StatisticsReader for HeldStatisticsReader {
             self.reads.fetch_add(1, Ordering::AcqRel);
             let _exit = self.exit.lock().unwrap().take();
             self.exact_request.store(
-                request.table.owner() == &self.identity.descriptor.instance_id
+                request.table.owner() == &self.identity.descriptor.catalog_name
                     && request.table.payload().as_ref() == b"orders"
                     && request.data_version
                         == StatisticsDataVersion::try_new(Bytes::from_static(b"data-v1")).unwrap()
@@ -99,8 +99,8 @@ impl StatisticsReader for HeldStatisticsReader {
 }
 impl ConnectorStatistics for HeldStatisticsReader {}
 
-fn held_statistics_binding(provider: Arc<HeldStatisticsReader>) -> QueryTableBinding {
-    let identity = &provider.identity;
+fn held_statistics_binding(connector: Arc<HeldStatisticsReader>) -> QueryTableBinding {
+    let identity = &connector.identity;
     let control = Arc::new(
         ConnectorControlBinding::try_new_with_statistics(
             identity.descriptor.clone(),
@@ -110,14 +110,14 @@ fn held_statistics_binding(provider: Arc<HeldStatisticsReader>) -> QueryTableBin
             identity.clone(),
             identity.clone(),
             None,
-            Some(provider.clone()),
+            Some(connector.clone()),
         )
         .expect("exact statistics fixture control"),
     );
     let mut binding = local_binding("ice.main", "db", "orders", 173);
     binding.statistics_pin = Some(crate::connector::backend::ResolvedTableStatisticsPin {
         table: ConnectorTableHandle::try_new(
-            identity.descriptor.instance_id.clone(),
+            identity.descriptor.catalog_name.clone(),
             Bytes::from_static(b"orders"),
         )
         .unwrap(),
@@ -267,7 +267,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     let (release_exit, held_exit) = mpsc::channel();
     let exited = Arc::new(AtomicBool::new(false));
     // Rescue exists before the actual Reader future is submitted. It retains
-    // only gates, never the provider, action, result window or Root owner.
+    // only gates, never the connector, action, result window or Root owner.
     let (disarm, watch) = mpsc::channel();
     let rescue_call = Arc::clone(&release_call);
     let rescue_exit = release_exit.clone();
@@ -277,8 +277,8 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
             let _ = rescue_exit.send(());
         }
     });
-    let provider = Arc::new(HeldStatisticsReader {
-        identity: observing_provider(),
+    let connector = Arc::new(HeldStatisticsReader {
+        identity: observing_connector(),
         started,
         release: Arc::clone(&release_call),
         exit: Mutex::new(Some(HeldReadExit {
@@ -291,7 +291,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         exact_request: AtomicBool::new(false),
     });
     let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
-    let binding = held_statistics_binding(provider.clone());
+    let binding = held_statistics_binding(connector.clone());
     let binding_id = bindings
         .resolve_or_insert(
             crate::catalog_application::query_bindings::QueryTableBindingKey::strict_base(
@@ -416,9 +416,9 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         && waiter_cancelled
         && watchdog_joined
         && held
-        && provider.reads.load(Ordering::Acquire) == 1
-        && provider.exact_request.load(Ordering::Acquire)
-        && provider.stop_seen.load(Ordering::Acquire)
+        && connector.reads.load(Ordering::Acquire) == 1
+        && connector.exact_request.load(Ordering::Acquire)
+        && connector.stop_seen.load(Ordering::Acquire)
         && exited.load(Ordering::Acquire)
         && !delivered.load(Ordering::Acquire)
         && after.result_windows.held_positions == [0; 4]
@@ -451,12 +451,12 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     }
     // Same old responsibility predicates, now tied to the actual GovRoot.
     // A retired QB child is not recreated just to satisfy the old mock shape.
-    assert!(call_entered, "original provider callback was not entered");
+    assert!(call_entered, "original connector callback was not entered");
     assert!(
         drop_entered,
-        "original provider exit destructor was not entered"
+        "original connector exit destructor was not entered"
     );
-    assert!(still_held, "original provider exit was not held");
+    assert!(still_held, "original connector exit was not held");
     assert!(
         waiter_cancelled,
         "original caller did not join as cancelled"
@@ -466,9 +466,9 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         held,
         "same original statement Root/result owner was not retained"
     );
-    assert_eq!(provider.reads.load(Ordering::Acquire), 1);
-    assert!(provider.exact_request.load(Ordering::Acquire));
-    assert!(provider.stop_seen.load(Ordering::Acquire));
+    assert_eq!(connector.reads.load(Ordering::Acquire), 1);
+    assert!(connector.exact_request.load(Ordering::Acquire));
+    assert!(connector.stop_seen.load(Ordering::Acquire));
     assert!(exited.load(Ordering::Acquire));
     assert!(
         !delivered.load(Ordering::Acquire),

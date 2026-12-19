@@ -23,22 +23,22 @@ use novarocks_scalar_types::{
     ValueTypeStorageLifetime,
 };
 
-/// The actual creator failure is returned unchanged; it is not a provider or
+/// The actual creator failure is returned unchanged; it is not a connector or
 /// numeric-profile refusal and invokes no subsequent copy/control callback.
 #[derive(Debug)]
 pub enum WriterOwnedCreationFailure<H> {
-    Contract(PureProviderCompileError<ConnectorError>),
+    Contract(PureConnectorCompileError<ConnectorError>),
     Creator(H),
     Resource(LayoutResourceError),
 }
 impl<H> From<ConnectorError> for WriterOwnedCreationFailure<H> {
     fn from(error: ConnectorError) -> Self {
-        Self::Contract(PureProviderCompileError::Provider(error))
+        Self::Contract(PureConnectorCompileError::Connector(error))
     }
 }
 impl<H> From<CompileControlError> for WriterOwnedCreationFailure<H> {
     fn from(error: CompileControlError) -> Self {
-        Self::Contract(PureProviderCompileError::Control(error))
+        Self::Contract(PureConnectorCompileError::Control(error))
     }
 }
 impl<H> From<LayoutResourceError> for WriterOwnedCreationFailure<H> {

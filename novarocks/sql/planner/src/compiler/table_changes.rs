@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey};
+use novarocks_connector_types::{CatalogName, LocalConnectorBindingKey};
 use novarocks_functions::{ConstantValidation, ConstantValue, PureEngineFunctionCatalog};
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use novarocks_sql_parser::{
@@ -60,7 +60,7 @@ pub(crate) fn is_table_changes(name: &ast::ObjectName) -> bool {
 pub(super) fn catalog_candidate(
     name: &ast::ObjectName,
     current_catalog: Option<&str>,
-) -> Option<ConnectorInstanceId> {
+) -> Option<CatalogName> {
     let catalog = if is_table_changes(name) {
         match name.parts.as_slice() {
             [catalog, _, _] => Some(catalog.value.as_str()),
@@ -69,7 +69,7 @@ pub(super) fn catalog_candidate(
     } else {
         None
     }?;
-    ConnectorInstanceId::try_from_canonical(&catalog.to_lowercase()).ok()
+    CatalogName::try_from_canonical(&catalog.to_lowercase()).ok()
 }
 
 pub(crate) fn function_not_found(name: &ast::ObjectName) -> AnalyzeError {
@@ -115,7 +115,7 @@ struct TableChangesCall {
 /// Immutable SQL occurrence retained across topology replanning.
 #[derive(Clone, Eq, PartialEq)]
 pub struct TableChangesInvocation {
-    catalog: ConnectorProviderBindingKey,
+    catalog: LocalConnectorBindingKey,
     syntax: Arc<ast::TableFunctionInvocation>,
     stored_view: Option<TableIdentity>,
 }
@@ -139,7 +139,7 @@ impl TableChangesNeed {
         self.call.id
     }
 
-    pub fn catalog_binding(&self) -> &ConnectorProviderBindingKey {
+    pub fn catalog_binding(&self) -> &LocalConnectorBindingKey {
         &self.call.invocation.catalog
     }
 
@@ -194,7 +194,7 @@ impl TableChangesNeed {
         }
         Ok(TableChangesSelectors {
             relation: TableIdentity {
-                catalog: self.catalog_binding().instance_id.as_str().to_owned(),
+                catalog: self.catalog_binding().catalog_name.as_str().to_owned(),
                 namespace: namespace.to_lowercase(),
                 table: table.to_lowercase(),
             },
@@ -241,7 +241,7 @@ impl TableChangesFact {
         binding: SqlTableBindingId,
         columns: Vec<ColumnDef>,
     ) -> Result<Self, SqlCompileError> {
-        if selectors.relation.catalog != need.catalog_binding().instance_id.as_str() {
+        if selectors.relation.catalog != need.catalog_binding().catalog_name.as_str() {
             return Err(SqlCompileError::InvalidRequest(
                 "table_changes fact changed catalog".into(),
             ));
@@ -297,12 +297,12 @@ impl TableChangesFact {
     pub(crate) fn resolve(
         &self,
         invocation: &ast::TableFunctionInvocation,
-        catalog: &ConnectorInstanceId,
+        catalog: &CatalogName,
         stored_view: Option<&TableIdentity>,
     ) -> Option<ResolvedAnalyzerTable> {
         let original = self.need.invocation();
         (original.syntax.as_ref() == invocation
-            && &original.catalog.instance_id == catalog
+            && &original.catalog.catalog_name == catalog
             && original.stored_view() == stored_view)
             .then(|| self.table.clone())
     }
@@ -403,12 +403,12 @@ pub(super) fn prepare_calls(
             input.control.check()?;
             let catalog = catalog_candidate(&invocation.name, self.current_catalog)
                 .ok_or_else(|| function_not_found(&invocation.name))?;
-            let Some(CatalogQualification::Ready { provider, binding }) =
+            let Some(CatalogQualification::Ready { connector, binding }) =
                 input.qualifications.observation(&catalog)
             else {
                 return Err(function_not_found(&invocation.name).into());
             };
-            if provider.as_str() != "iceberg" {
+            if connector.as_str() != "iceberg" {
                 return Err(function_not_found(&invocation.name).into());
             }
             if self.needs.iter().any(|need| {

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! LIMIT views retain the original provider source through the last
+//! LIMIT views retain the original connector source through the last
 //! Buffer, including when the input has never passed through a mixed filter.
 
 use super::*;
@@ -227,33 +227,33 @@ fn ordered_slice_zero_delta_and_original_input_survive_last_value_or_null_buffer
 }
 
 #[test]
-fn ordered_slice_provider_keeps_the_original_token_without_recharging_its_stock() {
-    use crate::exec::pipeline::async_writer::tests::provider_chunk_with_original_token;
+fn ordered_slice_connector_keeps_the_original_token_without_recharging_its_stock() {
+    use crate::exec::pipeline::async_writer::tests::connector_chunk_with_original_token;
     let mut fixture = Fixture::new(false);
     fixture.tracker.reject_above(64 << 20);
     let tracker = fixture.tracker.clone();
-    let provider_tracker = LayoutProbe::new("ordered-slice-original-provider");
-    provider_tracker.reject_above(64 << 20);
+    let connector_tracker = LayoutProbe::new("ordered-slice-original-connector");
+    connector_tracker.reject_above(64 << 20);
     let raw = fixture.input.take().unwrap();
-    let (provider, stock) =
-        provider_chunk_with_original_token(raw.record_batch().clone(), &provider_tracker);
-    let authority = provider.source_authority().owner_identity();
+    let (connector, stock) =
+        connector_chunk_with_original_token(raw.record_batch().clone(), &connector_tracker);
+    let authority = connector.source_authority().owner_identity();
     let mut typed = typed_fixture::chunk(
-        provider.record_batch().clone(),
+        connector.record_batch().clone(),
         &[SlotId::new(3), SlotId::new(8)],
         &[
             FunctionValueType::new(DataType::Utf8, true),
             FunctionValueType::new(DataType::Int64, true),
         ],
     );
-    typed.retain_source_buffer_funding(&provider);
+    typed.retain_source_buffer_funding(&connector);
     fixture.construction = fixture
         .factory
         .begin_typed_construction(typed.chunk_schema())
         .unwrap();
     let original = Arc::downgrade(&typed.columns()[0]);
     fixture.input = Some(typed);
-    drop(provider);
+    drop(connector);
     drop(raw);
     let mut output = fixture.apply(1, 3, &Control::running()).unwrap();
     assert_middle(&output);
@@ -265,8 +265,8 @@ fn ordered_slice_provider_keeps_the_original_token_without_recharging_its_stock(
     drop(output);
     drop(fixture);
     assert!(original.upgrade().is_some());
-    assert_eq!(provider_tracker.current(), i64::try_from(stock).unwrap());
-    assert_eq!(provider_tracker.allocated(), i64::try_from(stock).unwrap());
+    assert_eq!(connector_tracker.current(), i64::try_from(stock).unwrap());
+    assert_eq!(connector_tracker.allocated(), i64::try_from(stock).unwrap());
     assert!(tracker.current() > 0);
     std::thread::spawn(move || {
         drop(last);
@@ -274,7 +274,7 @@ fn ordered_slice_provider_keeps_the_original_token_without_recharging_its_stock(
     })
     .join()
     .unwrap();
-    assert_eq!(provider_tracker.current(), 0);
+    assert_eq!(connector_tracker.current(), 0);
     assert_eq!(tracker.current(), 0);
 }
 

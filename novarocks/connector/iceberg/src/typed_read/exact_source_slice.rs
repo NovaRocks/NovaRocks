@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider proof and evaluation for an exact replacement source slice.
+//! Connector proof and evaluation for an exact replacement source slice.
 
 use std::collections::BTreeMap;
 

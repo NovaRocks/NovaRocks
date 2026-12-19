@@ -217,7 +217,7 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
         crate::coordination::runtime_registry::install_backend_component_runtime(
             &handle,
             execution,
-            schedule.participations().to_vec(),
+            schedule.node_executions().to_vec(),
         );
     original.runtime_exit = Some(Box::new(runtime_exit));
     original.backend = Some(BackendExecutor::new(

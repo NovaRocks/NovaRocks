@@ -100,7 +100,7 @@ FE 从原结果窗口派生登记字节能力。候选、路径 backing、映射
 - 发布前保持所提供文件的位置、字节和可访问性稳定。名称映射安装后，后续更改仍须保持 Iceberg 读约定，不可用属性覆盖去重新解释已有数据。
 - 成功后，登记文件进入表的数据生命周期。文件即使位于表目录之外，在最后一份引用快照过期后也可能按表维护规则删除。登记操作的失败清理只能处理它生成的元数据。
 - 表目录内的尚未登记文件可能已满足扫描式 `remove_orphan_files` 的年龄条件。应协调同一前缀的外部或未来获准的孤儿文件清理，或者在表目录之外准备输入。年龄门槛无法保护等待第一次发布的文件。
-- 开关、表版本、递归、列身份与 Catalog 准入可按[用户指南](../guides/iceberg-v3/dml.md#登记已有-parquet-文件)逐项核对。成功后用 `$snapshots` 与 `$files` 查看真实快照、路径与指标。未知结果按[发布核对流程](../guides/iceberg-v3/lake-publication.md#不确定提交)读取证据。
+- 开关、表版本、递归、列身份与 Catalog 准入可按[用户指南](../zh/user-guide/connectors/iceberg/dml.md#登记已有-parquet-文件)逐项核对。成功后用 `$snapshots` 与 `$files` 查看真实快照、路径与指标。未知结果按[发布核对流程](../zh/user-guide/connectors/iceberg/lake-publication.md#不确定提交)读取证据。
 
 ## 何时重新评估
 

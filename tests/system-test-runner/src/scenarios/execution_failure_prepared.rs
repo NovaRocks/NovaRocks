@@ -62,11 +62,11 @@ const HEALTHY_SQL: &str = "SELECT v FROM (SELECT 1 AS v UNION ALL SELECT 1) t OR
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(AcceptedPreparedFailureDelayedExit::default()),
-        Box::new(participation_owner_panic::ParticipationOwnerPanicIsolation::default()),
+        Box::new(node_execution_owner_panic::NodeExecutionOwnerPanicIsolation::default()),
         Box::new(
-            participation_owner_panic::ParticipationOwnerPanicIsolation::with_prepared_holder(),
+            node_execution_owner_panic::NodeExecutionOwnerPanicIsolation::with_prepared_holder(),
         ),
-        Box::new(participation_owner_panic::RetainedParticipationOwnerPanicIsolation::default()),
+        Box::new(node_execution_owner_panic::RetainedNodeExecutionOwnerPanicIsolation::default()),
     ]
 }
 #[derive(Default)]
@@ -176,9 +176,9 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
                 }
             }
             match owner.release(context) {
-                Ok(proto::ReleaseParticipationOutcome::Released) => {}
+                Ok(proto::ReleaseNodeExecutionOutcome::Released) => {}
                 Ok(other) => cleanup_failures.push(anyhow::anyhow!(
-                    "prepared scenario participation release did not complete: {other:?}"
+                    "prepared scenario node execution release did not complete: {other:?}"
                 )),
                 Err(error) => cleanup_failures.push(error),
             }
@@ -728,16 +728,16 @@ fn hex(bytes: &[u8]) -> String {
 
 // S8 is a separate owner oracle. The existing prepared-failure scenario above
 // remains unchanged: a typed host failure is not a Context actor panic.
-mod participation_owner_panic {
+mod node_execution_owner_panic {
     use super::*;
     use crate::scenarios::rpc::{
         RawUnaryResponse, only_successful_receipt, raw_operation_envelope, raw_unary_response,
     };
     use crate::scenarios::task_creation::{await_installed, outcome, receipt_verdict};
 
-    const OWNER_ACTION: &str = "participation-owner-panic-on-domain-advance";
-    const WORK_ACTION: &str = "participation-work-failure-on-domain-advance";
-    const REMOVED: &str = "Worker Participation execution custody retired";
+    const OWNER_ACTION: &str = "node-execution-owner-panic-on-domain-advance";
+    const WORK_ACTION: &str = "node-execution-work-failure-on-domain-advance";
+    const REMOVED: &str = "Worker NodeExecution custody retired";
 
     fn owner_launch_config(root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
@@ -757,20 +757,20 @@ mod participation_owner_panic {
             ("novarocks_worker::control_runtime::node", "DEBUG"),
             ("novarocks_worker::control_runtime::task", "DEBUG"),
             (
-                "novarocks_worker::control_runtime::participation_host::requests",
+                "novarocks_worker::control_runtime::node_execution_host::requests",
                 "DEBUG",
             ),
             ("novarocks_worker::control_runtime::causal", "DEBUG"),
             (
-                "novarocks_worker::control_runtime::participation_host::task_io",
+                "novarocks_worker::control_runtime::node_execution_host::task_io",
                 "DEBUG",
             ),
             (
-                "novarocks_worker::control_runtime::participation_host::teardown",
+                "novarocks_worker::control_runtime::node_execution_host::teardown",
                 "DEBUG",
             ),
             (
-                "novarocks_worker::control_runtime::participation_host::failure",
+                "novarocks_worker::control_runtime::node_execution_host::failure",
                 "DEBUG",
             ),
             (
@@ -786,11 +786,11 @@ mod participation_owner_panic {
     }
 
     #[derive(Default)]
-    pub(super) struct ParticipationOwnerPanicIsolation {
+    pub(super) struct NodeExecutionOwnerPanicIsolation {
         intent: DirectIntentOwner,
         held_prepared: bool,
     }
-    impl ParticipationOwnerPanicIsolation {
+    impl NodeExecutionOwnerPanicIsolation {
         pub(super) fn with_prepared_holder() -> Self {
             Self {
                 intent: DirectIntentOwner::default(),
@@ -798,7 +798,7 @@ mod participation_owner_panic {
             }
         }
     }
-    impl Scenario for ParticipationOwnerPanicIsolation {
+    impl Scenario for NodeExecutionOwnerPanicIsolation {
         fn features(&self) -> ScenarioFeatures {
             ScenarioFeatures::primary("task.lifecycle")
         }
@@ -813,9 +813,9 @@ mod participation_owner_panic {
         }
         fn name(&self) -> &'static str {
             if self.held_prepared {
-                "execution-failure/participation-owner-panic-held-prepared-isolation"
+                "execution-failure/node-execution-owner-panic-held-prepared-isolation"
             } else {
-                "execution-failure/participation-owner-panic-isolation"
+                "execution-failure/node-execution-owner-panic-isolation"
             }
         }
         fn is_explicit_stage(&self) -> bool {
@@ -831,7 +831,7 @@ mod participation_owner_panic {
         {
             ensure!(
                 cluster_size == REQUIRED_BACKENDS,
-                "Participation isolation requires 1FE+3BE"
+                "NodeExecution isolation requires 1FE+3BE"
             );
             if self.held_prepared {
                 return Ok(Some(self.intent.freeze_actions(
@@ -856,7 +856,7 @@ mod participation_owner_panic {
         fn run(&self, context: &mut ScenarioContext) -> Result<()> {
             ensure!(
                 context.handle().be_count() == REQUIRED_BACKENDS,
-                "Participation isolation requires 1FE+3BE"
+                "NodeExecution isolation requires 1FE+3BE"
             );
             let intent = self.intent.get()?;
             ensure!(
@@ -906,11 +906,11 @@ mod participation_owner_panic {
                         "scope":"real prepared kernel/charges remain live; does not prove an old Stop/DisposeSource ticket is pending"
                     }),
                 )?;
-                context.action("the existing exact prepared-failure-exit gate retained the real original kernel, covered Failing with no actual-stop and nonzero preparation charges before the Participation actor panic; no old cleanup-ticket phase is inferred");
+                context.action("the existing exact prepared-failure-exit gate retained the real original kernel, covered Failing with no actual-stop and nonzero preparation charges before the NodeExecution actor panic; no old cleanup-ticket phase is inferred");
                 Some(charged.bytes)
             } else {
                 await_installed(context, &failed, &receiver)?;
-                context.action("installed an original live receiver on BE0 with the sole paid inbound row before the declared Participation failure");
+                context.action("installed an original live receiver on BE0 with the sole paid inbound row before the declared NodeExecution failure");
                 None
             };
 
@@ -919,7 +919,7 @@ mod participation_owner_panic {
                 &failed,
                 raw_operation_envelope(15_000),
                 1,
-                "unselected same-Participation domain advance",
+                "unselected same-NodeExecution domain advance",
             )?;
             ensure!(
                 outcome(&normal)? == proto::TaskOperationOutcome::Accepted,
@@ -938,7 +938,7 @@ mod participation_owner_panic {
                 &failed,
                 envelope,
                 2,
-                "declared original Participation owner panic",
+                "declared original NodeExecution owner panic",
             )?;
             ensure!(
                 outcome(&receipt)? == proto::TaskOperationOutcome::OwnerFailed,
@@ -947,11 +947,11 @@ mod participation_owner_panic {
             ensure!(
                 context
                     .handle()
-                    .be_log_count(0, "declared Participation owner panic participation=")?
+                    .be_log_count(0, "declared NodeExecution owner panic node_execution=")?
                     == 1,
                 "the original actor turn did not report exactly one declared panic"
             );
-            context.action("unselected same-Participation domain advance remained normal; the exact declared operation panicked inside its original Participation Actor turn and Common returned OwnerFailed through that same R");
+            context.action("unselected same-NodeExecution domain advance remained normal; the exact declared operation panicked inside its original NodeExecution Actor turn and Common returned OwnerFailed through that same R");
 
             let mut healthy = RawCreate::values(&sibling, 2);
             healthy.pipeline_dop = 1;
@@ -967,7 +967,7 @@ mod participation_owner_panic {
             let rows = sql::integer_column(
                 &connection
                     .execute(HEALTHY_SQL)
-                    .context("healthy public SQL after actual Participation owner failure")?,
+                    .context("healthy public SQL after actual NodeExecution owner failure")?,
             )?;
             ensure!(
                 rows == [1, 1],
@@ -975,13 +975,13 @@ mod participation_owner_panic {
             );
             ensure!(
                 context.recheck_live_process_launch_identities()? == processes,
-                "owner failure replaced a role process instead of isolating its Participation"
+                "owner failure replaced a role process instead of isolating its NodeExecution"
             );
             ensure!(
-                sibling.release(context)? == proto::ReleaseParticipationOutcome::Released,
-                "the independent same-BE Participation did not really release"
+                sibling.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+                "the independent same-BE NodeExecution did not really release"
             );
-            context.action("an independent Participation on the SAME BE Finished and actually stopped, public SQL returned exact rows, and its original Release completed without replacing a role");
+            context.action("an independent NodeExecution on the SAME BE Finished and actually stopped, public SQL returned exact rows, and its original Release completed without replacing a role");
 
             if let Some(gate) = &mut prepared_gate {
                 // This is still the exact un-released physical holder. Do not
@@ -1030,7 +1030,7 @@ mod participation_owner_panic {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
                     Err(error) => {
                         return Err(error)
-                            .context("read original Participation removal writer output");
+                            .context("read original NodeExecution removal writer output");
                     }
                 };
                 if let Some(line) = log.lines().find(|line| {
@@ -1048,7 +1048,7 @@ mod participation_owner_panic {
                 }
                 thread::sleep(
                     context
-                        .remaining("wait original failed Participation Scope removal")?
+                        .remaining("wait original failed NodeExecution Scope removal")?
                         .min(Duration::from_millis(50)),
                 );
             }
@@ -1062,7 +1062,7 @@ mod participation_owner_panic {
             ensure_accepted(&recovered, &replacement)?;
             await_installed(context, &recovered, &replacement)?;
             ensure!(
-                recovered.release(context)? == proto::ReleaseParticipationOutcome::Released,
+                recovered.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
                 "recovered receiver did not complete its real normal release"
             );
             await_resource_convergence(context, &baseline)?;
@@ -1073,7 +1073,7 @@ mod participation_owner_panic {
             ensure!(
                 context
                     .handle()
-                    .be_log_count(0, "declared Participation owner panic participation=")?
+                    .be_log_count(0, "declared NodeExecution owner panic node_execution=")?
                     == 1,
                 "the once-grant produced another actor panic"
             );
@@ -1097,15 +1097,15 @@ mod participation_owner_panic {
                     "final_required_audit":"original FE+3BE monitor Finals all raw0; no lifetime expiry/owner loss; actual Node joins and cluster/fixture cleanup. Scenario return alone is insufficient."
                 }),
             )?;
-            context.action("the original failed Participation Scope physically disappeared, original physical resources converged, and a fresh receiver was Accepted, Installed, then normally Released; final four raw exits remain independently required");
+            context.action("the original failed NodeExecution Scope physically disappeared, original physical resources converged, and a fresh receiver was Accepted, Installed, then normally Released; final four raw exits remain independently required");
             Ok(())
         }
     }
     #[derive(Default)]
-    pub(super) struct RetainedParticipationOwnerPanicIsolation {
+    pub(super) struct RetainedNodeExecutionOwnerPanicIsolation {
         intent: DirectIntentOwner,
     }
-    impl Scenario for RetainedParticipationOwnerPanicIsolation {
+    impl Scenario for RetainedNodeExecutionOwnerPanicIsolation {
         fn features(&self) -> ScenarioFeatures {
             ScenarioFeatures::primary("task.lifecycle")
         }
@@ -1119,7 +1119,7 @@ mod participation_owner_panic {
                 ))
         }
         fn name(&self) -> &'static str {
-            "execution-failure/participation-owner-panic-retained-isolation"
+            "execution-failure/node-execution-owner-panic-retained-isolation"
         }
         fn is_explicit_stage(&self) -> bool {
             true
@@ -1134,10 +1134,10 @@ mod participation_owner_panic {
         {
             ensure!(
                 cluster_size == REQUIRED_BACKENDS,
-                "retained Participation isolation requires 1FE+3BE"
+                "retained NodeExecution isolation requires 1FE+3BE"
             );
             Ok(Some(self.intent.freeze(
-                "participation-owner-panic-on-release",
+                "node-execution-owner-panic-on-release",
                 2,
                 &[(0, 0, None)],
                 false,
@@ -1151,7 +1151,7 @@ mod participation_owner_panic {
         fn run(&self, context: &mut ScenarioContext) -> Result<()> {
             ensure!(
                 context.handle().be_count() == REQUIRED_BACKENDS,
-                "retained Participation isolation requires 1FE+3BE"
+                "retained NodeExecution isolation requires 1FE+3BE"
             );
             let intent = self.intent.get()?;
             ensure!(
@@ -1178,21 +1178,21 @@ mod participation_owner_panic {
                 proto::TaskState::Finished,
             )?;
             ensure!(
-                retained.release(context)? == proto::ReleaseParticipationOutcome::Released,
-                "the original completed Participation did not normally release before its cold panic"
+                retained.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+                "the original completed NodeExecution did not normally release before its cold panic"
             );
             let retired_line = loop {
                 let lines = execution_retirement_lines(context, &retained)?;
                 ensure!(
                     lines.len() <= 1,
-                    "the original Participation retired execution custody more than once"
+                    "the original NodeExecution retired execution custody more than once"
                 );
                 if let Some(line) = lines.into_iter().next() {
                     break line;
                 }
                 thread::sleep(
                     context
-                        .remaining("observe original released Participation execution retirement")?
+                        .remaining("observe original released NodeExecution execution retirement")?
                         .min(Duration::from_millis(50)),
                 );
             };
@@ -1202,19 +1202,19 @@ mod participation_owner_panic {
             let normal = release_replay(
                 &retained,
                 raw_operation_envelope(15_000),
-                "unselected original retained Participation Release",
+                "unselected original retained NodeExecution Release",
             )?;
             ensure!(
-                outcome(&normal)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt
-                    && matches!(&receipt_verdict(&normal)?.ack,Some(proto::task_operation_verdict::Ack::ReleaseParticipation(ack))
- if ack.participation.as_ref()==Some(&retained.participation_under(retained.coordinator,1)) &&
- ack.outcome==proto::ReleaseParticipationOutcome::AlreadyTerminal as i32 && ack.termination_cause.is_none()),
-                "the normally released retained Participation changed its terminal decision: {normal:?}"
+                outcome(&normal)? == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt
+                    && matches!(&receipt_verdict(&normal)?.ack,Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack))
+ if ack.node_execution.as_ref()==Some(&retained.node_execution_under(retained.coordinator,1)) &&
+ ack.outcome==proto::ReleaseNodeExecutionOutcome::AlreadyTerminal as i32 && ack.termination_cause.is_none()),
+                "the normally released retained NodeExecution changed its terminal decision: {normal:?}"
             );
             ensure!(
                 context
                     .handle()
-                    .be_log_count(0, "declared Participation owner panic participation=")?
+                    .be_log_count(0, "declared NodeExecution owner panic node_execution=")?
                     == 0,
                 "an unselected operation panicked the retained actor"
             );
@@ -1225,11 +1225,11 @@ mod participation_owner_panic {
                     "original_execution_scope_retirement_line":retired_line,
                     "normal_task_finished_and_actual_stopped":true,
                     "normal_release":"Released",
-                "unselected_retained_release":"ParticipationTerminalReceipt",
+                "unselected_retained_release":"NodeExecutionTerminalReceipt",
                     "resources_returned_to_baseline":true
                 }),
             )?;
-            context.action("the original Task Finished and stopped, its Participation returned Released, execution custody retired, resources converged, and the retained route answered an unselected Release with its terminal receipt");
+            context.action("the original Task Finished and stopped, its NodeExecution returned Released, execution custody retired, resources converged, and the retained route answered an unselected Release with its terminal receipt");
 
             let trigger = intent
                 .holds
@@ -1243,7 +1243,7 @@ mod participation_owner_panic {
             let failed = release_replay(
                 &retained,
                 envelope,
-                "declared original retained Participation owner panic",
+                "declared original retained NodeExecution owner panic",
             )?;
             ensure!(
                 outcome(&failed)? == proto::TaskOperationOutcome::OwnerFailed,
@@ -1252,18 +1252,18 @@ mod participation_owner_panic {
             ensure!(
                 context
                     .handle()
-                    .be_log_count(0, "declared Participation owner panic participation=")?
+                    .be_log_count(0, "declared NodeExecution owner panic node_execution=")?
                     == 1,
                 "the retained actor did not report exactly one declared original panic"
             );
             let fresh = release_replay(
                 &retained,
                 raw_operation_envelope(15_000),
-                "fresh control request after retained Participation owner failure",
+                "fresh control request after retained NodeExecution owner failure",
             )?;
             ensure!(
                 outcome(&fresh)? == proto::TaskOperationOutcome::OwnerFailed,
-                "fresh failed-Participation control request lost its typed OwnerFailed verdict: {fresh:?}"
+                "fresh failed-NodeExecution control request lost its typed OwnerFailed verdict: {fresh:?}"
             );
             let rich_ingress = exercise_fresh_failed_rich_ingress(context, &retained, &completed)?;
             let healthy = &intent.queries[1];
@@ -1276,7 +1276,7 @@ mod participation_owner_panic {
             intent.verify_worker(0, sibling.backend)?;
             ensure!(
                 sibling.backend == retained.backend,
-                "the recovery Participation moved to another BE process"
+                "the recovery NodeExecution moved to another BE process"
             );
             let mut task = RawCreate::values(&sibling, 2);
             task.pipeline_dop = 1;
@@ -1288,8 +1288,8 @@ mod participation_owner_panic {
                 proto::TaskState::Finished,
             )?;
             ensure!(
-                sibling.release(context)? == proto::ReleaseParticipationOutcome::Released,
-                "the same-BE sibling Participation did not normally release after the cold panic"
+                sibling.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+                "the same-BE sibling NodeExecution did not normally release after the cold panic"
             );
             let mut connection =
                 sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
@@ -1324,11 +1324,11 @@ mod participation_owner_panic {
             ensure!(
                 context
                     .handle()
-                    .be_log_count(0, "declared Participation owner panic participation=")?
+                    .be_log_count(0, "declared NodeExecution owner panic node_execution=")?
                     == 1,
                 "the consumed cold grant caused another actor panic"
             );
-            context.action("the exact retained-Participation Release panicked its original actor and its original admitted R received OwnerFailed; another Participation on that same BE and public SQL completed normally, resources converged, original role identities stayed fixed, and the original execution-retirement record remained unique");
+            context.action("the exact retained-NodeExecution Release panicked its original actor and its original admitted R received OwnerFailed; another NodeExecution on that same BE and public SQL completed normally, resources converged, original role identities stayed fixed, and the original execution-retirement record remained unique");
             // Exercise process-close cleanup on the original FE/BE processes.
             context
                 .shutdown()
@@ -1339,8 +1339,8 @@ mod participation_owner_panic {
                 &json!({
                     "original_execution_scope_retirement_line":retired_line,
                     "cold_original_R_owner_failed":true,
-                "fresh_failed_participation_release_owner_failed":true,
-                    "fresh_failed_participation_rich_ingress":rich_ingress,
+                "fresh_failed_node_execution_release_owner_failed":true,
+                    "fresh_failed_node_execution_rich_ingress":rich_ingress,
                     "failed_owner_inventory_converged_before_shutdown":true,
                     "same_BE_sibling_finished_actual_stopped_and_released":true,
                     "healthy_rows":rows,
@@ -1371,13 +1371,13 @@ mod participation_owner_panic {
             .creation_header
             .as_ref()
             .context("retained session lost its original Establish")?;
-        let original_participation = establish
-            .participation
+        let original_node_execution = establish
+            .node_execution
             .as_ref()
-            .context("original creation header lost its exact Participation")?;
+            .context("original creation header lost its exact NodeExecution")?;
         ensure!(
-            original_participation == &completed.participation,
-            "completed Task disagrees with the original established Participation"
+            original_node_execution == &completed.node_execution,
+            "completed Task disagrees with the original established NodeExecution"
         );
         let mut credential = establish
             .initial_credential
@@ -1416,16 +1416,16 @@ mod participation_owner_panic {
                 },
             ),
             (
-                "participation_domain",
+                "node_execution_domain",
                 proto::TaskOperation {
                     envelope: Some(raw_operation_envelope(15_000)),
-                    operation: Some(proto::task_operation::Operation::UpdateParticipation(
-                        proto::UpdateParticipationRequest {
-                            advance_domain: Some(proto::AdvanceParticipationDomainRequest {
-                                participation: Some(original_participation.clone()),
-                                domain: Some(proto::ParticipationDomainUpdate {
+                    operation: Some(proto::task_operation::Operation::UpdateNodeExecution(
+                        proto::UpdateNodeExecutionRequest {
+                            advance_domain: Some(proto::AdvanceNodeExecutionDomainRequest {
+                                node_execution: Some(original_node_execution.clone()),
+                                domain: Some(proto::NodeExecutionDomainUpdate {
                                     domain: Some(
-                                        proto::participation_domain_update::Domain::Credential(
+                                        proto::node_execution_domain_update::Domain::Credential(
                                             credential,
                                         ),
                                     ),
@@ -1436,11 +1436,11 @@ mod participation_owner_panic {
                 },
             ),
         ];
-        let neutral_participation = novarocks_rpc_codec::identity::decode_participation_ref(
-            original_participation,
-            FieldPath::root("retained_failed_rich_participation"),
+        let neutral_node_execution = novarocks_rpc_codec::identity::decode_node_execution_ref(
+            original_node_execution,
+            FieldPath::root("retained_failed_rich_node_execution"),
         )?;
-        let participation_field = format!("participation={neutral_participation:?}");
+        let node_execution_field = format!("node_execution={neutral_node_execution:?}");
         let mut operation_ids = std::collections::BTreeSet::new();
         let mut evidence = Vec::new();
         for (kind, request) in requests {
@@ -1460,7 +1460,7 @@ mod participation_owner_panic {
             );
             let artifact = format!("retained-owner-fresh-rich-{kind}.json");
             let mut item = json!({
-                "kind":kind,"operation":operation,"participation":format!("{neutral_participation:?}"),
+                "kind":kind,"operation":operation,"node_execution":format!("{neutral_node_execution:?}"),
                 "phase":"original request prepared; response not yet observed",
                 "wire_legality":match kind {
                     "create"=>"RawCreate::values frozen package for a fresh Task identity",
@@ -1471,23 +1471,27 @@ mod participation_owner_panic {
             write_artifact(context, &artifact, &item)?;
             let receipt = retained.apply(
                 request,
-                &format!("fresh {kind} after retained Participation owner failure"),
+                &format!("fresh {kind} after retained NodeExecution owner failure"),
             )?;
             ensure!(
                 outcome(&receipt)? == proto::TaskOperationOutcome::OwnerFailed,
-                "fresh failed-Participation {kind} did not reach its typed OwnerFailed verdict: {receipt:?}"
+                "fresh failed-NodeExecution {kind} did not reach its typed OwnerFailed verdict: {receipt:?}"
             );
             item["phase"] = json!("OwnerFailed observed; original physical cleanup pending");
             item["outcome"] = json!("OwnerFailed");
             write_artifact(context, &artifact, &item)?;
-            let cleanup =
-                await_rejected_ingress_retirement(context, &participation_field, &operation, kind)?;
+            let cleanup = await_rejected_ingress_retirement(
+                context,
+                &node_execution_field,
+                &operation,
+                kind,
+            )?;
             item["phase"] = json!("same original cleanup disposed and retired");
             item["cleanup"] = cleanup;
             write_artifact(context, &artifact, &item)?;
             evidence.push(item);
         }
-        context.action("three fresh wire/codec-legal rich requests reached Worker after the retained Participation failed and each returned OwnerFailed; each original operation recorded positive disposal and retirement of the same scoped cleanup Work, before the healthy same-BE sibling");
+        context.action("three fresh wire/codec-legal rich requests reached Worker after the retained NodeExecution failed and each returned OwnerFailed; each original operation recorded positive disposal and retirement of the same scoped cleanup Work, before the healthy same-BE sibling");
         Ok(json!({
             "requests":evidence,"credential_shape":credential_shape,
             "native_handler_body_frame_and_marker_exit":"NOT_PROVED by cleanup log lines; independent original role/transport exit audit required",
@@ -1497,7 +1501,7 @@ mod participation_owner_panic {
 
     fn await_rejected_ingress_retirement(
         context: &ScenarioContext,
-        participation_field: &str,
+        node_execution_field: &str,
         operation: &str,
         kind: &str,
     ) -> Result<Value> {
@@ -1522,7 +1526,7 @@ mod participation_owner_panic {
                 log.lines()
                     .filter(|line| {
                         line.contains(marker)
-                            && line.contains(participation_field)
+                            && line.contains(node_execution_field)
                             && line.contains(&operation_field)
                             && line.contains(&kind_field)
                     })
@@ -1531,7 +1535,7 @@ mod participation_owner_panic {
             let disposed = matching(DISPOSED);
             let retired = matching(RETIRED);
             let observation = json!({
-                "operation":operation,"kind":kind,"participation_field":participation_field,
+                "operation":operation,"kind":kind,"node_execution_field":node_execution_field,
                 "disposed_lines":disposed,"retired_lines":retired,
                 "scope":"Worker cleanup facts; RPC handler/marker exit remains independent"
             });
@@ -1550,7 +1554,7 @@ mod participation_owner_panic {
                     "rich-ingress disposal and retirement changed their actual scoped Work"
                 );
                 return Ok(json!({
-                    "operation":operation,"kind":kind,"participation_field":participation_field,
+                    "operation":operation,"kind":kind,"node_execution_field":node_execution_field,
                     "scoped_work":original_work,"disposed_line":disposed,"retired_line":retired,
                     "body_frame_and_native_marker_exit":"separate from these Worker cleanup facts"
                 }));
@@ -1586,7 +1590,7 @@ mod participation_owner_panic {
         context: &mut ScenarioContext,
         intent: &crate::scenarios::direct_execution_controls::DirectIntent,
     ) -> Result<()> {
-        let before = context.detached_work("participation-work-before")?;
+        let before = context.detached_work("node-execution-work-before")?;
         let query = &intent.queries[3];
         let failed =
             RawBackendSession::establish_declared(context, 0, query.query_id, query.coordinator)?;
@@ -1626,7 +1630,7 @@ mod participation_owner_panic {
             let lines = execution_retirement_lines(context, &failed)?;
             ensure!(
                 lines.len() <= 1,
-                "Participation work failure retired the Scope twice"
+                "NodeExecution work failure retired the Scope twice"
             );
             if let Some(line) = lines.into_iter().next() {
                 break line;
@@ -1642,17 +1646,17 @@ mod participation_owner_panic {
             raw_operation_envelope(15_000),
             "retained work failure",
         )?;
-        let Some(proto::task_operation_verdict::Ack::ReleaseParticipation(ack)) =
+        let Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack)) =
             receipt_verdict(&terminal)?.ack.as_ref()
         else {
-            bail!("retained work failure lost the original Participation acknowledgement");
+            bail!("retained work failure lost the original NodeExecution acknowledgement");
         };
         ensure!(
-            outcome(&terminal)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt
-                && ack.participation == Some(failed.participation_under(failed.coordinator, 1))
+            outcome(&terminal)? == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt
+                && ack.node_execution == Some(failed.node_execution_under(failed.coordinator, 1))
                 && ack.termination_cause
-                    == Some(proto::ParticipationAbortCause::QueryFailed as i32),
-            "Participation work failure lost the original QueryFailed verdict: {terminal:?}"
+                    == Some(proto::NodeExecutionAbortCause::QueryFailed as i32),
+            "NodeExecution work failure lost the original QueryFailed verdict: {terminal:?}"
         );
         let query = &intent.queries[4];
         let next =
@@ -1671,7 +1675,7 @@ mod participation_owner_panic {
             proto::TaskState::Finished,
         )?;
         ensure!(
-            next.release(context)? == proto::ReleaseParticipationOutcome::Released,
+            next.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
             "same-BE Task after local work failure did not release"
         );
         let mut connection =
@@ -1679,16 +1683,16 @@ mod participation_owner_panic {
         let rows = sql::integer_column(
             &connection
                 .execute(HEALTHY_SQL)
-                .context("healthy public SQL after local Participation work failure")?,
+                .context("healthy public SQL after local NodeExecution work failure")?,
         )?;
         ensure!(
             rows == [1, 1],
             "unexpected rows after work isolation: {rows:?}"
         );
-        before.assert_unchanged(&context.detached_work("participation-work-after")?)?;
+        before.assert_unchanged(&context.detached_work("node-execution-work-after")?)?;
         write_artifact(
             context,
-            "participation-work-failure.json",
+            "node-execution-work-failure.json",
             &json!({
                 "retirement":retirement, "worker":failed.backend.to_string(), "aborted_task":4, "finished_task":5,
                 "termination_cause":"QUERY_FAILED", "released":true,
@@ -1710,7 +1714,7 @@ mod participation_owner_panic {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(error) => {
                 return Err(error)
-                    .context("read original retained Participation retirement writer");
+                    .context("read original retained NodeExecution retirement writer");
             }
         };
         let high = format!("query_high={}", session.query_id.hi);
@@ -1741,10 +1745,10 @@ mod participation_owner_panic {
                 operations: vec![proto::TaskControlOperation {
                     envelope: Some(envelope),
                     control: Some(
-                        proto::task_control_operation::Control::ReleaseParticipation(
-                            proto::ReleaseParticipationRequest {
-                                participation: Some(
-                                    session.participation_under(session.coordinator, 1),
+                        proto::task_control_operation::Control::ReleaseNodeExecution(
+                            proto::ReleaseNodeExecutionRequest {
+                                node_execution: Some(
+                                    session.node_execution_under(session.coordinator, 1),
                                 ),
                             },
                         ),
@@ -1773,15 +1777,15 @@ mod participation_owner_panic {
         session.apply(
             proto::TaskOperation {
                 envelope: Some(envelope),
-                operation: Some(proto::task_operation::Operation::UpdateParticipation(
-                    proto::UpdateParticipationRequest {
-                        advance_domain: Some(proto::AdvanceParticipationDomainRequest {
-                            participation: Some(
-                                session.participation_under(session.coordinator, 1),
+                operation: Some(proto::task_operation::Operation::UpdateNodeExecution(
+                    proto::UpdateNodeExecutionRequest {
+                        advance_domain: Some(proto::AdvanceNodeExecutionDomainRequest {
+                            node_execution: Some(
+                                session.node_execution_under(session.coordinator, 1),
                             ),
-                            domain: Some(proto::ParticipationDomainUpdate {
+                            domain: Some(proto::NodeExecutionDomainUpdate {
                                 domain: Some(
-                                    proto::participation_domain_update::Domain::Credential(
+                                    proto::node_execution_domain_update::Domain::Credential(
                                         credential,
                                     ),
                                 ),

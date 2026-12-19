@@ -44,7 +44,7 @@ use crate::runtime_filter::codec::leaf::{
 };
 
 /// Immutable adapter over one Backend artifact bundle. It has no Arrow batch,
-/// scan-unit fact, reader, provider, outcome, or Effect API.
+/// scan-unit fact, reader, connector, outcome, or Effect API.
 pub enum WorkerRuntimeFilterArtifactQuery {
     Membership {
         artifact: Arc<PhysicalArtifact>,

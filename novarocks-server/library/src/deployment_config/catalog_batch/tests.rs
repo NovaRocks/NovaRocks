@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Observes catalog preflight lookup order and prepared role-local inputs before Provider installation.
+//! Observes catalog preflight lookup order and prepared role-local inputs before Connector installation.
 
 use std::fs;
 
@@ -81,7 +81,7 @@ fn prepares_both_roles_from_one_set_of_catalog_definitions() {
             .map(PreparedRoleCatalog::handle)
             .collect::<Vec<_>>()
     );
-    let name = ConnectorInstanceId::try_from_canonical("lake").unwrap();
+    let name = CatalogName::try_from_canonical("lake").unwrap();
     let PreparedRoleCatalog::PausedPaimon { configuration, .. } = &fe[&name] else {
         panic!("expected the paused catalog")
     };
@@ -285,7 +285,7 @@ fn role_directory_resolves_catalog_roots_and_matches_literal_skip_names() {
         .unwrap();
     assert_eq!(path.source.key.as_deref(), Some("plugin.config-dir"));
     assert!(path.legacy_alias);
-    let lake = ConnectorInstanceId::try_from_canonical("lake").unwrap();
+    let lake = CatalogName::try_from_canonical("lake").unwrap();
     let PreparedRoleCatalog::Iceberg(iceberg) = &prepared[&lake] else {
         panic!("expected Iceberg");
     };
@@ -390,7 +390,7 @@ fn role_directory_freezes_declarations_before_using_one_role_reference_cache() {
     })
     .unwrap();
     let error = prepare_role_catalogs(&mut invalid).err().unwrap();
-    assert!(format!("{error:#}").contains("not a supported catalog provider"));
+    assert!(format!("{error:#}").contains("not a supported catalog connector"));
 
     let vended = format!(
         "{definition}iceberg.rest-catalog.vended-credentials-enabled=true\nfs.s3.enabled=true\ns3.endpoint=https://s3.example\ns3.region=us-east-1\n"

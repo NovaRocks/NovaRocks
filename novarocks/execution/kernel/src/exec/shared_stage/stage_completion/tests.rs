@@ -58,10 +58,10 @@ pub(crate) fn completion(
     probes: usize,
     tails: usize,
     owner: &dyn InputConstructionOwner,
-) -> (Arc<StageCompletion<u64>>, Option<Arc<LocalExchanger>>) {
+) -> (Arc<StageCompletion<u64>>, Option<Arc<LocalExchange>>) {
     let p = participants(2, probes, tails);
     let producers = (tails != 0).then(|| probes + tails);
-    let handoff = producers.map(|count| LocalExchanger::new_handoff(count, 1, 4));
+    let handoff = producers.map(|count| LocalExchange::new_handoff(count, 1, 4));
     let completion = StageCompletion::new(
         p,
         producers,
@@ -222,7 +222,7 @@ fn tail_requires_publication_and_every_probe_normal_under_same_mutex() {
 fn partial_handoff_consumer_exit_does_not_shorten_matching_but_all_exit_does() {
     let (owner, _) = fixture();
     let p = participants(2, 2, 2);
-    let h = LocalExchanger::new_handoff(4, 2, 4);
+    let h = LocalExchange::new_handoff(4, 2, 4);
     let c = StageCompletion::<u64>::new(
         p,
         Some(4),

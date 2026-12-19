@@ -60,14 +60,14 @@ pub(in crate::compiler) enum TranslationOutcome<T> {
 use TranslationOutcome::{Capacity, Translated};
 type Translation<T> = Result<TranslationOutcome<T>, SqlCompileError>;
 
-pub(super) fn translate_provider(
+pub(super) fn translate_connector(
     scan: &PlanScanNode,
-    columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
+    columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
     predicate: &TypedExpr,
     row_mutation_match: bool,
     work: &mut CompileCheckpoints<'_>,
 ) -> Translation<Extraction> {
-    Resolver::Provider {
+    Resolver::Connector {
         scan,
         columns,
         row_mutation_match,
@@ -77,7 +77,7 @@ pub(super) fn translate_provider(
 
 pub(in crate::compiler) fn translate_system(
     predicate: &TypedExpr,
-    column: impl Fn(&TypedExpr) -> Option<ProviderPredicateColumn>,
+    column: impl Fn(&TypedExpr) -> Option<ConnectorPredicateColumn>,
     literal: impl Fn(&TypedExpr, ConnectorValueType) -> Result<Option<ConnectorValue>, SqlCompileError>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Translation<Extraction> {
@@ -92,13 +92,13 @@ type SystemLiteral<'a> =
     dyn Fn(&TypedExpr, ConnectorValueType) -> Result<Option<ConnectorValue>, SqlCompileError> + 'a;
 
 enum Resolver<'a> {
-    Provider {
+    Connector {
         scan: &'a PlanScanNode,
-        columns: &'a BTreeMap<ColumnId, ProviderPredicateColumn>,
+        columns: &'a BTreeMap<ColumnId, ConnectorPredicateColumn>,
         row_mutation_match: bool,
     },
     System {
-        column: &'a dyn Fn(&TypedExpr) -> Option<ProviderPredicateColumn>,
+        column: &'a dyn Fn(&TypedExpr) -> Option<ConnectorPredicateColumn>,
         literal: &'a SystemLiteral<'a>,
     },
 }
@@ -276,10 +276,10 @@ impl Resolver<'_> {
         &self,
         expression: &TypedExpr,
         env: Environment<'_>,
-    ) -> Option<ProviderPredicateColumn> {
+    ) -> Option<ConnectorPredicateColumn> {
         let (expression, env) = resolve(expression, env)?;
         match self {
-            Self::Provider { scan, columns, .. } => lower_column(scan, columns, expression, env),
+            Self::Connector { scan, columns, .. } => lower_column(scan, columns, expression, env),
             Self::System { column, .. } => column(expression),
         }
     }
@@ -296,7 +296,7 @@ impl Resolver<'_> {
         };
         match self {
             Self::System { literal, .. } => literal(expression, expected),
-            Self::Provider {
+            Self::Connector {
                 row_mutation_match, ..
             } => {
                 if let ConnectorValueType::Temporal(declaration) = expected {
@@ -332,7 +332,7 @@ impl Resolver<'_> {
         env: Environment<'_>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Translation<Option<AtomDomain>> {
-        let provider = matches!(self, Self::Provider { .. });
+        let connector = matches!(self, Self::Connector { .. });
         if let ExprKind::IsNull { expr, negated } = &predicate.kind {
             let Some(column) = self.column(expr, env) else {
                 return Ok(Translated(None));
@@ -364,8 +364,8 @@ impl Resolver<'_> {
                 )
                 || [left, right].iter().any(|operand| {
                     !permits_equality_substitution(&operand.value_type)
-                        || (provider
-                            && !novarocks_physical_plan::supports_provider_scan_comparison(
+                        || (connector
+                            && !novarocks_physical_plan::supports_connector_scan_comparison(
                                 &operand.value_type,
                             ))
                 })
@@ -444,7 +444,7 @@ impl Resolver<'_> {
                 let Some((resolved, _)) = resolve(candidate, env) else {
                     return Ok(Translated(None));
                 };
-                if provider
+                if connector
                     && (resolved.value_type.nullable()
                         || !matches!(resolved.kind, ExprKind::Literal(_) | ExprKind::Constant(_)))
                 {

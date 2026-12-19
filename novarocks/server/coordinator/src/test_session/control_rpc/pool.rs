@@ -16,7 +16,7 @@
 // under the License.
 
 //! Act as a second authorized subscriber on the original role runtime.
-//! The runner establishes real, distinct participations on the chosen BE.
+//! The runner establishes real, distinct node executions on the chosen BE.
 //! This fixture owns every extra streaming body until the runner finishes the independent short reads.
 use super::{Action, ControlRpc};
 use crate::rpc::{data_runtime::CachedRpcChannel, transport::Client};
@@ -180,7 +180,7 @@ async fn subscribe_one(
     deadline: Instant,
 ) -> Result<Body> {
     let request = proto::SubscribeTaskStatusRequest {
-        participation: Some(proto::ParticipationRef {
+        node_execution: Some(proto::NodeExecutionRef {
             query_execution_id: Some(proto::QueryExecutionId {
                 query_id: Some(common::UniqueId { hi, lo }),
                 attempt_id: 1,
@@ -341,7 +341,7 @@ async fn run(
                 break;
             };
             let CoveredStatusStreamFact::Bookmark(b) = event? else {
-                anyhow::bail!("unexpected task on a header-only participation")
+                anyhow::bail!("unexpected task on a header-only node execution")
             };
             ensure!(b.generation == 1 && b.sequence > prior, "stale bookmark");
             prior = b.sequence;

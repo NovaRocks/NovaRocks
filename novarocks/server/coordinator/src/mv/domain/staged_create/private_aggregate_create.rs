@@ -17,7 +17,7 @@
 
 //! The private T CREATE borrows the original S CREATE's stage and Work scope.
 
-use super::{CreatePhaseFailure, invalid, mutation, provider};
+use super::{CreatePhaseFailure, connector, invalid, mutation};
 use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
 use crate::query_execution::mv_assembly::create_publication::{
     CreatedAggregateState, EmptyCreateWrite,
@@ -28,8 +28,8 @@ use novarocks_connector_api::connector::write_stack::{
 };
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorMutationOperationId, ConnectorTableIdentity, ConnectorTableObjectId,
-    CreatePolicy, DdlPropertyValue, LakePublicationId, ProviderSourceType,
+    ConnectorError, ConnectorMutationOperationId, ConnectorSourceType, ConnectorTableIdentity,
+    ConnectorTableObjectId, CreatePolicy, DdlPropertyValue, LakePublicationId,
 };
 use novarocks_mv::persistence::aggregate_state::{
     AggregateStateBinding, AggregateStateCall, AggregateStateComponent, AggregateStateField,
@@ -158,7 +158,7 @@ impl PrivateAggregateCreate {
         let operation_id = aggregate_state_create_operation(origin);
         let table_name = aggregate_state_table_name(origin);
         let table = ConnectorTableIdentity {
-            instance_id: input.result_table.instance_id.clone(),
+            catalog_name: input.result_table.catalog_name.clone(),
             namespace: input.result_table.namespace.clone(),
             table: table_name.as_str().into(),
         };
@@ -173,9 +173,9 @@ impl PrivateAggregateCreate {
                     ConnectorDocumentManagementOperation::Create,
                     input.context.clone(),
                 )
-                .map_err(provider)?,
+                .map_err(connector)?,
             )
-            .map_err(provider)?;
+            .map_err(connector)?;
         let columns = layout
             .state_columns
             .iter()
@@ -207,7 +207,7 @@ impl PrivateAggregateCreate {
                 admission.clone(),
                 input.context.clone(),
             )
-            .map_err(provider)?;
+            .map_err(connector)?;
         self.stage = Some(staged.prepare_async(request, &receiving.stage).await);
         let handle = match self.stage.as_ref().expect("original state stage result") {
             Ok(ConnectorStagedCreatePrepareOutcome::Prepared { handle, .. }) => handle.clone(),
@@ -227,7 +227,7 @@ impl PrivateAggregateCreate {
                 )
                 .into());
             }
-            Err(error) => return Err(provider(error.clone()).into()),
+            Err(error) => return Err(connector(error.clone()).into()),
         };
         self.handle = Some(handle.clone());
         let target = handle
@@ -256,7 +256,7 @@ impl PrivateAggregateCreate {
                 handle: handle.clone(),
                 context: input.context.clone(),
             })
-            .map_err(provider)?;
+            .map_err(connector)?;
         self.empty
             .seal(
                 input.host,
@@ -276,7 +276,7 @@ impl PrivateAggregateCreate {
                 },
             )
             .await
-            .map_err(provider)?;
+            .map_err(connector)?;
         let proof = self
             .empty
             .proof()
@@ -294,14 +294,14 @@ impl PrivateAggregateCreate {
                                 target: target.clone(),
                                 admission,
                                 documents: aggregate_state_create_documents(input.result_object)
-                                    .map_err(provider)?,
+                                    .map_err(connector)?,
                             },
                         ),
                         context: input.context.clone(),
                     },
                     &receiving.publication,
                 )
-                .map_err(provider)?,
+                .map_err(connector)?,
         );
         self.result = Some(poll_fn(|cx| self.publication.as_mut().unwrap().poll_result(cx)).await);
         match self
@@ -489,7 +489,7 @@ fn bind_layout(
         ordinal: field.request_ordinal(),
         name: field.name(),
         nullable: field.nullable(),
-        id: field.provider_field_id().as_ref(),
+        id: field.connector_field_id().as_ref(),
         source_type: field.source_type(),
     });
     bind_layout_fields(plan, fields)
@@ -529,7 +529,7 @@ pub(crate) fn preview_replacement_layout(
     let exact = target
         .planning_pin()
         .derive_write_lease()
-        .map_err(provider)?;
+        .map_err(connector)?;
     let base = crate::query_execution::mv_assembly::iceberg_activation::publication_write_base(
         &exact,
         target.handle(),
@@ -540,7 +540,7 @@ pub(crate) fn preview_replacement_layout(
         },
         context.clone(),
     )
-    .map_err(provider)?;
+    .map_err(connector)?;
     let admission = ConnectorDocumentManagementAdmissionRequest::try_new(
         documents.owner().clone(),
         documents.catalog_handle().clone(),
@@ -550,10 +550,10 @@ pub(crate) fn preview_replacement_layout(
         ConnectorDocumentManagementOperation::Publication,
         context.clone(),
     )
-    .map_err(provider)?;
-    let admission = documents.admit_management(admission).map_err(provider)?;
+    .map_err(connector)?;
+    let admission = documents.admit_management(admission).map_err(connector)?;
     let publication =
-        LakePublicationId::try_from_bytes(operation_id.to_bytes()).map_err(provider)?;
+        LakePublicationId::try_from_bytes(operation_id.to_bytes()).map_err(connector)?;
     let mut declaration = ConnectorDocumentPublicationDeclaration::try_new(
         publication,
         admission,
@@ -564,16 +564,16 @@ pub(crate) fn preview_replacement_layout(
         None,
         None,
     )
-    .map_err(provider)?
+    .map_err(connector)?
     .for_aggregate_state(result_object.clone(), current.current_snapshot)
-    .map_err(provider)?;
+    .map_err(connector)?;
     if let Some(root) = current.roots.get(AGGREGATE_STATE_DOCUMENT_OWNER) {
         if root.dangling {
             return Err(invalid("Aggregate state layout root is dangling"));
         }
         declaration = declaration
             .with_expected_root(AGGREGATE_STATE_DOCUMENT_OWNER.into(), root.identity)
-            .map_err(provider)?;
+            .map_err(connector)?;
     }
     prepare_replacement_layout_for_publication(documents, &declaration, target, plan, context)
 }
@@ -625,12 +625,12 @@ pub(crate) fn prepare_replacement_layout_for_publication(
             &definition,
             context,
         )
-        .map_err(provider)?;
+        .map_err(connector)?;
     let fields = preview.fields().iter().map(|field| AggregateStorageField {
         ordinal: field.request_ordinal(),
         name: field.name(),
         nullable: field.nullable(),
-        id: field.provider_field_id().as_ref(),
+        id: field.connector_field_id().as_ref(),
         source_type: field.source_type(),
     });
     let version = bind_layout_fields(plan, fields)?;
@@ -642,7 +642,7 @@ struct AggregateStorageField<'a> {
     name: &'a str,
     nullable: bool,
     id: &'a [u8],
-    source_type: &'a ProviderSourceType,
+    source_type: &'a ConnectorSourceType,
 }
 
 fn bind_layout_fields<'a>(
@@ -776,9 +776,9 @@ mod tests {
     use super::*;
     #[test]
     fn staged_state_is_protected_before_send_even_without_a_visible_result() {
-        use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
+        use novarocks_connector_types::{CatalogName, ConnectorTableIdentity};
         let table = |name: &'static str| ConnectorTableIdentity {
-            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+            catalog_name: CatalogName::parse("ice").unwrap(),
             namespace: "db".into(),
             table: name.into(),
         };

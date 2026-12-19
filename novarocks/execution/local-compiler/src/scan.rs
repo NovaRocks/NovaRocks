@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Admit and lower one provider read into the compiled Scan owner. The layout
-//! is the provider's own public schema with compiled slots, the source is the
-//! complete-input provider seal, and the physical scan NodeId is the explicit
+//! Admit and lower one connector read into the compiled Scan owner. The layout
+//! is the connector's own public schema with compiled slots, the source is the
+//! complete-input connector seal, and the physical scan NodeId is the explicit
 //! runtime split address. Splits themselves are task facts, never program facts.
 
 use crate::lowering::FragmentCompileError;
@@ -38,10 +38,10 @@ pub(crate) struct LoweredScan {
     pub input: CompiledScanInput,
 }
 
-/// The admitted scan shape: a source-tree leaf over one provider work-unit
-/// read whose output is exactly its provider outputs in order, with its original
+/// The admitted scan shape: a source-tree leaf over one connector work-unit
+/// read whose output is exactly its connector outputs in order, with its original
 /// ordered residuals and guarantees admitted by the checked package. Exact
-/// guarantees remain in the provider recipe; pruning-only guarantees retain
+/// guarantees remain in the connector recipe; pruning-only guarantees retain
 /// their local residual. The sole FragmentPackage guarantee proof gate rejects
 /// function calls without their guarantee's own proof before this compiler.
 /// Every other shape is refused here, before channels or expressions exist.
@@ -52,7 +52,7 @@ pub(crate) fn admit_scan(
 ) -> Result<(), FragmentCompileError> {
     let NodeKind::Scan {
         relation,
-        provider_outputs,
+        connector_outputs,
         residuals,
         ..
     } = &node.kind
@@ -72,7 +72,7 @@ pub(crate) fn admit_scan(
                     | ConnectorReadRelationKind::ChangeWindow
                     | ConnectorReadRelationKind::TableFunction
             ) {
-                return Err(unsupported("provider relation other than a table"));
+                return Err(unsupported("connector relation other than a table"));
             }
         }
         Relation::Metadata(metadata) => {
@@ -88,8 +88,8 @@ pub(crate) fn admit_scan(
         work.step()?;
         match guarantee.kind {
             // The checked package owns the guarantee proof and the validated
-            // provider recipe owns its row filtering. Do not invent a local
-            // expression use or repeat the provider's exact predicate here.
+            // connector recipe owns its row filtering. Do not invent a local
+            // expression use or repeat the connector's exact predicate here.
             PredicateGuaranteeKind::Exact => {}
             // The checked package already binds a pruning-only predicate to a
             // residual; this compiler never evaluates a guarantee on its own.
@@ -102,25 +102,25 @@ pub(crate) fn admit_scan(
         }
     }
     // The compiled layout is the public schema itself, so the output port
-    // must be the provider outputs in their exact order.
-    if node.output.columns.len() != provider_outputs.len() {
+    // must be the connector outputs in their exact order.
+    if node.output.columns.len() != connector_outputs.len() {
         return Err(unsupported(
-            "scan output differs from its ordered provider outputs",
+            "scan output differs from its ordered connector outputs",
         ));
     }
-    for (actual, (_, expected)) in node.output.columns.iter().zip(provider_outputs.iter()) {
+    for (actual, (_, expected)) in node.output.columns.iter().zip(connector_outputs.iter()) {
         let same = actual == expected;
         work.step()?;
         if !same {
             return Err(unsupported(
-                "scan output differs from its ordered provider outputs",
+                "scan output differs from its ordered connector outputs",
             ));
         }
     }
     let _recipe = recipe.ok_or(FragmentCompileError::Invalid(
-        "scan has no provider read recipe",
+        "scan has no connector read recipe",
     ))?;
-    // The checked package and provider validation retain the exact recipe.
+    // The checked package and connector validation retain the exact recipe.
     work.step()?;
     Ok(())
 }
@@ -163,7 +163,7 @@ fn lower_core_with_creation<H>(
     creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredScan, crate::FragmentCreationError<H>> {
     let NodeKind::Scan {
-        provider_outputs,
+        connector_outputs,
         residuals,
         ..
     } = &node.kind
@@ -176,7 +176,7 @@ fn lower_core_with_creation<H>(
     if !node.inputs.is_empty()
         || width != slots.len()
         || width != node.output.columns.len()
-        || width != provider_outputs.len()
+        || width != connector_outputs.len()
     {
         return Err((FragmentCompileError::Invalid(
             "Scan input, public schema, channel or output width differs",
@@ -195,7 +195,7 @@ fn lower_core_with_creation<H>(
         );
         work.step()?;
     }
-    // Source attributes remain on the provider facts. Execution fields and
+    // Source attributes remain on the connector facts. Execution fields and
     // bindings are borrowed from its independently authored typed projection.
     let execution = public
         .execution_schema()
@@ -227,7 +227,7 @@ fn lower_core_with_creation<H>(
         },
         requirement: BindingRequirement::Scan {
             node: id,
-            kind: ScanSourceKind::TypedConnector { relation },
+            kind: ScanSourceKind::Connector { relation },
             layout: layout.clone(),
         },
         layout,

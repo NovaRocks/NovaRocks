@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned Iceberg REST session, transport, wire models and endpoints.
+//! Connector-owned Iceberg REST session, transport, wire models and endpoints.
 //! One configuration handshake establishes the generation's immutable route,
 //! authentication provenance and capabilities. Every coordinator request shares
 //! that session; backend credential acquisition uses its frozen routing facts.

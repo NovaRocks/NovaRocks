@@ -28,7 +28,7 @@ use crate::{
     RefreshPolicy, StorageAuthorityRegistry,
 };
 
-/// Filesystem resources bound by a connector instance or execution binding.
+/// Filesystem resources bound by a catalog or execution binding.
 ///
 /// Endpoint configuration and secret material are intentionally absent. Each
 /// acquire operation supplies those short-lived values explicitly while this
@@ -147,7 +147,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, StaticCredentialReference,
+        CatalogHandle, CatalogName, CatalogVersion, StaticCredentialReference,
         StorageCredentialScopePrefix,
     };
 
@@ -256,7 +256,7 @@ mod tests {
 
         let id = StorageAuthorityId::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse("lake").expect("catalog name"),
+                CatalogName::parse("lake").expect("catalog name"),
                 CatalogVersion::from_bytes([7; 32]),
             ),
             StorageCredentialScopePrefix::try_from_normalized("s3://warehouse/")

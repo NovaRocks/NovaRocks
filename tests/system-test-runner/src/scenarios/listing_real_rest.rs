@@ -17,7 +17,7 @@
 
 //! Real stock REST functional metadata acceptance retains its private preparation owner.
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
-use super::declarations::{DOCKER_ENVIRONMENT, PROVIDER_FIXTURE};
+use super::declarations::{CONNECTOR_FIXTURE, DOCKER_ENVIRONMENT};
 use super::listing::{
     join_listing_client, listing_count, listing_plan, listing_sql, listing_views,
     listing_with_cleanup, record_listing_phase,
@@ -153,7 +153,8 @@ struct Observer {
 impl Observer {
     fn start(root: &Path, producer_freeze: &Path) -> Result<Self> {
         let repository = repo()?;
-        let script = repository.join("docs/testing/mem-1-m07/scripts/observe_real_rest_cl.py");
+        let script = repository
+            .join("tests/system-test-runner/fixtures/mem-1-m07/scripts/observe_real_rest_cl.py");
         let producer_script =
             repository.join("tests/system-test-runner/tools/prepare_real_rest_cl.py");
         let freeze = root.join("observer-freeze-bound.json");
@@ -598,7 +599,7 @@ fn finish_phase_result(
     failures: Vec<String>,
 ) -> Result<Value> {
     let result = match (outcome, audit) {
-        (Ok(sql), Ok(provider)) => Ok(json!({"sql":sql,"provider":provider})),
+        (Ok(sql), Ok(connector)) => Ok(json!({"sql":sql,"connector":connector})),
         (Err(primary), Ok(_)) => Err(primary.context("SQL phase failed")),
         (Ok(_), Err(observer)) => Err(observer.context("observer quiescence failed")),
         (Err(primary), Err(observer)) => listing_with_cleanup(
@@ -694,7 +695,7 @@ impl PreparedListing {
                 .join(format!("native-{phase}-immediate.json")),
             &json!({"sql_outcome":if outcome.is_ok() {"passed"} else {"failed"},
                 "sql":outcome.as_ref().ok(),"sql_error":sql_error,
-                "provider":immediate.as_ref().ok(),"observer_error":observer_error}),
+                "connector":immediate.as_ref().ok(),"observer_error":observer_error}),
         );
         let mut failures = Vec::new();
         if let Err(error) = saved {
@@ -774,7 +775,7 @@ impl Scenario for RealRestListing {
             .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(CONNECTOR_FIXTURE)
             .with_observation(crate::scenario::ScenarioObservation::Prelaunch(
                 "Hold the first MV index scan through the original FE exit",
             ))
@@ -782,7 +783,7 @@ impl Scenario for RealRestListing {
         declaration.owned_inputs.extend([
             "tests/system-test-runner/tools/prepare_real_rest_cl.py",
             "tests/system-test-runner/fixtures/mem-1-m07/real-rest-cl-producer-template-v1.json",
-            "docs/testing/mem-1-m07/inputs/real-rest-cl-native-freeze-v1.json",
+            "tests/system-test-runner/fixtures/mem-1-m07/inputs/real-rest-cl-native-freeze-v1.json",
         ].map(|path| novarocks_test_functional_catalog::OwnedInput {
             path: path.into(),
             kind: novarocks_test_functional_catalog::InputKind::Member,
@@ -909,7 +910,7 @@ impl RealRestListing {
         require_three_backends(context)?;
         let baseline = resource_baseline(context)?;
         let freeze: Value = serde_json::from_str(include_str!(
-            "../../../../docs/testing/mem-1-m07/inputs/real-rest-cl-native-freeze-v1.json"
+            "../../fixtures/mem-1-m07/inputs/real-rest-cl-native-freeze-v1.json"
         ))?;
         ensure!(
             freeze["frozen_before_execution"] == true,
@@ -961,9 +962,9 @@ impl RealRestListing {
                         && route_attempts(&audit, "list_views")? == 0
                         && actual_count(&audit, "listing_active_peak")? == 0
                         && actual_count(&audit, "mutations")? == 0,
-                    "catalog admission listed or mutated provider state"
+                    "catalog admission listed or mutated connector state"
                 );
-                Ok(json!({"sql":{"catalog":"cl_normal"},"provider":audit}))
+                Ok(json!({"sql":{"catalog":"cl_normal"},"connector":audit}))
             },
         )?);
         // The frozen fixture gives tables and views disjoint name prefixes.
@@ -993,14 +994,14 @@ impl RealRestListing {
                     })?;
                     Ok(json!({"clients":clients,"rows_per_client":16384}))
                 })?;
-                let audit = &result["provider"];
+                let audit = &result["connector"];
                 ensure!(route_attempts(audit, "list_namespaces")? == clients as u64,
                     "real REST information_schema skipped or duplicated actual namespace pages");
                 for route in ["list_tables", "list_views"] {
                     ensure!(route_attempts(audit, route)? == (clients * 64) as u64,
                         "real REST information_schema skipped or duplicated actual {route} pages");
                 }
-                ensure!(actual_count(&result["provider"], "mutations")? == 0, "information_schema mutated provider state");
+                ensure!(actual_count(&result["connector"], "mutations")? == 0, "information_schema mutated connector state");
                 Ok(result)
             })?);
         }
@@ -1034,13 +1035,13 @@ impl RealRestListing {
                     )?;
                     for route in ["list_tables", "list_views"] {
                         ensure!(
-                            route_attempts(&result["provider"], route)? == 2,
+                            route_attempts(&result["connector"], route)? == 2,
                             "view-row query skipped or duplicated actual {route} pages"
                         );
                     }
                     ensure!(
-                        actual_count(&result["provider"], "mutations")? == 0,
-                        "view-row query mutated provider state"
+                        actual_count(&result["connector"], "mutations")? == 0,
+                        "view-row query mutated connector state"
                     );
                     Ok(result)
                 },
@@ -1056,8 +1057,8 @@ impl RealRestListing {
                 Ok(json!({"dropped_namespace":"cl_ns_0000"}))
             })?;
             ensure!(
-                actual_count(&result["provider"], "mutations")? == 1025
-                    && actual_count(&result["provider"], "successful_mutations")? == 1025,
+                actual_count(&result["connector"], "mutations")? == 1025
+                    && actual_count(&result["connector"], "successful_mutations")? == 1025,
                 "real REST DROP omitted an actual table, view or namespace mutation"
             );
             let ledger = File::open(
@@ -1065,18 +1066,18 @@ impl RealRestListing {
                     .preparation_root
                     .join("observer/observer-audit.jsonl"),
             )?;
-            let inventory = drop_inventory_evidence(&result["provider"], BufReader::new(ledger))?;
+            let inventory = drop_inventory_evidence(&result["connector"], BufReader::new(ledger))?;
             result["inventory"] = inventory;
             Ok(result)
         })?;
-        let last_idle = drop_phase["result"]["provider"].clone();
+        let last_idle = drop_phase["result"]["connector"].clone();
         phases.push(drop_phase);
         await_resource_convergence(context, &baseline, "real REST CL")?;
         ensure!(
             Instant::now() < fixture.deadline.context("acceptance deadline missing")?,
             "actual REST acceptance deadline expired after convergence"
         );
-        // This independent provider oracle never uses the observer and runs
+        // This independent connector oracle never uses the observer and runs
         // after all functional phases. It performs no mutation or retry.
         producer(
             &fixture.preparation_root,

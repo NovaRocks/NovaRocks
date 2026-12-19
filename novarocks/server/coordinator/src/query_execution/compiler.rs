@@ -109,7 +109,7 @@ impl DmlQueryExecutionKernel for domain::QueryPreparationKernel {
 pub(crate) struct TestConnectorControlRegistry {
     active: std::sync::Mutex<
         std::collections::HashMap<
-            novarocks_connector_types::ConnectorInstanceId,
+            novarocks_connector_types::CatalogName,
             Arc<novarocks_connector_api::connector::ConnectorControlBinding>,
         >,
     >,
@@ -128,9 +128,9 @@ impl Default for TestConnectorControlRegistry {
 impl novarocks_connector_api::connector::ConnectorControlResolver for TestConnectorControlRegistry {
     fn observe_current_binding(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
-        novarocks_connector_types::ConnectorProviderBindingKey,
+        novarocks_connector_types::LocalConnectorBindingKey,
         novarocks_connector_types::ConnectorError,
     > {
         let binding = self
@@ -142,26 +142,26 @@ impl novarocks_connector_api::connector::ConnectorControlResolver for TestConnec
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` is not active",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
-        Ok(novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: binding.descriptor().instance_id.clone(),
+        Ok(novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: binding.descriptor().catalog_name.clone(),
             incarnation: binding.incarnation(),
         })
     }
 
     fn observe_current_control_runtime(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_types::ConnectorControlRuntimeId,
         novarocks_connector_types::ConnectorError,
@@ -175,14 +175,14 @@ impl novarocks_connector_api::connector::ConnectorControlResolver for TestConnec
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` is not active",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
@@ -191,7 +191,7 @@ impl novarocks_connector_api::connector::ConnectorControlResolver for TestConnec
 
     fn acquire_current(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorControlPlanningPin,
         novarocks_connector_types::ConnectorError,
@@ -205,14 +205,14 @@ impl novarocks_connector_api::connector::ConnectorControlResolver for TestConnec
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` is not active",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
@@ -226,7 +226,7 @@ impl novarocks_connector_api::connector::ConnectorCatalogMutationResolver
 {
     fn acquire_current_mutation(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorCatalogMutationSession,
         novarocks_connector_types::ConnectorError,
@@ -240,14 +240,14 @@ impl novarocks_connector_api::connector::ConnectorCatalogMutationResolver
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active mutation binding",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
@@ -313,7 +313,7 @@ impl novarocks_connector_api::connector::ConnectorDataMutationResolver
 {
     fn acquire_current_data_mutation(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorDataMutationSession,
         novarocks_connector_types::ConnectorError,
@@ -327,14 +327,14 @@ impl novarocks_connector_api::connector::ConnectorDataMutationResolver
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active data mutation binding",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
@@ -383,8 +383,8 @@ fn test_data_mutation_lease(
             "test connector control binding has no data mutation capability",
         )
     })?;
-    let key = novarocks_connector_types::ConnectorProviderBindingKey {
-        instance_id: binding.descriptor().instance_id.clone(),
+    let key = novarocks_connector_types::LocalConnectorBindingKey {
+        catalog_name: binding.descriptor().catalog_name.clone(),
         incarnation: binding.incarnation(),
     };
     novarocks_connector_api::connector::ConnectorDataMutationSession::new(
@@ -403,7 +403,7 @@ impl novarocks_connector_api::connector::ConnectorMetadataMaintenanceResolver
 {
     fn acquire_current_metadata_maintenance(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession,
         novarocks_connector_types::ConnectorError,
@@ -417,14 +417,14 @@ impl novarocks_connector_api::connector::ConnectorMetadataMaintenanceResolver
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active metadata maintenance binding",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
@@ -466,7 +466,7 @@ impl novarocks_connector_api::connector::ConnectorCleanupMaintenanceResolver
 {
     fn acquire_current_cleanup_maintenance(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorCleanupMaintenanceSession,
         novarocks_connector_types::ConnectorError,
@@ -480,7 +480,7 @@ impl novarocks_connector_api::connector::ConnectorCleanupMaintenanceResolver
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
@@ -533,8 +533,8 @@ fn test_cleanup_maintenance_lease(
             "test connector control binding has no cleanup maintenance capability",
         )
     })?;
-    let key = novarocks_connector_types::ConnectorProviderBindingKey {
-        instance_id: binding.descriptor().instance_id.clone(),
+    let key = novarocks_connector_types::LocalConnectorBindingKey {
+        catalog_name: binding.descriptor().catalog_name.clone(),
         incarnation: binding.incarnation(),
     };
     novarocks_connector_api::connector::ConnectorCleanupMaintenanceSession::new(
@@ -560,8 +560,8 @@ fn test_metadata_maintenance_lease(
             "test connector control binding has no metadata maintenance capability",
         )
     })?;
-    let key = novarocks_connector_types::ConnectorProviderBindingKey {
-        instance_id: binding.descriptor().instance_id.clone(),
+    let key = novarocks_connector_types::LocalConnectorBindingKey {
+        catalog_name: binding.descriptor().catalog_name.clone(),
         incarnation: binding.incarnation(),
     };
     novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession::new(
@@ -580,7 +580,7 @@ impl novarocks_connector_api::connector::ConnectorDistributedRewriteResolver
 {
     fn acquire_current_distributed_rewrite(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_api::connector::SharedConnectorDistributedRewrite,
         novarocks_connector_types::ConnectorError,
@@ -594,14 +594,14 @@ impl novarocks_connector_api::connector::ConnectorDistributedRewriteResolver
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active distributed rewrite binding",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
@@ -679,7 +679,7 @@ impl novarocks_connector_api::connector::ConnectorStatisticsResolver
 {
     fn acquire_current_statistics(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorStatisticsSession,
         novarocks_connector_types::ConnectorError,
@@ -693,14 +693,14 @@ impl novarocks_connector_api::connector::ConnectorStatisticsResolver
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active statistics binding",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
@@ -725,7 +725,7 @@ impl novarocks_connector_api::connector::ConnectorControlRegistry for TestConnec
         &self,
         binding: novarocks_connector_api::connector::ConnectorControlBinding,
     ) -> Result<(), novarocks_connector_types::ConnectorError> {
-        let instance_id = binding.descriptor().instance_id.clone();
+        let catalog_name = binding.descriptor().catalog_name.clone();
         let incarnation = binding.incarnation();
         let mut active = self.active.lock().map_err(|_| {
             novarocks_connector_types::ConnectorError::new(
@@ -733,7 +733,7 @@ impl novarocks_connector_api::connector::ConnectorControlRegistry for TestConnec
                 "test connector control registry lock poisoned",
             )
         })?;
-        if let Some(existing) = active.get(&instance_id) {
+        if let Some(existing) = active.get(&catalog_name) {
             if existing.incarnation() == incarnation {
                 return Ok(());
             }
@@ -741,17 +741,17 @@ impl novarocks_connector_api::connector::ConnectorControlRegistry for TestConnec
                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 format!(
                     "connector control instance `{}` already has an active generation",
-                    instance_id.as_str()
+                    catalog_name.as_str()
                 ),
             ));
         }
-        active.insert(instance_id, Arc::new(binding));
+        active.insert(catalog_name, Arc::new(binding));
         Ok(())
     }
 
     fn retire_current(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<(), novarocks_connector_types::ConnectorError> {
         let removed = self
             .active
@@ -762,13 +762,13 @@ impl novarocks_connector_api::connector::ConnectorControlRegistry for TestConnec
                     "test connector control registry lock poisoned",
                 )
             })?
-            .remove(instance_id);
+            .remove(catalog_name);
         removed.map(|_| ()).ok_or_else(|| {
             novarocks_connector_types::ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::NotFound,
                 format!(
                     "connector control instance `{}` is not active",
-                    instance_id.as_str()
+                    catalog_name.as_str()
                 ),
             )
         })
@@ -945,14 +945,14 @@ fn require_backend_management_role(
 // Query plan build + execute (delegates to novarocks_sql::*)
 // ---------------------------------------------------------------------------
 
-/// The connector session one statement's typed scans are prepared under.
+/// The connector session one statement's connector scans are prepared under.
 ///
 /// Preparation runs before the coordinator mints a `QueryExecutionId`, so the
 /// statement has no execution identity yet: this session gets a fresh
 /// preparation identity instead of borrowing one that does not exist. It
 /// deliberately carries no credential — the connector authenticates through
 /// its installed control.
-pub(crate) fn typed_connector_session(
+pub(crate) fn connector_session(
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<novarocks_connector_api::connector::read_stack::ConnectorSession, String> {
     novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
@@ -967,7 +967,7 @@ pub(crate) fn typed_connector_session(
         "en_US",
         std::time::SystemTime::now(),
     )
-    .map_err(|error| format!("typed connector scan session: {error}"))
+    .map_err(|error| format!("connector scan session: {error}"))
 }
 
 #[cfg(test)]
@@ -1011,8 +1011,8 @@ pub(crate) fn observe_dml_catalog_qualifications(
 }
 
 /// Compile the original INSERT source after asynchronously observing its
-/// catalog, statistics and provider facts. The statement action must retain
-/// `provider_source` until its close proves the original creator actually exited.
+/// catalog, statistics and connector facts. The statement action must retain
+/// `connector_source` until its close proves the original creator actually exited.
 #[expect(
     clippy::too_many_arguments,
     reason = "The async write boundary retains the original statement, binding store and sealed session explicitly."
@@ -1030,7 +1030,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     write_session: Arc<crate::query_execution::write_session::ConnectorWriteSession>,
     overlays: &[crate::catalog_application::query_materializer::QueryLocalTableOverlay],
-    provider_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
+    connector_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
     system_table_sources: crate::query_execution::completion_facts::SystemTableSourcePolicy,
 ) -> Result<PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError> {
     let query_opts =
@@ -1050,13 +1050,13 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
     .with_query_local_overlays(overlays.to_vec())
     .with_system_table_source_policy(system_table_sources);
     crate::query_execution::completion_facts::install_coordinator_fact_source(
-        provider_source,
+        connector_source,
         state.completion_fact_owners()?,
         scope.with_snapshot_planning_owned(
             crate::query_execution::planning::sql_compile_control_from_execution(execution),
             execution.cancellation().clone(),
         ),
-        typed_connector_session(connector_context)?,
+        connector_session(connector_context)?,
         Arc::clone(execution.session_property_inputs()),
     )?;
     let prepared = match execution.prepared_parameters() {
@@ -1104,7 +1104,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
             .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
     }
     while !preparation.needs().is_empty() {
-        let facts = provider_source
+        let facts = connector_source
             .resolve_catalog_relations(preparation.needs())
             .await
             .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
@@ -1112,8 +1112,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
             .continue_catalog(facts.into_boxed_slice())
             .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
     }
-    table_bindings.seal_catalog_observations().await;
-    let analyzed = provider_source
+    let analyzed = connector_source
         .analyze_dml_source(
             preparation,
             DmlQueryExecutionKernel::function_catalog(state),
@@ -1157,19 +1156,19 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
     )
     .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
     let access_sink = novarocks_query::preparation::ReadAccessSink::new();
-    let facts = provider_source
-        .resolve_provider_reads(&needs, &access_sink)
+    let facts = connector_source
+        .resolve_connector_reads(&needs, &access_sink)
         .await?;
-    let system_facts = provider_source
-        .resolve_system_tables(completion.system_table_needs())
+    let system_facts = connector_source
+        .resolve_write_snapshots(completion.system_table_needs())
         .await
         .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
     completion
         .install_system_tables(system_facts.into_boxed_slice(), &compile_control)
         .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    // The original Provider retains every pending creator. Do not extract the
+    // The original Connector retains every pending creator. Do not extract the
     // final access set until its local creator exit is proven by the same source.
-    provider_source
+    connector_source
         .close()
         .await
         .map_err(|error| format!("{}: {}", error.detail(), error.cause()))?;
@@ -1273,9 +1272,9 @@ impl PreparedDmlWriteAssembly {
 fn finish_prepared_iceberg_write_assembly(
     state: &impl DmlQueryExecutionKernel,
     completion: novarocks_sql::planning::dml::DmlWriteCompletion,
-    facts: Vec<novarocks_sql::compiler::ProviderReadFact>,
+    facts: Vec<novarocks_sql::compiler::ConnectorReadFact>,
     access: novarocks_query::preparation::FinalPlanRuntimeAccess<
-        crate::query_execution::provider_read_facts::FrozenProviderRead,
+        crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
     >,
     target: novarocks_sql::planning::dml::DmlFinalizedWriteTarget,
     query_opts: Option<QueryOptions>,
@@ -1289,7 +1288,7 @@ fn finish_prepared_iceberg_write_assembly(
     let plan = completion.finish(
         crate::query_execution::physical_encoding::mint_plan_version(),
         crate::query_execution::contract::completed_plan_dop_domain(query_opts.as_ref())?,
-        novarocks_sql::planning::dml::DmlFinalizedProviderReadSet::try_new(facts)?,
+        novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new(facts)?,
         novarocks_sql::planning::dml::DmlFinalizedWriteTargetSet::try_new([target])?,
         completion_control,
     )?;

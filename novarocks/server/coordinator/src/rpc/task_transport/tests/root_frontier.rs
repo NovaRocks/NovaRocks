@@ -58,10 +58,10 @@ impl RootWireFixture {
         hold_first_reply: bool,
     ) -> Self {
         // Reuse the existing real creation codec input and exact original
-        // participation. Only the fixed external peer models Task execution.
+        // node execution. Only the fixed external peer models Task execution.
         let seed = crate::task_execution::creation::tests::original_creation_seed();
         let root = seed.identity();
-        let participation = seed.participation();
+        let node_execution = seed.node_execution();
         let backend = root.worker_process_id();
         let peer = Loopback::start().await;
         let kind = if let Some((body, rows)) = encoded {
@@ -77,12 +77,12 @@ impl RootWireFixture {
             peer.defer_single_root_first_reply().unwrap();
         }
         let original = wire_fixture(peer, backend);
-        let establish = ParticipationCreationHeader::new(
+        let creation_header = NodeExecutionCreationHeader::new(
             novarocks_execution_types::testkit::task_operation_id(),
-            participation,
+            node_execution,
             Arc::new(WireContent::new(
                 novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
-                novarocks_rpc_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new())
+                novarocks_rpc_codec::catalog::NodeExecutionCatalogAssignment::Static(Vec::new())
                     .into_proto(),
             )),
             Arc::new(WireContent::new(
@@ -116,7 +116,7 @@ impl RootWireFixture {
         let replies = projected(
             &original,
             vec![
-                OperationIntent::CreationHeader(Arc::new(establish)),
+                OperationIntent::CreationHeader(Arc::new(creation_header)),
                 OperationIntent::CreateTask(create),
             ],
         )
@@ -128,7 +128,7 @@ impl RootWireFixture {
                 .all(|p| p.acknowledgement.is_applied() && !p.reply_contract_violation)
         );
         assert!(
-            matches!(replies[0].acknowledgement.payload(),AckPayload::Participation(p) if p.participation()==participation)
+            matches!(replies[0].acknowledgement.payload(),AckPayload::NodeExecution(p) if p.node_execution()==node_execution)
         );
         assert!(
             matches!(replies[1].acknowledgement.payload(),AckPayload::Create(r) if r.identity()==root)

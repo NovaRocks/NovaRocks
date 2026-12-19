@@ -37,7 +37,7 @@ use crate::{
     },
 };
 use novarocks_coordination_types::{AttemptRequestToken, MonotonicInstant};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,7 +80,7 @@ pub enum ObservationDisposition {
 
 #[derive(Debug)]
 pub struct CoveredSubscription {
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     enabled: bool,
     status: SubscriptionStatus,
     last_generation: u64,
@@ -102,13 +102,14 @@ pub struct CoveredSubscription {
 }
 impl CoveredSubscription {
     pub fn new(
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         seed: IdSeed,
         error_budget: u32,
     ) -> Result<Self, TaskExecutionError> {
-        let participant = u128::from_be_bytes(participation.worker_process_id().to_bytes());
+        let worker_process_bits =
+            u128::from_be_bytes(node_execution.worker_process_id().to_bytes());
         Ok(Self {
-            participation,
+            node_execution,
             enabled: false,
             status: SubscriptionStatus::Dormant,
             last_generation: 0,
@@ -125,7 +126,7 @@ impl CoveredSubscription {
             close_needed: false,
             close_issued: false,
             actual_exited: true,
-            retry: CoveredRetryBudget::new(error_budget, seed, participant)?,
+            retry: CoveredRetryBudget::new(error_budget, seed, worker_process_bits)?,
             last_failure: None,
         })
     }
@@ -264,7 +265,7 @@ impl CoveredSubscription {
         {
             let request = ReadConfirmation {
                 token,
-                participation: self.participation,
+                node_execution: self.node_execution,
                 generation: self.generation().expect("active generation"),
                 requested_at: now,
             };
@@ -303,7 +304,7 @@ impl CoveredSubscription {
         &mut self,
         phase: SubscriptionPhaseSnapshot,
     ) -> Result<(), TaskExecutionError> {
-        if phase.participation != self.participation
+        if phase.node_execution != self.node_execution
             || phase.generation.get() > self.last_generation
         {
             return Err(TaskExecutionError::UnknownOperation);
@@ -349,7 +350,7 @@ impl CoveredSubscription {
         &mut self,
         observation: ReceivedObservation,
     ) -> Result<ObservationDisposition, TaskExecutionError> {
-        if observation.participation != self.participation
+        if observation.node_execution != self.node_execution
             || observation.generation.get() > self.last_generation
         {
             return Err(TaskExecutionError::UnknownOperation);
@@ -446,7 +447,7 @@ impl CoveredSubscription {
         &mut self,
         snapshot: ReadStateSnapshot,
     ) -> Result<(), TaskExecutionError> {
-        if snapshot.participation != self.participation
+        if snapshot.node_execution != self.node_execution
             || snapshot.generation.get() > self.last_generation
         {
             return Err(TaskExecutionError::UnknownOperation);
@@ -523,7 +524,7 @@ impl CoveredSubscription {
         &mut self,
         progress: ReadProgressSnapshot,
     ) -> Result<(), TaskExecutionError> {
-        if progress.participation != self.participation
+        if progress.node_execution != self.node_execution
             || progress.generation.get() > self.last_generation
         {
             return Err(TaskExecutionError::UnknownOperation);
@@ -553,8 +554,9 @@ mod tests {
     use std::time::Duration;
     #[test]
     fn generation_overflow_is_sticky_before_any_original_spawn() {
-        let participation = crate::test_support::remote(1).participation();
-        let mut original = CoveredSubscription::new(participation, IdSeed::new(100, 1), 2).unwrap();
+        let node_execution = crate::test_support::remote(1).node_execution();
+        let mut original =
+            CoveredSubscription::new(node_execution, IdSeed::new(100, 1), 2).unwrap();
         original.activate();
         let last = generation(u64::MAX);
         assert_eq!(
@@ -589,8 +591,8 @@ mod tests {
 
     #[test]
     fn a_subscription_needs_a_nonzero_error_budget() {
-        let participation = crate::test_support::remote(1).participation();
-        let error = CoveredSubscription::new(participation, IdSeed::new(100, 1), 0)
+        let node_execution = crate::test_support::remote(1).node_execution();
+        let error = CoveredSubscription::new(node_execution, IdSeed::new(100, 1), 0)
             .expect_err("an unbounded retry policy must fail before activation or I/O");
         assert_eq!(
             error,
@@ -611,7 +613,7 @@ mod tests {
     fn start(limit: u32) -> CoveredSubscription {
         let task = crate::test_support::remote(1);
         let mut controller =
-            CoveredSubscription::new(task.participation(), IdSeed::new(100, 1), limit).unwrap();
+            CoveredSubscription::new(task.node_execution(), IdSeed::new(100, 1), limit).unwrap();
         controller.activate();
         assert_eq!(
             controller.drive(at(0), generation(1), None).unwrap(),
@@ -627,7 +629,7 @@ mod tests {
         opened: Option<u64>,
     ) -> SubscriptionPhaseSnapshot {
         SubscriptionPhaseSnapshot {
-            participation: controller.participation,
+            node_execution: controller.node_execution,
             generation: controller.generation().unwrap(),
             opening_started_at: at(started),
             opened_at: opened.map(at),
@@ -658,7 +660,7 @@ mod tests {
     ) -> ReadStateSnapshot {
         ReadStateSnapshot {
             request: request.token,
-            participation: request.participation,
+            node_execution: request.node_execution,
             generation: request.generation,
             snapshot_at: at(at_ms),
             opening_started_at: Some(at(started)),
@@ -682,7 +684,7 @@ mod tests {
         fact: ObservationFact,
     ) -> ReceivedObservation {
         ReceivedObservation {
-            participation: controller.participation,
+            node_execution: controller.node_execution,
             generation: controller.generation().unwrap(),
             received_at: at(at_ms),
             opening: ObservationOpening {
@@ -901,7 +903,7 @@ mod tests {
         );
         controller
             .observe_read_progress(ReadProgressSnapshot {
-                participation: controller.participation,
+                node_execution: controller.node_execution,
                 generation: generation(1),
                 resumed_at: at(6050),
                 resume_revision: generation(2),
@@ -930,7 +932,7 @@ mod tests {
         let request = confirm(&mut controller, 6000, 1);
         controller
             .observe_read_progress(ReadProgressSnapshot {
-                participation: controller.participation,
+                node_execution: controller.node_execution,
                 generation: generation(1),
                 resumed_at: at(6000),
                 resume_revision: generation(2),
@@ -951,7 +953,7 @@ mod tests {
         assert_eq!(controller.next_deadline(at(6100)), Some(at(11_100)));
         controller
             .observe_read_progress(ReadProgressSnapshot {
-                participation: controller.participation,
+                node_execution: controller.node_execution,
                 generation: generation(1),
                 resumed_at: at(6000),
                 resume_revision: generation(2),
@@ -1021,7 +1023,7 @@ mod tests {
         );
         controller
             .observe_read_progress(ReadProgressSnapshot {
-                participation: controller.participation,
+                node_execution: controller.node_execution,
                 generation: generation(1),
                 resumed_at: at(10_000),
                 resume_revision: generation(1),
@@ -1044,13 +1046,13 @@ mod owner_cut_tests {
     fn generation(value: u64) -> NonZeroU64 {
         NonZeroU64::new(value).unwrap()
     }
-    fn controller(participation: ParticipationRef) -> CoveredSubscription {
-        let mut result = CoveredSubscription::new(participation, IdSeed::new(100, 1), 8).unwrap();
+    fn controller(node_execution: NodeExecutionRef) -> CoveredSubscription {
+        let mut result = CoveredSubscription::new(node_execution, IdSeed::new(100, 1), 8).unwrap();
         result.activate();
         result.drive(at(0), generation(1), None).unwrap();
         result
             .observe_phase(SubscriptionPhaseSnapshot {
-                participation,
+                node_execution,
                 generation: generation(1),
                 opening_started_at: at(0),
                 opened_at: None,
@@ -1059,13 +1061,13 @@ mod owner_cut_tests {
         result
     }
     fn received(
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         status: TaskStatus,
         opened: u64,
         received: u64,
     ) -> ReceivedObservation {
         ReceivedObservation {
-            participation,
+            node_execution,
             generation: generation(1),
             received_at: at(received),
             opening: ObservationOpening {
@@ -1082,15 +1084,15 @@ mod owner_cut_tests {
     fn late_open_finished_cannot_enter_original_status_owner_or_make_pending_seal_ready() {
         let mut execution = crate::test_support::execution_with_strict_input();
         let root = execution.graph().root_identity();
-        let participation = execution
+        let node_execution = execution
             .graph()
             .task(root.task_id())
             .unwrap()
-            .participation();
+            .node_execution();
         execution
-            .begin_covered_subscription(participation, generation(1))
+            .begin_covered_subscription(node_execution, generation(1))
             .unwrap();
-        let mut subscription = controller(participation);
+        let mut subscription = controller(node_execution);
         let mut control = RootControl::new(
             AttemptActivationIdentity::from_parts(1, root.query_execution_id(), 1),
             execution.graph(),
@@ -1108,7 +1110,7 @@ mod owner_cut_tests {
         )
         .unwrap();
         let decision = subscription
-            .observe(received(participation, finished, 6000, 6100))
+            .observe(received(node_execution, finished, 6000, 6100))
             .unwrap();
         if let ObservationDisposition::ApplyEntity(accepted) = decision {
             execution.apply_covered_observation(accepted).unwrap();
@@ -1127,15 +1129,15 @@ mod owner_cut_tests {
         use std::num::NonZeroU16;
         let mut execution = crate::test_support::execution_with_strict_input();
         let root = execution.graph().root_identity();
-        let participation = execution
+        let node_execution = execution
             .graph()
             .task(root.task_id())
             .unwrap()
-            .participation();
+            .node_execution();
         execution
-            .begin_covered_subscription(participation, generation(1))
+            .begin_covered_subscription(node_execution, generation(1))
             .unwrap();
-        let mut subscription = controller(participation);
+        let mut subscription = controller(node_execution);
         let mut control = RootControl::new(
             AttemptActivationIdentity::from_parts(1, root.query_execution_id(), 1),
             execution.graph(),
@@ -1153,7 +1155,7 @@ mod owner_cut_tests {
         )
         .unwrap();
         let ObservationDisposition::ApplyEntity(accepted) = subscription
-            .observe(received(participation, finished, 4000, 4100))
+            .observe(received(node_execution, finished, 4000, 4100))
             .unwrap()
         else {
             panic!("legal original opening");
@@ -1167,11 +1169,11 @@ mod owner_cut_tests {
             .find(|task| task.identity() != root)
             .unwrap();
         let other_identity = other.identity();
-        let other_participation = other.participation();
+        let other_node_execution = other.node_execution();
         execution
-            .begin_covered_subscription(other_participation, generation(1))
+            .begin_covered_subscription(other_node_execution, generation(1))
             .unwrap();
-        let mut other_subscription = controller(other_participation);
+        let mut other_subscription = controller(other_node_execution);
         let detail = TerminationDetail::Failed(TaskFailure::new_in_phase(
             FailureFact::new(
                 FailureClass::Data,
@@ -1193,7 +1195,7 @@ mod owner_cut_tests {
         )
         .unwrap();
         let ObservationDisposition::ApplyEntity(accepted) = other_subscription
-            .observe(received(other_participation, failed, 4000, 4200))
+            .observe(received(other_node_execution, failed, 4000, 4200))
             .unwrap()
         else {
             panic!("legal later observation");

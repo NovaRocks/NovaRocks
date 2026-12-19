@@ -19,7 +19,7 @@
 //! admission. An observable tells the original holder to recheck.
 
 use crate::runtime::observable::Observable;
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_memory::{ExternalRef, MemoryPool};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,7 +40,7 @@ pub(crate) use pool::{TaskPoolWait, TaskWakeSource};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MemoryWaitHolder {
     Driver { instance: u64, driver: i32 },
-    Participation(ParticipationRef),
+    NodeExecution(NodeExecutionRef),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -307,15 +307,15 @@ impl NodeMemory {
     }
 
     #[cfg(test)]
-    fn observe_participation(
+    fn observe_node_execution(
         self: &Arc<Self>,
         query: ExternalRef,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> MemoryActivityObservation {
         self.register_activity(
             self.allocate_identity(),
             MemoryWaitOwner::Query(query),
-            MemoryWaitHolder::Participation(participation),
+            MemoryWaitHolder::NodeExecution(node_execution),
         )
     }
 

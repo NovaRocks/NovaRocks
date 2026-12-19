@@ -19,7 +19,7 @@
 use super::SqlCompileError;
 use super::completion::{CompileNeedId, SystemTableSnapshotFact, SystemTableSnapshotNeed};
 use super::completion_predicate::{
-    ProviderPredicateColumn, TranslationOutcome, lower_system_literal, reads_predicate_value,
+    ConnectorPredicateColumn, TranslationOutcome, lower_system_literal, reads_predicate_value,
     translate_system,
 };
 use crate::analysis::scalar_effects::ScalarEffectQuery;
@@ -127,7 +127,7 @@ fn exact_like_key(
     input: &TypedExpr,
     pattern: &TypedExpr,
     escape: Option<&TypedExpr>,
-    resolve_column: impl Fn(&TypedExpr) -> Option<ProviderPredicateColumn>,
+    resolve_column: impl Fn(&TypedExpr) -> Option<ConnectorPredicateColumn>,
     resolve_literal: impl Fn(
         &TypedExpr,
         ConnectorValueType,
@@ -300,7 +300,7 @@ pub(super) fn collect(
                         {
                             return None;
                         }
-                        Some(ProviderPredicateColumn {
+                        Some(ConnectorPredicateColumn {
                             ordinal: u32::try_from(*ordinal).ok()?,
                             value_type: ConnectorValueType::Varchar,
                         })
@@ -416,7 +416,7 @@ pub(super) fn collect(
         }
         Ok(())
     }
-    let mut work = CompileCheckpoints::try_new(effects.control, CompilePhase::ProviderValidation)?;
+    let mut work = CompileCheckpoints::try_new(effects.control, CompilePhase::ConnectorValidation)?;
     // Ordinary queries should not analyze Filter effects for snapshot offers.
     let mut pending = vec![&plan];
     loop {
@@ -507,7 +507,7 @@ pub(crate) fn install(
         }
         Ok(())
     }
-    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
     walk(plan, &mut snapshots, &mut work)?;
     if !snapshots.is_empty() {
         return Err("system table snapshot was not consumed by a physical leaf".into());

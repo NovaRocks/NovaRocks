@@ -97,8 +97,8 @@ fn owners(count: usize) -> (Vec<Owner>, Arc<Vec<AtomicUsize>>, Arc<Vec<AtomicUsi
         .collect();
     (owners, begins, closes)
 }
-fn driver(owners: Vec<Owner>) -> PipelineDriver {
-    PipelineDriver::new(
+fn driver(owners: Vec<Owner>) -> Driver {
+    Driver::new(
         1,
         owners
             .into_iter()

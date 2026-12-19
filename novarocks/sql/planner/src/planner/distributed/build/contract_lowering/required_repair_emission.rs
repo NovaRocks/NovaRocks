@@ -26,7 +26,7 @@ pub(super) struct RequiredRepairEmission<'p> {
     proof: ValidatedRepairScope<'p>,
     join: Option<NodeAddress>,
     scans: BTreeMap<usize, NodeAddress>,
-    scan_by_occurrence: BTreeMap<ProviderReadOccurrenceId, usize>,
+    scan_by_occurrence: BTreeMap<ConnectorReadOccurrenceId, usize>,
     scan_by_node: BTreeMap<usize, usize>,
     filter: Option<RuntimeFilterId>,
 }
@@ -76,7 +76,7 @@ impl<'p> RequiredRepairEmission<'p> {
     pub(super) fn visit_scan(
         &mut self,
         physical: &PhysicalPlanNode,
-        occurrence: ProviderReadOccurrenceId,
+        occurrence: ConnectorReadOccurrenceId,
         address: NodeAddress,
     ) -> Result<(), ContractLoweringError> {
         let selected = self.scan_by_node.get(&std::ptr::from_ref(physical).addr());

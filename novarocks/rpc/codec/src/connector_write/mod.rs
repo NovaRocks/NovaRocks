@@ -21,10 +21,10 @@
 //! Two carriers cross the process boundary in opposite directions: a logical
 //! writer handle travels FE to BE inside a plan node, and a commit fragment
 //! travels BE to FE inside the root write relation. Both carry a bounded,
-//! provider-owned payload behind a common header.
+//! connector-owned payload behind a common header.
 //!
-//! This module validates only the common carrier. Provider semantics and
-//! private structure live behind the provider's own codec and constructors.
+//! This module validates only the common carrier. Connector semantics and
+//! private structure live behind the connector's own codec and constructors.
 
 mod fragment;
 mod handle;

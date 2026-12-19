@@ -31,7 +31,7 @@ SQL 用例在 `suite.toml` 中继承 `[functional].primary`。用
 
 开发验证用功能 ID 和完整成员 ID 组成选集。两侧原生 `--list-declarations` 提供成员、
 自有输入、执行前提和暂停事实。说明改动本身要验证的功能以及共享测试输入的作用范围。
-[开发验证声明](../../docs/guides/development/test-governance.md#功能声明发现与开发入口)
+[开发验证声明](../../docs/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口)
 
 使用下面的命令从同一次准备的两个 runner 刷新本页和 SQL suite 表。加上 `--check`
 可检查生成区是否需要更新。
@@ -211,10 +211,10 @@ Connector metadata planning, admission, and scan preparation
 
 **System primary**
 
-- `system-scenario:catalog-planning/direct-and-proxied-provider-rows` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:catalog-planning/independent-progress-during-held-read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:catalog/provider-read-queued-progress` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/direct-and-proxied-connector-rows` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/independent-progress-during-held-read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog/connector-read-queued-progress` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 
 ### `catalog.publication`
 
@@ -789,7 +789,7 @@ Iceberg scan results, lineage, and data decoding
 
 **System primary**
 
-- `system-scenario:connector/iceberg-typed-read-data` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/iceberg-scan-data` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 - `system-scenario:iceberg/short-range-concurrent` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 
@@ -814,7 +814,7 @@ Iceberg REST catalog integration and request behavior
 
 **System primary**
 
-- `system-scenario:auth-g1/provider-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g1/connector-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:connector/role-local-rest-identity` · [definition](../system-test-runner/src/scenarios/role_local_rest_identity.rs)
 - `system-scenario:connector/vended-credential-late-close` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/vended-credential-read-write` · [definition](../system-test-runner/src/scenarios/connector.rs)
@@ -1445,21 +1445,21 @@ Paimon catalog admission and query behavior
 
 **SQL primary**
 
-- `sql-case:paimon/append_and_types` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/deduplicate_current_snapshot` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/filter_limit` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/iceberg_paimon_read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/schema_evolution` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/unsupported_capabilities` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/append_and_types` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/deduplicate_current_snapshot` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/filter_limit` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/iceberg_paimon_read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/schema_evolution` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/unsupported_capabilities` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
 
 **System primary**
 
-- `system-scenario:connector/iceberg-paimon-read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-merge-filter-correctness` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-read-data` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-snapshot-and-schema` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-unsupported-and-binding` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/iceberg-paimon-read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-merge-filter-correctness` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-read-data` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-snapshot-and-schema` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-unsupported-and-binding` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
 
 ### `plan.capacity`
 
@@ -1510,8 +1510,8 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:connector/distributed-reader-cancel` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/distributed-reader-kill-connection` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
-- `system-scenario:query-cancel/held-iceberg-read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:query-cancel/held-scan-producer` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
+- `system-scenario:query-cancel/held-iceberg-read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:query-cancel/held-scan-producer` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
 - `system-scenario:result-delivery/unread-body-cancel` · [definition](../system-test-runner/src/scenarios/result_delivery_closing.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/query-observation-and-kill` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
@@ -1520,7 +1520,7 @@ Query cancellation and cleanup of canceled execution
 
 - `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:catalog/sdk-listing-cancellation` · [definition](../system-test-runner/src/scenarios/listing.rs)
-- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:task-execution/cte-retained-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow_cte_retained.rs)
 
@@ -1536,7 +1536,7 @@ Runtime query memory attribution and retention
 
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)
-- `system-scenario:execution-failure/heterogeneous-node-query-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
+- `system-scenario:execution-failure/heterogeneous-query-memory-limits-per-node` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
 - `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
 - `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
 - `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
@@ -1546,7 +1546,7 @@ Runtime query memory attribution and retention
 
 **System secondary**
 
-- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 
 ### `query.recovery`
 
@@ -1593,7 +1593,7 @@ Query result layout, delivery, replay, and retention
 - `system-scenario:result-delivery/many-small-rows-cross-segment` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_rows.rs)
 - `system-scenario:result-delivery/minimum-new-row-normal-wire` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
 - `system-scenario:result-delivery/one-byte-continuation-normal-wire` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
-- `system-scenario:result-delivery/producer-exit-participation-retention` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
+- `system-scenario:result-delivery/producer-exit-node-execution-retention` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
 - `system-scenario:result-delivery/producer-wait-query-deadline-separation` · [definition](../system-test-runner/src/scenarios/result_delivery_deadline.rs)
 - `system-scenario:result-delivery/root-read-profile-kind-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery.rs)
 - `system-scenario:result-delivery/root-reply-kind-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery_root_reply.rs)
@@ -1629,9 +1629,9 @@ Native role settings, directories, and startup readiness
 
 **System secondary**
 
+- `system-scenario:auth-g1/connector-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/direct-https` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/insecure` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
-- `system-scenario:auth-g1/provider-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
@@ -1720,7 +1720,7 @@ Runtime filter generation, delivery, and safe application
 - `system-scenario:runtime-filter/cancel-terminal-ack-replay` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/feedback-contract-digest-corrupt` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/feedback-unavailable` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
-- `system-scenario:runtime-filter/final-participation-diagnostics` · [definition](../system-test-runner/src/scenarios/runtime_filter/final_participation.rs)
+- `system-scenario:runtime-filter/final-node-execution-diagnostics` · [definition](../system-test-runner/src/scenarios/runtime_filter/final_node_execution.rs)
 - `system-scenario:runtime-filter/foreign-attempt-rejection` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/partitioned-feedback-pruning` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 
@@ -1812,7 +1812,7 @@ Data-split placement and scan producer execution across pipelines
 **System primary**
 
 - `system-scenario:scan/multi-split-dop` · [definition](../system-test-runner/src/scenarios/connector.rs)
-- `system-scenario:scan/producer-readiness` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
+- `system-scenario:scan/producer-readiness` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
 
 ### `set-operation`
 
@@ -1916,14 +1916,14 @@ SQL session configuration and property semantics
 
 **System secondary**
 
+- `system-scenario:auth-g1/connector-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/direct-https` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/insecure` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
-- `system-scenario:auth-g1/provider-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:connector/static-page-index-defaults` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
-- `system-scenario:execution-failure/heterogeneous-node-query-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
+- `system-scenario:execution-failure/heterogeneous-query-memory-limits-per-node` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
 - `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
 - `system-scenario:trino-protocol/session-effects` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/shared-client-session-and-control` · [definition](../system-test-runner/src/scenarios/sql_client.rs)
@@ -2058,10 +2058,10 @@ Native Task creation, progress, retry, and closure
 
 - `system-scenario:control-rpc/local-refusal` · [definition](../system-test-runner/src/scenarios/control_rpc_progress.rs)
 - `system-scenario:execution-failure/accepted-prepared-failure-delayed-exit` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
-- `system-scenario:execution-failure/participation-owner-panic-held-prepared-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
-- `system-scenario:execution-failure/participation-owner-panic-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
-- `system-scenario:execution-failure/participation-owner-panic-retained-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
-- `system-scenario:query-concurrency/late-participation-abandonment` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
+- `system-scenario:execution-failure/node-execution-owner-panic-held-prepared-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:execution-failure/node-execution-owner-panic-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:execution-failure/node-execution-owner-panic-retained-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:query-concurrency/late-node-execution-abandonment` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:query-concurrency/remote-cleanup-retires` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:query-concurrency/subscription-liveness` · [definition](../system-test-runner/src/scenarios/query_concurrency/subscription_liveness.rs)
 - `system-scenario:rpc-ingress/registry-contention-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
@@ -2070,8 +2070,8 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:task-creation/backend-cumulative-beyond-former-count` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/foreign-task-receipt` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 - `system-scenario:task-creation/frozen-replay-and-membership` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
+- `system-scenario:task-creation/node-execution-beyond-former-count` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/normal-close-retention` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
-- `system-scenario:task-creation/participation-beyond-former-count` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/rejected-after-apply` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 - `system-scenario:task-lifecycle/distributed-baseline` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:task-status/foreign-process` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
@@ -2227,9 +2227,9 @@ Backend registration, placement eligibility, and process replacement
 
 **System secondary**
 
+- `system-scenario:auth-g1/connector-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/direct-https` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/insecure` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
-- `system-scenario:auth-g1/provider-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 

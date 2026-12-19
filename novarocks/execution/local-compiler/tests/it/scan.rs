@@ -22,7 +22,7 @@ use novarocks_expression::StaticExprKind;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_compiler::testkit::scan::*;
 use novarocks_local_compiler::{
-    FragmentCompileError, compile_fragment, validate_fragment_providers,
+    FragmentCompileError, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{
     BindingRequirement, CompiledScanInput, LocalProgram, ProgramNodeId, ProgramNodeKind,
@@ -45,7 +45,7 @@ fn compile_with(
     control: &dyn PureCompileControl,
 ) -> Result<LocalProgram, FragmentCompileError> {
     let validated =
-        validate_fragment_providers(Arc::clone(&fixture.package), &providers(), &FixtureControl)
+        validate_fragment_connectors(Arc::clone(&fixture.package), &connectors(), &FixtureControl)
             .unwrap();
     let root_sink_dop = match sink {
         Sink::Gather => None,
@@ -79,7 +79,7 @@ fn scan_address() -> BTreeMap<ProgramNodeId, CompiledScanInput> {
 }
 
 #[test]
-fn residual_scan_compiles_to_the_provider_layout_seal_address_and_residual_root() {
+fn residual_scan_compiles_to_the_connector_layout_seal_address_and_residual_root() {
     let fixture = fixture(Spec::slice());
     let program = compile_with(&fixture, Sink::Gather, &FixtureControl).unwrap();
     let graph = program.graph();
@@ -97,7 +97,7 @@ fn residual_scan_compiles_to_the_provider_layout_seal_address_and_residual_root(
     };
     assert!(runtime_filters.is_empty());
     assert!(limit.is_none());
-    // The complete-input provider seal, with canonical private bytes and the
+    // The complete-input connector seal, with canonical private bytes and the
     // borrowed public facts of the checked package.
     let original = &fixture.package.scans()[&SCAN];
     assert_eq!(source.frozen().public_facts(), original.public_facts());
@@ -117,7 +117,7 @@ fn residual_scan_compiles_to_the_provider_layout_seal_address_and_residual_root(
         b"validated"
     );
     // Execution projection stays metadata-free; source facts remain on its
-    // original provider recipe owner, independently of layout semantics.
+    // original connector recipe owner, independently of layout semantics.
     let source_facts = source
         .frozen()
         .public_facts()
@@ -143,7 +143,7 @@ fn residual_scan_compiles_to_the_provider_layout_seal_address_and_residual_root(
         requirement,
         BindingRequirement::Scan {
             node,
-            kind: ScanSourceKind::TypedConnector { relation },
+            kind: ScanSourceKind::Connector { relation },
             layout: required,
         } if *node == ProgramNodeId::new(0)
             && relation == source.relation_header()
@@ -301,7 +301,7 @@ fn union_all_of_two_runtime_split_scans_inherits_their_placement() {
 }
 
 #[test]
-fn primitive_exact_provider_guarantee_preserves_its_validated_recipe() {
+fn primitive_exact_connector_guarantee_preserves_its_validated_recipe() {
     let program = compile(Spec {
         guarantee: Guarantee::Exact,
         ..Spec::slice()
@@ -346,19 +346,19 @@ fn unsupported_scan_shapes_are_refused_explicitly() {
             reordered: true,
             ..Spec::slice()
         },
-        "scan output differs from its ordered provider outputs",
+        "scan output differs from its ordered connector outputs",
     );
     refused(
         Spec {
             kind: ConnectorReadRelationKind::MergeTable,
             ..Spec::slice()
         },
-        "provider relation other than a table",
+        "connector relation other than a table",
     );
 }
 
 #[test]
-fn change_reads_use_the_frozen_provider_work_unit_and_exact_output_types() {
+fn change_reads_use_the_frozen_connector_work_unit_and_exact_output_types() {
     for kind in [
         ConnectorReadRelationKind::ChangeWindow,
         ConnectorReadRelationKind::TableFunction,
@@ -375,13 +375,13 @@ fn change_reads_use_the_frozen_provider_work_unit_and_exact_output_types() {
             .nodes()
             .iter()
             .find(|node| matches!(node.kind(), ProgramNodeKind::Scan { .. }))
-            .expect("a provider scan");
+            .expect("a connector scan");
         assert_eq!(scan.output_layout().schema().as_ref(), &public_schema());
     }
 }
 
 #[test]
-fn scan_rooted_result_publishes_provider_names_only_when_labels_match() {
+fn scan_rooted_result_publishes_connector_names_only_when_labels_match() {
     let labels = Sink::Result(["v0", "v1"]);
     let program = compile(Spec {
         sink: labels,
@@ -405,7 +405,7 @@ fn scan_rooted_result_publishes_provider_names_only_when_labels_match() {
                 filter,
                 ..Spec::slice()
             },
-            "result labels differ from the provider scan layout",
+            "result labels differ from the connector scan layout",
         );
     }
 }

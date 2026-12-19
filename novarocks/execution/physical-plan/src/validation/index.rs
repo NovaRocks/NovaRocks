@@ -266,13 +266,13 @@ impl FragmentValidationIndexes {
         output_ports: &BTreeMap<NodeId, Arc<ValuePortIndex>>,
         mut admission: Option<&mut IndexAdmission<'_, '_>>,
     ) -> Result<VisibleInputIndex, ControlResourceError> {
-        // A scan reads the provider columns through its own port.
+        // A scan reads the connector columns through its own port.
         let visible = if let NodeKind::Scan {
-            provider_outputs, ..
+            connector_outputs, ..
         } = &node.kind
         {
             let values = if let Some(owner) = admission.as_deref_mut() {
-                let count = provider_outputs.len();
+                let count = connector_outputs.len();
                 owner.counter.buffer::<ValueId>(count, 1)?;
                 owner.counter.tree::<ValueId, usize>(count)?;
                 owner.counter.arc::<ValuePortIndex>(1)?;
@@ -280,13 +280,13 @@ impl FragmentValidationIndexes {
                 owner.gate()?;
                 let mut values = Vec::new();
                 owner.reserve(&mut values, count)?;
-                for value in provider_outputs.iter().map(|(_, value)| *value) {
+                for value in connector_outputs.iter().map(|(_, value)| *value) {
                     values.push(value);
                     owner.work.step()?;
                 }
                 values
             } else {
-                provider_outputs
+                connector_outputs
                     .iter()
                     .map(|(_, value)| *value)
                     .collect::<Vec<_>>()
@@ -464,7 +464,7 @@ pub(crate) struct RuntimeFilterLineageIndexes {
     pub(crate) ports: BTreeMap<(FragmentId, NodeId), ValuePortIndex>,
     pub(crate) apply_ports:
         BTreeMap<(FragmentId, NodeId, RuntimeFilterApplyPortKey), Option<ValuePortIndex>>,
-    pub(crate) scan_provider_ports: BTreeMap<(FragmentId, NodeId), ValuePortIndex>,
+    pub(crate) scan_connector_ports: BTreeMap<(FragmentId, NodeId), ValuePortIndex>,
     pub(crate) build_frontiers: BTreeMap<(FragmentId, NodeId), RuntimeFilterFrontierIndex>,
 }
 
@@ -504,7 +504,7 @@ impl RuntimeFilterLineageIndexes {
             return matches!(node.kind, NodeKind::Scan { .. }).then(|| {
                 values
                     .iter()
-                    .all(|value| self.scan_provider_contains(fragment, node, *value))
+                    .all(|value| self.scan_connector_contains(fragment, node, *value))
             });
         }
         let port = self
@@ -530,23 +530,23 @@ impl RuntimeFilterLineageIndexes {
         Some(values.iter().all(|value| port.contains(value)))
     }
 
-    pub(crate) fn scan_provider_contains(
+    pub(crate) fn scan_connector_contains(
         &mut self,
         fragment: &Fragment,
         node: &PhysicalNode,
         value: ValueId,
     ) -> bool {
         let NodeKind::Scan {
-            provider_outputs, ..
+            connector_outputs, ..
         } = &node.kind
         else {
             return false;
         };
-        self.scan_provider_ports
+        self.scan_connector_ports
             .entry((fragment.id(), node.id))
             .or_insert_with(|| {
                 ValuePortIndex::new(
-                    &provider_outputs
+                    &connector_outputs
                         .iter()
                         .map(|(_, value)| *value)
                         .collect::<Vec<_>>(),

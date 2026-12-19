@@ -73,7 +73,7 @@ fn prepared(
     state: &RuntimeState,
 ) -> Box<dyn Operator> {
     let declaration =
-        CompiledUnpivotProcessorFactory::try_new(program, ProgramNodeId::new(1), error).unwrap();
+        UnpivotOperatorFactory::try_new(program, ProgramNodeId::new(1), error).unwrap();
     let mut operator = declaration.create(1, 0);
 
     operator.set_construction_factory(factory);

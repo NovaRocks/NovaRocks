@@ -32,12 +32,12 @@ impl TaskHostRecord {
         ticket: &EffectTicket<WorkerAction>,
         host: Arc<dyn crate::TaskExecutionHost>,
         ledger: &RuntimeLedger,
-    ) -> Result<Option<super::super::participation_host::task_io::TaskIoHostJob>, TaskHostError>
+    ) -> Result<Option<super::super::node_execution_host::task_io::TaskIoHostJob>, TaskHostError>
     {
         if ticket.actor != self.actor
             || !matches!(&ticket.effect,
-                WorkerAction::Participation(ParticipationEffect::RetireTask { task, .. }
-                    | ParticipationEffect::FinalizeTaskExecution { task, .. }) if *task == self.task)
+                WorkerAction::NodeExecution(NodeExecutionEffect::RetireTask { task, .. }
+                    | NodeExecutionEffect::FinalizeTaskExecution { task, .. }) if *task == self.task)
         {
             return Err(TaskHostError::WrongEffect);
         }
@@ -74,7 +74,7 @@ impl TaskHostRecord {
                 // run its real port-close/observer notifications on a host.
                 if !matches!(
                     &ticket.effect,
-                    WorkerAction::Participation(ParticipationEffect::RetireTask { .. })
+                    WorkerAction::NodeExecution(NodeExecutionEffect::RetireTask { .. })
                 ) || self.resources.preparation.is_some()
                     || self.resources.pending_preparation_adoption.is_some()
                     || self.resources.completion.is_some()
@@ -111,7 +111,7 @@ impl TaskHostRecord {
             Err(error) => return Err(TaskHostError::HostCall(error)),
         };
         Ok(Some(
-            super::super::participation_host::task_io::TaskIoHostJob::RetireExecution {
+            super::super::node_execution_host::task_io::TaskIoHostJob::RetireExecution {
                 job,
                 call,
                 owner,
@@ -120,7 +120,7 @@ impl TaskHostRecord {
                     _ if status.installed() && status.state().is_failure() => {
                         crate::TaskIngressRetirement::PreserveFailureStop
                     }
-                    WorkerAction::Participation(ParticipationEffect::FinalizeTaskExecution {
+                    WorkerAction::NodeExecution(NodeExecutionEffect::FinalizeTaskExecution {
                         normally_stopped: true,
                         ..
                     }) if !strict_canceled => crate::TaskIngressRetirement::PreserveNormalClose,
@@ -469,7 +469,7 @@ impl ProductionPreparation {
         outcome
     }
 }
-/// The actual removed Task owner remains in the Participation's finite Task slot
+/// The actual removed Task owner remains in the NodeExecution's finite Task slot
 /// until its physical payload destruction and original payment release finish.
 /// Unexpected foreign Drop retains the same payment and panic inventory.
 pub(crate) struct TaskDisposal {

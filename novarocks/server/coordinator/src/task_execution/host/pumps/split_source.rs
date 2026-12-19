@@ -229,7 +229,7 @@ impl SplitSource {
 
     /// Call after actual Join/report retirement and reaping the same Work
     /// header. A fenced Start has retired its work, but the original opened
-    /// provider still owes its dormant close.
+    /// connector still owes its dormant close.
     pub(crate) fn runner_retired(
         &mut self,
         start: Option<AttemptActionId>,
@@ -455,7 +455,7 @@ pub(crate) enum SplitCleanupFailure {
     Work(ExitWorkError),
 }
 
-/// The dormant provider close has no Core effect ticket. Its original
+/// The dormant connector close has no Core effect ticket. Its original
 /// Cleanup Work and Join are still retired by the same attempt Source.
 pub(crate) struct OriginalSplitCleanup {
     join: Option<JoinHandle<Result<CleanupResult, ExitWorkError>>>,

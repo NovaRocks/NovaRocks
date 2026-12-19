@@ -97,7 +97,7 @@ pub(crate) struct DmlPublicationAdjudication {
 }
 
 /// Invalid state-machine transitions are programming errors in a family route,
-/// not provider publication outcomes.
+/// not connector publication outcomes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DmlPublicationAttemptError {
     TerminalAlreadyAssigned,
@@ -229,9 +229,9 @@ impl DmlPublicationAttempt {
         )
     }
 
-    /// Records a typed provider proof that publication did not occur. Unlike
+    /// Records a typed connector proof that publication did not occur. Unlike
     /// an outer error, this may follow the conservative publication boundary:
-    /// the provider's explicit outcome, rather than the call boundary, is
+    /// the connector's explicit outcome, rather than the call boundary, is
     /// what makes retry safe.
     pub(crate) fn terminal_known_uncommitted(
         &mut self,

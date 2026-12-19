@@ -29,8 +29,8 @@ use crate::{
 };
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationReceiving, ConnectorCatalogMutationSession,
-    ConnectorControlPlanningPin, ConnectorRequestContext, ExternalMutationEffect,
-    ExternalMutationOutcome, ProviderMetadataCpuPort, is_private_mv_table_name,
+    ConnectorControlPlanningPin, ConnectorMetadataCpuPort, ConnectorRequestContext,
+    ExternalMutationEffect, ExternalMutationOutcome, is_private_mv_table_name,
 };
 use novarocks_connector_types::{ConnectorNamespaceIdentity, ConnectorTableIdentity};
 use novarocks_failure_types::SharedFailureCause;
@@ -84,7 +84,7 @@ pub(crate) fn prepare(
 ) -> Result<Option<Box<dyn GovernedStatementAction>>, CommandError> {
     let catalog = request.session().current_catalog();
     let database = request.session().current_database();
-    let (provider_id, catalog, namespace, table, if_exists, cascade) = match command {
+    let (connector_name, catalog, namespace, table, if_exists, cascade) = match command {
         CatalogSqlCommand::DropDatabase {
             name,
             if_exists,
@@ -92,7 +92,7 @@ pub(crate) fn prepare(
         } if !(catalog.is_none() && name.parts.len() == 1) => {
             let target = resolve_namespace_target(executor, name, catalog)?;
             (
-                target.provider_id,
+                target.connector_name,
                 target.catalog,
                 target.namespace,
                 None,
@@ -108,7 +108,7 @@ pub(crate) fn prepare(
         {
             match resolve_existing_table_target(executor, name, catalog, database) {
                 Ok(target) => (
-                    target.provider_id,
+                    target.connector_name,
                     target.catalog,
                     target.namespace,
                     Some(target.table),
@@ -125,7 +125,7 @@ pub(crate) fn prepare(
         }
         _ => return Ok(None),
     };
-    if provider_id.as_str() != "iceberg" {
+    if connector_name.as_str() != "iceberg" {
         return Ok(None);
     }
     let pin =
@@ -133,11 +133,11 @@ pub(crate) fn prepare(
     let lease = pin
         .derive_mutation_lease()
         .map_err(command_error_from_connector)?;
-    let instance_id = pin.binding().descriptor().instance_id.clone();
+    let catalog_name = pin.binding().descriptor().catalog_name.clone();
     let target = match table {
         None => {
             let identity = ConnectorNamespaceIdentity {
-                instance_id,
+                catalog_name,
                 namespace: namespace.into(),
             };
             if cascade {
@@ -147,7 +147,7 @@ pub(crate) fn prepare(
             }
         }
         Some(table) => Target::PrivateTable(ConnectorTableIdentity {
-            instance_id,
+            catalog_name,
             namespace: namespace.into(),
             table: table.into(),
         }),
@@ -200,7 +200,7 @@ impl Effects {
             }
             Some(Ok(ExternalMutationOutcome::CommitUnknown { .. })) => Some(Effect::CommitUnknown),
             Some(Err(_)) | None
-                if observed.provider_call_started() && observed.provider_exited() =>
+                if observed.connector_call_started() && observed.connector_call_exited() =>
             {
                 Some(Effect::CommitUnknown)
             }
@@ -208,13 +208,13 @@ impl Effects {
         }
     }
 
-    fn provider_exit_unproven(&self) -> bool {
+    fn connector_exit_unproven(&self) -> bool {
         self.current
             .iter()
             .chain(&self.reconciliation)
             .any(|receiving| {
                 let observed = receiving.observation();
-                observed.provider_call_started() && !observed.provider_exited()
+                observed.connector_call_started() && !observed.connector_call_exited()
             })
     }
 
@@ -248,7 +248,7 @@ impl StatusIntakeWake for MetadataCpuWake {
 
 struct MetadataCpu {
     wake: Arc<MetadataCpuWake>,
-    port: Arc<dyn ProviderMetadataCpuPort>,
+    port: Arc<dyn ConnectorMetadataCpuPort>,
 }
 
 struct State {
@@ -316,7 +316,7 @@ impl State {
             .effects
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .provider_exit_unproven()
+            .connector_exit_unproven()
         {
             return Poll::Ready(Err(health(SharedFailureCause::new(WorkError::Conflict))));
         }
@@ -413,7 +413,7 @@ impl State {
                 .ok_or_else(|| work_error(WorkError::NotReady))?;
             let wake = Arc::new(MetadataCpuWake::default());
             let cpu = blocking
-                .provider_creator_cpu()
+                .connector_creator_cpu()
                 .and_then(|cpu| {
                     cpu.planning_metadata_cpu_port(
                         scope,

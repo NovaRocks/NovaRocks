@@ -190,7 +190,7 @@ fn finish_scan(relation: Relation) -> Result<Fragment, ValidationErrors> {
     let value = builder
         .add_value(
             relation.schema()[0].ty.clone(),
-            ValueOrigin::ProviderField {
+            ValueOrigin::ConnectorField {
                 scan_node: scan,
                 field: column.clone(),
             },
@@ -208,9 +208,9 @@ fn finish_scan(relation: Relation) -> Result<Fragment, ValidationErrors> {
                 columns: Box::from([value]),
             },
             kind: NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(relation),
-                provider_outputs: Box::from([(column, value)]),
+                connector_outputs: Box::from([(column, value)]),
                 residuals: Box::default(),
             },
         })
@@ -240,7 +240,7 @@ fn finish_plan_with_partition_distributions(
         let fragment_id = FragmentId::new(500 + u32::try_from(ordinal).unwrap());
         let mut relation = metadata_relation(
             &binding,
-            ProviderColumnReference {
+            ConnectorColumnReference {
                 column_payload: encoded(
                     &binding,
                     ConnectorCodecCategory::ReadColumn,
@@ -263,7 +263,7 @@ fn finish_plan_with_partition_distributions(
         let value = builder
             .add_value(
                 relation.schema()[0].ty.clone(),
-                ValueOrigin::ProviderField {
+                ValueOrigin::ConnectorField {
                     scan_node: scan,
                     field: column.clone(),
                 },
@@ -282,9 +282,9 @@ fn finish_plan_with_partition_distributions(
                     columns: Box::from([value]),
                 },
                 kind: NodeKind::Scan {
-                    occurrence: ProviderReadOccurrenceId::new(0),
+                    occurrence: ConnectorReadOccurrenceId::new(0),
                     relation: Box::new(relation),
-                    provider_outputs: Box::from([(column, value)]),
+                    connector_outputs: Box::from([(column, value)]),
                     residuals: Box::default(),
                 },
             })
@@ -621,7 +621,7 @@ fn bucket_hash_and_dense_ordinal_domain_are_validated() {
 #[test]
 fn system_metadata_accepts_unconstrained_distribution_and_plan_dop() {
     let binding = connector_binding();
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 31),
     };
     let mut system = metadata_relation(&binding, column);

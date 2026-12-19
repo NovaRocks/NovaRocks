@@ -98,9 +98,9 @@ impl BoundPumpWork {
                     .run_admitted_read(request, task, deadline)
                     .await
                     .map(Some),
-                EffectBody::CollectParticipationInfo {
+                EffectBody::CollectNodeExecutionInfo {
                     request,
-                    participation,
+                    node_execution,
                     deadline,
                 } => {
                     let failure = novarocks_attempt::failure::HostFailureRef(
@@ -108,7 +108,7 @@ impl BoundPumpWork {
                             .expect("original diagnostic action"),
                     );
                     original
-                        .run_participation_read(request, participation, deadline, failure)
+                        .run_node_execution_read(request, node_execution, deadline, failure)
                         .await
                         .map(Some)
                 }

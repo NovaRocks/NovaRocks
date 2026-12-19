@@ -183,8 +183,8 @@ pub async fn write_puffin_artifacts(
 }
 type PuffinArtifactCpu<'a> = (
     &'a std::sync::Arc<dyn novarocks_connector_api::connector::StatisticsCpuPort>,
-    &'a novarocks_connector_types::ConnectorInstanceDescriptor,
-    novarocks_connector_types::ProviderBindingEpoch,
+    &'a novarocks_connector_types::CatalogConnectorBinding,
+    novarocks_connector_types::LocalConnectorBindingEpoch,
     &'a std::sync::Arc<[StatisticsArtifactDraft]>,
 );
 
@@ -355,8 +355,8 @@ pub(crate) async fn write_puffin_artifacts_allocated_scoped(
     sequence_number: i64,
     drafts: std::sync::Arc<[StatisticsArtifactDraft]>,
     cpu: std::sync::Arc<dyn novarocks_connector_api::connector::StatisticsCpuPort>,
-    descriptor: &novarocks_connector_types::ConnectorInstanceDescriptor,
-    incarnation: novarocks_connector_types::ProviderBindingEpoch,
+    descriptor: &novarocks_connector_types::CatalogConnectorBinding,
+    incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
 ) -> crate::iceberg::Result<Option<StatisticsFile>> {
     writer.check_active()?;
     if drafts.is_empty() {

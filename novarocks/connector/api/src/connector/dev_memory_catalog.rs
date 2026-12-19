@@ -22,7 +22,7 @@ use url::Url;
 
 use novarocks_connector_types::{CatalogHandle, CatalogProperties};
 use novarocks_connector_types::{
-    ConnectorMaintenanceDuration, ConnectorProviderId, parse_airlift_data_size,
+    ConnectorMaintenanceDuration, ConnectorName, parse_airlift_data_size,
 };
 use novarocks_resource_api::SelectedThriftServiceOrigin;
 
@@ -37,7 +37,7 @@ const PAIMON_WAREHOUSE: &str = "warehouse";
 
 /// The shared development-only capability boundary. The FE authors a
 /// credential-free definition, and the BE checks its exact handle and shape
-/// before selecting or calling a Provider. Provider normalization still owns
+/// before selecting or calling a Connector. Connector normalization still owns
 /// catalog semantics and actual I/O admission.
 ///
 /// `CatalogProperties` is the transitional execution definition carrier. This
@@ -61,7 +61,7 @@ impl DevMemoryCatalogDefinition {
             .iter()
             .map(|property| (property.key(), property.value()));
         let canonical =
-            canonical_dev_memory_catalog_properties(properties.provider_id(), supplied.clone())?;
+            canonical_dev_memory_catalog_properties(properties.connector_name(), supplied.clone())?;
         if !supplied.eq(canonical
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str())))
@@ -85,7 +85,7 @@ impl fmt::Debug for DevMemoryCatalogDefinition {
         formatter
             .debug_struct("DevMemoryCatalogDefinition")
             .field("handle", self.0.handle())
-            .field("provider", self.0.provider_id())
+            .field("connector", self.0.connector_name())
             .field("property_count", &self.0.execution_properties().len())
             .finish()
     }
@@ -95,7 +95,7 @@ impl fmt::Debug for DevMemoryCatalogDefinition {
 pub enum DevMemoryCatalogDefinitionError {
     HandleMismatch,
     CredentialBindings,
-    UnsupportedProvider,
+    UnsupportedConnector,
     UnadmittedProperty,
     Reference,
     InvalidValue(&'static str),
@@ -114,8 +114,8 @@ impl fmt::Display for DevMemoryCatalogDefinitionError {
             Self::CredentialBindings => {
                 formatter.write_str("Development catalogs do not admit credential bindings")
             }
-            Self::UnsupportedProvider => {
-                formatter.write_str("Provider is unavailable for development catalog definitions")
+            Self::UnsupportedConnector => {
+                formatter.write_str("Connector is unavailable for development catalog definitions")
             }
             Self::UnadmittedProperty => formatter.write_str(
                 "Development catalog property is outside the uncredentialed definition contract",
@@ -148,17 +148,17 @@ impl fmt::Display for DevMemoryCatalogDefinitionError {
 
 impl std::error::Error for DevMemoryCatalogDefinitionError {}
 
-/// Admit a CREATE candidate before any environment lookup or Provider action.
+/// Admit a CREATE candidate before any environment lookup or Connector action.
 /// Only an explicitly reviewed uncredentialed key becomes a wire field.
-/// Unknown keys cannot inherit admission if a Provider gains new capabilities.
+/// Unknown keys cannot inherit admission if a Connector gains new capabilities.
 pub fn canonical_dev_memory_catalog_properties<'a>(
-    provider: &ConnectorProviderId,
+    connector: &ConnectorName,
     properties: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<Vec<(String, String)>, DevMemoryCatalogDefinitionError> {
-    let specification: fn(&str) -> Option<&'static str> = match provider.as_str() {
+    let specification: fn(&str) -> Option<&'static str> = match connector.as_str() {
         "iceberg" => iceberg_key,
         "paimon" => paimon_key,
-        _ => return Err(Error::UnsupportedProvider),
+        _ => return Err(Error::UnsupportedConnector),
     };
     let mut canonical = BTreeMap::new();
     let mut alias_warehouse_binding = None;
@@ -180,7 +180,7 @@ pub fn canonical_dev_memory_catalog_properties<'a>(
             return Err(Error::ConflictingAlias(key));
         }
     }
-    match provider.as_str() {
+    match connector.as_str() {
         "iceberg" => {
             require(&canonical, ICEBERG_TYPE)?;
             let kind = canonical[ICEBERG_TYPE];
@@ -359,18 +359,18 @@ fn target_file_size_literal(value: &str) -> bool {
 mod tests {
     use super::*;
     use crate::connector::{
-        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
-        ConnectorInstanceId, CredentialConsumerRole,
+        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogName,
+        CredentialConsumerRole,
     };
     use novarocks_connector_types::{CatalogProperty, CatalogVersion};
 
-    fn iceberg() -> ConnectorProviderId {
-        ConnectorProviderId::parse("iceberg").unwrap()
+    fn iceberg() -> ConnectorName {
+        ConnectorName::parse("iceberg").unwrap()
     }
 
     fn handle(version: u8) -> CatalogHandle {
         CatalogHandle::new(
-            ConnectorInstanceId::parse("lake").unwrap(),
+            CatalogName::parse("lake").unwrap(),
             CatalogVersion::from_bytes([version; 32]),
         )
     }

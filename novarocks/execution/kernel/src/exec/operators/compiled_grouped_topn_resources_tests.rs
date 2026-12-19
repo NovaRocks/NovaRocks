@@ -102,7 +102,7 @@ fn returned_key_stock_survives_the_last_buffer_alias_on_another_thread() {
 }
 
 #[test]
-fn variable_key_array_alias_keeps_stock_after_the_processor_work_returns() {
+fn variable_key_array_alias_keeps_stock_after_the_operator_work_returns() {
     let tracker = LayoutProbe::new("grouped-key-last-array");
     let work =
         ArrowOperationBudget::admit(expression_allocation_host(tracker.clone()), shape()).unwrap();

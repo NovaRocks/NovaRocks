@@ -16,12 +16,12 @@
 // under the License.
 
 use super::*;
+use crate::physical_package_v2::connector_sources::tests::checked_read;
 use crate::physical_package_v2::definition_sources::tests::{
     change_stream_packages, cv_package, repeated_change_stream_packages, rich_package,
     writer_constant_package,
 };
 use crate::physical_package_v2::prepare_package_wire_in;
-use crate::physical_package_v2::provider_sources::tests::checked_read;
 
 use crate::resource_preflight_v2::{DecodeProjectionLimits, FragmentDecodeResourceModel};
 use std::sync::Mutex;

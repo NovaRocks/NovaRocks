@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Freeze one rewrite analysis from canonical D/L and one exact provider
+//! Freeze one rewrite analysis from canonical D/L and one exact connector
 //! observation.
 //!
-//! Every fact here is either a document fact or a provider fact from the same
+//! Every fact here is either a document fact or a connector fact from the same
 //! generation L was validated against. Where the Connector contract does not
 //! yet publish a typed fact the rewrite needs, this module fails closed: it
-//! never decodes a provider-opaque identity, never rebuilds the retired
+//! never decodes a connector-opaque identity, never rebuilds the retired
 //! `MvSchemaContract`, and never degrades silently into wrong pruning.
 
 use novarocks_mv::persistence::codec::{
@@ -53,7 +53,7 @@ pub(crate) struct MvRewriteAnalysisInput<'a> {
     pub interpretation: &'a InterpretationDocument,
     /// Reconstructed against the exact target observation for this attempt.
     pub runtime_bindings: &'a MvRuntimeBindings,
-    /// The provider's partition names and numeric scan-key spec from the same
+    /// The connector's partition names and numeric scan-key spec from the same
     /// target generation. L owns the verified opaque IDs and typed transforms.
     pub observed_target_partition: &'a MvPartitionContract,
     /// D's explicit direct-join analysis, frozen from its effective query.
@@ -76,7 +76,7 @@ pub(crate) fn freeze_rewrite_analysis_facts(
     // the analyzer -- its numeric field IDs are exactly the retired mapping
     // this contract removed. Both come from D: every occurrence carries the
     // qualifier the query gave it and, under it, each source field's opaque
-    // provider identity beside the name it was bound under. Resolving the
+    // connector identity beside the name it was bound under. Resolving the
     // predicate through the occurrence keeps a self-join's two references
     // apart, which an FQN map cannot.
     let join = match &input.join_analysis {
@@ -97,7 +97,7 @@ pub(crate) fn freeze_rewrite_analysis_facts(
     };
 
     // Affected-partition derivation needs the typed transform and the opaque
-    // identity of each partition source field. The provider publishes the
+    // identity of each partition source field. The connector publishes the
     // transform typed, for this exact generation, in the same observation L
     // was validated against; the opaque identity is the target column's own,
     // reached through the physical column the observation names -- the same
@@ -152,7 +152,7 @@ pub(crate) fn freeze_rewrite_analysis_facts(
 }
 
 /// Resolve a definition's join predicates into the occurrence-qualified
-/// provider field identities the rewrite contract is stated in.
+/// connector field identities the rewrite contract is stated in.
 ///
 /// The qualifier is the only thing that separates two occurrences of one
 /// relation, so it is matched exactly and must name exactly one occurrence;
@@ -213,7 +213,7 @@ fn join_predicate_side(
     )
 }
 
-/// Project the provider's typed partition observation into the rewrite's
+/// Project the connector's typed partition observation into the rewrite's
 /// partition contract, naming each source by the target column's own opaque
 /// identity.
 fn partition_facts(

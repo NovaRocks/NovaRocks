@@ -20,16 +20,20 @@
 use super::*;
 
 #[test]
-fn a_late_participation_return_reawakens_the_original_timed_out_request_without_a_new_effect() {
+fn a_late_node_execution_return_reawakens_the_original_timed_out_request_without_a_new_effect() {
     let mut f = RouteFixture::new();
     let (input, mut handle, getters, drops) = f.begin_route(op(12), 10, None);
     let runtime = f.f.runtime.clone();
 
-    // The Participation has decided, but its original effect author has not handed
+    // The NodeExecution has decided, but its original effect author has not handed
     // back the answer. Let the real Root timer settle the RPC first.
     runtime.poll_one(Tick(3)).unwrap();
     let probe = {
-        let host_address = f.f.root.service().participation(f.f.participation).unwrap();
+        let host_address =
+            f.f.root
+                .service()
+                .node_execution(f.f.node_execution)
+                .unwrap();
         let mut host = host_address.lock().unwrap();
         host.dispatch.index_committed(&runtime, 64).unwrap();
         host.dispatch.take_ready(&runtime, 64).unwrap().unwrap()
@@ -37,9 +41,9 @@ fn a_late_participation_return_reawakens_the_original_timed_out_request_without_
     f.assert_original_probe_author(&probe, input);
     let decided_conflict = matches!(
         &probe.effect,
-        WorkerAction::Participation(ParticipationEffect::HeaderProbed { request, result, .. })
+        WorkerAction::NodeExecution(NodeExecutionEffect::HeaderProbed { request, result, .. })
             if request.token.get() == input.get()
-                && matches!(result, HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+                && matches!(result, HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionConflict)
     );
     let timer_selected = runtime.advance_time(Tick(10), 2).unwrap();
     runtime.poll_one(Tick(10)).unwrap();
@@ -53,10 +57,14 @@ fn a_late_participation_return_reawakens_the_original_timed_out_request_without_
     );
 
     // The already admitted author fills a different real Root input. Its
-    // Participation input, captures, report and escrow retire before Root consumes
+    // NodeExecution input, captures, report and escrow retire before Root consumes
     // that original return occurrence.
-    let participation_retired = {
-        let host_address = f.f.root.service().participation(f.f.participation).unwrap();
+    let node_execution_retired = {
+        let host_address =
+            f.f.root
+                .service()
+                .node_execution(f.f.node_execution)
+                .unwrap();
         let mut host = host_address.lock().unwrap();
         host.handoff_establish_probe(probe).unwrap();
         host.advance_establish_route(input).unwrap()
@@ -66,7 +74,7 @@ fn a_late_participation_return_reawakens_the_original_timed_out_request_without_
         .unwrap()
         .into_iter()
         .filter(|entry| {
-            entry.source == participation_actor()
+            entry.source == node_execution_actor()
                 && entry.phase == InputPhase::Filled
                 && entry.standing_input_id.is_some()
         })
@@ -95,7 +103,7 @@ fn a_late_participation_return_reawakens_the_original_timed_out_request_without_
     let disposal =
         f.f.root
             .take_retired_route_disposal(input)
-            .expect("actual Participation exit permits the original raw disposal");
+            .expect("actual NodeExecution exit permits the original raw disposal");
     let disposed = thread::spawn(move || disposal.run()).join().unwrap();
 
     // Drain every existing original-R signal while its callback is still only
@@ -150,7 +158,7 @@ fn a_late_participation_return_reawakens_the_original_timed_out_request_without_
     assert!(decided_conflict);
     assert_eq!(timer_selected, 1);
     assert!(cancelled_original);
-    assert!(participation_retired);
+    assert!(node_execution_retired);
     assert!(distinct_return_occurrence);
     assert!(timeout_reply && timeout_delivered);
     assert!(disposed);

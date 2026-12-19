@@ -19,7 +19,7 @@
 //!
 //! A connector read is a [`ConnectorPageStream`]: the host polls it with its
 //! own task context, so a read waiting for I/O parks the host driver instead
-//! of a thread. The provider cooperates with the host's turn and closes the
+//! of a thread. The connector cooperates with the host's turn and closes the
 //! stream's own work when the host consumes it. A file read can release its
 //! backing after the stream closes; the file future owns that lifetime.
 
@@ -105,7 +105,7 @@ pub trait ConnectorTurnPort: Send + Sync {
     fn try_yield(&self, already_elapsed: bool) -> bool;
 }
 
-/// Provider authority to cooperate at an existing work boundary.
+/// Connector authority to cooperate at an existing work boundary.
 #[derive(Clone)]
 pub struct ConnectorTurn(Arc<dyn ConnectorTurnPort>);
 

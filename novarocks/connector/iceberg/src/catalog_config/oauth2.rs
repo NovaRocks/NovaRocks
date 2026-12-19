@@ -19,7 +19,7 @@ use std::fmt;
 
 use novarocks_fs::SecretValue;
 
-/// Provider-owned role-local inputs. The configured bearer and client
+/// Connector-owned role-local inputs. The configured bearer and client
 /// credentials may both be needed by the same authorization session.
 #[derive(Clone, Debug)]
 pub struct IcebergOAuth2Identity {

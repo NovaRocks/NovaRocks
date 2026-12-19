@@ -19,7 +19,7 @@ use super::{ConnectorError, ConnectorErrorKind, ConnectorRequestContext};
 
 /// A hard bound on the independently schedulable physical leaves carried by
 /// one coordinator-frozen connector split. This is deliberately independent of
-/// the carrier: providers must fail preparation rather than truncate a
+/// the carrier: connectors must fail preparation rather than truncate a
 /// sealed membership.
 pub const MAX_CONNECTOR_PREPARED_SCAN_UNITS_PER_SPLIT: usize = 4096;
 

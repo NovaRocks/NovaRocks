@@ -22,7 +22,7 @@ use crate::scenario::ScenarioContext;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::process_resources::ProcessLaunchIdentity;
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
-use novarocks_execution_types::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::identity::{NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::identity::decode_task_identity;
@@ -35,14 +35,14 @@ const LOG_BYTES: u64 = 2 * 1024 * 1024;
 const MARKERS: usize = 8;
 const LINE_BYTES: usize = 384;
 const CREATE: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
-const PARTICIPATION: &str = novarocks_observation_markers::PARTICIPATION_HEADER_APPLIED;
+const NODE_EXECUTION: &str = novarocks_observation_markers::NODE_EXECUTION_HEADER_APPLIED;
 const ROOT: &str = novarocks_observation_markers::TASK_PREPARED_CLIENT_ROOT;
 
 #[derive(Debug)]
 enum IncompleteRootObservation {
     NoCreatedTask,
     NoPreparedRoot,
-    ParticipationTaskPublication,
+    NodeExecutionTaskPublication,
 }
 impl std::fmt::Display for IncompleteRootObservation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -100,7 +100,7 @@ pub(crate) struct IndependentRootTarget {
     pub root_backend_index: usize,
     pub worker_process_from_descriptor: WorkerProcessId,
     pub coordinator: CoordinatorProcessId,
-    pub participations: [Option<ParticipationRef>; BACKENDS],
+    pub node_executions: [Option<NodeExecutionRef>; BACKENDS],
     pub fresh_tasks: Vec<(usize, TaskIdentity)>,
     pub marker_counts: [usize; BACKENDS],
     pub baseline_sha256: [[u8; 32]; BACKENDS],
@@ -170,7 +170,7 @@ impl IndependentRootObserver {
                 "attempt":e.attempt_id().get(),"stage":task.stage_id().get(),"task":task.task_id().get(),
                 "backend":task.worker_process_id().to_string()})
         };
-        let participations = target.participations.map(|ctx| {
+        let node_executions = target.node_executions.map(|ctx| {
             ctx.map(|ctx| {
                 let e = ctx.query_execution_id();
                 serde_json::json!({"query_hi":e.query_id().high(),"query_lo":e.query_id().low(),
@@ -187,7 +187,7 @@ impl IndependentRootObserver {
             "root_backend_index":target.root_backend_index,
             "worker_process_from_descriptor":target.worker_process_from_descriptor.to_string(),
             "actual_backend_descriptors":self.actual_backends.map(|id| id.to_string()),
-            "original_roles":self.original_roles,"participations":participations,"fresh_tasks":tasks,
+            "original_roles":self.original_roles,"node_executions":node_executions,"fresh_tasks":tasks,
             "marker_counts":target.marker_counts,
             "baseline_log_bytes":self.before.map(|a| a.bytes),
             "baseline_sha256":target.baseline_sha256,"after_log_bytes":target.after_log_bytes,
@@ -357,7 +357,7 @@ fn scan(
                     }
                     rolling[rolling_used] = *byte;
                     rolling_used += 1;
-                    marker_seen |= [CREATE, PARTICIPATION, ROOT]
+                    marker_seen |= [CREATE, NODE_EXECUTION, ROOT]
                         .iter()
                         .any(|name| rolling[..rolling_used].ends_with(name.as_bytes()));
                 }
@@ -407,14 +407,14 @@ fn decode_task_marker(line: &str, prefix: &str) -> Result<TaskIdentity> {
         FieldPath::root("independent_original_root_task"),
     )?)
 }
-fn decode_participation_marker(
+fn decode_node_execution_marker(
     line: &str,
     expected_coordinator: CoordinatorProcessId,
     expected_backend: WorkerProcessId,
-) -> Result<ParticipationRef> {
+) -> Result<NodeExecutionRef> {
     let fields: Vec<_> = line.split(' ').collect();
     ensure!(
-        fields.len() == 4 && fields[0] == PARTICIPATION,
+        fields.len() == 4 && fields[0] == NODE_EXECUTION,
         "fresh context has unknown fields"
     );
     let bits: Vec<_> = fields[1]
@@ -449,7 +449,7 @@ fn decode_participation_marker(
             && backend == expected_backend,
         "context differs from independently actual original FE/BE processes"
     );
-    Ok(ParticipationRef::new(execution, coordinator, backend))
+    Ok(NodeExecutionRef::new(execution, coordinator, backend))
 }
 fn resolve(
     snapshots: &[LogDelta; BACKENDS],
@@ -466,7 +466,7 @@ fn resolve(
     // The total bound derives only from original 3BE x 8 marker positions.
     let mut tasks = Vec::with_capacity(BACKENDS * MARKERS);
     let mut root = None;
-    let mut participations = [None; BACKENDS];
+    let mut node_executions = [None; BACKENDS];
     for (backend, snapshot) in snapshots.iter().enumerate() {
         ensure!(
             snapshot.markers.len() <= MARKERS,
@@ -499,11 +499,11 @@ fn resolve(
                     "multiple prepared ClientRows roots"
                 );
             } else {
-                ensure!(line.contains(PARTICIPATION), "unknown bounded marker kind");
-                let participation =
-                    decode_participation_marker(line, expected_coordinator, processes[backend])?;
+                ensure!(line.contains(NODE_EXECUTION), "unknown bounded marker kind");
+                let node_execution =
+                    decode_node_execution_marker(line, expected_coordinator, processes[backend])?;
                 ensure!(
-                    participations[backend].replace(participation).is_none(),
+                    node_executions[backend].replace(node_execution).is_none(),
                     "duplicate fresh context on one backend"
                 );
             }
@@ -516,7 +516,7 @@ fn resolve(
         .map(|(_, task)| task.query_execution_id())
         .or_else(|| root.map(|(_, task)| task.query_execution_id()))
         .or_else(|| {
-            participations
+            node_executions
                 .iter()
                 .flatten()
                 .next()
@@ -528,7 +528,7 @@ fn resolve(
                 .iter()
                 .all(|(_, task)| task.query_execution_id() == execution)
                 && root.is_none_or(|(_, task)| task.query_execution_id() == execution)
-                && participations
+                && node_executions
                     .iter()
                     .flatten()
                     .all(|c| c.query_execution_id() == execution),
@@ -544,9 +544,9 @@ fn resolve(
             && tasks.contains(&(root_backend_index, root)),
         "prepared root is not an exact fresh created task on its actual original backend"
     );
-    for (backend, participation) in participations.iter().enumerate() {
-        if participation.is_some() != tasks.iter().any(|(slot, _)| *slot == backend) {
-            return Err(IncompleteRootObservation::ParticipationTaskPublication.into());
+    for (backend, node_execution) in node_executions.iter().enumerate() {
+        if node_execution.is_some() != tasks.iter().any(|(slot, _)| *slot == backend) {
+            return Err(IncompleteRootObservation::NodeExecutionTaskPublication.into());
         }
     }
     Ok(IndependentRootTarget {
@@ -554,7 +554,7 @@ fn resolve(
         root_backend_index,
         worker_process_from_descriptor: processes[root_backend_index],
         coordinator: expected_coordinator,
-        participations,
+        node_executions,
         fresh_tasks: tasks,
         marker_counts: std::array::from_fn(|i| snapshots[i].markers.len()),
         baseline_sha256,
@@ -631,10 +631,10 @@ mod tests {
     }
 
     #[test]
-    fn invalid_participation_without_task_or_root_is_fatal_before_waiting() {
+    fn invalid_node_execution_without_task_or_root_is_fatal_before_waiting() {
         let (mut logs, ids) = fixtures(&[1, 2]);
         for log in &mut logs {
-            log.markers.retain(|line| line.starts_with(PARTICIPATION));
+            log.markers.retain(|line| line.starts_with(NODE_EXECUTION));
         }
         logs[2].markers[0] =
             logs[2].markers[0].replace("execution_id=0:-7:2", "execution_id=00:-7:2");
@@ -647,7 +647,7 @@ mod tests {
         assert_eq!(reads, 1);
     }
     #[test]
-    fn source_evidence_retains_all_descriptors_participations_and_original_log_anchors() {
+    fn source_evidence_retains_all_descriptors_node_executions_and_original_log_anchors() {
         let (logs, ids) = fixtures(&[1, 2]);
         let mut target = resolve(&logs, coordinator(), &ids, [empty_sha(); BACKENDS]).unwrap();
         let observer = IndependentRootObserver {
@@ -671,7 +671,7 @@ mod tests {
             3
         );
         assert_eq!(
-            evidence["participations"]
+            evidence["node_executions"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -743,7 +743,7 @@ mod tests {
         for backend in 0..BACKENDS {
             if placements.contains(&backend) {
                 logs[backend].push_str(&format!(
-                    "{PARTICIPATION} execution_id=0:-7:2 coordinator={} backend={}\n",
+                    "{NODE_EXECUTION} execution_id=0:-7:2 coordinator={} backend={}\n",
                     coordinator(),
                     processes[backend]
                 ));
@@ -777,8 +777,8 @@ mod tests {
             assert_eq!(target.fresh_tasks.len(), placements.len());
             assert_eq!(target.root_backend_index, placements[0]);
             assert_eq!(target.root.stage_id().get(), 1);
-            for (slot, participation) in target.participations.iter().enumerate() {
-                assert_eq!(participation.is_some(), placements.contains(&slot));
+            for (slot, node_execution) in target.node_executions.iter().enumerate() {
+                assert_eq!(node_execution.is_some(), placements.contains(&slot));
             }
         }
     }
@@ -851,13 +851,13 @@ mod tests {
         }
     }
     #[test]
-    fn missing_duplicate_nonparticipant_wrongfe_and_wrongexecution_participations_refuse() {
+    fn missing_duplicate_nonparticipant_wrongfe_and_wrongexecution_node_executions_refuse() {
         for alteration in 0..5 {
             let (mut snapshots, processes) = fixtures(&[1, 2]);
             let index = snapshots[1]
                 .markers
                 .iter()
-                .position(|line| line.starts_with(PARTICIPATION))
+                .position(|line| line.starts_with(NODE_EXECUTION))
                 .unwrap();
             match alteration {
                 0 => {
@@ -869,7 +869,7 @@ mod tests {
                 }
                 2 => {
                     snapshots[0].markers.push(format!(
-                        "{PARTICIPATION} execution_id=0:-7:2 coordinator={} backend={}",
+                        "{NODE_EXECUTION} execution_id=0:-7:2 coordinator={} backend={}",
                         coordinator(),
                         processes[0]
                     ));

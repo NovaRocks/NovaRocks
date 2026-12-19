@@ -16,7 +16,7 @@
 // under the License.
 
 //! One real fleet with disjoint phases. Never carry a fault into the next phase.
-use super::participation::{field, marked, wait};
+use super::node_execution::{field, marked, wait};
 use super::*;
 use crate::scenarios::task_creation::RawBackendSession;
 use novarocks_observation_markers as mark;
@@ -51,7 +51,7 @@ impl Scenario for SubscriptionLiveness {
             .with_observation(ScenarioObservation::DuringExecution("Match stream generations, admission, extra connections and Data proxy bytes to the verified BE process"));
         for path in [
             "src/scenarios/query_concurrency.rs",
-            "src/scenarios/query_concurrency/participation.rs",
+            "src/scenarios/query_concurrency/node_execution.rs",
             "src/scenarios/query_concurrency/subscription_liveness/single_stream.rs",
         ] {
             declaration
@@ -173,14 +173,14 @@ fn originals_live(context: &mut ScenarioContext, held: &[Held]) -> Result<()> {
                 ) && !original.stream.exited(&log)?
                     && !log.lines().any(|l| original
                         .stream
-                        .matches(l, mark::PARTICIPATION_RELEASE_APPLIED))
-                    && context.handle().i4_participation_records(
+                        .matches(l, mark::NODE_EXECUTION_RELEASE_APPLIED))
+                    && context.handle().i4_node_execution_records(
                         index,
                         &original.selected.token,
                         1
                     )?[0]
                         .is_none(),
-                "original participation left before pressure ended: {:?}",
+                "original node execution left before pressure ended: {:?}",
                 original.stream
             );
         }
@@ -210,7 +210,7 @@ impl SubscriptionLiveness {
                     counts.len() == BASE
                         && counts.values().all(|n| *n == SLOTS)
                         && !counts.contains_key(&(stream.connection, stream.peer)),
-                    "extra participation reused or replaced a base connection: {counts:?}, {stream:?}"
+                    "extra node execution reused or replaced a base connection: {counts:?}, {stream:?}"
                 );
                 break stream;
             }
@@ -275,7 +275,7 @@ impl SubscriptionLiveness {
             ensure!(
                 context
                     .handle()
-                    .i4_participation_records(stream.index, &token, 1)?[0]
+                    .i4_node_execution_records(stream.index, &token, 1)?[0]
                     .is_none(),
                 "capacity caused abandonment: {stream:?}"
             );

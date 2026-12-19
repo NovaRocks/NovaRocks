@@ -18,15 +18,15 @@
 use super::*;
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_connector_types::ConnectorObjectKind;
-use novarocks_connector_types::PureProviderCompileError;
+use novarocks_connector_types::PureConnectorCompileError;
 use novarocks_connector_types::{
-    ConnectorControlRuntimeId, ConnectorCurrentView, ConnectorExactSemanticRevision,
-    ConnectorInstanceDescriptor, ConnectorProviderBindingKey, ConnectorProviderId,
-    ConnectorReadNamedReference, ConnectorReadReferenceFacts, ConnectorReadReferenceKind,
-    ConnectorStorageTableIdentifier, ConnectorTableDefinitionFacts, ConnectorTableHandle,
-    ConnectorTableObjectId, ConnectorTablePlanningFacts, ConnectorViewColumn,
-    ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewIdentity,
-    ConnectorViewMetadataValue, ProviderBindingEpoch,
+    CatalogConnectorBinding, ConnectorControlRuntimeId, ConnectorCurrentView,
+    ConnectorExactSemanticRevision, ConnectorName, ConnectorReadNamedReference,
+    ConnectorReadReferenceFacts, ConnectorReadReferenceKind, ConnectorStorageTableIdentifier,
+    ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableObjectId,
+    ConnectorTablePlanningFacts, ConnectorViewColumn, ConnectorViewDefinition,
+    ConnectorViewDialect, ConnectorViewIdentity, ConnectorViewMetadataValue,
+    LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 use novarocks_scalar_types::FunctionValueType;
 use std::collections::HashMap;
@@ -54,9 +54,9 @@ struct Counts {
     namespace_result: Mutex<Option<Result<bool, ConnectorError>>>,
 }
 struct ObservedMetadata {
-    owner: ConnectorInstanceId,
-    provider: ConnectorProviderId,
-    epoch: ProviderBindingEpoch,
+    owner: CatalogName,
+    connector: ConnectorName,
+    epoch: LocalConnectorBindingEpoch,
     error: Option<ConnectorError>,
     counts: Arc<Counts>,
 }
@@ -66,7 +66,7 @@ impl ObservedMetadata {
         request: ConnectorTableRequest,
         full: bool,
         creation: &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<ConnectorTableMetadata, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorTableMetadata, PureConnectorCompileError<ConnectorError>> {
         let data_type = match request.resolution {
             ConnectorTableResolution::HistoricalSnapshot(10) => arrow::datatypes::DataType::Int32,
             _ => arrow::datatypes::DataType::Int64,
@@ -97,8 +97,8 @@ impl ObservedMetadata {
         if full {
             Ok(
                 observation.with_source_read_facts(ConnectorProcessLocalPayload::new(
-                    ConnectorProviderBindingKey {
-                        instance_id: self.owner.clone(),
+                    LocalConnectorBindingKey {
+                        catalog_name: self.owner.clone(),
                         incarnation: self.epoch,
                     },
                     Arc::new(()),
@@ -128,7 +128,7 @@ impl ObservedMetadata {
     }
 }
 impl ConnectorMetadata for ObservedMetadata {
-    fn instance_id(&self) -> &ConnectorInstanceId {
+    fn catalog_name(&self) -> &CatalogName {
         &self.owner
     }
     fn exact_semantic_revision(
@@ -137,13 +137,13 @@ impl ConnectorMetadata for ObservedMetadata {
         _: ConnectorReadSelector,
     ) -> Result<ConnectorExactSemanticRevision, ConnectorError> {
         ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            self.provider.clone(),
+            self.connector.clone(),
             &ConnectorTableObjectId::try_new(table.payload().clone())?,
             Some(20),
         )
     }
     fn namespace_exists(&self, request: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
-        assert_eq!(request.namespace.instance_id, self.owner);
+        assert_eq!(request.namespace.catalog_name, self.owner);
         assert_eq!(request.namespace.namespace.as_ref(), "db");
         self.counts.events.lock().unwrap().push("namespace");
         self.counts
@@ -174,7 +174,7 @@ impl ConnectorMetadata for ObservedMetadata {
         &self,
         request: ConnectorTableRequest,
         creation: &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<ConnectorTableMetadata, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorTableMetadata, PureConnectorCompileError<ConnectorError>> {
         self.counts.table_load.fetch_add(1, Ordering::Relaxed);
         self.counts.events.lock().unwrap().push("table");
         self.counts
@@ -267,7 +267,7 @@ impl ConnectorMetadata for ObservedMetadata {
         snapshot: i64,
         context: &ConnectorRequestContext,
         creation: &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<ConnectorTableMetadata, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorTableMetadata, PureConnectorCompileError<ConnectorError>> {
         self.create(
             ConnectorTableRequest {
                 table: original.identity.clone(),
@@ -282,7 +282,7 @@ impl ConnectorMetadata for ObservedMetadata {
         &self,
         prepared: ConnectorTablePreparation,
         creation: &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<ConnectorTableMetadata, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorTableMetadata, PureConnectorCompileError<ConnectorError>> {
         let (request, full) = prepared.into_facts::<(ConnectorTableRequest, bool)>(&self.owner)?;
         self.counts.table_create.fetch_add(1, Ordering::Relaxed);
         self.create(request, full, creation)
@@ -307,8 +307,8 @@ impl ConnectorMetadata for ObservedMetadata {
     }
 }
 struct ObservedView {
-    descriptor: ConnectorInstanceDescriptor,
-    epoch: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    epoch: LocalConnectorBindingEpoch,
     counts: Arc<Counts>,
     error: Option<ConnectorError>,
 }
@@ -323,7 +323,7 @@ impl ObservedView {
             ConnectorViewDefinition {
                 dialect: ConnectorViewDialect::Trino,
                 raw_sql: "SELECT 1 AS x".into(),
-                default_catalog: Some(self.descriptor.instance_id.as_str().into()),
+                default_catalog: Some(self.descriptor.catalog_name.as_str().into()),
                 default_namespace: "db".into(),
                 columns: vec![ConnectorViewColumn {
                     name: "x".into(),
@@ -351,7 +351,7 @@ impl ConnectorViewMetadata for ObservedView {
             if !self.counts.expose_current_view.load(Ordering::Relaxed) {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::Unsupported,
-                    "test provider exposes ordinary view preparation",
+                    "test connector exposes ordinary view preparation",
                 ));
             }
             self.counts.current_view.fetch_add(1, Ordering::Relaxed);
@@ -387,10 +387,10 @@ impl ConnectorViewMetadata for ObservedView {
         panic!("no classified view listing")
     }
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.epoch
     }
     fn view_exists(&self, _: ConnectorViewRequest) -> Result<bool, ConnectorError> {
@@ -406,7 +406,7 @@ impl ConnectorViewMetadata for ObservedView {
         &self,
         request: ConnectorViewRequest,
         _: &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<ConnectorViewMetadataValue, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorViewMetadataValue, PureConnectorCompileError<ConnectorError>> {
         self.counts.view_load.fetch_add(1, Ordering::Relaxed);
         self.counts.events.lock().unwrap().push("view");
         if let Some(error) = &self.error {
@@ -434,7 +434,7 @@ impl ConnectorViewMetadata for ObservedView {
         &self,
         prepared: ConnectorViewPreparation,
         _: &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<ConnectorViewMetadataValue, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorViewMetadataValue, PureConnectorCompileError<ConnectorError>> {
         let (request, version) = prepared
             .into_facts::<(ConnectorViewRequest, Arc<str>)>(&self.descriptor, self.epoch)?;
         self.counts.view_create.fetch_add(1, Ordering::Relaxed);
@@ -448,19 +448,19 @@ struct CountedResolver {
 impl ConnectorControlResolver for CountedResolver {
     fn observe_current_binding(
         &self,
-        _: &ConnectorInstanceId,
-    ) -> Result<ConnectorProviderBindingKey, ConnectorError> {
+        _: &CatalogName,
+    ) -> Result<LocalConnectorBindingKey, ConnectorError> {
         panic!("must keep the acquired planning pin")
     }
     fn observe_current_control_runtime(
         &self,
-        _: &ConnectorInstanceId,
+        _: &CatalogName,
     ) -> Result<ConnectorControlRuntimeId, ConnectorError> {
         panic!("must keep the acquired planning pin")
     }
     fn acquire_current(
         &self,
-        _: &ConnectorInstanceId,
+        _: &CatalogName,
     ) -> Result<ConnectorControlPlanningPin, ConnectorError> {
         self.counts.acquired.fetch_add(1, Ordering::Relaxed);
         Ok(ConnectorControlPlanningPin::new(
@@ -477,8 +477,8 @@ fn fixture(
         crate::connector::scan_model::planned_files_fixture_binding("ice", HashMap::new(), None);
     let counts = Arc::new(Counts::default());
     let metadata = Arc::new(ObservedMetadata {
-        owner: base.descriptor().instance_id.clone(),
-        provider: base.descriptor().provider_id.clone(),
+        owner: base.descriptor().catalog_name.clone(),
+        connector: base.descriptor().connector_name.clone(),
         epoch: base.incarnation(),
         error: table_error,
         counts: counts.clone(),
@@ -539,7 +539,7 @@ fn absent() -> ConnectorError {
 fn source_kind(error: CatalogResolutionError) -> ConnectorErrorKind {
     let novarocks_sql::compiler::SqlCompileError::CompilationSource(source) = error.into_compile()
     else {
-        panic!("original provider cause")
+        panic!("original connector cause")
     };
     source.downcast_ref::<ConnectorError>().unwrap().kind()
 }
@@ -641,7 +641,7 @@ async fn ordinary_missing_relations_probe_namespace_after_table_and_view() {
             )),
             Err(ConnectorError::new(
                 ConnectorErrorKind::Unavailable,
-                "provider offline",
+                "connector offline",
             )),
             Err(ConnectorError::observed_cancellation("original cancelled")),
             Err(ConnectorError::observed_deadline("original deadline")),
@@ -668,9 +668,9 @@ async fn ordinary_missing_relations_probe_namespace_after_table_and_view() {
                     );
                 }
                 Err(namespace_error) => {
-                    let (provider, source) =
-                        error.original_provider().expect("typed namespace failure");
-                    assert_eq!(provider, &namespace_error);
+                    let (connector, source) =
+                        error.original_connector().expect("typed namespace failure");
+                    assert_eq!(connector, &namespace_error);
                     assert_eq!(source.failure_fact(), namespace_error.failure_fact());
                 }
             }
@@ -872,7 +872,7 @@ async fn production_relation_loader_memo_keeps_the_view_across_materializer_roun
     assert!(bindings.captured_bindings().is_empty());
 }
 #[tokio::test]
-async fn unknown_ref_is_a_pure_fact_and_its_memo_does_not_reload_provider_metadata() {
+async fn unknown_ref_is_a_pure_fact_and_its_memo_does_not_reload_connector_metadata() {
     use crate::catalog_application::{
         query_bindings::QueryTableBindingStore,
         query_materializer::{CatalogServiceMaterializer, iceberg_table_binding_loader},
@@ -982,7 +982,7 @@ fn original_schema_source_control_is_not_reclassified_as_absence_or_a_view_probe
 mod gated_original;
 
 #[test]
-fn a_provider_table_from_another_relation_cannot_be_relabelled_as_the_requested_input() {
+fn a_connector_table_from_another_relation_cannot_be_relabelled_as_the_requested_input() {
     for (namespace, table) in [("other", "orders"), ("db", "other")] {
         let resolver = fixture(None, Some(None));
         let (planning_pin, expected, context) =

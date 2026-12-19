@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned metadata commit primitives.
+//! Connector-owned metadata commit primitives.
 //!
 //! These modules contain only Iceberg catalog/file-format facts and do not
 //! depend on Core SQL, execution, or application state.

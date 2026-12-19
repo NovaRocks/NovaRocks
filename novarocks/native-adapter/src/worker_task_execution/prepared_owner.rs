@@ -842,7 +842,7 @@ impl BackendPreparationChild {
         if !self.drop_root() {
             return Err(RpcPreparedOwnerFailure::AdoptWithoutOffer.into());
         }
-        // Explicit handoff to this kernel's RootResultSink exit contract.
+        // Explicit handoff to this kernel's RootResultSinkOperator exit contract.
         // An empty root Option never supplies a later physical exit receipt.
         self.state.lock().unwrap().root_transferred = true;
         Ok(())

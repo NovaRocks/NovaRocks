@@ -14,7 +14,7 @@
 // limitations under the License.
 
 //! Explicit source ownership for one already-materialized VALUES relation.
-//! No parser token, literal content, alias or provider attribute is an identity.
+//! No parser token, literal content, alias or connector attribute is an identity.
 use super::SqlCompileError;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use novarocks_sql_parser::ast;
@@ -437,7 +437,7 @@ pub(crate) enum MaterializedValues {
     Expressions { constants: SqlExpressionConstants },
 }
 /// The lookup is local to one actual analysis/query borrow. It stores no
-/// process-global pointer identity, query owner, provider or capability.
+/// process-global pointer identity, query owner, connector or capability.
 pub(crate) struct MaterializedSourceBorrow<'a> {
     // Expression addresses belong to this exact query borrow.
     _query: std::marker::PhantomData<&'a ast::Query>,

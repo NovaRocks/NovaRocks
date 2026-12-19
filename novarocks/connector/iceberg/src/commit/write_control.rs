@@ -52,8 +52,8 @@ use novarocks_connector_api::connector::{
     ConnectorWritePreparationOutcome, ConnectorWritePreparationRequest, MvExactPartitionField,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
-    ProviderBindingEpoch,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey,
 };
 
 use crate::metadata::IcebergMetadata;
@@ -63,29 +63,29 @@ use crate::metadata_context::IcebergMetadataContext;
 /// of one Iceberg control generation.
 #[derive(Clone)]
 pub struct IcebergWriteControl {
-    key: ConnectorProviderBindingKey,
-    provider: IcebergMetadata,
+    key: LocalConnectorBindingKey,
+    connector: IcebergMetadata,
 }
 
 impl IcebergWriteControl {
     /// Construct an exact-generation capability over `runtime`; callers cannot
     /// inject an independent catalog client or registry.
     pub fn new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         runtime: Arc<IcebergMetadataContext>,
     ) -> Self {
-        let key = ConnectorProviderBindingKey {
-            instance_id: descriptor.instance_id.clone(),
+        let key = LocalConnectorBindingKey {
+            catalog_name: descriptor.catalog_name.clone(),
             incarnation,
         };
-        let provider = IcebergMetadata::new(descriptor, incarnation, runtime);
-        Self { key, provider }
+        let connector = IcebergMetadata::new(descriptor, incarnation, runtime);
+        Self { key, connector }
     }
 }
 
 impl ConnectorWriteControl for IcebergWriteControl {
-    fn binding_key(&self) -> &ConnectorProviderBindingKey {
+    fn binding_key(&self) -> &LocalConnectorBindingKey {
         &self.key
     }
 
@@ -131,7 +131,7 @@ impl ConnectorWriteControl for IcebergWriteControl {
     ) -> Result<ConnectorManagedPartitionSpecPreview, ConnectorError> {
         validate_context(request.context())?;
         request.validate(&self.key)?;
-        let table = self.provider.table_payload(request.table())?;
+        let table = self.connector.table_payload(request.table())?;
         if table.metadata_table_type.is_some() {
             return Err(invalid(
                 "Iceberg metadata tables cannot be repartition targets",
@@ -141,7 +141,7 @@ impl ConnectorWriteControl for IcebergWriteControl {
             use crate::catalog::admission::{
                 CatalogAdmissionRequest, CatalogOperation, connector_unsupported,
             };
-            let catalog = self.provider.runtime().novarocks_catalog().as_ref();
+            let catalog = self.connector.runtime().novarocks_catalog().as_ref();
             catalog
                 .admit(&CatalogAdmissionRequest::new(
                     CatalogOperation::PublishDocuments,
@@ -266,7 +266,7 @@ mod tests {
         MvExactPartitionTransform,
     };
     use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorProviderId, ConnectorTableHandle, ConnectorWriteFieldBinding,
+        CatalogName, ConnectorName, ConnectorTableHandle, ConnectorWriteFieldBinding,
         ConnectorWriteFieldToken, ConnectorWriteInputShape,
     };
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
@@ -315,25 +315,25 @@ mod tests {
             )
             .expect("control runtime"),
         );
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-            instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").expect("connector"),
+            catalog_name: CatalogName::parse("ice").expect("instance"),
         };
         let control = IcebergWriteControl::new(
             descriptor,
-            ProviderBindingEpoch::from_bytes([7; 16]),
+            LocalConnectorBindingEpoch::from_bytes([7; 16]),
             runtime,
         );
         (executor, warehouse, control)
     }
 
     fn pre_ready_request(
-        owner: &ConnectorProviderBindingKey,
+        owner: &LocalConnectorBindingKey,
     ) -> ConnectorPreReadyWritePlanningRequest {
         let preparation = ConnectorWritePreparation::try_new(
             owner.clone(),
             ConnectorTableHandle::try_new(
-                owner.instance_id.clone(),
+                owner.catalog_name.clone(),
                 Bytes::from_static(b"admitted-table"),
             )
             .expect("table handle"),
@@ -386,9 +386,11 @@ mod tests {
             || {},
         )
         .expect("lease");
-        let table =
-            ConnectorTableHandle::try_new(owner.instance_id, Bytes::from_static(b"admitted-table"))
-                .expect("table handle");
+        let table = ConnectorTableHandle::try_new(
+            owner.catalog_name,
+            Bytes::from_static(b"admitted-table"),
+        )
+        .expect("table handle");
         let context = request_context();
         assert_eq!(
             lease
@@ -406,13 +408,13 @@ mod tests {
         assert!(null.message().contains("index 2"));
 
         let foreign_table = ConnectorTableHandle::try_new(
-            ConnectorInstanceId::parse("foreign").expect("instance"),
+            CatalogName::parse("foreign").expect("instance"),
             Bytes::from_static(b"admitted-table"),
         )
         .expect("foreign table handle");
         let foreign = lease
             .parse_managed_partitioning_element(&foreign_table, None, 2, &context)
-            .expect_err("foreign connector instance");
+            .expect_err("foreign catalog");
         assert_eq!(foreign.kind(), ConnectorErrorKind::InvalidRequest);
         assert!(InvalidTableProperty::from_connector_error(&foreign).is_none());
     }

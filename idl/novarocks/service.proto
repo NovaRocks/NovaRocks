@@ -83,8 +83,8 @@ service NovaRocksGrpc {
       returns (FetchTaskDynamicFiltersResponse);
   rpc GetFinalTaskInfo(GetFinalTaskInfoRequest)
       returns (GetFinalTaskInfoResponse);
-  rpc GetFinalParticipationInfo(GetFinalParticipationInfoRequest)
-      returns (GetFinalParticipationInfoResponse);
+  rpc GetFinalNodeExecutionInfo(GetFinalNodeExecutionInfoRequest)
+      returns (GetFinalNodeExecutionInfoResponse);
   // Retired wire tombstone. Root reads use FetchRootResult.
   rpc FetchTaskResult(FetchTaskResultRequest) returns (FetchResultResponse) {
     option deprecated = true;
@@ -632,7 +632,7 @@ message QueryOptions {
   bool enable_file_metacache = 27;
   bool enable_file_pagecache = 28;
   optional uint64 query_max_run_time_ms = 30;
-  optional int64 node_query_memory_limit_bytes = 31;
+  optional int64 query_memory_limit_per_node_bytes = 31;
   reserved 6, 32;
   reserved "connector_io_tasks_per_scan_operator", "work_memory_limit_bytes";
 }
@@ -699,7 +699,7 @@ message CoordinatorProcessId {
 
 // Identity of one protocol operation. An unknown transport outcome is resolved
 // by replaying the same immutable request. Creation is deduplicated by
-// participation and Task identity. Operation ids correlate individual receipts.
+// node execution and Task identity. Operation ids correlate individual receipts.
 message TaskOperationId {
   bytes value = 1;  // exactly 16 non-nil UUID-v7 bytes
 }
@@ -718,7 +718,7 @@ message TaskIdentity {
 // Exact reference to the shared execution context of one query on one worker
 // process. A worker holds at most one context per reference, including
 // while its creation header is the only accepted work.
-message ParticipationRef {
+message NodeExecutionRef {
   QueryExecutionId query_execution_id = 1;
   CoordinatorProcessId coordinator_process_id = 2;
   WorkerProcessId worker_process_id = 3;
@@ -833,7 +833,7 @@ message FrozenFragment {
 // topology, the established query context owns query-wide options, and the
 // assignment owns only what neither of them can know.
 message CreationMetadata {
-  ParticipationRef participation = 1;
+  NodeExecutionRef node_execution = 1;
   TaskDescriptor descriptor = 2;
   // A complete per-instance parameter copy used to repeat the descriptor's
   // facts and the context's options. Its task-local remainder is the
@@ -928,15 +928,15 @@ message TaskDomainUpdate {
 }
 
 // A shared catalog binding of one query context.
-message ParticipationCatalogDomain {
+message NodeExecutionCatalogDomain {
   uint64 version = 1;  // nonzero, strictly monotonic
   reserved 2;
   reserved "catalog_set";
-  novarocks.catalog.ParticipationCatalogAssignment catalog_assignment = 3;
+  novarocks.catalog.NodeExecutionCatalogAssignment catalog_assignment = 3;
 }
 
 // A shared dynamic filter domain of one query context.
-message ParticipationSharedDynamicFilterDomain {
+message NodeExecutionSharedDynamicFilterDomain {
   uint64 version = 1;  // nonzero, strictly monotonic
   RuntimeFilterContribution contribution = 2;
 }
@@ -950,7 +950,7 @@ message ParticipationSharedDynamicFilterDomain {
 // says which scopes an attempt touches and where each one's credentials come
 // from, which is a statement about the catalog rather than a secret about the
 // storage (CAD-1 D1).
-message ParticipationCredentialDomain {
+message NodeExecutionCredentialDomain {
   uint64 credential_domain_id = 1;
   uint64 epoch = 2;  // nonzero; exactly accepted_epoch + 1 to advance
   repeated CredentialLeaseDescriptor descriptors = 3;      // <= 64
@@ -959,11 +959,11 @@ message ParticipationCredentialDomain {
 }
 
 // A closed query-context domain change.
-message ParticipationDomainUpdate {
+message NodeExecutionDomainUpdate {
   oneof domain {
-    ParticipationCatalogDomain catalog_binding = 1;
-    ParticipationSharedDynamicFilterDomain shared_dynamic_filter = 2;
-    ParticipationCredentialDomain credential = 3;
+    NodeExecutionCatalogDomain catalog_binding = 1;
+    NodeExecutionSharedDynamicFilterDomain shared_dynamic_filter = 2;
+    NodeExecutionCredentialDomain credential = 3;
   }
 }
 
@@ -988,53 +988,53 @@ message UpdateTaskRequest {
 
 // A statement carries the effective user and a canonical set of groups.
 // Credentials and authentication methods stay at the coordinator.
-message ParticipationStatementIdentity {
+message NodeExecutionStatementIdentity {
   string user = 1;
   repeated string groups = 2;
 }
 
 // Background work must be explicit. An absent identity is invalid.
-message ParticipationBackgroundIdentity {}
+message NodeExecutionBackgroundIdentity {}
 
 // Create one query context and install its shared facts atomically. This is
 // the only message that may create one.
 //
 // It deliberately carries no expected local task manifest and no task set
-// digest. ReleaseParticipation is the coordinator's explicit closure statement
+// digest. ReleaseNodeExecution is the coordinator's explicit closure statement
 // instead, so a worker never has to guess whether its local task set is
 // closed.
-message ParticipationCreationHeader {
-  ParticipationRef participation = 1;
+message NodeExecutionCreationHeader {
+  NodeExecutionRef node_execution = 1;
   reserved 2;
   reserved "catalog_set";
   RuntimeFilterContribution initial_runtime_filter = 3;
-  ParticipationCredentialDomain initial_credential = 4;
+  NodeExecutionCredentialDomain initial_credential = 4;
   reserved 5, 8;
   reserved "initial_lease", "admission_ticket_id";
   QueryOptions query_options = 6;
   reserved 7;
   reserved "native_compatibility_id";
   TaskOperationEnvelope envelope = 13;
-  novarocks.catalog.ParticipationCatalogAssignment catalog_assignment = 9;
+  novarocks.catalog.NodeExecutionCatalogAssignment catalog_assignment = 9;
   // Mutable transport budget, separate from the immutable query options.
   optional fixed64 query_deadline_remaining_ms = 10;
   oneof identity {
-    ParticipationStatementIdentity statement = 11;
-    ParticipationBackgroundIdentity background = 12;
+    NodeExecutionStatementIdentity statement = 11;
+    NodeExecutionBackgroundIdentity background = 12;
   }
 }
 
 // Advance one shared domain of an existing query context. It cannot create
 // one. The worker refuses an advance for an absent context.
-message AdvanceParticipationDomainRequest {
-  ParticipationRef participation = 1;
-  ParticipationDomainUpdate domain = 2;
+message AdvanceNodeExecutionDomainRequest {
+  NodeExecutionRef node_execution = 1;
+  NodeExecutionDomainUpdate domain = 2;
 }
 
-message UpdateParticipationRequest {
+message UpdateNodeExecutionRequest {
   reserved 1, 3;
   reserved "establish", "renew_lease";
-  AdvanceParticipationDomainRequest advance_domain = 2;
+  AdvanceNodeExecutionDomainRequest advance_domain = 2;
 }
 
 // The only normal cancellation reason this release recognises. A closed
@@ -1054,24 +1054,24 @@ message CancelTaskRequest {
 // Why a query context and all its tasks are being forced down. Client
 // cancellation, query failure, and local abandonment all take this path and produce
 // ABORTED, never a success-compatible CANCELED.
-enum ParticipationAbortCause {
-  PARTICIPATION_ABORT_CAUSE_UNSPECIFIED = 0;
-  PARTICIPATION_ABORT_CAUSE_QUERY_FAILED = 1;
+enum NodeExecutionAbortCause {
+  NODE_EXECUTION_ABORT_CAUSE_UNSPECIFIED = 0;
+  NODE_EXECUTION_ABORT_CAUSE_QUERY_FAILED = 1;
   reserved 2;
   reserved "PARTICIPATION_ABORT_CAUSE_LEASE_EXPIRED";
-  PARTICIPATION_ABORT_CAUSE_ABANDONED = 4;
-  PARTICIPATION_ABORT_CAUSE_PEER_TASK_FAILED = 3;
+  NODE_EXECUTION_ABORT_CAUSE_ABANDONED = 4;
+  NODE_EXECUTION_ABORT_CAUSE_PEER_TASK_FAILED = 3;
 }
 
-message AbortParticipationRequest {
-  ParticipationRef participation = 1;
-  ParticipationAbortCause cause = 2;
+message AbortNodeExecutionRequest {
+  NodeExecutionRef node_execution = 1;
+  NodeExecutionAbortCause cause = 2;
 }
 
 // Close admission and assume cleanup responsibility. The acknowledgement
 // does not wait for local work, final counters or diagnostics.
-message ReleaseParticipationRequest {
-  ParticipationRef participation = 1;
+message ReleaseNodeExecutionRequest {
+  NodeExecutionRef node_execution = 1;
 }
 
 // Read one task's dynamic filter domains without changing task status.
@@ -1092,15 +1092,15 @@ message GetFinalTaskInfoRequest {
   uint64 actual_stop_version = 2;  // nonzero
 }
 
-// One bounded observation of the shared RF effects of a closed participation.
-message GetFinalParticipationInfoRequest {
-  ParticipationRef participation = 1;
+// One bounded observation of the shared RF effects of a closed node execution.
+message GetFinalNodeExecutionInfoRequest {
+  NodeExecutionRef node_execution = 1;
   uint64 max_wait_millis = 2;
   uint64 response_max_bytes = 3;
 }
 
-message GetFinalParticipationInfoResponse {
-  ParticipationRef participation = 1;
+message GetFinalNodeExecutionInfoResponse {
+  NodeExecutionRef node_execution = 1;
   oneof result {
     QueryTerminalProfileContributionTelemetry runtime_filter = 2;
     TaskOperationOutcome unavailable = 3;
@@ -1112,10 +1112,10 @@ message TaskOperation {
   oneof operation {
     CreateTaskRequest create_task = 2;
     UpdateTaskRequest update_task = 3;
-    UpdateParticipationRequest update_participation = 4;
+    UpdateNodeExecutionRequest update_node_execution = 4;
     CancelTaskRequest cancel_task = 5;
-    AbortParticipationRequest abort_participation = 6;
-    ReleaseParticipationRequest release_participation = 7;
+    AbortNodeExecutionRequest abort_node_execution = 6;
+    ReleaseNodeExecutionRequest release_node_execution = 7;
   }
   reserved 8, 9;
   reserved "acquire_participation_admission_ticket", "quiesce_participation";
@@ -1128,9 +1128,9 @@ message TaskOperation {
 message ApplyTaskOperationsRequest {
   repeated TaskOperation operations = 1;
   uint64 response_max_bytes = 2;  // coordinator's decoded-message limit for this method
-  // With a header, only creates for that participation are legal.
+  // With a header, only creates for that node execution are legal.
   // The header may travel alone when no ready Task fits alongside it.
-  ParticipationCreationHeader creation_header = 3;
+  NodeExecutionCreationHeader creation_header = 3;
 }
 
 // Only bounded control mutations may use the small RPC method.
@@ -1145,8 +1145,8 @@ message TaskControlOperation {
   TaskOperationEnvelope envelope = 1;
   oneof control {
     CancelTaskRequest cancel_task = 3;
-    AbortParticipationRequest abort_participation = 4;
-    ReleaseParticipationRequest release_participation = 5;
+    AbortNodeExecutionRequest abort_node_execution = 4;
+    ReleaseNodeExecutionRequest release_node_execution = 5;
     CloseExchangeDestinationsRequest close_exchange_destinations = 7;
   }
   reserved 2, 6;
@@ -1171,12 +1171,12 @@ enum TaskOperationOutcome {
   // so a differing body is not a category a worker reports.
   reserved 5;
   reserved "TASK_OPERATION_OUTCOME_CREATE_CONFLICT";
-  TASK_OPERATION_OUTCOME_PARTICIPATION_NOT_ESTABLISHED = 6;
-  TASK_OPERATION_OUTCOME_PARTICIPATION_CONFLICT = 7;
+  TASK_OPERATION_OUTCOME_NODE_EXECUTION_NOT_ESTABLISHED = 6;
+  TASK_OPERATION_OUTCOME_NODE_EXECUTION_CONFLICT = 7;
   TASK_OPERATION_OUTCOME_DOMAIN_CONFLICT = 8;
   reserved 9, 10;
   reserved "TASK_OPERATION_OUTCOME_LEASE_EXPIRED", "TASK_OPERATION_OUTCOME_RELEASE_NOT_READY";
-  TASK_OPERATION_OUTCOME_PARTICIPATION_TERMINAL_RECEIPT = 11;
+  TASK_OPERATION_OUTCOME_NODE_EXECUTION_TERMINAL_RECEIPT = 11;
   TASK_OPERATION_OUTCOME_INVALID_STATE_OR_REQUEST = 12;
   TASK_OPERATION_OUTCOME_TERMINAL_REJECTED = 13;
   TASK_OPERATION_OUTCOME_GONE = 14;
@@ -1254,16 +1254,16 @@ message TaskDomainReceipt {
 // The receipt of one query-context domain. Only the accepted credential epoch
 // is reported: no credential material, and no digest of any, ever appears in a
 // receipt.
-message ParticipationDomainReceipt {
+message NodeExecutionDomainReceipt {
   oneof receipt {
     ScalarDomainReceipt catalog_binding = 1;
     ScalarDomainReceipt shared_dynamic_filter = 2;
-    ParticipationCredentialReceipt credential = 3;
+    NodeExecutionCredentialReceipt credential = 3;
   }
   AcceptedDomainProgression progression = 4;
 }
 
-message ParticipationCredentialReceipt {
+message NodeExecutionCredentialReceipt {
   uint64 credential_domain_id = 1;
   uint64 accepted_epoch = 2;
 }
@@ -1282,42 +1282,42 @@ message UpdateTaskAck {
 
 // Lifecycle state of one query context. There is no state and no event meaning
 // "every task I currently know about is terminal".
-enum ParticipationState {
-  PARTICIPATION_STATE_UNSPECIFIED = 0;
-  PARTICIPATION_STATE_ESTABLISHING = 1;
-  PARTICIPATION_STATE_ACTIVE = 2;
-  PARTICIPATION_STATE_RELEASING = 3;
-  PARTICIPATION_STATE_ABORTING = 4;
-  PARTICIPATION_STATE_TERMINAL_RETAINED = 5;
-  PARTICIPATION_STATE_GONE = 6;
+enum NodeExecutionState {
+  NODE_EXECUTION_STATE_UNSPECIFIED = 0;
+  NODE_EXECUTION_STATE_ESTABLISHING = 1;
+  NODE_EXECUTION_STATE_ACTIVE = 2;
+  NODE_EXECUTION_STATE_RELEASING = 3;
+  NODE_EXECUTION_STATE_ABORTING = 4;
+  NODE_EXECUTION_STATE_TERMINAL_RETAINED = 5;
+  NODE_EXECUTION_STATE_GONE = 6;
   reserved 7;
   reserved "PARTICIPATION_STATE_QUIESCING";
 }
 
-message ParticipationAck {
-  ParticipationRef participation = 1;
-  ParticipationState state = 2;
+message NodeExecutionAck {
+  NodeExecutionRef node_execution = 1;
+  NodeExecutionState state = 2;
   reserved 3;
   reserved "lease";
-  repeated ParticipationDomainReceipt accepted_domains = 4;  // <= 16
+  repeated NodeExecutionDomainReceipt accepted_domains = 4;  // <= 16
   // Present once the context is terminal. It reports the shared-resource
   // lifecycle cause only; it is never a second authority over a task terminal.
-  optional ParticipationAbortCause termination_cause = 5;
+  optional NodeExecutionAbortCause termination_cause = 5;
 }
 
-enum ReleaseParticipationOutcome {
-  RELEASE_PARTICIPATION_OUTCOME_UNSPECIFIED = 0;
-  RELEASE_PARTICIPATION_OUTCOME_RELEASED = 1;
+enum ReleaseNodeExecutionOutcome {
+  RELEASE_NODE_EXECUTION_OUTCOME_UNSPECIFIED = 0;
+  RELEASE_NODE_EXECUTION_OUTCOME_RELEASED = 1;
   reserved 2;
   reserved "RELEASE_PARTICIPATION_OUTCOME_NOT_READY";
-  RELEASE_PARTICIPATION_OUTCOME_ALREADY_TERMINAL = 3;
+  RELEASE_NODE_EXECUTION_OUTCOME_ALREADY_TERMINAL = 3;
 }
 
-message ReleaseParticipationAck {
-  ParticipationRef participation = 1;
-  ReleaseParticipationOutcome outcome = 2;
-  ParticipationState state = 3;
-  optional ParticipationAbortCause termination_cause = 4;
+message ReleaseNodeExecutionAck {
+  NodeExecutionRef node_execution = 1;
+  ReleaseNodeExecutionOutcome outcome = 2;
+  NodeExecutionState state = 3;
+  optional NodeExecutionAbortCause termination_cause = 4;
   reserved 5;
   reserved "runtime_filter";
 }
@@ -1339,8 +1339,8 @@ message TaskOperationVerdict {
   oneof ack {
     CreateTaskAck create_task = 5;
     UpdateTaskAck update_task = 6;
-    ParticipationAck participation = 7;
-    ReleaseParticipationAck release_participation = 8;
+    NodeExecutionAck node_execution = 7;
+    ReleaseNodeExecutionAck release_node_execution = 8;
     TaskStatus cancel_task = 9;
   }
   reserved 10, 11;
@@ -1464,7 +1464,7 @@ message TaskFailure {
 message TaskTermination {
   oneof cause {
     TaskCancelReason canceled = 1;
-    ParticipationAbortCause aborted = 2;
+    NodeExecutionAbortCause aborted = 2;
     TaskFailure failed = 3;
   }
 }
@@ -1550,7 +1550,7 @@ message TaskStatus {
 // admission, edge-open, terminal, or cancel authority. A new task joins it
 // automatically.
 message SubscribeTaskStatusRequest {
-  ParticipationRef participation = 1;
+  NodeExecutionRef node_execution = 1;
   reserved 2, 3, 5, 6, 7;
   reserved "cursors", "participation_convergence_cursor", "task_convergence_cursors",
            "required_identities", "quiesce_cursor";
@@ -1603,7 +1603,7 @@ message TaskOperatorCounter {
 }
 
 // Bounded operator statistics of one final info entry.
-message TaskOperatorStatistics {
+message TaskOperatorStats {
   int32 plan_node_id = 1;
   string operator = 2;  // <= 512 bytes
   optional uint64 input_rows = 3;
@@ -1628,10 +1628,10 @@ message TaskOperatorStatistics {
 message FinalTaskInfo {
   reserved 1;
   reserved "final_status";
-  repeated TaskOperatorStatistics operator_statistics = 2;  // <= 4096
+  repeated TaskOperatorStats operator_stats = 2;  // <= 4096
   // Reported explicitly rather than silently, so a missing operator is never
   // mistaken for an operator that did no work.
-  bool operator_statistics_truncated = 3;
+  bool operator_stats_truncated = 3;
   TaskIdentity identity = 4;
   uint64 actual_stop_version = 5;  // nonzero
 }

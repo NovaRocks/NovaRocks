@@ -83,7 +83,7 @@ impl OriginalScope for MidWriteScope {
 #[test]
 fn actual_serde_write_all_midwrite_cancellation_returns_first_error_without_retry() {
     let error = ConnectorError::new(ConnectorErrorKind::Cancelled, "original-midwrite-stop")
-        .with_cleanup_context("original-provider-context");
+        .with_cleanup_context("original-connector-context");
     let message_ptr = error.message().as_ptr();
     let (ordinary, _) = scope();
     let original = MidWriteScope {
@@ -107,7 +107,7 @@ fn actual_serde_write_all_midwrite_cancellation_returns_first_error_without_retr
         Err(Error::Control(raw)) => {
             assert_eq!(raw.message().as_ptr(), message_ptr);
             assert_eq!(raw.kind(), ConnectorErrorKind::Cancelled);
-            assert!(raw.to_string().contains("original-provider-context"));
+            assert!(raw.to_string().contains("original-connector-context"));
         }
         _ => panic!("original cancellation was replaced"),
     }

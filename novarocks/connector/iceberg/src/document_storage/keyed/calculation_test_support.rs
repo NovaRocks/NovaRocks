@@ -29,8 +29,8 @@ use bytes::Bytes;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorDocumentFormat, ConnectorProviderBinding,
-    ConnectorTableIdentity, ConnectorTableObjectId,
+    CatalogHandle, CatalogVersion, ConnectorDocumentFormat, ConnectorTableIdentity,
+    ConnectorTableObjectId, LocalConnectorBinding,
 };
 use std::collections::HashMap;
 
@@ -134,9 +134,9 @@ pub(super) fn full(
         json["refs"][name] = serde_json::json!({"snapshot-id":id,"type":"tag"});
     }
     let metadata: TableMetadata = serde_json::from_value(json).unwrap();
-    let binding = ConnectorProviderBinding::try_new(
-        novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-            .expect("valid static provider identity"),
+    let binding = LocalConnectorBinding::try_new(
+        novarocks_connector_types::ConnectorName::parse("iceberg")
+            .expect("valid static connector identity"),
         "test",
         [1; 16],
         "test",
@@ -145,11 +145,11 @@ pub(super) fn full(
     let request = KeyedDocumentObservationRequest {
         owner: binding.binding_key().clone(),
         catalog_handle: CatalogHandle::new(
-            binding.binding_key().instance_id.clone(),
+            binding.binding_key().catalog_name.clone(),
             CatalogVersion::from_bytes([2; 32]),
         ),
         target: ConnectorTableIdentity {
-            instance_id: binding.binding_key().instance_id.clone(),
+            catalog_name: binding.binding_key().catalog_name.clone(),
             namespace: "ns".into(),
             table: "table".into(),
         },

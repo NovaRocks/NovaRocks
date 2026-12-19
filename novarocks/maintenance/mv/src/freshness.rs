@@ -239,7 +239,7 @@ pub enum MvRowVisibility {
     Unproven,
 }
 
-/// Compare the provider's complete name mapping from an applicable publication's
+/// Compare the connector's complete name mapping from an applicable publication's
 /// own B with an authenticated current binding. A consumed-field check alone
 /// misses the fields used to apply equality deletes, including for COUNT(*).
 /// The authenticated observations may name different source snapshots. The
@@ -280,7 +280,7 @@ pub fn mv_row_visibility(
 }
 
 /// Check that the source revision belongs to this binding. Its snapshot is
-/// carried by the publication or the live provider observation.
+/// carried by the publication or the live connector observation.
 pub fn binding_covers_source_revision(
     occurrence: &BindingOccurrence,
     revision: &ConnectorExactSemanticRevision,
@@ -311,7 +311,7 @@ pub fn mv_read_binding_matches(published: &BindingDocument, current: &BindingDoc
 }
 
 /// Check one exact P input and the current observation against their B declarations.
-/// The caller may use the returned From revision for a Provider change window.
+/// The caller may use the returned From revision for a Connector change window.
 pub fn mv_read_source_from_revision(
     published: &BindingOccurrence,
     input: &PublicationInput,
@@ -501,11 +501,11 @@ mod tests {
 
     #[test]
     fn binding_checks_the_object_and_each_publication_carries_its_own_snapshot() {
-        use novarocks_connector_types::{ConnectorProviderId, ConnectorTableObjectId};
+        use novarocks_connector_types::{ConnectorName, ConnectorTableObjectId};
         let object =
             ConnectorTableObjectId::try_new(bytes::Bytes::from_static(b"iceberg object")).unwrap();
         let revision = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             &object,
             Some(17),
         )
@@ -526,7 +526,7 @@ mod tests {
             Some(revision.clone())
         );
         let advanced = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             &object,
             Some(18),
         )

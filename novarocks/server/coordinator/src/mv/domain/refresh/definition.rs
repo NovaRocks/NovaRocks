@@ -31,7 +31,7 @@ pub(crate) fn stored_mv_identity(
 ) -> novarocks_catalog_types::naming::TableIdentity {
     let target = &projection.public_view().identity;
     novarocks_catalog_types::naming::TableIdentity::new(
-        target.instance_id.as_str(),
+        target.catalog_name.as_str(),
         &target.namespace,
         &target.view,
     )

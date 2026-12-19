@@ -19,7 +19,7 @@
 //!
 //! The compiler publishes closed, typed value requests. The application
 //! answers one exact batch with frozen values and returns the opaque
-//! [`SqlCompilation`] to [`SqlCompiler::finish`]. Runtime handles, provider
+//! [`SqlCompilation`] to [`SqlCompiler::finish`]. Runtime handles, connector
 //! instances, leases, encoders, schedulers and I/O callbacks cannot cross this
 //! module's public boundary.
 
@@ -35,8 +35,8 @@ use novarocks_connector_types::{
 };
 use novarocks_connector_types::{ConnectorReadBinding, ConnectorReadRelationKind};
 use novarocks_physical_plan::{
-    NullOrdering, PlanVersionId, PredicateGuaranteeKind, ProviderColumnReference,
-    ProviderReadOccurrenceId, ProviderReadReference, SortDirection, ValueType,
+    ConnectorColumnReference, ConnectorReadOccurrenceId, ConnectorReadReference, NullOrdering,
+    PlanVersionId, PredicateGuaranteeKind, SortDirection, ValueType,
 };
 use novarocks_scalar_types::{BucketLayoutAlgorithm, PartitionHashAlgorithm};
 
@@ -56,7 +56,7 @@ use crate::planning::dml::DmlStatisticsEvidence;
 /// UEA-4 completion limits shared by every physical-plan producer.
 pub const DEFAULT_COMPLETION_LIMITS: CompletionLimits = CompletionLimits {
     // A query can use all six fixed phases: MV discovery, initial catalog,
-    // table changes, sequence arguments, statistics, and provider inputs.
+    // table changes, sequence arguments, statistics, and connector inputs.
     // Catalog follow-ups that discover new dependencies are counted separately.
     max_rounds: 6,
     max_distinct_needs: 4096,
@@ -124,8 +124,8 @@ pub enum NeedKind {
     CatalogRelation,
     Statistics,
     MaterializedView,
-    ProviderRead,
-    ProviderInputs,
+    ConnectorRead,
+    ConnectorInputs,
 }
 
 /// Exact analyzer lookup surface. Metadata-table lookup is a distinct owner
@@ -146,7 +146,7 @@ pub struct CatalogRelationNeed {
     definition_context: bool,
     allow_fresh_mv_storage: bool,
     selection: Option<Box<CatalogTableSelection>>,
-    quoted_metadata_binding: Option<Box<novarocks_connector_types::ConnectorProviderBindingKey>>,
+    quoted_metadata_binding: Option<Box<novarocks_connector_types::LocalConnectorBindingKey>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -217,14 +217,14 @@ impl CatalogRelationNeed {
 
     pub(super) fn with_quoted_metadata_binding(
         mut self,
-        binding: Option<novarocks_connector_types::ConnectorProviderBindingKey>,
+        binding: Option<novarocks_connector_types::LocalConnectorBindingKey>,
     ) -> Self {
         if let Some(binding) = binding {
             assert!(matches!(
                 self.target,
                 CatalogLookupTarget::IcebergMetadata { .. }
             ));
-            assert_eq!(binding.instance_id(), self.relation.catalog);
+            assert_eq!(binding.catalog_name(), self.relation.catalog);
             self.quoted_metadata_binding = Some(Box::new(binding));
         }
         self
@@ -232,7 +232,7 @@ impl CatalogRelationNeed {
 
     pub fn quoted_metadata_binding(
         &self,
-    ) -> Option<&novarocks_connector_types::ConnectorProviderBindingKey> {
+    ) -> Option<&novarocks_connector_types::LocalConnectorBindingKey> {
         self.quoted_metadata_binding.as_deref()
     }
 
@@ -247,7 +247,7 @@ impl CatalogRelationNeed {
 
     /// Semantic reference selection is a fact even when it rejects the
     /// request. Defer that refusal to its real analysis boundary so a saved
-    /// body retains INVALID_VIEW and its original inner cause. Provider I/O
+    /// body retains INVALID_VIEW and its original inner cause. Connector I/O
     /// and control failures are not answers to this pure operation.
     pub fn resolve_time_travel(
         &self,
@@ -405,9 +405,9 @@ impl MaterializedViewNeed {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ProviderPredicateOccurrenceId(u32);
+pub struct ConnectorPredicateOccurrenceId(u32);
 
-impl ProviderPredicateOccurrenceId {
+impl ConnectorPredicateOccurrenceId {
     pub const fn get(self) -> u32 {
         self.0
     }
@@ -418,7 +418,7 @@ impl ProviderPredicateOccurrenceId {
 }
 
 #[derive(Clone, PartialEq)]
-pub struct ProviderReadColumnNeed {
+pub struct ConnectorReadColumnNeed {
     ordinal: u32,
     relation_column_index: Option<u32>,
     name: Box<str>,
@@ -426,7 +426,7 @@ pub struct ProviderReadColumnNeed {
     connector_type: ConnectorValueType,
 }
 
-impl ProviderReadColumnNeed {
+impl ConnectorReadColumnNeed {
     pub(super) fn try_new(
         ordinal: u32,
         name: impl Into<Box<str>>,
@@ -435,13 +435,13 @@ impl ProviderReadColumnNeed {
     ) -> Result<Self, CompletionProtocolError> {
         let name = name.into();
         if name.trim().is_empty() {
-            return Err(CompletionProtocolError::InvalidProviderReadColumn { ordinal });
+            return Err(CompletionProtocolError::InvalidConnectorReadColumn { ordinal });
         }
         if !novarocks_connector_types::connector_type_accepts_value_type(
             connector_type,
             &engine_type,
         ) {
-            return Err(CompletionProtocolError::ProviderReadColumnTypeMismatch { ordinal });
+            return Err(CompletionProtocolError::ConnectorReadColumnTypeMismatch { ordinal });
         }
         Ok(Self {
             ordinal,
@@ -486,16 +486,16 @@ impl ProviderReadColumnNeed {
         connector_type: ConnectorValueType,
     ) -> Self {
         Self::try_new(ordinal, name, engine_type, connector_type)
-            .expect("test provider column need must be valid")
+            .expect("test connector column need must be valid")
     }
 }
 
-pub(super) use novarocks_connector_types::connector_type_for_arrow as provider_connector_type_for_engine;
+pub(super) use novarocks_connector_types::connector_type_for_arrow as connector_type_for_engine;
 
-impl fmt::Debug for ProviderReadColumnNeed {
+impl fmt::Debug for ConnectorReadColumnNeed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ProviderReadColumnNeed")
+            .debug_struct("ConnectorReadColumnNeed")
             .field("ordinal", &self.ordinal)
             .field("name_bytes", &self.name.len())
             .field("nullable", &self.engine_type.nullable())
@@ -509,19 +509,19 @@ impl fmt::Debug for ProviderReadColumnNeed {
 /// Every variant maps to one connector metadata call. In particular, a change
 /// window and a pinned file set cannot collapse into a generic table read.
 #[derive(Clone, PartialEq)]
-pub enum ProviderReadRelationNeed {
+pub enum ConnectorReadRelationNeed {
     Data {
         relation: TableIdentity,
-        version: ProviderReadVersionNeed,
+        version: ConnectorReadVersionNeed,
     },
     FrozenInputSet {
         relation: TableIdentity,
-        version: ProviderReadVersionNeed,
+        version: ConnectorReadVersionNeed,
     },
     Metadata {
         relation: TableIdentity,
         kind: MetadataTableKind,
-        version: ProviderReadVersionNeed,
+        version: ConnectorReadVersionNeed,
     },
     Delta {
         relation: TableIdentity,
@@ -550,26 +550,26 @@ pub enum ProviderReadRelationNeed {
     },
 }
 
-/// Which admission-frozen input one provider read names.
+/// Which admission-frozen input one connector read names.
 ///
 /// Timestamp-based selectors are resolved by admission before a read is
 /// requested, so the compiler receives only a current or exact snapshot input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProviderReadVersionNeed {
+pub enum ConnectorReadVersionNeed {
     Current,
     Snapshot(i64),
 }
 
-fn provider_version_need(value: SqlTableVersionSelector) -> ProviderReadVersionNeed {
+fn connector_version_need(value: SqlTableVersionSelector) -> ConnectorReadVersionNeed {
     match value {
-        SqlTableVersionSelector::Current => ProviderReadVersionNeed::Current,
+        SqlTableVersionSelector::Current => ConnectorReadVersionNeed::Current,
         SqlTableVersionSelector::Snapshot(snapshot_id) => {
-            ProviderReadVersionNeed::Snapshot(snapshot_id)
+            ConnectorReadVersionNeed::Snapshot(snapshot_id)
         }
     }
 }
 
-impl ProviderReadRelationNeed {
+impl ConnectorReadRelationNeed {
     pub const fn relation(&self) -> &TableIdentity {
         match self {
             Self::Data { relation, .. }
@@ -597,10 +597,10 @@ impl ProviderReadRelationNeed {
     }
 }
 
-impl fmt::Debug for ProviderReadRelationNeed {
+impl fmt::Debug for ConnectorReadRelationNeed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let relation = self.relation();
-        let mut debug = formatter.debug_struct("ProviderReadRelationNeed");
+        let mut debug = formatter.debug_struct("ConnectorReadRelationNeed");
         debug
             .field("kind", &self.relation_kind())
             .field("catalog_bytes", &relation.catalog.len())
@@ -654,15 +654,15 @@ impl fmt::Debug for ProviderReadRelationNeed {
 }
 
 #[derive(Clone, PartialEq)]
-pub struct ProviderReadPredicateNeed {
-    occurrence: ProviderPredicateOccurrenceId,
+pub struct ConnectorReadPredicateNeed {
+    occurrence: ConnectorPredicateOccurrenceId,
     constraint: Constraint<u32>,
     exact_eligible: bool,
 }
 
-impl ProviderReadPredicateNeed {
+impl ConnectorReadPredicateNeed {
     pub(super) const fn new(
-        occurrence: ProviderPredicateOccurrenceId,
+        occurrence: ConnectorPredicateOccurrenceId,
         constraint: Constraint<u32>,
     ) -> Self {
         Self {
@@ -681,7 +681,7 @@ impl ProviderReadPredicateNeed {
         self.exact_eligible
     }
 
-    pub const fn occurrence(&self) -> ProviderPredicateOccurrenceId {
+    pub const fn occurrence(&self) -> ConnectorPredicateOccurrenceId {
         self.occurrence
     }
 
@@ -690,10 +690,10 @@ impl ProviderReadPredicateNeed {
     }
 }
 
-impl fmt::Debug for ProviderReadPredicateNeed {
+impl fmt::Debug for ConnectorReadPredicateNeed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ProviderReadPredicateNeed")
+            .debug_struct("ConnectorReadPredicateNeed")
             .field("occurrence", &self.occurrence)
             .field("exact_eligible", &self.exact_eligible)
             .field(
@@ -702,38 +702,38 @@ impl fmt::Debug for ProviderReadPredicateNeed {
             )
             .field(
                 "expression_nodes",
-                &provider_expression_node_count(self.constraint.expression()),
+                &connector_expression_node_count(self.constraint.expression()),
             )
             .finish()
     }
 }
 
-/// Static provider negotiation input. No runtime provider capability enters it.
+/// Static connector negotiation input. No runtime connector capability enters it.
 #[derive(Clone, PartialEq)]
-pub struct ProviderReadNeed {
+pub struct ConnectorReadNeed {
     id: CompileNeedId,
-    occurrence: ProviderReadOccurrenceId,
+    occurrence: ConnectorReadOccurrenceId,
     binding: SqlTableBindingId,
-    relation: ProviderReadRelationNeed,
-    columns: Box<[ProviderReadColumnNeed]>,
+    relation: ConnectorReadRelationNeed,
+    columns: Box<[ConnectorReadColumnNeed]>,
     filter: Constraint<u32>,
-    predicates: Box<[ProviderReadPredicateNeed]>,
+    predicates: Box<[ConnectorReadPredicateNeed]>,
     limit: Option<u64>,
 }
 
-impl ProviderReadNeed {
+impl ConnectorReadNeed {
     pub(super) fn try_new(
         id: CompileNeedId,
-        occurrence: ProviderReadOccurrenceId,
+        occurrence: ConnectorReadOccurrenceId,
         binding: SqlTableBindingId,
-        relation: ProviderReadRelationNeed,
-        columns: impl Into<Box<[ProviderReadColumnNeed]>>,
-        predicates: impl Into<Box<[ProviderReadPredicateNeed]>>,
+        relation: ConnectorReadRelationNeed,
+        columns: impl Into<Box<[ConnectorReadColumnNeed]>>,
+        predicates: impl Into<Box<[ConnectorReadPredicateNeed]>>,
         limit: Option<u64>,
     ) -> Result<Self, CompletionProtocolError> {
         let columns = columns.into();
         let predicates = predicates.into();
-        validate_provider_relation(id, &relation)?;
+        validate_connector_relation(id, &relation)?;
         if columns
             .iter()
             .enumerate()
@@ -741,25 +741,25 @@ impl ProviderReadNeed {
         {
             return Err(CompletionProtocolError::InvalidNeed {
                 id,
-                reason: "provider read columns are not a dense ordered projection",
+                reason: "connector read columns are not a dense ordered projection",
             });
         }
         if predicates
             .iter()
-            .map(ProviderReadPredicateNeed::occurrence)
+            .map(ConnectorReadPredicateNeed::occurrence)
             .collect::<BTreeSet<_>>()
             .len()
             != predicates.len()
         {
             return Err(CompletionProtocolError::InvalidNeed {
                 id,
-                reason: "provider read need repeats a predicate occurrence",
+                reason: "connector read need repeats a predicate occurrence",
             });
         }
-        let filter = combine_provider_predicates(id, &predicates)?;
-        validate_provider_constraint(id, &filter, columns.len())?;
+        let filter = combine_connector_predicates(id, &predicates)?;
+        validate_connector_constraint(id, &filter, columns.len())?;
         for predicate in predicates.iter() {
-            validate_provider_constraint(id, &predicate.constraint, columns.len())?;
+            validate_connector_constraint(id, &predicate.constraint, columns.len())?;
         }
         Ok(Self {
             id,
@@ -777,7 +777,7 @@ impl ProviderReadNeed {
         self.id
     }
 
-    pub const fn occurrence(&self) -> ProviderReadOccurrenceId {
+    pub const fn occurrence(&self) -> ConnectorReadOccurrenceId {
         self.occurrence
     }
 
@@ -785,11 +785,11 @@ impl ProviderReadNeed {
         self.binding
     }
 
-    pub const fn relation(&self) -> &ProviderReadRelationNeed {
+    pub const fn relation(&self) -> &ConnectorReadRelationNeed {
         &self.relation
     }
 
-    pub fn columns(&self) -> &[ProviderReadColumnNeed] {
+    pub fn columns(&self) -> &[ConnectorReadColumnNeed] {
         &self.columns
     }
 
@@ -798,7 +798,7 @@ impl ProviderReadNeed {
         &self.filter
     }
 
-    pub fn predicates(&self) -> &[ProviderReadPredicateNeed] {
+    pub fn predicates(&self) -> &[ConnectorReadPredicateNeed] {
         &self.predicates
     }
 
@@ -809,19 +809,19 @@ impl ProviderReadNeed {
     /// State the read one SQL-owned program performs.
     ///
     /// A program is a plan no statement described: nothing analyzed it and no
-    /// optimizer chose its shape. What it reads is still an ordinary provider
+    /// optimizer chose its shape. What it reads is still an ordinary connector
     /// read, negotiated and frozen through exactly the protocol a statement's
     /// scan uses, so it states an ordinary need. The projection it names is
     /// the plan's own scan projection in order, which is why the ordinals are
-    /// positions rather than the provider's own numbering -- the provider is
+    /// positions rather than the connector's own numbering -- the connector is
     /// asked for each column by name.
     ///
     /// A program offers no predicate and no limit. Both are answers to what a
     /// statement asked for, and there is no statement here.
     pub fn for_program(
-        occurrence: ProviderReadOccurrenceId,
+        occurrence: ConnectorReadOccurrenceId,
         binding: SqlTableBindingId,
-        relation: ProviderReadRelationNeed,
+        relation: ConnectorReadRelationNeed,
         columns: impl IntoIterator<Item = (Box<str>, ValueType)>,
     ) -> Result<Self, CompletionProtocolError> {
         let id = CompileNeedId::new(0);
@@ -832,12 +832,12 @@ impl ProviderReadNeed {
                 let ordinal =
                     u32::try_from(ordinal).map_err(|_| CompletionProtocolError::InvalidNeed {
                         id,
-                        reason: "program provider read projects more columns than it can address",
+                        reason: "program connector read projects more columns than it can address",
                     })?;
                 let connector_type =
                     novarocks_connector_types::connector_type_for_value_type(&engine_type)
-                        .ok_or(CompletionProtocolError::InvalidProviderReadColumn { ordinal })?;
-                ProviderReadColumnNeed::try_new(ordinal, name, engine_type, connector_type)
+                        .ok_or(CompletionProtocolError::InvalidConnectorReadColumn { ordinal })?;
+                ConnectorReadColumnNeed::try_new(ordinal, name, engine_type, connector_type)
             })
             .collect::<Result<Vec<_>, _>>()?;
         Self::try_new(
@@ -854,25 +854,25 @@ impl ProviderReadNeed {
     #[cfg(test)]
     pub(crate) fn exact_projection_for_test(
         binding: SqlTableBindingId,
-        relation: ProviderReadRelationNeed,
-        columns: impl Into<Box<[ProviderReadColumnNeed]>>,
+        relation: ConnectorReadRelationNeed,
+        columns: impl Into<Box<[ConnectorReadColumnNeed]>>,
     ) -> Self {
         Self::try_new(
             CompileNeedId::new(0),
-            ProviderReadOccurrenceId::new(0),
+            ConnectorReadOccurrenceId::new(0),
             binding,
             relation,
             columns,
             Box::default(),
             None,
         )
-        .expect("test provider projection must be valid")
+        .expect("test connector projection must be valid")
     }
 }
 
-fn combine_provider_predicates(
+fn combine_connector_predicates(
     id: CompileNeedId,
-    predicates: &[ProviderReadPredicateNeed],
+    predicates: &[ConnectorReadPredicateNeed],
 ) -> Result<Constraint<u32>, CompletionProtocolError> {
     let mut summary = TupleDomain::all();
     let mut expressions = Vec::with_capacity(predicates.len());
@@ -882,7 +882,7 @@ fn combine_provider_predicates(
             .intersect(predicate.constraint.summary())
             .map_err(|_| CompletionProtocolError::InvalidNeed {
                 id,
-                reason: "provider predicate summaries cannot be combined",
+                reason: "connector predicate summaries cannot be combined",
             })?;
         if !predicate.constraint.expression().is_constant_true() {
             expressions.push(predicate.constraint.expression().clone());
@@ -894,7 +894,7 @@ fn combine_provider_predicates(
             {
                 return Err(CompletionProtocolError::InvalidNeed {
                     id,
-                    reason: "provider predicate variable maps to different projection columns",
+                    reason: "connector predicate variable maps to different projection columns",
                 });
             }
         }
@@ -906,7 +906,7 @@ fn combine_provider_predicates(
             function: ConnectorFunctionName::try_new("and").map_err(|_| {
                 CompletionProtocolError::InvalidNeed {
                     id,
-                    reason: "provider conjunction function is invalid",
+                    reason: "connector conjunction function is invalid",
                 }
             })?,
             value_type: ConnectorValueType::Boolean,
@@ -916,15 +916,15 @@ fn combine_provider_predicates(
     Constraint::try_new(summary, expression, assignments).map_err(|_| {
         CompletionProtocolError::InvalidNeed {
             id,
-            reason: "provider combined filter is invalid",
+            reason: "connector combined filter is invalid",
         }
     })
 }
 
-impl fmt::Debug for ProviderReadNeed {
+impl fmt::Debug for ConnectorReadNeed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ProviderReadNeed")
+            .debug_struct("ConnectorReadNeed")
             .field("id", &self.id)
             .field("occurrence", &self.occurrence)
             .field("binding", &self.binding)
@@ -932,7 +932,7 @@ impl fmt::Debug for ProviderReadNeed {
             .field("projection_columns", &self.columns.len())
             .field(
                 "filter_expression_nodes",
-                &provider_expression_node_count(self.filter.expression()),
+                &connector_expression_node_count(self.filter.expression()),
             )
             .field("predicate_occurrences", &self.predicates.len())
             .field("limit", &self.limit)
@@ -940,11 +940,11 @@ impl fmt::Debug for ProviderReadNeed {
     }
 }
 
-fn validate_provider_relation(
+fn validate_connector_relation(
     id: CompileNeedId,
-    relation: &ProviderReadRelationNeed,
+    relation: &ConnectorReadRelationNeed,
 ) -> Result<(), CompletionProtocolError> {
-    if let ProviderReadRelationNeed::TableChanges { relation, .. } = relation {
+    if let ConnectorReadRelationNeed::TableChanges { relation, .. } = relation {
         if relation.catalog.is_empty() || relation.namespace.is_empty() || relation.table.is_empty()
         {
             return Err(CompletionProtocolError::InvalidRelationIdentity(Box::new(
@@ -955,57 +955,57 @@ fn validate_provider_relation(
         validate_relation_identity(relation.relation())?;
     }
     let invalid_snapshot = match relation {
-        ProviderReadRelationNeed::Data { version, .. }
-        | ProviderReadRelationNeed::FrozenInputSet { version, .. }
-        | ProviderReadRelationNeed::Metadata { version, .. } => {
-            matches!(version, ProviderReadVersionNeed::Snapshot(snapshot_id) if *snapshot_id < 0)
+        ConnectorReadRelationNeed::Data { version, .. }
+        | ConnectorReadRelationNeed::FrozenInputSet { version, .. }
+        | ConnectorReadRelationNeed::Metadata { version, .. } => {
+            matches!(version, ConnectorReadVersionNeed::Snapshot(snapshot_id) if *snapshot_id < 0)
         }
-        ProviderReadRelationNeed::Delta {
+        ConnectorReadRelationNeed::Delta {
             from_snapshot_id,
             to_snapshot_id,
             ..
         } => *from_snapshot_id < 0 || *to_snapshot_id < 0,
-        ProviderReadRelationNeed::MvTarget {
+        ConnectorReadRelationNeed::MvTarget {
             target_snapshot_id, ..
         } => target_snapshot_id.is_some_and(|snapshot| snapshot < 0),
-        ProviderReadRelationNeed::MvContentTarget {
+        ConnectorReadRelationNeed::MvContentTarget {
             target_snapshot_id, ..
         } => *target_snapshot_id < 0,
-        ProviderReadRelationNeed::TableChanges { .. }
-        | ProviderReadRelationNeed::PinnedFileSet { .. } => false,
+        ConnectorReadRelationNeed::TableChanges { .. }
+        | ConnectorReadRelationNeed::PinnedFileSet { .. } => false,
     };
     if invalid_snapshot {
         return Err(CompletionProtocolError::InvalidNeed {
             id,
-            reason: "provider read contains a negative snapshot identifier",
+            reason: "connector read contains a negative snapshot identifier",
         });
     }
     Ok(())
 }
 
-pub(super) fn provider_relation_need_from_sql_scan(
+pub(super) fn connector_relation_need_from_sql_scan(
     id: CompileNeedId,
     relation: TableIdentity,
     scan_kind: &SqlScanKind,
-) -> Result<ProviderReadRelationNeed, CompletionProtocolError> {
+) -> Result<ConnectorReadRelationNeed, CompletionProtocolError> {
     let need = match scan_kind {
-        SqlScanKind::Data { version } => ProviderReadRelationNeed::Data {
+        SqlScanKind::Data { version } => ConnectorReadRelationNeed::Data {
             relation,
-            version: provider_version_need(*version),
+            version: connector_version_need(*version),
         },
-        SqlScanKind::FrozenInputSet { version } => ProviderReadRelationNeed::FrozenInputSet {
+        SqlScanKind::FrozenInputSet { version } => ConnectorReadRelationNeed::FrozenInputSet {
             relation,
-            version: provider_version_need(*version),
+            version: connector_version_need(*version),
         },
-        SqlScanKind::Metadata { kind, version } => ProviderReadRelationNeed::Metadata {
+        SqlScanKind::Metadata { kind, version } => ConnectorReadRelationNeed::Metadata {
             relation,
             kind: *kind,
-            version: provider_version_need(*version),
+            version: connector_version_need(*version),
         },
         SqlScanKind::Delta {
             from_snapshot_id,
             to_snapshot_id,
-        } => ProviderReadRelationNeed::Delta {
+        } => ConnectorReadRelationNeed::Delta {
             relation,
             from_snapshot_id: *from_snapshot_id,
             to_snapshot_id: *to_snapshot_id,
@@ -1014,22 +1014,22 @@ pub(super) fn provider_relation_need_from_sql_scan(
             occurrence,
             start_snapshot_id,
             end_snapshot_id,
-        } => ProviderReadRelationNeed::TableChanges {
+        } => ConnectorReadRelationNeed::TableChanges {
             relation,
             occurrence: *occurrence,
             start_snapshot_id: *start_snapshot_id,
             end_snapshot_id: *end_snapshot_id,
         },
-        SqlScanKind::PinnedFileSet => ProviderReadRelationNeed::PinnedFileSet { relation },
+        SqlScanKind::PinnedFileSet => ConnectorReadRelationNeed::PinnedFileSet { relation },
         SqlScanKind::MvContentTarget {
             target_table_uuid,
             target_snapshot_id,
-        } => ProviderReadRelationNeed::MvContentTarget {
+        } => ConnectorReadRelationNeed::MvContentTarget {
             relation,
             target_table_uuid: target_table_uuid.clone(),
             target_snapshot_id: *target_snapshot_id,
         },
-        SqlScanKind::MvTargetState { facts } => ProviderReadRelationNeed::MvTarget {
+        SqlScanKind::MvTargetState { facts } => ConnectorReadRelationNeed::MvTarget {
             relation,
             target_table_uuid: facts.target_table_uuid.clone(),
             target_snapshot_id: facts.target_snapshot_id,
@@ -1042,15 +1042,15 @@ pub(super) fn provider_relation_need_from_sql_scan(
         => {
             return Err(CompletionProtocolError::InvalidNeed {
                 id,
-                reason: "SQL scan kind has no exact provider completion operation",
+                reason: "SQL scan kind has no exact connector completion operation",
             });
         }
     };
-    validate_provider_relation(id, &need)?;
+    validate_connector_relation(id, &need)?;
     Ok(need)
 }
 
-fn validate_provider_constraint(
+fn validate_connector_constraint(
     id: CompileNeedId,
     constraint: &Constraint<u32>,
     projection_len: usize,
@@ -1063,7 +1063,7 @@ fn validate_provider_constraint(
     if invalid_ordinal {
         return Err(CompletionProtocolError::InvalidNeed {
             id,
-            reason: "provider filter references a column outside the projection",
+            reason: "connector filter references a column outside the projection",
         });
     }
     Ok(())
@@ -1220,9 +1220,9 @@ pub enum SqlNeedBatch {
     CatalogRelations(Box<[CatalogRelationNeed]>),
     Statistics(Box<[StatisticsNeed]>),
     MaterializedViews(Box<[MaterializedViewNeed]>),
-    ProviderReads(Box<[ProviderReadNeed]>),
-    ProviderInputs {
-        reads: Box<[ProviderReadNeed]>,
+    ConnectorReads(Box<[ConnectorReadNeed]>),
+    ConnectorInputs {
+        reads: Box<[ConnectorReadNeed]>,
         system_tables: Box<[SystemTableSnapshotNeed]>,
     },
 }
@@ -1235,8 +1235,8 @@ impl SqlNeedBatch {
             Self::CatalogRelations(_) => NeedKind::CatalogRelation,
             Self::Statistics(_) => NeedKind::Statistics,
             Self::MaterializedViews(_) => NeedKind::MaterializedView,
-            Self::ProviderReads(_) => NeedKind::ProviderRead,
-            Self::ProviderInputs { .. } => NeedKind::ProviderInputs,
+            Self::ConnectorReads(_) => NeedKind::ConnectorRead,
+            Self::ConnectorInputs { .. } => NeedKind::ConnectorInputs,
         }
     }
 
@@ -1247,8 +1247,8 @@ impl SqlNeedBatch {
             Self::CatalogRelations(needs) => needs.len(),
             Self::Statistics(needs) => needs.len(),
             Self::MaterializedViews(needs) => needs.len(),
-            Self::ProviderReads(needs) => needs.len(),
-            Self::ProviderInputs {
+            Self::ConnectorReads(needs) => needs.len(),
+            Self::ConnectorInputs {
                 reads,
                 system_tables,
             } => reads.len() + system_tables.len(),
@@ -1268,14 +1268,14 @@ impl SqlNeedBatch {
             Self::CatalogRelations(needs) => Box::new(needs.iter().map(CatalogRelationNeed::id)),
             Self::Statistics(needs) => Box::new(needs.iter().map(StatisticsNeed::id)),
             Self::MaterializedViews(needs) => Box::new(needs.iter().map(MaterializedViewNeed::id)),
-            Self::ProviderReads(needs) => Box::new(needs.iter().map(ProviderReadNeed::id)),
-            Self::ProviderInputs {
+            Self::ConnectorReads(needs) => Box::new(needs.iter().map(ConnectorReadNeed::id)),
+            Self::ConnectorInputs {
                 reads,
                 system_tables,
             } => Box::new(
                 reads
                     .iter()
-                    .map(ProviderReadNeed::id)
+                    .map(ConnectorReadNeed::id)
                     .chain(system_tables.iter().map(SystemTableSnapshotNeed::id)),
             ),
         }
@@ -1316,17 +1316,17 @@ impl SqlNeedBatch {
                     ])
                 })),
             ]),
-            Self::ProviderInputs {
+            Self::ConnectorInputs {
                 reads,
                 system_tables,
             } => checked_sum([
-                checked_mul(reads.len(), std::mem::size_of::<ProviderReadNeed>()),
-                checked_sum(reads.iter().map(provider_need_bytes)),
+                checked_mul(reads.len(), std::mem::size_of::<ConnectorReadNeed>()),
+                checked_sum(reads.iter().map(connector_need_bytes)),
                 checked_sum(system_tables.iter().map(system_table_need_bytes)),
             ]),
-            Self::ProviderReads(needs) => checked_sum([
-                checked_mul(needs.len(), std::mem::size_of::<ProviderReadNeed>()),
-                checked_sum(needs.iter().map(provider_need_bytes)),
+            Self::ConnectorReads(needs) => checked_sum([
+                checked_mul(needs.len(), std::mem::size_of::<ConnectorReadNeed>()),
+                checked_sum(needs.iter().map(connector_need_bytes)),
             ]),
         }
     }
@@ -1370,7 +1370,7 @@ pub struct CatalogRelationFact {
     local_view_shadow: bool,
     definition_context: bool,
     selection: Option<Box<CatalogTableSelection>>,
-    quoted_metadata_binding: Option<Box<novarocks_connector_types::ConnectorProviderBindingKey>>,
+    quoted_metadata_binding: Option<Box<novarocks_connector_types::LocalConnectorBindingKey>>,
     view_qualifications: Option<Box<super::CatalogQualifications>>,
     selected_snapshot: Option<i64>,
     outcome: CatalogRelationOutcome,
@@ -1417,7 +1417,7 @@ impl CatalogRelationFact {
 
     /// Re-answer another exact need from the same immutable pure selection
     /// refusal. The application memo cannot manufacture an arbitrary error or
-    /// reuse a refusal for another relation/request, and no provider is polled.
+    /// reuse a refusal for another relation/request, and no connector is polled.
     pub fn selection_refusal_for(
         &self,
         need: &CatalogRelationNeed,
@@ -1667,7 +1667,7 @@ impl CatalogRelationFact {
 
     pub(super) fn quoted_metadata_binding(
         &self,
-    ) -> Option<&novarocks_connector_types::ConnectorProviderBindingKey> {
+    ) -> Option<&novarocks_connector_types::LocalConnectorBindingKey> {
         self.quoted_metadata_binding.as_deref()
     }
 
@@ -1829,17 +1829,17 @@ impl MaterializedViewFact {
 }
 
 #[derive(Clone, PartialEq)]
-pub struct ProviderReadColumnFact {
+pub struct ConnectorReadColumnFact {
     request_ordinal: u32,
-    column: ProviderColumnReference,
+    column: ConnectorColumnReference,
     engine_type: ValueType,
     execution_type: Option<ValueType>,
 }
 
-impl ProviderReadColumnFact {
+impl ConnectorReadColumnFact {
     pub fn new(
         request_ordinal: u32,
-        column: ProviderColumnReference,
+        column: ConnectorColumnReference,
         engine_type: ValueType,
     ) -> Self {
         Self {
@@ -1850,7 +1850,7 @@ impl ProviderReadColumnFact {
         }
     }
 
-    /// Retain a provider mismatch for the exact completion-boundary check.
+    /// Retain a connector mismatch for the exact completion-boundary check.
     pub fn with_execution_type(mut self, execution_type: &ValueType) -> Self {
         if execution_type != &self.engine_type {
             self.execution_type = Some(execution_type.clone());
@@ -1866,7 +1866,7 @@ impl ProviderReadColumnFact {
         self.request_ordinal
     }
 
-    pub const fn column(&self) -> &ProviderColumnReference {
+    pub const fn column(&self) -> &ConnectorColumnReference {
         &self.column
     }
 
@@ -1875,14 +1875,14 @@ impl ProviderReadColumnFact {
     }
 }
 
-impl fmt::Debug for ProviderReadColumnFact {
+impl fmt::Debug for ConnectorReadColumnFact {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ProviderReadColumnFact")
+            .debug_struct("ConnectorReadColumnFact")
             .field("request_ordinal", &self.request_ordinal)
             .field("nullable", &self.engine_type.nullable())
             .field(
-                "provider_payload_bytes",
+                "connector_payload_bytes",
                 &self.column.column_payload.payload().len(),
             )
             .finish_non_exhaustive()
@@ -1890,14 +1890,14 @@ impl fmt::Debug for ProviderReadColumnFact {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ProviderReadPredicateFact {
-    occurrence: ProviderPredicateOccurrenceId,
+pub struct ConnectorReadPredicateFact {
+    occurrence: ConnectorPredicateOccurrenceId,
     guarantee: PredicateGuaranteeKind,
 }
 
-impl ProviderReadPredicateFact {
+impl ConnectorReadPredicateFact {
     pub const fn new(
-        occurrence: ProviderPredicateOccurrenceId,
+        occurrence: ConnectorPredicateOccurrenceId,
         guarantee: PredicateGuaranteeKind,
     ) -> Self {
         Self {
@@ -1906,7 +1906,7 @@ impl ProviderReadPredicateFact {
         }
     }
 
-    pub const fn occurrence(&self) -> ProviderPredicateOccurrenceId {
+    pub const fn occurrence(&self) -> ConnectorPredicateOccurrenceId {
         self.occurrence
     }
 
@@ -1915,56 +1915,56 @@ impl ProviderReadPredicateFact {
     }
 }
 
-/// Frozen static provider read contract. Runtime capabilities stay in the
+/// Frozen static connector read contract. Runtime capabilities stay in the
 /// coordinator sidecar keyed by `sql_binding` and `read.binding`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProviderReadLimitFact {
+pub enum ConnectorReadLimitFact {
     NotRequested,
     Exact(u64),
     Residual(u64),
 }
 
-/// Provider-owned physical facts expressed in the read request's ordinal
+/// Connector-owned physical facts expressed in the read request's ordinal
 /// vocabulary. Final-plan [`novarocks_physical_plan::ValueId`] values do not
-/// exist while the provider answers a completion need.
+/// exist while the connector answers a completion need.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProviderReadProperties {
-    pub distribution: ProviderReadDistribution,
-    pub ordering: Box<[ProviderReadOrderingKey]>,
+pub struct ProjectedReadProperties {
+    pub distribution: ProjectedReadDistribution,
+    pub ordering: Box<[ProjectedReadOrderingKey]>,
 }
 
-impl ProviderReadProperties {
+impl ProjectedReadProperties {
     pub fn unconstrained() -> Self {
         Self {
-            distribution: ProviderReadDistribution::Unconstrained,
+            distribution: ProjectedReadDistribution::Unconstrained,
             ordering: Box::new([]),
         }
     }
 }
 
-/// Distribution guaranteed by a provider read. Key ordinals address the
-/// dense ordered projection in [`ProviderReadRequestBinding::projection`].
-/// Broadcast is deliberately absent because a provider read produces each
+/// Distribution guaranteed by a connector read. Key ordinals address the
+/// dense ordered projection in [`ConnectorReadRequestBinding::projection`].
+/// Broadcast is deliberately absent because a connector read produces each
 /// logical row once.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ProviderReadDistribution {
+pub enum ProjectedReadDistribution {
     Unconstrained,
     Singleton,
     RoundRobin,
     Hash {
         keys: Box<[u32]>,
-        scheme: ProviderHashPartitionScheme,
+        scheme: ConnectorHashPartitionScheme,
     },
     BucketShuffle {
         keys: Box<[u32]>,
-        scheme: ProviderBucketPartitionScheme,
+        scheme: ConnectorBucketPartitionScheme,
     },
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ProviderPartitionSpaceToken([u8; 32]);
+pub struct ConnectorPartitionSpaceToken([u8; 32]);
 
-impl ProviderPartitionSpaceToken {
+impl ConnectorPartitionSpaceToken {
     pub const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
@@ -1975,9 +1975,9 @@ impl ProviderPartitionSpaceToken {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ProviderPartitionCountToken([u8; 32]);
+pub struct ConnectorPartitionCountToken([u8; 32]);
 
-impl ProviderPartitionCountToken {
+impl ConnectorPartitionCountToken {
     pub const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
@@ -1988,56 +1988,56 @@ impl ProviderPartitionCountToken {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ProviderPartitionCountDomain {
+pub struct ConnectorPartitionCountDomain {
     pub min: u32,
     pub max: u32,
     pub requires_power_of_two: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProviderHashPartitionScheme {
-    pub space: ProviderPartitionSpaceToken,
-    pub count: ProviderPartitionCountToken,
-    pub admissible: ProviderPartitionCountDomain,
+pub struct ConnectorHashPartitionScheme {
+    pub space: ConnectorPartitionSpaceToken,
+    pub count: ConnectorPartitionCountToken,
+    pub admissible: ConnectorPartitionCountDomain,
     pub algorithm: PartitionHashAlgorithm,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProviderBucketOrdinalDomainProof {
+pub struct ConnectorBucketOrdinalDomainProof {
     pub first_ordinal: u32,
     pub ordinal_count: u32,
     pub evidence_digest: [u8; 32],
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProviderBucketPartitionScheme {
-    pub space: ProviderPartitionSpaceToken,
+pub struct ConnectorBucketPartitionScheme {
+    pub space: ConnectorPartitionSpaceToken,
     pub bucket_count: u32,
     pub hash: PartitionHashAlgorithm,
     pub layout: BucketLayoutAlgorithm,
-    pub ordinal_domain: ProviderBucketOrdinalDomainProof,
+    pub ordinal_domain: ConnectorBucketOrdinalDomainProof,
 }
 
-/// One provider ordering key in request-projection ordinal space.
+/// One connector ordering key in request-projection ordinal space.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct ProviderReadOrderingKey {
+pub struct ProjectedReadOrderingKey {
     pub request_ordinal: u32,
     pub direction: SortDirection,
     pub null_ordering: NullOrdering,
 }
 
-/// Exact request echoed structurally by a provider response.
+/// Exact request echoed structurally by a connector response.
 #[derive(Clone, PartialEq)]
-pub struct ProviderReadRequestBinding {
-    relation: ProviderReadRelationNeed,
-    projection: Box<[ProviderReadColumnNeed]>,
+pub struct ConnectorReadRequestBinding {
+    relation: ConnectorReadRelationNeed,
+    projection: Box<[ConnectorReadColumnNeed]>,
     filter: Constraint<u32>,
-    predicates: Box<[ProviderReadPredicateNeed]>,
+    predicates: Box<[ConnectorReadPredicateNeed]>,
     limit: Option<u64>,
 }
 
-impl ProviderReadRequestBinding {
-    pub fn from_need(need: &ProviderReadNeed) -> Self {
+impl ConnectorReadRequestBinding {
+    pub fn from_need(need: &ConnectorReadNeed) -> Self {
         Self {
             relation: need.relation.clone(),
             projection: need.columns.clone(),
@@ -2047,11 +2047,11 @@ impl ProviderReadRequestBinding {
         }
     }
 
-    pub const fn relation(&self) -> &ProviderReadRelationNeed {
+    pub const fn relation(&self) -> &ConnectorReadRelationNeed {
         &self.relation
     }
 
-    pub fn projection(&self) -> &[ProviderReadColumnNeed] {
+    pub fn projection(&self) -> &[ConnectorReadColumnNeed] {
         &self.projection
     }
 
@@ -2059,7 +2059,7 @@ impl ProviderReadRequestBinding {
         &self.filter
     }
 
-    pub fn predicates(&self) -> &[ProviderReadPredicateNeed] {
+    pub fn predicates(&self) -> &[ConnectorReadPredicateNeed] {
         &self.predicates
     }
 
@@ -2068,10 +2068,10 @@ impl ProviderReadRequestBinding {
     }
 }
 
-impl fmt::Debug for ProviderReadRequestBinding {
+impl fmt::Debug for ConnectorReadRequestBinding {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ProviderReadRequestBinding")
+            .debug_struct("ConnectorReadRequestBinding")
             .field("relation", &self.relation)
             .field("projection_columns", &self.projection.len())
             .field("predicate_occurrences", &self.predicates.len())
@@ -2081,24 +2081,24 @@ impl fmt::Debug for ProviderReadRequestBinding {
 }
 
 #[derive(Clone, PartialEq)]
-pub struct ProviderReadStaticContract {
+pub struct ConnectorReadStaticContract {
     pub sql_binding: SqlTableBindingId,
-    pub request: ProviderReadRequestBinding,
-    pub read: ProviderReadReference,
-    /// Exact provider metadata kind accepted while opening this frozen read.
+    pub request: ConnectorReadRequestBinding,
+    pub read: ConnectorReadReference,
+    /// Exact connector metadata kind accepted while opening this frozen read.
     pub metadata_kind: Option<novarocks_connector_types::ConnectorReadMetadataKind>,
     pub selection_digest: [u8; 32],
-    pub schema: Box<[ProviderReadColumnFact]>,
-    pub predicates: Box<[ProviderReadPredicateFact]>,
-    pub limit: ProviderReadLimitFact,
-    pub provided_properties: ProviderReadProperties,
+    pub schema: Box<[ConnectorReadColumnFact]>,
+    pub predicates: Box<[ConnectorReadPredicateFact]>,
+    pub limit: ConnectorReadLimitFact,
+    pub provided_properties: ProjectedReadProperties,
     pub coverage_evidence: Box<[u8]>,
 }
 
-impl fmt::Debug for ProviderReadStaticContract {
+impl fmt::Debug for ConnectorReadStaticContract {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ProviderReadStaticContract")
+            .debug_struct("ConnectorReadStaticContract")
             .field("sql_binding", &self.sql_binding)
             .field("request", &self.request)
             .field("relation_kind", &self.read.relation.kind())
@@ -2113,18 +2113,18 @@ impl fmt::Debug for ProviderReadStaticContract {
 }
 
 #[derive(Clone, PartialEq)]
-pub struct ProviderReadFact {
+pub struct ConnectorReadFact {
     id: CompileNeedId,
-    occurrence: ProviderReadOccurrenceId,
+    occurrence: ConnectorReadOccurrenceId,
     binding: SqlTableBindingId,
-    contract: ProviderReadStaticContract,
+    contract: ConnectorReadStaticContract,
     filter_disposition: Option<ReadPushdownDisposition>,
 }
 
-impl fmt::Debug for ProviderReadFact {
+impl fmt::Debug for ConnectorReadFact {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ProviderReadFact")
+            .debug_struct("ConnectorReadFact")
             .field("id", &self.id)
             .field("occurrence", &self.occurrence)
             .field("binding", &self.binding)
@@ -2133,10 +2133,10 @@ impl fmt::Debug for ProviderReadFact {
     }
 }
 
-impl ProviderReadFact {
+impl ConnectorReadFact {
     pub fn negotiated(
-        need: &ProviderReadNeed,
-        contract: ProviderReadStaticContract,
+        need: &ConnectorReadNeed,
+        contract: ConnectorReadStaticContract,
     ) -> Result<Self, CompletionProtocolError> {
         Self::negotiated_with_filter_disposition(need, contract, None)
     }
@@ -2144,11 +2144,11 @@ impl ProviderReadFact {
     /// The raw answer is FE display evidence. Only the validated predicate
     /// guarantees in the contract decide which expressions remain executable.
     pub fn negotiated_with_filter_disposition(
-        need: &ProviderReadNeed,
-        contract: ProviderReadStaticContract,
+        need: &ConnectorReadNeed,
+        contract: ConnectorReadStaticContract,
         filter_disposition: Option<ReadPushdownDisposition>,
     ) -> Result<Self, CompletionProtocolError> {
-        validate_provider_contract(need, &contract)?;
+        validate_connector_contract(need, &contract)?;
         if let Some(disposition) = filter_disposition
             && (need.predicates.is_empty()
                 || (disposition != ReadPushdownDisposition::Exact
@@ -2157,7 +2157,7 @@ impl ProviderReadFact {
                         .iter()
                         .any(|predicate| predicate.guarantee == PredicateGuaranteeKind::Exact)))
         {
-            return Err(CompletionProtocolError::ProviderPredicateMismatch { id: need.id });
+            return Err(CompletionProtocolError::ConnectorPredicateMismatch { id: need.id });
         }
         Ok(Self {
             id: need.id,
@@ -2176,15 +2176,15 @@ impl ProviderReadFact {
         self.binding
     }
 
-    pub const fn occurrence(&self) -> ProviderReadOccurrenceId {
+    pub const fn occurrence(&self) -> ConnectorReadOccurrenceId {
         self.occurrence
     }
 
-    pub const fn contract(&self) -> &ProviderReadStaticContract {
+    pub const fn contract(&self) -> &ConnectorReadStaticContract {
         &self.contract
     }
 
-    pub fn into_contract(self) -> ProviderReadStaticContract {
+    pub fn into_contract(self) -> ConnectorReadStaticContract {
         self.contract
     }
 }
@@ -2196,9 +2196,9 @@ pub enum SqlFactBatch {
     CatalogRelations(Box<[CatalogRelationFact]>),
     Statistics(Box<[StatisticsFact]>),
     MaterializedViews(Box<[MaterializedViewFact]>),
-    ProviderReads(Box<[ProviderReadFact]>),
-    ProviderInputs {
-        reads: Box<[ProviderReadFact]>,
+    ConnectorReads(Box<[ConnectorReadFact]>),
+    ConnectorInputs {
+        reads: Box<[ConnectorReadFact]>,
         system_tables: Box<[SystemTableSnapshotFact]>,
     },
 }
@@ -2211,8 +2211,8 @@ impl SqlFactBatch {
             Self::CatalogRelations(_) => NeedKind::CatalogRelation,
             Self::Statistics(_) => NeedKind::Statistics,
             Self::MaterializedViews(_) => NeedKind::MaterializedView,
-            Self::ProviderReads(_) => NeedKind::ProviderRead,
-            Self::ProviderInputs { .. } => NeedKind::ProviderInputs,
+            Self::ConnectorReads(_) => NeedKind::ConnectorRead,
+            Self::ConnectorInputs { .. } => NeedKind::ConnectorInputs,
         }
     }
 
@@ -2223,8 +2223,8 @@ impl SqlFactBatch {
             Self::CatalogRelations(facts) => facts.len(),
             Self::Statistics(facts) => facts.len(),
             Self::MaterializedViews(facts) => facts.len(),
-            Self::ProviderReads(facts) => facts.len(),
-            Self::ProviderInputs {
+            Self::ConnectorReads(facts) => facts.len(),
+            Self::ConnectorInputs {
                 reads,
                 system_tables,
             } => reads.len() + system_tables.len(),
@@ -2240,14 +2240,14 @@ impl SqlFactBatch {
             Self::CatalogRelations(facts) => Box::new(facts.iter().map(CatalogRelationFact::id)),
             Self::Statistics(facts) => Box::new(facts.iter().map(StatisticsFact::id)),
             Self::MaterializedViews(facts) => Box::new(facts.iter().map(MaterializedViewFact::id)),
-            Self::ProviderReads(facts) => Box::new(facts.iter().map(ProviderReadFact::id)),
-            Self::ProviderInputs {
+            Self::ConnectorReads(facts) => Box::new(facts.iter().map(ConnectorReadFact::id)),
+            Self::ConnectorInputs {
                 reads,
                 system_tables,
             } => Box::new(
                 reads
                     .iter()
-                    .map(ProviderReadFact::id)
+                    .map(ConnectorReadFact::id)
                     .chain(system_tables.iter().map(SystemTableSnapshotFact::id)),
             ),
         }
@@ -2266,14 +2266,14 @@ impl SqlFactBatch {
             Self::CatalogRelations(facts) => Ok(checked_sum(facts.iter().map(catalog_fact_bytes))?),
             Self::Statistics(facts) => Ok(checked_sum(facts.iter().map(statistics_fact_bytes))?),
             Self::MaterializedViews(facts) => materialized_view_facts_bytes(facts),
-            Self::ProviderReads(facts) => Ok(checked_sum(facts.iter().map(provider_fact_bytes))?),
+            Self::ConnectorReads(facts) => Ok(checked_sum(facts.iter().map(connector_fact_bytes))?),
             // Snapshot payloads and per-batch headers belong to their original creator,
             // not to the fixed completion protocol exchange budget.
-            Self::ProviderInputs {
+            Self::ConnectorInputs {
                 reads,
                 system_tables,
             } => Ok(checked_sum([
-                checked_sum(reads.iter().map(provider_fact_bytes)),
+                checked_sum(reads.iter().map(connector_fact_bytes)),
                 checked_sum(
                     system_tables
                         .iter()
@@ -2291,28 +2291,29 @@ pub enum SqlDisplayIntent {
 }
 
 /// FE-only index over the original scan and predicate occurrences. Keep the
-/// request projection, never the provider's opaque column or read payload.
+/// request projection, never the connector's opaque column or read payload.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct ProviderFilterDisplay {
+pub(crate) struct ConnectorFilterDisplay {
     pub(crate) disposition: Option<ReadPushdownDisposition>,
     pub(crate) columns: Box<[Box<str>]>,
-    pub(crate) predicates: BTreeMap<ProviderPredicateOccurrenceId, ProviderConstraintDisplay>,
+    pub(crate) predicates: BTreeMap<ConnectorPredicateOccurrenceId, ConnectorConstraintDisplay>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct ProviderConstraintDisplay {
+pub(crate) struct ConnectorConstraintDisplay {
     pub(crate) constraint: Constraint<u32>,
     pub(crate) exact_eligible: bool,
     pub(crate) guarantee: PredicateGuaranteeKind,
 }
 
-pub(crate) type ProviderFilterDisplays = BTreeMap<ProviderReadOccurrenceId, ProviderFilterDisplay>;
+pub(crate) type ConnectorFilterDisplays =
+    BTreeMap<ConnectorReadOccurrenceId, ConnectorFilterDisplay>;
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct SqlDisplayAnnotation {
     key: Box<str>,
     value: Box<str>,
-    provider_filters: Option<std::sync::Arc<ProviderFilterDisplays>>,
+    connector_filters: Option<std::sync::Arc<ConnectorFilterDisplays>>,
 }
 
 impl fmt::Debug for SqlDisplayAnnotation {
@@ -2336,15 +2337,15 @@ impl SqlDisplayAnnotation {
         Ok(Self {
             key,
             value: value.into(),
-            provider_filters: None,
+            connector_filters: None,
         })
     }
 
     /// Move the original requests into the display after exact batch validation.
     /// The physical contract retains its own copy for lowering.
-    pub(super) fn for_provider_filters(
-        needs: Box<[ProviderReadNeed]>,
-        facts: &[ProviderReadFact],
+    pub(super) fn for_connector_filters(
+        needs: Box<[ConnectorReadNeed]>,
+        facts: &[ConnectorReadFact],
         control: &super::SqlCompileControl,
     ) -> Result<Self, SqlCompileError> {
         let facts: BTreeMap<_, _> = facts.iter().map(|fact| (fact.occurrence, fact)).collect();
@@ -2366,7 +2367,7 @@ impl SqlDisplayAnnotation {
                     let occurrence = predicate.occurrence;
                     (
                         occurrence,
-                        ProviderConstraintDisplay {
+                        ConnectorConstraintDisplay {
                             constraint: predicate.constraint,
                             exact_eligible: predicate.exact_eligible,
                             guarantee: guarantees[&occurrence],
@@ -2376,7 +2377,7 @@ impl SqlDisplayAnnotation {
                 .collect();
             filters.insert(
                 need.occurrence,
-                ProviderFilterDisplay {
+                ConnectorFilterDisplay {
                     disposition: fact.filter_disposition,
                     columns: need
                         .columns
@@ -2389,14 +2390,14 @@ impl SqlDisplayAnnotation {
             );
         }
         Ok(Self {
-            key: "provider-filters".into(),
+            key: "connector-filters".into(),
             value: filters.len().to_string().into(),
-            provider_filters: Some(std::sync::Arc::new(filters)),
+            connector_filters: Some(std::sync::Arc::new(filters)),
         })
     }
 
-    pub(crate) fn provider_filters(&self) -> Option<&ProviderFilterDisplays> {
-        self.provider_filters.as_deref()
+    pub(crate) fn connector_filters(&self) -> Option<&ConnectorFilterDisplays> {
+        self.connector_filters.as_deref()
     }
 
     pub fn key(&self) -> &str {
@@ -2487,7 +2488,7 @@ pub(crate) enum CompilerContinuation {
     Catalog(Box<super::SqlCatalogCompletionState>),
     Statistics(Box<super::SqlStatisticsCompletionState>),
     MaterializedView(Box<super::SqlMaterializedViewCompletionState>),
-    ProviderRead(Box<super::SqlProviderReadCompletionState>),
+    ConnectorRead(Box<super::SqlConnectorReadCompletionState>),
     #[cfg(test)]
     Test(NeedKind),
 }
@@ -2505,8 +2506,8 @@ impl CompilerContinuation {
         Self::MaterializedView(Box::new(state))
     }
 
-    pub(super) fn provider_read(state: super::SqlProviderReadCompletionState) -> Self {
-        Self::ProviderRead(Box::new(state))
+    pub(super) fn connector_read(state: super::SqlConnectorReadCompletionState) -> Self {
+        Self::ConnectorRead(Box::new(state))
     }
 
     fn is_catalog_discovery(&self) -> bool {
@@ -2758,19 +2759,19 @@ impl SqlCompiler {
                 SqlFactBatch::MaterializedViews(facts),
             ) => super::resume_materialized_view(*state, facts, control)?,
             (
-                CompilerContinuation::ProviderRead(state),
-                SqlFactBatch::ProviderInputs {
+                CompilerContinuation::ConnectorRead(state),
+                SqlFactBatch::ConnectorInputs {
                     reads,
                     system_tables,
                 },
-            ) => super::completion_driver::resume_provider_inputs(
+            ) => super::completion_driver::resume_connector_inputs(
                 *state,
                 reads,
                 system_tables,
                 control,
             )?,
-            (CompilerContinuation::ProviderRead(state), SqlFactBatch::ProviderReads(facts)) => {
-                super::resume_provider_read(*state, facts, control)?
+            (CompilerContinuation::ConnectorRead(state), SqlFactBatch::ConnectorReads(facts)) => {
+                super::resume_connector_read(*state, facts, control)?
             }
             (continuation, facts) => {
                 return Err(CompletionProtocolError::FactBatchKindMismatch {
@@ -2796,7 +2797,7 @@ impl CompilerContinuation {
             Self::Catalog(_) => NeedKind::CatalogRelation,
             Self::Statistics(_) => NeedKind::Statistics,
             Self::MaterializedView(_) => NeedKind::MaterializedView,
-            Self::ProviderRead(state) => state.kind(),
+            Self::ConnectorRead(state) => state.kind(),
             #[cfg(test)]
             Self::Test(kind) => *kind,
         }
@@ -2823,10 +2824,10 @@ pub enum CompletionProtocolError {
         id: CompileNeedId,
         reason: &'static str,
     },
-    InvalidProviderReadColumn {
+    InvalidConnectorReadColumn {
         ordinal: u32,
     },
-    ProviderReadColumnTypeMismatch {
+    ConnectorReadColumnTypeMismatch {
         ordinal: u32,
     },
     EmptyNeedBatch(NeedKind),
@@ -2872,47 +2873,47 @@ pub enum CompletionProtocolError {
         id: CompileNeedId,
         metric: StatisticsMetric,
     },
-    ProviderBindingMismatch {
+    ConnectorBindingMismatch {
         id: CompileNeedId,
     },
-    ProviderOccurrenceMismatch {
+    ConnectorOccurrenceMismatch {
         id: CompileNeedId,
-        expected: ProviderReadOccurrenceId,
-        actual: ProviderReadOccurrenceId,
+        expected: ConnectorReadOccurrenceId,
+        actual: ConnectorReadOccurrenceId,
     },
-    ProviderRequestMismatch {
-        id: CompileNeedId,
-    },
-    ProviderRelationKindMismatch {
+    ConnectorRequestMismatch {
         id: CompileNeedId,
     },
-    ProviderEnvelopeMismatch {
+    ConnectorRelationKindMismatch {
         id: CompileNeedId,
     },
-    ProviderProjectionMismatch {
+    ConnectorEnvelopeMismatch {
         id: CompileNeedId,
     },
-    ProviderPredicateMismatch {
+    ConnectorProjectionMismatch {
         id: CompileNeedId,
     },
-    ProviderLimitMismatch {
+    ConnectorPredicateMismatch {
         id: CompileNeedId,
     },
-    ProviderPropertyOrdinalOutOfRange {
+    ConnectorLimitMismatch {
+        id: CompileNeedId,
+    },
+    ConnectorPropertyOrdinalOutOfRange {
         id: CompileNeedId,
         ordinal: u32,
         projection_len: usize,
     },
-    ProviderPropertyDuplicateOrdinal {
+    ConnectorPropertyDuplicateOrdinal {
         id: CompileNeedId,
         property: &'static str,
         ordinal: u32,
     },
-    ProviderDistributionHasNoKeys {
+    ConnectorDistributionHasNoKeys {
         id: CompileNeedId,
         distribution: &'static str,
     },
-    ProviderPartitionSchemeInvalid {
+    ConnectorPartitionSchemeInvalid {
         id: CompileNeedId,
         reason: &'static str,
     },
@@ -2968,15 +2969,15 @@ impl fmt::Display for CompletionProtocolError {
                     id.get()
                 )
             }
-            Self::InvalidProviderReadColumn { ordinal } => {
+            Self::InvalidConnectorReadColumn { ordinal } => {
                 write!(
                     formatter,
-                    "provider read column {ordinal} has an empty name"
+                    "connector read column {ordinal} has an empty name"
                 )
             }
-            Self::ProviderReadColumnTypeMismatch { ordinal } => write!(
+            Self::ConnectorReadColumnTypeMismatch { ordinal } => write!(
                 formatter,
-                "provider read column {ordinal} has incompatible engine and connector types"
+                "connector read column {ordinal} has incompatible engine and connector types"
             ),
             Self::EmptyNeedBatch(kind) => write!(formatter, "{kind:?} completion batch is empty"),
             Self::DuplicateNeed(id) => {
@@ -3052,78 +3053,78 @@ impl fmt::Display for CompletionProtocolError {
                 "statistics fact {} contains unrequested metric {metric:?}",
                 id.get()
             ),
-            Self::ProviderBindingMismatch { id } => write!(
+            Self::ConnectorBindingMismatch { id } => write!(
                 formatter,
-                "provider read fact {} has a different SQL binding",
+                "connector read fact {} has a different SQL binding",
                 id.get()
             ),
-            Self::ProviderOccurrenceMismatch {
+            Self::ConnectorOccurrenceMismatch {
                 id,
                 expected,
                 actual,
             } => write!(
                 formatter,
-                "provider read fact {} has occurrence {}, expected {}",
+                "connector read fact {} has occurrence {}, expected {}",
                 id.get(),
                 actual.get(),
                 expected.get()
             ),
-            Self::ProviderRequestMismatch { id } => write!(
+            Self::ConnectorRequestMismatch { id } => write!(
                 formatter,
-                "provider read fact {} answers a different negotiation request",
+                "connector read fact {} answers a different negotiation request",
                 id.get()
             ),
-            Self::ProviderRelationKindMismatch { id } => write!(
+            Self::ConnectorRelationKindMismatch { id } => write!(
                 formatter,
-                "provider read fact {} has a different relation kind",
+                "connector read fact {} has a different relation kind",
                 id.get()
             ),
-            Self::ProviderEnvelopeMismatch { id } => write!(
+            Self::ConnectorEnvelopeMismatch { id } => write!(
                 formatter,
-                "provider read fact {} contains a payload outside its exact read binding",
+                "connector read fact {} contains a payload outside its exact read binding",
                 id.get()
             ),
-            Self::ProviderProjectionMismatch { id } => write!(
+            Self::ConnectorProjectionMismatch { id } => write!(
                 formatter,
-                "provider read fact {} does not exactly answer the ordered projection",
+                "connector read fact {} does not exactly answer the ordered projection",
                 id.get()
             ),
-            Self::ProviderPredicateMismatch { id } => write!(
+            Self::ConnectorPredicateMismatch { id } => write!(
                 formatter,
-                "provider read fact {} does not exactly classify every predicate occurrence",
+                "connector read fact {} does not exactly classify every predicate occurrence",
                 id.get()
             ),
-            Self::ProviderLimitMismatch { id } => write!(
+            Self::ConnectorLimitMismatch { id } => write!(
                 formatter,
-                "provider read fact {} does not exactly classify the requested limit",
+                "connector read fact {} does not exactly classify the requested limit",
                 id.get()
             ),
-            Self::ProviderPropertyOrdinalOutOfRange {
+            Self::ConnectorPropertyOrdinalOutOfRange {
                 id,
                 ordinal,
                 projection_len,
             } => write!(
                 formatter,
-                "provider read fact {} property ordinal {ordinal} is outside projection width {projection_len}",
+                "connector read fact {} property ordinal {ordinal} is outside projection width {projection_len}",
                 id.get()
             ),
-            Self::ProviderPropertyDuplicateOrdinal {
+            Self::ConnectorPropertyDuplicateOrdinal {
                 id,
                 property,
                 ordinal,
             } => write!(
                 formatter,
-                "provider read fact {} repeats request ordinal {ordinal} in {property}",
+                "connector read fact {} repeats request ordinal {ordinal} in {property}",
                 id.get()
             ),
-            Self::ProviderDistributionHasNoKeys { id, distribution } => write!(
+            Self::ConnectorDistributionHasNoKeys { id, distribution } => write!(
                 formatter,
-                "provider read fact {} declares {distribution} distribution without keys",
+                "connector read fact {} declares {distribution} distribution without keys",
                 id.get()
             ),
-            Self::ProviderPartitionSchemeInvalid { id, reason } => write!(
+            Self::ConnectorPartitionSchemeInvalid { id, reason } => write!(
                 formatter,
-                "provider read fact {} has an invalid partition scheme: {reason}",
+                "connector read fact {} has an invalid partition scheme: {reason}",
                 id.get()
             ),
             Self::DuplicateMaterializedViewDefinition { id, identity } => write!(
@@ -3605,7 +3606,7 @@ fn validate_fact_semantics(
                 }
             }
         }
-        (SqlNeedBatch::ProviderReads(needs), SqlFactBatch::ProviderReads(facts)) => {
+        (SqlNeedBatch::ConnectorReads(needs), SqlFactBatch::ConnectorReads(facts)) => {
             let expected = needs
                 .iter()
                 .map(|need| (need.id, need))
@@ -3613,24 +3614,24 @@ fn validate_fact_semantics(
             for fact in facts.iter() {
                 let need = expected[&fact.id];
                 if fact.binding != need.binding {
-                    return Err(CompletionProtocolError::ProviderBindingMismatch { id: fact.id });
+                    return Err(CompletionProtocolError::ConnectorBindingMismatch { id: fact.id });
                 }
                 if fact.occurrence != need.occurrence {
-                    return Err(CompletionProtocolError::ProviderOccurrenceMismatch {
+                    return Err(CompletionProtocolError::ConnectorOccurrenceMismatch {
                         id: fact.id,
                         expected: need.occurrence,
                         actual: fact.occurrence,
                     });
                 }
-                validate_provider_contract(need, &fact.contract)?;
+                validate_connector_contract(need, &fact.contract)?;
             }
         }
         (
-            SqlNeedBatch::ProviderInputs {
+            SqlNeedBatch::ConnectorInputs {
                 reads: needs,
                 system_tables: system_needs,
             },
-            SqlFactBatch::ProviderInputs {
+            SqlFactBatch::ConnectorInputs {
                 reads: facts,
                 system_tables: system_facts,
             },
@@ -3644,7 +3645,7 @@ fn validate_fact_semantics(
                     .get(&fact.id)
                     .ok_or(CompletionProtocolError::InvalidFact {
                         id: fact.id,
-                        reason: "read fact belongs to another provider input domain",
+                        reason: "read fact belongs to another connector input domain",
                     })?;
                 if fact.binding != need.binding || fact.occurrence != need.occurrence {
                     return Err(CompletionProtocolError::InvalidFact {
@@ -3652,7 +3653,7 @@ fn validate_fact_semantics(
                         reason: "read fact differs from its exact binding or occurrence",
                     });
                 }
-                validate_provider_contract(need, &fact.contract)?;
+                validate_connector_contract(need, &fact.contract)?;
             }
             let expected = system_needs
                 .iter()
@@ -3672,38 +3673,35 @@ fn validate_fact_semantics(
     Ok(())
 }
 
-fn validate_provider_contract(
-    need: &ProviderReadNeed,
-    contract: &ProviderReadStaticContract,
+fn validate_connector_contract(
+    need: &ConnectorReadNeed,
+    contract: &ConnectorReadStaticContract,
 ) -> Result<(), CompletionProtocolError> {
     if contract.sql_binding != need.binding {
-        return Err(CompletionProtocolError::ProviderBindingMismatch { id: need.id });
+        return Err(CompletionProtocolError::ConnectorBindingMismatch { id: need.id });
     }
-    if contract.request != ProviderReadRequestBinding::from_need(need) {
-        return Err(CompletionProtocolError::ProviderRequestMismatch { id: need.id });
+    if contract.request != ConnectorReadRequestBinding::from_need(need) {
+        return Err(CompletionProtocolError::ConnectorRequestMismatch { id: need.id });
     }
     if contract.read.relation.kind() != need.relation.relation_kind() {
-        return Err(CompletionProtocolError::ProviderRelationKindMismatch { id: need.id });
+        return Err(CompletionProtocolError::ConnectorRelationKindMismatch { id: need.id });
     }
     if contract.metadata_kind.is_some()
-        != matches!(need.relation, ProviderReadRelationNeed::Metadata { .. })
+        != matches!(need.relation, ConnectorReadRelationNeed::Metadata { .. })
     {
-        return Err(CompletionProtocolError::ProviderRelationKindMismatch { id: need.id });
+        return Err(CompletionProtocolError::ConnectorRelationKindMismatch { id: need.id });
     }
     let read_binding = &contract.read.binding;
-    if read_binding.descriptor().instance_id != *read_binding.catalog_handle().catalog_name()
-        || !provider_payload_matches_binding(
-            contract.read.relation.table(),
-            read_binding,
-            ConnectorCodecCategory::ReadTable,
-        )
-        || !provider_payload_matches_binding(
-            contract.read.relation.view(),
-            read_binding,
-            ConnectorCodecCategory::ReadView,
-        )
-    {
-        return Err(CompletionProtocolError::ProviderEnvelopeMismatch { id: need.id });
+    if !connector_payload_matches_binding(
+        contract.read.relation.table(),
+        read_binding,
+        ConnectorCodecCategory::ReadTable,
+    ) || !connector_payload_matches_binding(
+        contract.read.relation.view(),
+        read_binding,
+        ConnectorCodecCategory::ReadView,
+    ) {
+        return Err(CompletionProtocolError::ConnectorEnvelopeMismatch { id: need.id });
     }
     if contract.schema.len() != need.columns.len()
         || contract
@@ -3716,29 +3714,29 @@ fn validate_provider_contract(
                     || actual.execution_type() != &requested.engine_type
             })
     {
-        return Err(CompletionProtocolError::ProviderProjectionMismatch { id: need.id });
+        return Err(CompletionProtocolError::ConnectorProjectionMismatch { id: need.id });
     }
     if contract.schema.iter().any(|field| {
-        !provider_payload_matches_binding(
+        !connector_payload_matches_binding(
             &field.column.column_payload,
             read_binding,
             ConnectorCodecCategory::ReadColumn,
         )
     }) {
-        return Err(CompletionProtocolError::ProviderEnvelopeMismatch { id: need.id });
+        return Err(CompletionProtocolError::ConnectorEnvelopeMismatch { id: need.id });
     }
     let expected_predicates = need
         .predicates
         .iter()
-        .map(ProviderReadPredicateNeed::occurrence)
+        .map(ConnectorReadPredicateNeed::occurrence)
         .collect::<BTreeSet<_>>();
     let actual_predicates = contract
         .predicates
         .iter()
-        .map(ProviderReadPredicateFact::occurrence)
+        .map(ConnectorReadPredicateFact::occurrence)
         .collect::<BTreeSet<_>>();
     // A single Filter was negotiated. A widened or compound offer keeps
-    // every original expression, even if the provider accepted its summary.
+    // every original expression, even if the connector accepted its summary.
     let claims_exact = contract
         .predicates
         .iter()
@@ -3752,26 +3750,26 @@ fn validate_provider_contract(
                     .iter()
                     .any(|fact| fact.guarantee != PredicateGuaranteeKind::Exact)))
     {
-        return Err(CompletionProtocolError::ProviderPredicateMismatch { id: need.id });
+        return Err(CompletionProtocolError::ConnectorPredicateMismatch { id: need.id });
     }
     let limit_matches = matches!(
         (need.limit, contract.limit),
-        (None, ProviderReadLimitFact::NotRequested)
+        (None, ConnectorReadLimitFact::NotRequested)
     ) || matches!(
         (need.limit, contract.limit),
-        (Some(expected), ProviderReadLimitFact::Exact(actual) | ProviderReadLimitFact::Residual(actual))
+        (Some(expected), ConnectorReadLimitFact::Exact(actual) | ConnectorReadLimitFact::Residual(actual))
             if expected == actual
     );
     if !limit_matches {
-        return Err(CompletionProtocolError::ProviderLimitMismatch { id: need.id });
+        return Err(CompletionProtocolError::ConnectorLimitMismatch { id: need.id });
     }
-    validate_provider_properties(need, &contract.provided_properties)?;
+    validate_connector_properties(need, &contract.provided_properties)?;
     Ok(())
 }
 
-fn validate_provider_properties(
-    need: &ProviderReadNeed,
-    properties: &ProviderReadProperties,
+fn validate_connector_properties(
+    need: &ConnectorReadNeed,
+    properties: &ProjectedReadProperties,
 ) -> Result<(), CompletionProtocolError> {
     let validate_ordinal = |ordinal: u32| {
         let in_range = usize::try_from(ordinal)
@@ -3780,11 +3778,13 @@ fn validate_provider_properties(
         if in_range {
             Ok(())
         } else {
-            Err(CompletionProtocolError::ProviderPropertyOrdinalOutOfRange {
-                id: need.id,
-                ordinal,
-                projection_len: need.columns.len(),
-            })
+            Err(
+                CompletionProtocolError::ConnectorPropertyOrdinalOutOfRange {
+                    id: need.id,
+                    ordinal,
+                    projection_len: need.columns.len(),
+                },
+            )
         }
     };
     let validate_unique =
@@ -3793,7 +3793,7 @@ fn validate_provider_properties(
             for &ordinal in ordinals {
                 validate_ordinal(ordinal)?;
                 if !seen.insert(ordinal) {
-                    return Err(CompletionProtocolError::ProviderPropertyDuplicateOrdinal {
+                    return Err(CompletionProtocolError::ConnectorPropertyDuplicateOrdinal {
                         id: need.id,
                         property,
                         ordinal,
@@ -3804,12 +3804,12 @@ fn validate_provider_properties(
         };
 
     match &properties.distribution {
-        ProviderReadDistribution::Unconstrained
-        | ProviderReadDistribution::Singleton
-        | ProviderReadDistribution::RoundRobin => {}
-        ProviderReadDistribution::Hash { keys, scheme } => {
+        ProjectedReadDistribution::Unconstrained
+        | ProjectedReadDistribution::Singleton
+        | ProjectedReadDistribution::RoundRobin => {}
+        ProjectedReadDistribution::Hash { keys, scheme } => {
             if keys.is_empty() {
-                return Err(CompletionProtocolError::ProviderDistributionHasNoKeys {
+                return Err(CompletionProtocolError::ConnectorDistributionHasNoKeys {
                     id: need.id,
                     distribution: "hash",
                 });
@@ -3824,27 +3824,27 @@ fn validate_provider_properties(
                         .checked_next_power_of_two()
                         .is_none_or(|first| first > scheme.admissible.max))
             {
-                return Err(CompletionProtocolError::ProviderPartitionSchemeInvalid {
+                return Err(CompletionProtocolError::ConnectorPartitionSchemeInvalid {
                     id: need.id,
                     reason: "hash count domain is empty",
                 });
             }
             if keys.iter().any(|ordinal| {
                 let ordinal = usize::try_from(*ordinal)
-                    .expect("validated provider ordinal always fits usize");
+                    .expect("validated connector ordinal always fits usize");
                 !scheme
                     .algorithm
                     .supports_partition_value_type(&need.columns[ordinal].engine_type)
             }) {
-                return Err(CompletionProtocolError::ProviderPartitionSchemeInvalid {
+                return Err(CompletionProtocolError::ConnectorPartitionSchemeInvalid {
                     id: need.id,
                     reason: "hash algorithm does not support a key type",
                 });
             }
         }
-        ProviderReadDistribution::BucketShuffle { keys, scheme } => {
+        ProjectedReadDistribution::BucketShuffle { keys, scheme } => {
             if keys.is_empty() {
-                return Err(CompletionProtocolError::ProviderDistributionHasNoKeys {
+                return Err(CompletionProtocolError::ConnectorDistributionHasNoKeys {
                     id: need.id,
                     distribution: "bucket-shuffle",
                 });
@@ -3855,19 +3855,19 @@ fn validate_provider_properties(
                 || scheme.ordinal_domain.ordinal_count != scheme.bucket_count
                 || scheme.ordinal_domain.evidence_digest == [0; 32]
             {
-                return Err(CompletionProtocolError::ProviderPartitionSchemeInvalid {
+                return Err(CompletionProtocolError::ConnectorPartitionSchemeInvalid {
                     id: need.id,
                     reason: "bucket ordinal domain is incomplete",
                 });
             }
             if keys.iter().any(|ordinal| {
                 let ordinal = usize::try_from(*ordinal)
-                    .expect("validated provider ordinal always fits usize");
+                    .expect("validated connector ordinal always fits usize");
                 !scheme
                     .hash
                     .supports_partition_value_type(&need.columns[ordinal].engine_type)
             }) {
-                return Err(CompletionProtocolError::ProviderPartitionSchemeInvalid {
+                return Err(CompletionProtocolError::ConnectorPartitionSchemeInvalid {
                     id: need.id,
                     reason: "bucket hash algorithm does not support a key type",
                 });
@@ -3883,12 +3883,12 @@ fn validate_provider_properties(
     validate_unique("ordering", &ordering)
 }
 
-fn provider_payload_matches_binding(
+fn connector_payload_matches_binding(
     payload: &ConnectorEncodedPayload,
     binding: &ConnectorReadBinding,
     category: ConnectorCodecCategory,
 ) -> bool {
-    payload.header().provider_id() == &binding.descriptor().provider_id
+    payload.header().connector_name() == binding.connector_name()
         && payload.header().catalog() == binding.catalog_handle()
         && payload.header().category() == category
 }
@@ -3923,8 +3923,8 @@ fn statistics_metric_bytes(metric: &StatisticsMetric) -> Result<u64, CompletionP
     }
 }
 
-fn provider_need_bytes(need: &ProviderReadNeed) -> Result<u64, CompletionProtocolError> {
-    provider_request_dynamic_bytes(
+fn connector_need_bytes(need: &ConnectorReadNeed) -> Result<u64, CompletionProtocolError> {
+    connector_request_dynamic_bytes(
         &need.relation,
         &need.columns,
         &need.filter,
@@ -3932,14 +3932,17 @@ fn provider_need_bytes(need: &ProviderReadNeed) -> Result<u64, CompletionProtoco
     )
 }
 
-fn provider_request_dynamic_bytes(
-    relation: &ProviderReadRelationNeed,
-    columns: &[ProviderReadColumnNeed],
+fn connector_request_dynamic_bytes(
+    relation: &ConnectorReadRelationNeed,
+    columns: &[ConnectorReadColumnNeed],
     filter: &Constraint<u32>,
-    predicates: &[ProviderReadPredicateNeed],
+    predicates: &[ConnectorReadPredicateNeed],
 ) -> Result<u64, CompletionProtocolError> {
     let columns = checked_sum([
-        checked_mul(columns.len(), std::mem::size_of::<ProviderReadColumnNeed>()),
+        checked_mul(
+            columns.len(),
+            std::mem::size_of::<ConnectorReadColumnNeed>(),
+        ),
         checked_sum(columns.iter().map(|column| {
             checked_sum([
                 checked_size(column.name.len()),
@@ -3950,37 +3953,37 @@ fn provider_request_dynamic_bytes(
     let predicates = checked_sum([
         checked_mul(
             predicates.len(),
-            std::mem::size_of::<ProviderReadPredicateNeed>(),
+            std::mem::size_of::<ConnectorReadPredicateNeed>(),
         ),
         checked_sum(
             predicates
                 .iter()
-                .map(|predicate| provider_constraint_dynamic_bytes(&predicate.constraint)),
+                .map(|predicate| connector_constraint_dynamic_bytes(&predicate.constraint)),
         ),
     ])?;
     checked_sum([
-        provider_relation_dynamic_bytes(relation),
+        connector_relation_dynamic_bytes(relation),
         Ok(columns),
-        provider_constraint_dynamic_bytes(filter),
+        connector_constraint_dynamic_bytes(filter),
         Ok(predicates),
     ])
 }
 
-fn provider_relation_dynamic_bytes(
-    relation: &ProviderReadRelationNeed,
+fn connector_relation_dynamic_bytes(
+    relation: &ConnectorReadRelationNeed,
 ) -> Result<u64, CompletionProtocolError> {
     let mut bytes = table_identity_bytes(relation.relation())?;
     let variant = match relation {
-        ProviderReadRelationNeed::Data { .. }
-        | ProviderReadRelationNeed::FrozenInputSet { .. }
-        | ProviderReadRelationNeed::Metadata { .. }
-        | ProviderReadRelationNeed::Delta { .. }
-        | ProviderReadRelationNeed::TableChanges { .. }
-        | ProviderReadRelationNeed::PinnedFileSet { .. } => 0,
-        ProviderReadRelationNeed::MvTarget {
+        ConnectorReadRelationNeed::Data { .. }
+        | ConnectorReadRelationNeed::FrozenInputSet { .. }
+        | ConnectorReadRelationNeed::Metadata { .. }
+        | ConnectorReadRelationNeed::Delta { .. }
+        | ConnectorReadRelationNeed::TableChanges { .. }
+        | ConnectorReadRelationNeed::PinnedFileSet { .. } => 0,
+        ConnectorReadRelationNeed::MvTarget {
             target_table_uuid, ..
         }
-        | ProviderReadRelationNeed::MvContentTarget {
+        | ConnectorReadRelationNeed::MvContentTarget {
             target_table_uuid, ..
         } => checked_size(target_table_uuid.len())?,
     };
@@ -3988,7 +3991,7 @@ fn provider_relation_dynamic_bytes(
     Ok(bytes)
 }
 
-fn provider_constraint_dynamic_bytes(
+fn connector_constraint_dynamic_bytes(
     constraint: &Constraint<u32>,
 ) -> Result<u64, CompletionProtocolError> {
     let summary = match constraint.summary().domains() {
@@ -3998,7 +4001,7 @@ fn provider_constraint_dynamic_bytes(
                 domains.len(),
                 std::mem::size_of::<(u32, novarocks_connector_types::Domain)>(),
             ),
-            checked_sum(domains.values().map(provider_domain_dynamic_bytes)),
+            checked_sum(domains.values().map(connector_domain_dynamic_bytes)),
         ])?,
     };
     let assignments = checked_sum([
@@ -4016,11 +4019,11 @@ fn provider_constraint_dynamic_bytes(
     checked_sum([
         Ok(summary),
         Ok(assignments),
-        provider_expression_dynamic_bytes(constraint.expression()),
+        connector_expression_dynamic_bytes(constraint.expression()),
     ])
 }
 
-fn provider_domain_dynamic_bytes(
+fn connector_domain_dynamic_bytes(
     domain: &novarocks_connector_types::Domain,
 ) -> Result<u64, CompletionProtocolError> {
     use novarocks_connector_types::Bound;
@@ -4042,22 +4045,22 @@ fn provider_domain_dynamic_bytes(
     ])
 }
 
-fn provider_expression_node_count(expression: &ConnectorExpression) -> usize {
+fn connector_expression_node_count(expression: &ConnectorExpression) -> usize {
     match expression {
         ConnectorExpression::Constant { .. } | ConnectorExpression::Variable { .. } => 1,
         ConnectorExpression::FieldDereference { target, .. } => {
-            1 + provider_expression_node_count(target)
+            1 + connector_expression_node_count(target)
         }
         ConnectorExpression::Call { arguments, .. } => {
             1 + arguments
                 .iter()
-                .map(provider_expression_node_count)
+                .map(connector_expression_node_count)
                 .sum::<usize>()
         }
     }
 }
 
-fn provider_expression_dynamic_bytes(
+fn connector_expression_dynamic_bytes(
     expression: &ConnectorExpression,
 ) -> Result<u64, CompletionProtocolError> {
     match expression {
@@ -4067,7 +4070,7 @@ fn provider_expression_dynamic_bytes(
         ConnectorExpression::Variable { name, .. } => checked_size(name.len()),
         ConnectorExpression::FieldDereference { target, .. } => checked_add(
             std::mem::size_of::<ConnectorExpression>() as u64,
-            provider_expression_dynamic_bytes(target)?,
+            connector_expression_dynamic_bytes(target)?,
         ),
         ConnectorExpression::Call {
             function,
@@ -4079,7 +4082,7 @@ fn provider_expression_dynamic_bytes(
                 arguments.capacity(),
                 std::mem::size_of::<ConnectorExpression>(),
             ),
-            checked_sum(arguments.iter().map(provider_expression_dynamic_bytes)),
+            checked_sum(arguments.iter().map(connector_expression_dynamic_bytes)),
         ]),
     }
 }
@@ -4182,12 +4185,12 @@ fn catalog_fact_bytes(fact: &CatalogRelationFact) -> Result<u64, CompletionProto
 }
 
 fn quoted_metadata_binding_bytes(
-    binding: Option<&novarocks_connector_types::ConnectorProviderBindingKey>,
+    binding: Option<&novarocks_connector_types::LocalConnectorBindingKey>,
 ) -> Result<u64, CompletionProtocolError> {
     if let Some(binding) = binding {
         checked_sum([
             checked_size(std::mem::size_of_val(binding)),
-            checked_size(binding.instance_id().len()),
+            checked_size(binding.catalog_name().len()),
         ])
     } else {
         Ok(0)
@@ -4202,9 +4205,9 @@ fn view_catalog_qualifications_bytes(
     };
     let entries = qualifications.entries().map(|(instance, qualification)| {
         let observation = match qualification {
-            super::CatalogQualification::Ready { provider, binding } => checked_sum([
-                checked_size(provider.as_str().len()),
-                checked_size(binding.instance_id().len()),
+            super::CatalogQualification::Ready { connector, binding } => checked_sum([
+                checked_size(connector.as_str().len()),
+                checked_size(binding.catalog_name().len()),
             ])?,
             _ => 0,
         };
@@ -4357,7 +4360,7 @@ fn statistics_fact_bytes(fact: &StatisticsFact) -> Result<u64, CompletionProtoco
                             _ => std::mem::size_of::<StatisticsMetricValue>() as u64,
                         };
                         let source = match observation.source() {
-                            StatisticsMetricSource::Provider(value) => checked_size(value.len())?,
+                            StatisticsMetricSource::Connector(value) => checked_size(value.len())?,
                             _ => 0,
                         };
                         checked_sum([
@@ -4407,17 +4410,17 @@ fn materialized_view_facts_bytes(
     Ok(total)
 }
 
-fn provider_fact_bytes(fact: &ProviderReadFact) -> Result<u64, CompletionProtocolError> {
+fn connector_fact_bytes(fact: &ConnectorReadFact) -> Result<u64, CompletionProtocolError> {
     let contract = &fact.contract;
     let dynamic = {
         let schema = checked_sum([
             checked_mul(
                 contract.schema.len(),
-                std::mem::size_of::<ProviderReadColumnFact>(),
+                std::mem::size_of::<ConnectorReadColumnFact>(),
             ),
             checked_sum(contract.schema.iter().map(|field| {
                 checked_sum([
-                    provider_column_bytes(&field.column),
+                    connector_column_bytes(&field.column),
                     data_type_dynamic_bytes(field.engine_type.data_type()),
                     field
                         .execution_type
@@ -4428,16 +4431,16 @@ fn provider_fact_bytes(fact: &ProviderReadFact) -> Result<u64, CompletionProtoco
         ])?;
         let predicates = checked_mul(
             contract.predicates.len(),
-            std::mem::size_of::<ProviderReadPredicateFact>(),
+            std::mem::size_of::<ConnectorReadPredicateFact>(),
         )?;
         checked_sum([
-            provider_request_dynamic_bytes(
+            connector_request_dynamic_bytes(
                 &contract.request.relation,
                 &contract.request.projection,
                 &contract.request.filter,
                 &contract.request.predicates,
             ),
-            provider_reference_bytes(&contract.read),
+            connector_reference_bytes(&contract.read),
             checked_size(
                 contract
                     .metadata_kind
@@ -4446,56 +4449,56 @@ fn provider_fact_bytes(fact: &ProviderReadFact) -> Result<u64, CompletionProtoco
             ),
             Ok(schema),
             Ok(predicates),
-            provider_properties_bytes(&contract.provided_properties),
+            connector_properties_bytes(&contract.provided_properties),
             checked_size(contract.coverage_evidence.len()),
         ])?
     };
-    checked_add(std::mem::size_of::<ProviderReadFact>() as u64, dynamic)
+    checked_add(std::mem::size_of::<ConnectorReadFact>() as u64, dynamic)
 }
 
-fn provider_reference_bytes(
-    reference: &ProviderReadReference,
+fn connector_reference_bytes(
+    reference: &ConnectorReadReference,
 ) -> Result<u64, CompletionProtocolError> {
-    let descriptor = reference.binding.descriptor();
     let catalog = reference.binding.catalog_handle();
     let table = reference.relation.table();
     let view = reference.relation.view();
     checked_sum([
-        checked_size(descriptor.provider_id.as_str().len()),
-        checked_size(descriptor.instance_id.as_str().len()),
+        checked_size(reference.binding.connector_name().as_str().len()),
         checked_size(catalog.catalog_name().as_str().len()),
         checked_size(reference.input_version.as_bytes().len()),
-        checked_size(table.header().provider_id().as_str().len()),
+        checked_size(table.header().connector_name().as_str().len()),
         checked_size(table.header().catalog().catalog_name().as_str().len()),
         checked_size(table.payload().len()),
-        checked_size(view.header().provider_id().as_str().len()),
+        checked_size(view.header().connector_name().as_str().len()),
         checked_size(view.header().catalog().catalog_name().as_str().len()),
         checked_size(view.payload().len()),
     ])
 }
 
-fn provider_column_bytes(column: &ProviderColumnReference) -> Result<u64, CompletionProtocolError> {
+fn connector_column_bytes(
+    column: &ConnectorColumnReference,
+) -> Result<u64, CompletionProtocolError> {
     let payload = &column.column_payload;
     checked_sum([
-        checked_size(payload.header().provider_id().as_str().len()),
+        checked_size(payload.header().connector_name().as_str().len()),
         checked_size(payload.header().catalog().catalog_name().as_str().len()),
         checked_size(payload.payload().len()),
     ])
 }
 
-fn provider_properties_bytes(
-    properties: &ProviderReadProperties,
+fn connector_properties_bytes(
+    properties: &ProjectedReadProperties,
 ) -> Result<u64, CompletionProtocolError> {
     let distribution_values = match &properties.distribution {
-        ProviderReadDistribution::Hash { keys, .. }
-        | ProviderReadDistribution::BucketShuffle { keys, .. } => keys.len(),
+        ProjectedReadDistribution::Hash { keys, .. }
+        | ProjectedReadDistribution::BucketShuffle { keys, .. } => keys.len(),
         _ => 0,
     };
     checked_sum([
         checked_mul(distribution_values, std::mem::size_of::<u32>()),
         checked_mul(
             properties.ordering.len(),
-            std::mem::size_of::<ProviderReadOrderingKey>(),
+            std::mem::size_of::<ProjectedReadOrderingKey>(),
         ),
     ])
 }
@@ -4705,9 +4708,9 @@ where
 pub mod fixtures {
     use super::{
         CatalogLookupTarget, CatalogRelationNeed, CompileNeedId, CompletionProtocolError,
-        MaterializedViewNeed, ProviderReadColumnNeed, ProviderReadNeed, ProviderReadPredicateNeed,
-        ProviderReadRelationNeed, SqlTableBindingId, StatisticsMetric, StatisticsNeed,
-        TableIdentity,
+        ConnectorReadColumnNeed, ConnectorReadNeed, ConnectorReadPredicateNeed,
+        ConnectorReadRelationNeed, MaterializedViewNeed, SqlTableBindingId, StatisticsMetric,
+        StatisticsNeed, TableIdentity,
     };
 
     pub fn catalog_relation_need(
@@ -4733,16 +4736,16 @@ pub mod fixtures {
         MaterializedViewNeed::try_new(CompileNeedId::new(id), referenced_relations)
     }
 
-    pub fn provider_read_need(
+    pub fn connector_read_need(
         id: u32,
-        occurrence: novarocks_physical_plan::ProviderReadOccurrenceId,
+        occurrence: novarocks_physical_plan::ConnectorReadOccurrenceId,
         binding: SqlTableBindingId,
-        relation: ProviderReadRelationNeed,
-        columns: impl Into<Box<[ProviderReadColumnNeed]>>,
-        predicates: impl Into<Box<[ProviderReadPredicateNeed]>>,
+        relation: ConnectorReadRelationNeed,
+        columns: impl Into<Box<[ConnectorReadColumnNeed]>>,
+        predicates: impl Into<Box<[ConnectorReadPredicateNeed]>>,
         limit: Option<u64>,
-    ) -> Result<ProviderReadNeed, CompletionProtocolError> {
-        ProviderReadNeed::try_new(
+    ) -> Result<ConnectorReadNeed, CompletionProtocolError> {
+        ConnectorReadNeed::try_new(
             CompileNeedId::new(id),
             occurrence,
             binding,
@@ -4753,24 +4756,26 @@ pub mod fixtures {
         )
     }
 
-    pub const fn provider_predicate_occurrence(value: u32) -> super::ProviderPredicateOccurrenceId {
-        super::ProviderPredicateOccurrenceId::new(value)
+    pub const fn connector_predicate_occurrence(
+        value: u32,
+    ) -> super::ConnectorPredicateOccurrenceId {
+        super::ConnectorPredicateOccurrenceId::new(value)
     }
 
-    pub fn provider_read_predicate_need(
-        occurrence: super::ProviderPredicateOccurrenceId,
+    pub fn connector_read_predicate_need(
+        occurrence: super::ConnectorPredicateOccurrenceId,
         constraint: super::Constraint<u32>,
-    ) -> super::ProviderReadPredicateNeed {
-        super::ProviderReadPredicateNeed::new(occurrence, constraint)
+    ) -> super::ConnectorReadPredicateNeed {
+        super::ConnectorReadPredicateNeed::new(occurrence, constraint)
     }
 
-    pub fn provider_read_column_need(
+    pub fn connector_read_column_need(
         ordinal: u32,
         name: &str,
         engine_type: novarocks_physical_plan::ValueType,
         connector_type: novarocks_connector_types::ConnectorValueType,
-    ) -> Result<ProviderReadColumnNeed, CompletionProtocolError> {
-        ProviderReadColumnNeed::try_new(ordinal, name, engine_type, connector_type)
+    ) -> Result<ConnectorReadColumnNeed, CompletionProtocolError> {
+        ConnectorReadColumnNeed::try_new(ordinal, name, engine_type, connector_type)
     }
 }
 
@@ -4783,9 +4788,9 @@ mod tests {
     use bytes::Bytes;
     use novarocks_connector_types::ConnectorReadBinding;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorReadRelationPayload,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+        ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
+        ConnectorReadRelationPayload,
     };
     use novarocks_connector_types::{ConnectorValue, Domain, TupleDomain};
     use novarocks_connector_types::{
@@ -4990,7 +4995,7 @@ mod tests {
         let parts = base.split('.').collect::<Vec<_>>();
         SqlMvRewriteDefinitionFacts::try_new(
             crate::compiler::MvIdentity::new(
-                novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                novarocks_connector_types::CatalogName::parse("iceberg").unwrap(),
                 [number; 16],
             ),
             [11; 32],
@@ -5019,14 +5024,11 @@ mod tests {
     }
 
     fn connector_binding() -> ConnectorReadBinding {
-        let provider_id = ConnectorProviderId::parse("iceberg").unwrap();
-        let instance_id = ConnectorInstanceId::parse("lakehouse").unwrap();
+        let connector_name = ConnectorName::parse("iceberg").unwrap();
+        let catalog_name = CatalogName::parse("lakehouse").unwrap();
         ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id,
-                instance_id: instance_id.clone(),
-            },
-            CatalogHandle::new(instance_id, CatalogVersion::from_bytes([3; 32])),
+            CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
+            connector_name,
         )
     }
 
@@ -5037,7 +5039,7 @@ mod tests {
     ) -> ConnectorEncodedPayload {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),
@@ -5045,13 +5047,13 @@ mod tests {
         )
     }
 
-    fn provider_need(
+    fn connector_need(
         id: u32,
         ty: DataType,
         predicates: &[u32],
         limit: Option<u64>,
-    ) -> ProviderReadNeed {
-        provider_need_named(id, "order_key", ty, predicates, limit)
+    ) -> ConnectorReadNeed {
+        connector_need_named(id, "order_key", ty, predicates, limit)
     }
 
     fn predicate_constraint(value: i64) -> Constraint<u32> {
@@ -5064,32 +5066,32 @@ mod tests {
         )
     }
 
-    fn provider_need_named(
+    fn connector_need_named(
         id: u32,
         column_name: &str,
         ty: DataType,
         predicates: &[u32],
         limit: Option<u64>,
-    ) -> ProviderReadNeed {
+    ) -> ConnectorReadNeed {
         let predicate_needs = predicates
             .iter()
             .map(|occurrence| {
-                ProviderReadPredicateNeed::new(
-                    ProviderPredicateOccurrenceId::new(*occurrence),
+                ConnectorReadPredicateNeed::new(
+                    ConnectorPredicateOccurrenceId::new(*occurrence),
                     predicate_constraint(i64::from(*occurrence)),
                 )
             })
             .collect::<Vec<_>>();
-        let connector_type = provider_connector_type_for_engine(&ty).unwrap();
-        ProviderReadNeed::try_new(
+        let connector_type = connector_type_for_engine(&ty).unwrap();
+        ConnectorReadNeed::try_new(
             CompileNeedId::new(id),
-            ProviderReadOccurrenceId::new(id),
+            ConnectorReadOccurrenceId::new(id),
             SqlTableBindingId::new_for_test(41),
-            ProviderReadRelationNeed::Data {
+            ConnectorReadRelationNeed::Data {
                 relation: TableIdentity::new("iceberg", "db", "orders"),
-                version: ProviderReadVersionNeed::Current,
+                version: ConnectorReadVersionNeed::Current,
             },
-            [ProviderReadColumnNeed::try_new(
+            [ConnectorReadColumnNeed::try_new(
                 0,
                 column_name,
                 ValueType::new(ty, false),
@@ -5102,20 +5104,20 @@ mod tests {
         .unwrap()
     }
 
-    fn provider_contract(
-        need: &ProviderReadNeed,
+    fn connector_contract(
+        need: &ConnectorReadNeed,
         payload_sentinel: &[u8],
-    ) -> ProviderReadStaticContract {
+    ) -> ConnectorReadStaticContract {
         let guarantee = if need.predicates().iter().all(|p| p.exact_eligible()) {
             PredicateGuaranteeKind::Exact
         } else {
             PredicateGuaranteeKind::PruningOnly
         };
         let binding = connector_binding();
-        ProviderReadStaticContract {
+        ConnectorReadStaticContract {
             sql_binding: need.binding(),
-            request: ProviderReadRequestBinding::from_need(need),
-            read: ProviderReadReference {
+            request: ConnectorReadRequestBinding::from_need(need),
+            read: ConnectorReadReference {
                 binding: binding.clone(),
                 input_version: ExactInputVersion::try_new([9]).unwrap(),
                 relation: ConnectorReadRelationPayload::new(
@@ -5128,7 +5130,7 @@ mod tests {
                     encoded(&binding, ConnectorCodecCategory::ReadView, payload_sentinel),
                 ),
             },
-            metadata_kind: matches!(need.relation(), ProviderReadRelationNeed::Metadata { .. })
+            metadata_kind: matches!(need.relation(), ConnectorReadRelationNeed::Metadata { .. })
                 .then(|| {
                     novarocks_connector_types::ConnectorReadMetadataKind::try_new(
                         "$fixture-metadata",
@@ -5136,9 +5138,9 @@ mod tests {
                     .expect("fixture metadata kind")
                 }),
             selection_digest: [8; 32],
-            schema: Box::from([ProviderReadColumnFact::new(
+            schema: Box::from([ConnectorReadColumnFact::new(
                 0,
-                ProviderColumnReference {
+                ConnectorColumnReference {
                     column_payload: encoded(
                         &binding,
                         ConnectorCodecCategory::ReadColumn,
@@ -5150,23 +5152,23 @@ mod tests {
             predicates: need
                 .predicates()
                 .iter()
-                .map(|predicate| ProviderReadPredicateFact::new(predicate.occurrence(), guarantee))
+                .map(|predicate| ConnectorReadPredicateFact::new(predicate.occurrence(), guarantee))
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             limit: match need.limit() {
-                Some(limit) => ProviderReadLimitFact::Exact(limit),
-                None => ProviderReadLimitFact::NotRequested,
+                Some(limit) => ConnectorReadLimitFact::Exact(limit),
+                None => ConnectorReadLimitFact::NotRequested,
             },
-            provided_properties: ProviderReadProperties::unconstrained(),
+            provided_properties: ProjectedReadProperties::unconstrained(),
             coverage_evidence: Box::default(),
         }
     }
 
-    fn hash_scheme(seed: u8) -> ProviderHashPartitionScheme {
-        ProviderHashPartitionScheme {
-            space: ProviderPartitionSpaceToken::from_bytes([seed; 32]),
-            count: ProviderPartitionCountToken::from_bytes([seed.wrapping_add(1); 32]),
-            admissible: ProviderPartitionCountDomain {
+    fn hash_scheme(seed: u8) -> ConnectorHashPartitionScheme {
+        ConnectorHashPartitionScheme {
+            space: ConnectorPartitionSpaceToken::from_bytes([seed; 32]),
+            count: ConnectorPartitionCountToken::from_bytes([seed.wrapping_add(1); 32]),
+            admissible: ConnectorPartitionCountDomain {
                 min: 1,
                 max: 8,
                 requires_power_of_two: true,
@@ -5690,142 +5692,142 @@ mod tests {
     }
 
     #[test]
-    fn metadata_kind_is_an_exact_provider_fact_and_only_metadata_reads_carry_it() {
+    fn metadata_kind_is_an_exact_connector_fact_and_only_metadata_reads_carry_it() {
         use novarocks_connector_types::ConnectorReadMetadataKind;
-        let data = provider_need(1, DataType::Int64, &[], None);
-        let mut wrong_data = provider_contract(&data, b"private");
+        let data = connector_need(1, DataType::Int64, &[], None);
+        let mut wrong_data = connector_contract(&data, b"private");
         wrong_data.metadata_kind = Some(ConnectorReadMetadataKind::try_new("$snapshots").unwrap());
         assert!(matches!(
-            ProviderReadFact::negotiated(&data, wrong_data),
-            Err(CompletionProtocolError::ProviderRelationKindMismatch { .. })
+            ConnectorReadFact::negotiated(&data, wrong_data),
+            Err(CompletionProtocolError::ConnectorRelationKindMismatch { .. })
         ));
         let mut metadata = data.clone();
-        metadata.relation = ProviderReadRelationNeed::Metadata {
+        metadata.relation = ConnectorReadRelationNeed::Metadata {
             relation: TableIdentity::new("iceberg", "db", "orders"),
             kind: MetadataTableKind::Snapshots,
-            version: ProviderReadVersionNeed::Current,
+            version: ConnectorReadVersionNeed::Current,
         };
-        let mut exact = provider_contract(&metadata, b"private");
+        let mut exact = connector_contract(&metadata, b"private");
         exact.metadata_kind = Some(ConnectorReadMetadataKind::try_new("$snapshots").unwrap());
-        let fact = ProviderReadFact::negotiated(&metadata, exact.clone()).unwrap();
+        let fact = ConnectorReadFact::negotiated(&metadata, exact.clone()).unwrap();
         assert_eq!(
             fact.contract().metadata_kind.as_ref().unwrap().as_str(),
             "$snapshots"
         );
-        let full_bytes = provider_fact_bytes(&fact).unwrap();
+        let full_bytes = connector_fact_bytes(&fact).unwrap();
         exact.metadata_kind = None;
         assert!(matches!(
-            ProviderReadFact::negotiated(&metadata, exact),
-            Err(CompletionProtocolError::ProviderRelationKindMismatch { .. })
+            ConnectorReadFact::negotiated(&metadata, exact),
+            Err(CompletionProtocolError::ConnectorRelationKindMismatch { .. })
         ));
         let mut longer = fact.clone();
         longer.contract.metadata_kind =
             Some(ConnectorReadMetadataKind::try_new("$snapshots-extra").unwrap());
-        assert_eq!(provider_fact_bytes(&longer).unwrap() - full_bytes, 6);
+        assert_eq!(connector_fact_bytes(&longer).unwrap() - full_bytes, 6);
     }
 
     #[test]
-    fn stale_provider_contract_rejects_changed_request_semantics() {
-        let original_need = provider_need(1, DataType::Int64, &[7], Some(10));
-        let stale = provider_contract(&original_need, b"provider-private");
-        let mut changed_predicate = provider_need(4, DataType::Int64, &[7], Some(10));
+    fn stale_connector_contract_rejects_changed_request_semantics() {
+        let original_need = connector_need(1, DataType::Int64, &[7], Some(10));
+        let stale = connector_contract(&original_need, b"provider-private");
+        let mut changed_predicate = connector_need(4, DataType::Int64, &[7], Some(10));
         changed_predicate.predicates[0].constraint = predicate_constraint(99);
         changed_predicate.filter = predicate_constraint(99);
-        let mut changed_version = provider_need(6, DataType::Int64, &[7], Some(10));
-        changed_version.relation = ProviderReadRelationNeed::Data {
+        let mut changed_version = connector_need(6, DataType::Int64, &[7], Some(10));
+        changed_version.relation = ConnectorReadRelationNeed::Data {
             relation: TableIdentity::new("iceberg", "db", "orders"),
-            version: ProviderReadVersionNeed::Snapshot(23),
+            version: ConnectorReadVersionNeed::Snapshot(23),
         };
-        let mut changed_window = provider_need(7, DataType::Int64, &[7], Some(10));
-        changed_window.relation = ProviderReadRelationNeed::Delta {
+        let mut changed_window = connector_need(7, DataType::Int64, &[7], Some(10));
+        changed_window.relation = ConnectorReadRelationNeed::Delta {
             relation: TableIdentity::new("iceberg", "db", "orders"),
             from_snapshot_id: 11,
             to_snapshot_id: 19,
         };
         for changed_need in [
-            provider_need(2, DataType::Int32, &[7], Some(10)),
-            provider_need_named(3, "customer_key", DataType::Int64, &[7], Some(10)),
+            connector_need(2, DataType::Int32, &[7], Some(10)),
+            connector_need_named(3, "customer_key", DataType::Int64, &[7], Some(10)),
             changed_predicate,
-            provider_need(5, DataType::Int64, &[7], Some(11)),
+            connector_need(5, DataType::Int64, &[7], Some(11)),
             changed_version,
             changed_window,
         ] {
             assert!(matches!(
-                ProviderReadFact::negotiated(&changed_need, stale.clone()),
-                Err(CompletionProtocolError::ProviderRequestMismatch { id })
+                ConnectorReadFact::negotiated(&changed_need, stale.clone()),
+                Err(CompletionProtocolError::ConnectorRequestMismatch { id })
                 if id == changed_need.id()
             ));
         }
 
-        let mut delta = provider_need(8, DataType::Int64, &[7], Some(10));
-        delta.relation = ProviderReadRelationNeed::Delta {
+        let mut delta = connector_need(8, DataType::Int64, &[7], Some(10));
+        delta.relation = ConnectorReadRelationNeed::Delta {
             relation: TableIdentity::new("iceberg", "db", "orders"),
             from_snapshot_id: 11,
             to_snapshot_id: 19,
         };
-        let delta_contract = provider_contract(&delta, b"provider-private");
+        let delta_contract = connector_contract(&delta, b"provider-private");
         let mut changed_endpoint = delta.clone();
-        changed_endpoint.relation = ProviderReadRelationNeed::Delta {
+        changed_endpoint.relation = ConnectorReadRelationNeed::Delta {
             relation: TableIdentity::new("iceberg", "db", "orders"),
             from_snapshot_id: 11,
             to_snapshot_id: 20,
         };
         assert!(matches!(
-            ProviderReadFact::negotiated(&changed_endpoint, delta_contract),
-            Err(CompletionProtocolError::ProviderRequestMismatch { id })
+            ConnectorReadFact::negotiated(&changed_endpoint, delta_contract),
+            Err(CompletionProtocolError::ConnectorRequestMismatch { id })
                 if id == changed_endpoint.id()
         ));
     }
 
     #[test]
-    fn provider_fact_occurrence_must_match_the_exact_need() {
-        let need = provider_need(1, DataType::Int64, &[], None);
+    fn connector_fact_occurrence_must_match_the_exact_need() {
+        let need = connector_need(1, DataType::Int64, &[], None);
         let mut fact =
-            ProviderReadFact::negotiated(&need, provider_contract(&need, b"provider-private"))
+            ConnectorReadFact::negotiated(&need, connector_contract(&need, b"provider-private"))
                 .unwrap();
-        fact.occurrence = ProviderReadOccurrenceId::new(99);
+        fact.occurrence = ConnectorReadOccurrenceId::new(99);
 
         assert!(matches!(
             validate_fact_semantics(
-                &SqlNeedBatch::ProviderReads(Box::from([need])),
-                &SqlFactBatch::ProviderReads(Box::from([fact])),
+                &SqlNeedBatch::ConnectorReads(Box::from([need])),
+                &SqlFactBatch::ConnectorReads(Box::from([fact])),
             ),
-            Err(CompletionProtocolError::ProviderOccurrenceMismatch {
+            Err(CompletionProtocolError::ConnectorOccurrenceMismatch {
                 expected,
                 actual,
                 ..
-            }) if expected == ProviderReadOccurrenceId::new(1)
-                && actual == ProviderReadOccurrenceId::new(99)
+            }) if expected == ConnectorReadOccurrenceId::new(1)
+                && actual == ConnectorReadOccurrenceId::new(99)
         ));
     }
 
     #[test]
-    fn provider_need_builds_one_exact_combined_filter_from_occurrences() {
-        let need = provider_need(1, DataType::Int64, &[7, 9], None);
+    fn connector_need_builds_one_exact_combined_filter_from_occurrences() {
+        let need = connector_need(1, DataType::Int64, &[7, 9], None);
         assert!(need.filter().summary().is_none());
         assert_eq!(need.predicates().len(), 2);
         assert_eq!(
-            provider_expression_node_count(need.filter().expression()),
+            connector_expression_node_count(need.filter().expression()),
             1
         );
 
-        let out_of_projection = ProviderReadNeed::try_new(
+        let out_of_projection = ConnectorReadNeed::try_new(
             CompileNeedId::new(2),
-            ProviderReadOccurrenceId::new(2),
+            ConnectorReadOccurrenceId::new(2),
             SqlTableBindingId::new_for_test(41),
-            ProviderReadRelationNeed::Data {
+            ConnectorReadRelationNeed::Data {
                 relation: TableIdentity::new("iceberg", "db", "orders"),
-                version: ProviderReadVersionNeed::Current,
+                version: ConnectorReadVersionNeed::Current,
             },
-            [ProviderReadColumnNeed::try_new(
+            [ConnectorReadColumnNeed::try_new(
                 0,
                 "order_key",
                 ValueType::new(DataType::Int64, false),
                 ConnectorValueType::BigInt,
             )
             .unwrap()],
-            [ProviderReadPredicateNeed::new(
-                ProviderPredicateOccurrenceId::new(1),
+            [ConnectorReadPredicateNeed::new(
+                ConnectorPredicateOccurrenceId::new(1),
                 Constraint::of_summary(
                     TupleDomain::with_column_domains(BTreeMap::from([(
                         1,
@@ -5839,17 +5841,17 @@ mod tests {
         assert!(matches!(
             out_of_projection,
             Err(CompletionProtocolError::InvalidNeed {
-                reason: "provider filter references a column outside the projection",
+                reason: "connector filter references a column outside the projection",
                 ..
             })
         ));
     }
 
     #[test]
-    fn provider_relation_and_type_requests_fail_closed() {
+    fn connector_relation_and_type_requests_fail_closed() {
         let identity = TableIdentity::new("iceberg", "db", "orders");
         assert!(matches!(
-            provider_relation_need_from_sql_scan(
+            connector_relation_need_from_sql_scan(
                 CompileNeedId::new(1),
                 identity.clone(),
                 &SqlScanKind::Metadata {
@@ -5858,14 +5860,14 @@ mod tests {
                 },
             )
             .unwrap(),
-            ProviderReadRelationNeed::Metadata {
+            ConnectorReadRelationNeed::Metadata {
                 kind: MetadataTableKind::Entries,
-                version: ProviderReadVersionNeed::Snapshot(17),
+                version: ConnectorReadVersionNeed::Snapshot(17),
                 ..
             }
         ));
         assert!(matches!(
-            provider_relation_need_from_sql_scan(
+            connector_relation_need_from_sql_scan(
                 CompileNeedId::new(1),
                 identity.clone(),
                 &SqlScanKind::Delta {
@@ -5874,13 +5876,13 @@ mod tests {
                 },
             )
             .unwrap(),
-            ProviderReadRelationNeed::Delta {
+            ConnectorReadRelationNeed::Delta {
                 from_snapshot_id: 3,
                 to_snapshot_id: 5,
                 ..
             }
         ));
-        let missing_reference = provider_relation_need_from_sql_scan(
+        let missing_reference = connector_relation_need_from_sql_scan(
             CompileNeedId::new(1),
             identity,
             &SqlScanKind::ConnectorRead,
@@ -5888,24 +5890,24 @@ mod tests {
         assert!(matches!(
             missing_reference,
             Err(CompletionProtocolError::InvalidNeed {
-                reason: "SQL scan kind has no exact provider completion operation",
+                reason: "SQL scan kind has no exact connector completion operation",
                 ..
             })
         ));
         assert!(matches!(
-            ProviderReadColumnNeed::try_new(
+            ConnectorReadColumnNeed::try_new(
                 0,
                 "order_key",
                 ValueType::new(DataType::Int64, false),
                 ConnectorValueType::Integer,
             ),
-            Err(CompletionProtocolError::ProviderReadColumnTypeMismatch { ordinal: 0 })
+            Err(CompletionProtocolError::ConnectorReadColumnTypeMismatch { ordinal: 0 })
         ));
     }
 
     #[test]
-    fn provider_accounting_charges_predicate_argument_capacity() {
-        fn need_with_argument_capacity(capacity: usize) -> ProviderReadNeed {
+    fn connector_accounting_charges_predicate_argument_capacity() {
+        fn need_with_argument_capacity(capacity: usize) -> ConnectorReadNeed {
             let mut arguments = Vec::with_capacity(capacity);
             arguments.push(ConnectorExpression::constant_true());
             let expression = ConnectorExpression::Call {
@@ -5913,19 +5915,19 @@ mod tests {
                 value_type: ConnectorValueType::Boolean,
                 arguments,
             };
-            let predicate = ProviderReadPredicateNeed::new(
-                ProviderPredicateOccurrenceId::new(1),
+            let predicate = ConnectorReadPredicateNeed::new(
+                ConnectorPredicateOccurrenceId::new(1),
                 Constraint::try_new(TupleDomain::all(), expression, BTreeMap::new()).unwrap(),
             );
-            ProviderReadNeed::try_new(
+            ConnectorReadNeed::try_new(
                 CompileNeedId::new(1),
-                ProviderReadOccurrenceId::new(1),
+                ConnectorReadOccurrenceId::new(1),
                 SqlTableBindingId::new_for_test(41),
-                ProviderReadRelationNeed::Data {
+                ConnectorReadRelationNeed::Data {
                     relation: TableIdentity::new("iceberg", "db", "orders"),
-                    version: ProviderReadVersionNeed::Current,
+                    version: ConnectorReadVersionNeed::Current,
                 },
-                [ProviderReadColumnNeed::try_new(
+                [ConnectorReadColumnNeed::try_new(
                     0,
                     "order_key",
                     ValueType::new(DataType::Int64, false),
@@ -5941,7 +5943,7 @@ mod tests {
         let compact = need_with_argument_capacity(1);
         let reserved = need_with_argument_capacity(256);
         let difference =
-            provider_need_bytes(&reserved).unwrap() - provider_need_bytes(&compact).unwrap();
+            connector_need_bytes(&reserved).unwrap() - connector_need_bytes(&compact).unwrap();
         assert_eq!(
             difference,
             ((256 - 1) * std::mem::size_of::<ConnectorExpression>()) as u64
@@ -5949,23 +5951,23 @@ mod tests {
     }
 
     #[test]
-    fn provider_accounting_charges_relation_string_capacity() {
-        let compact = provider_need(1, DataType::Int64, &[], None);
-        let mut reserved = provider_need(1, DataType::Int64, &[], None);
+    fn connector_accounting_charges_relation_string_capacity() {
+        let compact = connector_need(1, DataType::Int64, &[], None);
+        let mut reserved = connector_need(1, DataType::Int64, &[], None);
         let mut table = String::with_capacity(512);
         table.push_str("orders");
         let extra_capacity = table.capacity() - table.len();
-        reserved.relation = ProviderReadRelationNeed::Data {
+        reserved.relation = ConnectorReadRelationNeed::Data {
             relation: TableIdentity {
                 catalog: "iceberg".to_string(),
                 namespace: "db".to_string(),
                 table,
             },
-            version: ProviderReadVersionNeed::Current,
+            version: ConnectorReadVersionNeed::Current,
         };
 
         assert_eq!(
-            provider_need_bytes(&reserved).unwrap() - provider_need_bytes(&compact).unwrap(),
+            connector_need_bytes(&reserved).unwrap() - connector_need_bytes(&compact).unwrap(),
             extra_capacity as u64
         );
     }
@@ -6002,10 +6004,11 @@ mod tests {
     }
 
     #[test]
-    fn provider_fact_debug_does_not_expose_opaque_payload() {
+    fn connector_fact_debug_does_not_expose_opaque_payload() {
         const SENTINEL: &[u8] = b"opaque-provider-payload-sentinel";
-        let need = provider_need(1, DataType::Int64, &[], None);
-        let fact = ProviderReadFact::negotiated(&need, provider_contract(&need, SENTINEL)).unwrap();
+        let need = connector_need(1, DataType::Int64, &[], None);
+        let fact =
+            ConnectorReadFact::negotiated(&need, connector_contract(&need, SENTINEL)).unwrap();
 
         let debug = format!("{fact:?}");
         assert!(!debug.contains(std::str::from_utf8(SENTINEL).unwrap()));
@@ -6013,30 +6016,27 @@ mod tests {
 
         let contract_debug = format!("{:?}", fact.contract());
         assert!(!contract_debug.contains(std::str::from_utf8(SENTINEL).unwrap()));
-        assert!(!contract_debug.contains("provider_payload_bytes"));
+        assert!(!contract_debug.contains("connector_payload_bytes"));
 
         let sentinel = std::str::from_utf8(SENTINEL).unwrap();
-        let column_need = provider_need_named(2, sentinel, DataType::Int64, &[], None);
+        let column_need = connector_need_named(2, sentinel, DataType::Int64, &[], None);
         assert!(!format!("{column_need:?}").contains(sentinel));
-        let relation_need = ProviderReadRelationNeed::Data {
+        let relation_need = ConnectorReadRelationNeed::Data {
             relation: TableIdentity::new("iceberg", "db", sentinel),
-            version: ProviderReadVersionNeed::Current,
+            version: ConnectorReadVersionNeed::Current,
         };
         assert!(!format!("{relation_need:?}").contains(sentinel));
     }
 
     #[test]
-    fn provider_contract_rejects_payload_from_another_binding() {
-        let need = provider_need(1, DataType::Int64, &[], None);
-        let mut contract = provider_contract(&need, b"private");
-        let other_provider = ConnectorProviderId::parse("paimon").unwrap();
-        let other_instance = ConnectorInstanceId::parse("warehouse").unwrap();
+    fn connector_contract_rejects_payload_from_another_binding() {
+        let need = connector_need(1, DataType::Int64, &[], None);
+        let mut contract = connector_contract(&need, b"private");
+        let other_connector = ConnectorName::parse("paimon").unwrap();
+        let other_instance = CatalogName::parse("warehouse").unwrap();
         let other_binding = ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: other_provider,
-                instance_id: other_instance.clone(),
-            },
             CatalogHandle::new(other_instance, CatalogVersion::from_bytes([4; 32])),
+            other_connector,
         );
         contract.schema[0].column.column_payload = encoded(
             &other_binding,
@@ -6044,89 +6044,91 @@ mod tests {
             b"other-private",
         );
         assert!(matches!(
-            ProviderReadFact::negotiated(&need, contract),
-            Err(CompletionProtocolError::ProviderEnvelopeMismatch { id })
+            ConnectorReadFact::negotiated(&need, contract),
+            Err(CompletionProtocolError::ConnectorEnvelopeMismatch { id })
                 if id == need.id()
         ));
     }
 
     #[test]
-    fn provider_contract_classifies_every_predicate_occurrence_once() {
-        let need = provider_need(1, DataType::Int64, &[5, 7], None);
-        let mut missing = provider_contract(&need, b"private");
-        missing.predicates = Box::from([ProviderReadPredicateFact::new(
-            ProviderPredicateOccurrenceId::new(5),
+    fn connector_contract_classifies_every_predicate_occurrence_once() {
+        let need = connector_need(1, DataType::Int64, &[5, 7], None);
+        let mut missing = connector_contract(&need, b"private");
+        missing.predicates = Box::from([ConnectorReadPredicateFact::new(
+            ConnectorPredicateOccurrenceId::new(5),
             PredicateGuaranteeKind::Exact,
         )]);
         assert!(matches!(
-            ProviderReadFact::negotiated(&need, missing),
-            Err(CompletionProtocolError::ProviderPredicateMismatch { .. })
+            ConnectorReadFact::negotiated(&need, missing),
+            Err(CompletionProtocolError::ConnectorPredicateMismatch { .. })
         ));
 
-        let mut duplicate = provider_contract(&need, b"private");
+        let mut duplicate = connector_contract(&need, b"private");
         duplicate.predicates = Box::from([
-            ProviderReadPredicateFact::new(
-                ProviderPredicateOccurrenceId::new(5),
+            ConnectorReadPredicateFact::new(
+                ConnectorPredicateOccurrenceId::new(5),
                 PredicateGuaranteeKind::Exact,
             ),
-            ProviderReadPredicateFact::new(
-                ProviderPredicateOccurrenceId::new(5),
+            ConnectorReadPredicateFact::new(
+                ConnectorPredicateOccurrenceId::new(5),
                 PredicateGuaranteeKind::PruningOnly,
             ),
         ]);
         assert!(matches!(
-            ProviderReadFact::negotiated(&need, duplicate),
-            Err(CompletionProtocolError::ProviderPredicateMismatch { .. })
+            ConnectorReadFact::negotiated(&need, duplicate),
+            Err(CompletionProtocolError::ConnectorPredicateMismatch { .. })
         ));
     }
 
     #[test]
-    fn provider_properties_reject_out_of_range_and_duplicate_ordinals() {
-        let need = provider_need(1, DataType::Int64, &[], None);
-        let mut out_of_range = provider_contract(&need, b"private");
-        out_of_range.provided_properties = ProviderReadProperties {
-            distribution: ProviderReadDistribution::Hash {
+    fn connector_properties_reject_out_of_range_and_duplicate_ordinals() {
+        let need = connector_need(1, DataType::Int64, &[], None);
+        let mut out_of_range = connector_contract(&need, b"private");
+        out_of_range.provided_properties = ProjectedReadProperties {
+            distribution: ProjectedReadDistribution::Hash {
                 keys: Box::from([1]),
                 scheme: hash_scheme(41),
             },
             ordering: Box::default(),
         };
         assert!(matches!(
-            ProviderReadFact::negotiated(&need, out_of_range),
-            Err(CompletionProtocolError::ProviderPropertyOrdinalOutOfRange {
-                ordinal: 1,
-                projection_len: 1,
-                ..
-            })
+            ConnectorReadFact::negotiated(&need, out_of_range),
+            Err(
+                CompletionProtocolError::ConnectorPropertyOrdinalOutOfRange {
+                    ordinal: 1,
+                    projection_len: 1,
+                    ..
+                }
+            )
         ));
 
-        let mut duplicate_distribution = provider_contract(&need, b"private");
-        duplicate_distribution.provided_properties = ProviderReadProperties {
-            distribution: ProviderReadDistribution::Hash {
+        let mut duplicate_distribution = connector_contract(&need, b"private");
+        duplicate_distribution.provided_properties = ProjectedReadProperties {
+            distribution: ProjectedReadDistribution::Hash {
                 keys: Box::from([0, 0]),
                 scheme: hash_scheme(42),
             },
             ordering: Box::default(),
         };
         assert!(matches!(
-            ProviderReadFact::negotiated(&need, duplicate_distribution),
-            Err(CompletionProtocolError::ProviderPropertyDuplicateOrdinal {
+            ConnectorReadFact::negotiated(&need, duplicate_distribution),
+            Err(CompletionProtocolError::ConnectorPropertyDuplicateOrdinal {
                 property: "hash distribution",
                 ordinal: 0,
                 ..
             })
         ));
 
-        let mut duplicate_ordering = provider_contract(&need, b"private");
-        duplicate_ordering.provided_properties = ProviderReadProperties {
-            distribution: ProviderReadDistribution::Unconstrained,
+        let mut duplicate_ordering = connector_contract(&need, b"private");
+        duplicate_ordering.provided_properties = ProjectedReadProperties {
+            distribution: ProjectedReadDistribution::Unconstrained,
             ordering: Box::from([
-                ProviderReadOrderingKey {
+                ProjectedReadOrderingKey {
                     request_ordinal: 0,
                     direction: SortDirection::Ascending,
                     null_ordering: NullOrdering::First,
                 },
-                ProviderReadOrderingKey {
+                ProjectedReadOrderingKey {
                     request_ordinal: 0,
                     direction: SortDirection::Descending,
                     null_ordering: NullOrdering::Last,
@@ -6134,8 +6136,8 @@ mod tests {
             ]),
         };
         assert!(matches!(
-            ProviderReadFact::negotiated(&need, duplicate_ordering),
-            Err(CompletionProtocolError::ProviderPropertyDuplicateOrdinal {
+            ConnectorReadFact::negotiated(&need, duplicate_ordering),
+            Err(CompletionProtocolError::ConnectorPropertyDuplicateOrdinal {
                 property: "ordering",
                 ordinal: 0,
                 ..

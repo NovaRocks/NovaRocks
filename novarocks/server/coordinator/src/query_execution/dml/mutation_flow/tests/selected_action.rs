@@ -19,7 +19,7 @@ use novarocks_expression_types::{BoundExprSet, ExprId, ExprKind, RootOrdinal};
 use novarocks_physical_plan::{FragmentId, NodeId, NodeKind, PhysicalPlan, ValueId, ValueOrigin};
 
 // These are compiler witnesses, not a second evaluator. Literal relations
-// replace provider reads; production SQL analysis, folding, optimization and
+// replace connector reads; production SQL analysis, folding, optimization and
 // physical completion still author every expression inspected below.
 fn compile_selected_action(
     matched_action: Option<i32>,

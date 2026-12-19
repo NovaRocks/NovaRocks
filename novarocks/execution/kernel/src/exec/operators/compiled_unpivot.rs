@@ -106,7 +106,7 @@ pub(crate) enum Producer {
     },
 }
 
-pub struct CompiledUnpivotProcessorFactory {
+pub struct UnpivotOperatorFactory {
     name: String,
     node: ProgramNodeId,
     program: Arc<LocalProgram>,
@@ -141,7 +141,7 @@ pub(crate) fn map_entries_field(data_type: &DataType) -> Option<(&FieldRef, bool
     .then_some((entries, *sorted))
 }
 
-impl CompiledUnpivotProcessorFactory {
+impl UnpivotOperatorFactory {
     pub(crate) fn try_new(
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
@@ -360,13 +360,13 @@ impl CompiledUnpivotProcessorFactory {
     }
 }
 
-impl OperatorFactory for CompiledUnpivotProcessorFactory {
+impl OperatorFactory for UnpivotOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(CompiledUnpivotProcessor {
+        Box::new(Transform::hydrating(UnpivotOperator {
             name: self.name.clone(),
             program: Arc::clone(&self.program),
             sites: self.sites.clone(),
@@ -656,7 +656,7 @@ fn statistics_row_layout(
     Ok(layout)
 }
 
-struct CompiledUnpivotProcessor {
+struct UnpivotOperator {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
@@ -1138,7 +1138,7 @@ fn build_output_typed(
     })?)
 }
 
-impl OperatorLifecycle for CompiledUnpivotProcessor {
+impl OperatorLifecycle for UnpivotOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -1190,8 +1190,8 @@ impl OperatorLifecycle for CompiledUnpivotProcessor {
         }
     }
 }
-impl InputEncodingPolicy for CompiledUnpivotProcessor {}
-impl TransformKernel for CompiledUnpivotProcessor {
+impl InputEncodingPolicy for UnpivotOperator {}
+impl TransformKernel for UnpivotOperator {
     fn apply(
         &mut self,
         _ctx: &mut DriverStep<'_>,

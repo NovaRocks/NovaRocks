@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Mandatory structural declarations for derived provider-domain conditions.
+//! Mandatory structural declarations for derived connector-domain conditions.
 //! An empty table grants no pruning authority. Exact scan-owned predicates keep
 //! their independent contract; FE semantic validation must classify every
 //! derived domain and prove implication before runtime can consume it.
@@ -59,7 +59,7 @@ impl FrozenFragmentPruning {
             .arc::<PruningDomainWitness>(count)
             .map_err(resource_error)?;
         resources
-            .tree::<(crate::NodeId, crate::ProviderReadOccurrenceId, u8), ()>(count)
+            .tree::<(crate::NodeId, crate::ConnectorReadOccurrenceId, u8), ()>(count)
             .map_err(resource_error)?;
         Ok(resources.facts())
     }

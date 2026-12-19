@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::super::declarations::PROVIDER_FIXTURE;
+use super::super::declarations::CONNECTOR_FIXTURE;
 use super::{
     CoordinatorStatementActor, require_completed_sleep, require_three_backends,
     wait_for_active_statement, wait_for_drain_observation,
@@ -77,7 +77,7 @@ impl Scenario for ManagementResponseDrain {
         crate::scenario::ScenarioDeclaration::member(file!())
             .with_workers(super::REQUIRED_BACKENDS)
             .with_fixture(ScenarioFixture::None)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
                 "coordinator and worker response-drain gates",
             ))

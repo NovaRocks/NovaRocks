@@ -100,7 +100,7 @@ pub struct IcebergDeleteFileInfo {
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct IcebergSchemaFieldDef {
-    /// Logical Variant identity frozen by the provider, never inferred from
+    /// Logical Variant identity frozen by the connector, never inferred from
     /// metadata/value-shaped Arrow children.
     pub is_variant: bool,
     pub field_id: i32,

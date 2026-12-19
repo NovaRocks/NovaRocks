@@ -116,7 +116,7 @@ fn project_metadata_hosted_original_output_matches_direct_names_slots_and_types(
     let functions = rng_subset();
     let source = positive_package(&functions, 3);
     let direct = compile_fragment(
-        providers(Arc::clone(&source)),
+        connectors(Arc::clone(&source)),
         &functions,
         options(1),
         &FixtureControl,
@@ -130,7 +130,7 @@ fn project_metadata_hosted_original_output_matches_direct_names_slots_and_types(
         body_failure: false,
     };
     let hosted = compile_fragment_with_project_metadata_host(
-        providers(source),
+        connectors(source),
         &functions,
         options(1),
         &FixtureControl,
@@ -178,7 +178,7 @@ fn project_metadata_plain_direct_source_does_not_compute_or_call_host() {
         body_failure: false,
     };
     compile_fragment_with_project_metadata_host(
-        providers(package(&functions, 2)),
+        connectors(package(&functions, 2)),
         &functions,
         options(1),
         &FixtureControl,
@@ -204,7 +204,7 @@ fn project_metadata_nominal_host_refusal_bypasses_later_compiler_footer() {
         body_failure: false,
     };
     let result = compile_fragment_with_project_metadata_host(
-        providers(positive_package(&functions, 1)),
+        connectors(positive_package(&functions, 1)),
         &functions,
         options(1),
         &control,
@@ -233,7 +233,7 @@ fn project_metadata_original_body_failure_retains_original_compiler_footer_prior
         body_failure: true,
     };
     let result = compile_fragment_with_project_metadata_host(
-        providers(positive_package(&functions, 1)),
+        connectors(positive_package(&functions, 1)),
         &functions,
         options(1),
         &control,
@@ -309,7 +309,7 @@ fn project_metadata_empty_and_wide_hosted_outputs_keep_original_direct_contract(
     for (count, case) in [(0, PackageCase::EmptyProject), (320, PackageCase::Ordinary)] {
         let source = positive_case(&functions, count, case);
         let direct = compile_fragment(
-            providers(source.clone()),
+            connectors(source.clone()),
             &functions,
             options(1),
             &FixtureControl,
@@ -317,7 +317,7 @@ fn project_metadata_empty_and_wide_hosted_outputs_keep_original_direct_contract(
         .unwrap();
         let mut host = RecordingHost::default();
         let hosted = compile_fragment_with_project_metadata_host(
-            providers(source.clone()),
+            connectors(source.clone()),
             &functions,
             options(1),
             &FixtureControl,
@@ -345,7 +345,7 @@ fn project_metadata_empty_and_wide_hosted_outputs_keep_original_direct_contract(
         };
         assert!(matches!(
             compile_fragment_with_project_metadata_host(
-                providers(source),
+                connectors(source),
                 &functions,
                 options(1),
                 &FixtureControl,
@@ -361,7 +361,7 @@ fn project_metadata_non_result_labels_keep_original_local_format_and_final_label
     let functions = rng_subset();
     let source = positive_case(&functions, 3, PackageCase::NestedProject);
     let direct = compile_fragment(
-        providers(source.clone()),
+        connectors(source.clone()),
         &functions,
         options(1),
         &FixtureControl,
@@ -369,7 +369,7 @@ fn project_metadata_non_result_labels_keep_original_local_format_and_final_label
     .unwrap();
     let mut host = RecordingHost::default();
     let hosted = compile_fragment_with_project_metadata_host(
-        providers(source),
+        connectors(source),
         &functions,
         options(1),
         &FixtureControl,
@@ -414,7 +414,7 @@ fn project_metadata_repeated_produced_value_keeps_original_pre_scope_refusal() {
     for hosted in [false, true] {
         let result = if hosted {
             compile_fragment_with_project_metadata_host(
-                providers(source.clone()),
+                connectors(source.clone()),
                 &functions,
                 options(1),
                 &FixtureControl,
@@ -422,7 +422,7 @@ fn project_metadata_repeated_produced_value_keeps_original_pre_scope_refusal() {
             )
         } else {
             compile_fragment(
-                providers(source.clone()),
+                connectors(source.clone()),
                 &functions,
                 options(1),
                 &FixtureControl,

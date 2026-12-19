@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Pure lowering of scan predicate occurrences into provider needs.
+//! Pure lowering of scan predicate occurrences into connector needs.
 //! Column identity comes from the original scan projection or declaration.
 //! Only a separate proof on the physical root can authorize its removal.
 
 mod translation;
 use super::SqlCompileError;
-use translation::{Environment, checked_intersect, resolve, translate_provider};
+use translation::{Environment, checked_intersect, resolve, translate_connector};
 pub(super) use translation::{TranslationOutcome, translate_system};
 
 use std::collections::BTreeMap;
@@ -34,45 +34,45 @@ use novarocks_connector_types::{
 };
 use novarocks_scalar_types::{CompileCheckpoints, TemporalPrecision, TemporalType};
 
-use super::completion::{ProviderPredicateOccurrenceId, ProviderReadPredicateNeed};
+use super::completion::{ConnectorPredicateOccurrenceId, ConnectorReadPredicateNeed};
 use crate::analysis::scalar_effects::ScalarEffectQuery;
 use crate::analysis::{BinOp, ExprKind, LiteralValue, TypedExpr};
 use crate::column_id::ColumnId;
 use crate::planner::payload::PlanScanNode;
 
 #[derive(Clone, Copy)]
-pub(super) struct ProviderPredicateColumn {
+pub(super) struct ConnectorPredicateColumn {
     pub(super) ordinal: u32,
     pub(super) value_type: ConnectorValueType,
 }
 
-pub(super) fn lower_provider_predicates(
+pub(super) fn lower_connector_predicates(
     scan: &PlanScanNode,
-    columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
+    columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
     row_mutation_match: bool,
     effects: &ScalarEffectQuery<'_>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<Box<[ProviderReadPredicateNeed]>, super::SqlCompileError> {
-    lower_provider_conjunction(scan, columns, row_mutation_match, false, effects, work)
+) -> Result<Box<[ConnectorReadPredicateNeed]>, super::SqlCompileError> {
+    lower_connector_conjunction(scan, columns, row_mutation_match, false, effects, work)
 }
 
-pub(super) fn lower_delete_provider_predicates(
+pub(super) fn lower_delete_connector_predicates(
     scan: &PlanScanNode,
-    columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
+    columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
     effects: &ScalarEffectQuery<'_>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<Box<[ProviderReadPredicateNeed]>, super::SqlCompileError> {
-    lower_provider_conjunction(scan, columns, false, true, effects, work)
+) -> Result<Box<[ConnectorReadPredicateNeed]>, super::SqlCompileError> {
+    lower_connector_conjunction(scan, columns, false, true, effects, work)
 }
 
-fn lower_provider_conjunction(
+fn lower_connector_conjunction(
     scan: &PlanScanNode,
-    columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
+    columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
     row_mutation_match: bool,
     delete_probe: bool,
     effects: &ScalarEffectQuery<'_>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<Box<[ProviderReadPredicateNeed]>, super::SqlCompileError> {
+) -> Result<Box<[ConnectorReadPredicateNeed]>, super::SqlCompileError> {
     let mut predicates = Vec::new();
     let mut accepted = TupleDomain::all();
     for (ordinal, predicate) in scan.predicates.iter().enumerate() {
@@ -81,7 +81,7 @@ fn lower_provider_conjunction(
             continue;
         }
         let TranslationOutcome::Translated(extracted) =
-            translate_provider(scan, columns, predicate, row_mutation_match, work)?
+            translate_connector(scan, columns, predicate, row_mutation_match, work)?
         else {
             continue;
         };
@@ -99,8 +99,8 @@ fn lower_provider_conjunction(
         // A read may only eliminate the executable root of a physical atom.
         let eligible = extracted.exact && (delete_probe || exact_atom(predicate));
         predicates.push(
-            ProviderReadPredicateNeed::new(
-                ProviderPredicateOccurrenceId::new(occurrence),
+            ConnectorReadPredicateNeed::new(
+                ConnectorPredicateOccurrenceId::new(occurrence),
                 Constraint::of_summary(extracted.summary),
             )
             .with_exact_eligibility(eligible),
@@ -144,7 +144,7 @@ fn complete_datetime_offer(
             })
         }
         _ => Err(super::SqlCompileError::Compilation(
-            "provider temporal offer bound differs from its exact SQL declaration".into(),
+            "connector temporal offer bound differs from its exact SQL declaration".into(),
         )),
     };
     let bound = |bound: &Bound| -> Result<Bound, super::SqlCompileError> {
@@ -197,10 +197,10 @@ fn exact_atom(predicate: &TypedExpr) -> bool {
 
 fn lower_column(
     scan: &PlanScanNode,
-    columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
+    columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
     expression: &TypedExpr,
     env: Environment<'_>,
-) -> Option<ProviderPredicateColumn> {
+) -> Option<ConnectorPredicateColumn> {
     let expression = unnest(expression);
     let (source, widened) = if let ExprKind::FunctionCall { binding, args, .. } = &expression.kind {
         let [source] = &args[..] else { return None };
@@ -229,7 +229,7 @@ fn lower_column(
     if output.value_type != source.value_type {
         return None;
     }
-    // Composite assignments can name a scan column, but the provider domain
+    // Composite assignments can name a scan column, but the connector domain
     // vocabulary cannot represent even an IS NULL domain over that type.
     // Keep the exact SQL predicate as an engine residual instead of emitting
     // a constraint that the RPC decoder must reject.
@@ -389,7 +389,7 @@ fn literal_source<'a>(
         return None;
     }
     // The original analyzer retains the coercion. A non-null signed integer
-    // or VARCHAR widening preserves the value in the declared provider domain
+    // or VARCHAR widening preserves the value in the declared connector domain
     // without evaluating a scalar function.
     let mut source = expression;
     while let ExprKind::Cast { expr, target, .. } = &source.kind {
@@ -495,7 +495,7 @@ fn exact_predicate_value_type(data_type: &DataType) -> Option<ConnectorValueType
         | DataType::FixedSizeList(_, _)
         | DataType::Struct(_)
         | DataType::Map(_, _) => None,
-        _ => super::completion::provider_connector_type_for_engine(data_type),
+        _ => super::completion::connector_type_for_engine(data_type),
     }
 }
 const fn reverse_comparison(op: BinOp) -> BinOp {

@@ -225,7 +225,7 @@ impl Client {
             method,
             RpcMethod::GetFinalTaskInfo
                 | RpcMethod::FetchTaskDynamicFilters
-                | RpcMethod::GetFinalParticipationInfo
+                | RpcMethod::GetFinalNodeExecutionInfo
         ) {
             return Err(ChannelAcquisitionError::fatal(
                 "method is not an observation short read",

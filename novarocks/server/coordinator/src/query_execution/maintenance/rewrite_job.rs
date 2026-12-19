@@ -29,8 +29,8 @@ use crate::query_execution::{
     logical_execution::InitialComputationReservation,
 };
 use novarocks_connector_api::connector::{
-    ConnectorRequestContext, ConnectorRewritePlanSource, ConnectorRewritePrepared,
-    ConnectorRewriteSelection, ConnectorRewriteSourceRequest, ProviderMetadataCpuPort,
+    ConnectorMetadataCpuPort, ConnectorRequestContext, ConnectorRewritePlanSource,
+    ConnectorRewritePrepared, ConnectorRewriteSelection, ConnectorRewriteSourceRequest,
     RewriteCpuPort, SharedConnectorDistributedRewrite,
 };
 use novarocks_connector_types::LakePublicationDisposition;
@@ -85,7 +85,7 @@ pub(crate) struct RewriteDomain {
     maintenance_observation: Option<crate::table_maintenance::test_controls::AuthorizedStatement>,
     rewrite: SharedConnectorDistributedRewrite,
     cpu: Arc<dyn RewriteCpuPort>,
-    binding_cpu: Arc<dyn ProviderMetadataCpuPort>,
+    binding_cpu: Arc<dyn ConnectorMetadataCpuPort>,
     io: Arc<MetadataIoAdmission>,
     wake: Arc<RewriteWake>,
     plan_source: Option<Box<dyn ConnectorRewritePlanSource>>,
@@ -100,7 +100,7 @@ pub(crate) struct RewriteDomain {
         Option<Arc<dyn novarocks_connector_api::connector::ConnectorRewriteWriteBeginSource>>,
     write_stack: Option<novarocks_catalog::ConnectorWriteStackPin>,
     seal: Option<Arc<super::rewrite_preparation::RewriteCohortCpuOriginal>>,
-    provider: Option<Arc<CoordinatorCompletionCustody>>,
+    connector: Option<Arc<CoordinatorCompletionCustody>>,
     preparation: RewritePreparationCustody,
     cohort: Option<CohortCall>,
     computation: Option<RewriteCohortComputation>,
@@ -219,7 +219,7 @@ pub(crate) fn computation_service_error(error: TerminalError) -> QueryServiceErr
         _ => service(error.message),
     }
 }
-// Only the Provider's explicit public projection may replace the neutral
+// Only the Connector's explicit public projection may replace the neutral
 // detail. Reading it invokes no foreign formatter or new failure selection.
 fn from_connector_cause(error: novarocks_connector_types::ConnectorError) -> TerminalError {
     let Some(detail) = error
@@ -620,7 +620,7 @@ impl RewriteActionState {
                         })
                         .or_else(|| {
                             source
-                                .provider
+                                .connector
                                 .as_ref()
                                 .and_then(|p| p.local_health_failure())
                         })
@@ -695,14 +695,14 @@ fn form_original_domain(
     let cpu = runtime
         .execution
         .0
-        .provider_creator_cpu()
+        .connector_creator_cpu()
         .map_err(|error| {
             trace_original_work_refusal("tm.domain.cpu_runtime", &error);
             TerminalError::from_original_cause(error)
         })?;
     let write_stack = engine
         .kernel
-        .typed_connector_control()
+        .connector_control_host()
         .acquire_exact_write_stack(rewrite.planning_pin().control_runtime_id())
         .map_err(TerminalError::from_original_cause)?;
     let (cpu, binding_cpu) = cpu
@@ -757,7 +757,7 @@ fn form_original_domain(
         begin_source: None,
         write_stack: Some(write_stack),
         seal: None,
-        provider: None,
+        connector: None,
         preparation: RewritePreparationCustody::default(),
         cohort: None,
         computation: None,
@@ -1016,13 +1016,13 @@ async fn execute_original_cohort(
         let id = session.plan().cohorts()[ordinal].cohort_id();
         let rewrite = original.rewrite.clone();
         let cpu = original.cpu.clone();
-        // Previous preparation's actual worker/forwarder and Provider already
+        // Previous preparation's actual worker/forwarder and Connector already
         // exited before its Ready was transferred. Retire those original
         // aliases before constructing their one serial successor.
         original.preparation = RewritePreparationCustody::default();
-        drop(original.provider.take());
-        original.provider = Some(CoordinatorCompletionCustody::new());
-        let provider = original.provider.as_ref().unwrap().clone();
+        drop(original.connector.take());
+        original.connector = Some(CoordinatorCompletionCustody::new());
+        let connector = original.connector.as_ref().unwrap().clone();
         let completion = engine
             .kernel
             .rewrite_runtime()
@@ -1037,7 +1037,7 @@ async fn execute_original_cohort(
             id,
             &rewrite,
             cpu.as_ref(),
-            &provider,
+            &connector,
             completion,
             capacity,
         )
@@ -1060,10 +1060,10 @@ async fn execute_original_cohort(
                             .preparation
                             .retire_transferred()
                             .map_err(TerminalError::pre_effect_failed)?;
-                        // The same Provider close completed before transfer.
+                        // The same Connector close completed before transfer.
                         // Its binding/CPU aliases cannot retain the old P into
                         // the successor's admission.
-                        drop(original.provider.take());
+                        drop(original.connector.take());
                         let call = original.cohort.as_mut().unwrap();
                         call.prepared = Some(prepared);
                         call.phase = CohortPhase::Prepared;
@@ -1147,7 +1147,7 @@ fn project_rewrite_publication(
             },
         });
     }
-    // Read the actual Provider outcome, not only a pre-effect refusal.
+    // Read the actual Connector outcome, not only a pre-effect refusal.
     let failure = match (&publication.outcome, &publication.abort_outcome) {
         (
             Some(Ok(
@@ -1181,7 +1181,7 @@ fn project_rewrite_publication(
     });
     Ok(match disposition {
         Some(LakePublicationDisposition::KnownUncommitted) => RewriteCommit::KnownUncommitted {
-            // An abort without a Provider failure is an actual local verdict.
+            // An abort without a Connector failure is an actual local verdict.
             failure: failure
                 .unwrap_or_else(|| "Rewrite original publication is known uncommitted".into()),
         },
@@ -1435,8 +1435,8 @@ async fn close_refused_cohort(
 ) -> Result<(), StatementBackendHealthFailure> {
     let mut original = source.lock().await;
     let cpu = original.cpu.clone();
-    if let Some(provider) = original.provider.clone() {
-        original.preparation.close(cpu.as_ref(), &provider).await?;
+    if let Some(connector) = original.connector.clone() {
+        original.preparation.close(cpu.as_ref(), &connector).await?;
     } else {
         std::future::poll_fn(|cx| cpu.poll_closed(cx))
             .await
@@ -1452,15 +1452,15 @@ async fn close_refused_cohort(
     }
     drop(original.computation.take());
     original.preparation = RewritePreparationCustody::default();
-    drop(original.provider.take());
+    drop(original.connector.take());
     Ok(())
 }
 
 async fn close_original(source: RewriteDomainAlias) -> Result<(), StatementBackendHealthFailure> {
     let mut original = source.lock().await;
     let cpu = original.cpu.clone();
-    if let Some(provider) = original.provider.clone() {
-        original.preparation.close(cpu.as_ref(), &provider).await?;
+    if let Some(connector) = original.connector.clone() {
+        original.preparation.close(cpu.as_ref(), &connector).await?;
     } else {
         std::future::poll_fn(|cx| cpu.poll_closed(cx))
             .await
@@ -1475,7 +1475,7 @@ async fn close_original(source: RewriteDomainAlias) -> Result<(), StatementBacke
     if let Some(plan) = original.plan_source.as_mut() {
         plan.close(cpu.as_ref())
             .await
-            .map_err(|e| health("Rewrite Provider plan close is unproven", e))?;
+            .map_err(|e| health("Rewrite Connector plan close is unproven", e))?;
     }
     if let Some(computation) = original.computation.as_mut() {
         std::future::poll_fn(|cx| computation.poll_actual_exit(cx)).await?;

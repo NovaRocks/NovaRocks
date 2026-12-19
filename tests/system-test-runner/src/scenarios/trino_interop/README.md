@@ -24,4 +24,4 @@ CLI 和 Python 取消由只读观察者按原查询 ID 核对。动作前先等�
 
 `g1a-comparison.json`、`g1b-differences.json`、`official-cli.json`、`jdbc-probe.json` 和 `view-roundtrip.json` 保存派生结论。`pages/`、`command-*/`、`resource-intents.json`、`cleanup.json` 与原客户端结果保存实际输入、行为和退出事实。
 
-协议、结果呈现和 Iceberg Provider 的维护者在相关改动及每周手工轮次复跑受影响的场景。场景通过功能声明及 Cargo runtime-inputs 记录输入和影响范围。
+协议、结果呈现和 Iceberg Connector 的维护者在相关改动及每周手工轮次复跑受影响的场景。场景通过功能声明及 Cargo runtime-inputs 记录输入和影响范围。

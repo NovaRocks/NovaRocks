@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! FE-only provider-neutral statistics contract.
+//! FE-only connector-neutral statistics contract.
 //! Design: ADR-0136 (docs/adr/ADR-0136-ordinary-aggregate-statistics-dataflow.md)
 //! Design: ADR-0080 (docs/adr/ADR-0080-statistics-evidence-four-dimension-model.md)
 
@@ -41,14 +41,14 @@ use arrow_schema::DataType;
 use bytes::Bytes;
 
 use super::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorErrorKind,
     ConnectorMetadataMaintenanceIoProfile, ConnectorMutationOperationId,
     ConnectorOriginalResultScope, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
     ConnectorRetainedPayload, ConnectorTableHandle, ConnectorTableRequest, ExternalMutationEffect,
-    ExternalMutationFinalization, ExternalMutationOutcome, ProviderBindingEpoch,
+    ExternalMutationFinalization, ExternalMutationOutcome, LocalConnectorBindingEpoch,
 };
 
-/// Provider-neutral identity of one artifact expected from ordinary execution.
+/// Connector-neutral identity of one artifact expected from ordinary execution.
 #[derive(Clone, Debug)]
 pub struct StatisticsArtifactIdentity {
     input_fields: Vec<i32>,
@@ -141,7 +141,7 @@ impl std::hash::Hash for StatisticsArtifactIdentity {
     }
 }
 
-/// One ordinary global aggregate selected by the provider for a pinned field.
+/// One ordinary global aggregate selected by the connector for a pinned field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatisticsRequiredAggregation {
     input: StatisticsScanColumn,
@@ -184,7 +184,7 @@ impl StatisticsRequiredAggregation {
 }
 
 /// Generic long-form artifact row produced after an ordinary aggregate and
-/// Unpivot. This carrier contains no provider session or catalog authority.
+/// Unpivot. This carrier contains no connector session or catalog authority.
 #[derive(Clone, Debug)]
 pub struct StatisticsArtifactDraft {
     identity: StatisticsArtifactIdentity,
@@ -369,7 +369,7 @@ impl AsRef<[u8]> for RetainedArtifactBody {
     }
 }
 
-/// Retained decomposition for provider normalization and assembly. Borrowing
+/// Retained decomposition for connector normalization and assembly. Borrowing
 /// metadata does not detach it; cloning this carrier retains the same holder.
 #[derive(Clone, Debug)]
 pub struct StatisticsArtifactParts {
@@ -410,7 +410,7 @@ pub struct StatisticsCollectionStartRequest {
     pub context: ConnectorRequestContext,
 }
 
-/// Provider planning facts separated from the FE-local publication authority.
+/// Connector planning facts separated from the FE-local publication authority.
 /// The type is intentionally not cloneable or serializable.
 pub struct StatisticsCollectionStart<S: ?Sized = dyn StatisticsCollectionSession> {
     table: ConnectorTableHandle,
@@ -576,10 +576,10 @@ fn async_collection_unsupported() -> ConnectorError {
 /// FE-local, single-use publication authority. It has no serialization or
 /// cloning surface. Both `finish` and `abort` consume the authority, so a
 /// caller must explicitly converge every session it starts rather than
-/// treating `Drop` as provider cleanup.
+/// treating `Drop` as connector cleanup.
 pub trait StatisticsCollectionSession: Send {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn operation_id(&self) -> ConnectorMutationOperationId;
     fn expectations(&self) -> &[StatisticsArtifactIdentity];
 
@@ -588,7 +588,7 @@ pub trait StatisticsCollectionSession: Send {
         artifacts: Vec<StatisticsArtifactDraft>,
     ) -> Result<ExternalMutationOutcome<StatisticsReceipt>, ConnectorError>;
 
-    /// Abandons a collection before publication and releases provider-local
+    /// Abandons a collection before publication and releases connector-local
     /// state such as an uncommitted transaction frontier.
     fn abort(self: Box<Self>) -> Result<(), ConnectorError>;
 }
@@ -596,8 +596,8 @@ pub trait StatisticsCollectionSession: Send {
 /// The supervised session exposes only borrowing operations. It cannot call
 /// the legacy consuming finish/abort API after installing a publication source.
 pub trait AsyncStatisticsCollectionSession: Send {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn operation_id(&self) -> ConnectorMutationOperationId;
     fn expectations(&self) -> &[StatisticsArtifactIdentity];
     fn io_profile(&self) -> Result<ConnectorMetadataMaintenanceIoProfile, ConnectorError> {
@@ -640,12 +640,12 @@ pub struct StatisticsReadRequest {
     /// The read as it stands after negotiation, when one has happened.
     ///
     /// Statistics for a table and statistics for a read of that table are
-    /// different numbers: once a provider has taken on a predicate, the rows it
+    /// different numbers: once a connector has taken on a predicate, the rows it
     /// will actually return are the pruned ones, and a caller reasoning about
     /// cost needs those rather than the whole table's. `None` asks about the
     /// table itself, which is all a caller can ask before any negotiation.
     ///
-    /// A provider that cannot answer for a narrowed read answers for the table;
+    /// A connector that cannot answer for a narrowed read answers for the table;
     /// that is a weaker answer, never a wrong one.
     pub narrowed_read: Option<crate::connector::read_stack::runtime::ConnectorReadTableHandle>,
     pub data_version: StatisticsDataVersion,
@@ -664,8 +664,8 @@ pub struct StatisticsSummaryReadResult {
 
 /// Read-only half of the FE-only statistics capability.
 pub trait StatisticsReader: Send + Sync {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn read_statistics(
         &self,
         request: StatisticsReadRequest,
@@ -717,7 +717,7 @@ pub trait StatisticsReader: Send + Sync {
 }
 
 /// Optional collection and publication half of a connector statistics
-/// capability. Providers without this trait remain valid readers.
+/// capability. Connectors without this trait remain valid readers.
 pub trait StatisticsCollection: Send + Sync {
     fn analyze_property_declarations(
         &self,
@@ -728,7 +728,7 @@ pub trait StatisticsCollection: Send + Sync {
         ))
     }
 
-    /// The sealed production Provider manifest's concrete original phase
+    /// The sealed production Connector manifest's concrete original phase
     /// Source. None supports no scoped phase; descriptor equality is not a
     /// factory qualification. This never registers a new executor or runner.
     fn scoped_cpu_source_type_id(&self) -> Option<std::any::TypeId> {
@@ -745,8 +745,8 @@ pub trait StatisticsCollection: Send + Sync {
     ) -> StatisticsSessionFuture<'_, AsyncStatisticsCollectionStart> {
         Box::pin(async { Err(async_collection_unsupported()) })
     }
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn begin_collection(
         &self,
         request: StatisticsCollectionStartRequest,
@@ -766,14 +766,14 @@ pub trait ConnectorStatistics: StatisticsReader {
 pub trait ConnectorStatisticsResolver: Send + Sync {
     fn acquire_current_statistics(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorStatisticsSession, ConnectorError>;
 }
 
 #[derive(Clone)]
 pub struct ConnectorStatisticsSession {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     statistics: Arc<dyn ConnectorStatistics>,
     _release: Arc<StatisticsReleaseGuard>,
 }
@@ -784,8 +784,8 @@ struct StatisticsReleaseGuard {
 
 impl ConnectorStatisticsSession {
     pub fn new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         statistics: Arc<dyn ConnectorStatistics>,
         release: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Self, ConnectorError> {
@@ -800,10 +800,10 @@ impl ConnectorStatisticsSession {
         })
     }
 
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    pub const fn incarnation(&self) -> ProviderBindingEpoch {
+    pub const fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
     /// Read property declarations from the same retained statistics generation.
@@ -857,7 +857,7 @@ impl ConnectorStatisticsSession {
         request: ConnectorTableRequest,
         original: ConnectorOriginalResultScope,
     ) -> Result<Arc<dyn StatisticsSummaryReadOriginal>, ConnectorError> {
-        if request.table.instance_id != self.descriptor.instance_id {
+        if request.table.catalog_name != self.descriptor.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "statistics summary table has a foreign lease",
@@ -920,7 +920,7 @@ impl ConnectorStatisticsSession {
             required_aggregations,
             session,
         } = start;
-        // The actual Provider's scoped schema CPU source already validated
+        // The actual Connector's scoped schema CPU source already validated
         // requirements/expectations. Only this private wrapper moves that same
         // validated collection; it never copies or rebuilds its facts.
         Ok(StatisticsCollectionStart {
@@ -1006,7 +1006,7 @@ impl ConnectorStatisticsSession {
     }
 
     fn validate_table(&self, table: &ConnectorTableHandle) -> Result<(), ConnectorError> {
-        if table.owner() != &self.descriptor.instance_id {
+        if table.owner() != &self.descriptor.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "statistics request does not match its lease instance",
@@ -1044,10 +1044,10 @@ impl AsyncStatisticsCollectionSession
     ) -> StatisticsSessionFuture<'a, StatisticsPublicationClose> {
         self.inner.close_publication_async(current)
     }
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         self.inner.descriptor()
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.inner.incarnation()
     }
     fn operation_id(&self) -> ConnectorMutationOperationId {
@@ -1061,11 +1061,11 @@ impl AsyncStatisticsCollectionSession
 impl StatisticsCollectionSession
     for GenerationPinnedStatisticsSession<dyn StatisticsCollectionSession>
 {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         self.inner.descriptor()
     }
 
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.inner.incarnation()
     }
 
@@ -1109,8 +1109,8 @@ impl Drop for StatisticsReleaseGuard {
 }
 
 pub(crate) fn validate_statistics_owner(
-    descriptor: &ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: &CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     statistics: &dyn ConnectorStatistics,
 ) -> Result<(), ConnectorError> {
     if statistics.descriptor() != descriptor || statistics.incarnation() != incarnation {
@@ -1135,18 +1135,18 @@ mod tests {
     use super::*;
 
     struct TestSession {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         operation_id: ConnectorMutationOperationId,
         expectations: Vec<StatisticsArtifactIdentity>,
     }
 
     impl StatisticsCollectionSession for TestSession {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
 
@@ -1170,10 +1170,10 @@ mod tests {
         }
     }
 
-    fn test_descriptor() -> ConnectorInstanceDescriptor {
-        ConnectorInstanceDescriptor {
-            provider_id: crate::connector::ConnectorProviderId::parse("test").unwrap(),
-            instance_id: ConnectorInstanceId::parse("test.instance").unwrap(),
+    fn test_descriptor() -> CatalogConnectorBinding {
+        CatalogConnectorBinding {
+            connector_name: crate::connector::ConnectorName::parse("test").unwrap(),
+            catalog_name: CatalogName::parse("test.instance").unwrap(),
         }
     }
 
@@ -1394,23 +1394,23 @@ mod tests {
     fn test_session(expectations: Vec<StatisticsArtifactIdentity>) -> Box<TestSession> {
         Box::new(TestSession {
             descriptor: test_descriptor(),
-            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+            incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
             operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
             expectations,
         })
     }
 
     struct WrongOperationStatistics {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
     }
 
     impl StatisticsReader for WrongOperationStatistics {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
 
@@ -1423,11 +1423,11 @@ mod tests {
     }
 
     impl StatisticsCollection for WrongOperationStatistics {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
 
@@ -1479,7 +1479,7 @@ mod tests {
         StatisticsMetricObservation::new(
             StatisticsMetricValue::F64(7.0),
             basis,
-            StatisticsMetricSource::ProviderArtifact,
+            StatisticsMetricSource::ConnectorArtifact,
             nature,
             relation,
         )
@@ -1506,7 +1506,7 @@ mod tests {
             .collect();
         let error = match StatisticsCollectionStart::try_new(
             ConnectorTableHandle::try_new(
-                test_descriptor().instance_id,
+                test_descriptor().catalog_name,
                 Bytes::from_static(b"table"),
             )
             .unwrap(),
@@ -1540,7 +1540,7 @@ mod tests {
             .map(|requirement| requirement.artifact().clone())
             .collect();
         let table = ConnectorTableHandle::try_new(
-            test_descriptor().instance_id,
+            test_descriptor().catalog_name,
             Bytes::from_static(b"table"),
         )
         .unwrap();
@@ -1572,9 +1572,9 @@ mod tests {
     #[test]
     fn lease_rejects_a_session_for_a_different_operation_before_execution() {
         let descriptor = test_descriptor();
-        let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
+        let incarnation = novarocks_connector_types::testkit::local_connector_binding_epoch();
         let table = ConnectorTableHandle::try_new(
-            descriptor.instance_id.clone(),
+            descriptor.catalog_name.clone(),
             Bytes::from_static(b"table"),
         )
         .unwrap();

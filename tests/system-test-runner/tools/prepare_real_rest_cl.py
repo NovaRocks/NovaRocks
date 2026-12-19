@@ -97,7 +97,7 @@ NORMAL = {
     "table_pattern": "cl_table_%06d", "view_pattern": "cl_view_%06d",
     "concurrency": [1, 8, 16],
 }
-ORIGINAL_SHA256 = "e279724dc4ab2ce34dfdef5f3a939ad3f0f05ed076c36c5c60a7b7d7c6c1a3d3"
+ORIGINAL_SHA256 = "e54a9026de02980e86d889747da1c9bb00b238761dd41377871921c0116035e8"
 BOUNDS = {
     "request_timeout_seconds": 30, "preflight_deadline_seconds": 300,
     "bulk_deadline_seconds": 7200, "max_response_bytes": 16777216,
@@ -1112,7 +1112,7 @@ class ParserTests(unittest.TestCase):
                        "rest_image_id": SOURCE["image_digest"]}
             owner = {key: binding[key] for key in PRIVATE_REST_KEYS}
             freeze = {"schema_version": 1, "task": "MEM-1-M07", "frozen_before_execution": True,
-                      "original_input": {"path": str(repository / "docs/testing/mem-1-m07/inputs/cl-listing-freeze-v3.json"),
+                      "original_input": {"path": str(repository / "tests/system-test-runner/fixtures/mem-1-m07/inputs/cl-listing-freeze-v3.json"),
                                          "sha256": ORIGINAL_SHA256},
                       "normal": NORMAL, "bounds": BOUNDS, "source": SOURCE,
                       "producer_sha256": sha(Path(__file__).read_bytes()), "binding": binding,

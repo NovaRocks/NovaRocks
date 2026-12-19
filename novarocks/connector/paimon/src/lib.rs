@@ -17,7 +17,7 @@
 
 //! Suspended Apache Paimon connector with preserved configuration and wire contracts.
 
-pub const PROVIDER_ID: &str = "paimon";
+pub const CONNECTOR_NAME: &str = "paimon";
 
 pub mod domain;
 pub mod options;

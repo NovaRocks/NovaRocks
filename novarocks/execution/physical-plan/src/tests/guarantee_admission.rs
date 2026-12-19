@@ -111,7 +111,7 @@ fn define_call(
 }
 
 // This explicit fixture owner declares a zero-argument, non-NULL Boolean
-// runtime call. Its occurrence facts are not a provider guarantee proof and
+// runtime call. Its occurrence facts are not a connector guarantee proof and
 // do not authenticate an installed production implementation.
 fn occurrence_effects(volatility: FunctionVolatility) -> CallEffects {
     CallEffects {
@@ -129,7 +129,7 @@ fn occurrence_effects(volatility: FunctionVolatility) -> CallEffects {
 
 // This fixture author declares the exact zero-argument call facts before
 // seal. The resulting same-use claims are real expression facts, never a
-// dedicated provider guarantee proof or an installed implementation receipt.
+// dedicated connector guarantee proof or an installed implementation receipt.
 fn install_unit(builder: &mut FragmentBuilder, node: NodeId) {
     let ports = builder.node_ports(node).unwrap();
     let mut draft = builder.take_unit_builder(node).unwrap();
@@ -358,7 +358,7 @@ fn fixture_with_guarantee_count(
 ) -> FragmentPackageInput {
     let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let binding = connector_binding();
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 33),
     };
     let mut relation = metadata_relation(&binding, column.clone());
@@ -367,7 +367,7 @@ fn fixture_with_guarantee_count(
     let source = builder
         .add_value(
             relation.schema()[0].ty.clone(),
-            ValueOrigin::ProviderField {
+            ValueOrigin::ConnectorField {
                 scan_node: scan,
                 field: column.clone(),
             },
@@ -604,9 +604,9 @@ fn fixture_with_guarantee_count(
                 columns: Box::from([source]),
             },
             kind: NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(relation),
-                provider_outputs: Box::from([(column, source)]),
+                connector_outputs: Box::from([(column, source)]),
                 residuals: residuals.into_boxed_slice(),
             },
         })
@@ -779,7 +779,7 @@ fn guarantee_intrinsic_descendants_and_pruning_residuals_require_own_proof() {
 }
 
 #[test]
-fn accepts_only_the_exact_basic_provider_call_with_its_original_column_and_constant() {
+fn accepts_only_the_exact_basic_connector_call_with_its_original_column_and_constant() {
     for (kind, residual) in [
         (PredicateGuaranteeKind::Exact, false),
         (PredicateGuaranteeKind::PruningOnly, true),
@@ -834,7 +834,7 @@ fn membership_guarantee_requires_non_null_original_constants() {
 }
 
 #[test]
-fn provider_comparison_widening_accepts_only_the_original_nonnull_literal() {
+fn connector_comparison_widening_accepts_only_the_original_nonnull_literal() {
     for (kind, residual) in [
         (PredicateGuaranteeKind::Exact, false),
         (PredicateGuaranteeKind::PruningOnly, true),

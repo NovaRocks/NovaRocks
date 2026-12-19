@@ -141,8 +141,8 @@ struct Definition {
     batch_target_bytes: usize,
 }
 
-pub(crate) struct StatisticsMaterializerFactory(Arc<Definition>);
-impl StatisticsMaterializerFactory {
+pub(crate) struct StatisticsMaterializerOperatorFactory(Arc<Definition>);
+impl StatisticsMaterializerOperatorFactory {
     #[cfg(test)]
     fn from_test_facts(
         program: Arc<novarocks_local_program::LocalProgram>,
@@ -414,12 +414,12 @@ fn statistics_fixed_capacity(schema: &ChunkSchemaRef) -> ExecutionResult<usize> 
         .ok_or_else(|| statistics_contract("statistics fixed backing overflow"))?;
     Ok(fixed_capacity)
 }
-impl OperatorFactory for StatisticsMaterializerFactory {
+impl OperatorFactory for StatisticsMaterializerOperatorFactory {
     fn name(&self) -> &str {
         NAME
     }
     fn create(&self, _: i32, _: i32) -> Box<dyn Operator> {
-        Box::new(StatisticsMaterializer {
+        Box::new(StatisticsMaterializerOperator {
             receiver: ReceiverSlot::new(StatisticsPreparation::default()),
             next: NextStep::NeedInput,
             failure: None,
@@ -438,7 +438,7 @@ impl OperatorFactory for StatisticsMaterializerFactory {
         })
     }
 }
-struct StatisticsMaterializer {
+struct StatisticsMaterializerOperator {
     receiver: ReceiverSlot<StatisticsPreparation>,
     next: NextStep,
     failure: Option<crate::runtime::task::ExecutionFailure>,
@@ -451,7 +451,7 @@ struct StatisticsMaterializer {
     cursor: usize,
     finishing: bool,
 }
-impl OperatorLifecycle for StatisticsMaterializer {
+impl OperatorLifecycle for StatisticsMaterializerOperator {
     fn creates_typed_storage(&self) -> bool {
         matches!(
             &self.definition.schema,
@@ -566,7 +566,7 @@ impl novarocks_failure_types::FailureProjection for StatisticsStepFailure {
         FailureFact::new(FailureClass::Invariant, reason.reason())
     }
 }
-impl StatisticsMaterializer {
+impl StatisticsMaterializerOperator {
     fn data_next(&self) -> NextStep {
         if self.input.is_some() || self.receiver.is_occupied() {
             NextStep::Runnable
@@ -700,7 +700,7 @@ impl StatisticsMaterializer {
         })()
     }
 }
-impl StepOperator for StatisticsMaterializer {
+impl StepOperator for StatisticsMaterializerOperator {
     fn initial_step(&self) -> NextStep {
         self.next.clone()
     }

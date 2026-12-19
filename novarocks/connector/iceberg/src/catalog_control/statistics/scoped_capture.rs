@@ -19,9 +19,9 @@
 use super::IcebergMetadataCpuOriginal;
 use crate::metadata::{IcebergMetadata, IcebergPreparedTableFacts};
 use novarocks_connector_api::connector::{
-    ConnectorMetadata, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
-    ConnectorTablePreparation, ConnectorTableRequest, ProviderMetadataCpuInput,
-    ProviderMetadataCpuPort,
+    ConnectorMetadata, ConnectorMetadataCpuInput, ConnectorMetadataCpuPort,
+    ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest, ConnectorTablePreparation,
+    ConnectorTableRequest,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::{
@@ -37,7 +37,7 @@ struct Body {
     loader: Option<Loader>,
     loader_in_foreign: bool,
     loader_exited: bool,
-    input: Option<ProviderMetadataCpuInput>,
+    input: Option<ConnectorMetadataCpuInput>,
     submit_in_foreign: bool,
     finished: Option<Result<(), ConnectorError>>,
     closed: Option<Result<(), ConnectorError>>,
@@ -46,8 +46,8 @@ struct Body {
 /// Its Source fields survive a dropped borrowed waiter and an unwinding poll.
 /// Progress still belongs to the caller's SAME retained original Future.
 pub(crate) struct MetadataCaptureOriginal {
-    provider: IcebergMetadata,
-    cpu: Arc<dyn ProviderMetadataCpuPort>,
+    connector: IcebergMetadata,
+    cpu: Arc<dyn ConnectorMetadataCpuPort>,
     binding_source: OnceLock<Arc<IcebergMetadataCpuOriginal>>,
     loaded: Mutex<Option<Result<ConnectorTablePreparation, ConnectorError>>>,
     body: Mutex<Option<Body>>,
@@ -75,19 +75,19 @@ impl Drop for Loan<'_> {
 }
 impl MetadataCaptureOriginal {
     pub(crate) fn new(
-        provider: IcebergMetadata,
+        connector: IcebergMetadata,
         request: ConnectorTableObjectCaptureRequest,
-        cpu: Arc<dyn ProviderMetadataCpuPort>,
+        cpu: Arc<dyn ConnectorMetadataCpuPort>,
     ) -> Arc<Self> {
         Arc::new_cyclic(|receiver: &std::sync::Weak<Self>| {
             let receiver = receiver.clone();
-            let loader_provider = provider.clone();
-            // One concrete Provider Future. Its output enters the stable
+            let loader_connector = connector.clone();
+            // One concrete Connector Future. Its output enters the stable
             // receiver INSIDE the normal Ready poll, before that F is dropped.
             // The weak edge only finds that receiver; it grants no authority
             // and cannot keep a Source alive after its original owners exit.
             let loader = Box::pin(async move {
-                let mut original = loader_provider.prepare_table(ConnectorTableRequest {
+                let mut original = loader_connector.prepare_table(ConnectorTableRequest {
                     table: request.table,
                     resolution: request.resolution,
                     context: request.context,
@@ -110,7 +110,7 @@ impl MetadataCaptureOriginal {
                 drop(original);
             });
             Self {
-                provider,
+                connector,
                 cpu,
                 binding_source: OnceLock::new(),
                 loaded: Mutex::new(None),
@@ -151,7 +151,7 @@ impl MetadataCaptureOriginal {
                 Poll::Pending
             }
             Poll::Ready(()) => {
-                // The Provider result and its normal F Drop were observed by
+                // The Connector result and its normal F Drop were observed by
                 // the stable loader before this wrapper itself can exit.
                 let loader = body.loader.take();
                 drop(loader);
@@ -172,16 +172,16 @@ impl MetadataCaptureOriginal {
             .take()
             .expect("one original table preparation")?;
         let facts = preparation
-            .into_facts::<IcebergPreparedTableFacts>(&self.provider.descriptor().instance_id)?;
+            .into_facts::<IcebergPreparedTableFacts>(&self.connector.descriptor().catalog_name)?;
         // SAME closed metadata-binding Source and pure algorithm, not a new
         // CPU input author. Its generation is checked by that author and port.
         let source =
-            IcebergMetadataCpuOriginal::metadata_binding(self.provider.clone(), facts, None);
+            IcebergMetadataCpuOriginal::metadata_binding(self.connector.clone(), facts, None);
         assert!(
             self.binding_source.set(Arc::clone(&source)).is_ok(),
             "one original binding phase"
         );
-        body.input = Some(ProviderMetadataCpuInput(source));
+        body.input = Some(ConnectorMetadataCpuInput(source));
         Ok(())
     }
     fn submit(&self) -> Result<(), ConnectorError> {

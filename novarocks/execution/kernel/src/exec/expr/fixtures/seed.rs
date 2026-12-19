@@ -19,14 +19,14 @@
 use super::{FixtureControl, options, package_admission};
 use crate::test_catalogue::random;
 use arrow::datatypes::DataType;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression::testkit::{
     ClaimAuthor, add_call, declare_call_controls, finish_unit, register_call_requests,
     register_constant,
 };
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::{ConstantValue, FunctionArgument, PureEngineFunctionCatalog};
-use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
+use novarocks_local_compiler::{compile_fragment, validate_fragment_connectors};
 use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
@@ -472,9 +472,9 @@ fn package_with_dictionary(
 pub(crate) fn program(mode: RandArgument, twin: bool) -> Arc<LocalProgram> {
     let functions = random();
     let source = package(&functions, mode, twin);
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
-    let validated = validate_fragment_providers(source, &providers, &FixtureControl).unwrap();
+    let validated = validate_fragment_connectors(source, &connectors, &FixtureControl).unwrap();
     Arc::new(compile_fragment(validated, &functions, options(1), &FixtureControl).unwrap())
 }

@@ -91,22 +91,22 @@ fn cte_multicast_admits_both_variant_hash_contracts() {
 }
 
 #[test]
-fn scan_occurrence_is_unique_without_splitting_provider_relation_identity() {
+fn scan_occurrence_is_unique_without_splitting_connector_relation_identity() {
     let binding = connector_binding();
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 33),
     };
     let relation = metadata_relation(&binding, column);
     let first = finish_scan_relation_at(
         relation.clone(),
         FragmentId::new(201),
-        ProviderReadOccurrenceId::new(11),
+        ConnectorReadOccurrenceId::new(11),
     )
     .unwrap();
     let second = finish_scan_relation_at(
         relation.clone(),
         FragmentId::new(202),
-        ProviderReadOccurrenceId::new(12),
+        ConnectorReadOccurrenceId::new(12),
     )
     .unwrap();
     assert_eq!(
@@ -127,20 +127,20 @@ fn scan_occurrence_is_unique_without_splitting_provider_relation_identity() {
     let duplicate_first = finish_scan_relation_at(
         relation.clone(),
         FragmentId::new(203),
-        ProviderReadOccurrenceId::new(13),
+        ConnectorReadOccurrenceId::new(13),
     )
     .unwrap();
     let duplicate_second = finish_scan_relation_at(
         relation,
         FragmentId::new(204),
-        ProviderReadOccurrenceId::new(13),
+        ConnectorReadOccurrenceId::new(13),
     )
     .unwrap();
     let mut duplicate = PlanBuilder::new(version());
     duplicate.add_fragment(duplicate_first).unwrap();
     duplicate.add_fragment(duplicate_second).unwrap();
     let error = duplicate.finish().unwrap_err().to_string();
-    assert!(error.contains("provider read occurrence 13 is already owned"));
+    assert!(error.contains("connector read occurrence 13 is already owned"));
 }
 
 fn finish_scan_predicate_contract(
@@ -149,7 +149,7 @@ fn finish_scan_predicate_contract(
     fixture_constants: &mut novarocks_physical_plan::testkit::constant_fixture::ConstantFixture,
 ) -> Result<Fragment, ValidationErrors> {
     let binding = connector_binding();
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 33),
     };
     let mut relation = metadata_relation(&binding, column.clone());
@@ -158,7 +158,7 @@ fn finish_scan_predicate_contract(
     let value = builder
         .add_value(
             ty(DataType::Int64, false),
-            ValueOrigin::ProviderField {
+            ValueOrigin::ConnectorField {
                 scan_node: scan,
                 field: column.clone(),
             },
@@ -201,9 +201,9 @@ fn finish_scan_predicate_contract(
                 columns: Box::from([value]),
             },
             kind: NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(relation),
-                provider_outputs: Box::from([(column, value)]),
+                connector_outputs: Box::from([(column, value)]),
                 residuals: std::iter::repeat_n(predicate, residual_count)
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
@@ -271,9 +271,9 @@ fn scan_predicate_contract_rejects_duplicate_guarantees_and_residuals() {
 }
 
 #[test]
-fn provider_relation_requires_distinct_table_and_view_payloads_from_the_exact_binding() {
+fn connector_relation_requires_distinct_table_and_view_payloads_from_the_exact_binding() {
     let binding = connector_binding();
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 3),
     };
 
@@ -290,7 +290,7 @@ fn provider_relation_requires_distinct_table_and_view_payloads_from_the_exact_bi
         finish_scan_relation(swapped)
             .unwrap_err()
             .to_string()
-            .contains("provider-private payload has the wrong category")
+            .contains("connector-private payload has the wrong category")
     );
 
     let mut mismatched = metadata_relation(&binding, column);
@@ -307,7 +307,7 @@ fn provider_relation_requires_distinct_table_and_view_payloads_from_the_exact_bi
         finish_scan_relation(mismatched)
             .unwrap_err()
             .to_string()
-            .contains("provider-private payload header differs from the exact relation binding")
+            .contains("connector-private payload header differs from the exact relation binding")
     );
 }
 
@@ -856,7 +856,7 @@ fn non_empty_values_require_an_exact_singleton_or_replicated_broadcast_placement
 #[test]
 fn metadata_relation_retains_its_closed_source_contract() {
     let binding = connector_binding();
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 2),
     };
     let mut relation = metadata_relation(&binding, column.clone());
@@ -874,7 +874,7 @@ fn metadata_relation_retains_its_closed_source_contract() {
         let value = builder
             .add_value(
                 ty(DataType::Int64, false),
-                ValueOrigin::ProviderField {
+                ValueOrigin::ConnectorField {
                     scan_node: node,
                     field: column.clone(),
                 },
@@ -896,9 +896,9 @@ fn metadata_relation_retains_its_closed_source_contract() {
                     columns: Box::from([value]),
                 },
                 kind: NodeKind::Scan {
-                    occurrence: ProviderReadOccurrenceId::new(0),
+                    occurrence: ConnectorReadOccurrenceId::new(0),
                     relation: Box::new(relation),
-                    provider_outputs: Box::from([(column.clone(), value)]),
+                    connector_outputs: Box::from([(column.clone(), value)]),
                     residuals: Box::default(),
                 },
             })
@@ -1927,7 +1927,7 @@ fn declared_value_type_author_rejects_invalid_carrier_parameters() {
 }
 
 #[test]
-fn declared_value_names_are_exact_and_provider_metadata_is_not_execution_semantics() {
+fn declared_value_names_are_exact_and_connector_metadata_is_not_execution_semantics() {
     use arrow_schema::Field;
     use std::{collections::HashMap, sync::Arc};
     let mut metadata = HashMap::new();

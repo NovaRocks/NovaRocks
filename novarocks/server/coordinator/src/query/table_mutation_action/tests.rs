@@ -26,7 +26,7 @@ async fn mv_create_uses_the_staged_iceberg_format_version_default() {
     {
         let planning = fixture
             .host
-            .acquire_current(&fixture.key.instance_id)
+            .acquire_current(&fixture.key.catalog_name)
             .unwrap();
         let ordinary = planning.derive_mutation_lease().unwrap();
         let declarations = ordinary.table_property_declarations().unwrap();

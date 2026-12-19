@@ -18,9 +18,9 @@
 // These tests seal actual builtin owners only. They do not claim the Server
 // catalogue or the Execution controller's guarded evaluation is complete.
 
-use crate::{FragmentCompileError, compile_fragment, validate_fragment_providers};
+use crate::{FragmentCompileError, compile_fragment, validate_fragment_connectors};
 use arrow_schema::DataType;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::{
     BoundFunction, DefinitionControl, ExprId, ExprKind, ExpressionCallClaim, RootScope, SealedUnit,
     UnitError,
@@ -417,10 +417,10 @@ pub fn compile(
     source: Arc<FragmentPackage>,
     functions: &PureEngineFunctionCatalog,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     compile_fragment(
-        validate_fragment_providers(source, &providers, &Control).unwrap(),
+        validate_fragment_connectors(source, &connectors, &Control).unwrap(),
         functions,
         crate::testkit::options(),
         &Control,

@@ -16,11 +16,11 @@
 // under the License.
 
 //! One real Node lifecycle, without manual effect dispatch, acknowledgement,
-//! Scope exit or report consumption. Only the foreign Participation I/O is symbolic.
+//! Scope exit or report consumption. Only the foreign NodeExecution I/O is symbolic.
 
 mod materialization_boundaries;
-pub(super) fn accepted_creator_retains_only_participation_custody() {
-    materialization_boundaries::accepted_creator_retains_only_participation_custody();
+pub(super) fn accepted_creator_retains_only_node_execution_custody() {
+    materialization_boundaries::accepted_creator_retains_only_node_execution_custody();
 }
 pub(super) fn blocked_materialization_keeps_control_live() {
     materialization_boundaries::blocked_materialization_keeps_control_live();
@@ -37,15 +37,15 @@ fn actual_sender_exit_wakes_the_original_node_after_hot_holder_disposal() {
 use super::*;
 use crate::control_runtime::{
     control_internal::CONTROL_INTERNAL_STORAGE,
-    node::{NodeActorIds, NodeParticipationConfig, WorkerNodeHost},
-    participation_host::TaskIoPorts,
+    node::{NodeActorIds, NodeExecutionHostConfig, WorkerNodeHost},
+    node_execution_host::TaskIoPorts,
     request_endpoint::{RequestDelivery, RequestExternalWait},
 };
 use novarocks_control_runtime::actor_turn::{Clock, PollerPool};
-use novarocks_worker_decisions::participation::{ParticipationCommand, ParticipationReplyBody};
+use novarocks_worker_decisions::node_execution::{NodeExecutionCommand, NodeExecutionReplyBody};
 
 pub(super) type HeldTaskDelivery = (
-    RequestDelivery<ParticipationReplyBody, crate::task_proposal_ingress::RequestMetadata>,
+    RequestDelivery<NodeExecutionReplyBody, crate::task_proposal_ingress::RequestMetadata>,
     RequestBinding,
 );
 use std::{mem::ManuallyDrop, num::NonZeroU64, sync::atomic::AtomicU64, time::Duration};
@@ -85,50 +85,50 @@ impl Calls {
 }
 struct Factory(Arc<Calls>);
 struct Instance {
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     calls: Arc<Calls>,
 }
-impl ParticipationHostFactory for Factory {
+impl NodeExecutionHostFactory for Factory {
     fn create_instance(
         self: Arc<Self>,
-        participation: ParticipationRef,
-        grant: crate::ParticipationInstanceGrant,
-    ) -> Result<Arc<dyn ParticipationHostInstance>, HostRejection> {
+        node_execution: NodeExecutionRef,
+        grant: crate::NodeExecutionInstanceGrant,
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
         self.0.observe_host();
         self.0.factories.fetch_add(1, Ordering::SeqCst);
         // The fixture keeps the real granted instance obligation until Drop.
         Ok(grant
             .bind_test_instance(Arc::new(Instance {
-                participation,
+                node_execution,
                 calls: self.0.clone(),
             }))
             .expect("fixture binds its exact original instance"))
     }
 }
-impl ParticipationHostInstance for Instance {
-    fn participation(&self) -> ParticipationRef {
-        self.participation
+impl NodeExecutionHostInstance for Instance {
+    fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
     fn materialize(
         &self,
         request: SharedFactsRequest<'_>,
-        _control: &dyn crate::ParticipationMaterializationControl,
+        _control: &dyn crate::NodeExecutionMaterializationControl,
     ) -> Result<(), HostRejection> {
-        if request.participation() != self.participation {
-            panic!("the real Node must transfer its original Participation source");
+        if request.node_execution() != self.node_execution {
+            panic!("the real Node must transfer its original NodeExecution source");
         }
         self.calls.observe_host();
         self.calls.materializations.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-    fn release(&self) -> FinalParticipationEvidence {
+    fn release(&self) -> FinalNodeExecutionEvidence {
         self.calls.observe_host();
         self.calls.releases.fetch_add(1, Ordering::SeqCst);
-        FinalParticipationEvidence::none()
+        FinalNodeExecutionEvidence::none()
     }
     fn advance_shared_domain(
         &self,
-        _: &novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate,
+        _: &novarocks_execution_types::task_execution::operation::NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection> {
         panic!("the cold Node scenario has no shared-domain update");
     }
@@ -144,14 +144,14 @@ pub(super) struct Scenario<T = ()> {
     pub(super) node: Arc<WorkerNodeHost>,
     pollers: PollerPool<WorkerActor>,
     sources: crate::control_runtime::establish_executors::EstablishExecutors,
-    participations: ParticipationExecutors,
+    node_executions: NodeExecutionExecutors,
     pub(super) runtime: ActorRuntime<WorkerActor>,
     pub(super) ledger: RuntimeLedger,
     clock: Arc<ScenarioClock>,
     calls: Arc<Calls>,
     task_resources: Option<T>,
     pub(super) diagnostic_task:
-        Mutex<Option<(ParticipationRef, novarocks_execution_types::TaskIdentity)>>,
+        Mutex<Option<(NodeExecutionRef, novarocks_execution_types::TaskIdentity)>>,
 }
 impl<T: Send + 'static> Scenario<T> {
     pub(super) fn advance_to_client_timeout(&self) {
@@ -167,26 +167,29 @@ impl<T: Send + 'static> Scenario<T> {
         self.runtime.notify_pollers();
     }
 
-    pub(super) fn task_control(&self, participation: ParticipationRef) -> crate::WorkerTaskControl {
+    pub(super) fn task_control(
+        &self,
+        node_execution: NodeExecutionRef,
+    ) -> crate::WorkerTaskControl {
         crate::WorkerTaskControl::from_node(
             self.node.clone(),
             self.clock.clone(),
-            participation.worker_process_id(),
+            node_execution.worker_process_id(),
         )
     }
     fn fail<O: Send + 'static>(self, stage: &str, original: O) -> ! {
         let task = *self.diagnostic_task.lock().unwrap();
-        if let Some((participation, task)) = task {
-            self.node.print_neutral_task_inventory(participation, task);
+        if let Some((node_execution, task)) = task {
+            self.node.print_neutral_task_inventory(node_execution, task);
         }
         eprintln!(
-            "Node scenario failure at {stage}; clock={:?}; Root={:?}; Participation={:?}; Requests={}; ParticipationRoles={:?}; RootRoles={:?}",
+            "Node scenario failure at {stage}; clock={:?}; Root={:?}; NodeExecution={:?}; Requests={}; NodeExecutionRoles={:?}; RootRoles={:?}",
             self.clock.now(),
             self.runtime.snapshot(actor()),
-            self.runtime.snapshot(participation_actor()),
+            self.runtime.snapshot(node_execution_actor()),
             self.node.registered_requests_for_test() as u64,
             self.runtime
-                .snapshot(participation_actor())
+                .snapshot(node_execution_actor())
                 .map(|snapshot| snapshot.standing_inputs),
             self.runtime
                 .snapshot(actor())
@@ -257,7 +260,7 @@ fn start_scenario<T: Send + 'static>(
     start_task_ports: impl FnOnce(
         &mut ProcessControlOwner,
     ) -> Result<(TaskIoPorts, T), Box<dyn std::any::Any + Send>>,
-    make_factory: impl FnOnce(Arc<Calls>) -> Arc<dyn ParticipationHostFactory>,
+    make_factory: impl FnOnce(Arc<Calls>) -> Arc<dyn NodeExecutionHostFactory>,
 ) -> StartedScenario<T> {
     let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
         ordinary_running: 1,
@@ -266,7 +269,7 @@ fn start_scenario<T: Send + 'static>(
         root_read_holders: 1,
     })
     .unwrap();
-    // Empty-Participation scenarios still compose the same production execution
+    // Empty-NodeExecution scenarios still compose the same production execution
     // observer. Declare its actual four-dimension limits from the existing
     // compiled-host fixture; missing dimensions mean unavailable, never zero.
     // This grants no Task/Work, and already configured Task geometry stays exact.
@@ -287,7 +290,7 @@ fn start_scenario<T: Send + 'static>(
     let additional = ESTABLISH_REQUEST_STORAGE
         .checked_sub(CONTROL_REQUEST_STORAGE)
         .unwrap()
-        .checked_add(PARTICIPATION_BOOTSTRAP_STORAGE)
+        .checked_add(NODE_EXECUTION_BOOTSTRAP_STORAGE)
         .unwrap()
         .checked_add(BRIDGE_STORAGE.checked_mul(2).unwrap())
         .unwrap()
@@ -300,7 +303,7 @@ fn start_scenario<T: Send + 'static>(
     let storage = AdmissionStorage {
         loading: policy.loading.resources().unwrap(),
         accepted: policy.accepted.resources().unwrap(),
-        participation: PARTICIPATION_BOOTSTRAP_STORAGE.resources().unwrap(),
+        node_execution: NODE_EXECUTION_BOOTSTRAP_STORAGE.resources().unwrap(),
     };
     // Fixture supplies only the original Root/bootstrap geometry. No Fixture
     // method polls, dispatches, publishes or tears down after this point.
@@ -317,26 +320,26 @@ fn start_scenario<T: Send + 'static>(
         Ok(owner) => owner,
         Err(original) => retain_failure("source pool startup", (f, raw, original)),
     };
-    let participations = match start_original_participation_executors(&mut f) {
+    let node_executions = match start_original_node_execution_executors(&mut f) {
         Ok(owner) => owner,
-        Err(original) => retain_failure("Participation pool startup", (f, raw, sources, original)),
+        Err(original) => retain_failure("NodeExecution pool startup", (f, raw, sources, original)),
     };
     let source_handles = match sources.handles() {
         Some(handles) => handles,
-        None => retain_failure("source pool handles", (f, raw, sources, participations)),
+        None => retain_failure("source pool handles", (f, raw, sources, node_executions)),
     };
-    let participation_handles = match participations.handles() {
+    let node_execution_handles = match node_executions.handles() {
         Some(handles) => handles,
         None => retain_failure(
-            "Participation pool handles",
-            (f, raw, sources, participations),
+            "NodeExecution pool handles",
+            (f, raw, sources, node_executions),
         ),
     };
     let (task_ports, task_resources) = match start_task_ports(&mut f.root) {
         Ok(originals) => originals,
         Err(original) => retain_failure(
             "Task physical startup",
-            (f, raw, sources, participations, original),
+            (f, raw, sources, node_executions, original),
         ),
     };
     let Fixture {
@@ -345,13 +348,13 @@ fn start_scenario<T: Send + 'static>(
         runtime,
         ledger,
 
-        participation,
+        node_execution,
         requests,
     } = f;
     if !requests.is_empty() {
         retain_failure(
             "bootstrap unexpectedly contains RPCs",
-            (root, raw, sources, participations, requests),
+            (root, raw, sources, node_executions, requests),
         );
     }
     let calls = Arc::new(Calls::default());
@@ -359,12 +362,12 @@ fn start_scenario<T: Send + 'static>(
     let info_max_age = Duration::from_secs(60);
     let node = match WorkerNodeHost::from_started(
         root,
-        participation_handles,
+        node_execution_handles,
         task_ports,
         source_handles,
         make_factory(calls.clone()),
-        NodeParticipationConfig {
-            core: ParticipationConfig {
+        NodeExecutionHostConfig {
+            core: NodeExecutionConfig {
                 client_timeout: std::time::Duration::from_secs(30),
                 info_max_age,
                 metric_publish_interval: Duration::from_millis(100),
@@ -379,21 +382,28 @@ fn start_scenario<T: Send + 'static>(
         Ok(node) => Arc::new(node),
         Err(original) => retain_failure(
             "Node composition",
-            (raw, sources, participations, task_resources, original),
+            (raw, sources, node_executions, task_resources, original),
         ),
     };
     let pollers = match node.start_pollers(workers) {
         Ok(pool) => pool,
         Err(original) => retain_failure(
             "Common poller startup",
-            (node, raw, sources, participations, task_resources, original),
+            (
+                node,
+                raw,
+                sources,
+                node_executions,
+                task_resources,
+                original,
+            ),
         ),
     };
     let scene = Scenario {
         node,
         pollers,
         sources,
-        participations,
+        node_executions,
         runtime,
         ledger,
         clock,
@@ -406,16 +416,16 @@ fn start_scenario<T: Send + 'static>(
         raw,
         getters,
         source_drops,
-        participation,
+        node_execution,
     }
 }
 
 struct StartedScenario<T> {
     scene: Scenario<T>,
-    raw: ParticipationCreationHeader,
+    raw: NodeExecutionCreationHeader,
     getters: Arc<AtomicUsize>,
     source_drops: Arc<AtomicUsize>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
 }
 
 pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
@@ -427,7 +437,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     ) -> Result<(TaskIoPorts, T), Box<dyn std::any::Any + Send>>,
     exercise_task: impl FnOnce(
         &Scenario<T>,
-        ParticipationRef,
+        NodeExecutionRef,
         &mut T,
     ) -> Result<Option<HeldTaskDelivery>, Box<dyn std::any::Any + Send>>,
     shutdown_task_ports: impl FnOnce(T) -> Result<(), Box<dyn std::any::Any + Send>>,
@@ -449,7 +459,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
         raw,
         getters,
         source_drops,
-        participation,
+        node_execution,
     } = start_scenario(workers, 2, task_geometry, start_task_ports, |calls| {
         Arc::new(Factory(calls))
     });
@@ -470,9 +480,9 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     };
     if !matches!(
         delivery.body(),
-        DirectoryDecision::Reply(ControlReplyBody::Participation(ack))
+        DirectoryDecision::Reply(ControlReplyBody::NodeExecution(ack))
             if ack.outcome == OperationOutcome::Accepted
-                && ack.receipt.participation() == participation
+                && ack.receipt.node_execution() == node_execution
 
     ) || delivery.request() != establish.request()
     {
@@ -483,8 +493,8 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     if !wait_until(|| {
         scene
             .node
-            .route(participation)
-            .is_some_and(|route| route.read().state == ParticipationState::Active)
+            .route(node_execution)
+            .is_some_and(|route| route.read().state == NodeExecutionState::Active)
     }) {
         scene.fail("actual Active route publication timeout", ());
     }
@@ -495,7 +505,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
         .task_resources
         .take()
         .expect("same original Task pools");
-    let held_task_delivery = match exercise_task(&scene, participation, &mut task_resources) {
+    let held_task_delivery = match exercise_task(&scene, node_execution, &mut task_resources) {
         Ok(original) => original,
         Err(original) => scene.fail("actual Task lifecycle", (task_resources, original)),
     };
@@ -518,18 +528,18 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
                 assert_eq!(activity.waiting_deadlines(), 0);
                 assert_eq!(
                     activity.detached_count(
-                        novarocks_execution::runtime::termination::WorkKind::Participation
+                        novarocks_execution::runtime::termination::WorkKind::NodeExecution
                     ),
                     0
                 );
             }
             let release_operation = operation_number(14);
-            let mut release = match scene.node.submit_participation(
-                participation,
+            let mut release = match scene.node.submit_node_execution(
+                node_execution,
                 ActorId::new(3).unwrap(),
                 release_operation,
                 deadline,
-                ParticipationCommand::Release,
+                NodeExecutionCommand::Release,
             ) {
                 Ok(handle) => handle,
                 Err(original) => scene.fail("Release submission", original),
@@ -541,7 +551,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
                 scene.fail("Release original request identity", (delivery, release));
             }
             match delivery.body() {
-                ParticipationReplyBody::Release {
+                NodeExecutionReplyBody::Release {
                     release: novarocks_execution_types::ReleaseOutcome::Released,
                     ..
                 } => (),
@@ -558,18 +568,18 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
         }
         NodeClose::Abort | NodeClose::AbortWithAbandonedCause => {
             // An unread Root cannot be released as if it were acknowledged.
-            // The client explicitly cancels this Participation through its real RPC.
+            // The client explicitly cancels this NodeExecution through its real RPC.
             let cause = if matches!(close, NodeClose::AbortWithAbandonedCause) {
                 novarocks_execution_types::AbortCause::Abandoned
             } else {
                 novarocks_execution_types::AbortCause::QueryFailed
             };
-            let mut abort = match scene.node.submit_participation(
-                participation,
+            let mut abort = match scene.node.submit_node_execution(
+                node_execution,
                 ActorId::new(3).unwrap(),
                 operation_number(15),
                 deadline,
-                ParticipationCommand::Abort { cause },
+                NodeExecutionCommand::Abort { cause },
             ) {
                 Ok(handle) => handle,
                 Err(original) => scene.fail("Abort submission", original),
@@ -579,7 +589,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
             };
             if !matches!(
                 delivery.body(),
-                ParticipationReplyBody::Participation(ack) if ack.outcome == OperationOutcome::Accepted
+                NodeExecutionReplyBody::NodeExecution(ack) if ack.outcome == OperationOutcome::Accepted
             ) || delivery.request() != abort.request()
             {
                 eprintln!("actual Abort refusal: {:?}", delivery.body());
@@ -604,8 +614,8 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     if !wait_until(|| {
         scene
             .node
-            .route(participation)
-            .is_some_and(|route| route.read().state == ParticipationState::TerminalRetained)
+            .route(node_execution)
+            .is_some_and(|route| route.read().state == NodeExecutionState::TerminalRetained)
     }) {
         scene.fail("actual retained route publication timeout", ());
     }
@@ -630,10 +640,10 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
         if !wait_until(|| {
             scene
                 .node
-                .original_task_request_for_test(participation, request.author)
+                .original_task_request_for_test(node_execution, request.author)
                 .is_some_and(|(actual, task, attached, scope_present)| {
                     actual == request
-                        && Some((participation, task)) == *scene.diagnostic_task.lock().unwrap()
+                        && Some((node_execution, task)) == *scene.diagnostic_task.lock().unwrap()
                         && !attached
                         && !scope_present
                 })
@@ -654,7 +664,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
                     })
         }) {
             scene.fail(
-                "same held Task R outlives actual Task/Participation execution custody",
+                "same held Task R outlives actual Task/NodeExecution execution custody",
                 (delivery, request),
             );
         }
@@ -665,7 +675,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
         // A later try-lock miss supplies no different lifecycle fact.
         let held_snapshot = held_snapshot.expect("the same retained R inventory is observable");
         assert!(
-            held_snapshot.participations_with_execution_custody >= 1,
+            held_snapshot.node_executions_with_execution_custody >= 1,
             "this diagnostic inventory still counts the actual live R"
         );
         eprintln!(
@@ -678,12 +688,12 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
                     .node
                     .try_execution_quiescence_snapshot()
                     .is_some_and(|snapshot| {
-                        snapshot.participations_with_execution_custody == 0
+                        snapshot.node_executions_with_execution_custody == 0
                             && snapshot.requests == 0
                     })
                 && scene
                     .node
-                    .original_task_request_for_test(participation, request.author)
+                    .original_task_request_for_test(node_execution, request.author)
                     .is_none()
         }) {
             scene.fail(
@@ -699,7 +709,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
         0
     );
     assert_eq!(
-        activity.detached_count(novarocks_execution::runtime::termination::WorkKind::Participation),
+        activity.detached_count(novarocks_execution::runtime::termination::WorkKind::NodeExecution),
         0
     );
     // Production captured retired_at while the deterministic clock held the
@@ -715,7 +725,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     scene.clock.0.store(expiry, Ordering::SeqCst);
     scene.runtime.notify_pollers();
     if !wait_until(|| {
-        scene.node.route(participation).is_none()
+        scene.node.route(node_execution).is_none()
             && scene.node.registered_requests_for_test() as u64 == 0
     }) {
         scene.fail("H/child/parent actual retirement timeout", ());
@@ -768,7 +778,7 @@ fn finish_scene<T: Send + 'static>(
         node,
         pollers,
         sources,
-        participations,
+        node_executions,
         runtime,
         ledger,
         task_resources,
@@ -782,16 +792,16 @@ fn finish_scene<T: Send + 'static>(
                 node,
                 original,
                 sources,
-                participations,
+                node_executions,
                 runtime,
                 ledger,
                 task_resources,
             ),
         );
     }
-    if let Err(original) = participations.shutdown() {
+    if let Err(original) = node_executions.shutdown() {
         retain_failure(
-            "Participation physical joins",
+            "NodeExecution physical joins",
             (node, original, sources, runtime, ledger, task_resources),
         );
     }
@@ -814,7 +824,7 @@ fn finish_scene<T: Send + 'static>(
     );
 }
 
-// An empty Participation still requires the actual execution-host close boundary.
+// An empty NodeExecution still requires the actual execution-host close boundary.
 // Reuse the existing compiled host and joined pools; no Task is submitted.
 type ColdNotificationPool = super::node_task_flow::TaskResources;
 fn start_cold_notifications(
@@ -829,7 +839,7 @@ fn shutdown_cold_notifications(
 }
 
 #[test]
-fn real_node_participation_lifecycle_runs_on_one_and_two_common_pollers() {
+fn real_node_execution_lifecycle_runs_on_one_and_two_common_pollers() {
     for workers in [1, 2] {
         run_node_lifecycle_with_task(
             workers,

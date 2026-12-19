@@ -17,7 +17,7 @@
 
 //! Coordinator-owned execution adapter for current-process ANALYZE attempts.
 //!
-//! Core owns the provider-neutral statistics program and its one-shot
+//! Core owns the connector-neutral statistics program and its one-shot
 //! prepare/finish boundary.  This adapter owns the only mapping step:
 //! it encodes the sealed prepared view before returning the resulting request
 //! to the carrier-neutral query-execution service.
@@ -188,7 +188,7 @@ struct SessionSlot {
     close: Option<StatisticsPublicationClose>,
     close_failure: Option<novarocks_connector_types::ConnectorError>,
     binding_failure: Option<StatisticsApplicationError>,
-    provider_failure: Option<novarocks_connector_types::ConnectorError>,
+    connector_failure: Option<novarocks_connector_types::ConnectorError>,
 }
 #[derive(Default)]
 struct PlanSlot {
@@ -238,7 +238,7 @@ struct StatisticsState {
     wake: Arc<StatisticsWake>,
     session: Arc<tokio::sync::Mutex<SessionSlot>>,
     plan: Arc<tokio::sync::Mutex<PlanSlot>>,
-    provider: Arc<CoordinatorCompletionCustody>,
+    connector: Arc<CoordinatorCompletionCustody>,
     phase: ActionPhase,
     pending: Option<PhaseFuture>,
     close: Option<CloseFuture>,
@@ -422,7 +422,7 @@ impl StatisticsState {
                         .map_err(service_error)?;
                     self.pending = Some(Box::pin(prepare_plan(
                         self.plan.clone(),
-                        self.provider.clone(),
+                        self.connector.clone(),
                         self.ports.clone(),
                         execution,
                         context,
@@ -552,7 +552,7 @@ impl StatisticsState {
             self.close = Some(Box::pin(close_session(
                 self.session.clone(),
                 self.plan.clone(),
-                self.provider.clone(),
+                self.connector.clone(),
                 self.context.clone(),
                 self.cpu.clone(),
             )));
@@ -696,7 +696,7 @@ impl CoordinatorStatisticsAttemptExecutor {
             compile_control,
             error,
         );
-        // Reuse the already captured bounded local detail. No second Provider
+        // Reuse the already captured bounded local detail. No second Connector
         // formatting or source traversal is performed for logging.
         tracing::debug!(
             fact = ?observation.fact(),
@@ -821,7 +821,7 @@ async fn begin_session(
         Ok(start) => start,
         Err(error) => {
             let projected = failure(&error);
-            original.provider_failure = Some(error);
+            original.connector_failure = Some(error);
             return Err(projected);
         }
     };
@@ -841,7 +841,7 @@ async fn begin_session(
 }
 async fn prepare_plan(
     slot: Arc<tokio::sync::Mutex<PlanSlot>>,
-    provider: Arc<CoordinatorCompletionCustody>,
+    connector: Arc<CoordinatorCompletionCustody>,
     ports: StatisticsAttemptExecutorPorts,
     execution: QueryExecutionContext,
     context: ConnectorRequestContext,
@@ -874,7 +874,7 @@ async fn prepare_plan(
         program,
         planning,
         &stage,
-        &provider,
+        &connector,
         StatisticsPreparationCells {
             custody,
             job,
@@ -903,12 +903,12 @@ async fn publish_session(
         session,
         artifacts,
         publication,
-        provider_failure,
+        connector_failure,
         ..
     } = &mut *original;
     if let Err(error) = context.check_active() {
         let projected = failure(&error);
-        *provider_failure = Some(error);
+        *connector_failure = Some(error);
         return Err(projected);
     }
     let session = session
@@ -916,20 +916,20 @@ async fn publish_session(
         .ok_or_else(|| failure("statistics publication has no original session"))?;
     if let Err(error) = session.prepare_publication_async(artifacts).await {
         let projected = failure(&error);
-        *provider_failure = Some(error);
+        *connector_failure = Some(error);
         return Err(projected);
     }
     check_original_supervision(&supervision)?;
     if let Err(error) = context.check_active() {
         let projected = failure(&error);
-        *provider_failure = Some(error);
+        *connector_failure = Some(error);
         return Err(projected);
     }
     match session.finish_publication_async().await {
         Ok(ready) => *publication = Some(ready),
         Err(error) => {
             let projected = failure(&error);
-            *provider_failure = Some(error);
+            *connector_failure = Some(error);
             return Err(projected);
         }
     }
@@ -953,7 +953,7 @@ fn check_original_supervision(
 async fn close_session(
     slot: Arc<tokio::sync::Mutex<SessionSlot>>,
     plan: Arc<tokio::sync::Mutex<PlanSlot>>,
-    provider: Arc<CoordinatorCompletionCustody>,
+    connector: Arc<CoordinatorCompletionCustody>,
     context: ConnectorRequestContext,
     cpu: Arc<dyn StatisticsCpuPort>,
 ) -> Result<(), StatementBackendHealthFailure> {
@@ -979,9 +979,9 @@ async fn close_session(
                 .await
                 .map_err(|e| health("statistics plan CPU close failed", e))?;
         }
-        custody.close(&provider).await?;
+        custody.close(&connector).await?;
     }
-    provider.close().await?;
+    connector.close().await?;
     Ok(())
 }
 

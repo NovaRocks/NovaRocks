@@ -30,7 +30,7 @@
 use std::sync::Arc;
 
 use novarocks_connector_api::connector::read_stack::adapter::{
-    ProviderPreparationStart, ProviderPreparedPageSource,
+    TypedConnectorPreparationStart, TypedConnectorPreparedPageSource,
 };
 use novarocks_connector_api::connector::read_stack::{
     ConnectorPreparationControl, ConnectorPreparationProgress, ConnectorSession, ConnectorTurn,
@@ -433,9 +433,9 @@ impl IcebergPreparedPageSource {
     }
 }
 
-impl<P> ProviderPreparedPageSource<P> for IcebergPreparedPageSource
+impl<P> TypedConnectorPreparedPageSource<P> for IcebergPreparedPageSource
 where
-    P: novarocks_connector_api::connector::read_stack::adapter::ProviderReadRuntime<
+    P: novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadRuntime<
             Table = IcebergRuntimeRelation,
             Execution = IcebergReadExecution,
             Column = IcebergColumnHandle,
@@ -597,10 +597,10 @@ impl IcebergPageSourceProvider {
     }
 }
 
-impl<P> novarocks_connector_api::connector::read_stack::adapter::ProviderReadPageSourceProvider<P>
+impl<P> novarocks_connector_api::connector::read_stack::adapter::TypedConnectorPageSourceProvider<P>
     for IcebergPageSourceProvider
 where
-    P: novarocks_connector_api::connector::read_stack::adapter::ProviderReadRuntime<
+    P: novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadRuntime<
             Table = IcebergRuntimeRelation,
             Execution = IcebergReadExecution,
             Column = IcebergColumnHandle,
@@ -619,16 +619,16 @@ where
             IcebergColumnHandle,
         >],
         _dynamic_filter: &Arc<dyn DynamicFilter<IcebergColumnHandle>>,
-    ) -> Result<ProviderPreparationStart<P>, ConnectorError> {
+    ) -> Result<TypedConnectorPreparationStart<P>, ConnectorError> {
         let execution =
             execution.ok_or_else(|| invalid("Iceberg read has no frozen execution settings"))?;
         let settings = self.reader_settings(table, execution)?;
         let (IcebergRuntimeRelation::Table(table), IcebergReadSplit::Data(split)) = (table, split)
         else {
-            return Ok(ProviderPreparationStart::Unsupported);
+            return Ok(TypedConnectorPreparationStart::Unsupported);
         };
         if split.file_format() != super::split::IcebergFileFormat::Parquet {
-            return Ok(ProviderPreparationStart::Unsupported);
+            return Ok(TypedConnectorPreparationStart::Unsupported);
         }
         let table = table.clone();
         let split = split.clone();
@@ -639,9 +639,9 @@ where
         let binding = self.access_binding.clone();
         let footers = Arc::clone(&self.footers);
         if self.context.range.is_none() {
-            return Ok(ProviderPreparationStart::Unsupported);
+            return Ok(TypedConnectorPreparationStart::Unsupported);
         }
-        Ok(ProviderPreparationStart::Prepared(Box::new(
+        Ok(TypedConnectorPreparationStart::Prepared(Box::new(
             IcebergPreparedPageSource {
                 table,
                 split,

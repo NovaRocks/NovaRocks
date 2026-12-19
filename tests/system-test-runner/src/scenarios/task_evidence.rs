@@ -30,11 +30,11 @@ use novarocks_cluster_harness::{QueryLifecycleStructuredSnapshot, TestClusterOwn
 use crate::scenario::ScenarioContext;
 
 /// A backend accepted the original creation header.
-pub const PARTICIPATION_HEADER_APPLIED: &str =
-    novarocks_observation_markers::PARTICIPATION_HEADER_APPLIED;
+pub const NODE_EXECUTION_HEADER_APPLIED: &str =
+    novarocks_observation_markers::NODE_EXECUTION_HEADER_APPLIED;
 
 /// A backend closed admission on Release. Physical cleanup can still be running.
-pub const RELEASE_APPLIED: &str = novarocks_observation_markers::PARTICIPATION_RELEASE_APPLIED;
+pub const RELEASE_APPLIED: &str = novarocks_observation_markers::NODE_EXECUTION_RELEASE_APPLIED;
 
 /// Backend markers are written by an asynchronous log pump, so a marker the
 /// coordinator has already accounted for can be a few milliseconds behind the
@@ -44,7 +44,7 @@ const MARKER_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// Which backends' own logs carry `marker` for exactly this execution.
 ///
 /// The execution identity is matched with a trailing space because every
-/// participation-scoped marker prints further `key=value` words after it: without the
+/// node-execution-scoped marker prints further `key=value` words after it: without the
 /// separator, attempt 1 of a query would also match attempt 11 of the same
 /// query.
 ///
@@ -81,10 +81,10 @@ pub fn backends_with_marker(
 ///
 /// # Why no expected backend count
 ///
-/// A participation exists only where the scheduler placed a task, so the
+/// A node execution exists only where the scheduler placed a task, so the
 /// number of participating backends is a property of the plan and of the
 /// splits, never of the cluster size. Measured on a real 1FE+3BE run, 285 of
-/// 1289 executions established exactly one participation and every one of those had
+/// 1289 executions established exactly one node execution and every one of those had
 /// no split assignment at all -- which is precisely the shape of the constant
 /// queries these scenarios issue. An assertion pinned at "all three backends"
 /// would therefore be asserting the scheduler's current choice. Scenarios that
@@ -116,8 +116,8 @@ pub fn assert_query_completed_across_boundary(
     );
 
     ensure!(
-        snapshot.worker_participations_converged,
-        "{subject} attempt {execution_id} did not report closure of every participation"
+        snapshot.worker_node_executions_converged,
+        "{subject} attempt {execution_id} did not report closure of every node execution"
     );
 
     loop {
@@ -127,7 +127,7 @@ pub fn assert_query_completed_across_boundary(
             &execution_id,
         )?;
         let established =
-            backends_with_marker(context, PARTICIPATION_HEADER_APPLIED, &execution_id)?;
+            backends_with_marker(context, NODE_EXECUTION_HEADER_APPLIED, &execution_id)?;
         let released = backends_with_marker(context, RELEASE_APPLIED, &execution_id)?;
         if !admitted.is_empty() && admitted == established && released == established {
             return Ok(established);

@@ -69,7 +69,7 @@ pub struct ConnectorMvInventoryTablePage {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorMvStorageReferenceSearch {
     Referenced {
-        /// Exact provider components, including namespaces SQL cannot address.
+        /// Exact connector components, including namespaces SQL cannot address.
         namespace: Arc<[Arc<str>]>,
         view: Arc<str>,
         version: ConnectorIcebergViewVersion,
@@ -118,7 +118,7 @@ pub struct ConnectorIcebergViewVersion {
 pub struct ConnectorViewMetadataValue {
     pub identity: ConnectorViewIdentity,
     pub definition: ConnectorViewDefinition,
-    /// Immutable provider identity for the same observed definition/schema.
+    /// Immutable connector identity for the same observed definition/schema.
     pub version: Arc<str>,
     pub iceberg_version: Option<ConnectorIcebergViewVersion>,
     pub comment: Option<Arc<str>>,

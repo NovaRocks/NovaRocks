@@ -17,8 +17,8 @@
 
 use arrow_schema::{DataType, Field};
 use novarocks_connector_api::{
-    ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-    PureProviderProgramDefinition,
+    ConnectorWriteRecipeCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+    PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::*;
 use novarocks_expression_types::{
@@ -57,17 +57,14 @@ pub fn ty(data_type: DataType, nullable: bool) -> ValueType {
 }
 
 pub fn binding() -> ConnectorWriteBinding {
-    let instance = ConnectorInstanceId::parse("lake").unwrap();
+    let selected_catalog_name = CatalogName::parse("lake").unwrap();
     ConnectorWriteBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("alpha").unwrap(),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        ConnectorName::parse("alpha").unwrap(),
     )
 }
 
-/// Provider source fields keep their attributes on the write recipe. Its
+/// Connector source fields keep their attributes on the write recipe. Its
 /// separately authored execution bindings determine the static projection.
 pub fn target_fields() -> Vec<Field> {
     vec![
@@ -92,7 +89,7 @@ pub fn draft_with_types(declared: [FunctionValueType; 2]) -> ConnectorWriteRecip
     let binding = binding();
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             ConnectorCodecCategory::WriteHandle,
         ),
@@ -375,7 +372,7 @@ pub fn fixture_with_types(
                 .add_value(
                     binding
                         .execution_type()
-                        .expect("provider complete target declaration")
+                        .expect("connector complete target declaration")
                         .clone(),
                     novarocks_physical_plan::ValueOrigin::WriterDerived {
                         writer_node: writer,
@@ -388,7 +385,7 @@ pub fn fixture_with_types(
             input: *value,
             ty: binding
                 .execution_type()
-                .expect("provider complete target declaration")
+                .expect("connector complete target declaration")
                 .clone(),
             hidden: false,
         })
@@ -687,21 +684,21 @@ impl ConnectorWriteRecipeCompiler for Port {
         &self,
         draft: &ConnectorWriteRecipeDraft,
         _: &dyn PureCompileControl,
-    ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<ConnectorError>> {
         Ok(draft.clone())
     }
 }
 
-pub fn providers() -> PureProviderProgramCatalog<ConnectorError> {
-    let provider = ConnectorProviderId::parse("alpha").unwrap();
-    PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+pub fn connectors() -> PureConnectorProgramCatalog<ConnectorError> {
+    let connector = ConnectorName::parse("alpha").unwrap();
+    PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             false,
             true,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             None,
             Some(Arc::new(Port)
                 as Arc<
@@ -1040,7 +1037,7 @@ pub fn statistics_fixture(
         });
     }
     // Aggregate arguments describe materialized W, independently of the
-    // non-NULL source literals above. The provider declares c2 optional.
+    // non-NULL source literals above. The connector declares c2 optional.
     let inputs = [ty(DataType::Int64, false), ty(DataType::Utf8, true)];
     let partial = AggregatePhase::Partial {
         sequence: AggregateSequenceId::new(1),
@@ -1062,7 +1059,7 @@ pub fn statistics_fixture(
                 .add_value(
                     binding
                         .execution_type()
-                        .expect("provider complete target declaration")
+                        .expect("connector complete target declaration")
                         .clone(),
                     novarocks_physical_plan::ValueOrigin::WriterDerived {
                         writer_node: writer,
@@ -1075,7 +1072,7 @@ pub fn statistics_fixture(
             input: *value,
             ty: binding
                 .execution_type()
-                .expect("provider complete target declaration")
+                .expect("connector complete target declaration")
                 .clone(),
             hidden: false,
         })

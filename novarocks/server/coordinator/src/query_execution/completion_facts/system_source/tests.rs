@@ -136,7 +136,7 @@ async fn cancelled_inventory_borrow_and_cancelled_close_keep_the_same_cursor_unt
     executors.shutdown().await;
 }
 #[tokio::test]
-async fn raw_provider_failure_and_cursor_remain_when_independent_health_is_unproven() {
+async fn raw_connector_failure_and_cursor_remain_when_independent_health_is_unproven() {
     let (mut executors, supervisor) = crate::task_execution::blocking_io::tests::original_executors(
         tokio::runtime::Handle::current(),
     );
@@ -182,7 +182,7 @@ async fn raw_provider_failure_and_cursor_remain_when_independent_health_is_unpro
         assert!(!state.joined);
         assert!(state.exited);
         assert!(
-            matches!(state.response, Some(Response::Next(_, Err(SystemTableError::Provider(ref error)))) if *error == original)
+            matches!(state.response, Some(Response::Next(_, Err(SystemTableError::Connector(ref error)))) if *error == original)
         );
     }
     assert!(!dropped.load(Ordering::Acquire));

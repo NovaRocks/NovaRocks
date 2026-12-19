@@ -40,9 +40,9 @@ use crate::query_execution::dml::truncate::{
 };
 use novarocks_query::admitted_query_context::RequestContext;
 
-/// A planned TRUNCATE whose provider call has not begun.
+/// A planned TRUNCATE whose connector call has not begun.
 ///
-/// The preparation retains the exact provider session and its immutable
+/// The preparation retains the exact connector session and its immutable
 /// publication identity. It may be dropped before send without claiming
 /// an external effect; only [`DmlService::execute_prepared_truncate`] crosses
 /// the effect boundary.
@@ -53,7 +53,7 @@ pub(crate) struct PreparedTruncateAttempt {
 }
 
 impl DmlService {
-    /// Plans an admitted TRUNCATE without beginning provider call.
+    /// Plans an admitted TRUNCATE without beginning connector call.
     pub(crate) fn prepare_truncate(
         &self,
         engine: &dyn TruncateEngine,
@@ -84,7 +84,7 @@ impl DmlService {
         })
     }
 
-    /// Crosses the one-shot provider call boundary for a planned TRUNCATE.
+    /// Crosses the one-shot connector call boundary for a planned TRUNCATE.
     pub(crate) fn execute_prepared_truncate(
         &self,
         engine: &dyn TruncateEngine,

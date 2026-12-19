@@ -62,7 +62,7 @@ fn writer_projection_preserves_complete_channels_with_independent_root_null_obli
         1,
         Some(9),
     );
-    let provider = declared(
+    let connector = declared(
         list(ValueKind::Nominal(ValueLogicalType::Json), false, false),
         "document",
         1,
@@ -70,18 +70,18 @@ fn writer_projection_preserves_complete_channels_with_independent_root_null_obli
     );
     assert_ne!(
         execution.identity().unwrap(),
-        provider.identity().unwrap(),
+        connector.identity().unwrap(),
         "the exact public/exchange identity is unchanged"
     );
     assert!(
-        !execution.typed_projection_matches(&[], &provider).unwrap(),
+        !execution.typed_projection_matches(&[], &connector).unwrap(),
         "ordinary projected ports keep exact root NULL guarantees"
     );
     assert!(
-        execution.writer_projection_matches(&provider).unwrap(),
-        "the provider's NOT NULL remains a separate runtime row obligation"
+        execution.writer_projection_matches(&connector).unwrap(),
+        "the connector's NOT NULL remains a separate runtime row obligation"
     );
-    assert!(provider.writer_projection_matches(&execution).unwrap());
+    assert!(connector.writer_projection_matches(&execution).unwrap());
     for wrong in [
         declared(
             list(ValueKind::Binary, false, false),
@@ -122,7 +122,7 @@ fn writer_projection_preserves_complete_channels_with_independent_root_null_obli
     let control = OriginalControl::default();
     assert!(
         execution
-            .writer_projection_matches_for_compile(&provider, &control)
+            .writer_projection_matches_for_compile(&connector, &control)
             .unwrap()
     );
     let trace = control.trace.lock().unwrap().clone();
@@ -134,7 +134,7 @@ fn writer_projection_preserves_complete_channels_with_independent_root_null_obli
                 ..OriginalControl::default()
             };
             assert_eq!(
-                execution.writer_projection_matches_for_compile(&provider, &stopped),
+                execution.writer_projection_matches_for_compile(&connector, &stopped),
                 Err(LayoutCompileError::Control(cause.clone()))
             );
             assert_eq!(

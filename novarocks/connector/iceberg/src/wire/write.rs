@@ -17,7 +17,7 @@
 
 //! Strict decoding for Iceberg-private writer recipes and commit artifacts.
 //!
-//! The outer connector codec has already proved provider, catalog generation,
+//! The outer connector codec has already proved connector, catalog generation,
 //! category, revision, and payload integrity before these functions run. This
 //! module owns the remaining trust boundary: private protobuf structure,
 //! bounded allocation, and the field relationships that can be checked before
@@ -1725,8 +1725,8 @@ mod compile_control_tests {
     use std::sync::Mutex;
 
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
-        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorName,
     };
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use parquet::basic::Compression;
@@ -1764,9 +1764,9 @@ mod compile_control_tests {
     }
     fn header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap(),
+            ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogVersion::from_bytes([7; 32]),
             ),
             category,
@@ -1983,7 +1983,7 @@ mod compile_control_tests {
         assert!(
             trace
                 .iter()
-                .all(|(phase, units)| *phase == CompilePhase::ProviderValidation && *units <= 256)
+                .all(|(phase, units)| *phase == CompilePhase::ConnectorValidation && *units <= 256)
         );
         let positives: Vec<_> = trace
             .iter()

@@ -139,7 +139,7 @@ async fn actor_send_wakes_when_its_first_warm_sdk_wait_is_retired() {
 }
 
 #[tokio::test]
-async fn actor_send_failure_after_control_exit_keeps_the_original_participation() {
+async fn actor_send_failure_after_control_exit_keeps_the_original_node_execution() {
     run_actor_send(
         ActorSendMode::Send,
         Some(novarocks_execution_types::OperationOutcome::Accepted),
@@ -254,13 +254,13 @@ async fn run_actor_send(
         AttemptActionId, AttemptActivationIdentity, MonotonicInstant,
     };
     use novarocks_execution_types::{
-        AbortCause, AbortParticipation, OperationEnvelope, OperationKind, OperationOutcome,
-        ParticipationRef, RuntimeEndpoint,
+        AbortCause, AbortNodeExecution, NodeExecutionRef, OperationEnvelope, OperationKind,
+        OperationOutcome, RuntimeEndpoint,
     };
 
     let late_verdict = match mode {
         ActorSendMode::LateOwnerFailed => Some(OperationOutcome::OwnerFailed),
-        ActorSendMode::LateTerminal => Some(OperationOutcome::ParticipationTerminalReceipt),
+        ActorSendMode::LateTerminal => Some(OperationOutcome::NodeExecutionTerminalReceipt),
         _ => None,
     };
     let withdraw_replay = mode == ActorSendMode::WithdrawReplay || late_verdict.is_some();
@@ -297,13 +297,13 @@ async fn run_actor_send(
     };
     let creation_seed = create_replay.then(original_creation_seed);
     let frozen = late_verdict.map(|_| crate::task_execution::host::adapter::tests::start());
-    let frozen_participation = frozen
+    let frozen_node_execution = frozen
         .as_ref()
         .map(|start| *start.plan.headers.keys().next().unwrap());
     let backend = creation_seed
         .as_ref()
         .map(|seed| seed.identity().worker_process_id())
-        .or_else(|| frozen_participation.map(ParticipationRef::worker_process_id))
+        .or_else(|| frozen_node_execution.map(NodeExecutionRef::worker_process_id))
         .unwrap_or_else(novarocks_cluster_types::testkit::worker_process_id);
     let peer_endpoint = peer.as_ref().map(|peer| {
         if create_replay {
@@ -385,20 +385,20 @@ async fn run_actor_send(
         .unwrap()
         .bind(WorkKind::Cleanup)
         .unwrap();
-    let participation = creation_seed
+    let node_execution = creation_seed
         .as_ref()
-        .map(|seed| seed.participation())
-        .or(frozen_participation)
+        .map(|seed| seed.node_execution())
+        .or(frozen_node_execution)
         .unwrap_or_else(|| {
-            ParticipationRef::new(
+            NodeExecutionRef::new(
                 QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap(),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 backend,
             )
         });
-    let execution = participation.query_execution_id();
+    let execution = node_execution.query_execution_id();
     let activation = AttemptActivationIdentity::from_parts(1, execution, 1);
-    let lifecycle = FailureLifecycle::freeze([participation].into_iter());
+    let lifecycle = FailureLifecycle::freeze([node_execution].into_iter());
     let starts = lifecycle.starts();
     if let Some(peer) = &peer {
         if replay {
@@ -407,12 +407,12 @@ async fn run_actor_send(
         if let Some(seed) = creation_seed.as_ref() {
             peer.accept_create(seed.identity());
         } else if normal_close {
-            peer.accept_release(participation);
+            peer.accept_release(node_execution);
         } else if !withdraw_replay && identity_mismatch.is_none() {
-            peer.accept_abort(participation);
+            peer.accept_abort(node_execution);
         }
         match failure_verdict {
-            Some(OperationOutcome::Accepted) => peer.accept_abort(participation),
+            Some(OperationOutcome::Accepted) => peer.accept_abort(node_execution),
             Some(OperationOutcome::OwnerFailed) => peer.fail_abort_owner(),
             None => {}
             Some(other) => panic!("unsupported fixture failure verdict {other:?}"),
@@ -431,13 +431,13 @@ async fn run_actor_send(
     let creation_task = creation
         .as_ref()
         .map(|(_, original)| original.seed.identity());
-    let abort_request = AbortParticipation::new(operation, participation, AbortCause::QueryFailed);
+    let abort_request = AbortNodeExecution::new(operation, node_execution, AbortCause::QueryFailed);
     let mut late_core =
         frozen.map(|start| late_abort::LateAbortCore::new(start, activation, abort_request));
     let protocol = if normal_close {
-        ProtocolIntent::ReleaseParticipation(novarocks_execution_types::ReleaseParticipation::new(
+        ProtocolIntent::ReleaseNodeExecution(novarocks_execution_types::ReleaseNodeExecution::new(
             operation,
-            participation,
+            node_execution,
         ))
     } else if let Some((_, original)) = &creation {
         ProtocolIntent::CreateTask {
@@ -446,7 +446,7 @@ async fn run_actor_send(
             creation: payload,
         }
     } else {
-        ProtocolIntent::AbortParticipation(abort_request)
+        ProtocolIntent::AbortNodeExecution(abort_request)
     };
     let control = protocol.requires_control_progress();
     let class = if control {
@@ -977,7 +977,7 @@ async fn run_actor_send(
         logical.clone(),
         inbox.registration().clone(),
         activation,
-        [(participation, standing(InputClass::Control))],
+        [(node_execution, standing(InputClass::Control))],
     ));
     let (storage_work, mut storage_payer) = logical_scope
         .reserve_child_next(
@@ -1344,13 +1344,13 @@ async fn run_actor_send(
         let ack = original.as_ref().unwrap();
         assert_eq!(ack.operation_id(), operation);
         assert!(
-            matches!(ack.payload(),crate::task_execution::intent::AckPayload::Release{receipt,outcome:novarocks_execution_types::ReleaseOutcome::Released} if receipt.participation()==participation && receipt.state()==novarocks_execution_types::ParticipationState::Releasing)
+            matches!(ack.payload(),crate::task_execution::intent::AckPayload::Release{receipt,outcome:novarocks_execution_types::ReleaseOutcome::Released} if receipt.node_execution()==node_execution && receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing)
         );
         assert_eq!(peer.as_ref().unwrap().control_requests(), 1);
     }
     // Create reports its exact Task send through the Original receipt path.
     assert_eq!(
-        starts.was_started(participation),
+        starts.was_started(node_execution),
         sends && !create_replay && !retire_warm_preparation
     );
     drop(starts);
@@ -1594,9 +1594,9 @@ async fn run_actor_send(
         assert!(
             matches!(&lost.body,
             novarocks_coordination_types::logical_port::AttemptToLogicalBody::AttemptLost {
-                failure, unknown_participations, unresolved_actions,
+                failure, unknown_node_executions, unresolved_actions,
             } if failure.input() == &novarocks_attempt::port_projection::owner_failure()
-                && **unknown_participations == [participation] && unresolved_actions.is_empty()),
+                && **unknown_node_executions == [node_execution] && unresolved_actions.is_empty()),
             "completed control sends have no live Apply row: {:?}",
             lost.body
         );
@@ -1667,14 +1667,14 @@ async fn run_actor_send(
                 .downcast_ref::<String>()
                 .expect("same original transport fixture Core assertion allocation");
             assert!(raw.contains("transport fixture Core failure"));
-            assert_eq!(&*residual.unknown_participations, &[participation]);
+            assert_eq!(&*residual.unknown_node_executions, &[node_execution]);
             residual.publication.as_ref().unwrap();
             assert!(residual.root_reply.is_none());
             residual.observation_drain.as_ref().unwrap();
             let [abort] = attempts.as_slice() else {
                 panic!("one original frozen failure Abort")
             };
-            assert_eq!(abort.request.participation(), participation);
+            assert_eq!(abort.request.node_execution(), node_execution);
             let outcome = abort
                 .result
                 .as_ref()
@@ -1687,9 +1687,9 @@ async fn run_actor_send(
                 failure_verdict.unwrap()
             );
             assert_eq!(
-                receipt.participation_state,
+                receipt.node_execution_state,
                 (failure_verdict == Some(OperationOutcome::Accepted))
-                    .then_some(novarocks_execution_types::ParticipationState::Aborting)
+                    .then_some(novarocks_execution_types::NodeExecutionState::Aborting)
             );
             assert_eq!(peer.as_ref().unwrap().control_requests(), 2);
         }

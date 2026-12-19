@@ -32,8 +32,8 @@ use std::collections::BTreeSet;
 
 use crate::validation::ValidationContext;
 use crate::{
-    AggregateBinding, BoundFunction, BoundTableFunction, ExprKind, Fragment, FragmentCuts,
-    FragmentSink, FunctionArgumentType, NodeKind, PhysicalPlan, ProviderReadReference, Relation,
+    AggregateBinding, BoundFunction, BoundTableFunction, ConnectorReadReference, ExprKind,
+    Fragment, FragmentCuts, FragmentSink, FunctionArgumentType, NodeKind, PhysicalPlan, Relation,
     RuntimeFilter, RuntimeFilterCoverage, RuntimeFilterCoverageNode, RuntimeFilterDomain, SortMode,
     UnpivotConstant, ValidationError, ValueType, WriterFinishSpec, WriterRelationSchema,
 };
@@ -411,7 +411,7 @@ fn fragment_cut_usage_core<P: TypeValidationPolicy>(
         usage.add_items(cut.imports.len());
         match &cut.payload {
             crate::ExchangePayloadContract::Relational => {}
-            crate::ExchangePayloadContract::ProviderRoute(writer) => {
+            crate::ExchangePayloadContract::ConnectorRoute(writer) => {
                 usage.add_items(writer.fields.len())
             }
             crate::ExchangePayloadContract::PositionContribution { group, route } => {
@@ -463,7 +463,7 @@ fn fragment_cut_usage_core<P: TypeValidationPolicy>(
         usage.add_item_counts([cut.projection.len(), cut.destination_imports.len()]);
         match &cut.payload {
             crate::ExchangePayloadContract::Relational => {}
-            crate::ExchangePayloadContract::ProviderRoute(writer) => {
+            crate::ExchangePayloadContract::ConnectorRoute(writer) => {
                 usage.add_items(writer.fields.len())
             }
             crate::ExchangePayloadContract::PositionContribution { group, route } => {
@@ -902,7 +902,7 @@ fn fragment_usage_core<P: TypeValidationPolicy>(
         if usage.exhausted() {
             return Ok(usage);
         }
-        if let crate::ValueOrigin::ProviderField { field, .. } = &value.origin {
+        if let crate::ValueOrigin::ConnectorField { field, .. } = &value.origin {
             add_payload_header_usage(&field.column_payload, &mut usage);
         }
         validate_value_type_core(
@@ -1289,12 +1289,12 @@ fn add_node_usage_core<P: TypeValidationPolicy>(
     match kind {
         NodeKind::Scan {
             relation,
-            provider_outputs,
+            connector_outputs,
             residuals,
             ..
         } => {
-            usage.add_item_counts([provider_outputs.len(), residuals.len()]);
-            for (column, _) in provider_outputs {
+            usage.add_item_counts([connector_outputs.len(), residuals.len()]);
+            for (column, _) in connector_outputs {
                 if usage.exhausted() {
                     return Ok(());
                 }
@@ -1703,15 +1703,14 @@ fn add_encoded_payload_usage(payload: &ConnectorEncodedPayload, usage: &mut Reso
 // limit. Writer payloads still use add_encoded_payload_usage.
 fn add_payload_header_usage(payload: &ConnectorEncodedPayload, usage: &mut ResourceUsage) {
     usage.add_byte_counts([
-        payload.header().provider_id().as_str().len(),
+        payload.header().connector_name().as_str().len(),
         payload.header().catalog().catalog_name().as_str().len(),
     ]);
 }
 
-fn add_read_reference_usage(source: &ProviderReadReference, usage: &mut ResourceUsage) {
+fn add_read_reference_usage(source: &ConnectorReadReference, usage: &mut ResourceUsage) {
     usage.add_byte_counts([
-        source.binding.descriptor().provider_id.as_str().len(),
-        source.binding.descriptor().instance_id.as_str().len(),
+        source.binding.connector_name().as_str().len(),
         source
             .binding
             .catalog_handle()

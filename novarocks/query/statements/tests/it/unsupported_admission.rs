@@ -277,7 +277,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
     for (line, rule, alternative, clause, source) in statement_witnesses() {
         let owner = expected_owner(rule, alternative, clause);
         // These cases are named in a separate test with the exact admitted
-        // AST family. Their actual provider-based refusal remains outstanding.
+        // AST family. Their actual connector-based refusal remains outstanding.
         if owner == Owner::TableExecute {
             continue;
         }
@@ -362,7 +362,7 @@ fn materialized_view_ddl_admission_preserves_the_supported_grammar_witnesses() {
 }
 
 #[test]
-fn provider_required_witnesses_preserve_the_original_execute_predicate() {
+fn connector_required_witnesses_preserve_the_original_execute_predicate() {
     let mut required = Vec::new();
     for (line, rule, alternative, clause, source) in statement_witnesses() {
         if expected_owner(rule, alternative, clause) != Owner::TableExecute {
@@ -373,7 +373,7 @@ fn provider_required_witnesses_preserve_the_original_execute_predicate() {
         let TrinoStatementAction::Prepare(TrinoStatementPreparation::TableExecute(node)) =
             admit_trino_statement(source, statement).unwrap()
         else {
-            panic!("coverage line {line} must retain the TABLE EXECUTE provider requirement");
+            panic!("coverage line {line} must retain the TABLE EXECUTE connector requirement");
         };
         assert_eq!(node.procedure_name.value, "optimize_manifests");
         let predicate = node.selection.as_ref().unwrap().span();

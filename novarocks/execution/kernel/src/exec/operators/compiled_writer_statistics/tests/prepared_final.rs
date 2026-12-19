@@ -143,7 +143,7 @@ fn source() -> Source {
         grouping_output,
     }
 }
-fn create(source: &Source) -> Box<WriterFinalStep> {
+fn create(source: &Source) -> Box<WriterFinalAggregationStep> {
     let owner = source
         .factory
         .begin_typed_construction(&source.input)

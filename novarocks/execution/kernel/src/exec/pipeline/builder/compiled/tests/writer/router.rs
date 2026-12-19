@@ -25,12 +25,12 @@ use std::sync::Arc;
 use arrow::array::{Array, Int64Array};
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_connector_types::{
     ConnectorRowMutationEffect as Effect, ConnectorWriteFieldToken, ConnectorWriteRouteId,
 };
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
-use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
+use novarocks_local_compiler::{compile_fragment, validate_fragment_connectors};
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, StaticSinkProgram};
 use novarocks_physical_plan as p;
 use novarocks_scalar_types::{CompileControlError, EvaluationDemand};
@@ -59,8 +59,8 @@ const INPUT_EDGE: p::EdgeId = p::EdgeId::new(70);
 const UPSTREAM_FRAGMENT: p::FragmentId = p::FragmentId::new(60);
 
 /// A complete independently checked source package. Peer identities and
-/// the exact provider/summary payload proofs are in outbound cuts; no
-/// provider writer, LocalProgram or package bytes are manufactured.
+/// the exact connector/summary payload proofs are in outbound cuts; no
+/// connector writer, LocalProgram or package bytes are manufactured.
 fn source_package(rows: &[i64]) -> p::FragmentPackage {
     source_package_with_input(rows, None).0
 }
@@ -258,7 +258,7 @@ fn source_package_with_input(
                     routing_only: Box::default(),
                 },
                 source_port: p::FragmentOutputPort::Root,
-                payload: p::ExchangePayloadContract::ProviderRoute(p::ChangeStreamWriterCut {
+                payload: p::ExchangePayloadContract::ConnectorRoute(p::ChangeStreamWriterCut {
                     route_id: route.route_id,
                     write_target_ordinal: route.write_target_ordinal,
                     fields: Box::from([p::ChangeStreamWriterCutField {
@@ -364,11 +364,11 @@ fn compile_source(rows: &[i64]) -> Arc<LocalProgram> {
 }
 
 fn compile_source_package(package: p::FragmentPackage) -> Arc<LocalProgram> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     let validated =
-        validate_fragment_providers(Arc::new(package), &providers, &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::new(package), &connectors, &FixtureControl).unwrap();
     let mut config = options(None);
     config.pipeline_dop = NonZeroUsize::new(4).unwrap();
     Arc::new(
@@ -804,8 +804,8 @@ fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool) {
         .flat_map(|value| [*value, *value])
         .collect::<Vec<_>>();
     expected.sort();
-    for provider in &outputs[..2] {
-        let mut actual = provider
+    for connector in &outputs[..2] {
+        let mut actual = connector
             .iter()
             .flat_map(|chunk| int64_column(chunk, 0))
             .collect::<Vec<_>>();

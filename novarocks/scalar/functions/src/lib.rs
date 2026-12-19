@@ -265,7 +265,7 @@ pub struct ResolvedFunctionSignature {
 
 /// Stable identity of one exact aggregate overload.
 ///
-/// This is engine function metadata, not a Connector or provider identifier.
+/// This is engine function metadata, not a Connector or connector identifier.
 /// It must change whenever the logical overload itself is replaced rather than
 /// evolved compatibly.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -786,7 +786,7 @@ pub trait TypedAggregateKernel: Send + Sync + 'static {
     /// Declares the complete retained-memory contract for one state.
     ///
     /// Execution uses this contract to reserve mutation headroom before
-    /// invoking provider code. Implementations must never retain more than a
+    /// invoking connector code. Implementations must never retain more than a
     /// declared bound; unbounded post-allocation reconciliation is not a
     /// supported hard-limit policy.
     fn memory_policy(&self) -> AggregateStateMemoryPolicy;
@@ -1751,7 +1751,7 @@ impl EngineFunctionCatalogBuilder {
             .register_lambda(bundle, signature, prepare)
     }
 
-    /// Finish builtin author registration before adding Provider definitions
+    /// Finish builtin author registration before adding Connector definitions
     /// or enumerating the actual checked installations.
     pub fn finish_partial_scalars(&mut self) -> Result<(), FunctionCatalogError> {
         if let Some(error) = &self.partial_scalar_finish_error {

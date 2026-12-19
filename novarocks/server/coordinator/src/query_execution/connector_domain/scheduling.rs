@@ -98,8 +98,8 @@ impl SplitSequenceAllocator {
     }
 }
 
-/// The quoted provider bytes are immutable across all retries. Dropping the
-/// assignment releases the provider payload independently of queue accounting.
+/// The quoted connector bytes are immutable across all retries. Dropping the
+/// assignment releases the connector payload independently of queue accounting.
 #[derive(Clone)]
 pub(crate) struct SplitAssignment(dto::SplitAssignment);
 
@@ -214,12 +214,12 @@ impl PlanNodeAssignmentState {
 /// unknown network outcome; every egress encoding therefore starts from these
 /// fixed assignments rather than rebuilding their sequence space.
 #[derive(Clone, Debug)]
-pub(crate) struct TaskUpdateRequest {
+pub(crate) struct TaskSplitAssignments {
     task_key: UniqueId,
     assignments: Vec<SplitAssignment>,
 }
 
-impl TaskUpdateRequest {
+impl TaskSplitAssignments {
     pub(crate) fn new(task_key: UniqueId, assignments: Vec<SplitAssignment>) -> Self {
         Self {
             task_key,

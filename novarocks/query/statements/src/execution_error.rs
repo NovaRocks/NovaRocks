@@ -64,7 +64,7 @@ pub fn has_explicit_connector_detail(error: &crate::session_error::QueryServiceE
         .is_some()
 }
 
-/// Borrow a Provider's opted-in public rendering from the original retained
+/// Borrow a Connector's opted-in public rendering from the original retained
 /// source. The selected failure still owns its class, reason and disposition.
 pub fn prefixed_connector_failure_detail(
     error: &crate::session_error::QueryServiceError,
@@ -359,8 +359,8 @@ pub fn local_memory_limit_message(
         ExecutionFailureSite::Task { identity, .. }
         | ExecutionFailureSite::TaskControl { identity }
         | ExecutionFailureSite::RootRead { root: identity } => Some(identity.query_execution_id()),
-        ExecutionFailureSite::Operation { participation, .. } => {
-            Some(participation.query_execution_id())
+        ExecutionFailureSite::Operation { node_execution, .. } => {
+            Some(node_execution.query_execution_id())
         }
         ExecutionFailureSite::Backend { .. } | ExecutionFailureSite::Coordinator => None,
     };
@@ -842,7 +842,7 @@ pub(crate) mod boundary_tests {
     }
 
     #[test]
-    fn ordinary_provider_unsupported_keeps_its_source_and_generic_sql_identity() {
+    fn ordinary_connector_unsupported_keeps_its_source_and_generic_sql_identity() {
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         let source = ConnectorError::new(
             ConnectorErrorKind::Unsupported,
@@ -850,7 +850,7 @@ pub(crate) mod boundary_tests {
         );
         let cause = novarocks_failure_types::SharedFailureCause::from_static_detail(
             source,
-            "provider capability is unavailable",
+            "connector capability is unavailable",
         );
         let fact = cause.failure_fact();
         let service = crate::session_error::QueryServiceError::from_failure_cause(cause.clone());
@@ -940,12 +940,12 @@ pub(crate) mod boundary_tests {
     #[test]
     fn preparation_site_and_diagnostic_do_not_upgrade_foreign_unsupported_facts() {
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-        let provider = ConnectorError::new(
+        let connector = ConnectorError::new(
             ConnectorErrorKind::Unsupported,
             "compiled shape unavailable",
         );
         for fact in [
-            provider.failure_fact(),
+            connector.failure_fact(),
             FailureFact::new(
                 FailureClass::Unsupported,
                 FailureReason::new(domain::LOCAL_COMPILER, NonZeroU16::new(65000).unwrap()),

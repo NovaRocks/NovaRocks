@@ -25,8 +25,8 @@ use crate::{
 };
 use arrow::datatypes::{DataType, Field};
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName,
 };
 use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::sync::{Arc, Mutex};
@@ -118,16 +118,16 @@ fn nested() -> FunctionValueType {
         .into(),
     ))
 }
-fn provider() -> p::ValueOrigin {
+fn connector() -> p::ValueOrigin {
     // Projection preserves this neutral category; purpose is Fragment-owned.
-    p::ValueOrigin::ProviderField {
+    p::ValueOrigin::ConnectorField {
         scan_node: p::NodeId::new(0),
-        field: p::ProviderColumnReference {
+        field: p::ConnectorColumnReference {
             column_payload: ConnectorEncodedPayload::new(
                 ConnectorEnvelopeHeader::new(
-                    ConnectorProviderId::parse("iceberg").unwrap(),
+                    ConnectorName::parse("iceberg").unwrap(),
                     CatalogHandle::new(
-                        ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                        CatalogName::try_from_canonical("lake").unwrap(),
                         CatalogVersion::from_bytes([5; 32]),
                     ),
                     ConnectorCodecCategory::ReadTable,
@@ -139,8 +139,8 @@ fn provider() -> p::ValueOrigin {
 }
 fn payload(value: &p::ValueDef) -> &ConnectorEncodedPayload {
     match &value.origin {
-        p::ValueOrigin::ProviderField { field, .. } => &field.column_payload,
-        _ => panic!("fixture requires actual provider origin"),
+        p::ValueOrigin::ConnectorField { field, .. } => &field.column_payload,
+        _ => panic!("fixture requires actual connector origin"),
     }
 }
 fn def(id: u32, ty: FunctionValueType, origin: p::ValueOrigin) -> p::ValueDef {
@@ -169,8 +169,8 @@ fn expected(id: u32, type_id: u32, kind: wire::value_origin::Kind) -> wire::Valu
 fn all_origins() -> Vec<(p::ValueOrigin, wire::value_origin::Kind)> {
     vec![
         (
-            provider(),
-            wire::value_origin::Kind::ProviderField(wire::ProviderFieldOrigin {
+            connector(),
+            wire::value_origin::Kind::ConnectorField(wire::ConnectorFieldOrigin {
                 scan_node_id: Some(0),
                 column_payload_id: Some(u32::MAX),
             }),
@@ -431,7 +431,7 @@ fn value_namespace_exact_type_and_source_binding_refuse_foreign_or_missing_facts
         )
         .is_err()
     );
-    let original = def(1, ty(DataType::LargeBinary), provider());
+    let original = def(1, ty(DataType::LargeBinary), connector());
     let foreign = original.clone();
     let raw_payloads = [(0, payload(&foreign))];
     let foreign_namespace =
@@ -488,7 +488,7 @@ fn value_namespace_exact_type_and_source_binding_refuse_foreign_or_missing_facts
     invalids.push(expected(
         0,
         0,
-        wire::value_origin::Kind::ProviderField(wire::ProviderFieldOrigin {
+        wire::value_origin::Kind::ConnectorField(wire::ConnectorFieldOrigin {
             scan_node_id: Some(0),
             column_payload_id: Some(0),
         }),
@@ -581,7 +581,7 @@ fn value_namespace_all_six_caps_aggregate_dictionary_and_origin_requests_before_
             Box::new(DataType::Int8),
             Box::new(DataType::Utf8),
         )),
-        provider(),
+        connector(),
     );
     let roots = [(u32::MAX, source.ty.clone())];
     let types = encode_type_table_sources(&roots, &[], type_limits(), &control).unwrap();

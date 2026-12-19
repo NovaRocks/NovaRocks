@@ -199,10 +199,10 @@ impl<'a> CumulativeExchange<'a> {
                 let task = RawCreate::values(sender, task_id);
                 proto::TaskExchangeSource {
                     task: Some(proto::TaskIdentity {
-                        query_execution_id: task.participation.query_execution_id,
+                        query_execution_id: task.node_execution.query_execution_id,
                         stage_id: CUMULATIVE_SENDER_STAGE,
                         task_id,
-                        worker_process_id: task.participation.worker_process_id.clone(),
+                        worker_process_id: task.node_execution.worker_process_id.clone(),
                     }),
                     task_key: Some(task.task_key()),
                     sender_ordinal: task_id - first,
@@ -497,7 +497,7 @@ fn cumulative_subscription(
     resume_revision: u64,
 ) -> proto::SubscribeTaskStatusRequest {
     proto::SubscribeTaskStatusRequest {
-        participation: Some(session.participation_under(session.coordinator, 1)),
+        node_execution: Some(session.node_execution_under(session.coordinator, 1)),
         generation,
         resume_revision,
     }
@@ -557,16 +557,16 @@ async fn read_cumulative_tasks(
 ) -> Result<u64> {
     use bytes::{Buf, Bytes, BytesMut};
     use novarocks_rpc_codec::FieldPath;
-    use novarocks_rpc_codec::identity::decode_participation_ref;
+    use novarocks_rpc_codec::identity::decode_node_execution_ref;
     use novarocks_rpc_codec::operation::{CoveredStatusStreamFact, decode_revision_status_event};
     use prost::Message;
 
-    let participation = decode_participation_ref(
+    let node_execution = decode_node_execution_ref(
         request
-            .participation
+            .node_execution
             .as_ref()
-            .context("missing cumulative Participation")?,
-        FieldPath::root("cumulative_participation"),
+            .context("missing cumulative NodeExecution")?,
+        FieldPath::root("cumulative_node_execution"),
     )?;
     let mut ready = tasks
         .values()
@@ -627,7 +627,7 @@ async fn read_cumulative_tasks(
                         decode_revision_status_event(&frame, FieldPath::root("cumulative_stream"))?;
                     let task_index =
                         |task: novarocks_execution_types::TaskIdentity| -> Result<u32> {
-                            task.verify_participation(participation)?;
+                            task.verify_node_execution(node_execution)?;
                             let id = task.task_id().get();
                             ensure!(
                                 task.stage_id().get() == stage && (1..=expected).contains(&id),
@@ -718,7 +718,7 @@ impl Scenario for CumulativeTaskCreation {
         if self.explicit {
             declaration.with_heavy(ScenarioHeavyReason {
                 reason: "scale",
-                detail: "Exercises 32,769 actual Task admissions on one Worker Participation",
+                detail: "Exercises 32,769 actual Task admissions on one Worker NodeExecution",
             })
         } else {
             declaration
@@ -733,7 +733,7 @@ impl Scenario for CumulativeTaskCreation {
         if self.explicit {
             "task-creation/backend-cumulative-beyond-former-count"
         } else {
-            "task-creation/participation-beyond-former-count"
+            "task-creation/node-execution-beyond-former-count"
         }
     }
 
@@ -758,11 +758,11 @@ impl Scenario for CumulativeTaskCreation {
                     Some((session.query_id, session.coordinator)),
                     None,
                 )
-                .context("establish the matching cumulative exchange Participation on BE[1]")?,
+                .context("establish the matching cumulative exchange NodeExecution on BE[1]")?,
             );
             let receiver = receiver_session
                 .as_ref()
-                .expect("cumulative receiver Participation");
+                .expect("cumulative receiver NodeExecution");
             let mut exchange = CumulativeExchange::new(context, receiver)?;
             let mut connection =
                 RawUnaryConnection::connect_until(&session.connector, session.original_deadline)?;
@@ -771,7 +771,7 @@ impl Scenario for CumulativeTaskCreation {
                 let mut observed = BTreeMap::new();
                 let mut resume = 0;
                 let mut request_bytes = None;
-                // The first Apply installs the participation. A subscription
+                // The first Apply installs the node execution. A subscription
                 // before its header receipt would race a missing address.
                 let initial = if self.explicit {
                     CUMULATIVE_CREATION_WINDOW
@@ -834,12 +834,12 @@ impl Scenario for CumulativeTaskCreation {
                 "BE[1] drained {} exact exchange receiver rosters and stopped at covered revision {drained}",
                 exchange.receiver_count,
             ));
-            let wait = default_cumulative_wait_millis(OperationKind::ReleaseParticipation);
+            let wait = default_cumulative_wait_millis(OperationKind::ReleaseNodeExecution);
             for owner in [receiver, &session] {
                 let receipt =
                     release_session_with_wait(owner, wait, "close after cumulative creation")?;
                 ensure!(
-                    receipt.outcome == proto::ReleaseParticipationOutcome::Released as i32,
+                    receipt.outcome == proto::ReleaseNodeExecutionOutcome::Released as i32,
                     "first close failed: {receipt:?}"
                 );
             }
@@ -888,7 +888,7 @@ impl Scenario for CumulativeTaskCreation {
                     "late Create after Release",
                 )?;
                 ensure!(
-                    outcome(&late)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt,
+                    outcome(&late)? == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt,
                     "late Task crossed the Release fence: {late:?}"
                 );
             }
@@ -903,13 +903,13 @@ impl Scenario for CumulativeTaskCreation {
         let mut release = |session: &RawBackendSession| {
             let receipt = session.release(context)?;
             ensure!(
-                receipt == proto::ReleaseParticipationOutcome::AlreadyTerminal
-                    || !closed && receipt == proto::ReleaseParticipationOutcome::Released,
+                receipt == proto::ReleaseNodeExecutionOutcome::AlreadyTerminal
+                    || !closed && receipt == proto::ReleaseNodeExecutionOutcome::Released,
                 "unexpected cleanup reply on BE[{}]: {receipt:?}",
                 session.index
             );
             context.action(format!(
-                "released cumulative Participation on BE[{}]",
+                "released cumulative NodeExecution on BE[{}]",
                 session.index
             ));
             Ok(())
@@ -1014,15 +1014,15 @@ impl Scenario for FrozenReplayAndMembership {
             outcome(&active)? == proto::TaskOperationOutcome::Idempotent,
             "the unchanged active Establish must be idempotent: {active:?}"
         );
-        let Some(proto::task_operation_verdict::Ack::Participation(active_ack)) =
+        let Some(proto::task_operation_verdict::Ack::NodeExecution(active_ack)) =
             receipt_verdict(&active)?.ack.as_ref()
         else {
             bail!("active Establish replay lost its typed Context acknowledgement: {active:?}");
         };
         ensure!(
-            active_ack.participation.as_ref()
-                == Some(&session.participation_under(session.coordinator, 1))
-                && active_ack.state == proto::ParticipationState::Active as i32,
+            active_ack.node_execution.as_ref()
+                == Some(&session.node_execution_under(session.coordinator, 1))
+                && active_ack.state == proto::NodeExecutionState::Active as i32,
             "active Establish replay changed the actual Context: {active_ack:?}"
         );
         let current_credential = session.advance_original_credential_epoch()?;
@@ -1035,18 +1035,18 @@ impl Scenario for FrozenReplayAndMembership {
             "unchanged original Establish after actual credential advance",
         )?;
         ensure!(
-            outcome(&stale)? == proto::TaskOperationOutcome::ParticipationConflict,
+            outcome(&stale)? == proto::TaskOperationOutcome::NodeExecutionConflict,
             "the old original Establish must conflict with the advanced current credential: {stale:?}"
         );
-        let Some(proto::task_operation_verdict::Ack::Participation(stale_ack)) =
+        let Some(proto::task_operation_verdict::Ack::NodeExecution(stale_ack)) =
             receipt_verdict(&stale)?.ack.as_ref()
         else {
             bail!("conflicting original Establish lost its current Context receipt: {stale:?}");
         };
         ensure!(
-            stale_ack.participation.as_ref()
-                == Some(&session.participation_under(session.coordinator, 1))
-                && stale_ack.state == proto::ParticipationState::Active as i32,
+            stale_ack.node_execution.as_ref()
+                == Some(&session.node_execution_under(session.coordinator, 1))
+                && stale_ack.state == proto::NodeExecutionState::Active as i32,
             "conflicting original Establish changed the active Context: {stale_ack:?}"
         );
         ensure!(
@@ -1064,13 +1064,13 @@ impl Scenario for FrozenReplayAndMembership {
                 "credential_advance": "Apply",
                 "current_credential_lease": current_credential.credential_domain_id,
                 "current_credential_epoch": current_credential.epoch,
-                "unchanged_original_replay_after_advance": "ParticipationConflict",
+                "unchanged_original_replay_after_advance": "NodeExecutionConflict",
                 "carrier_evidence": "distinct RPC submissions; Worker issues carrier identities",
                 "comparison_evidence": "active Pure Idempotent requires the actual current-credential comparison; no independent M or getter counter",
                 "material_omitted": true,
             }))?,
         )?;
-        context.action("the unchanged active Establish replay returned Idempotent; an actual same-lease credential advance returned Apply, and replaying the untouched original operation then returned ParticipationConflict; the original snapshot and all later Create bodies remain unchanged");
+        context.action("the unchanged active Establish replay returned Idempotent; an actual same-lease credential advance returned Apply, and replaying the untouched original operation then returned NodeExecutionConflict; the original snapshot and all later Create bodies remain unchanged");
 
         // The winner.
         let first = RawCreate::values(&session, 1);
@@ -1124,13 +1124,13 @@ impl Scenario for FrozenReplayAndMembership {
 
         // Another scope never reads this identity's receipt.
         let mut foreign_coordinator = first.clone();
-        foreign_coordinator.participation = session.participation_under(
+        foreign_coordinator.node_execution = session.node_execution_under(
             CoordinatorProcessId::try_from_uuid(uuid::Uuid::now_v7())
                 .expect("fresh UUIDv7 is a valid CoordinatorProcessId"),
             1,
         );
         let mut next_attempt = first.clone();
-        next_attempt.participation = session.participation_under(session.coordinator, 2);
+        next_attempt.node_execution = session.node_execution_under(session.coordinator, 2);
         let mut foreign_backend = first.clone();
         let stranger = WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7())
             .expect("fresh UUIDv7 is a valid WorkerProcessId");
@@ -1256,7 +1256,7 @@ pub(super) struct RawBackendSession {
     pub(super) backend: WorkerProcessId,
     pub(super) coordinator: CoordinatorProcessId,
     pub(super) query_id: common::UniqueId,
-    pub(super) creation_header: Option<proto::ParticipationCreationHeader>,
+    pub(super) creation_header: Option<proto::NodeExecutionCreationHeader>,
     pub(super) original_deadline: std::time::Instant,
 }
 
@@ -1312,7 +1312,7 @@ impl RawBackendSession {
             .creation_header
             .clone()
             .context("missing original creation header")?;
-        let receipt = session.apply_header(header, "create participation")?;
+        let receipt = session.apply_header(header, "create node execution")?;
         ensure!(
             outcome(&receipt)? == proto::TaskOperationOutcome::Accepted,
             "the raw creation header must be accepted, got {receipt:?}"
@@ -1406,10 +1406,10 @@ impl RawBackendSession {
             creation_header: None,
             query_id,
         };
-        let target_participation = session.participation_under(session.coordinator, 1);
-        let mut header = raw_creation_header(target_participation, catalog_mode);
+        let target_node_execution = session.node_execution_under(session.coordinator, 1);
+        let mut header = raw_creation_header(target_node_execution, catalog_mode);
         if let Some(handle) = catalog {
-            use novarocks_proto::catalog::participation_catalog_assignment::Mode;
+            use novarocks_proto::catalog::node_execution_catalog_assignment::Mode;
             let Some(Mode::StaticHandles(handles)) = header
                 .catalog_assignment
                 .as_mut()
@@ -1427,17 +1427,17 @@ impl RawBackendSession {
     /// Advance exactly the original empty-storage credential domain through
     /// the real task RPC. Keep the frozen creation header
     /// immutable; existing RawCreate carries no context credential epoch.
-    fn advance_original_credential_epoch(&self) -> Result<proto::ParticipationCredentialDomain> {
+    fn advance_original_credential_epoch(&self) -> Result<proto::NodeExecutionCredentialDomain> {
         let establish = self
             .creation_header
             .as_ref()
             .context("the raw session lost its original Establish")?;
-        let target_participation = establish
-            .participation
+        let target_node_execution = establish
+            .node_execution
             .clone()
             .context("the original Establish omitted its exact Context")?;
         ensure!(
-            target_participation == self.participation_under(self.coordinator, 1),
+            target_node_execution == self.node_execution_under(self.coordinator, 1),
             "the original Establish belongs to a different Context"
         );
         let mut credential = establish
@@ -1455,13 +1455,13 @@ impl RawBackendSession {
         let receipt = self.apply(
             proto::TaskOperation {
                 envelope: Some(raw_operation_envelope(15_000)),
-                operation: Some(proto::task_operation::Operation::UpdateParticipation(
-                    proto::UpdateParticipationRequest {
-                        advance_domain: Some(proto::AdvanceParticipationDomainRequest {
-                            participation: Some(target_participation.clone()),
-                            domain: Some(proto::ParticipationDomainUpdate {
+                operation: Some(proto::task_operation::Operation::UpdateNodeExecution(
+                    proto::UpdateNodeExecutionRequest {
+                        advance_domain: Some(proto::AdvanceNodeExecutionDomainRequest {
+                            node_execution: Some(target_node_execution.clone()),
+                            domain: Some(proto::NodeExecutionDomainUpdate {
                                 domain: Some(
-                                    proto::participation_domain_update::Domain::Credential(
+                                    proto::node_execution_domain_update::Domain::Credential(
                                         credential.clone(),
                                     ),
                                 ),
@@ -1476,14 +1476,14 @@ impl RawBackendSession {
             outcome(&receipt)? == proto::TaskOperationOutcome::Accepted,
             "the exact next credential epoch was not accepted: {receipt:?}"
         );
-        let Some(proto::task_operation_verdict::Ack::Participation(ack)) =
+        let Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) =
             receipt_verdict(&receipt)?.ack.as_ref()
         else {
             bail!("credential advance omitted its typed Context acknowledgement: {receipt:?}");
         };
         ensure!(
-            ack.participation.as_ref() == Some(&target_participation)
-                && ack.state == proto::ParticipationState::Active as i32
+            ack.node_execution.as_ref() == Some(&target_node_execution)
+                && ack.state == proto::NodeExecutionState::Active as i32
                 && ack.accepted_domains.len() == 1,
             "credential advance changed the exact active Context or receipt cardinality: {ack:?}"
         );
@@ -1491,7 +1491,7 @@ impl RawBackendSession {
         ensure!(
             domain.progression == proto::AcceptedDomainProgression::Apply as i32
                 && matches!(domain.receipt.as_ref(),
-                Some(proto::participation_domain_receipt::Receipt::Credential(current))
+                Some(proto::node_execution_domain_receipt::Receipt::Credential(current))
                 if current.credential_domain_id == credential.credential_domain_id && current.accepted_epoch == credential.epoch),
             "credential advance did not attest the same lease and actual next epoch Apply: {domain:?}"
         );
@@ -1499,12 +1499,12 @@ impl RawBackendSession {
     }
 
     /// This session's query context, under `coordinator` and `attempt`.
-    pub(super) fn participation_under(
+    pub(super) fn node_execution_under(
         &self,
         coordinator: CoordinatorProcessId,
         attempt: u64,
-    ) -> proto::ParticipationRef {
-        proto::ParticipationRef {
+    ) -> proto::NodeExecutionRef {
+        proto::NodeExecutionRef {
             query_execution_id: Some(proto::QueryExecutionId {
                 query_id: Some(self.query_id),
                 attempt_id: attempt,
@@ -1562,7 +1562,7 @@ impl RawBackendSession {
         ensure!(
             receipt.operation_id.as_ref() == Some(id)
                 && outcome(receipt)? == proto::TaskOperationOutcome::Accepted
-                && matches!(receipt_verdict(receipt)?.ack.as_ref(), Some(proto::task_operation_verdict::Ack::Participation(ack)) if ack.participation==header.participation),
+                && matches!(receipt_verdict(receipt)?.ack.as_ref(), Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) if ack.node_execution==header.node_execution),
             "first batch returned an incorrect header: {receipt:?}"
         );
         Ok(())
@@ -1600,7 +1600,7 @@ impl RawBackendSession {
 
     pub(super) fn apply_header(
         &self,
-        header: proto::ParticipationCreationHeader,
+        header: proto::NodeExecutionCreationHeader,
         subject: &str,
     ) -> Result<proto::TaskOperationReceipt> {
         let response = super::rpc::raw_apply_until(
@@ -1616,9 +1616,9 @@ impl RawBackendSession {
     pub(super) fn release(
         &self,
         context: &mut ScenarioContext,
-    ) -> Result<proto::ReleaseParticipationOutcome> {
+    ) -> Result<proto::ReleaseNodeExecutionOutcome> {
         let ack = release_session(self)?;
-        let outcome = proto::ReleaseParticipationOutcome::try_from(ack.outcome)?;
+        let outcome = proto::ReleaseNodeExecutionOutcome::try_from(ack.outcome)?;
         context.action(format!(
             "BE[{}] acknowledged closure of {}: {outcome:?}",
             self.index,
@@ -1930,7 +1930,7 @@ pub(super) fn compiled_fragment(
 /// fact and keep the identity.
 #[derive(Clone)]
 pub(super) struct RawCreate {
-    pub(super) participation: proto::ParticipationRef,
+    pub(super) node_execution: proto::NodeExecutionRef,
     pub(super) task_id: u32,
     pub(super) backend_override: Option<WorkerProcessId>,
     pub(super) kernel_key_low: i64,
@@ -1948,7 +1948,7 @@ impl RawCreate {
     /// frozen for exactly its own parallelism.
     pub(super) fn values(session: &RawBackendSession, task_id: u32) -> Self {
         Self {
-            participation: session.participation_under(session.coordinator, 1),
+            node_execution: session.node_execution_under(session.coordinator, 1),
             task_id,
             backend_override: None,
             kernel_key_low: session
@@ -1996,25 +1996,25 @@ impl RawCreate {
 
     pub(super) fn metadata(&self) -> proto::CreationMetadata {
         let execution = self
-            .participation
+            .node_execution
             .query_execution_id
             .expect("a raw context carries its execution");
-        let mut participation = self.participation.clone();
+        let mut node_execution = self.node_execution.clone();
         let backend = match self.backend_override {
             Some(backend) => {
                 let backend = proto::WorkerProcessId {
                     value: backend.to_bytes().to_vec(),
                 };
-                participation.worker_process_id = Some(backend.clone());
+                node_execution.worker_process_id = Some(backend.clone());
                 backend
             }
-            None => participation
+            None => node_execution
                 .worker_process_id
                 .clone()
                 .expect("a raw context carries its backend"),
         };
         proto::CreationMetadata {
-            participation: Some(participation),
+            node_execution: Some(node_execution),
             descriptor: Some(proto::TaskDescriptor {
                 catalog_handles: Some(Default::default()),
                 identity: Some(proto::TaskIdentity {
@@ -2043,7 +2043,7 @@ impl RawCreate {
                                         .map(|process| proto::WorkerProcessId {
                                             value: process.to_bytes().to_vec(),
                                         })
-                                        .or_else(|| self.participation.worker_process_id.clone()),
+                                        .or_else(|| self.node_execution.worker_process_id.clone()),
                                 }),
                                 task_key: Some(common::UniqueId {
                                     hi: 0x5c,
@@ -2165,7 +2165,7 @@ struct CreationPayloadLifetime {
     intent: SqlIntentOwner,
 }
 
-const HOLD_HEADER: &str = "participation-header-before-worker-hold";
+const HOLD_HEADER: &str = "node-execution-header-before-worker-hold";
 
 /// Let the real SQL cancellation reach the directory while its entire first
 /// data batch is held outside Worker. A separate direct probe below proves a
@@ -2179,7 +2179,7 @@ fn cancel_held_header(context: &mut ScenarioContext, selected: SelectedStatement
     let phase = (|| {
         let index = await_token_scoped_marker(
             context,
-            markers::PARTICIPATION_HEADER_BEFORE_WORKER_HELD,
+            markers::NODE_EXECUTION_HEADER_BEFORE_WORKER_HELD,
             std::slice::from_ref(&token),
         )?;
         ensure!(
@@ -2191,7 +2191,7 @@ fn cancel_held_header(context: &mut ScenarioContext, selected: SelectedStatement
         pending.cancel()?;
         let aborted = await_token_scoped_marker(
             context,
-            markers::PARTICIPATION_EARLY_ABORT_ACCEPTED,
+            markers::NODE_EXECUTION_EARLY_ABORT_ACCEPTED,
             std::slice::from_ref(&token),
         )?;
         let log = context.handle().be_log_contents(aborted)?;
@@ -2202,10 +2202,10 @@ fn cancel_held_header(context: &mut ScenarioContext, selected: SelectedStatement
                         == Some(token.as_str())
             })
         };
-        let header = find(markers::PARTICIPATION_HEADER_BEFORE_WORKER_HELD)
+        let header = find(markers::NODE_EXECUTION_HEADER_BEFORE_WORKER_HELD)
             .context("early Abort missing held header")?;
         let abort =
-            find(markers::PARTICIPATION_EARLY_ABORT_ACCEPTED).context("missing original Abort")?;
+            find(markers::NODE_EXECUTION_EARLY_ABORT_ACCEPTED).context("missing original Abort")?;
         let execution = super::trino_protocol::marker_value(header, "execution_id=")?;
         ensure!(
             super::trino_protocol::marker_value(abort, "execution_id=")? == execution,
@@ -2232,7 +2232,7 @@ fn cancel_held_header(context: &mut ScenarioContext, selected: SelectedStatement
     );
     let log = context.handle().be_log_contents(index)?;
     for marker in [
-        markers::PARTICIPATION_HEADER_APPLIED,
+        markers::NODE_EXECUTION_HEADER_APPLIED,
         CREATE_APPLIED,
         markers::TASK_PREPARED_DOP,
     ] {
@@ -3176,19 +3176,19 @@ fn delayed_first_batch(context: &mut ScenarioContext) -> Result<()> {
         .clone()
         .context("missing delayed header")?;
     let task = RawCreate::values(&session, 1).operation();
-    let cause = proto::ParticipationAbortCause::QueryFailed as i32;
+    let cause = proto::NodeExecutionAbortCause::QueryFailed as i32;
     let abort = session_control(
         &session,
-        proto::task_control_operation::Control::AbortParticipation(
-            proto::AbortParticipationRequest {
-                participation: header.participation.clone(),
+        proto::task_control_operation::Control::AbortNodeExecution(
+            proto::AbortNodeExecutionRequest {
+                node_execution: header.node_execution.clone(),
                 cause,
             },
         ),
     )?;
     let exact = |receipt: &proto::TaskOperationReceipt| -> Result<bool> {
         Ok(
-            matches!(receipt_verdict(receipt)?.ack.as_ref(),Some(Ack::Participation(ack)) if ack.participation==header.participation && ack.state==proto::ParticipationState::TerminalRetained as i32 && ack.termination_cause==Some(cause)),
+            matches!(receipt_verdict(receipt)?.ack.as_ref(),Some(Ack::NodeExecution(ack)) if ack.node_execution==header.node_execution && ack.state==proto::NodeExecutionState::TerminalRetained as i32 && ack.termination_cause==Some(cause)),
         )
     };
     ensure!(
@@ -3212,16 +3212,16 @@ fn delayed_first_batch(context: &mut ScenarioContext) -> Result<()> {
         let h = body.header_receipt.context("missing late header")?;
         ensure!(
             h.operation_id == header.envelope.as_ref().unwrap().operation_id
-                && outcome(&h)? == O::ParticipationTerminalReceipt
+                && outcome(&h)? == O::NodeExecutionTerminalReceipt
                 && exact(&h)?,
-            "late first header revived a canceled participation: {h:?}"
+            "late first header revived a canceled node execution: {h:?}"
         );
         let [item] = body.receipts.as_slice() else {
             bail!("wrong late receipt count")
         };
         ensure!(
             item.operation_id == task.envelope.as_ref().unwrap().operation_id
-                && outcome(item)? == O::ParticipationNotEstablished
+                && outcome(item)? == O::NodeExecutionNotEstablished
                 && receipt_verdict(item)?.ack.is_none(),
             "late Create reached Worker: {item:?}"
         );
@@ -3327,12 +3327,12 @@ impl Scenario for AcceptedPreparationControlRaces {
             raw_create_identity(&racing),
         ];
         ensure!(
-            closure.outcome == proto::ReleaseParticipationOutcome::Released as i32,
-            "first Release must close the original participation"
+            closure.outcome == proto::ReleaseNodeExecutionOutcome::Released as i32,
+            "first Release must close the original node execution"
         );
         let replay = release_session(&session)?;
         ensure!(
-            replay.outcome == proto::ReleaseParticipationOutcome::AlreadyTerminal as i32
+            replay.outcome == proto::ReleaseNodeExecutionOutcome::AlreadyTerminal as i32
                 && replay.termination_cause == closure.termination_cause,
             "repeated closure changed the original outcome"
         );
@@ -3341,7 +3341,7 @@ impl Scenario for AcceptedPreparationControlRaces {
         let late = receiver(4);
         let rejected = session.apply(late.operation(), "late Create after Release")?;
         ensure!(
-            outcome(&rejected)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt
+            outcome(&rejected)? == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt
                 && receipt_verdict(&rejected)?.ack.is_none(),
             "Release admitted a late identity: {rejected:?}"
         );
@@ -3360,30 +3360,30 @@ impl Scenario for AcceptedPreparationControlRaces {
                 ),
                 "duplicate Establish reopened admission: {duplicate:?}"
             );
-            if let Some(proto::task_operation_verdict::Ack::Participation(ack)) =
+            if let Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) =
                 receipt_verdict(&duplicate)?.ack.clone()
             {
                 ensure!(
-                    ack.state != proto::ParticipationState::Active as i32
-                        && ack.state != proto::ParticipationState::Establishing as i32,
+                    ack.state != proto::NodeExecutionState::Active as i32
+                        && ack.state != proto::NodeExecutionState::Establishing as i32,
                     "duplicate Establish returned an open Context: {ack:?}"
                 );
             }
             let rejected =
                 session.apply(late.operation(), "late Create after duplicate Establish")?;
             ensure!(
-                outcome(&rejected)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt
+                outcome(&rejected)? == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt
                     && receipt_verdict(&rejected)?.ack.is_none(),
                 "duplicate Establish revived late Create: {rejected:?}"
             );
         }
-        context.action("late Create returned ParticipationTerminalReceipt; two original Establish replays left the Participation fenced and could not reopen admission");
+        context.action("late Create returned NodeExecutionTerminalReceipt; two original Establish replays left the NodeExecution fenced and could not reopen admission");
         observe_terminal_and_stops(context, &session, &expected)?;
         reject_invalid_covered_subscriptions(context, &session)?;
         let released = session.release(context)?;
         ensure!(
-            released == proto::ReleaseParticipationOutcome::AlreadyTerminal,
-            "normally fenced Participation did not release: {released:?}"
+            released == proto::ReleaseNodeExecutionOutcome::AlreadyTerminal,
+            "normally fenced NodeExecution did not release: {released:?}"
         );
         let late_establish = session.apply_header(
             session
@@ -3393,12 +3393,12 @@ impl Scenario for AcceptedPreparationControlRaces {
             "original Establish after normal Release",
         )?;
         ensure!(
-            outcome(&late_establish)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt,
+            outcome(&late_establish)? == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt,
             "late header revived a released Context: {late_establish:?}"
         );
         let late_create = session.apply(late.operation(), "late Create after normal Release")?;
         ensure!(
-            outcome(&late_create)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt
+            outcome(&late_create)? == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt
                 && receipt_verdict(&late_create)?.ack.is_none(),
             "late Create revived a released Context: {late_create:?}"
         );
@@ -3409,10 +3409,10 @@ impl Scenario for AcceptedPreparationControlRaces {
 
 pub(super) fn raw_create_identity(create: &RawCreate) -> proto::TaskIdentity {
     proto::TaskIdentity {
-        query_execution_id: create.participation.query_execution_id,
+        query_execution_id: create.node_execution.query_execution_id,
         stage_id: 1,
         task_id: create.task_id,
-        worker_process_id: create.participation.worker_process_id.clone(),
+        worker_process_id: create.node_execution.worker_process_id.clone(),
     }
 }
 
@@ -3450,37 +3450,37 @@ fn session_control_with_wait(
 
 pub(super) fn release_session(
     session: &RawBackendSession,
-) -> Result<proto::ReleaseParticipationAck> {
+) -> Result<proto::ReleaseNodeExecutionAck> {
     release_session_with_wait(session, 1_000, "control probe")
 }
 fn release_session_with_wait(
     session: &RawBackendSession,
     max_wait_millis: u64,
     subject: &str,
-) -> Result<proto::ReleaseParticipationAck> {
-    let participation = session.participation_under(session.coordinator, 1);
+) -> Result<proto::ReleaseNodeExecutionAck> {
+    let node_execution = session.node_execution_under(session.coordinator, 1);
     let receipt = session_control_with_wait(
         session,
-        proto::task_control_operation::Control::ReleaseParticipation(
-            proto::ReleaseParticipationRequest {
-                participation: Some(participation.clone()),
+        proto::task_control_operation::Control::ReleaseNodeExecution(
+            proto::ReleaseNodeExecutionRequest {
+                node_execution: Some(node_execution.clone()),
             },
         ),
         max_wait_millis,
         subject,
     )?;
-    let Some(proto::task_operation_verdict::Ack::ReleaseParticipation(ack)) =
+    let Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack)) =
         receipt_verdict(&receipt)?.ack.clone()
     else {
         bail!("{subject} missing Release receipt: {receipt:?}")
     };
     ensure!(
-        ack.participation.as_ref() == Some(&participation)
+        ack.node_execution.as_ref() == Some(&node_execution)
             && matches!(
-                proto::ParticipationState::try_from(ack.state)?,
-                proto::ParticipationState::Releasing
-                    | proto::ParticipationState::Aborting
-                    | proto::ParticipationState::TerminalRetained
+                proto::NodeExecutionState::try_from(ack.state)?,
+                proto::NodeExecutionState::Releasing
+                    | proto::NodeExecutionState::Aborting
+                    | proto::NodeExecutionState::TerminalRetained
             ),
         "invalid closure: {ack:?}"
     );
@@ -3496,14 +3496,14 @@ fn reject_invalid_covered_subscriptions(
 ) -> Result<()> {
     use prost::Message;
     let base = proto::SubscribeTaskStatusRequest {
-        participation: Some(session.participation_under(session.coordinator, 1)),
+        node_execution: Some(session.node_execution_under(session.coordinator, 1)),
         generation: 1,
         resume_revision: 0,
     };
     let mut missing_generation = base.clone();
     missing_generation.generation = 0;
-    let mut missing_participation = base.clone();
-    missing_participation.participation = None;
+    let mut missing_node_execution = base.clone();
+    missing_node_execution.node_execution = None;
     let mut future = base.clone();
     future.resume_revision = u64::MAX;
     let mut retired_cursor = base.encode_to_vec();
@@ -3511,8 +3511,8 @@ fn reject_invalid_covered_subscriptions(
     let requests = [
         ("missing generation", missing_generation.encode_to_vec()),
         (
-            "missing participation",
-            missing_participation.encode_to_vec(),
+            "missing node execution",
+            missing_node_execution.encode_to_vec(),
         ),
         ("future resume revision", future.encode_to_vec()),
         ("retired cursor field", retired_cursor),

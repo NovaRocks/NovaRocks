@@ -23,12 +23,11 @@ use std::{
 };
 
 use novarocks_connector_api::connector::{
-    ConnectorOriginalResultScopeCheck, ConnectorStopOwner, OriginalResultCheckError,
-    ProviderMetadataCpuInput,
+    ConnectorMetadataCpuInput, ConnectorOriginalResultScopeCheck, ConnectorStopOwner,
+    OriginalResultCheckError,
 };
 use novarocks_connector_types::{
-    ConnectorInstanceId, ConnectorMaintenanceDuration, ConnectorOrphanCleanupMetrics,
-    ConnectorProviderId,
+    CatalogName, ConnectorMaintenanceDuration, ConnectorName, ConnectorOrphanCleanupMetrics,
 };
 use novarocks_failure_types::connector_reason::{
     ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
@@ -64,10 +63,10 @@ impl ConnectorOriginalResultScopeCheck for Scope {
 
 struct Cpu;
 
-impl ProviderMetadataCpuPort for Cpu {
+impl ConnectorMetadataCpuPort for Cpu {
     fn submit_metadata_in(
         &self,
-        input: &mut Option<ProviderMetadataCpuInput>,
+        input: &mut Option<ConnectorMetadataCpuInput>,
     ) -> Result<(), ConnectorError> {
         input
             .take()
@@ -93,8 +92,8 @@ struct Fixture {
     _warehouse: crate::testkit::rest_catalog::RestTestCatalog,
     runtime: IcebergMetadataContext,
     binding: IcebergReadBinding,
-    descriptor: ConnectorInstanceDescriptor,
-    cpu: Arc<dyn ProviderMetadataCpuPort>,
+    descriptor: CatalogConnectorBinding,
+    cpu: Arc<dyn ConnectorMetadataCpuPort>,
     scope: ConnectorOriginalResultScope,
     stop: ConnectorStopOwner,
     context: ConnectorRequestContext,
@@ -149,9 +148,9 @@ impl Fixture {
             _warehouse: warehouse,
             runtime,
             binding,
-            descriptor: ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+            descriptor: CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("ice").unwrap(),
             },
             cpu: Arc::new(Cpu),
             scope: ConnectorOriginalResultScope::from_original(Arc::new(Scope(deadline))),
@@ -171,7 +170,7 @@ impl Fixture {
             admission: &self.admission,
             cpu: &self.cpu,
             descriptor: &self.descriptor,
-            incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([1; 16]),
             table_name: "n.t",
             retention: ConnectorMaintenanceRetention {
                 requested: ConnectorMaintenanceDuration::parse("7d").unwrap(),

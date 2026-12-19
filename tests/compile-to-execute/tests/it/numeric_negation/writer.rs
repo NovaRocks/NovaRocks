@@ -24,8 +24,8 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::StatisticsScanColumn;
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteFieldToken,
 };
 use novarocks_functions::{
     AggregateBindingSelection, EngineFunctionCatalog, EngineFunctionCatalogBuilder,
@@ -44,7 +44,7 @@ use novarocks_sql::compiler::{
 use novarocks_sql::planning::catalog::PlannerMemoryCatalog;
 use novarocks_sql::planning::dml::{
     ConnectorWriteInputBinding, DmlFinalPlanContext, DmlFinalWritePlanContext,
-    DmlFinalizedProviderReadSet, DmlFinalizedWriteTarget, DmlFinalizedWriteTargetSet,
+    DmlFinalizedConnectorReadSet, DmlFinalizedWriteTarget, DmlFinalizedWriteTargetSet,
     DmlStatisticsSnapshot, DmlWritePlanInput, DmlWriteSinkMode, DmlWriteTarget,
     DmlWriteTargetField, compile_final_connector_write_plan,
 };
@@ -151,9 +151,9 @@ fn source(
     };
     let handle = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::parse("warehouse").unwrap(),
+                CatalogName::parse("warehouse").unwrap(),
                 CatalogVersion::from_bytes([9; 32]),
             ),
             ConnectorCodecCategory::WriteHandle,
@@ -175,7 +175,7 @@ fn source(
                     max: 8,
                     requires_power_of_two: true,
                 },
-                DmlFinalizedProviderReadSet::empty(),
+                DmlFinalizedConnectorReadSet::empty(),
             ),
             DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget { ordinal, handle }])
                 .unwrap(),
@@ -363,7 +363,7 @@ fn numeric_unary_writer_dml_actual_narrow_statistics_preserve_exact_selected_con
 
 mod call_dependency;
 
-// Isolate the real 1024-channel statistics tail from the provider scan.
+// Isolate the real 1024-channel statistics tail from the connector scan.
 // NULL literals keep the nullable BIGINT declarations without needing
 // a catalog observation. This fixture does not execute rows or assert NDV.
 fn wide_collect_true_source() -> (
@@ -372,8 +372,8 @@ fn wide_collect_true_source() -> (
 ) {
     use arrow::datatypes::Field;
     use novarocks_connector_types::{
-        ConnectorInstanceDescriptor, ConnectorWriteBinding, ConnectorWriteFieldBinding,
-        ConnectorWriteInputShape, ConnectorWriteRecipeDraft,
+        ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteInputShape,
+        ConnectorWriteRecipeDraft,
     };
     use novarocks_plan_codec::physical_package_v2::CONSTANT_POLICY_FIXTURE;
     use novarocks_sql::planning::dml::begin_final_connector_write_plan;
@@ -476,18 +476,15 @@ fn wide_collect_true_source() -> (
         })
         .collect::<Vec<_>>();
     assert_eq!(requirements.len(), 1024);
-    let provider = ConnectorProviderId::parse("statistics_test").unwrap();
-    let instance = ConnectorInstanceId::parse("statistics").unwrap();
-    let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([31; 32]));
-    let binding = ConnectorWriteBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
-        },
-        catalog.clone(),
+    let connector = ConnectorName::parse("statistics_test").unwrap();
+    let selected_catalog_name = CatalogName::parse("statistics").unwrap();
+    let catalog = CatalogHandle::new(
+        selected_catalog_name.clone(),
+        CatalogVersion::from_bytes([31; 32]),
     );
+    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let handle = ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
+        ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
         vec![31].into(),
     );
     let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
@@ -501,7 +498,7 @@ fn wide_collect_true_source() -> (
         decimal,
     )
     .unwrap_or_else(|e| panic!("collect1024 phase=optimize-and-auxiliary: {e:#?}"));
-    assert!(needs.is_empty(), "literal isolation has no provider scan");
+    assert!(needs.is_empty(), "literal isolation has no connector scan");
     let owner = completion
         .finish(
             PlanVersionId::try_new([31; 16]).unwrap(),
@@ -510,7 +507,7 @@ fn wide_collect_true_source() -> (
                 max: 8,
                 requires_power_of_two: true,
             },
-            DmlFinalizedProviderReadSet::empty(),
+            DmlFinalizedConnectorReadSet::empty(),
             DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget {
                 ordinal,
                 handle: handle.clone(),

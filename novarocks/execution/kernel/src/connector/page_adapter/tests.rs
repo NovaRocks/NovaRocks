@@ -119,7 +119,7 @@ fn typed_count_only_page_and_final_wrapper_refusal_use_the_actual_owner() {
     assert_eq!(tracker.current(), initial);
     // This same constructor has only scope metadata and its final batch
     // Arc requests: one byte below its real successful total refuses that
-    // final wrapper without changing the provider's row-count semantics.
+    // final wrapper without changing the connector's row-count semantics.
     tracker.reject_above(initial + request_bytes - 1);
     let error = converter
         .convert_with_factory(SourcePage::zero_channel(7), factory.as_ref())
@@ -244,9 +244,9 @@ fn accounted_page_moves_one_existing_charge_to_the_chunk() {
     let bytes = column.get_array_memory_size() as u64;
     let output_memory = resources
         .try_reserve(ConnectorResourceClass::ReaderOutput, bytes)
-        .expect("reserve provider output")
+        .expect("reserve connector output")
         .into_output(bytes)
-        .expect("freeze provider output charge");
+        .expect("freeze connector output charge");
     let page = SourcePage::try_new_accounted(3, vec![column], output_memory)
         .expect("accounted source page");
     let chunk = SourcePageConverter::with_output_schema(declared_schema_at(true, SlotId::new(1)))
@@ -274,9 +274,9 @@ fn accounted_page_releases_hidden_materialized_channels_before_chunk_handoff() {
     let total_bytes = visible_bytes + hidden.get_array_memory_size() as u64;
     let output_memory = resources
         .try_reserve(ConnectorResourceClass::ReaderOutput, total_bytes)
-        .expect("reserve visible and hidden provider output")
+        .expect("reserve visible and hidden connector output")
         .into_output(total_bytes)
-        .expect("freeze full provider output charge");
+        .expect("freeze full connector output charge");
     let page = SourcePage::try_new_accounted(3, vec![visible, hidden], output_memory)
         .expect("accounted source page");
     let chunk = convert_declared(page, true).expect("convert projected page");
@@ -295,9 +295,9 @@ fn accounted_count_only_projection_releases_the_complete_page_charge() {
     let bytes = hidden.get_array_memory_size() as u64;
     let output_memory = resources
         .try_reserve(ConnectorResourceClass::ReaderOutput, bytes)
-        .expect("reserve hidden provider output")
+        .expect("reserve hidden connector output")
         .into_output(bytes)
-        .expect("freeze hidden provider output charge");
+        .expect("freeze hidden connector output charge");
     let page = SourcePage::try_new_accounted(3, vec![hidden], output_memory)
         .expect("accounted source page");
     let chunk = convert_declared(page, false).expect("convert count-only page");

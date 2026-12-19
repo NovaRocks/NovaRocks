@@ -20,7 +20,7 @@ use crate::{
     exec::{
         chunk::Chunk,
         pipeline::{
-            driver::PipelineDriver,
+            driver::Driver,
             driver_step::DriverStep,
             global_driver_executor::{DriverGroupCompletion, DriverRunner, GlobalDriverExecutor},
             input::{AcceptedInput, RawInput},
@@ -328,7 +328,7 @@ fn fanout_sibling_deadline_wakes_a_memory_park_in_the_executor() {
         None,
     );
     prepare_on(&mut fanout, &state);
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         1,
         vec![
             Box::new(Source::new(SinglePage {

@@ -148,14 +148,14 @@ impl CoordinatorCatalogPruneService {
                 let endpoint = match target.endpoint() {
                     Ok(endpoint) => endpoint,
                     Err(error) => {
-                        tracing::warn!(%error, backend = target.backend_idx(), "catalog prune skipped invalid backend endpoint");
+                        tracing::warn!(%error, backend = target.worker_index(), "catalog prune skipped invalid backend endpoint");
                         continue;
                     }
                 };
                 let process_id = match target.process_id() {
                     Ok(process_id) => process_id,
                     Err(error) => {
-                        tracing::warn!(%error, backend = target.backend_idx(), "catalog prune skipped invalid backend process");
+                        tracing::warn!(%error, backend = target.worker_index(), "catalog prune skipped invalid backend process");
                         continue;
                     }
                 };
@@ -164,7 +164,7 @@ impl CoordinatorCatalogPruneService {
                 let timeout = self.config.rpc_timeout;
                 workers.spawn_blocking(move || {
                     (
-                        target.backend_idx(),
+                        target.worker_index(),
                         prune_catalogs(&data_runtime, endpoint, process_id, &request, timeout),
                     )
                 });

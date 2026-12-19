@@ -22,7 +22,7 @@ use super::{
     project_materialization::{CompiledProjectMetadataHost, ProjectMetadataJournal},
 };
 use novarocks_execution::{
-    exec::{chunk::ChunkSchemaRef, operators::CompiledProjectProcessorFactory},
+    exec::{chunk::ChunkSchemaRef, operators::ProjectOperatorFactory},
     runtime::{
         preparation_metadata::{
             CompiledSchemaSite, PreparationMetadataFailure, prepare_operator_schema_for_test,
@@ -39,7 +39,7 @@ use std::sync::Arc;
 
 pub struct PreparedProjectMetadataForTest {
     pub program: Arc<LocalProgram>,
-    pub factory: CompiledProjectProcessorFactory,
+    pub factory: ProjectOperatorFactory,
     pub schema: ChunkSchemaRef,
 }
 pub fn prepare_project_metadata_for_test<'a>(

@@ -119,7 +119,7 @@ impl PublicationOriginal {
             return Err(invalid("Iceberg staged-create publish has a foreign owner"));
         }
         // Validate the borrowed original before removing it. There is no
-        // Provider F, grant, or I/O in this factory.
+        // Connector F, grant, or I/O in this factory.
         let properties = publication_document_properties(&request.handle, &request.payload)?;
         let mut prepared = {
             let mut operations = adapter
@@ -391,7 +391,7 @@ impl PublicationOriginal {
                     );
                 }
                 body.closed = true;
-                self.observation.record_provider_exit();
+                self.observation.record_connector_exit();
                 return Poll::Ready(());
             }
             self.observation.leave_pending();
@@ -413,7 +413,7 @@ impl PublicationOriginal {
         body.original = None;
         self.finish_original(body);
         body.closed = true;
-        self.observation.record_provider_exit();
+        self.observation.record_connector_exit();
         Poll::Ready(())
     }
 }

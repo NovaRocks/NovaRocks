@@ -15,25 +15,25 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Release preserves original Task update inspection while ordinary Participation
+//! Release preserves original Task update inspection while ordinary NodeExecution
 //! domain admission refuses execution. Both retain actual raw disposal.
 
 use super::*;
-use novarocks_execution_types::{ParticipationState, ReleaseOutcome, ReleaseParticipation};
+use novarocks_execution_types::{NodeExecutionState, ReleaseNodeExecution, ReleaseOutcome};
 
 fn release_original_context(
     scene: &Scenario<TaskResources>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     resources: &TaskResources,
 ) -> Result<crate::WorkerTaskControl, Failure> {
-    let control = scene.task_control(participation);
+    let control = scene.task_control(node_execution);
     let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
     let release_operation = operation_number(58);
     let release = resources._async_runtime.block_on(async {
         tokio::time::timeout(
             Duration::from_secs(5),
             control.release(
-                ReleaseParticipation::new(release_operation, participation),
+                ReleaseNodeExecution::new(release_operation, node_execution),
                 deadline,
             ),
         )
@@ -46,7 +46,7 @@ fn release_original_context(
         }
     };
     if release.operation() != release_operation
-        || !matches!(release.body(),ParticipationReplyBody::Release{participation:p,release:ReleaseOutcome::Released,state:ParticipationState::Releasing,termination_cause:None} if *p==participation)
+        || !matches!(release.body(),NodeExecutionReplyBody::Release{node_execution:p,release:ReleaseOutcome::Released,state:NodeExecutionState::Releasing,termination_cause:None} if *p==node_execution)
     {
         return Err(Box::new((
             "original release did not close the participant",
@@ -59,7 +59,7 @@ fn release_original_context(
         tokio::time::timeout(
             Duration::from_secs(5),
             control.release(
-                ReleaseParticipation::new(operation_number(158), participation),
+                ReleaseNodeExecution::new(operation_number(158), node_execution),
                 deadline,
             ),
         )
@@ -69,7 +69,7 @@ fn release_original_context(
         Ok(Ok(delivery)) => delivery,
         original => return Err(Box::new(("the Release replay did not answer", original))),
     };
-    if !matches!(replay.body(),ParticipationReplyBody::Release{participation:p,release:ReleaseOutcome::AlreadyTerminal,termination_cause:None,..} if *p==participation)
+    if !matches!(replay.body(),NodeExecutionReplyBody::Release{node_execution:p,release:ReleaseOutcome::AlreadyTerminal,termination_cause:None,..} if *p==node_execution)
     {
         return Err(Box::new((
             "release replay changed the original close",
@@ -80,7 +80,7 @@ fn release_original_context(
     if !wait_until(|| {
         scene
             .node
-            .ordinary_participation_admission_closed_for_test(participation)
+            .ordinary_node_execution_admission_closed_for_test(node_execution)
             && scene.node.registered_requests_for_test() == 0
     }) {
         return Err(Box::new(
@@ -88,7 +88,7 @@ fn release_original_context(
         ));
     }
     eprintln!(
-        "actual closed Participation update fixture: original Release Accepted, Releasing, ordinary_closed=true, requests=0"
+        "actual closed NodeExecution update fixture: original Release Accepted, Releasing, ordinary_closed=true, requests=0"
     );
     Ok(control)
 }
@@ -106,10 +106,10 @@ fn real_node_released_context_update_keeps_original_terminal_reply_and_physical_
         NodeClose::AlreadyReleased,
         compiled_task_geometry(),
         start_tasks,
-        move |scene, participation, resources| {
+        move |scene, node_execution, resources| {
             let _release = ReleasePreparationGate(held_drop.clone());
-            let task = finish_original_task(scene, participation, resources)?;
-            let control = release_original_context(scene, participation, resources)?;
+            let task = finish_original_task(scene, node_execution, resources)?;
+            let control = release_original_context(scene, node_execution, resources)?;
             let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
             let operation = operation_number(59);
             let request =
@@ -118,7 +118,7 @@ fn real_node_released_context_update_keeps_original_terminal_reply_and_physical_
             let reply = resources._async_runtime.block_on(async {
                 tokio::time::timeout(
                     Duration::from_secs(5),
-                    control.update_task(participation, request, deadline, ingress),
+                    control.update_task(node_execution, request, deadline, ingress),
                 )
                 .await
             });
@@ -136,7 +136,7 @@ fn real_node_released_context_update_keeps_original_terminal_reply_and_physical_
                 &delivery,
                 operation,
                 deadline,
-                OperationOutcome::ParticipationTerminalReceipt,
+                OperationOutcome::NodeExecutionTerminalReceipt,
                 &recorded,
             );
             drop(delivery);
@@ -195,17 +195,17 @@ fn real_node_closed_context_domain_refusal_physically_disposes_original_ingress(
         NodeClose::AlreadyReleased,
         compiled_task_geometry(),
         start_tasks,
-        move |scene, participation, resources| {
-            finish_original_task(scene, participation, resources)?;
-            let control = release_original_context(scene, participation, resources)?;
+        move |scene, node_execution, resources| {
+            finish_original_task(scene, node_execution, resources)?;
+            let control = release_original_context(scene, node_execution, resources)?;
             let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
             let operation = operation_number(60);
             let held_drop = Arc::new(PreparationGate::default());
             let _release = ReleasePreparationGate(held_drop.clone());
-            let request = novarocks_execution_types::AdvanceParticipationDomain::new(
+            let request = novarocks_execution_types::AdvanceNodeExecutionDomain::new(
                 operation,
-                participation,
-                novarocks_execution_types::ParticipationDomainUpdate::SharedDynamicFilter {
+                node_execution,
+                novarocks_execution_types::NodeExecutionDomainUpdate::SharedDynamicFilter {
                     version: DomainVersion::FIRST,
                     payload: Arc::new(OriginalDomainContent {
                         bytes: Some(vec![91; 64]),
@@ -218,7 +218,7 @@ fn real_node_closed_context_domain_refusal_physically_disposes_original_ingress(
             let refusal = resources._async_runtime.block_on(async {
                 tokio::time::timeout(
                     Duration::from_secs(5),
-                    control.advance_participation_domain(request, deadline, ingress),
+                    control.advance_node_execution_domain(request, deadline, ingress),
                 )
                 .await
             });
@@ -228,18 +228,18 @@ fn real_node_closed_context_domain_refusal_physically_disposes_original_ingress(
                 }
                 original => {
                     return Err(Box::new((
-                        "closed ordinary Participation-domain update changed its refusal policy",
+                        "closed ordinary NodeExecution-domain update changed its refusal policy",
                         original,
                     )));
                 }
             };
-            let Some(retains_original) = scene.node.closed_participation_domain_refusal_for_test(
-                participation,
+            let Some(retains_original) = scene.node.closed_node_execution_domain_refusal_for_test(
+                node_execution,
                 operation,
                 &refusal,
             ) else {
                 return Err(Box::new((
-                    "closed Participation-domain update lost its exact original refusal",
+                    "closed NodeExecution-domain update lost its exact original refusal",
                     refusal,
                 )));
             };
@@ -277,13 +277,13 @@ fn real_node_closed_context_domain_refusal_physically_disposes_original_ingress(
                     && scene.node.registered_requests_for_test() == 0
             }) {
                 recorded.lock().unwrap().push(format!(
-                    "closed Participation-domain HandoffRefused retained original rich input/ingress without automatic disposal: retains_original={retains_original}",
+                    "closed NodeExecution-domain HandoffRefused retained original rich input/ingress without automatic disposal: retains_original={retains_original}",
                 ));
             }
             scene
                 .node
-                .dispose_closed_participation_domain_refusal_for_test(
-                    participation,
+                .dispose_closed_node_execution_domain_refusal_for_test(
+                    node_execution,
                     operation,
                     refusal,
                 )
@@ -295,7 +295,7 @@ fn real_node_closed_context_domain_refusal_physically_disposes_original_ingress(
                     && scene.node.registered_requests_for_test() == 0
             }) {
                 return Err(Box::new(
-                    "the exact refused Participation-domain original did not physically clean up",
+                    "the exact refused NodeExecution-domain original did not physically clean up",
                 ));
             }
             Ok(None)

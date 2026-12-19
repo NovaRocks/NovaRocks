@@ -23,8 +23,8 @@ use novarocks_connector_api::connector::{
     ConnectorTableRequest, ConnectorTableResolution,
 };
 use novarocks_connector_types::ConnectorReadReferenceFacts;
-use novarocks_connector_types::PureProviderCompileError;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
+use novarocks_connector_types::PureConnectorCompileError;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LocalConnectorBindingKey};
 
 use super::{
     IcebergMetadata, IcebergPreparedTableFacts, TableMetadataProjection,
@@ -41,19 +41,19 @@ impl IcebergMetadata {
         context: &ConnectorRequestContext,
     ) -> Result<&'a IcebergObservedSourceReadFacts, ConnectorError> {
         self.validate_context(context)?;
-        self.ensure_owner(&original.identity.instance_id)?;
+        self.ensure_owner(&original.identity.catalog_name)?;
         let facts = original.source_read_facts().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "Iceberg table is missing its original source observation",
             )
         })?;
-        facts.validate_owner(&ConnectorProviderBindingKey {
-            instance_id: self.descriptor.instance_id.clone(),
+        facts.validate_owner(&LocalConnectorBindingKey {
+            catalog_name: self.descriptor.catalog_name.clone(),
             incarnation: self.incarnation,
         })?;
         let observation =
-            facts.value::<IcebergObservedSourceReadFacts>(self.descriptor.instance_id.as_str())?;
+            facts.value::<IcebergObservedSourceReadFacts>(self.descriptor.catalog_name.as_str())?;
         if !matches!(observation.projection, TableMetadataProjection::Current)
             || observation.access.identifier().namespace().to_url_string()
                 != original.identity.namespace.as_ref()
@@ -101,7 +101,7 @@ impl IcebergMetadata {
         };
         let facts = self.statement_table_facts(request, &complete, SnapshotLoading::All)?;
         Ok(ConnectorTablePreparation::new(
-            self.descriptor.instance_id.clone(),
+            self.descriptor.catalog_name.clone(),
             facts,
         ))
     }
@@ -112,7 +112,7 @@ impl IcebergMetadata {
         snapshot_id: i64,
         context: &ConnectorRequestContext,
         creation: &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<ConnectorTableMetadata, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorTableMetadata, PureConnectorCompileError<ConnectorError>> {
         creation.work(1)?;
         let observation = self.statement_observation(original, context)?;
         let request = ConnectorTableRequest {

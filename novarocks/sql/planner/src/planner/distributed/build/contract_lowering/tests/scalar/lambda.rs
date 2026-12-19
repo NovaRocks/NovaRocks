@@ -299,7 +299,7 @@ fn nested_identity_lambda_expression() -> (TypedExpr, ValueType) {
     // The typed emitter fixture retains metadata on the original nested
     // parameter without installing a higher-order implementation.
     let field = Arc::new(
-        Field::new("provider_leaf", DataType::Utf8, false).with_metadata(
+        Field::new("connector_leaf", DataType::Utf8, false).with_metadata(
             std::collections::HashMap::<String, String>::from([(
                 "provider.attribute".to_string(),
                 "original-é".to_string(),
@@ -327,7 +327,7 @@ fn nested_identity_lambda_expression() -> (TypedExpr, ValueType) {
     };
     let array_type = ValueType::new(
         DataType::List(Arc::new(
-            parameter_type.try_to_field("provider_item").unwrap(),
+            parameter_type.try_to_field("connector_item").unwrap(),
         )),
         true,
     );
@@ -388,7 +388,7 @@ fn operational_lambda_typed_emitter_preserves_nested_parameter_metadata() {
         let DataType::Struct(fields) = &parameter_types[0].data_type() else {
             unreachable!()
         };
-        assert_eq!(fields[0].name(), "provider_leaf");
+        assert_eq!(fields[0].name(), "connector_leaf");
         assert!(fields[0].metadata().is_empty());
         assert_eq!(
             parameter_types[0].child_at(0).unwrap().logical_type(),

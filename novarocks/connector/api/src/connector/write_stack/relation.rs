@@ -642,7 +642,7 @@ fn resource_exhausted(message: &'static str) -> ConnectorError {
 pub enum WriterRowKind {
     /// The rows this operator accepted. Exactly one per successful writer.
     RowCount,
-    /// One staged provider artifact.
+    /// One staged connector artifact.
     CommitFragment,
     /// One sparse row of typed aggregate intermediate channels.
     AggregatePartial,
@@ -679,10 +679,10 @@ impl WriterRowKind {
 pub enum RootRowKind {
     /// The whole write's checked row count. Exactly one per complete set.
     RowCount,
-    /// One staged provider artifact, tagged with its logical target.
+    /// One staged connector artifact, tagged with its logical target.
     PreparedFragment,
     /// One generic artifact draft produced by ordinary expressions and
-    /// Unpivot. Execution assigns no provider or statistics meaning to it.
+    /// Unpivot. Execution assigns no connector or statistics meaning to it.
     ArtifactDraft,
     /// Checked deletion verification, only when frozen by the plan.
     DeleteVerification,

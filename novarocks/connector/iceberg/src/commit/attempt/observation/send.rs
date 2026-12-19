@@ -117,7 +117,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
     where
         F: FnOnce(
                 PublicationDescriptor,
-                novarocks_connector_types::ProviderBindingEpoch,
+                novarocks_connector_types::LocalConnectorBindingEpoch,
                 ConnectorRequestContext,
             ) -> Fut
             + Send,
@@ -138,7 +138,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
     where
         F: FnOnce(
                 PublicationDescriptor,
-                novarocks_connector_types::ProviderBindingEpoch,
+                novarocks_connector_types::LocalConnectorBindingEpoch,
                 ConnectorRequestContext,
             ) -> Fut
             + Send,
@@ -719,7 +719,7 @@ mod tests {
         CatalogSendCompletion, FinalizationWork, PreparationFailure, PreparedCatalogSend,
     };
     use crate::commit::publication_descriptor::RecoveryPrincipalScope;
-    use novarocks_connector_types::{ConnectorInstanceDescriptor, ProviderBindingEpoch};
+    use novarocks_connector_types::{CatalogConnectorBinding, LocalConnectorBindingEpoch};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::Notify;
 
@@ -1067,8 +1067,8 @@ mod tests {
     fn activity_scope() -> Arc<crate::activity::CatalogActivity> {
         crate::activity::CatalogActivity::new(
             novarocks_connector_api::connector::CatalogScopeIdentity::new(
-                novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
-                novarocks_connector_types::ConnectorInstanceId::parse("catalog.activity").unwrap(),
+                novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+                novarocks_connector_types::CatalogName::parse("catalog.activity").unwrap(),
                 Uuid::now_v7(),
             ),
         )
@@ -1773,8 +1773,8 @@ mod tests {
     }
 
     struct CatalogCutCapability {
-        descriptor: ConnectorInstanceDescriptor,
-        epoch: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        epoch: LocalConnectorBindingEpoch,
         journal:
             PublicationJournal<novarocks_connector_api::connector::ConnectorCatalogMutationReceipt>,
         child_drops: Arc<AtomicUsize>,
@@ -1783,10 +1783,10 @@ mod tests {
         no_op: bool,
     }
     impl novarocks_connector_api::connector::ConnectorCatalogMutation for CatalogCutCapability {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.epoch
         }
         fn execute(
@@ -1908,7 +1908,7 @@ mod tests {
                         assert!(observed.applied_receipt().is_some());
                         context.request_scope_extension_or_insert_with(|| 593_u64);
                     }
-                    assert!(!observed.provider_exited());
+                    assert!(!observed.connector_call_exited());
                 }
                 let policy = pending.evidence_policy();
                 pending.finish(policy).await.unwrap();
@@ -1934,15 +1934,13 @@ mod tests {
             ConnectorCatalogMutationRequest, ConnectorCatalogMutationSession, ConnectorStopOwner,
         };
         use novarocks_connector_types::DropPolicy;
-        use novarocks_connector_types::{ConnectorNamespaceIdentity, ConnectorProviderBindingKey};
+        use novarocks_connector_types::{ConnectorNamespaceIdentity, LocalConnectorBindingKey};
         for (no_op, panic_on_drop) in [(false, false), (false, true), (true, false)] {
-            let descriptor = ConnectorInstanceDescriptor {
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                    .unwrap(),
-                instance_id: novarocks_connector_types::ConnectorInstanceId::parse("catalog-cut")
-                    .unwrap(),
+            let descriptor = CatalogConnectorBinding {
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: novarocks_connector_types::CatalogName::parse("catalog-cut").unwrap(),
             };
-            let epoch = ProviderBindingEpoch::from_bytes([2; 16]);
+            let epoch = LocalConnectorBindingEpoch::from_bytes([2; 16]);
             let operation_id =
                 novarocks_connector_types::testkit::connector_mutation_operation_id();
             let journal = PublicationJournal::new(OperationToken::from_mutation(operation_id));
@@ -1973,13 +1971,13 @@ mod tests {
             .unwrap();
             let request = ConnectorCatalogMutationRequest {
                 operation_id,
-                target: ConnectorProviderBindingKey {
-                    instance_id: descriptor.instance_id.clone(),
+                target: LocalConnectorBindingKey {
+                    catalog_name: descriptor.catalog_name.clone(),
                     incarnation: epoch,
                 },
                 operation: ConnectorCatalogMutationOperation::DropNamespace {
                     namespace: ConnectorNamespaceIdentity {
-                        instance_id: descriptor.instance_id.clone(),
+                        catalog_name: descriptor.catalog_name.clone(),
                         namespace: "db".into(),
                     },
                     policy: DropPolicy::NoOpIfMissing,
@@ -2003,7 +2001,7 @@ mod tests {
             // Unwinding may finish the outer child's destructor, but it never
             // turns the original foreign panic into proven healthy exit.
             assert_eq!(receiving.foreign_exit_unproven(), panic_on_drop);
-            assert!(observed.provider_exited());
+            assert!(observed.connector_call_exited());
             if no_op {
                 joined.unwrap().unwrap();
                 assert!(observed.applied_receipt().is_none());

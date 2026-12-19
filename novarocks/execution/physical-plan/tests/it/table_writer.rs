@@ -228,7 +228,7 @@ fn table_writer_rejects_a_relabelled_fixed_relation_field() {
 }
 
 #[test]
-fn table_writer_provider_name_accepts_wide_nonempty_names() {
+fn table_writer_connector_name_accepts_wide_nonempty_names() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     invalid_table_writer_fragment(TableWriterFixture::ProviderName(1), &mut fixture_constants)
@@ -241,7 +241,7 @@ fn table_writer_provider_name_accepts_wide_nonempty_names() {
     let empty =
         invalid_table_writer_fragment(TableWriterFixture::ProviderName(0), &mut fixture_constants)
             .unwrap_err();
-    assert!(empty.to_string().contains("empty provider name"));
+    assert!(empty.to_string().contains("empty connector name"));
     invalid_table_writer_fragment(
         TableWriterFixture::ProviderName(1025),
         &mut fixture_constants,

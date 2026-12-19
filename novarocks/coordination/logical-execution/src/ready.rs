@@ -70,7 +70,7 @@ pub(crate) enum PublicationState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ConvergenceSnapshot {
-    pub all_participations_closed: bool,
+    pub all_node_executions_closed: bool,
     pub remote_tracking_ended: bool,
     pub local_resources_exited: bool,
 }
@@ -387,7 +387,7 @@ impl InternalReady {
             return false;
         };
         let complete = snapshot.local_resources_exited
-            && (snapshot.all_participations_closed || snapshot.remote_tracking_ended);
+            && (snapshot.all_node_executions_closed || snapshot.remote_tracking_ended);
         if self.convergence != PublicationState::Waiting
             || (!complete && now < accepted.cut.convergence_deadline)
         {

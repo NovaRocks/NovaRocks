@@ -144,7 +144,7 @@ fn file_partition_impact_preserves_opaque_source_and_spec_identities() {
         value: ChangePartitionValue::Primitive("3".to_string()),
     }];
     let partition = connector_partition(Some(9), &values)
-        .expect("provider partition projection")
+        .expect("connector partition projection")
         .expect("exact partition");
     assert_eq!(
         partition.partition_spec_identity(),

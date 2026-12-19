@@ -17,11 +17,11 @@
 
 //! Coordinator-side runtime split assignment.
 //!
-//! Aborting the original driver closes all its split sources and senders.
+//! Aborting the original scheduler closes all its split sources and senders.
 //! Sequence spaces belong to the tasks of this execution.
 
-mod driver;
 mod round;
+mod scheduler;
 mod supervised_source;
 mod transport;
 
@@ -29,13 +29,13 @@ mod transport;
 pub(crate) use supervised_source::ContentTargetEarlyClose;
 pub(crate) use supervised_source::SupervisedSplitSource;
 
-pub(crate) use driver::{
-    AssignmentTarget, ScanNodeKey, SplitAssignmentDriverError, SplitAssignmentStop,
-    SplitEnumerationReceipts,
-};
 pub(crate) use round::{
     RoundSplitAssignment, RoundSplitAssignmentStop, RoundSplitEnumeration,
     RoundSplitEnumerationRequest, RoundSplitEnumerationResult, RoundSplitSource,
+};
+pub(crate) use scheduler::{
+    AssignmentTarget, ScanNodeKey, SplitAssignmentSchedulerError, SplitAssignmentStop,
+    SplitEnumerationReceipts,
 };
 #[cfg(test)]
 pub(crate) use transport::TaskUpdateTransportErrorKind;

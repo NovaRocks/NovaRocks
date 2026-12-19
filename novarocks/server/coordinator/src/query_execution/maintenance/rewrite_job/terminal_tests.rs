@@ -33,28 +33,28 @@ use novarocks_workload_control::{
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-// A Provider boundary fixture, not a fabricated QA Ready/exit capability.
+// A Connector boundary fixture, not a fabricated QA Ready/exit capability.
 // The actual Product must call its necessary finalizer and cannot return while
 // that original borrowed call is Pending.
 struct Finalizer {
     allow: AtomicBool,
     calls: AtomicUsize,
     cohorts: AtomicUsize,
-    outcome: ProviderOutcome,
+    outcome: ConnectorOutcome,
     publication: Option<RewriteCommit>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum ProviderOutcome {
+enum ConnectorOutcome {
     Complete,
     FinalizationFailure,
     CommitUnknown,
     DerivedAbortUnknown,
 }
-struct ProviderSession {
+struct ConnectorSession {
     effect: ExecutionEffect,
     finalizer: Arc<Finalizer>,
 }
-impl DistributedRewriteSession for ProviderSession {
+impl DistributedRewriteSession for ConnectorSession {
     fn plan_facts(&self) -> RewritePlanFacts {
         RewritePlanFacts {
             noop: false,
@@ -69,7 +69,7 @@ impl DistributedRewriteSession for ProviderSession {
         Box::pin(async move {
             assert_eq!(ordinal, 0);
             self.finalizer.cohorts.fetch_add(1, Ordering::SeqCst);
-            if self.finalizer.outcome == ProviderOutcome::DerivedAbortUnknown {
+            if self.finalizer.outcome == ConnectorOutcome::DerivedAbortUnknown {
                 use novarocks_query::execution_error::{
                     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
                 };
@@ -89,14 +89,14 @@ impl DistributedRewriteSession for ProviderSession {
         if let Some(publication) = self.finalizer.publication.clone() {
             return Box::pin(async move { Ok(publication) });
         }
-        if self.finalizer.outcome == ProviderOutcome::CommitUnknown {
+        if self.finalizer.outcome == ConnectorOutcome::CommitUnknown {
             self.finalizer.calls.fetch_add(1, Ordering::SeqCst);
             return Box::pin(std::future::poll_fn(move |_| {
                 if !self.finalizer.allow.load(Ordering::SeqCst) {
                     return Poll::Pending;
                 }
                 Poll::Ready(Ok(RewriteCommit::CommitUnknown {
-                    failure: "original provider commit observation is unknown".into(),
+                    failure: "original connector commit observation is unknown".into(),
                 }))
             }));
         }
@@ -116,7 +116,7 @@ impl DistributedRewriteSession for ProviderSession {
                 return Poll::Pending;
             }
             Poll::Ready(
-                if self.finalizer.outcome == ProviderOutcome::FinalizationFailure {
+                if self.finalizer.outcome == ConnectorOutcome::FinalizationFailure {
                     Err("original necessary finalizer failed".into())
                 } else {
                     Ok(RewriteReceiptFacts {
@@ -145,7 +145,10 @@ impl DistributedRewriteSession for ProviderSession {
                 })
             });
         }
-        assert_eq!(self.finalizer.outcome, ProviderOutcome::DerivedAbortUnknown);
+        assert_eq!(
+            self.finalizer.outcome,
+            ConnectorOutcome::DerivedAbortUnknown
+        );
         self.finalizer.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(std::future::poll_fn(move |_| {
             if !self.finalizer.allow.load(Ordering::SeqCst) {
@@ -182,7 +185,7 @@ impl TableMaintenanceEffectPort for ProductExecution {
         _: RewriteIntent,
     ) -> MaintenanceFuture<'a, Result<Box<dyn DistributedRewriteSession + 'a>, String>> {
         Box::pin(async move {
-            Ok(Box::new(ProviderSession {
+            Ok(Box::new(ConnectorSession {
                 effect: self.effect,
                 finalizer: self.finalizer.clone(),
             }) as Box<dyn DistributedRewriteSession>)
@@ -192,28 +195,28 @@ impl TableMaintenanceEffectPort for ProductExecution {
 #[tokio::test]
 async fn product_ready_survives_a_real_late_capacity_refusal() {
     for effect in [ExecutionEffect::External, ExecutionEffect::None] {
-        exercise_original_terminal(effect, ProviderOutcome::Complete).await;
+        exercise_original_terminal(effect, ConnectorOutcome::Complete).await;
     }
 }
 
 #[tokio::test]
 async fn necessary_finalize_error_keeps_the_original_effect_and_failure() {
     for effect in [ExecutionEffect::External, ExecutionEffect::None] {
-        exercise_original_terminal(effect, ProviderOutcome::FinalizationFailure).await;
+        exercise_original_terminal(effect, ConnectorOutcome::FinalizationFailure).await;
     }
 }
 
 #[tokio::test]
 async fn product_commit_unknown_survives_a_real_late_capacity_refusal() {
-    exercise_original_terminal(ExecutionEffect::None, ProviderOutcome::CommitUnknown).await;
+    exercise_original_terminal(ExecutionEffect::None, ConnectorOutcome::CommitUnknown).await;
 }
 
 #[tokio::test]
 async fn product_abort_unknown_refines_stop_cause_without_erasing_publication_fact() {
-    exercise_original_terminal(ExecutionEffect::None, ProviderOutcome::DerivedAbortUnknown).await;
+    exercise_original_terminal(ExecutionEffect::None, ConnectorOutcome::DerivedAbortUnknown).await;
 }
 
-async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ProviderOutcome) {
+async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ConnectorOutcome) {
     // The same WC/window author used by the Direct and original worker
     // components. No Ready token, exit receipt or grant is fabricated.
     let control = WorkloadControl::try_new(
@@ -287,7 +290,7 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ProviderOu
     let mut selected = Some(TerminalError::from_original_cause(refused));
     let mut stopped = selected.clone();
     let selected_before = selected.clone();
-    if outcome == ProviderOutcome::DerivedAbortUnknown {
+    if outcome == ConnectorOutcome::DerivedAbortUnknown {
         let error = result.as_ref().err().unwrap();
         assert_eq!(error.state, MaintenanceJobState::CommitUnknown);
         assert_eq!(
@@ -296,7 +299,7 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ProviderOu
         );
     }
     let terminal = select_product_terminal(result, &mut selected, &mut stopped, Some(effect));
-    if outcome == ProviderOutcome::DerivedAbortUnknown {
+    if outcome == ConnectorOutcome::DerivedAbortUnknown {
         let error = terminal.as_ref().unwrap_err();
         let original = selected_before.as_ref().unwrap();
         assert_eq!(error.state, MaintenanceJobState::CommitUnknown);
@@ -304,16 +307,16 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ProviderOu
         assert_eq!(error.message, original.message);
         assert_eq!(error.compile_control, original.compile_control);
         assert!(error.execution_failure.is_none());
-    } else if outcome == ProviderOutcome::CommitUnknown {
+    } else if outcome == ConnectorOutcome::CommitUnknown {
         let error = terminal.as_ref().unwrap_err();
         assert_eq!(error.state, MaintenanceJobState::CommitUnknown);
         assert_eq!(error.effect, None);
         assert_eq!(
             error.message,
-            "distributed rewrite commit outcome is unknown: original provider commit observation is unknown; do not retry automatically"
+            "distributed rewrite commit outcome is unknown: original connector commit observation is unknown; do not retry automatically"
         );
         assert!(error.compile_control.is_none());
-    } else if outcome == ProviderOutcome::FinalizationFailure {
+    } else if outcome == ConnectorOutcome::FinalizationFailure {
         let error = terminal.as_ref().unwrap_err();
         assert_eq!(
             error.state,
@@ -341,7 +344,7 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ProviderOu
     }
     // The real ordinary refusal is still available to residual cleanup for
     // every authoritative Product terminal, not merely the success branch.
-    if outcome == ProviderOutcome::DerivedAbortUnknown {
+    if outcome == ConnectorOutcome::DerivedAbortUnknown {
         // The original typed cause moved into the business terminal; the
         // independently retained stop slot still owns the same observation.
         assert!(selected.is_none());
@@ -359,7 +362,7 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ProviderOu
     assert!(control.shutdown().is_ok());
 }
 
-// The actual Provider outcome feeds the production projection and Product.
+// The actual Connector outcome feeds the production projection and Product.
 // No Ready/physical-exit capability is fabricated by this component.
 #[tokio::test]
 async fn originating_mutation_failure_keeps_one_cause_through_product_and_statement() {
@@ -473,9 +476,9 @@ async fn originating_mutation_failure_keeps_one_cause_through_product_and_statem
                 calls: AtomicUsize::new(0),
                 cohorts: AtomicUsize::new(0),
                 outcome: if case == 5 {
-                    ProviderOutcome::DerivedAbortUnknown
+                    ConnectorOutcome::DerivedAbortUnknown
                 } else {
-                    ProviderOutcome::Complete
+                    ConnectorOutcome::Complete
                 },
                 publication: Some(terminal),
             }),
@@ -539,7 +542,7 @@ async fn originating_mutation_failure_keeps_one_cause_through_product_and_statem
 }
 
 #[tokio::test]
-async fn provider_terminal_message_and_original_cause_survive_statement_projection() {
+async fn connector_terminal_message_and_original_cause_survive_statement_projection() {
     use novarocks_connector_types::{
         ConnectorError, ConnectorErrorKind, ConnectorTableObjectBindingFailure,
     };
@@ -551,7 +554,7 @@ async fn provider_terminal_message_and_original_cause_survive_statement_projecti
         .with_public_failure_detail(),
         ConnectorError::new(
             ConnectorErrorKind::Unsupported,
-            "the original provider refuses this different exact operation",
+            "the original connector refuses this different exact operation",
         )
         .with_public_failure_detail(),
         ConnectorError::table_object_binding(

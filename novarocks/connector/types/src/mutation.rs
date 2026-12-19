@@ -25,7 +25,7 @@ pub enum ConnectorRowMutationEffect {
     Insert = 3,
 }
 
-/// Fixed-width opaque provider route key.
+/// Fixed-width opaque connector route key.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ConnectorWriteRouteId([u8; 32]);
 

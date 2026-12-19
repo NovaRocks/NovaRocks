@@ -22,12 +22,12 @@
 
 use crate::units::PureUnitFixture;
 use arrow_schema::DataType;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_compiler::{
-    FragmentCompileError, compile_fragment, validate_fragment_providers,
+    FragmentCompileError, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{
     JoinType, LocalOperatorOrigin, LocalProgram, NestedLoopJoinType, ProgramChannelLayoutRole,
@@ -469,9 +469,9 @@ fn compile_with(
     package: &Arc<FragmentPackage>,
     control: &dyn PureCompileControl,
 ) -> Result<LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
-    let validated = validate_fragment_providers(package.clone(), &providers, &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let validated = validate_fragment_connectors(package.clone(), &connectors, &Control).unwrap();
     compile_fragment(
         validated,
         &functions(),

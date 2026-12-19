@@ -17,14 +17,14 @@
 
 //! Public fragment compilation owns node-to-unit and real runtime-column mapping.
 //! These fixed inputs use no relation or scalar call; actual constants remain
-//! source-owned pools. No SQL, provider runtime or execution dependency is needed.
+//! source-owned pools. No SQL, connector runtime or execution dependency is needed.
 use arrow_schema::DataType;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_constant_types::{ConstantPoolId, ConstantPools, ConstantReference};
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::{ConstantValidation, ConstantValue};
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, ProgramNodeKind};
 use novarocks_physical_plan::*;
@@ -257,10 +257,11 @@ fn node_units_keep_the_actual_column_after_a_repeated_publication() {
         )
         .unwrap(),
     );
-    let providers = PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &c).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &c).unwrap();
     let functions = catalogue();
     let program = compile_fragment(
-        validate_fragment_providers(package, &providers, &c).unwrap(),
+        validate_fragment_connectors(package, &connectors, &c).unwrap(),
         &functions,
         LocalCompileOptions {
             pipeline_dop: NonZeroUsize::new(1).unwrap(),

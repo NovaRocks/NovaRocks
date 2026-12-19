@@ -24,7 +24,7 @@ use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorTableMetadata,
 };
 use novarocks_connector_types::CreatePolicy;
-use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorProviderBindingKey};
+use novarocks_connector_types::{ConnectorMutationOperationId, LocalConnectorBindingKey};
 use novarocks_query::{
     api::{CatalogTablePropertyBinding, CommandContext},
     session_error::{QueryServiceError, QueryServiceErrorKind},
@@ -182,8 +182,8 @@ fn freeze_mutation(
 ) -> Result<PreparedTableMutationInput, QueryServiceError> {
     let request = ConnectorCatalogMutationRequest {
         operation_id: ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
-        target: ConnectorProviderBindingKey {
-            instance_id: binding.mutation().descriptor().instance_id.clone(),
+        target: LocalConnectorBindingKey {
+            catalog_name: binding.mutation().descriptor().catalog_name.clone(),
             incarnation: binding.planning().binding().incarnation(),
         },
         operation,

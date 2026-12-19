@@ -17,7 +17,9 @@
 
 //! Original catalogue ownership through real completion paths.
 
-use super::tests::{answer_catalog, answer_exact_statistics, answer_provider, incomplete, request};
+use super::tests::{
+    answer_catalog, answer_connector, answer_exact_statistics, incomplete, request,
+};
 use super::*;
 use crate::compiler::SessionOptimizerSettings;
 use std::sync::{
@@ -403,7 +405,7 @@ fn catalogue_query_no_io_retains_the_analyzed_owner_through_clone_and_parts() {
 }
 
 #[test]
-fn catalogue_query_provider_completion_moves_the_actual_optimizer_snapshot() {
+fn catalogue_query_connector_completion_moves_the_actual_optimizer_snapshot() {
     let catalog = CountingCatalog::new(sql_catalog![Aggregate].snapshot(), false);
     let input = tracked_request("SELECT MIN(order_key) FROM orders", &catalog);
     let request_snapshot = input.functions.clone();
@@ -415,12 +417,12 @@ fn catalogue_query_provider_completion_moves_the_actual_optimizer_snapshot() {
         .expect("catalogue need"),
     );
     let statistics = incomplete(answer_catalog(pending));
-    let provider = incomplete(answer_exact_statistics(statistics, 13));
+    let connector = incomplete(answer_exact_statistics(statistics, 13));
     let optimizer_snapshot = catalog.last_snapshot();
     let captures = catalog.count();
     assert_eq!(captures, 2);
     assert!(!Arc::ptr_eq(&request_snapshot, &optimizer_snapshot));
-    let owner = answer_provider(provider)
+    let owner = answer_connector(connector)
         .into_complete()
         .expect("complete")
         .into_plan();
@@ -441,7 +443,7 @@ fn catalogue_query_provider_completion_moves_the_actual_optimizer_snapshot() {
     assert_eq!(
         catalog.count(),
         captures,
-        "provider and final lowering reuse the admitted owner"
+        "connector and final lowering reuse the admitted owner"
     );
 }
 

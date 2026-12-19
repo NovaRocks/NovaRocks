@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned Iceberg metadata-table output schemas: which columns a
+//! Connector-owned Iceberg metadata-table output schemas: which columns a
 //! metadata-table alias exposes, and the Arrow schema its rows are shaped to.
 
 use std::sync::Arc;
@@ -59,17 +59,17 @@ impl MetadataOutputColumn {
     }
 }
 
-/// Provider-owned schema for one Iceberg metadata-table alias.
+/// Connector-owned schema for one Iceberg metadata-table alias.
 ///
 /// The table metadata is required for the dynamic partition struct exposed by
-/// `$files` and `$entries`; every other alias has a fixed provider schema.
+/// `$files` and `$entries`; every other alias has a fixed connector schema.
 pub fn metadata_table_output_columns(
     metadata_table_type: MetadataTableType,
     metadata: &TableMetadata,
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     Vec<MetadataOutputColumn>,
-    novarocks_connector_types::PureProviderCompileError<novarocks_connector_types::ConnectorError>,
+    novarocks_connector_types::PureConnectorCompileError<novarocks_connector_types::ConnectorError>,
 > {
     use crate::typed_read::IcebergSystemTableType;
     use crate::typed_read::system_page_source::output_columns;
@@ -224,7 +224,7 @@ fn normalize_metadata_output_field(field: &Field) -> Field {
 mod typed;
 
 /// Complete physical declaration of an existing metadata/routing alias.
-/// The alias's advertised carrier is an explicit provider fact; it neither
+/// The alias's advertised carrier is an explicit connector fact; it neither
 /// imports Arrow annotations nor declares the table value's nominal domain.
 pub(crate) fn metadata_alias_value_type(
     ty: &DataType,
@@ -232,7 +232,7 @@ pub(crate) fn metadata_alias_value_type(
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     novarocks_scalar_types::FunctionValueType,
-    novarocks_connector_types::PureProviderCompileError<novarocks_connector_types::ConnectorError>,
+    novarocks_connector_types::PureConnectorCompileError<novarocks_connector_types::ConnectorError>,
 > {
     typed::value(ty, nullable, creation)
 }
@@ -244,7 +244,7 @@ pub fn metadata_output_execution_schema(
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     novarocks_connector_types::ConnectorReadExecutionSchema,
-    novarocks_connector_types::PureProviderCompileError<novarocks_connector_types::ConnectorError>,
+    novarocks_connector_types::PureConnectorCompileError<novarocks_connector_types::ConnectorError>,
 > {
     typed::schema(columns, creation)
 }
@@ -257,7 +257,7 @@ mod tests {
         metadata: &crate::iceberg::spec::TableMetadata,
     ) -> Result<
         Vec<super::MetadataOutputColumn>,
-        novarocks_connector_types::PureProviderCompileError<
+        novarocks_connector_types::PureConnectorCompileError<
             novarocks_connector_types::ConnectorError,
         >,
     > {
@@ -302,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_owns_metadata_alias_schemas() {
+    fn connector_owns_metadata_alias_schemas() {
         let metadata = table_metadata();
         let files = metadata_table_output_columns(MetadataTableType::Files, &metadata)
             .expect("files columns");

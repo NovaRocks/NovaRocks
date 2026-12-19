@@ -1080,15 +1080,19 @@ pub(super) fn try_compile(
     catalog: &PureEngineFunctionCatalog,
     dop: usize,
 ) -> Result<Arc<LocalProgram>, String> {
-    let providers = novarocks_connector_api::PureProviderProgramCatalog::<std::io::Error>::try_new(
-        &[],
-        vec![],
+    let connectors =
+        novarocks_connector_api::PureConnectorProgramCatalog::<std::io::Error>::try_new(
+            &[],
+            vec![],
+            &FixtureControl,
+        )
+        .unwrap();
+    let validated = novarocks_local_compiler::validate_fragment_connectors(
+        package,
+        &connectors,
         &FixtureControl,
     )
     .unwrap();
-    let validated =
-        novarocks_local_compiler::validate_fragment_providers(package, &providers, &FixtureControl)
-            .unwrap();
     novarocks_local_compiler::compile_fragment(
         validated,
         catalog,

@@ -27,7 +27,7 @@ use novarocks_iceberg_functions::{
 use novarocks_local_compiler::LocalCompileOptions;
 use novarocks_local_compiler::testkit::writer::*;
 use novarocks_local_compiler::{
-    FragmentCompileError, compile_fragment, validate_fragment_providers,
+    FragmentCompileError, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{
     BindingRequirement, LocalProgram, ProgramCallSite, ProgramChannelLayoutRole,
@@ -58,7 +58,7 @@ fn compile_with(
     root_sink_dop: Option<usize>,
 ) -> Result<LocalProgram, FragmentCompileError> {
     let validated =
-        validate_fragment_providers(Arc::clone(package), &providers(), &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::clone(package), &connectors(), &FixtureControl).unwrap();
     compile_fragment(
         validated,
         catalog,
@@ -130,7 +130,7 @@ fn writer_fragment_compiles_a_positional_relation_over_synthetic_slot_reads() {
             graph.nodes()[input.index()].kind(),
             ProgramNodeKind::Values { .. }
         ));
-        // The successful projection declares the provider's complete W:
+        // The successful projection declares the connector's complete W:
         // c1 is required and c2 remains optional even for this non-NULL source.
         // The synthetic reads below keep their original source declarations.
         let fields = projection.layout.schema().fields();

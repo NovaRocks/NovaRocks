@@ -17,7 +17,7 @@
 
 //! Generation-local Iceberg control capabilities.
 //!
-//! This module is the provider implementation behind one coordinator control
+//! This module is the connector implementation behind one coordinator control
 //! binding. It owns opaque table payloads and uses only the catalog client and
 //! runtime injected into that exact generation.
 
@@ -42,16 +42,16 @@ use novarocks_connector_api::connector::{
     ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
     ConnectorTableObjectRebindRequest, ConnectorTableRequest, ConnectorTableResolution,
 };
-use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_types::LocalConnectorBindingKey;
 use novarocks_connector_types::{
-    ConnectorCanonicalReadPoint, ConnectorError, ConnectorErrorKind,
-    ConnectorExactSemanticRevision, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorMutationOperationId, ConnectorNamespaceIdentity, ConnectorNamespaceListPage,
-    ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorReadSelector,
-    ConnectorScanHandle, ConnectorScanSelection, ConnectorSplit, ConnectorTableDefinitionFacts,
-    ConnectorTableHandle, ConnectorTableIdentity, ConnectorTableObjectBindingFailure,
-    ConnectorTableObjectId, ConnectorTableObjectSelector, ConnectorTablePlanningFacts,
-    ProviderBindingEpoch, validate_static_predicates,
+    CatalogConnectorBinding, CatalogName, ConnectorCanonicalReadPoint, ConnectorError,
+    ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorMutationOperationId,
+    ConnectorNamespaceIdentity, ConnectorNamespaceListPage, ConnectorPredicateDisposition,
+    ConnectorPredicateDispositionKind, ConnectorReadSelector, ConnectorScanHandle,
+    ConnectorScanSelection, ConnectorSplit, ConnectorTableDefinitionFacts, ConnectorTableHandle,
+    ConnectorTableIdentity, ConnectorTableObjectBindingFailure, ConnectorTableObjectId,
+    ConnectorTableObjectSelector, ConnectorTablePlanningFacts, LocalConnectorBindingEpoch,
+    validate_static_predicates,
 };
 use novarocks_connector_types::{
     ConnectorReadNamedReference, ConnectorReadReferenceFacts, ConnectorReadReferenceKind,
@@ -100,8 +100,8 @@ impl GenerationOwner {
 
 #[derive(Clone)]
 pub struct IcebergMetadata {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     runtime: Arc<IcebergMetadataContext>,
     generation_owner: Arc<GenerationOwner>,
 }
@@ -114,17 +114,17 @@ impl IcebergMetadata {
     ) -> Result<&'a crate::iceberg::spec::TableMetadata, ConnectorError> {
         use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
 
-        self.ensure_owner(&table.identity.instance_id)?;
+        self.ensure_owner(&table.identity.catalog_name)?;
         self.validate_context(context)?;
         let marker = table.source_read_facts().ok_or_else(|| {
             corrupt("Iceberg table definition is missing its original observation")
         })?;
-        marker.validate_owner(&ConnectorProviderBindingKey {
-            instance_id: self.descriptor.instance_id.clone(),
+        marker.validate_owner(&LocalConnectorBindingKey {
+            catalog_name: self.descriptor.catalog_name.clone(),
             incarnation: self.incarnation,
         })?;
-        let observed =
-            marker.value::<IcebergObservedSourceReadFacts>(self.descriptor.instance_id.as_str())?;
+        let observed = marker
+            .value::<IcebergObservedSourceReadFacts>(self.descriptor.catalog_name.as_str())?;
         let identifier = observed.access.identifier();
         if !matches!(observed.projection, TableMetadataProjection::Current)
             || identifier.name() != table.identity.table.as_ref()
@@ -138,14 +138,14 @@ impl IcebergMetadata {
     }
 
     pub(crate) fn new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         runtime: Arc<IcebergMetadataContext>,
     ) -> Self {
         runtime
             .novarocks_catalog()
             .bind_publication_generation(incarnation)
-            .expect("one materialized catalog client belongs to exactly one provider generation");
+            .expect("one materialized catalog client belongs to exactly one connector generation");
         if let Some(activity) = runtime.resources().catalog_runtime().activity() {
             activity.bind_epoch(incarnation);
         }
@@ -159,11 +159,11 @@ impl IcebergMetadata {
         }
     }
 
-    pub(crate) fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub(crate) fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    pub(crate) fn incarnation(&self) -> ProviderBindingEpoch {
+    pub(crate) fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
 
@@ -173,7 +173,7 @@ impl IcebergMetadata {
 
     /// Retain the exact coordinator registration only after the caller has
     /// assembled and validated the complete control binding.  The strong edge
-    /// remains private to this provider generation; roles retain weak edges
+    /// remains private to this connector generation; roles retain weak edges
     /// and have no authority to renew or retire it.
     pub(crate) fn install_read_registration_lease(
         &self,
@@ -201,11 +201,11 @@ impl IcebergMetadata {
         Ok(())
     }
 
-    fn ensure_owner(&self, instance_id: &ConnectorInstanceId) -> Result<(), ConnectorError> {
-        if instance_id != &self.descriptor.instance_id {
+    fn ensure_owner(&self, catalog_name: &CatalogName) -> Result<(), ConnectorError> {
+        if catalog_name != &self.descriptor.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "Iceberg control request belongs to another connector instance",
+                "Iceberg control request belongs to another catalog",
             ));
         }
         Ok(())
@@ -345,7 +345,7 @@ impl IcebergMetadata {
             table: ident.name.clone(),
             metadata_location: None,
             table_info: Some(IcebergTableInfo {
-                catalog: self.descriptor.instance_id.as_str().to_string(),
+                catalog: self.descriptor.catalog_name.as_str().to_string(),
                 namespace: ident.namespace.to_url_string(),
                 table: ident.name.clone(),
                 table_uuid: Some(metadata.uuid().to_string()),
@@ -363,7 +363,7 @@ impl IcebergMetadata {
             explicit_files: None,
         };
         ConnectorTableHandle::try_new(
-            self.descriptor.instance_id.clone(),
+            self.descriptor.catalog_name.clone(),
             encode_payload(
                 &payload,
                 "staged write table handle",
@@ -426,15 +426,15 @@ impl ConnectorMetadata for IcebergMetadata {
         self.runtime().read_planning_initial_dependencies()
     }
 
-    fn provider_metadata_cpu_author(
+    fn connector_metadata_cpu_author(
         &self,
     ) -> Option<(
-        novarocks_connector_types::ConnectorProviderBindingKey,
+        novarocks_connector_types::LocalConnectorBindingKey,
         std::any::TypeId,
     )> {
         Some((
-            novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: self.descriptor.instance_id.clone(),
+            novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: self.descriptor.catalog_name.clone(),
                 incarnation: self.incarnation,
             },
             std::any::TypeId::of::<
@@ -451,10 +451,10 @@ impl ConnectorMetadata for IcebergMetadata {
             CatalogAdmissionRequest, CatalogOperation, connector_unsupported,
         };
         use novarocks_connector_api::connector::ConnectorTableJobKind;
-        if request.table.instance_id != self.descriptor.instance_id {
+        if request.table.catalog_name != self.descriptor.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "Iceberg table job has a foreign connector instance",
+                "Iceberg table job has a foreign catalog",
             ));
         }
         self.validate_context(&request.context)?;
@@ -471,8 +471,8 @@ impl ConnectorMetadata for IcebergMetadata {
             .map_err(connector_unsupported)
     }
 
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.descriptor.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.descriptor.catalog_name
     }
 
     fn exact_semantic_revision(
@@ -505,7 +505,7 @@ impl ConnectorMetadata for IcebergMetadata {
             }
         };
         ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            self.descriptor.provider_id.clone(),
+            self.descriptor.connector_name.clone(),
             &object_id,
             snapshot_id,
         )
@@ -526,7 +526,7 @@ impl ConnectorMetadata for IcebergMetadata {
         self.validate_context(context)?;
         if from.object_identity() != to.object_identity()
             || &self.exact_semantic_revision(&original.table, ConnectorReadSelector::Current)? != to
-            || from.data_version().provider() != &self.descriptor.provider_id
+            || from.data_version().connector() != &self.descriptor.connector_name
         {
             return Ok(false);
         }
@@ -563,7 +563,7 @@ impl ConnectorMetadata for IcebergMetadata {
         self.validate_context(context)?;
         if from.object_identity() != to.object_identity()
             || &self.exact_semantic_revision(&original.table, ConnectorReadSelector::Current)? != to
-            || from.data_version().provider() != &self.descriptor.provider_id
+            || from.data_version().connector() != &self.descriptor.connector_name
         {
             return Ok(ConnectorMvSourceWindow::Unproven);
         }
@@ -621,14 +621,14 @@ impl ConnectorMetadata for IcebergMetadata {
             ));
         };
         let expected = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            self.descriptor.provider_id.clone(),
+            self.descriptor.connector_name.clone(),
             &object_id,
             Some(snapshot_id),
         )?;
         if revision != &expected {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "Iceberg exact revision does not belong to this provider and table object",
+                "Iceberg exact revision does not belong to this connector and table object",
             ));
         }
         let serialized = table_info.serialized_metadata.as_deref().ok_or_else(|| {
@@ -649,7 +649,7 @@ impl ConnectorMetadata for IcebergMetadata {
         request: ConnectorListNamespacesRequest,
     ) -> Result<Vec<ConnectorNamespaceIdentity>, ConnectorError> {
         self.validate_context(&request.context)?;
-        self.ensure_owner(&request.instance_id)?;
+        self.ensure_owner(&request.catalog_name)?;
         let namespaces = self
             .runtime
             .list_namespaces_for_request(&request.context, request.page_size);
@@ -660,7 +660,7 @@ impl ConnectorMetadata for IcebergMetadata {
             .map(|namespace| {
                 self.validate_context(&request.context)?;
                 Ok(ConnectorNamespaceIdentity {
-                    instance_id: self.descriptor.instance_id.clone(),
+                    catalog_name: self.descriptor.catalog_name.clone(),
                     namespace: Arc::from(namespace),
                 })
             })
@@ -674,7 +674,7 @@ impl ConnectorMetadata for IcebergMetadata {
         Box::pin(async move {
             let listing = request.listing;
             listing.context.check_active()?;
-            self.ensure_owner(&listing.instance_id)?;
+            self.ensure_owner(&listing.catalog_name)?;
             let catalog = self.runtime.novarocks_catalog();
             let rest = catalog.rest_view_endpoints().ok_or_else(|| {
                 ConnectorError::new(
@@ -720,7 +720,7 @@ impl ConnectorMetadata for IcebergMetadata {
                 }
                 if !name.starts_with('.') {
                     namespaces.push(ConnectorNamespaceIdentity {
-                        instance_id: listing.instance_id.clone(),
+                        catalog_name: listing.catalog_name.clone(),
                         namespace: Arc::from(name.as_str()),
                     });
                 }
@@ -740,7 +740,7 @@ impl ConnectorMetadata for IcebergMetadata {
     {
         Box::pin(async move {
             self.validate_context(&request.context)?;
-            self.ensure_owner(&request.instance_id)?;
+            self.ensure_owner(&request.catalog_name)?;
             let namespaces = self
                 .runtime
                 .list_namespaces_for_request_async(&request.context, request.page_size)
@@ -752,7 +752,7 @@ impl ConnectorMetadata for IcebergMetadata {
                 .map(|namespace| {
                     self.validate_context(&request.context)?;
                     Ok(ConnectorNamespaceIdentity {
-                        instance_id: self.descriptor.instance_id.clone(),
+                        catalog_name: self.descriptor.catalog_name.clone(),
                         namespace: Arc::from(namespace),
                     })
                 })
@@ -762,7 +762,7 @@ impl ConnectorMetadata for IcebergMetadata {
 
     fn namespace_exists(&self, request: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
         self.validate_context(&request.context)?;
-        self.ensure_owner(&request.namespace.instance_id)?;
+        self.ensure_owner(&request.namespace.catalog_name)?;
         let result = self
             .runtime
             .namespace_exists_for_request(&request.namespace.namespace, &request.context);
@@ -778,7 +778,7 @@ impl ConnectorMetadata for IcebergMetadata {
     > {
         Box::pin(async move {
             self.validate_context(&request.context)?;
-            self.ensure_owner(&request.namespace.instance_id)?;
+            self.ensure_owner(&request.namespace.catalog_name)?;
             let result = self
                 .runtime
                 .namespace_exists_for_request_async(&request.namespace.namespace, &request.context)
@@ -790,7 +790,7 @@ impl ConnectorMetadata for IcebergMetadata {
 
     fn table_exists(&self, request: ConnectorTableRequest) -> Result<bool, ConnectorError> {
         self.validate_context(&request.context)?;
-        self.ensure_owner(&request.table.instance_id)?;
+        self.ensure_owner(&request.table.catalog_name)?;
         let (table, metadata_type) =
             resolve_table_request(&request.table.table, request.resolution)?;
         if metadata_type.is_some() {
@@ -819,7 +819,7 @@ impl ConnectorMetadata for IcebergMetadata {
     > {
         Box::pin(async move {
             self.validate_context(&request.context)?;
-            self.ensure_owner(&request.table.instance_id)?;
+            self.ensure_owner(&request.table.catalog_name)?;
             let (table, metadata_type) =
                 resolve_table_request(&request.table.table, request.resolution)?;
             if metadata_type.is_some() {
@@ -848,7 +848,7 @@ impl ConnectorMetadata for IcebergMetadata {
         request: ConnectorListTablesRequest,
     ) -> Result<Vec<ConnectorTableIdentity>, ConnectorError> {
         self.validate_context(&request.context)?;
-        self.ensure_owner(&request.namespace.instance_id)?;
+        self.ensure_owner(&request.namespace.catalog_name)?;
         let tables = self.runtime.list_tables_for_request(
             &request.namespace.namespace,
             &request.context,
@@ -862,7 +862,7 @@ impl ConnectorMetadata for IcebergMetadata {
             .map(|table| {
                 self.validate_context(&request.context)?;
                 Ok(ConnectorTableIdentity {
-                    instance_id: self.descriptor.instance_id.clone(),
+                    catalog_name: self.descriptor.catalog_name.clone(),
                     namespace: request.namespace.namespace.clone(),
                     table: Arc::from(table),
                 })
@@ -876,7 +876,7 @@ impl ConnectorMetadata for IcebergMetadata {
     ) -> futures::future::BoxFuture<'_, Result<Vec<ConnectorTableIdentity>, ConnectorError>> {
         Box::pin(async move {
             self.validate_context(&request.context)?;
-            self.ensure_owner(&request.namespace.instance_id)?;
+            self.ensure_owner(&request.namespace.catalog_name)?;
             let tables = self
                 .runtime
                 .list_tables_for_request_async(
@@ -895,7 +895,7 @@ impl ConnectorMetadata for IcebergMetadata {
                 .map(|table| {
                     self.validate_context(&request.context)?;
                     Ok(ConnectorTableIdentity {
-                        instance_id: self.descriptor.instance_id.clone(),
+                        catalog_name: self.descriptor.catalog_name.clone(),
                         namespace: request.namespace.namespace.clone(),
                         table: Arc::from(table),
                     })
@@ -909,7 +909,7 @@ impl ConnectorMetadata for IcebergMetadata {
         request: ConnectorReadReferenceFactsRequest,
     ) -> Result<ConnectorReadReferenceFacts, ConnectorError> {
         self.validate_context(&request.context)?;
-        self.ensure_owner(&request.table.instance_id)?;
+        self.ensure_owner(&request.table.catalog_name)?;
         // A new statement must resolve a named ref against current catalog
         // metadata. Keep the request-local snapshot frozen after this load.
         self.runtime
@@ -938,7 +938,7 @@ impl ConnectorMetadata for IcebergMetadata {
     > {
         Box::pin(async move {
             self.validate_context(&request.context)?;
-            self.ensure_owner(&request.table.instance_id)?;
+            self.ensure_owner(&request.table.catalog_name)?;
             // A new statement must resolve a named ref against current catalog
             // metadata. Keep the request-local snapshot frozen after this load.
             self.runtime
@@ -1056,7 +1056,7 @@ impl ConnectorMetadata for IcebergMetadata {
     fn capture_table_object_with_snapshot_cpu(
         &self,
         request: ConnectorTableObjectCaptureRequest,
-        cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -1075,11 +1075,11 @@ impl ConnectorMetadata for IcebergMetadata {
                 })
                 .await?;
             let facts = preparation
-                .into_facts::<IcebergPreparedTableFacts>(&self.descriptor.instance_id)?;
+                .into_facts::<IcebergPreparedTableFacts>(&self.descriptor.catalog_name)?;
             self.validate_metadata_binding_generation(&facts)?;
             let source = crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal::metadata_binding(self.clone(), facts, None);
             let mut input =
-                Some(novarocks_connector_api::connector::ProviderMetadataCpuInput(source.clone()));
+                Some(novarocks_connector_api::connector::ConnectorMetadataCpuInput(source.clone()));
             cpu.submit_metadata_in(&mut input)?;
             std::future::poll_fn(|cx| cpu.poll_finished(cx)).await?;
             source.take_binding_with_snapshot_result()
@@ -1089,7 +1089,7 @@ impl ConnectorMetadata for IcebergMetadata {
     fn capture_table_object_with_snapshot_cpu_in<'a>(
         &'a self,
         request: ConnectorTableObjectCaptureRequest,
-        cpu: &'a Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        cpu: &'a Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
         owner: &'a mut Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
     ) -> std::pin::Pin<
         Box<
@@ -1117,8 +1117,8 @@ impl ConnectorMetadata for IcebergMetadata {
         );
         *owner = Some(
             novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
-                ConnectorProviderBindingKey {
-                    instance_id: self.descriptor.instance_id.clone(),
+                LocalConnectorBindingKey {
+                    catalog_name: self.descriptor.catalog_name.clone(),
                     incarnation: self.incarnation,
                 },
                 Arc::clone(&source),
@@ -1189,18 +1189,18 @@ impl ConnectorMetadata for IcebergMetadata {
         &self,
         request: ConnectorTableRequest,
         projection: novarocks_connector_api::connector::DiscoveryProjection,
-        cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     ) -> futures::future::BoxFuture<
         '_,
         Result<novarocks_connector_api::connector::DiscoveredRelation, ConnectorError>,
     > {
         use crate::catalog_control::statistics::scoped_cpu::{
-            DiscoveryPreparation, IcebergMetadataCpuOriginal, run_provider_metadata,
+            DiscoveryPreparation, IcebergMetadataCpuOriginal, run_connector_metadata,
         };
         Box::pin(async move {
             let context = request.context.clone();
             self.validate_context(&context)?;
-            self.ensure_owner(&request.table.instance_id)?;
+            self.ensure_owner(&request.table.catalog_name)?;
             if request.resolution != ConnectorTableResolution::StrictBaseTable {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
@@ -1210,9 +1210,23 @@ impl ConnectorMetadata for IcebergMetadata {
             let loaded = self
                 .runtime
                 .observe_discovery_table(&request.table.namespace, &request.table.table, &context)
-                .await?;
+                .await
+                .map_err(|failure| match failure {
+                    crate::catalog::TableLoadError::Target(original)
+                        if projection.columns.is_some() =>
+                    {
+                        use novarocks_connector_api::connector::{
+                            DiscoveryTableColumnsStage, DiscoveryTableColumnsUnavailable,
+                        };
+                        DiscoveryTableColumnsUnavailable::report(
+                            DiscoveryTableColumnsStage::Load,
+                            original,
+                        )
+                    }
+                    other => other.into(),
+                })?;
             let preparation = novarocks_connector_api::connector::ConnectorTablePreparation::new(
-                self.descriptor.instance_id.clone(),
+                self.descriptor.catalog_name.clone(),
                 IcebergPreparedTableFacts {
                     table_name: request.table.table.to_string(),
                     request,
@@ -1230,7 +1244,7 @@ impl ConnectorMetadata for IcebergMetadata {
                 context,
                 cpu.discovery_allocation()?,
             );
-            run_provider_metadata(&cpu, &source).await?;
+            run_connector_metadata(&cpu, &source).await?;
             source.take_discovery_result()
         })
     }
@@ -1295,7 +1309,7 @@ impl ConnectorMetadata for IcebergMetadata {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         self.create_statement_snapshot(original, snapshot_id, context, creation)
     }
@@ -1308,10 +1322,10 @@ impl ConnectorMetadata for IcebergMetadata {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         let facts =
-            preparation.into_facts::<IcebergPreparedTableFacts>(&self.descriptor.instance_id)?;
+            preparation.into_facts::<IcebergPreparedTableFacts>(&self.descriptor.catalog_name)?;
         if facts.incarnation != self.incarnation
             || !Arc::ptr_eq(&facts.generation_owner, &self.generation_owner)
         {
@@ -1334,14 +1348,14 @@ impl ConnectorMetadata for IcebergMetadata {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         creation.work(1)?;
         self.validate_context(&request.context)?;
-        self.ensure_owner(&request.table.instance_id)?;
+        self.ensure_owner(&request.table.catalog_name)?;
         let (table_name, metadata_table_type) =
             resolve_table_request(&request.table.table, request.resolution)?;
-        // A metadata load is the Provider's observation boundary for catalog
+        // A metadata load is the Connector's observation boundary for catalog
         // truth. External engines can evolve a REST table without going
         // through this process, so a process-lifetime physical cache entry must
         // not seal an obsolete schema or snapshot into a new SQL statement.
@@ -1388,14 +1402,14 @@ pub(crate) struct IcebergPreparedTableFacts {
     table_name: String,
     metadata_table_type: Option<MetadataTableType>,
     snapshots: crate::catalog::SnapshotLoading,
-    incarnation: ProviderBindingEpoch,
+    incarnation: LocalConnectorBindingEpoch,
     generation_owner: Arc<GenerationOwner>,
 }
 
 struct IcebergPreparedViewFacts {
     request: novarocks_connector_api::connector::ConnectorViewRequest,
     metadata: crate::rest_protocol::view_metadata::ViewMetadata,
-    incarnation: ProviderBindingEpoch,
+    incarnation: LocalConnectorBindingEpoch,
     generation_owner: Arc<GenerationOwner>,
 }
 impl IcebergMetadata {
@@ -1420,7 +1434,7 @@ impl IcebergMetadata {
         preparation: novarocks_connector_api::connector::ConnectorViewPreparation,
     ) -> Result<
         IcebergPreparedViewFacts,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         let facts = preparation
             .into_facts::<IcebergPreparedViewFacts>(&self.descriptor, self.incarnation)?;
@@ -1445,7 +1459,7 @@ impl IcebergMetadata {
         >,
     ) -> Result<
         novarocks_connector_api::connector::DiscoveredRelation,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         let facts = self.validated_view_preparation(preparation)?;
         self.validate_context(&facts.request.context)?;
@@ -1467,11 +1481,11 @@ impl IcebergMetadata {
         >,
     ) -> Result<
         novarocks_connector_types::ConnectorViewMetadataValue,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         let facts = self.validated_view_preparation(preparation)?;
         pure_catalog_control(&facts.request.context)
-            .map_err(novarocks_connector_types::PureProviderCompileError::Control)?;
+            .map_err(novarocks_connector_types::PureConnectorCompileError::Control)?;
         crate::catalog_control::views::materialize_view_metadata(
             facts.request,
             &facts.metadata,
@@ -1517,7 +1531,7 @@ impl IcebergMetadata {
         // The one physical preparation is transferred, never cloned out of
         // an opaque Any. The worker only borrows this stable typed source.
         let facts =
-            preparation.into_facts::<IcebergPreparedTableFacts>(&self.descriptor.instance_id)?;
+            preparation.into_facts::<IcebergPreparedTableFacts>(&self.descriptor.catalog_name)?;
         self.validate_metadata_binding_generation(&facts)?;
         let source =
             crate::catalog_control::statistics::scoped_cpu::StatisticsCpuOriginal::metadata_binding(
@@ -1572,13 +1586,13 @@ impl IcebergMetadata {
         >,
     ) -> Result<
         novarocks_connector_api::connector::DiscoveredRelation,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         use novarocks_connector_api::connector::{
             DiscoveredColumn, DiscoveredRelation, DiscoveryRelationKind,
         };
         let facts =
-            preparation.into_facts::<IcebergPreparedTableFacts>(&self.descriptor.instance_id)?;
+            preparation.into_facts::<IcebergPreparedTableFacts>(&self.descriptor.catalog_name)?;
         if facts.incarnation != self.incarnation
             || !Arc::ptr_eq(&facts.generation_owner, &self.generation_owner)
             || facts.request.resolution != ConnectorTableResolution::StrictBaseTable
@@ -1643,7 +1657,7 @@ impl IcebergMetadata {
         source_observation: bool,
     ) -> Result<novarocks_connector_api::connector::ConnectorTablePreparation, ConnectorError> {
         self.validate_context(&request.context)?;
-        self.ensure_owner(&request.table.instance_id)?;
+        self.ensure_owner(&request.table.catalog_name)?;
         let (table_name, metadata_table_type) =
             resolve_table_request(&request.table.table, request.resolution)?;
         self.runtime
@@ -1670,7 +1684,7 @@ impl IcebergMetadata {
             .await?;
         Ok(
             novarocks_connector_api::connector::ConnectorTablePreparation::new(
-                self.descriptor.instance_id.clone(),
+                self.descriptor.catalog_name.clone(),
                 IcebergPreparedTableFacts {
                     request,
                     loaded,
@@ -1729,7 +1743,7 @@ impl IcebergMetadata {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         if facts.incarnation != self.incarnation
             || !Arc::ptr_eq(&facts.generation_owner, &self.generation_owner)
@@ -1763,7 +1777,7 @@ impl IcebergMetadata {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         let IcebergPreparedTableFacts {
             request,
@@ -1778,7 +1792,7 @@ impl IcebergMetadata {
                 TableMetadataProjection::SnapshotTo(snapshot)
             }
             ConnectorTableResolution::StrictBaseTable
-            | ConnectorTableResolution::ProviderReadAlias => TableMetadataProjection::Current,
+            | ConnectorTableResolution::ConnectorReadAlias => TableMetadataProjection::Current,
         };
         build_table_metadata(
             TableMetadataBuildInput {
@@ -1807,8 +1821,8 @@ pub(crate) enum TableMetadataProjection {
 }
 
 pub(crate) struct TableMetadataBuildInput<'a> {
-    pub(crate) descriptor: &'a ConnectorInstanceDescriptor,
-    pub(crate) incarnation: ProviderBindingEpoch,
+    pub(crate) descriptor: &'a CatalogConnectorBinding,
+    pub(crate) incarnation: LocalConnectorBindingEpoch,
     pub(crate) request: ConnectorTableRequest,
     pub(crate) loaded: crate::loaded_table::IcebergPhysicalTable,
     pub(crate) table_name: String,
@@ -1824,7 +1838,7 @@ pub(crate) fn build_table_metadata(
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     ConnectorTableMetadata,
-    novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+    novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
 > {
     let TableMetadataBuildInput {
         descriptor,
@@ -1875,7 +1889,7 @@ pub(crate) fn build_table_metadata(
         &nominal_document,
     )?;
     // Carry the same frozen field facts a scan output schema carries, so the
-    // admitted projection and the scan the provider later returns stay
+    // admitted projection and the scan the connector later returns stay
     // field-for-field identical.
     base_schema = crate::schema_mapping::annotate_read_schema_from_scan_model(
         &base_schema,
@@ -1884,7 +1898,7 @@ pub(crate) fn build_table_metadata(
     .map_err(corrupt)?;
     let metadata_columns = metadata_column_names(metadata);
     let table_info = IcebergTableInfo {
-        catalog: descriptor.instance_id.as_str().to_string(),
+        catalog: descriptor.catalog_name.as_str().to_string(),
         namespace: request.table.namespace.to_string(),
         table: table_name.clone(),
         table_uuid: Some(metadata.uuid().to_string()),
@@ -1961,7 +1975,7 @@ pub(crate) fn build_table_metadata(
             nominal_declarations: &nominal_document.nominals,
             table_metadata: Some(metadata),
             namespace: &request.table.namespace,
-            instance_id: &descriptor.instance_id,
+            catalog_name: &descriptor.catalog_name,
             context: &request.context,
         };
         if snapshot_source {
@@ -2019,7 +2033,7 @@ pub(crate) fn build_table_metadata(
     };
     let derived_view = if payload.metadata_table_type == Some(MetadataTableType::Files) {
         Some(crate::metadata_partitions_view::definition(
-            descriptor.instance_id.as_str(),
+            descriptor.catalog_name.as_str(),
             &request.table.namespace,
             &table_name,
             metadata,
@@ -2038,8 +2052,8 @@ pub(crate) fn build_table_metadata(
     )?;
     let source_facts =
         novarocks_connector_api::connector::ConnectorProcessLocalPayload::try_new_with_creation(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             observed_source,
@@ -2048,7 +2062,7 @@ pub(crate) fn build_table_metadata(
     let observation = ConnectorTableMetadata::try_new_with_read_projection(
         novarocks_connector_api::connector::ConnectorTableMetadataHeader {
             identity: ConnectorTableIdentity {
-                instance_id: descriptor.instance_id.clone(),
+                catalog_name: descriptor.catalog_name.clone(),
                 namespace: request.table.namespace,
                 table: Arc::from(table_name),
             },
@@ -2059,7 +2073,7 @@ pub(crate) fn build_table_metadata(
             )),
             statistics_data_version: Some(statistics_data_version),
             table: ConnectorTableHandle::try_new(
-                descriptor.instance_id.clone(),
+                descriptor.catalog_name.clone(),
                 encode_payload(
                     &payload,
                     "table handle",
@@ -2115,7 +2129,7 @@ pub(crate) fn build_table_metadata(
 }
 
 enum CatalogTemporalLayoutError {
-    Creation(novarocks_connector_types::PureProviderCompileError<ConnectorError>),
+    Creation(novarocks_connector_types::PureConnectorCompileError<ConnectorError>),
     Layout(novarocks_scalar_types::ValueTypeError),
 }
 
@@ -2126,7 +2140,7 @@ impl From<novarocks_scalar_types::ValueTypeError> for CatalogTemporalLayoutError
 }
 
 impl CatalogTemporalLayoutError {
-    fn into_failure(self) -> novarocks_connector_types::PureProviderCompileError<ConnectorError> {
+    fn into_failure(self) -> novarocks_connector_types::PureConnectorCompileError<ConnectorError> {
         match self {
             Self::Creation(cause) => cause,
             Self::Layout(cause) => {
@@ -2137,8 +2151,8 @@ impl CatalogTemporalLayoutError {
 }
 
 impl ConnectorScanPlanning for IcebergMetadata {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.descriptor.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.descriptor.catalog_name
     }
 
     fn begin_scan(
@@ -2200,13 +2214,13 @@ impl ConnectorScanPlanning for IcebergMetadata {
             mode: IcebergScanModeV1::Snapshot,
         };
         ConnectorScan::try_new_snapshot(
-            ConnectorProviderBindingKey {
-                instance_id: self.descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: self.descriptor.catalog_name.clone(),
                 incarnation: self.incarnation,
             },
             selector,
             ConnectorScanHandle::try_new(
-                self.descriptor.instance_id.clone(),
+                self.descriptor.catalog_name.clone(),
                 encode_payload(
                     &payload,
                     "scan handle",
@@ -2228,7 +2242,7 @@ impl ConnectorScanPlanning for IcebergMetadata {
         if scan.table.metadata_table_type.is_some() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "Iceberg metadata relations read only through the typed provider split source",
+                "Iceberg metadata relations read only through the typed connector split source",
             ));
         }
         let files = self.scan_files(&scan, &request.context)?;
@@ -2449,13 +2463,13 @@ impl IcebergMetadata {
 /// read back, and the handle's owner is checked first so one catalog's staged
 /// target cannot be opened against another's generation.
 pub(crate) fn staged_target_metadata(
-    owner: &ConnectorInstanceId,
+    owner: &CatalogName,
     table: &ConnectorTableHandle,
 ) -> Result<IcebergStagedTargetMetadata, ConnectorError> {
     if table.owner() != owner {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
-            "staged Iceberg write target belongs to another connector instance",
+            "staged Iceberg write target belongs to another catalog",
         ));
     }
     let payload: IcebergTablePayload = decode_payload(table.payload(), "staged table handle")?;
@@ -2583,7 +2597,7 @@ pub(crate) fn projected_schema_with_metadata(
     let storage = crate::scalar_integer_domain::metadata_sql_schema(metadata, &storage_schema)?;
     // Field IDs survive the Arrow conversion but initial defaults do not, so the
     // frozen schema has to re-stamp them before the scan schema leaves the
-    // provider. Readers backfill a missing column from that metadata.
+    // connector. Readers backfill a missing column from that metadata.
     let storage = match table.table_info.as_ref() {
         Some(table_info) => crate::schema_mapping::annotate_read_schema_from_scan_model(
             &storage,
@@ -2798,7 +2812,7 @@ fn split_name_mapping(table: &IcebergTablePayload) -> Result<Option<String>, Con
 }
 
 fn push_data_split(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     scan: &IcebergScanPayload,
     name_mapping: &Option<String>,
     splits: &mut Vec<ConnectorSplit>,
@@ -2809,8 +2823,8 @@ fn push_data_split(
 ) -> Result<(), ConnectorError> {
     let payload = SplitPayload {
         version: ICEBERG_SPLIT_V5,
-        owner_instance_id: provider.descriptor.instance_id.as_str().to_string(),
-        incarnation: provider.incarnation.to_bytes(),
+        owner_catalog_name: connector.descriptor.catalog_name.as_str().to_string(),
+        incarnation: connector.incarnation.to_bytes(),
         namespace: scan.table.namespace.clone(),
         table: scan.table.table.clone(),
         snapshot_id: scan.snapshot_id,
@@ -2834,7 +2848,7 @@ fn push_data_split(
             )
         })?;
     let split = ConnectorSplit::try_new(
-        provider.descriptor.instance_id.clone(),
+        connector.descriptor.catalog_name.clone(),
         format!(
             "{}-{}",
             scan.snapshot_id
@@ -2917,10 +2931,10 @@ fn resolve_table_request(
             | ConnectorTableResolution::HistoricalSnapshot(_),
             None,
         ) => Ok((requested.to_string(), None)),
-        (ConnectorTableResolution::ProviderReadAlias, Some(alias)) => Ok((alias.0, Some(alias.1))),
-        (ConnectorTableResolution::ProviderReadAlias, None) => Err(ConnectorError::new(
+        (ConnectorTableResolution::ConnectorReadAlias, Some(alias)) => Ok((alias.0, Some(alias.1))),
+        (ConnectorTableResolution::ConnectorReadAlias, None) => Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
-            "Iceberg provider read alias must use `<table>$<metadata-type>`",
+            "Iceberg connector read alias must use `<table>$<metadata-type>`",
         )),
     }
 }
@@ -3053,11 +3067,11 @@ fn classified_control_error((kind, message): (ConnectorErrorKind, String)) -> Co
 }
 
 pub(crate) fn metadata_creation_error(
-    cause: novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+    cause: novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
 ) -> ConnectorError {
     match cause {
-        novarocks_connector_types::PureProviderCompileError::Provider(cause) => cause,
-        novarocks_connector_types::PureProviderCompileError::Control(cause) => {
+        novarocks_connector_types::PureConnectorCompileError::Connector(cause) => cause,
+        novarocks_connector_types::PureConnectorCompileError::Control(cause) => {
             ConnectorError::compile_interruption(cause)
         }
     }
@@ -3075,7 +3089,7 @@ pub(crate) fn pure_catalog_control(
     }
 }
 
-/// Use the original FE/provider cancellation and deadline observations. This
+/// Use the original FE/connector cancellation and deadline observations. This
 /// pure preparation creates no capacity authority or retained-memory invoice.
 pub(crate) fn with_pure_schema_creation<T>(
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
@@ -3106,7 +3120,7 @@ mod plan_splits_pruning_tests {
     use std::time::Duration;
 
     use novarocks_connector_api::connector::ConnectorRequestContext;
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{CatalogName, ConnectorName};
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
     use super::*;
@@ -3128,35 +3142,49 @@ mod plan_splits_pruning_tests {
         .expect("request context")
     }
 
-    pub(super) fn provider() -> (
+    pub(super) fn connector() -> (
         tokio::runtime::Runtime,
         crate::testkit::rest_catalog::RestTestCatalog,
         IcebergMetadata,
     ) {
         let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let origin = warehouse.uri();
-        let (executor, provider) = provider_with_catalog_at(
+        let (executor, connector) = connector_with_catalog_at(
             "rest",
             origin.strip_prefix("http://").unwrap(),
             warehouse.path(),
         );
-        (executor, warehouse, provider)
+        (executor, warehouse, connector)
     }
 
-    fn provider_with_catalog(
+    pub(super) fn connector_with_catalog(
         catalog_type: &str,
         address: &str,
     ) -> (tokio::runtime::Runtime, tempfile::TempDir, IcebergMetadata) {
         let warehouse = tempfile::tempdir().expect("warehouse");
-        let (executor, provider) =
-            provider_with_catalog_at(catalog_type, address, warehouse.path());
-        (executor, warehouse, provider)
+        let (executor, connector) =
+            connector_with_catalog_at(catalog_type, address, warehouse.path());
+        (executor, warehouse, connector)
     }
 
-    fn provider_with_catalog_at(
+    pub(super) fn connector_with_catalog_at(
         catalog_type: &str,
         address: &str,
         warehouse: &std::path::Path,
+    ) -> (tokio::runtime::Runtime, IcebergMetadata) {
+        connector_with_delegation_at(
+            catalog_type,
+            address,
+            warehouse,
+            crate::catalog_runtime::RestAccessDelegationMode::Static,
+        )
+    }
+
+    pub(super) fn connector_with_delegation_at(
+        catalog_type: &str,
+        address: &str,
+        warehouse: &std::path::Path,
+        delegation: crate::catalog_runtime::RestAccessDelegationMode,
     ) -> (tokio::runtime::Runtime, IcebergMetadata) {
         let executor = tokio::runtime::Runtime::new().expect("runtime");
         let mut properties = vec![
@@ -3188,21 +3216,22 @@ mod plan_splits_pruning_tests {
         );
         let resources = IcebergMetadataResources::new(binding, executor.handle().clone());
         let runtime = Arc::new(
-            IcebergMetadataContext::try_new(
+            IcebergMetadataContext::try_new_with_rest_access_delegation(
                 IcebergCatalogControlState::new(configuration),
                 resources,
+                delegation,
             )
             .expect("control runtime"),
         );
-        let provider = IcebergMetadata::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-                instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
+        let connector = IcebergMetadata::new(
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").expect("connector"),
+                catalog_name: CatalogName::parse("ice").expect("instance"),
             },
-            ProviderBindingEpoch::from_bytes([7; 16]),
+            LocalConnectorBindingEpoch::from_bytes([7; 16]),
             runtime,
         );
-        (executor, provider)
+        (executor, connector)
     }
 
     #[test]
@@ -3273,27 +3302,27 @@ mod plan_splits_pruning_tests {
                 ),
         );
         let uri = server.url();
-        let (executor, _warehouse, provider) =
-            provider_with_catalog("rest", uri.strip_prefix("http://").unwrap());
+        let (executor, _warehouse, connector) =
+            connector_with_catalog("rest", uri.strip_prefix("http://").unwrap());
         executor.block_on(async {
             let request = ConnectorTableRequest {
                 table: ConnectorTableIdentity {
-                    instance_id: provider.descriptor.instance_id.clone(),
+                    catalog_name: connector.descriptor.catalog_name.clone(),
                     namespace: "db".into(),
                     table: "t".into(),
                 },
                 resolution: ConnectorTableResolution::StrictBaseTable,
                 context: context(),
             };
-            let first = provider.prepare_table(request.clone()).await.unwrap();
+            let first = connector.prepare_table(request.clone()).await.unwrap();
             let original = with_pure_schema_creation(&request.context, |creation| {
-                provider
+                connector
                     .create_prepared_table(first, creation)
                     .map_err(metadata_creation_error)
             })
             .unwrap();
             assert!(original.schema().column_with_name("added").is_some());
-            let (references, complete) = provider
+            let (references, complete) = connector
                 .observed_read_references(&original, &request.context)
                 .unwrap();
             assert!(!complete);
@@ -3302,30 +3331,30 @@ mod plan_splits_pruning_tests {
                 "metadata location advanced",
                 "supplemental metadata location is missing",
             ] {
-                let refusal = provider
+                let refusal = connector
                     .complete_table_observation(&original, request.context.clone())
                     .await
                     .unwrap_err();
                 assert_eq!(refusal.kind(), ConnectorErrorKind::Unavailable);
                 assert!(refusal.to_string().contains(reason), "{refusal}");
             }
-            let supplemental = provider
+            let supplemental = connector
                 .complete_table_observation(&original, request.context.clone())
                 .await
                 .unwrap();
             let full = with_pure_schema_creation(&request.context, |creation| {
-                provider
+                connector
                     .create_prepared_table(supplemental, creation)
                     .map_err(metadata_creation_error)
             })
             .unwrap();
-            let (references, complete) = provider
+            let (references, complete) = connector
                 .observed_read_references(&full, &request.context)
                 .unwrap();
             assert!(complete);
             assert_eq!(references.snapshot_ids(), &[10, 20]);
             let historical = with_pure_schema_creation(&request.context, |creation| {
-                provider
+                connector
                     .create_observed_snapshot(&full, 10, &request.context, creation)
                     .map_err(metadata_creation_error)
             })
@@ -3348,11 +3377,11 @@ mod plan_splits_pruning_tests {
         use crate::catalog::{
             CatalogNamespaceName, catalog_request::CatalogPublicationRequest, error::CatalogOutcome,
         };
-        let (executor, _warehouse, metadata) = provider();
+        let (executor, _warehouse, metadata) = connector();
         executor.block_on(async {
             let request = ConnectorNamespaceRequest {
                 namespace: ConnectorNamespaceIdentity {
-                    instance_id: metadata.descriptor.instance_id.clone(),
+                    catalog_name: metadata.descriptor.catalog_name.clone(),
                     namespace: Arc::from("prepared_test"),
                 },
                 context: context(),
@@ -3384,7 +3413,7 @@ mod plan_splits_pruning_tests {
                     .unwrap()
             );
             let mut foreign = request;
-            foreign.namespace.instance_id = ConnectorInstanceId::parse("foreign").unwrap();
+            foreign.namespace.catalog_name = CatalogName::parse("foreign").unwrap();
             let error = metadata.namespace_exists_async(foreign).await.unwrap_err();
             assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
         });
@@ -3397,7 +3426,7 @@ mod plan_splits_pruning_tests {
         use crate::catalog::error::CatalogOutcome;
         use crate::iceberg::TableCreation;
 
-        let (executor, _warehouse, metadata) = provider();
+        let (executor, _warehouse, metadata) = connector();
         executor.block_on(async {
             let namespace = CatalogNamespaceName::new("legacy_alias");
             for request in [
@@ -3445,11 +3474,11 @@ mod plan_splits_pruning_tests {
             ] {
                 let request = ConnectorTableRequest {
                     table: ConnectorTableIdentity {
-                        instance_id: metadata.descriptor.instance_id.clone(),
+                        catalog_name: metadata.descriptor.catalog_name.clone(),
                         namespace: "legacy_alias".into(),
                         table: alias.into(),
                     },
-                    resolution: ConnectorTableResolution::ProviderReadAlias,
+                    resolution: ConnectorTableResolution::ConnectorReadAlias,
                     context: context(),
                 };
                 let preparation = metadata.prepare_table(request.clone()).await.unwrap();
@@ -3480,7 +3509,7 @@ mod plan_splits_pruning_tests {
         use crate::catalog::catalog_request::CatalogPublicationRequest;
         use crate::catalog::error::CatalogOutcome;
         use crate::iceberg::TableCreation;
-        let (executor, _warehouse, metadata) = provider();
+        let (executor, _warehouse, metadata) = connector();
         executor.block_on(async {
             let outcome = crate::catalog::admission_test_support::publish_catalog_fixture(
                 &metadata.runtime,
@@ -3524,7 +3553,7 @@ mod plan_splits_pruning_tests {
             );
             let request = ConnectorTableRequest {
                 table: ConnectorTableIdentity {
-                    instance_id: metadata.descriptor.instance_id.clone(),
+                    catalog_name: metadata.descriptor.catalog_name.clone(),
                     namespace: "prepared_test".into(),
                     table: "t".into(),
                 },
@@ -3541,19 +3570,19 @@ mod plan_splits_pruning_tests {
                 }.unwrap();
                 let observed = with_pure_schema_creation(&request.context, |creation| metadata.create_prepared_table(preparation, creation).map_err(metadata_creation_error)).unwrap();
                 let facts = observed.source_read_facts().unwrap()
-                    .value::<crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts>(metadata.descriptor.instance_id.as_str()).unwrap();
+                    .value::<crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts>(metadata.descriptor.catalog_name.as_str()).unwrap();
                 assert_eq!(facts.snapshots, expected);
                 assert!(matches!(facts.projection, TableMetadataProjection::Current));
                 assert_eq!(facts.access.identifier().name(), "t");
             }
             let mut alias = request.clone();
-            alias.resolution = ConnectorTableResolution::ProviderReadAlias;
+            alias.resolution = ConnectorTableResolution::ConnectorReadAlias;
             let Err(error) = metadata.prepare_source_table(alias).await else { panic!("source observation cannot use a catalog alias"); };
             assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
             let mut historical = request.clone();
             historical.resolution = ConnectorTableResolution::HistoricalSnapshot(101);
             let observed = metadata.prepare_table(historical.clone()).await.unwrap();
-            let facts = observed.into_facts::<IcebergPreparedTableFacts>(&metadata.descriptor.instance_id).unwrap();
+            let facts = observed.into_facts::<IcebergPreparedTableFacts>(&metadata.descriptor.catalog_name).unwrap();
             assert_eq!(facts.snapshots, crate::catalog::SnapshotLoading::All);
             let Err(error) = metadata.prepare_source_table(historical.clone()).await else {
                 panic!("an original Current source observation cannot become Historical");
@@ -3574,7 +3603,7 @@ mod plan_splits_pruning_tests {
                 .await
                 .unwrap();
             let mut foreign = request.table.clone();
-            foreign.instance_id = ConnectorInstanceId::parse("foreign").unwrap();
+            foreign.catalog_name = CatalogName::parse("foreign").unwrap();
             let Err(error) = metadata
                 .capture_table_object_binding_async(ConnectorTableObjectCaptureRequest {
                     table: foreign,
@@ -3636,19 +3665,19 @@ mod plan_splits_pruning_tests {
         });
     }
 
-    // Executes the real closed Provider CPU input after removing its original
+    // Executes the real closed Connector CPU input after removing its original
     // catalog files. This fixture tests phase/input semantics, not thread-pool
     // capacity or the physical worker's exit protocol.
     struct CaptureAfterOriginalIo {
         path: std::path::PathBuf,
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         calls: std::sync::atomic::AtomicUsize,
     }
-    impl novarocks_connector_api::connector::ProviderMetadataCpuPort for CaptureAfterOriginalIo {
+    impl novarocks_connector_api::connector::ConnectorMetadataCpuPort for CaptureAfterOriginalIo {
         fn submit_metadata_in(
             &self,
-            input: &mut Option<novarocks_connector_api::connector::ProviderMetadataCpuInput>,
+            input: &mut Option<novarocks_connector_api::connector::ConnectorMetadataCpuInput>,
         ) -> Result<(), ConnectorError> {
             use std::sync::atomic::Ordering;
             let original = input.as_ref().expect("original metadata input");
@@ -3688,7 +3717,7 @@ mod plan_splits_pruning_tests {
         use arrow::datatypes::DataType;
         use novarocks_scalar_types::{TemporalPrecision, TemporalType, ValueKind};
 
-        let (_executor, _warehouse, provider) = provider();
+        let (_executor, _warehouse, connector) = connector();
         let schema = Schema::builder()
             .with_fields(vec![Arc::new(NestedField::optional(
                 1,
@@ -3720,7 +3749,7 @@ mod plan_splits_pruning_tests {
         .build()
         .unwrap()
         .metadata;
-        let resources = provider.runtime.resources();
+        let resources = connector.runtime.resources();
         let io = crate::fs_io::build_file_io_for_location(
             metadata.location(),
             resources.planning_binding().clone(),
@@ -3736,11 +3765,11 @@ mod plan_splits_pruning_tests {
         let published = with_pure_schema_creation(&context, |creation| {
             build_table_metadata(
                 TableMetadataBuildInput {
-                    descriptor: &provider.descriptor,
-                    incarnation: provider.incarnation,
+                    descriptor: &connector.descriptor,
+                    incarnation: connector.incarnation,
                     request: ConnectorTableRequest {
                         table: ConnectorTableIdentity {
-                            instance_id: provider.descriptor.instance_id.clone(),
+                            catalog_name: connector.descriptor.catalog_name.clone(),
                             namespace: Arc::from("db"),
                             table: Arc::from("t"),
                         },
@@ -3787,8 +3816,8 @@ mod plan_splits_pruning_tests {
         use crate::catalog::catalog_request::CatalogPublicationRequest;
         use crate::catalog::error::CatalogOutcome;
         use crate::iceberg::TableCreation;
-        let (executor, warehouse, metadata) = provider();
-        let (_other_executor, _other_warehouse, other_generation) = provider();
+        let (executor, warehouse, metadata) = connector();
+        let (_other_executor, _other_warehouse, other_generation) = connector();
         let (prepared, foreign) = executor.block_on(async {
             let outcome = crate::catalog::admission_test_support::publish_catalog_fixture(
                 &metadata.runtime,
@@ -3832,7 +3861,7 @@ mod plan_splits_pruning_tests {
             );
             let request = ConnectorTableRequest {
                 table: ConnectorTableIdentity {
-                    instance_id: metadata.descriptor.instance_id.clone(),
+                    catalog_name: metadata.descriptor.catalog_name.clone(),
                     namespace: "prepared_test".into(),
                     table: "t".into(),
                 },
@@ -3910,12 +3939,12 @@ mod plan_splits_pruning_tests {
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap().to_string();
         for catalog_type in ["hive", "rest"] {
-            let (_executor, warehouse, provider) = provider_with_catalog(catalog_type, &address);
+            let (_executor, warehouse, connector) = connector_with_catalog(catalog_type, &address);
             {
                 let job = ConnectorTableJobKind::Statistics;
-                let answer = provider.admit_table_job(ConnectorTableJobAdmissionRequest {
+                let answer = connector.admit_table_job(ConnectorTableJobAdmissionRequest {
                     table: ConnectorTableIdentity {
-                        instance_id: provider.descriptor.instance_id.clone(),
+                        catalog_name: connector.descriptor.catalog_name.clone(),
                         namespace: Arc::from("db"),
                         table: Arc::from("orders"),
                     },
@@ -3941,7 +3970,7 @@ mod plan_splits_pruning_tests {
     }
 
     fn exact_revision_handle(
-        provider: &IcebergMetadata,
+        connector: &IcebergMetadata,
         table_uuid: &str,
         snapshot_id: i64,
     ) -> ConnectorTableHandle {
@@ -3966,7 +3995,7 @@ mod plan_splits_pruning_tests {
             explicit_files: None,
         };
         ConnectorTableHandle::try_new(
-            provider.descriptor.instance_id.clone(),
+            connector.descriptor.catalog_name.clone(),
             encode_payload(&payload, "test exact revision", 64 * 1024).unwrap(),
         )
         .unwrap()
@@ -3974,22 +4003,22 @@ mod plan_splits_pruning_tests {
 
     #[test]
     fn exact_semantic_revision_comes_from_the_same_frozen_handle() {
-        let (_runtime, _warehouse, provider) = provider();
-        let first = provider
+        let (_runtime, _warehouse, connector) = connector();
+        let first = connector
             .exact_semantic_revision(
-                &exact_revision_handle(&provider, "uuid-a", 101),
+                &exact_revision_handle(&connector, "uuid-a", 101),
                 ConnectorReadSelector::Current,
             )
             .unwrap();
-        let newer = provider
+        let newer = connector
             .exact_semantic_revision(
-                &exact_revision_handle(&provider, "uuid-a", 102),
+                &exact_revision_handle(&connector, "uuid-a", 102),
                 ConnectorReadSelector::Current,
             )
             .unwrap();
-        let replacement = provider
+        let replacement = connector
             .exact_semantic_revision(
-                &exact_revision_handle(&provider, "uuid-b", 101),
+                &exact_revision_handle(&connector, "uuid-b", 101),
                 ConnectorReadSelector::Current,
             )
             .unwrap();
@@ -3999,7 +4028,7 @@ mod plan_splits_pruning_tests {
 
     #[test]
     fn exact_revision_selectors_reject_foreign_and_unreadable_endpoints() {
-        let (_runtime, _warehouse, provider) = provider();
+        let (_runtime, _warehouse, connector) = connector();
         let schema = Schema::builder()
             .with_fields(vec![
                 NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long)).into(),
@@ -4040,30 +4069,30 @@ mod plan_splits_pruning_tests {
         .unwrap()
         .metadata;
         let table_uuid = metadata.uuid().to_string();
-        let mut payload = provider
-            .table_payload(&exact_revision_handle(&provider, &table_uuid, 102))
+        let mut payload = connector
+            .table_payload(&exact_revision_handle(&connector, &table_uuid, 102))
             .unwrap();
         payload.table_info.as_mut().unwrap().serialized_metadata =
             Some(serde_json::to_string(&metadata).unwrap());
         let table = ConnectorTableHandle::try_new(
-            provider.descriptor.instance_id.clone(),
+            connector.descriptor.catalog_name.clone(),
             encode_payload(&payload, "test exact selector", 64 * 1024).unwrap(),
         )
         .unwrap();
-        let from = provider
+        let from = connector
             .exact_semantic_revision(&table, ConnectorReadSelector::SnapshotId(101))
             .unwrap();
-        let to = provider
+        let to = connector
             .exact_semantic_revision(&table, ConnectorReadSelector::Current)
             .unwrap();
         assert_eq!(
-            provider
+            connector
                 .read_selector_from_exact_revision(&table, &from)
                 .unwrap(),
             ConnectorReadSelector::SnapshotId(101)
         );
         assert_eq!(
-            provider
+            connector
                 .read_selector_from_exact_revision(&table, &to)
                 .unwrap(),
             ConnectorReadSelector::SnapshotId(102)
@@ -4073,32 +4102,32 @@ mod plan_splits_pruning_tests {
             ConnectorTableObjectId::try_new(Bytes::from_static(b"replaced-object")).unwrap();
         for revision in [
             ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                ConnectorProviderId::parse("paimon").unwrap(),
+                ConnectorName::parse("paimon").unwrap(),
                 &object_id,
                 Some(101),
             )
             .unwrap(),
             ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                provider.descriptor.provider_id.clone(),
+                connector.descriptor.connector_name.clone(),
                 &replaced_object,
                 Some(101),
             )
             .unwrap(),
             ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                provider.descriptor.provider_id.clone(),
+                connector.descriptor.connector_name.clone(),
                 &object_id,
                 Some(99),
             )
             .unwrap(),
             ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                provider.descriptor.provider_id.clone(),
+                connector.descriptor.connector_name.clone(),
                 &object_id,
                 None,
             )
             .unwrap(),
         ] {
             assert!(
-                provider
+                connector
                     .read_selector_from_exact_revision(&table, &revision)
                     .is_err()
             );
@@ -4110,9 +4139,9 @@ mod plan_splits_pruning_tests {
         use crate::iceberg::spec::{DataContentType, DataFileFormat, Struct};
         use novarocks_connector_api::connector::{
             ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoProgressSource,
-            ConnectorIoRequest, ConnectorIoRequestSource, ConnectorOriginalResultScopeCheck,
-            ConnectorPayloadRetentionGuard, OriginalResultCheckError, ProviderMetadataCpuInput,
-            ProviderMetadataCpuPort,
+            ConnectorIoRequest, ConnectorIoRequestSource, ConnectorMetadataCpuInput,
+            ConnectorMetadataCpuPort, ConnectorOriginalResultScopeCheck,
+            ConnectorPayloadRetentionGuard, OriginalResultCheckError,
         };
         use novarocks_resource_api::SharedDependency;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -4203,14 +4232,14 @@ mod plan_splits_pruning_tests {
         }
         pub(in crate::metadata) struct PhasePort {
             pub(in crate::metadata) in_cpu: Arc<AtomicBool>,
-            pub(in crate::metadata) descriptor: ConnectorInstanceDescriptor,
-            pub(in crate::metadata) incarnation: ProviderBindingEpoch,
+            pub(in crate::metadata) descriptor: CatalogConnectorBinding,
+            pub(in crate::metadata) incarnation: LocalConnectorBindingEpoch,
             pub(in crate::metadata) calls: AtomicUsize,
         }
-        impl ProviderMetadataCpuPort for PhasePort {
+        impl ConnectorMetadataCpuPort for PhasePort {
             fn submit_metadata_in(
                 &self,
-                input: &mut Option<ProviderMetadataCpuInput>,
+                input: &mut Option<ConnectorMetadataCpuInput>,
             ) -> Result<(), ConnectorError> {
                 let source = input.as_ref().unwrap();
                 assert_eq!(source.descriptor(), &self.descriptor);
@@ -4269,19 +4298,21 @@ mod plan_splits_pruning_tests {
     mod prepared_split_execution_tests;
 
     pub(super) fn prepared_source_fixture_control(
-        provider: &IcebergMetadata,
+        connector: &IcebergMetadata,
         context: &ConnectorRequestContext,
     ) -> novarocks_connector_api::connector::read_stack::ConnectorReadRequestControl {
         use novarocks_connector_api::connector::read_stack::ConnectorReadRequestControlFactory;
         let template = Arc::new(crate::typed_boundary::IcebergTypedBoundary::new(
-            provider.descriptor.clone(),
-            provider.incarnation,
-            novarocks_connector_types::CatalogHandle::new(
-                provider.descriptor.instance_id.clone(),
-                novarocks_connector_types::CatalogVersion::from_bytes([0x65; 32]),
+            novarocks_connector_types::ConnectorReadBinding::new(
+                novarocks_connector_types::CatalogHandle::new(
+                    connector.descriptor.catalog_name.clone(),
+                    novarocks_connector_types::CatalogVersion::from_bytes([0x65; 32]),
+                ),
+                connector.descriptor.connector_name.clone(),
             ),
+            connector.incarnation,
             crate::typed_read::HiveTransactionHandle::new(true, [0x71; 16]),
-            Arc::clone(&provider.runtime),
+            Arc::clone(&connector.runtime),
         ));
         crate::typed_boundary::IcebergTypedRequestControlFactory::new(template)
             .for_planning(
@@ -4294,14 +4325,14 @@ mod plan_splits_pruning_tests {
     }
 
     pub(super) async fn prepared_source_fixture_metadata(
-        provider: &IcebergMetadata,
+        connector: &IcebergMetadata,
         namespace: &str,
         context: &ConnectorRequestContext,
     ) -> ConnectorTableMetadata {
-        let preparation = provider
+        let preparation = connector
             .prepare_source_table(ConnectorTableRequest {
                 table: ConnectorTableIdentity {
-                    instance_id: provider.descriptor.instance_id.clone(),
+                    catalog_name: connector.descriptor.catalog_name.clone(),
                     namespace: namespace.into(),
                     table: "t".into(),
                 },
@@ -4311,7 +4342,7 @@ mod plan_splits_pruning_tests {
             .await
             .unwrap();
         with_pure_schema_creation(context, |creation| {
-            provider
+            connector
                 .create_prepared_table(preparation, creation)
                 .map_err(metadata_creation_error)
         })
@@ -4319,7 +4350,7 @@ mod plan_splits_pruning_tests {
     }
 
     pub(super) fn prepared_source_fixture_window(
-        provider: &IcebergMetadata,
+        connector: &IcebergMetadata,
         metadata: &ConnectorTableMetadata,
         namespace: &str,
         from: i64,
@@ -4327,14 +4358,14 @@ mod plan_splits_pruning_tests {
     ) -> novarocks_connector_api::connector::read_stack::ConnectorReadSourcePreparationRequest {
         let facts = metadata.source_read_facts().unwrap().value::<
             crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts
-        >(provider.descriptor.instance_id.as_str()).unwrap();
+        >(connector.descriptor.catalog_name.as_str()).unwrap();
         let object = ConnectorTableObjectId::try_new(Bytes::from(
             facts.access.metadata().uuid().to_string(),
         ))
         .unwrap();
         let revision = |snapshot| {
             ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                provider.descriptor.provider_id.clone(),
+                connector.descriptor.connector_name.clone(),
                 &object,
                 Some(snapshot),
             )
@@ -4358,9 +4389,9 @@ mod plan_splits_pruning_tests {
         };
         use novarocks_connector_api::connector::{
             ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis,
-            ConnectorChangeWindowNotIncrementalReason, ConnectorOriginalResultScope,
-            ConnectorOriginalResultScopeCheck, OriginalResultCheckError, ProviderMetadataCpuInput,
-            ProviderMetadataCpuPort,
+            ConnectorChangeWindowNotIncrementalReason, ConnectorMetadataCpuInput,
+            ConnectorMetadataCpuPort, ConnectorOriginalResultScope,
+            ConnectorOriginalResultScopeCheck, OriginalResultCheckError,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct OriginalScope(Instant);
@@ -4377,14 +4408,14 @@ mod plan_splits_pruning_tests {
         // finish from the exact already-captured facts after the catalog is gone.
         struct LoadedPhasePort {
             path: std::path::PathBuf,
-            descriptor: ConnectorInstanceDescriptor,
-            incarnation: ProviderBindingEpoch,
+            descriptor: CatalogConnectorBinding,
+            incarnation: LocalConnectorBindingEpoch,
             calls: AtomicUsize,
         }
-        impl ProviderMetadataCpuPort for LoadedPhasePort {
+        impl ConnectorMetadataCpuPort for LoadedPhasePort {
             fn submit_metadata_in(
                 &self,
-                input: &mut Option<ProviderMetadataCpuInput>,
+                input: &mut Option<ConnectorMetadataCpuInput>,
             ) -> Result<(), ConnectorError> {
                 let original = input.as_ref().unwrap();
                 assert_eq!(original.descriptor(), &self.descriptor);
@@ -4421,11 +4452,11 @@ mod plan_splits_pruning_tests {
             }
         }
         for missing_from in [false, true] {
-            let (executor, warehouse, provider) = provider();
+            let (executor, warehouse, connector) = connector();
             executor.block_on(async {
                 let outcome = crate::catalog::admission_test_support::publish_catalog_fixture(
-                    provider.runtime(),
-                    provider.incarnation,
+                    connector.runtime(),
+                    connector.incarnation,
                     CatalogPublicationRequest::CreateNamespace {
                         namespace: CatalogNamespaceName::new("async_window"),
                         properties: HashMap::new(),
@@ -4446,8 +4477,8 @@ mod plan_splits_pruning_tests {
                     .build()
                     .unwrap();
                 let outcome = crate::catalog::admission_test_support::publish_catalog_fixture(
-                    provider.runtime(),
-                    provider.incarnation,
+                    connector.runtime(),
+                    connector.incarnation,
                     CatalogPublicationRequest::CreateTable {
                         namespace: CatalogNamespaceName::new("async_window"),
                         creation: crate::iceberg::TableCreation::builder()
@@ -4463,13 +4494,13 @@ mod plan_splits_pruning_tests {
                     matches!(outcome, CatalogOutcome::KnownCommitted { .. }),
                     "{outcome:?}"
                 );
-                let loaded = provider
+                let loaded = connector
                     .runtime()
                     .load_table_for_request_async("async_window", "t", &context())
                     .await
                     .unwrap();
                 let snapshot = crate::commit::run::append_snapshot_for_test(
-                    provider.clone(),
+                    connector.clone(),
                     loaded.table,
                     Vec::new(),
                     "main".into(),
@@ -4477,13 +4508,13 @@ mod plan_splits_pruning_tests {
                 )
                 .await
                 .unwrap();
-                provider
+                connector
                     .runtime()
                     .control_state()
                     .invalidate_table_cache("async_window", "t");
                 let request_context = context();
                 let table =
-                    prepared_source_fixture_metadata(&provider, "async_window", &request_context)
+                    prepared_source_fixture_metadata(&connector, "async_window", &request_context)
                         .await;
                 let from = if missing_from {
                     snapshot.checked_add(1).unwrap_or(snapshot - 1)
@@ -4491,7 +4522,7 @@ mod plan_splits_pruning_tests {
                     snapshot
                 };
                 let request = prepared_source_fixture_window(
-                    &provider,
+                    &connector,
                     &table,
                     "async_window",
                     from,
@@ -4500,7 +4531,7 @@ mod plan_splits_pruning_tests {
                 let original = ConnectorOriginalResultScope::from_original(Arc::new(
                     OriginalScope(request_context.deadline()),
                 ));
-                let read = prepared_source_fixture_control(&provider, &request_context);
+                let read = prepared_source_fixture_control(&connector, &request_context);
                 let metadata = read.metadata();
                 let session =
                     novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
@@ -4513,27 +4544,27 @@ mod plan_splits_pruning_tests {
                     .unwrap();
                 let port = Arc::new(LoadedPhasePort {
                     path: warehouse.path().to_path_buf(),
-                    descriptor: provider.descriptor.clone(),
-                    incarnation: provider.incarnation,
+                    descriptor: connector.descriptor.clone(),
+                    incarnation: connector.incarnation,
                     calls: AtomicUsize::new(0),
                 });
-                let cpu: Arc<dyn ProviderMetadataCpuPort> = port.clone();
+                let cpu: Arc<dyn ConnectorMetadataCpuPort> = port.clone();
                 let mut owner = None;
                 let result = metadata
                     .prepare_source_read(&session, &request, &cpu, &original, &mut owner)
                     .await
                     .unwrap();
-                let key = ConnectorProviderBindingKey {
-                    instance_id: provider.descriptor.instance_id.clone(),
-                    incarnation: provider.incarnation,
+                let key = LocalConnectorBindingKey {
+                    catalog_name: connector.descriptor.catalog_name.clone(),
+                    incarnation: connector.incarnation,
                 };
                 owner.as_ref().unwrap().validate_owner(&key).unwrap();
                 let weak = Arc::downgrade(owner.as_ref().unwrap().value::<
                     crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal,
-                >(provider.descriptor.instance_id.as_str()).unwrap());
+                >(connector.descriptor.catalog_name.as_str()).unwrap());
                 assert!(
                     weak.upgrade().is_some(),
-                    "actual Source outlives the completed Provider F"
+                    "actual Source outlives the completed Connector F"
                 );
                 let rejected = match metadata
                     .prepare_source_read(&session, &request, &cpu, &original, &mut owner)
@@ -4601,17 +4632,17 @@ mod plan_splits_pruning_tests {
             ConnectorCatalogMutation, ConnectorCatalogMutationOperation,
             ConnectorCatalogMutationRequest, ConnectorChangeWindowFacts,
             ConnectorChangeWindowNegativeWeight, ConnectorChangeWindowPartitionImpact,
-            ConnectorChangeWindowVolume, ConnectorOriginalResultScope, ExternalMutationEffect,
-            ExternalMutationOutcome, ProviderMetadataCpuPort,
+            ConnectorChangeWindowVolume, ConnectorMetadataCpuPort, ConnectorOriginalResultScope,
+            ExternalMutationEffect, ExternalMutationOutcome,
         };
         use novarocks_connector_types::{ConnectorColumnPath, ConnectorSchemaChange};
         use prepared_source_phase_support::{IoFixture, OriginalScope, PhasePort, written};
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        let (executor, _warehouse, provider) = provider();
+        let (executor, _warehouse, connector) = connector();
         let from = executor.block_on(async {
             let outcome = crate::catalog::admission_test_support::publish_catalog_fixture(
-                provider.runtime(),
-                provider.incarnation,
+                connector.runtime(),
+                connector.incarnation,
                 CatalogPublicationRequest::CreateNamespace {
                     namespace: CatalogNamespaceName::new("endpoint_window"),
                     properties: HashMap::new(),
@@ -4632,8 +4663,8 @@ mod plan_splits_pruning_tests {
                 .build()
                 .unwrap();
             let outcome = crate::catalog::admission_test_support::publish_catalog_fixture(
-                provider.runtime(),
-                provider.incarnation,
+                connector.runtime(),
+                connector.incarnation,
                 CatalogPublicationRequest::CreateTable {
                     namespace: CatalogNamespaceName::new("endpoint_window"),
                     creation: crate::iceberg::TableCreation::builder()
@@ -4649,14 +4680,14 @@ mod plan_splits_pruning_tests {
                 matches!(outcome, CatalogOutcome::KnownCommitted { .. }),
                 "{outcome:?}"
             );
-            let loaded = provider
+            let loaded = connector
                 .runtime()
                 .load_table_for_request_async("endpoint_window", "t", &context())
                 .await
                 .unwrap();
             let file = written(&loaded.table, "a");
             crate::commit::run::append_snapshot_for_test(
-                provider.clone(),
+                connector.clone(),
                 loaded.table,
                 vec![file],
                 "main".into(),
@@ -4667,16 +4698,16 @@ mod plan_splits_pruning_tests {
         });
         // Seed the rename through the existing catalog mutation author outside
         // the async driver. The scan below never calls this legacy sync route.
-        let outcome = provider
+        let outcome = connector
             .execute(ConnectorCatalogMutationRequest {
                 operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                target: ConnectorProviderBindingKey {
-                    instance_id: provider.descriptor.instance_id.clone(),
-                    incarnation: provider.incarnation,
+                target: LocalConnectorBindingKey {
+                    catalog_name: connector.descriptor.catalog_name.clone(),
+                    incarnation: connector.incarnation,
                 },
                 operation: ConnectorCatalogMutationOperation::AlterSchema {
                     table: ConnectorTableIdentity {
-                        instance_id: provider.descriptor.instance_id.clone(),
+                        catalog_name: connector.descriptor.catalog_name.clone(),
                         namespace: "endpoint_window".into(),
                         table: "t".into(),
                     },
@@ -4701,12 +4732,12 @@ mod plan_splits_pruning_tests {
             "{outcome:?}"
         );
         executor.block_on(async {
-                    provider.runtime().control_state().invalidate_table_cache("endpoint_window", "t");
-                    let loaded = provider.runtime().load_table_for_request_async("endpoint_window", "t", &context()).await.unwrap();
+                    connector.runtime().control_state().invalidate_table_cache("endpoint_window", "t");
+                    let loaded = connector.runtime().load_table_for_request_async("endpoint_window", "t", &context()).await.unwrap();
                     let file = written(&loaded.table, "b");
-                    let to = crate::commit::run::append_snapshot_for_test(provider.clone(), loaded.table, vec![file], "main".into(), std::collections::BTreeMap::new()).await.unwrap();
-                    provider.runtime().control_state().invalidate_table_cache("endpoint_window", "t");
-                    let physical = provider.runtime().load_table_for_request_async("endpoint_window", "t", &context()).await.unwrap();
+                    let to = crate::commit::run::append_snapshot_for_test(connector.clone(), loaded.table, vec![file], "main".into(), std::collections::BTreeMap::new()).await.unwrap();
+                    connector.runtime().control_state().invalidate_table_cache("endpoint_window", "t");
+                    let physical = connector.runtime().load_table_for_request_async("endpoint_window", "t", &context()).await.unwrap();
                     let from_schema = physical.table.metadata().snapshot_by_id(from).unwrap().schema(physical.table.metadata()).unwrap();
                     let to_schema = physical.table.metadata().snapshot_by_id(to).unwrap().schema(physical.table.metadata()).unwrap();
                     assert_eq!(from_schema.field_by_id(1).unwrap().name, "id");
@@ -4714,14 +4745,14 @@ mod plan_splits_pruning_tests {
                     assert_ne!(from_schema.schema_id(), to_schema.schema_id());
                     let active = Arc::new(AtomicBool::new(false));
                     let io = Arc::new(IoFixture { in_cpu: active.clone(), owned_reads: AtomicUsize::new(0) });
-                    let phase = Arc::new(PhasePort { in_cpu: active, descriptor: provider.descriptor.clone(), incarnation: provider.incarnation, calls: AtomicUsize::new(0) });
-                    let cpu: Arc<dyn ProviderMetadataCpuPort> = phase.clone();
+                    let phase = Arc::new(PhasePort { in_cpu: active, descriptor: connector.descriptor.clone(), incarnation: connector.incarnation, calls: AtomicUsize::new(0) });
+                    let cpu: Arc<dyn ConnectorMetadataCpuPort> = phase.clone();
                     let request_context = context().with_io_admission(io.clone());
                     let original = ConnectorOriginalResultScope::from_original(Arc::new(OriginalScope(request_context.deadline())));
-                    let table = prepared_source_fixture_metadata(&provider, "endpoint_window", &request_context).await;
+                    let table = prepared_source_fixture_metadata(&connector, "endpoint_window", &request_context).await;
                     let initial_owned_reads = io.owned_reads.load(Ordering::SeqCst);
-                    let request = prepared_source_fixture_window(&provider, &table, "endpoint_window", from, to);
-                    let read = prepared_source_fixture_control(&provider, &request_context);
+                    let request = prepared_source_fixture_window(&connector, &table, "endpoint_window", from, to);
+                    let read = prepared_source_fixture_control(&connector, &request_context);
                     let metadata = read.metadata();
                     let session = novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
                         "q", "u", "UTC", "en_US", std::time::SystemTime::UNIX_EPOCH,
@@ -4738,7 +4769,7 @@ mod plan_splits_pruning_tests {
                     let mut owner = None;
                     let scan = metadata.prepare_source_read(&session, &request, &cpu, &original, &mut owner).await.unwrap();
                     assert_eq!(scan.to_metadata().schema().field(0).name(), "renamed");
-                    owner.as_ref().unwrap().validate_owner(&ConnectorProviderBindingKey { instance_id: provider.descriptor.instance_id.clone(), incarnation: provider.incarnation }).unwrap();
+                    owner.as_ref().unwrap().validate_owner(&LocalConnectorBindingKey { catalog_name: connector.descriptor.catalog_name.clone(), incarnation: connector.incarnation }).unwrap();
                     assert_eq!(scan.window_facts(), Some(&ConnectorChangeWindowFacts::Difference {
                         negative_weight: ConnectorChangeWindowNegativeWeight::Absent,
                         partition_impact: ConnectorChangeWindowPartitionImpact::Unpartitioned,
@@ -4746,9 +4777,9 @@ mod plan_splits_pruning_tests {
                     }));
                     assert!(phase.calls.load(Ordering::SeqCst) > 3, "both endpoint readers suspend and resume before the common Finish phase");
                     assert!(io.owned_reads.load(Ordering::SeqCst) - initial_owned_reads >= 4, "both nonempty manifest lists and their data manifests were actually read");
-                    let weak = Arc::downgrade(owner.as_ref().unwrap().value::<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>(provider.descriptor.instance_id.as_str()).unwrap());
+                    let weak = Arc::downgrade(owner.as_ref().unwrap().value::<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>(connector.descriptor.catalog_name.as_str()).unwrap());
                     assert!(weak.upgrade().is_some());
-                    let endpoints = owner.as_ref().unwrap().value::<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>(provider.descriptor.instance_id.as_str()).unwrap().prepared_source_endpoint_facts_for_test();
+                    let endpoints = owner.as_ref().unwrap().value::<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>(connector.descriptor.catalog_name.as_str()).unwrap().prepared_source_endpoint_facts_for_test();
                     assert_eq!(endpoints[0].len(), 1);
                     assert_eq!(endpoints[1].len(), 2);
                     assert!(endpoints[0][0].path.ends_with("/a.parquet"));
@@ -4851,8 +4882,8 @@ mod plan_splits_pruning_tests {
     }
 
     pub(super) struct CaptureFooterPort {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         pub(super) calls: std::sync::atomic::AtomicUsize,
         footer: std::sync::Mutex<tokio::sync::oneshot::Receiver<()>>,
         closed: std::sync::atomic::AtomicBool,
@@ -4874,7 +4905,7 @@ mod plan_splits_pruning_tests {
 
     // Explicit component-only inline CPU author: the real private input runs,
     // while a separate footer gate tests handoff ordering, not physical QB exit.
-    impl novarocks_connector_api::connector::ProviderMetadataCpuPort for CaptureFooterPort {
+    impl novarocks_connector_api::connector::ConnectorMetadataCpuPort for CaptureFooterPort {
         fn discovery_allocation(
             &self,
         ) -> Result<Arc<dyn novarocks_connector_api::connector::DiscoveryAllocation>, ConnectorError>
@@ -4884,7 +4915,7 @@ mod plan_splits_pruning_tests {
 
         fn submit_metadata_in(
             &self,
-            input: &mut Option<novarocks_connector_api::connector::ProviderMetadataCpuInput>,
+            input: &mut Option<novarocks_connector_api::connector::ConnectorMetadataCpuInput>,
         ) -> Result<(), ConnectorError> {
             use std::sync::atomic::Ordering;
             let source = input.as_ref().expect("same original capture input");
@@ -4929,12 +4960,12 @@ mod plan_splits_pruning_tests {
         }
     }
     pub(super) fn original_capture_request(
-        provider: &IcebergMetadata,
+        connector: &IcebergMetadata,
         namespace: &str,
     ) -> ConnectorTableObjectCaptureRequest {
         ConnectorTableObjectCaptureRequest {
             table: ConnectorTableIdentity {
-                instance_id: provider.descriptor.instance_id.clone(),
+                catalog_name: connector.descriptor.catalog_name.clone(),
                 namespace: namespace.into(),
                 table: "t".into(),
             },
@@ -4944,14 +4975,14 @@ mod plan_splits_pruning_tests {
         }
     }
     pub(super) fn footer_port(
-        provider: &IcebergMetadata,
+        connector: &IcebergMetadata,
     ) -> (tokio::sync::oneshot::Sender<()>, Arc<CaptureFooterPort>) {
         let (release, footer) = tokio::sync::oneshot::channel();
         (
             release,
             Arc::new(CaptureFooterPort {
-                descriptor: provider.descriptor.clone(),
-                incarnation: provider.incarnation,
+                descriptor: connector.descriptor.clone(),
+                incarnation: connector.incarnation,
                 calls: std::sync::atomic::AtomicUsize::new(0),
                 footer: std::sync::Mutex::new(footer),
                 closed: std::sync::atomic::AtomicBool::new(false),
@@ -4965,7 +4996,7 @@ mod plan_splits_pruning_tests {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use std::error::Error;
         use std::sync::atomic::Ordering;
-        let (executor, _warehouse, original) = provider();
+        let (executor, _warehouse, original) = connector();
         // The actual NovaRocksCatalog callback produces this error. It is not
         // injected into the metadata cache or disguised as CompileControl.
         let failure = ConnectorError::from_domain_static(
@@ -5011,7 +5042,7 @@ mod plan_splits_pruning_tests {
                 .err()
                 .expect("actual Current loader failure");
             let (_release, port) = footer_port(&metadata);
-            let port: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort> = port;
+            let port: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort> = port;
             let mut owner = None;
             let capture = metadata
                 .capture_table_object_with_snapshot_cpu_in(request, &port, &mut owner)
@@ -5060,7 +5091,7 @@ mod plan_splits_pruning_tests {
         use crate::catalog::catalog_request::CatalogPublicationRequest;
         use crate::catalog::error::CatalogOutcome;
         use std::sync::atomic::Ordering;
-        let (executor, _warehouse, metadata) = provider();
+        let (executor, _warehouse, metadata) = connector();
         executor.block_on(async {
             for request in [
                 CatalogPublicationRequest::CreateNamespace {
@@ -5079,7 +5110,7 @@ mod plan_splits_pruning_tests {
                 assert!(matches!(outcome, CatalogOutcome::KnownCommitted { .. }), "{outcome:?}");
             }
             let (release, concrete) = footer_port(&metadata);
-            let port: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort> = concrete.clone();
+            let port: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort> = concrete.clone();
             // The synchronous _in author installs its actual Source even if
             // the returned original F has never been polled.
             let mut unpolled_owner = None;
@@ -5111,7 +5142,7 @@ mod plan_splits_pruning_tests {
             assert_eq!(snapshot, None);
             assert!(concrete.closed.load(Ordering::SeqCst));
             assert_eq!(concrete.calls.load(Ordering::SeqCst), 1);
-            let weak = Arc::downgrade(owner.as_ref().unwrap().value::<crate::catalog_control::statistics::scoped_cpu::scoped_capture::MetadataCaptureOriginal>(metadata.descriptor.instance_id.as_str()).unwrap());
+            let weak = Arc::downgrade(owner.as_ref().unwrap().value::<crate::catalog_control::statistics::scoped_cpu::scoped_capture::MetadataCaptureOriginal>(metadata.descriptor.catalog_name.as_str()).unwrap());
             let rejected = metadata.capture_table_object_with_snapshot_cpu_in(original_capture_request(&metadata, "capture_original"), &port, &mut owner).await.err().expect("occupied original receiver");
             assert_eq!(rejected.kind(), ConnectorErrorKind::InvalidRequest);
             assert!(weak.upgrade().is_some());

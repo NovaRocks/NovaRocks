@@ -7,13 +7,16 @@ failure reporting. `novarocks-cluster-harness` remains the only application owne
 Shared test-support owns the exact OS Child/process-group/wait mechanics through
 its independent payload monitor.
 
-Follow [test governance](../../docs/guides/development/test-governance.md) for
+Follow [test governance](../../docs/zh/developer-guide/testing/test-governance.md) for
 asset admission, approval snapshots, new exclusive attempt roots, retention and
 report interpretation. Pass a fresh root through the existing `--artifact-root`;
 the runner's `create_dir_all` does not enforce exclusive ownership. Existing
 ignored report directories and the commands below remain supported. Preserve
 unresolved failure materials and record the actual output location; a local
 path is not a shared evidence handoff.
+
+结果交付和外部列表的固定输入及自检命令见[有界结果交付测试资产](fixtures/mem-1-m07/README.md)。
+[Root 结果协议样例](fixtures/trc-3/)由结果交付场景在编译时加载。
 
 先准备主图并绑定真实程序：
 
@@ -37,7 +40,7 @@ Iceberg 私有场景拥有自己的 Compose 项目及 MinIO。vended 场景在�
 真实双 STS identity。使用共享服务的参照场景从所选 `runtime/local/env.sh` 和明确提供的
 角色目录或参照回执读取输入。
 
-CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test-runner` 为库，保留原 `CARGO_MANIFEST_DIR`。完整 `--list` 包括显式与暂停场景；默认 `--list-default` 与无 selector 使用同一集合，排除显式专项与暂停场景。Paimon 及 mixed UEA4 暂停项继续显示 DISABLED 并在 fixture/launch 前拒绝显式选择，production provider 仍注册。`performance` launch profile 选择 clean harness 配置，不表示测量实验。
+CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test-runner` 为库，保留原 `CARGO_MANIFEST_DIR`。完整 `--list` 包括显式与暂停场景；默认 `--list-default` 与无 selector 使用同一集合，排除显式专项与暂停场景。Paimon 及 mixed UEA4 暂停项继续显示 DISABLED 并在 fixture/launch 前拒绝显式选择，production connector 仍注册。`performance` launch profile 选择 clean harness 配置，不表示测量实验。
 
 ## 声明与收束材料
 
@@ -80,11 +83,11 @@ Slot 指标中的 `in_use` 含已授予未送达的位置，不等于 payload �
 
 新增不随进程退出消失的资源 owner 时，必须在产生首个外部副作用前调用 cluster-harness 的 `resource_registration::register(root, owner, id, label)`，并在所有成功、失败和 shutdown 路径用 `Registration::settle` 写出实际清理结果。`list/collect` 递归观察本次 PID 新登记的资源；损坏/未知 owner 和未 settlement 保持 unsettled，cleanup_failed 不得被幂等 shutdown 覆盖。句柄 Drop 不代表释放。现有隔离 REST/MinIO 的登记覆盖 Compose 项目和私有 runtime；hook 镜像构建纳入登记范围，但释放记录不证明构建镜像已回收，也不新增镜像删除权。
 
-登记记录 owner 事实。人工或工具后续确认只观察准确资源并保存独立确认，原清理违约继续保留。`dev-verify.sh confirm-cleanup` 是只读入口。 [测试治理](../../docs/guides/development/test-governance.md#功能声明发现与开发入口)
+登记记录 owner 事实。人工或工具后续确认只观察准确资源并保存独立确认，原清理违约继续保留。`dev-verify.sh confirm-cleanup` 是只读入口。 [测试治理](../../docs/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口)
 
 ## 产物与有限授权
 
-普通与受控步骤使用唯一显式 `--binary` 主 Server，原生 owner 按实际选中动作冻结角色需求、会话和 statement。dev 编入能力但不授予动作，标准 release 排除能力；缺能力/授权在 spawn 前失败。无授权角色也可运行同一 dev Server。各角色启动及重启都从主 Server 读取实际 build-info，并继续按准确角色与 grants 绑定。路径、identity、runner profile 不代替实际 FE/BE 自报，unknown 保留；原始 stdout/stderr、退出、清理失败和重跑材料分开保留。详见 [构建与授权](../../docs/guides/development/test-governance.md#构建选择与控制授权)。
+普通与受控步骤使用唯一显式 `--binary` 主 Server，原生 owner 按实际选中动作冻结角色需求、会话和 statement。dev 编入能力但不授予动作，标准 release 排除能力；缺能力/授权在 spawn 前失败。无授权角色也可运行同一 dev Server。各角色启动及重启都从主 Server 读取实际 build-info，并继续按准确角色与 grants 绑定。路径、identity、runner profile 不代替实际 FE/BE 自报，unknown 保留；原始 stdout/stderr、退出、清理失败和重跑材料分开保留。详见 [构建与授权](../../docs/zh/developer-guide/testing/test-governance.md#构建选择与控制授权)。
 
 ## 受管角色、诊断与材料
 
@@ -156,7 +159,7 @@ query owner 计数与双零 FE/BE barrier 分别证明实际排空；typed 错�
 和 BE reservation/ingress 快照。这里只证明结果正确性与公开资源收敛；精确 alias 退出、
 全部 W=2 容量矩阵和 transport 测量仍是独立验收。
 
-`result-delivery/producer-exit-participation-retention` 在真实 Trino 查询下按独立 Installed
+`result-delivery/producer-exit-node-execution-retention` 在真实 Trino 查询下按独立 Installed
 身份持有原根结果 RPC 响应。一个合法 1 MiB 字符串形成 S+8 行字节，要求
 连续两次观测同一个仍由 context 持有的 root：两个 Data position、End 已发布、
 producer guard 已退出且 task 已为退休记录、最终 End 尚未 ACK。准确释放后核对
@@ -215,9 +218,9 @@ wire bytes、帧序号、EOS 与 typed normal-close。释放原 Context 后，�
 真实 Worker Node 的手动时钟测试推进原退休横距，核对路由与请求账本回收。
 接收能力测试分别按原 sender、kernel、node 和序号核对两组流的选择性遗忘。
 
-显式场景 `execution-failure/participation-owner-panic-retained-isolation` 继续在
-真实集群中检查同一失败 Participation 与同 BE 上 sibling 的隔离以及原角色退出。
-原 Participation 在 owner 失败后的到期由真实 Worker Node 测试推进至原截止时刻，
+显式场景 `execution-failure/node-execution-owner-panic-retained-isolation` 继续在
+真实集群中检查同一失败 NodeExecution 与同 BE 上 sibling 的隔离以及原角色退出。
+原 NodeExecution 在 owner 失败后的到期由真实 Worker Node 测试推进至原截止时刻，
 在 Node 关闭前读取可用目录并见证遗忘。
 
 `frozen-replay-and-membership` sends authenticated raw creates to one BE: a
@@ -250,7 +253,7 @@ has a new process identity and can serve future placements.
 `query-concurrency/subscription-liveness` 分开检查同一目标满流扩连接、同连接单流重置及
 双向暂停 Data 代理。保活超时、当前流退出和 BE 放弃各有独立观测。
 `query-concurrency/success-before-release-ack` 在正常关闭确认受阻时检查成功页、
-许可归还与原进程替换。`runtime-filter/final-participation-diagnostics` 核对每个参与的
+许可归还与原进程替换。`runtime-filter/final-node-execution-diagnostics` 核对每个参与的
 关闭确认、最终计数、RF 封存及同一份按需短读，保留无需求、超时和失败分支。
 
 ### 内存归属观测
@@ -266,17 +269,17 @@ has a new process identity and can serve future placements.
 | 慢读与完全不读客户端 | `result-delivery/slow-client-progress`、`result-delivery/unread-client-progress` | 真实 Trino body 慢读/不读与暂停 GET 分开，独立行/字节预期，进展/取消与 owner 收敛分开 |
 | 独立并发结果 | `result-delivery/concurrent-results-drain` | 有限actors，失败取消其他live peers、实际join，保留primary及cleanup错误 |
 | range/短查询 | `iceberg/multi-file-range-reads`、`iceberg/short-range-concurrent` | 私有 REST/MinIO/Spark 在运行内生成 24 文件和 4096 行单文件；核对准确行序、算术、LIMIT、并发、持有 GET 与退出 |
-| 同provider排队进展 | `catalog/provider-read-queued-progress` | held真实Parquet读、同provider waiting，释放后两个查询正确并退出 |
-| planning责任与取消 | `catalog-planning/independent-progress-during-held-read`、`catalog-planning/worker-memory-refusal-and-recovery`、`query-cancel/held-iceberg-read`、`catalog-planning/direct-and-proxied-provider-rows` | Iceberg/Paimon真实READY；FE/BE责任、held请求精确终态及公开收敛 |
+| 同connector排队进展 | `catalog/connector-read-queued-progress` | held真实Parquet读、同connector waiting，释放后两个查询正确并退出 |
+| planning责任与取消 | `catalog-planning/independent-progress-during-held-read`、`catalog-planning/worker-memory-refusal-and-recovery`、`query-cancel/held-iceberg-read`、`catalog-planning/direct-and-proxied-connector-rows` | Iceberg/Paimon真实READY；FE/BE责任、held请求精确终态及公开收敛 |
 | warm异质delete | `connector/iceberg-delete-warm-concurrent` | 私有 Spark 现场生成 typed Java corpus；核对固定旧/latest snapshot、私有 DELETE、有限并发及真实退出 |
 | cold delete | `connector/iceberg-delete-applicability` | 私有 Spark 现场生成 corpus/anomaly，核对独立 Java 行袋、适用性、原始 manifest 与实际退出。旧手工规模矩阵退役 |
 | manifest 裁剪 | `connector/iceberg-manifest-pruning` | 私有 REST/MinIO/Spark 与 `fault-scenario` 的 FE 阶段授权。按路径核对 current、历史、PROFILE、删摘要必读和取消退出。配置 JDK 21+ 与 Maven，使用声明的 Trino 484 镜像和 Iceberg 1.12.0 作者复查五组边界行袋 |
 
 range/planning输入准备与校验见保留的 [range fixture](../benchmarks/uea4a2/README.md) 和 [planning fixture](../benchmarks/uea4a4/README.md)。原目录名不赋予测量责任。正常held转发仍要求真正forward完成；取消路径按同request精确connection的上游终态观察，不能把其他连接关闭或ERR当退出。
 
-结果owner相关writer/buffer/ACK/取消/helper改动必跑对应场景；range/delete/planning/DOP由Connector/scan领域按provider/cache/range/admission/fixture改动必跑。高成本显式组每周由维护者手工相关领域轮次，记录缺输入与raw FAIL，不扩默认registry选择。周期调度与共享存储尚未交付；G7a/G7b已取消，不作为未来服务承诺。FE statement observation/auth保留，运行级计时collector退出；实际能力/profile见每次产物自报，未运行范围不能据接口存在宣称通过。
+结果owner相关writer/buffer/ACK/取消/helper改动必跑对应场景；range/delete/planning/DOP由Connector/scan领域按connector/cache/range/admission/fixture改动必跑。高成本显式组每周由维护者手工相关领域轮次，记录缺输入与raw FAIL，不扩默认registry选择。周期调度与共享存储尚未交付；G7a/G7b已取消，不作为未来服务承诺。FE statement observation/auth保留，运行级计时collector退出；实际能力/profile见每次产物自报，未运行范围不能据接口存在宣称通过。
 
-常规 Rust 使用 workspace/tests/bins 的 dev 构建和 nextest 逐测试进程。开发 cfg 决定能力是否编入，实际授权按角色和动作分别检查。默认或 explicit 选择以原生声明为准，`held-response-late-ack` 等具名专项显式选择。依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。默认主图结果不代替专用输入的完整矩阵。维护命令及独立 doctest 见 [测试治理](../../docs/guides/development/test-governance.md#原生-rust-执行进程回收与原始结果)。
+常规 Rust 使用 workspace/tests/bins 的 dev 构建和 nextest 逐测试进程。开发 cfg 决定能力是否编入，实际授权按角色和动作分别检查。默认或 explicit 选择以原生声明为准，`held-response-late-ack` 等具名专项显式选择。依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。默认主图结果不代替专用输入的完整矩阵。维护命令及独立 doctest 见 [测试治理](../../docs/zh/developer-guide/testing/test-governance.md#原生-rust-执行进程回收与原始结果)。
 
 ### MV 改写候选对账
 
@@ -354,7 +357,7 @@ come from the scenario inputs and the competitor's real REST result, not the
 maintenance candidate planner. Object checks sign independent HEAD requests
 against the owned MinIO bucket. These cases do not claim coverage for every
 expiry interleaving, all protection roots, or cross-generation coordination;
-those have additional provider/application tests and separate acceptance rows.
+those have additional connector/application tests and separate acceptance rows.
 A before-forward proxy hold cannot substitute for the late-request scene.
 
 

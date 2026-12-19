@@ -277,7 +277,7 @@ impl ConnectorCommitFragmentCarrierValidator for RejectEveryCarrier {
     fn validate(&self, _target: WriteTargetOrdinal, _encoded: &[u8]) -> Result<(), ConnectorError> {
         Err(ConnectorError::new(
             ConnectorErrorKind::CorruptData,
-            "not a canonical carrier of the expected provider",
+            "not a canonical carrier of the expected connector",
         ))
     }
 }
@@ -1132,7 +1132,7 @@ fn table_finish_rejects_a_non_canonical_carrier_before_it_enters_the_set() {
     assert!(
         error
             .detail()
-            .contains("not a canonical carrier of the expected provider")
+            .contains("not a canonical carrier of the expected connector")
     );
 }
 
@@ -2750,13 +2750,13 @@ mod compiled_fixture {
         root_write_result_schema, writer_output_schema,
     };
     use novarocks_connector_api::{
-        ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-        PureProviderProgramDefinition,
+        ConnectorWriteRecipeCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+        PureConnectorProgramDefinition,
     };
     use novarocks_connector_types::{
         ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
         ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-        ConnectorWriteRecipeDraft, PureProviderCompileError,
+        ConnectorWriteRecipeDraft, PureConnectorCompileError,
     };
     use novarocks_expression_types::RootScope;
     use novarocks_expression_types::{BoundFunction, PhysicalCallRequest};
@@ -2767,7 +2767,7 @@ mod compiled_fixture {
         PureImplementationId, PureKernelAbi,
     };
     use novarocks_local_compiler::{
-        LocalCompileOptions, compile_fragment, validate_fragment_providers,
+        LocalCompileOptions, compile_fragment, validate_fragment_connectors,
     };
     use novarocks_local_program::{KernelAbiVersion, LocalProgram};
     use novarocks_physical_plan::{
@@ -2851,7 +2851,7 @@ mod compiled_fixture {
         let binding = adapter().binding().clone();
         let payload = ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 ConnectorCodecCategory::WriteHandle,
             ),
@@ -2886,7 +2886,7 @@ mod compiled_fixture {
             &self,
             draft: &ConnectorWriteRecipeDraft,
             _: &dyn PureCompileControl,
-        ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<ConnectorError>> {
+        ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<ConnectorError>> {
             Ok(draft.clone())
         }
     }
@@ -3251,7 +3251,7 @@ mod compiled_fixture {
                             .add_value(
                                 binding
                                     .execution_type()
-                                    .expect("typed provider input")
+                                    .expect("typed connector input")
                                     .clone(),
                                 novarocks_physical_plan::ValueOrigin::WriterDerived {
                                     writer_node: writer,
@@ -3265,7 +3265,7 @@ mod compiled_fixture {
                         input: *value,
                         ty: binding
                             .execution_type()
-                            .expect("typed provider input")
+                            .expect("typed connector input")
                             .clone(),
                         hidden: false,
                     })
@@ -3883,15 +3883,15 @@ mod compiled_fixture {
             &FixtureControl,
         )
         .unwrap();
-        let provider = adapter().binding().descriptor().provider_id.clone();
-        let providers = PureProviderProgramCatalog::try_new(
-            &[PureProviderManifestEntry::new(
-                provider.clone(),
+        let connector = adapter().binding().connector_name().clone();
+        let connectors = PureConnectorProgramCatalog::try_new(
+            &[PureConnectorManifestEntry::new(
+                connector.clone(),
                 false,
                 true,
             )],
-            vec![PureProviderProgramDefinition::new(
-                provider,
+            vec![PureConnectorProgramDefinition::new(
+                connector,
                 None,
                 Some(Arc::new(KeepDraft)
                     as Arc<
@@ -3906,7 +3906,8 @@ mod compiled_fixture {
                 .remove(&FragmentId::new(target_count as u32 + 1))
                 .unwrap(),
         );
-        let validated = validate_fragment_providers(package, &providers, &FixtureControl).unwrap();
+        let validated =
+            validate_fragment_connectors(package, &connectors, &FixtureControl).unwrap();
         Arc::new(
             compile_fragment(
                 validated,
@@ -4248,7 +4249,7 @@ fn logical_finish_under_pool_pressure_settles_accepted_input_and_requires_both_e
         logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
     };
     use crate::exec::pipeline::{
-        driver::{DriverState, PipelineDriver},
+        driver::{Driver, DriverState},
         operator::BlockedReason,
         step::InputResult,
     };
@@ -4339,8 +4340,7 @@ fn logical_finish_under_pool_pressure_settles_accepted_input_and_requires_both_e
             growth: memory.growth(),
             outputs: outputs.clone(),
         };
-        let mut driver =
-            PipelineDriver::new(0, vec![source, Box::new(sink)], None, vec![], state, None);
+        let mut driver = Driver::new(0, vec![source, Box::new(sink)], None, vec![], state, None);
         for end_writer in [writer_first, !writer_first] {
             assert_eq!(
                 driver.process(TURN),
@@ -4467,7 +4467,7 @@ fn logical_change_summary_finish_real_driver_drains_early_statistics_under_a_tin
         ResultSinkBuffer, ResultSinkFactory, logical_change_summary::tests::IngressFixture,
         setop::union_all_shared::UnionAllSharedState,
     };
-    use crate::exec::pipeline::driver::{DriverState, PipelineDriver};
+    use crate::exec::pipeline::driver::{Driver, DriverState};
     let (fixture, state, schema) = composite_fixture(2, 1, 1);
     let state = Arc::new(state);
     let shared = UnionAllSharedState::new_with_limits(1, 902, 1, 1);
@@ -4531,7 +4531,7 @@ fn logical_change_summary_finish_real_driver_drains_early_statistics_under_a_tin
     let mut sink = ResultSinkFactory::new(output.clone()).create(1, 0);
     sink.set_construction_factory(super::super::logical_change_summary::tests::creator(&state));
     sink.prepare().unwrap();
-    let mut driver = PipelineDriver::new(0, vec![source, sink], None, vec![], state, None);
+    let mut driver = Driver::new(0, vec![source, sink], None, vec![], state, None);
     std::thread::scope(|scope| {
         let shared = shared.clone();
         let ingress = ingress.clone();

@@ -18,14 +18,14 @@
 //! Multi-file and short-range reads through scenario-owned Iceberg and S3.
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
+use super::connector_mysql_actors::{
+    ActorStatements, ConnectorActor, ConnectorCheck, connector_failure_receipt,
+    finish_connector_operation, record_cancelled_proxy_read, run_checks, unsigned_pairs,
+    unsigned_rows,
+};
 use super::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST_SPARK};
 use super::mv_uea7::{
     install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
-};
-use super::provider_mysql_actors::{
-    ActorStatements, ProviderActor, ProviderCheck, finish_provider_operation,
-    provider_failure_receipt, record_cancelled_proxy_read, run_checks, unsigned_pairs,
-    unsigned_rows,
 };
 use crate::actors::sql::{SqlSession, StatementFailure, TrinoValue, integer_column};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
@@ -490,7 +490,7 @@ fn cancel_held_read(
     label: &str,
 ) -> Result<()> {
     let baseline = resource_baseline(context)?;
-    let mut actor = ProviderActor::spawn(context, label, move |connection, statements| {
+    let mut actor = ConnectorActor::spawn(context, label, move |connection, statements| {
         Ok(statements
             .run(connection, held_scan)?
             .and_then(unsigned_rows))
@@ -507,7 +507,7 @@ fn cancel_held_read(
         entered = true;
         let original_query = actor.current_query()?;
         let cancel_label = format!("{label}-cancel");
-        kill_actor = Some(ProviderActor::spawn(
+        kill_actor = Some(ConnectorActor::spawn(
             context,
             &cancel_label,
             move |_control, _statements| {
@@ -583,8 +583,8 @@ fn cancel_held_read(
         fs::write(
             context.scenario_root().join(format!("{label}-exit.json")),
             serde_json::to_vec_pretty(&serde_json::json!({
-                "operation_error":operation.as_ref().err().map(provider_failure_receipt),
-                "cleanup_errors":cleanup.iter().map(provider_failure_receipt).collect::<Vec<_>>(),
+                "operation_error":operation.as_ref().err().map(connector_failure_receipt),
+                "cleanup_errors":cleanup.iter().map(connector_failure_receipt).collect::<Vec<_>>(),
                 "read_actual_join_completed":read_join_completed,
                 "control_actual_join_completed":control_join_completed,
                 "causal_priority":"original operation first; post-cancel/Join results remain actual secondary objects",
@@ -595,7 +595,7 @@ fn cancel_held_read(
     if let Err(error) = evidence {
         cleanup.push(error.context("persist original held read exit evidence"));
     }
-    finish_provider_operation(operation, cleanup)
+    finish_connector_operation(operation, cleanup)
 }
 
 struct EventWindow {
@@ -714,7 +714,7 @@ fn run_held_event_round(
     let sql = format!("{} UNION ALL {}", a.sql, b.sql);
     let cancellation_sql = sql.clone();
     let mut actor =
-        ProviderActor::spawn(context, "held-event-round", move |session, statements| {
+        ConnectorActor::spawn(context, "held-event-round", move |session, statements| {
             Ok(statements.run(session, sql)?.and_then(unsigned_rows))
         })?;
     let mut a_entered = None;
@@ -816,8 +816,8 @@ fn run_held_event_round(
                 "b_manifest_before_release": b_entered,
                 "b_parquet_read_before_a_release": b_data_read,
                 "a_manifest_after_release": a_exited,
-                "operation_error": operation.as_ref().err().map(provider_failure_receipt),
-                "cleanup_errors": cleanup.iter().map(provider_failure_receipt).collect::<Vec<_>>(),
+                "operation_error": operation.as_ref().err().map(connector_failure_receipt),
+                "cleanup_errors": cleanup.iter().map(connector_failure_receipt).collect::<Vec<_>>(),
             }))?,
         )?;
         Ok(())
@@ -825,7 +825,7 @@ fn run_held_event_round(
     if let Err(error) = evidence {
         cleanup.push(error.context("persist held Iceberg manifest round evidence"));
     }
-    finish_provider_operation(operation, cleanup)?;
+    finish_connector_operation(operation, cleanup)?;
     context.action("observed B's event Parquet read while A's original manifest GET was held in the same statement");
 
     let cancel_hold = hold_manifest(left, &a, "event_manifest_a")?;
@@ -898,7 +898,7 @@ fn run_range_clients(context: &mut ScenarioContext, table: &str, short: bool) ->
                     }
                     Ok(())
                 },
-            ) as ProviderCheck
+            ) as ConnectorCheck
         })
         .collect();
     let execution = run_checks(

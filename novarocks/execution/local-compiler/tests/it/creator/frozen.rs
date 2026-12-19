@@ -131,7 +131,7 @@ fn actual_public_frozen_preparation_uses_one_completed_signature_author_and_no_s
     let functions = rng_subset();
     let source = package(&functions, 2);
     let program = compile_fragment(
-        providers(source.clone()),
+        connectors(source.clone()),
         &functions,
         options(1),
         &FixtureControl,
@@ -206,7 +206,7 @@ fn actual_public_frozen_preparation_primary_h_preserves_each_request_prefix() {
     let functions = rng_subset();
     let source = package(&functions, 1);
     let program = compile_fragment(
-        providers(source.clone()),
+        connectors(source.clone()),
         &functions,
         options(1),
         &FixtureControl,
@@ -285,7 +285,7 @@ fn actual_public_frozen_preparation_control_prefixes_have_no_creator_or_footer_t
     let functions = rng_subset();
     let source = package(&functions, 1);
     let program = compile_fragment(
-        providers(source.clone()),
+        connectors(source.clone()),
         &functions,
         options(1),
         &FixtureControl,

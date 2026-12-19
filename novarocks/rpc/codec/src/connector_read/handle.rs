@@ -17,8 +17,8 @@
 
 //! Validated public carriers for connector read views and relations.
 //!
-//! These wrappers validate only the common encoded envelope. Provider table,
-//! transaction, and relation semantics remain inside the selected provider's
+//! These wrappers validate only the common encoded envelope. Connector table,
+//! transaction, and relation semantics remain inside the selected connector's
 //! private codec.
 
 use novarocks_connector_types::{CatalogHandle, ConnectorCodecCategory, ConnectorEncodedPayload};
@@ -42,32 +42,32 @@ fn decode_payload(
     )
 }
 
-macro_rules! provider_payload_wrapper {
+macro_rules! connector_payload_wrapper {
     ($name:ident, $raw:ty, $category:expr) => {
         #[derive(Clone, Debug, Eq, PartialEq)]
         pub struct $name {
-            provider_payload: ConnectorEncodedPayload,
+            connector_payload: ConnectorEncodedPayload,
         }
 
         impl $name {
             pub fn parse(raw: $raw, path: FieldPath) -> Result<Self, ProtocolError> {
-                let provider_payload = decode_payload(
-                    raw.provider_payload.as_ref(),
+                let connector_payload = decode_payload(
+                    raw.connector_payload.as_ref(),
                     $category,
-                    path.field("provider_payload"),
+                    path.field("connector_payload"),
                 )?;
-                Ok(Self { provider_payload })
+                Ok(Self { connector_payload })
             }
 
-            pub const fn provider_payload(&self) -> &ConnectorEncodedPayload {
-                &self.provider_payload
+            pub const fn connector_payload(&self) -> &ConnectorEncodedPayload {
+                &self.connector_payload
             }
 
             pub fn into_proto(self) -> $raw {
                 let mut raw: $raw = Default::default();
-                raw.provider_payload =
+                raw.connector_payload =
                     Some(crate::connector_common::encode_connector_payload_message(
-                        &self.provider_payload,
+                        &self.connector_payload,
                     ));
                 raw
             }
@@ -75,38 +75,38 @@ macro_rules! provider_payload_wrapper {
     };
 }
 
-provider_payload_wrapper!(
+connector_payload_wrapper!(
     ValidatedTransactionHandle,
     dto::ConnectorTransactionHandle,
     ConnectorCodecCategory::ReadView
 );
-provider_payload_wrapper!(
+connector_payload_wrapper!(
     ValidatedConnectorTableHandle,
     dto::ConnectorTableHandle,
     ConnectorCodecCategory::ReadTable
 );
-provider_payload_wrapper!(
+connector_payload_wrapper!(
     ValidatedConnectorTableFunctionHandle,
     dto::ConnectorTableFunctionHandle,
     ConnectorCodecCategory::ReadTable
 );
-provider_payload_wrapper!(
+connector_payload_wrapper!(
     ValidatedConnectorChangeWindowHandle,
     dto::ConnectorChangeWindowHandle,
     ConnectorCodecCategory::ReadTable
 );
-provider_payload_wrapper!(
+connector_payload_wrapper!(
     ValidatedConnectorSystemTableReference,
     dto::ConnectorSystemTableReference,
     ConnectorCodecCategory::ReadTable
 );
-provider_payload_wrapper!(
+connector_payload_wrapper!(
     ValidatedConnectorMergeTableHandle,
     dto::ConnectorMergeTableHandle,
     ConnectorCodecCategory::ReadTable
 );
 
-/// Public routing category. Relation contents are provider-private.
+/// Public routing category. Relation contents are connector-private.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectorRelationKind {
     Table,
@@ -138,13 +138,13 @@ impl ConnectorRelation<'_> {
 }
 
 impl<'a> ConnectorRelation<'a> {
-    pub const fn provider_payload(self) -> &'a ConnectorEncodedPayload {
+    pub const fn connector_payload(self) -> &'a ConnectorEncodedPayload {
         match self {
-            Self::Table(value) => value.provider_payload(),
-            Self::TableFunction(value) => value.provider_payload(),
-            Self::ChangeWindow(value) => value.provider_payload(),
-            Self::SystemTable(value) => value.provider_payload(),
-            Self::MergeTable(value) => value.provider_payload(),
+            Self::Table(value) => value.connector_payload(),
+            Self::TableFunction(value) => value.connector_payload(),
+            Self::ChangeWindow(value) => value.connector_payload(),
+            Self::SystemTable(value) => value.connector_payload(),
+            Self::MergeTable(value) => value.connector_payload(),
         }
     }
 }
@@ -171,7 +171,7 @@ impl OwnedConnectorRelation {
 }
 
 /// Catalog identity and public relation category surrounding independent
-/// provider-private ReadView and ReadTable payloads.
+/// connector-private ReadView and ReadTable payloads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CatalogTableHandle {
     raw: dto::CatalogTableHandle,

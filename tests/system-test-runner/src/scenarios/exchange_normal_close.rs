@@ -328,10 +328,10 @@ impl SameProducerNormalClose {
             let p = &sessions[2];
             let producer_base = RawCreate::values(p, 3);
             let producer_identity = proto::TaskIdentity {
-                query_execution_id: producer_base.participation.query_execution_id,
+                query_execution_id: producer_base.node_execution.query_execution_id,
                 stage_id: 2,
                 task_id: 3,
-                worker_process_id: producer_base.participation.worker_process_id.clone(),
+                worker_process_id: producer_base.node_execution.worker_process_id.clone(),
             };
             let producer_finst = common::UniqueId {
                 hi: 0x5b,
@@ -471,12 +471,12 @@ impl SameProducerNormalClose {
             for session in &sessions {
                 if let Err(error) = session_control(
                     session,
-                    proto::task_control_operation::Control::AbortParticipation(
-                        proto::AbortParticipationRequest {
-                            participation: Some(
-                                session.participation_under(session.coordinator, 1),
+                    proto::task_control_operation::Control::AbortNodeExecution(
+                        proto::AbortNodeExecutionRequest {
+                            node_execution: Some(
+                                session.node_execution_under(session.coordinator, 1),
                             ),
-                            cause: proto::ParticipationAbortCause::QueryFailed as i32,
+                            cause: proto::NodeExecutionAbortCause::QueryFailed as i32,
                         },
                     ),
                 ) {

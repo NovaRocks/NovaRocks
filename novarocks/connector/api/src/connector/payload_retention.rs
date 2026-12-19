@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 /// The original allocation author reserves before creating new backing. The
 /// returned guard must keep that SAME receipt until its backing really exits.
-/// It is not a new quota, a source-identity test, or a Provider authority.
+/// It is not a new quota, a source-identity test, or a Connector authority.
 pub trait ConnectorPayloadByteBudget: Send + Sync {
     fn reserve_bytes(&self, bytes: usize)
     -> Result<ConnectorPayloadRetentionGuard, ConnectorError>;

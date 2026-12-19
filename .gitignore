@@ -46,4 +46,4 @@ novarocks-server/.server-binary-smoke-runtime/
 /tests/sql/.runtime/
 
 # Verification receipts and scratch probes belong in ignored logs/.
-/docs/testing/mem-1-m07/evidence/
+/tests/system-test-runner/fixtures/mem-1-m07/evidence/

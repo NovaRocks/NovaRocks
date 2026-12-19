@@ -110,7 +110,7 @@ pub(super) fn start_generation(
     let failure = SubscriptionFailureRecord::new(
         AttemptActionId::new(request.generation),
         StreamKey {
-            participation: request.participation,
+            node_execution: request.node_execution,
             generation: request.generation,
         },
     );
@@ -173,14 +173,14 @@ pub(super) fn consume_actual_inputs(
                     let original = batch.clone().into_items().into_vec();
                     let count = original.len();
                     let key = StreamKey {
-                        participation: original[0].participation,
+                        node_execution: original[0].node_execution,
                         generation: original[0].generation,
                     };
                     assert!(
                         original
                             .iter()
-                            .all(|row| (row.participation, row.generation)
-                                == (key.participation, key.generation))
+                            .all(|row| (row.node_execution, row.generation)
+                                == (key.node_execution, key.generation))
                     );
                     observed.extend(original);
                     Returned::Frame(key, count)
@@ -277,7 +277,7 @@ async fn covered_stream_preserves_every_frame_without_advancing_unapplied_resume
     );
     let mut peer = Loopback::start().await;
     let task = f.input.root_binding().root();
-    let participation = f.key.participation;
+    let node_execution = f.key.node_execution;
     let status = TaskStatus::try_new(
         task,
         TaskStatusVersion::FIRST,
@@ -390,16 +390,16 @@ async fn covered_stream_preserves_every_frame_without_advancing_unapplied_resume
     let grant = capacity
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
-    let source = SubscriptionSource::from_parent(participation, &scope, f.input.clone()).unwrap();
+    let source = SubscriptionSource::from_parent(node_execution, &scope, f.input.clone()).unwrap();
     let source_scope = source.scope().unwrap();
     let mut data_runtime = CoordinatorDataRuntime::new(Handle::current());
     let client = Client::for_backend_in(
-        Arc::from([peer.descriptor(participation.worker_process_id())]),
+        Arc::from([peer.descriptor(node_execution.worker_process_id())]),
         0,
         data_runtime.clone(),
     );
     let first_request = Arc::new(SubscriptionRequest {
-        participation,
+        node_execution,
         generation: NonZeroU64::new(7).unwrap(),
         resume: 0,
     });
@@ -480,7 +480,7 @@ async fn covered_stream_preserves_every_frame_without_advancing_unapplied_resume
         "all original frames and their original EOF"
     );
     for (row, expected) in actual[..expected.len()].iter().zip(&expected) {
-        assert_eq!(row.participation, participation);
+        assert_eq!(row.node_execution, node_execution);
         assert_eq!(row.generation.get(), 7);
         assert!(row.opening.opened_at.is_some());
         assert_eq!(&row.event, expected);

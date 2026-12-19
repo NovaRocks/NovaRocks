@@ -17,10 +17,10 @@
 
 use crate::catalogue::FUNCTIONS;
 /// The one Analytic node of a compiled window fragment.
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_functions::PreparedPureKernel;
 use novarocks_local_compiler::testkit::window::*;
-use novarocks_local_compiler::{FragmentCompileError, validate_fragment_providers};
+use novarocks_local_compiler::{FragmentCompileError, validate_fragment_connectors};
 use novarocks_local_program::{
     AnalyticOutputColumn, LocalProgram, ProgramCallSite, ProgramNodeId, ProgramNodeKind,
     ProgramStateTemplate, WindowBoundary, WindowFrame as ProgramFrame, WindowFunctionKind,
@@ -429,9 +429,9 @@ fn compile_hosted_window_output(
     let source = Arc::new(source.with_original_metadata_namespace(
         novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace::from_original_loans(Arc::from([])),
     ));
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
-    let validated = validate_fragment_providers(source, &providers, &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let validated = validate_fragment_connectors(source, &connectors, &Control).unwrap();
     novarocks_local_compiler::compile_fragment_with_project_metadata_host(
         validated,
         &catalog,

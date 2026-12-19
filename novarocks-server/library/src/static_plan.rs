@@ -27,7 +27,7 @@ use novarocks_native_adapter::worker_application::CompiledStaticPlan;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
 use crate::compiled_composition::CompiledPackage;
-use crate::provider_manifest::ServerProviderManifest;
+use crate::connector_manifest::ConnectorManifest;
 
 /// Composed once before either role starts.
 pub struct ServerStaticPlan {
@@ -37,10 +37,10 @@ pub struct ServerStaticPlan {
 impl ServerStaticPlan {
     pub fn compose(
         function_set: &SealedExecutionFunctionSet,
-        provider_manifest: &ServerProviderManifest,
+        connector_manifest: &ConnectorManifest,
     ) -> anyhow::Result<Self> {
         Ok(Self {
-            compiled: CompiledPackage::compose(function_set, provider_manifest)?,
+            compiled: CompiledPackage::compose(function_set, connector_manifest)?,
         })
     }
 
@@ -76,7 +76,7 @@ mod tests {
     #[test]
     fn the_default_binary_composes_compiled_in_both_roles_with_one_receiver_model() {
         let functions = crate::composition::compose_process_function_set().expect("function set");
-        let manifest = ServerProviderManifest::seal().expect("provider manifest");
+        let manifest = ConnectorManifest::seal().expect("connector manifest");
         let plan = ServerStaticPlan::compose(&functions, &manifest).expect("static plan");
         plan.backend_interpreter();
         let carrier = plan.coordinator_carrier();

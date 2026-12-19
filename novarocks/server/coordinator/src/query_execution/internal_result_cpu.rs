@@ -339,7 +339,7 @@ impl<T> InternalResultValue<T> {
 
     /// A closed application transformation keeps the same whole allowance.
     /// The closure must retain the supplied alias in any payload it hands to
-    /// a provider or separately clonable backing before returning that graph.
+    /// a connector or separately clonable backing before returning that graph.
     pub(crate) fn transform<R>(
         self,
         transform: impl FnOnce(T, &ResultWindowAlias) -> R,
@@ -408,11 +408,11 @@ struct CpuActionState {
 struct InternalCpuRetirementState<T> {
     closed_input: Option<InternalResultValue<InternalDomainSlot>>,
     closed_operation: Option<InternalResultOperation>,
-    provider_input: Option<Box<ClosedCreatorInput>>,
-    provider_backing: Option<crate::task_execution::blocking_io::ConnectorBlockingIoBacking>,
-    provider_marker_failure: Option<ExecutorJobFailure>,
-    provider_retirement_failure: Option<ExecutorJobFailure>,
-    provider_close_failure: Option<ExecutorJobFailure>,
+    connector_input: Option<Box<ClosedCreatorInput>>,
+    connector_backing: Option<crate::task_execution::blocking_io::ConnectorBlockingIoBacking>,
+    connector_marker_failure: Option<ExecutorJobFailure>,
+    connector_retirement_failure: Option<ExecutorJobFailure>,
+    connector_close_failure: Option<ExecutorJobFailure>,
     action: Option<CpuActionState>,
     admission_failure: Option<WorkError>,
     reserve_refusal: Option<CpuQueueWaitError>,
@@ -447,11 +447,11 @@ impl<T> InternalCpuRetirement<T> {
             state: std::sync::Mutex::new(InternalCpuRetirementState {
                 closed_input: None,
                 closed_operation: None,
-                provider_input: None,
-                provider_backing: None,
-                provider_marker_failure: None,
-                provider_retirement_failure: None,
-                provider_close_failure: None,
+                connector_input: None,
+                connector_backing: None,
+                connector_marker_failure: None,
+                connector_retirement_failure: None,
+                connector_close_failure: None,
                 action: None,
                 admission_failure: None,
                 reserve_refusal: None,
@@ -475,9 +475,9 @@ impl<T> InternalCpuRetirement<T> {
             .as_ref()
             .is_some_and(ExecutorJobFailure::is_unexpected)
             || state.forwarder.is_some()
-            || state.provider_marker_failure.is_some()
-            || state.provider_retirement_failure.is_some()
-            || state.provider_close_failure.is_some()
+            || state.connector_marker_failure.is_some()
+            || state.connector_retirement_failure.is_some()
+            || state.connector_close_failure.is_some()
             || state.physical_unproven
             || state.physical_failure.is_some()
             || state.admission_failure.as_ref().is_some_and(|error| {
@@ -611,9 +611,9 @@ impl<T: Send + 'static> InternalResultCpuJob<T> {
             .state
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        // Provider input/opaque source must be explicitly retired outside the
+        // Connector input/opaque source must be explicitly retired outside the
         // finite worker and custody lock before ordinary packet retirement.
-        if state.provider_input.is_some() {
+        if state.connector_input.is_some() {
             return None;
         }
         Some(InternalCpuRetired {
@@ -687,23 +687,23 @@ impl<T: Send + 'static> Drop for InternalResultCpuJob<T> {
     }
 }
 
-pub(crate) enum ProviderCreatorCpuSource {
+pub(crate) enum ConnectorCreatorCpuSource {
     Bound(WorkScope),
     #[cfg(test)]
     UnqualifiedFixture,
 }
 
-/// Original Provider serial owner keeps this concrete same job and join.
+/// Original Connector serial owner keeps this concrete same job and join.
 /// Cancellation of finish/close only drops a borrow, never the receipt/input.
-pub(crate) struct ProviderReadCpuJob {
+pub(crate) struct ConnectorReadCpuJob {
     job: Option<InternalResultCpuJob<OperationOutput>>,
     marker: Option<OperationResult>,
     finished: bool,
 }
 #[cfg(test)]
-pub(crate) type ProviderCreatorFixtureDisposition = InternalResultCpuJob<OperationOutput>;
+pub(crate) type ConnectorCreatorFixtureDisposition = InternalResultCpuJob<OperationOutput>;
 
-impl ProviderReadCpuJob {
+impl ConnectorReadCpuJob {
     #[cfg(test)]
     pub(crate) fn fixture_worker_failure_is<T: std::any::Any>(&self) -> bool {
         self.job.as_ref().is_some_and(|job| {
@@ -723,7 +723,7 @@ impl ProviderReadCpuJob {
     pub(crate) fn take_joined_for_fixture_disposition(
         &mut self,
         observed: &novarocks_query::api::StatementBackendHealthFailure,
-    ) -> Result<ProviderCreatorFixtureDisposition, &'static str> {
+    ) -> Result<ConnectorCreatorFixtureDisposition, &'static str> {
         let job = self.job.as_ref().ok_or("fixture job already moved")?;
         if job.forwarder.is_some() || !matches!(&job.closed, Some(Ok(()))) {
             return Err("fixture requires the actual successful forwarder join");
@@ -756,31 +756,31 @@ impl ProviderReadCpuJob {
         cx: &mut std::task::Context<'_>,
         destination: &mut Option<
             Result<
-                novarocks_sql::compiler::ProviderReadFact,
-                super::provider_read_facts::ProviderReadError,
+                novarocks_sql::compiler::ConnectorReadFact,
+                super::connector_read_facts::ConnectorReadError,
             >,
         >,
     ) -> std::task::Poll<Result<(), Arc<dyn std::error::Error + Send + Sync>>> {
         use std::task::Poll;
-        let job = self.job.as_mut().expect("same original Provider CPU job");
+        let job = self.job.as_mut().expect("same original Connector CPU job");
         if self.marker.is_none() {
             self.marker = Some(std::task::ready!(job.poll_take(cx)));
         }
         std::task::ready!(job.poll_forwarder_closed(cx))?;
         if destination.is_none() {
-            if matches!(self.marker.as_ref(),Some(Ok(value)) if matches!(value.value(),Ok(InternalDomainSlot::ProviderCreatorFinished)))
+            if matches!(self.marker.as_ref(),Some(Ok(value)) if matches!(value.value(),Ok(InternalDomainSlot::ConnectorCreatorFinished)))
             {
                 job.retirement
                     .state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .provider_input
+                    .connector_input
                     .as_mut()
-                    .expect("same retained Provider input")
+                    .expect("same retained Connector input")
                     .take_read_result_in(destination)
-                    .expect("one stable Provider result receiver");
+                    .expect("one stable Connector result receiver");
             } else {
-                use super::provider_read_facts::{ProviderReadCpuFailure, ProviderReadError};
+                use super::connector_read_facts::{ConnectorReadCpuFailure, ConnectorReadError};
                 let error = match self.marker.as_ref() {
                     Some(Err(execution)) => {
                         let admission = job
@@ -790,20 +790,20 @@ impl ProviderReadCpuJob {
                             .unwrap_or_else(|p| p.into_inner())
                             .admission_failure
                             .clone();
-                        ProviderReadError::Cpu(ProviderReadCpuFailure {
+                        ConnectorReadError::Cpu(ConnectorReadCpuFailure {
                             execution: execution.clone(),
                             admission,
                         })
                     }
                     Some(Ok(value)) => match value.value() {
                         Err(InternalDomainFailure::Source(source)) => {
-                            ProviderReadError::Original(source.clone())
+                            ConnectorReadError::Original(source.clone())
                         }
                         Err(InternalDomainFailure::Diagnostic(message)) => {
-                            ProviderReadError::Contract(message.clone())
+                            ConnectorReadError::Contract(message.clone())
                         }
-                        _ => ProviderReadError::Contract(
-                            "Provider creator stopped before result delivery".into(),
+                        _ => ConnectorReadError::Contract(
+                            "Connector creator stopped before result delivery".into(),
                         ),
                     },
                     None => unreachable!("same original marker was received above"),
@@ -815,7 +815,7 @@ impl ProviderReadCpuJob {
         Poll::Ready(Ok(()))
     }
     pub(crate) async fn close(&mut self) -> Result<(), Arc<dyn std::error::Error + Send + Sync>> {
-        let job = self.job.as_mut().expect("same original Provider CPU job");
+        let job = self.job.as_mut().expect("same original Connector CPU job");
         // A closed receiver never cancels an already running CPU operation.
         // It keeps the actual unreceived value/input in the same packet.
         if !job.closing {
@@ -827,14 +827,14 @@ impl ProviderReadCpuJob {
                     .state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .provider_close_failure = Some(ExecutorJobFailure::panicked(cause));
+                    .connector_close_failure = Some(ExecutorJobFailure::panicked(cause));
             }
         }
         std::future::poll_fn(|cx| job.poll_forwarder_closed(cx)).await?;
         self.retire_sources()
     }
     fn retire_sources(&mut self) -> Result<(), Arc<dyn std::error::Error + Send + Sync>> {
-        let job = self.job.as_mut().expect("same original Provider CPU job");
+        let job = self.job.as_mut().expect("same original Connector CPU job");
         // Both original output and input are stable before any actual Drop.
         // Each named destruction cut executes once. Opaque payloads remain in
         // the original packet; no formatting, retry, extra worker or reaper.
@@ -846,7 +846,7 @@ impl ProviderReadCpuJob {
                 .state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .provider_marker_failure = Some(ExecutorJobFailure::panicked(cause));
+                .connector_marker_failure = Some(ExecutorJobFailure::panicked(cause));
         }
         if let Some(cause) = job.health_failure() {
             return Err(cause);
@@ -856,14 +856,14 @@ impl ProviderReadCpuJob {
             .state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .provider_input
+            .connector_input
             .take();
         if let Err(cause) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(input))) {
             job.retirement
                 .state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .provider_retirement_failure = Some(ExecutorJobFailure::panicked(cause));
+                .connector_retirement_failure = Some(ExecutorJobFailure::panicked(cause));
         }
         if let Some(cause) = job.health_failure() {
             return Err(cause);
@@ -877,7 +877,7 @@ impl ProviderReadCpuJob {
                 .state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .provider_retirement_failure = Some(ExecutorJobFailure::panicked(cause));
+                .connector_retirement_failure = Some(ExecutorJobFailure::panicked(cause));
         }
         if let Some(cause) = job.health_failure() {
             return Err(cause);
@@ -886,7 +886,7 @@ impl ProviderReadCpuJob {
         Ok(())
     }
 }
-impl Drop for ProviderReadCpuJob {
+impl Drop for ConnectorReadCpuJob {
     fn drop(&mut self) {
         if !self.finished
             && let Some(job) = self.job.take()
@@ -900,10 +900,10 @@ impl Drop for ProviderReadCpuJob {
 }
 
 /// Closed production operations for the original internal result worker.
-/// This limits its call surface; it does not certify Provider codecs, locks,
+/// This limits its call surface; it does not certify Connector codecs, locks,
 /// callbacks or destruction as finite, or grant a host-only protection policy.
 pub(crate) enum InternalResultOperation {
-    ProviderCreator,
+    ConnectorCreator,
     Body(Arc<RetainedRootReply>),
     End(RootResultEnd),
     FinishStatistics,
@@ -912,7 +912,7 @@ pub(crate) enum InternalResultOperation {
 impl InternalResultOperation {
     fn apply(self, slot: InternalDomainSlot) -> Result<InternalDomainSlot, InternalDomainFailure> {
         match self {
-            Self::ProviderCreator => Err("Provider creator used a domain payload path".into()),
+            Self::ConnectorCreator => Err("Connector creator used a domain payload path".into()),
             Self::Body(reply) => slot.apply_body(reply),
             Self::End(end) => slot.finish_eof(end),
             Self::FinishStatistics => slot.finish_statistics(),
@@ -946,7 +946,7 @@ impl InternalResultCpu {
         }
         Ok(())
     }
-    pub(crate) fn provider_creator_source(
+    pub(crate) fn connector_creator_source(
         &self,
         scope: &WorkScope,
     ) -> Result<WorkScope, WorkError> {
@@ -956,20 +956,20 @@ impl InternalResultCpu {
     }
     /// Same factory, bounded pool, original receipt/forwarder/cause algorithm.
     /// Input metadata is separate from the cumulative Internal result window.
-    pub(crate) fn submit_provider_creator(
+    pub(crate) fn submit_connector_creator(
         &self,
-        input: super::provider_read_facts::ProviderReadCreatorInput,
+        input: super::connector_read_facts::ConnectorReadCreatorInput,
         window: ResultWindowAlias,
         backing: crate::task_execution::blocking_io::ConnectorBlockingIoBacking,
-        source: ProviderCreatorCpuSource,
+        source: ConnectorCreatorCpuSource,
         cancellation: QueryCancellationView,
         runtime: &tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> ProviderReadCpuJob {
+    ) -> ConnectorReadCpuJob {
         let source = match source {
-            ProviderCreatorCpuSource::Bound(source) => Some(source),
+            ConnectorCreatorCpuSource::Bound(source) => Some(source),
             #[cfg(test)]
-            ProviderCreatorCpuSource::UnqualifiedFixture => None,
+            ConnectorCreatorCpuSource::UnqualifiedFixture => None,
         };
         self.submit_creator_input(
             ClosedCreatorInput::Read(input),
@@ -991,7 +991,7 @@ impl InternalResultCpu {
         cancellation: QueryCancellationView,
         runtime: &tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> ProviderReadCpuJob {
+    ) -> ConnectorReadCpuJob {
         self.submit_creator_input_with_control(
             input,
             window,
@@ -1012,14 +1012,14 @@ impl InternalResultCpu {
         control: QueryCancellationView,
         runtime: &tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> ProviderReadCpuJob {
+    ) -> ConnectorReadCpuJob {
         let (completed, completion) = oneshot::channel();
         let retirement = Arc::new(InternalCpuRetirement::new(window, None));
         {
             let mut state = retirement.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.closed_operation = Some(InternalResultOperation::ProviderCreator);
-            state.provider_input = Some(Box::new(input));
-            state.provider_backing = backing;
+            state.closed_operation = Some(InternalResultOperation::ConnectorCreator);
+            state.connector_input = Some(Box::new(input));
+            state.connector_backing = backing;
             state.action = Some(CpuActionState::default());
         }
         let forwarder = runtime.spawn(make_operation_forwarder(
@@ -1031,7 +1031,7 @@ impl InternalResultCpu {
             Arc::clone(&retirement),
             completed,
         ));
-        ProviderReadCpuJob {
+        ConnectorReadCpuJob {
             job: Some(InternalResultCpuJob {
                 completion,
                 retirement,
@@ -1278,7 +1278,7 @@ fn action_failure(
     let statistics_provider = {
         let state = packet.state.lock().unwrap_or_else(|e| e.into_inner());
         matches!(
-            state.provider_input.as_deref(),
+            state.connector_input.as_deref(),
             Some(ClosedCreatorInput::StatisticsProvider(_))
         )
     };
@@ -1299,29 +1299,29 @@ fn action_failure(
     projected
 }
 
-struct ProviderCreatorInputLoan<'a> {
+struct ConnectorCreatorInputLoan<'a> {
     packet: &'a InternalCpuRetirement<OperationOutput>,
     input: Option<Box<ClosedCreatorInput>>,
 }
-impl<'a> ProviderCreatorInputLoan<'a> {
+impl<'a> ConnectorCreatorInputLoan<'a> {
     fn take(packet: &'a InternalCpuRetirement<OperationOutput>) -> Self {
         let input = packet
             .state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .provider_input
+            .connector_input
             .take();
         Self { packet, input }
     }
 }
-impl Drop for ProviderCreatorInputLoan<'_> {
+impl Drop for ConnectorCreatorInputLoan<'_> {
     fn drop(&mut self) {
         let mut state = self.packet.state.lock().unwrap_or_else(|e| e.into_inner());
         assert!(
-            state.provider_input.is_none(),
-            "one original Provider input receiver"
+            state.connector_input.is_none(),
+            "one original Connector input receiver"
         );
-        state.provider_input = self.input.take();
+        state.connector_input = self.input.take();
     }
 }
 
@@ -1345,12 +1345,12 @@ fn make_cpu_work(
             .closed_operation
             .take()
             .expect("one real worker operation");
-        if matches!(operation, InternalResultOperation::ProviderCreator) {
-            let mut input = ProviderCreatorInputLoan::take(&packet);
+        if matches!(operation, InternalResultOperation::ConnectorCreator) {
+            let mut input = ConnectorCreatorInputLoan::take(&packet);
             input
                 .input
                 .as_mut()
-                .expect("same Provider creator input")
+                .expect("same Connector creator input")
                 .run_once();
             drop(input); // restore to the original packet, never Drop on CPU
             let window = packet
@@ -1359,10 +1359,10 @@ fn make_cpu_work(
                 .unwrap_or_else(|e| e.into_inner())
                 .window
                 .as_ref()
-                .expect("same Provider source window")
+                .expect("same Connector source window")
                 .clone();
             return Ok(InternalResultValue {
-                value: Ok(InternalDomainSlot::ProviderCreatorFinished),
+                value: Ok(InternalDomainSlot::ConnectorCreatorFinished),
                 window,
                 activity: None,
             });
@@ -1937,17 +1937,17 @@ mod tests {
     }
 
     struct MetadataCanary {
-        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+        descriptor: novarocks_connector_types::CatalogConnectorBinding,
         calls: Arc<std::sync::atomic::AtomicUsize>,
         drops: Arc<std::sync::atomic::AtomicUsize>,
         barrier: std::sync::Mutex<Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>>,
     }
-    impl novarocks_connector_api::connector::ProviderMetadataCpuSource for MetadataCanary {
-        fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+    impl novarocks_connector_api::connector::ConnectorMetadataCpuSource for MetadataCanary {
+        fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
             &self.descriptor
         }
-        fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
-            novarocks_connector_types::ProviderBindingEpoch::from_bytes([19; 16])
+        fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
+            novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes([19; 16])
         }
         fn run_metadata(&self) {
             use std::sync::atomic::Ordering;
@@ -1967,28 +1967,26 @@ mod tests {
         }
     }
     struct MetadataCanaryObservation {
-        original: Weak<dyn novarocks_connector_api::connector::ProviderMetadataCpuSource>,
+        original: Weak<dyn novarocks_connector_api::connector::ConnectorMetadataCpuSource>,
         calls: Arc<std::sync::atomic::AtomicUsize>,
         drops: Arc<std::sync::atomic::AtomicUsize>,
     }
     fn metadata_canary(
         barrier: Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>,
     ) -> (
-        novarocks_connector_api::connector::ProviderMetadataCpuInput,
+        novarocks_connector_api::connector::ConnectorMetadataCpuInput,
         MetadataCanaryObservation,
     ) {
         use novarocks_connector_api::connector::{
-            ProviderMetadataCpuInput, ProviderMetadataCpuSource,
+            ConnectorMetadataCpuInput, ConnectorMetadataCpuSource,
         };
-        use novarocks_connector_types::{
-            ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        };
+        use novarocks_connector_types::{CatalogConnectorBinding, CatalogName, ConnectorName};
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let original: Arc<dyn ProviderMetadataCpuSource> = Arc::new(MetadataCanary {
-            descriptor: ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("cpu-backpressure-component").unwrap(),
+        let original: Arc<dyn ConnectorMetadataCpuSource> = Arc::new(MetadataCanary {
+            descriptor: CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("cpu-backpressure-component").unwrap(),
             },
             calls: Arc::clone(&calls),
             drops: Arc::clone(&drops),
@@ -1999,12 +1997,12 @@ mod tests {
             calls,
             drops,
         };
-        (ProviderMetadataCpuInput(original), observation)
+        (ConnectorMetadataCpuInput(original), observation)
     }
     type OriginalCpuForwarder = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
     fn original_metadata_forwarder(
         fixture: &RootCpuBackpressure,
-        input: novarocks_connector_api::connector::ProviderMetadataCpuInput,
+        input: novarocks_connector_api::connector::ConnectorMetadataCpuInput,
         cancellation: &QueryCancellationSource,
     ) -> (
         Arc<InternalCpuRetirement<OperationOutput>>,
@@ -2015,7 +2013,7 @@ mod tests {
     }
     fn original_metadata_forwarder_controlled(
         fixture: &RootCpuBackpressure,
-        input: novarocks_connector_api::connector::ProviderMetadataCpuInput,
+        input: novarocks_connector_api::connector::ConnectorMetadataCpuInput,
         control: QueryCancellationView,
     ) -> (
         Arc<InternalCpuRetirement<OperationOutput>>,
@@ -2026,8 +2024,8 @@ mod tests {
         let packet = Arc::new(InternalCpuRetirement::new(fixture.window.clone(), None));
         {
             let mut state = packet.state.lock().unwrap();
-            state.closed_operation = Some(InternalResultOperation::ProviderCreator);
-            state.provider_input = Some(Box::new(ClosedCreatorInput::ProviderMetadata(input)));
+            state.closed_operation = Some(InternalResultOperation::ConnectorCreator);
+            state.connector_input = Some(Box::new(ClosedCreatorInput::ConnectorMetadata(input)));
             state.action = Some(CpuActionState::default());
         }
         let (completed, completion) = oneshot::channel();
@@ -2053,7 +2051,8 @@ mod tests {
         observation: &MetadataCanaryObservation,
     ) {
         let state = packet.state.lock().unwrap();
-        let ClosedCreatorInput::ProviderMetadata(input) = state.provider_input.as_deref().unwrap()
+        let ClosedCreatorInput::ConnectorMetadata(input) =
+            state.connector_input.as_deref().unwrap()
         else {
             panic!("the original closed metadata input was replaced")
         };
@@ -2109,7 +2108,7 @@ mod tests {
                 .cancel(novarocks_workload_control::CancellationReason::ServerShutdown);
             fixture.control.close_admission();
             assert!(
-                cpu.provider_creator_source(&fixture.root.owner.scope())
+                cpu.connector_creator_source(&fixture.root.owner.scope())
                     .is_err()
             );
             let continuation = QueryCancellationSource::new();
@@ -2157,7 +2156,7 @@ mod tests {
                 let output = completion.try_recv().unwrap().unwrap();
                 assert!(matches!(
                     output.value(),
-                    Ok(InternalDomainSlot::ProviderCreatorFinished)
+                    Ok(InternalDomainSlot::ConnectorCreatorFinished)
                 ));
                 assert_eq!(observation.calls.load(Ordering::Acquire), 1);
                 assert!(
@@ -2232,7 +2231,7 @@ mod tests {
         let output = completion.try_recv().unwrap().unwrap();
         assert!(matches!(
             output.value(),
-            Ok(InternalDomainSlot::ProviderCreatorFinished)
+            Ok(InternalDomainSlot::ConnectorCreatorFinished)
         ));
         assert!(
             poll_cpu_actual_exit(
@@ -2365,7 +2364,7 @@ mod tests {
         let other_output = other_completion.try_recv().unwrap().unwrap();
         assert!(matches!(
             other_output.value(),
-            Ok(InternalDomainSlot::ProviderCreatorFinished)
+            Ok(InternalDomainSlot::ConnectorCreatorFinished)
         ));
         assert_eq!(other.calls.load(Ordering::Acquire), 1);
         assert_original_metadata_input(&other_packet, &other);

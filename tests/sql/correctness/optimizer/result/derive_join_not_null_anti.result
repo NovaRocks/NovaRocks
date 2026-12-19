@@ -19,7 +19,7 @@ PLAN FRAGMENT 1
   2:HASH JOIN (BROADCAST, LEFT ANTI, eq: [l.k = r.k]) bcast_verdict=feasible stats={rows=800}
     3:SCAN ${case_db}.t_dnn_al (alias=l) stats={rows=2000}
          TABLE: ${case_db}.t_dnn_al
-         provider-filter scan=pr0 disposition=not-offered
+         connector-filter scan=cr0 disposition=not-offered
          columns: k, v
          min-max stats
     4:BROADCAST EXCHANGE stats={rows=2000}
@@ -34,6 +34,6 @@ PLAN FRAGMENT 2
 5:PROJECT [r.k] stats={rows=2000}
   6:SCAN ${case_db}.t_dnn_ar (alias=r) stats={rows=2000}
        TABLE: ${case_db}.t_dnn_ar
-       provider-filter scan=pr1 disposition=not-offered
+       connector-filter scan=cr1 disposition=not-offered
        columns: k
        min-max stats

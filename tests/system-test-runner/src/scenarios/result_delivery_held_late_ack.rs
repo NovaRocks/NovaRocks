@@ -450,7 +450,7 @@ fn same_target(
             && fresh.root_backend_index == original.root_backend_index
             && fresh.worker_process_from_descriptor == original.worker_process_from_descriptor
             && fresh.coordinator == original.coordinator
-            && fresh.participations == original.participations
+            && fresh.node_executions == original.node_executions
             && fresh.fresh_tasks == original.fresh_tasks,
         "closed original root/context/task inventory changed"
     );

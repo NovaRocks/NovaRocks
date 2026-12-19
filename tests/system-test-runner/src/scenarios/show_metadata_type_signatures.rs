@@ -74,7 +74,7 @@ impl Scenario for ShowMetadataTypeSignatures {
         probe_show_signatures(&actor)?;
         probe_number_signatures(&actor)?;
         context.action(
-            "verified raw SHOW signatures, NUMBER capability, paused provider and terminal pages",
+            "verified raw SHOW signatures, NUMBER capability, paused connector and terminal pages",
         );
         await_idle(context, "trino", "after", epoch)?;
         Ok(())

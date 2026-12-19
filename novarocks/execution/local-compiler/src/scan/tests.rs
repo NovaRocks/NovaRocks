@@ -18,7 +18,7 @@
 //! Mutate a private validated recipe map or pass an invalid scan directly to admission.
 
 use crate::testkit::scan::*;
-use crate::{FragmentCompileError, compile_fragment, validate_fragment_providers};
+use crate::{FragmentCompileError, compile_fragment, validate_fragment_connectors};
 use novarocks_connector_api::ConnectorReadProgramRecipe;
 use novarocks_connector_types::*;
 use novarocks_functions::PureEngineFunctionCatalog;
@@ -63,12 +63,12 @@ fn metadata_relation_with_a_non_system_kind_is_invalid() {
 }
 
 #[test]
-fn provider_read_recipes_must_cover_exactly_the_scan_nodes() {
+fn connector_read_recipes_must_cover_exactly_the_scan_nodes() {
     let fixture = fixture(Spec::slice());
     let validated = |edit: fn(&mut BTreeMap<NodeId, ConnectorReadProgramRecipe>)| {
-        let mut validated = validate_fragment_providers(
+        let mut validated = validate_fragment_connectors(
             Arc::clone(&fixture.package),
-            &providers(),
+            &connectors(),
             &FixtureControl,
         )
         .unwrap();
@@ -79,7 +79,7 @@ fn provider_read_recipes_must_cover_exactly_the_scan_nodes() {
     assert!(matches!(
         validated(|reads| reads.clear()),
         Err(FragmentCompileError::Invalid(
-            "scan has no provider read recipe"
+            "scan has no connector read recipe"
         ))
     ));
     // A recipe naming no scan node is not silently dropped.
@@ -89,7 +89,7 @@ fn provider_read_recipes_must_cover_exactly_the_scan_nodes() {
             reads.insert(NodeId::new(99), recipe);
         }),
         Err(FragmentCompileError::Invalid(
-            "provider read recipe names no admitted scan node"
+            "connector read recipe names no admitted scan node"
         ))
     ));
 }

@@ -127,7 +127,7 @@ fn router_graph(projection: RouteProjection) -> Result<LocalProgramGraph, LocalP
         vec![branch(
             20,
             columns,
-            ProgramOutputRole::ProviderRoute { target },
+            ProgramOutputRole::ConnectorRoute { target },
         )],
         &[],
         SlotId::new(1),
@@ -196,7 +196,7 @@ fn router_graph(projection: RouteProjection) -> Result<LocalProgramGraph, LocalP
             BindingRequirement::ExchangeOutput {
                 branch: 0,
                 layout: route_layout,
-                role: ProgramOutputRole::ProviderRoute { target },
+                role: ProgramOutputRole::ConnectorRoute { target },
                 delivery: ExchangeDeliveryRequirement::MustDrain,
             },
             BindingRequirement::ExchangeOutput {
@@ -287,7 +287,7 @@ fn program_summary_table_rejects_duplicate_kinds_and_all_current_node_authors() 
 }
 
 #[test]
-fn router_provider_projection_rejects_explicit_and_implicit_control_columns() {
+fn router_connector_projection_rejects_explicit_and_implicit_control_columns() {
     router_graph(RouteProjection::Data)
         .expect("an actual expansion routes data beside an independent summary");
     for projection in [
@@ -299,7 +299,7 @@ fn router_provider_projection_rejects_explicit_and_implicit_control_columns() {
                 router_graph(projection),
                 Err(LocalProgramError::InvalidSink)
             ),
-            "a control discriminator must never become provider data"
+            "a control discriminator must never become connector data"
         );
     }
 }

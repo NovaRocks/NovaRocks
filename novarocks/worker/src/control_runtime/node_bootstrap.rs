@@ -24,13 +24,13 @@ use super::{
     establish_executors::EstablishExecutors,
     host_executor::{HostExecutor, HostExecutorLimits, HostPairShutdownError, HostShutdownError},
     loading_host_job::LoadingHostJob,
-    node::{NodeActorIds, NodeHostRefusal, NodeParticipationConfig, WorkerNodeHost},
+    node::{NodeActorIds, NodeExecutionHostConfig, NodeHostRefusal, WorkerNodeHost},
+    node_execution_executors::{NodeExecutionExecutorShutdownError, NodeExecutionExecutors},
+    node_execution_host::{TaskIoPorts, task_io::TaskIoHostJob},
     node_geometry::{NodeGeometry, NodeGeometryError},
-    participation_executors::{ParticipationExecutorShutdownError, ParticipationExecutors},
-    participation_host::{TaskIoPorts, task_io::TaskIoHostJob},
     process_control::{ProcessControlBinding, ProcessControlOwner},
 };
-use crate::{ParticipationHostFactory, TaskExecutionHost, TaskExecutionPorts};
+use crate::{NodeExecutionHostFactory, TaskExecutionHost, TaskExecutionPorts};
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor::ActorConfig,
@@ -40,7 +40,6 @@ use novarocks_control_runtime::{
 use novarocks_control_runtime_core::identity::{ActorId, Generation};
 use novarocks_worker_decisions::{
     control::{ControlConfig, ControlCore},
-    participation::ParticipationConfig,
     retention::MonotonicInstant,
 };
 use std::{
@@ -57,8 +56,8 @@ type TaskPool = HostExecutor<TaskIoHostJob, fn(TaskIoHostJob)>;
 #[derive(Clone, Copy, Debug)]
 pub struct NodeWorkers {
     pub pollers: NonZeroUsize,
-    pub participation_materialization: NonZeroUsize,
-    pub participation_cleanup: NonZeroUsize,
+    pub node_execution_materialization: NonZeroUsize,
+    pub node_execution_cleanup: NonZeroUsize,
     pub establish_getters: NonZeroUsize,
     pub establish_cleanup: NonZeroUsize,
     pub loading: NonZeroUsize,
@@ -70,18 +69,18 @@ pub struct NodeWorkers {
 /// two decisions use the same information retention period.
 pub(crate) struct NodeBootstrapConfig {
     initial_serving: crate::WorkerServingState,
-    pub observation: super::participation_host::observation::ObservationProjection,
+    pub observation: super::node_execution_host::observation::ObservationProjection,
     pub history: Option<novarocks_control_runtime::history::HistoryCapture>,
     pub backend: WorkerProcessId,
     pub root_actor: ActorId,
     pub next_actor: NonZeroU64,
     pub generation: Generation,
     pub clock: Arc<dyn Clock>,
-    pub participation_factory: Arc<dyn ParticipationHostFactory>,
+    pub node_execution_factory: Arc<dyn NodeExecutionHostFactory>,
     pub execution: Arc<dyn TaskExecutionHost>,
     pub execution_ports: TaskExecutionPorts,
     pub control: ControlConfig,
-    pub participation: ParticipationConfig,
+    pub node_execution: NodeExecutionConfig,
     pub geometry: NodeGeometry,
     pub workers: NodeWorkers,
 }
@@ -91,7 +90,7 @@ pub(crate) enum NodeBootstrapPhase {
     Validate,
     Root,
     EstablishPools,
-    ParticipationPools,
+    NodeExecutionPools,
     CapacitySource,
     LoadingPool,
     PreparationPool,
@@ -104,7 +103,7 @@ pub(crate) enum NodeBootstrapError {
     Geometry(NodeGeometryError),
     CapacityIndex(novarocks_control_runtime::transaction::RuntimeError),
     InvalidConfiguration(&'static str),
-    Core(novarocks_worker_decisions::participation::CoreError),
+    Core(novarocks_worker_decisions::node_execution::CoreError),
     OriginalOwner,
     Spawn(std::io::Error),
 }
@@ -169,7 +168,7 @@ struct NodeStartupState {
     ledger: Option<RuntimeLedger>,
     root: Option<ProcessControlOwner>,
     establish: Option<EstablishExecutors>,
-    participations: Option<ParticipationExecutors>,
+    node_executions: Option<NodeExecutionExecutors>,
     loading: Option<LoadingPool>,
     preparation: Option<TaskPool>,
     lifecycle: Option<TaskPool>,
@@ -190,8 +189,8 @@ impl NodeStartupState {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NodeExecutorGeometry {
-    pub participation_materialization: HostExecutorLimits,
-    pub participation_cleanup: HostExecutorLimits,
+    pub node_execution_materialization: HostExecutorLimits,
+    pub node_execution_cleanup: HostExecutorLimits,
     pub loading: HostExecutorLimits,
     pub preparation: NonZeroUsize,
     pub lifecycle: HostExecutorLimits,
@@ -204,16 +203,16 @@ fn mul(a: usize, b: usize) -> Result<usize, NodeGeometryError> {
 }
 impl NodeExecutorGeometry {
     fn checked(config: &NodeBootstrapConfig) -> Result<Self, NodeGeometryError> {
-        let participation_materialization =
-            HostExecutorLimits::for_workers(config.workers.participation_materialization);
-        let participation_cleanup =
-            HostExecutorLimits::for_workers(config.workers.participation_cleanup);
+        let node_execution_materialization =
+            HostExecutorLimits::for_workers(config.workers.node_execution_materialization);
+        let node_execution_cleanup =
+            HostExecutorLimits::for_workers(config.workers.node_execution_cleanup);
         let loading = HostExecutorLimits::for_workers(config.workers.loading);
         let preparation = config.workers.preparation;
         let lifecycle = HostExecutorLimits::for_workers(config.workers.lifecycle);
         Ok(Self {
-            participation_materialization,
-            participation_cleanup,
+            node_execution_materialization,
+            node_execution_cleanup,
             loading,
             preparation,
             lifecycle,
@@ -246,7 +245,7 @@ pub(crate) enum NodeShutdownError {
     Loading(HostShutdownError),
     Preparation(HostShutdownError),
     Lifecycle(HostShutdownError),
-    Participation(ParticipationExecutorShutdownError),
+    NodeExecution(NodeExecutionExecutorShutdownError),
     Establish(HostPairShutdownError),
     PollersStillLive,
 }
@@ -265,10 +264,10 @@ impl std::fmt::Display for NodeShutdownError {
             Self::Lifecycle(error) => {
                 write!(f, "Worker Node lifecycle pool shutdown failed: {error:?}")
             }
-            Self::Participation(error) => {
+            Self::NodeExecution(error) => {
                 write!(
                     f,
-                    "Worker Node Participation pools shutdown failed: {error:?}"
+                    "Worker Node NodeExecution pools shutdown failed: {error:?}"
                 )
             }
             Self::Establish(error) => write!(
@@ -286,7 +285,7 @@ impl std::error::Error for NodeShutdownError {
             | Self::Loading(_)
             | Self::Preparation(_)
             | Self::Lifecycle(_)
-            | Self::Participation(_)
+            | Self::NodeExecution(_)
             | Self::Establish(_)
             | Self::PollersStillLive => None,
         }
@@ -301,7 +300,7 @@ impl OwnedNodeRuntime {
             ledger: None,
             root: None,
             establish: None,
-            participations: None,
+            node_executions: None,
             loading: None,
             preparation: None,
             lifecycle: None,
@@ -309,7 +308,7 @@ impl OwnedNodeRuntime {
             pollers: None,
             refused: None,
         };
-        let invalid = if state.config.participation.info_max_age
+        let invalid = if state.config.node_execution.info_max_age
             != state.config.control.info_max_age
             || state.config.next_actor.get() <= state.config.root_actor.get()
         {
@@ -432,16 +431,16 @@ impl OwnedNodeRuntime {
             .as_mut()
             .unwrap()
             .service()
-            .start_participation_executors(
-                physical.participation_materialization,
-                physical.participation_cleanup,
+            .start_node_execution_executors(
+                physical.node_execution_materialization,
+                physical.node_execution_cleanup,
                 signal.clone(),
             ) {
-            Ok(owner) => state.participations = Some(owner),
+            Ok(owner) => state.node_executions = Some(owner),
             Err(original) => {
                 state.refused = Some(Box::new(original));
                 return Err(state.refuse(
-                    NodeBootstrapPhase::ParticipationPools,
+                    NodeBootstrapPhase::NodeExecutionPools,
                     NodeBootstrapError::OriginalOwner,
                 ));
             }
@@ -487,11 +486,11 @@ impl OwnedNodeRuntime {
             .as_ref()
             .and_then(EstablishExecutors::handles)
             .expect("complete original source pools");
-        let participations = state
-            .participations
+        let node_executions = state
+            .node_executions
             .as_ref()
-            .and_then(ParticipationExecutors::handles)
-            .expect("complete original Participation pools");
+            .and_then(NodeExecutionExecutors::handles)
+            .expect("complete original NodeExecution pools");
         let ports = TaskIoPorts {
             control: None,
             #[cfg(test)]
@@ -506,12 +505,12 @@ impl OwnedNodeRuntime {
         };
         let node = WorkerNodeHost::from_started(
             state.root.take().unwrap(),
-            participations,
+            node_executions,
             ports,
             establish,
-            state.config.participation_factory.clone(),
-            NodeParticipationConfig {
-                core: state.config.participation,
+            state.config.node_execution_factory.clone(),
+            NodeExecutionHostConfig {
+                core: state.config.node_execution,
                 policy: state.config.geometry.inputs.policy,
                 storage: state.config.geometry.admission.clone(),
             },
@@ -603,11 +602,11 @@ impl OwnedNodeRuntime {
                 }
             }
         }
-        if let Some(owner) = self.state.participations.take()
+        if let Some(owner) = self.state.node_executions.take()
             && let Err((error, owner)) = owner.shutdown()
         {
-            self.state.participations = Some(owner);
-            return Err((NodeShutdownError::Participation(error), self));
+            self.state.node_executions = Some(owner);
+            return Err((NodeShutdownError::NodeExecution(error), self));
         }
         if let Some(owner) = self.state.establish.take()
             && let Err((error, owner)) = owner.shutdown()
@@ -642,20 +641,19 @@ impl OwnedNodeRuntime {
 // Runtime configuration uses neutral protocol values, never Common identities,
 // runtime registrations or a caller-created ledger.
 pub use novarocks_worker_decisions::{
-    control::ControlConfig as NodeControlConfig,
-    participation::ParticipationConfig as NodeParticipationCoreConfig,
+    control::ControlConfig as NodeControlConfig, node_execution::NodeExecutionConfig,
 };
 /// The actual role composition supplies its original clock and foreign ports.
 /// Checked geometry carries no runtime authority and is revalidated at start.
 pub struct WorkerNodeConfig {
-    pub observation: super::participation_host::observation::ObservationProjection,
+    pub observation: super::node_execution_host::observation::ObservationProjection,
     pub backend: WorkerProcessId,
     pub clock: Arc<dyn crate::WorkerMonotonicClock>,
-    pub participation_factory: Arc<dyn ParticipationHostFactory>,
+    pub node_execution_factory: Arc<dyn NodeExecutionHostFactory>,
     pub execution: Arc<dyn TaskExecutionHost>,
     pub execution_ports: TaskExecutionPorts,
     pub control: NodeControlConfig,
-    pub participation: NodeParticipationCoreConfig,
+    pub node_execution: NodeExecutionConfig,
     pub geometry: NodeGeometry,
     pub workers: NodeWorkers,
 }
@@ -692,7 +690,7 @@ impl WorkerNodeStartRefusal {
                 NodeBootstrapPhase::Validate => "validate",
                 NodeBootstrapPhase::Root => "root",
                 NodeBootstrapPhase::EstablishPools => "establish pools",
-                NodeBootstrapPhase::ParticipationPools => "participation pools",
+                NodeBootstrapPhase::NodeExecutionPools => "node execution pools",
                 NodeBootstrapPhase::CapacitySource => "capacity source",
                 NodeBootstrapPhase::LoadingPool => "loading pool",
                 NodeBootstrapPhase::PreparationPool => "preparation pool",
@@ -809,11 +807,11 @@ impl WorkerNodeRuntime {
             next_actor: NonZeroU64::new(2).expect("fresh next actor identity"),
             generation: Generation::new(1).expect("fresh Root generation"),
             clock: Arc::new(NodeClock(clock.clone())),
-            participation_factory: config.participation_factory,
+            node_execution_factory: config.node_execution_factory,
             execution: config.execution,
             execution_ports: config.execution_ports,
             control: config.control,
-            participation: config.participation,
+            node_execution: config.node_execution,
             geometry,
             workers: config.workers,
         })

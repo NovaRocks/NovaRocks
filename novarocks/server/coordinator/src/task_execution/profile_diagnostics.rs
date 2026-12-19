@@ -68,31 +68,31 @@ pub(crate) enum ProfileSplitDiagnostic {
     Missing(ProfileSplitDiagnosticMissing),
 }
 
-/// The participation-level runtime-filter contributions of one attempt.
+/// The node-execution-level runtime-filter contributions of one attempt.
 ///
 /// Contributions remain selected canonical diagnostic rows. Completeness is
-/// separate from row count and never substitutes for a participation's exit.
+/// separate from row count and never substitutes for a node execution's exit.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ParticipationRuntimeFilterContributions {
+pub(crate) struct NodeExecutionRuntimeFilterContributions {
     contributions: Vec<(WorkerProcessId, QueryTerminalProfileContributionTelemetry)>,
     complete: bool,
     #[cfg(test)]
-    participations: usize,
+    node_executions: usize,
 }
 
-impl ParticipationRuntimeFilterContributions {
+impl NodeExecutionRuntimeFilterContributions {
     /// Assemble only previously selected canonical diagnostic rows. The caller
     /// resolves them under the original Source's admitted publication work.
     pub(crate) fn from_selected_diagnostics(
         contributions: Vec<(WorkerProcessId, QueryTerminalProfileContributionTelemetry)>,
         complete: bool,
-        _participations: usize,
+        _node_executions: usize,
     ) -> Self {
         Self {
             contributions,
             complete,
             #[cfg(test)]
-            participations: _participations,
+            node_executions: _node_executions,
         }
     }
 
@@ -100,7 +100,7 @@ impl ParticipationRuntimeFilterContributions {
         &self.contributions
     }
 
-    /// Whether all required participation contributions are available.
+    /// Whether all required node execution contributions are available.
     pub const fn is_complete(&self) -> bool {
         self.complete
     }
@@ -115,7 +115,7 @@ pub(crate) struct ProfileDiagnosticSnapshot {
         reason = "The frozen profile records the original observation cutoff with its evidence."
     )]
     pub(crate) selected_at: MonotonicInstant,
-    pub(crate) runtime_filters: ParticipationRuntimeFilterContributions,
+    pub(crate) runtime_filters: NodeExecutionRuntimeFilterContributions,
     pub(crate) split: ProfileSplitDiagnostic,
     pub(crate) tasks: Box<[(TaskIdentity, ProfileTaskDiagnostic)]>,
     /// Actual graph attribution, in the same original expected Task order.
@@ -189,7 +189,7 @@ pub(crate) struct TaskFinalInfoCollector {
     pub(crate) collected: Vec<Arc<FinalTaskInfo>>,
     expected: Arc<[TaskIdentity]>,
     expected_fragments: Arc<[(TaskIdentity, crate::query_execution::artifact::FragmentId)]>,
-    expected_participations: Arc<[novarocks_execution_types::ParticipationRef]>,
+    expected_node_executions: Arc<[novarocks_execution_types::NodeExecutionRef]>,
     root: TaskIdentity,
     publication: Option<ProfileDiagnosticPublication>,
     enabled: bool,
@@ -198,7 +198,7 @@ pub(crate) struct TaskFinalInfoCollector {
 /// source access, publication authority, capacity or new selection policy.
 struct DiagnosticSelectionBinding<'a> {
     tasks: &'a [TaskIdentity],
-    participations: &'a [novarocks_execution_types::ParticipationRef],
+    node_executions: &'a [novarocks_execution_types::NodeExecutionRef],
     fragments: &'a [(TaskIdentity, crate::query_execution::artifact::FragmentId)],
 }
 
@@ -209,7 +209,7 @@ fn resolve_selected_diagnostic_sources(
     sources: super::host::publication::DiagnosticSourceSnapshot,
 ) -> Result<
     (
-        ParticipationRuntimeFilterContributions,
+        NodeExecutionRuntimeFilterContributions,
         ProfileSplitDiagnostic,
     ),
     super::error::TaskExecutionError,
@@ -235,7 +235,7 @@ fn resolve_selected_diagnostic_sources(
             "core diagnostic publication differs from its exact frozen Task order".to_owned(),
         ));
     }
-    sources.into_selected(cut, binding.participations, binding.fragments)
+    sources.into_selected(cut, binding.node_executions, binding.fragments)
 }
 
 /// Expand only after the caller validates its original Ready and observes
@@ -306,7 +306,7 @@ impl TaskFinalInfoCollector {
                 .tasks()
                 .map(|task| (task.identity(), task.fragment_id()))
                 .collect(),
-            expected_participations: graph.participations().copied().collect(),
+            expected_node_executions: graph.node_executions().copied().collect(),
             root: graph.root_identity(),
             publication: None,
             enabled,
@@ -387,7 +387,7 @@ impl TaskFinalInfoCollector {
             },
             DiagnosticSelectionBinding {
                 tasks: &self.expected,
-                participations: &self.expected_participations,
+                node_executions: &self.expected_node_executions,
                 fragments: &self.expected_fragments,
             },
             cut,

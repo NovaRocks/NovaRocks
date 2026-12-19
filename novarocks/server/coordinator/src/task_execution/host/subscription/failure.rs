@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     rpc::task_transport::wire::CoveredEventValidationError,
-    task_execution::error::{ParticipantObservationFailure, TaskExecutionError},
+    task_execution::error::{NodeExecutionObservationFailure, TaskExecutionError},
 };
 use novarocks_attempt::{
     failure::{AttemptFailureSite, HostFailureKind, HostFailureRef, HostProjectedFailure},
@@ -61,8 +61,8 @@ impl SubscriptionError {
         }
     }
 
-    fn observation_state(&self, kind: ObservationFailureKind) -> ParticipantObservationFailure {
-        use ParticipantObservationFailure::{IdentityViolation, Transport};
+    fn observation_state(&self, kind: ObservationFailureKind) -> NodeExecutionObservationFailure {
+        use NodeExecutionObservationFailure::{IdentityViolation, Transport};
         match kind {
             ObservationFailureKind::ProcessMismatch => IdentityViolation("process_mismatch"),
             ObservationFailureKind::QueryMismatch => IdentityViolation("query_mismatch"),
@@ -90,13 +90,13 @@ impl SubscriptionError {
 pub(crate) struct OriginalSubscriptionFailure {
     key: StreamKey,
     original: SubscriptionError,
-    state: ParticipantObservationFailure,
+    state: NodeExecutionObservationFailure,
 }
 
 impl OriginalSubscriptionFailure {
     pub(crate) fn preparation_input(&self) -> ExecutionFailureInput {
-        TaskExecutionError::ParticipantUnobservable {
-            backend: self.key.participation.worker_process_id(),
+        TaskExecutionError::NodeExecutionUnobservable {
+            backend: self.key.node_execution.worker_process_id(),
             state: self.state,
         }
         .preparation_input()
@@ -201,15 +201,15 @@ impl SubscriptionFailureRecord {
         assert_eq!(key, self.key, "the Open effect owns exactly this stream");
         let kind = original.kind();
         let state = original.observation_state(kind);
-        // Match the existing ParticipantUnobservable projection without
+        // Match the existing NodeExecutionUnobservable projection without
         // allocating its safe detail on the I/O job.
         let class = match state {
-            ParticipantObservationFailure::IdentityViolation(_) => {
+            NodeExecutionObservationFailure::IdentityViolation(_) => {
                 AttemptFailureClass::ContractViolation
             }
-            ParticipantObservationFailure::Transport(_) => AttemptFailureClass::ExecutionFailure,
+            NodeExecutionObservationFailure::Transport(_) => AttemptFailureClass::ExecutionFailure,
             #[cfg(test)]
-            ParticipantObservationFailure::ConnectionLost => unreachable!("Core owns exhaustion"),
+            NodeExecutionObservationFailure::ConnectionLost => unreachable!("Core owns exhaustion"),
         };
         let mut slot = self.slot.lock().unwrap();
         assert!(
@@ -227,7 +227,7 @@ impl SubscriptionFailureRecord {
                 original: self.reference,
                 kind: HostFailureKind::RpcTransport,
                 class,
-                site: AttemptFailureSite::Participation(key.participation),
+                site: AttemptFailureSite::NodeExecution(key.node_execution),
             },
         }
     }
@@ -265,7 +265,7 @@ impl BackendSubscriptionFailureCustody for SubscriptionFailureRecord {
 mod tests {
     use super::*;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-    use novarocks_execution_types::{ParticipationRef, failure::FailureProjection};
+    use novarocks_execution_types::{NodeExecutionRef, failure::FailureProjection};
     use novarocks_query::execution_error::{ExecutionFailureSite, QueryFailureReason};
     use novarocks_rpc_codec::{FieldPath, ProtocolErrorKind};
 
@@ -275,7 +275,7 @@ mod tests {
 
     fn key() -> StreamKey {
         StreamKey {
-            participation: ParticipationRef::new(
+            node_execution: NodeExecutionRef::new(
                 QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap(),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 novarocks_cluster_types::testkit::worker_process_id(),
@@ -307,7 +307,7 @@ mod tests {
         assert_eq!(cause.original, first.reference());
         assert_eq!(
             cause.site,
-            AttemptFailureSite::Participation(key.participation)
+            AttemptFailureSite::NodeExecution(key.node_execution)
         );
         assert!(successor.take(cause.original).is_none());
         assert!(first.take(successor.reference()).is_none());
@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(
             input.site(),
             ExecutionFailureSite::Backend {
-                process: key.participation.worker_process_id()
+                process: key.node_execution.worker_process_id()
             }
         );
         assert_eq!(cause.class, input.attempt_class());

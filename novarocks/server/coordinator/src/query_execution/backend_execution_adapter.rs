@@ -30,7 +30,7 @@ pub(crate) mod original_install_fixture;
 use novarocks_attempt::config::CoordinationBudgets;
 #[cfg(test)]
 use novarocks_coordination_types::AttemptFailureClass;
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::api::{
@@ -87,7 +87,7 @@ use crate::task_execution::manifest_projection::{
     AttemptPlanPolicy, ManifestAttemptInputs, PreparedManifestAttempt,
 };
 use crate::task_execution::profile_diagnostics::TaskFinalInfoCollector;
-use crate::task_execution::sources::{AttemptEstablishFacts, SubmissionTaskPlans};
+use crate::task_execution::sources::{AttemptCreationHeaderFacts, SubmissionTaskPlans};
 use crate::wake::NotifyWake;
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
 use novarocks_query::api::{WorkerProcessObservationService, WorkerTopologyService};
@@ -925,9 +925,10 @@ struct DormantManifestHost {
     runtime: CoordinatorBackendLogicalExecutionRuntime,
     prepared: Option<PreparedManifestAttempt>,
     ready: Option<AttemptReady>,
-    establish: AttemptEstablishFacts,
-    establish_preparation: crate::task_execution::host::transport::EstablishMaterialPreparation,
-    participations: Box<[ParticipationRef]>,
+    creation_header: AttemptCreationHeaderFacts,
+    creation_header_preparation:
+        crate::task_execution::host::transport::CreationHeaderMaterialPreparation,
+    node_executions: Box<[NodeExecutionRef]>,
     subscriptions: Option<StagedSubscriptionEndpoints>,
     result_transport: Arc<RpcTaskResultTransport>,
     profile: Option<TaskFinalInfoCollector>,
@@ -1027,13 +1028,13 @@ impl ProjectedManifestAttempt {
         let process = host.runtime.attempt_runtime.upgrade().ok_or_else(|| {
             projection_message("the original coordinator attempt runtime is closed")
         })?;
-        // The original clock and opaque participation getters run while their
+        // The original clock and opaque node execution getters run while their
         // entire pending projection still owns the M/Ready/resource slots.
         let initial_now = host.runtime.clock.now();
-        host.establish_preparation
+        host.creation_header_preparation
             .freeze(
-                &host.establish,
-                host.participations.iter().copied(),
+                &host.creation_header,
+                host.node_executions.iter().copied(),
                 logical
                     .start
                     .budgets
@@ -1089,7 +1090,7 @@ impl ProjectedManifestAttempt {
             logical_inputs: &mut logical_inputs,
             original_exit: &mut host.original_exit,
             prepared,
-            establish: &mut host.establish_preparation,
+            creation_header: &mut host.creation_header_preparation,
             subscriptions: host
                 .subscriptions
                 .take()
@@ -1712,9 +1713,9 @@ impl ProductionManifestAttemptProjection {
             .map_err(projection_failure)?;
 
         let live_backends = manifest
-            .participations()
+            .node_executions()
             .iter()
-            .map(|participation| participation.backend().target().clone())
+            .map(|node_execution| node_execution.backend().target().clone())
             .collect::<Vec<_>>();
         let options = QueryInitOptions::new(
             execution,
@@ -1725,7 +1726,7 @@ impl ProductionManifestAttemptProjection {
         .map_err(projection_failure)?
         .with_credential_leases(credential_leases);
         // The frozen writer handle must resolve against the same generation
-        // as its original session, including writes with no provider reads.
+        // as its original session, including writes with no connector reads.
         let catalog_mode = manifest.catalog_management_mode().ok_or_else(|| {
             projection_message("backend placement has no catalog management mode")
         })?;
@@ -1760,11 +1761,11 @@ impl ProductionManifestAttemptProjection {
             ));
         }
 
-        let mut runtime_filters = Vec::with_capacity(manifest.participations().len());
+        let mut runtime_filters = Vec::with_capacity(manifest.node_executions().len());
         let compiled_filters = task_prepared.runtime_filter_contributions();
-        for participation in manifest.participations() {
-            let backend = participation.backend();
-            let contribution = match compiled_filters.get(&backend.backend_idx()) {
+        for node_execution in manifest.node_executions() {
+            let backend = node_execution.backend();
+            let contribution = match compiled_filters.get(&backend.worker_index()) {
                 Some(contribution) => contribution.clone(),
                 None if compiled_filters.is_empty() => Default::default(),
                 None => {
@@ -1778,9 +1779,9 @@ impl ProductionManifestAttemptProjection {
         }
         let query_options = *task_prepared.init_options().query_options().as_proto();
         let leases = task_prepared.init_options().credential_leases();
-        let establish = AttemptEstablishFacts::freeze_managed(
+        let creation_header = AttemptCreationHeaderFacts::freeze_managed(
             catalog_mode,
-            manifest.participation_catalogs(),
+            manifest.node_execution_catalogs(),
             task_prepared.catalog_set(),
             runtime_filters,
             query_options,
@@ -1824,7 +1825,11 @@ impl ProductionManifestAttemptProjection {
                 .and_then(|plan_nodes| inputs.graph.statement_detail_plan(&plan_nodes));
         }
         let root = inputs.graph.root_identity();
-        let participations = inputs.graph.participations().copied().collect::<Box<[_]>>();
+        let node_executions = inputs
+            .graph
+            .node_executions()
+            .copied()
+            .collect::<Box<[_]>>();
         let result_runtime = self.runtime.data_runtime.clone();
         #[cfg(novarocks_dev_controls)]
         let result_runtime = result_runtime.for_observation(execution);
@@ -1914,10 +1919,10 @@ impl ProductionManifestAttemptProjection {
                 runtime: self.runtime.clone(),
                 prepared: Some(prepared),
                 ready: Some(self.pending_ready.take().expect("original opened Sources")),
-                establish,
-                establish_preparation:
-                    crate::task_execution::host::transport::EstablishMaterialPreparation::new(),
-                participations,
+                creation_header,
+                creation_header_preparation:
+                    crate::task_execution::host::transport::CreationHeaderMaterialPreparation::new(),
+                node_executions,
                 subscriptions: Some(subscriptions),
                 result_transport,
                 profile,

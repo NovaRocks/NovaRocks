@@ -28,7 +28,7 @@ use novarocks_functions::{
 use novarocks_local_compiler::testkit::creator::*;
 use novarocks_local_compiler::{
     FragmentCreationError, LocalCompileOptions, compile_fragment_with_creation,
-    validate_fragment_providers,
+    validate_fragment_connectors,
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::FragmentPackage;
@@ -89,11 +89,11 @@ fn compile_created(
     functions: &PureEngineFunctionCatalog,
     factory: &Factory,
 ) -> Result<LocalProgram, FragmentCreationError<FirstH>> {
-    compile_created_validated(providers(source), functions, factory, options(1))
+    compile_created_validated(connectors(source), functions, factory, options(1))
 }
 
 fn compile_created_validated(
-    source: novarocks_local_compiler::ProviderValidatedFragment,
+    source: novarocks_local_compiler::ConnectorValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     factory: &Factory,
     compile_options: LocalCompileOptions,
@@ -205,16 +205,16 @@ fn actual_runtime_filter_canonical_keeps_complete_type_creator_and_first_h() {
     use novarocks_local_program::{ProgramNodeKind, StaticFilterContract};
 
     // Reuse this module's actual finite factory and the original RF source;
-    // provider validation remains the original pure provider author.
+    // connector validation remains the original pure connector author.
     fn compile_rf(
         source: Arc<FragmentPackage>,
         functions: &PureEngineFunctionCatalog,
         factory: &Factory,
         stop: Option<usize>,
     ) -> Result<LocalProgram, FragmentCreationError<FirstH>> {
-        let validated = validate_fragment_providers(
+        let validated = validate_fragment_connectors(
             source,
-            &novarocks_local_compiler::testkit::scan::providers(),
+            &novarocks_local_compiler::testkit::scan::connectors(),
             &FixtureControl,
         )
         .unwrap();
@@ -359,9 +359,9 @@ fn ordered_topn_compiler_actual_creator_keeps_both_site_collections_after_progra
         novarocks_physical_plan::SortDirection::Descending,
         novarocks_physical_plan::NullOrdering::First,
     );
-    let validated = validate_fragment_providers(
+    let validated = validate_fragment_connectors(
         source.clone(),
-        &novarocks_local_compiler::testkit::scan::providers(),
+        &novarocks_local_compiler::testkit::scan::connectors(),
         &novarocks_local_compiler::testkit::scan::FixtureControl,
     )
     .unwrap();
@@ -425,9 +425,9 @@ fn ordered_topn_compiler_actual_creator_preserves_every_refusal_prefix() {
         novarocks_physical_plan::NullOrdering::Last,
     );
     let run = |factory: &Factory| {
-        let validated = validate_fragment_providers(
+        let validated = validate_fragment_connectors(
             source.clone(),
-            &novarocks_local_compiler::testkit::scan::providers(),
+            &novarocks_local_compiler::testkit::scan::connectors(),
             &novarocks_local_compiler::testkit::scan::FixtureControl,
         )
         .unwrap();

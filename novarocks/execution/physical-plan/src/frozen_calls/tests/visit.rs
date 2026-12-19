@@ -20,8 +20,8 @@
 use super::*;
 use crate::plan::FragmentParts;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, WriteTargetOrdinal,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, WriteTargetOrdinal,
 };
 use novarocks_scalar_types::OrderedComparisonAlgorithm;
 
@@ -114,9 +114,9 @@ fn all_sites(constants: &mut crate::testkit::constant_fixture::ConstantFixture) 
     };
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::parse("visitor-fixture").unwrap(),
+                CatalogName::parse("visitor-fixture").unwrap(),
                 CatalogVersion::from_bytes([3; 32]),
             ),
             ConnectorCodecCategory::WriteHandle,

@@ -482,7 +482,7 @@ fn geometry(program: &Arc<LocalProgram>, bindings: ExchangeBindings, partial_dop
                     novarocks_local_program::CompiledAggregateGrouping::Partial
                 );
                 let factory =
-                    CompiledAggregateProcessorFactory::try_new(program.clone(), id, error.clone())
+                    AggregationOperatorFactory::try_new(program.clone(), id, error.clone())
                         .unwrap();
                 assert_eq!(
                     dop_of(factory.name()),
@@ -490,12 +490,9 @@ fn geometry(program: &Arc<LocalProgram>, bindings: ExchangeBindings, partial_dop
                 );
             }
             ProgramNodeKind::GroupedTopN { .. } => {
-                let factory = CompiledGroupedTopNProcessorFactory::try_new(
-                    program.clone(),
-                    id,
-                    error.clone(),
-                )
-                .unwrap();
+                let factory =
+                    GroupedTopNOperatorFactory::try_new(program.clone(), id, error.clone())
+                        .unwrap();
                 assert_eq!(dop_of(factory.name()), 1);
             }
             _ => (),

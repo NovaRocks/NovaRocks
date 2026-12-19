@@ -41,7 +41,7 @@ use novarocks_control_runtime::{
     causal_input::CausalInputObligation,
 };
 use novarocks_coordination_types::logical_port::{AttemptToLogical, AttemptToLogicalBody};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use std::sync::{Arc, Weak};
 
 type Position = CausalInputObligation<CoordinatorActor>;
@@ -168,13 +168,13 @@ enum AbortInputRetirement {
 }
 pub(super) struct OriginalPortJobs {
     pub(super) endpoints: Arc<AttemptPortEndpoints>,
-    establish: Option<Arc<super::AttemptEstablishMaterial>>,
+    creation_header: Option<Arc<super::AttemptCreationHeaderMaterial>>,
     receipts: Arc<super::super::port::abort::AbortReceiptTable>,
     reader: super::super::port::control::ControlReaderObligation,
     reader_closed: bool,
     abort: AbortInputRetirement,
     abort_input_scan: RetirementScan,
-    abort_input_after: Option<ParticipationRef>,
+    abort_input_after: Option<NodeExecutionRef>,
     abort_input_next: bool,
     failed_control_started: bool,
     reader_more: bool,
@@ -188,7 +188,7 @@ pub(super) struct OriginalPortJobs {
 impl OriginalPortJobs {
     pub(super) fn new(
         endpoints: Arc<AttemptPortEndpoints>,
-        establish: Arc<super::AttemptEstablishMaterial>,
+        creation_header: Arc<super::AttemptCreationHeaderMaterial>,
         receipts: Arc<super::super::port::abort::AbortReceiptTable>,
         reader: super::super::port::control::ControlReaderObligation,
         logical: &crate::query_execution::logical_binding::BoundLogicalPorts,
@@ -207,7 +207,7 @@ impl OriginalPortJobs {
         let index = link.index();
         Self {
             endpoints,
-            establish: Some(establish),
+            creation_header: Some(creation_header),
             receipts,
             reader,
             reader_closed: false,
@@ -256,8 +256,8 @@ impl OriginalPortJobs {
         project_attempt_message(
             original,
             &mut resolve,
-            &mut |participation, operation, generation| {
-                self.receipts.resolve(participation, operation, generation)
+            &mut |node_execution, operation, generation| {
+                self.receipts.resolve(node_execution, operation, generation)
             },
         )
         .map_err(|original| Box::new(original) as Box<dyn std::any::Any + Send>)
@@ -434,11 +434,11 @@ impl OriginalPortJobs {
                     && (self.reader_more
                         || self
                             .abort_input_scan
-                            .has_work(self.endpoints.abort_participation_count())),
+                            .has_work(self.endpoints.abort_node_execution_count())),
                 retired: self.reader_closed,
             };
         }
-        let inventory = self.endpoints.abort_participation_count();
+        let inventory = self.endpoints.abort_node_execution_count();
         let mut units = 0;
         let mut progressed = false;
         while units < budget {
@@ -477,14 +477,14 @@ impl OriginalPortJobs {
             1,
             "same dirty original Abort roster visit"
         );
-        let Some((participation, progressed)) = self
+        let Some((node_execution, progressed)) = self
             .endpoints
             .progress_abort_occurrence_after(self.abort_input_after, failed)
             .expect("same original Abort occurrence retirement")
         else {
             return false;
         };
-        self.abort_input_after = Some(participation);
+        self.abort_input_after = Some(node_execution);
         if failed && progressed {
             // Disposing a head can expose a row already visited in this pass.
             self.abort_input_scan.request();
@@ -501,7 +501,7 @@ impl OriginalPortJobs {
             self.reader_more = !self.reader_closed;
             self.abort_input_scan.request();
         }
-        let inventory = self.endpoints.abort_participation_count();
+        let inventory = self.endpoints.abort_node_execution_count();
         let abort_due = !matches!(self.abort, AbortInputRetirement::Closed)
             && self.abort_input_scan.has_work(inventory);
         let reader_due = self.reader_more && !self.reader_closed;
@@ -602,16 +602,16 @@ impl OriginalPortJobs {
         self.author_return_issued = true;
         Some(original)
     }
-    pub(super) fn take_establish_after_producer_exit(
+    pub(super) fn take_creation_header_after_producer_exit(
         &mut self,
-    ) -> Option<Arc<super::AttemptEstablishMaterial>> {
+    ) -> Option<Arc<super::AttemptCreationHeaderMaterial>> {
         if !self.endpoints.producer_exited() {
             return None;
         }
-        self.establish.take()
+        self.creation_header.take()
     }
     pub(super) fn inputs_return_issued(&self) -> bool {
-        self.author_return_issued && self.establish.is_none()
+        self.author_return_issued && self.creation_header.is_none()
     }
     pub(super) fn is_empty(&self) -> bool {
         self.rows.iter().all(Option::is_none)

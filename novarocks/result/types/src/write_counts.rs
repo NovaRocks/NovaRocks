@@ -25,7 +25,7 @@ pub enum FinishCountMode {
     WriterReported,
 }
 
-/// Node input positions, disjoint from provider write-target ordinals.
+/// Node input positions, disjoint from connector write-target ordinals.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FinishInputs {
     pub writer_results: u32,

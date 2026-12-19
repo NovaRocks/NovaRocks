@@ -438,7 +438,7 @@ mod tests {
         status.stop(PreparationStop::Cancel(
             novarocks_execution_types::CancelReason::UpstreamNoLongerNeeded,
         ));
-        RpcNodePreparation::release_participation(std::slice::from_ref(&status));
+        RpcNodePreparation::release_node_execution(std::slice::from_ref(&status));
         assert!(
             status
                 .wait_status(|current| current.is_terminal())

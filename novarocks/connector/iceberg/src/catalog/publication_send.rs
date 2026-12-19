@@ -107,7 +107,7 @@ impl CatalogHandoff {
         Ok(Self {
             operation: context.open_catalog_publication(id)?,
             issued: Arc::new(AtomicBool::new(false)),
-            // Evidence I/O runs with a fresh provider request scope.
+            // Evidence I/O runs with a fresh connector request scope.
             #[cfg(novarocks_dev_controls)]
             hold: context.test_request_scope_extension(),
         })

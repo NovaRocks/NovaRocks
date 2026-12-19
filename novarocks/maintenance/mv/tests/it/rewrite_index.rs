@@ -24,7 +24,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_types::{
-    ConnectorControlRuntimeId as Runtime, ConnectorInstanceId, ConnectorTableObjectId,
+    CatalogName, ConnectorControlRuntimeId as Runtime, ConnectorTableObjectId,
     ConnectorViewIdentity,
 };
 use novarocks_mv::persistence::codec::{
@@ -39,7 +39,7 @@ const UUID: [u8; 16] = [13; 16];
 
 fn view(catalog: &str, name: &str) -> ConnectorViewIdentity {
     ConnectorViewIdentity {
-        instance_id: ConnectorInstanceId::parse(catalog).unwrap(),
+        catalog_name: CatalogName::parse(catalog).unwrap(),
         namespace: "public".into(),
         view: name.into(),
     }
@@ -85,7 +85,7 @@ fn confirmed_uuid_and_repeated_sources_survive_the_first_binding() {
         object_id: ObjectIdentity::try_new(b"orders".to_vec()).unwrap(),
         selection: ReadSelection::Current,
         data_version: DataVersionFormat {
-            provider: "iceberg".into(),
+            connector: "iceberg".into(),
             name: "snapshot".into(),
             version: 1,
             max_value_bytes: 8,
@@ -350,7 +350,7 @@ use novarocks_mv::rewrite_index::{CatalogStatus, Coverage, RewriteRound};
 fn prepare(round: &mut RewriteRound, runtime: Runtime, candidates: Vec<Candidate>) {
     round
         .prepare(
-            ConnectorInstanceId::parse("mart").unwrap(),
+            CatalogName::parse("mart").unwrap(),
             runtime,
             Coverage {
                 candidates,
@@ -361,7 +361,7 @@ fn prepare(round: &mut RewriteRound, runtime: Runtime, candidates: Vec<Candidate
 }
 
 fn publish(round: RewriteRound, runtime: Runtime) {
-    let catalog = ConnectorInstanceId::parse("mart").unwrap();
+    let catalog = CatalogName::parse("mart").unwrap();
     assert!(
         round
             .publish(&[(catalog.clone(), CatalogStatus::Admitted(runtime))].into())
@@ -386,7 +386,7 @@ fn full_namespace_and_view_failures_keep_only_their_original_entries() {
     let mut round = index.begin_round();
     round
         .prepare(
-            a.instance_id.clone(),
+            a.catalog_name.clone(),
             R1,
             Coverage {
                 candidates: vec![candidate(&d, "new")],
@@ -402,7 +402,7 @@ fn full_namespace_and_view_failures_keep_only_their_original_entries() {
     assert_eq!(matches(&index, "new")[0].public_name, d);
     assert!(witness.changed_since(&a) && witness.changed_since(&d));
     assert!(!witness.changed_since(&b) && !witness.changed_since(&c));
-    assert_eq!(index.partition_counts(), [(a.instance_id, R1, 3)]);
+    assert_eq!(index.partition_counts(), [(a.catalog_name, R1, 3)]);
     assert!(index.remove_if_same(Some(R1), &old[2]));
     let mut empty = index.begin_round();
     prepare(&mut empty, R1, vec![]);
@@ -428,7 +428,7 @@ fn query_removal_and_recreation_win_over_success_and_failure() {
             } else {
                 coverage.failed_views.insert(x.clone());
             }
-            round.prepare(x.instance_id.clone(), R1, coverage).unwrap();
+            round.prepare(x.catalog_name.clone(), R1, coverage).unwrap();
             assert!(index.remove_if_same(Some(R1), stale));
             if rebuild {
                 put(&index, candidate(&x, "rebuilt"));
@@ -517,7 +517,7 @@ fn replacement_during_publication_never_inherits_an_older_scan_or_retirement() {
             }
             round
                 .prepare(
-                    z.instance_id.clone(),
+                    z.catalog_name.clone(),
                     R1,
                     Coverage {
                         candidates: vec![candidate(&z, "healthy")],
@@ -526,19 +526,22 @@ fn replacement_during_publication_never_inherits_an_older_scan_or_retirement() {
                 )
                 .unwrap();
             let checks = [
-                (x.instance_id.clone(), status),
-                (z.instance_id.clone(), Admitted(R1)),
+                (x.catalog_name.clone(), status),
+                (z.catalog_name.clone(), Admitted(R1)),
             ]
             .into();
             index.write(Some(R2), R2, candidate(&y, "new")).unwrap();
             let receipt = round.publish(&checks);
-            assert_eq!(receipt.changes[&x.instance_id].discarded, status != Deleted);
-            assert!(!receipt.changes[&x.instance_id].retired);
+            assert_eq!(
+                receipt.changes[&x.catalog_name].discarded,
+                status != Deleted
+            );
+            assert!(!receipt.changes[&x.catalog_name].retired);
             assert_eq!(matches(&index, "new")[0].public_name, y);
             assert!(
                 index
                     .partition_counts()
-                    .contains(&(x.instance_id.clone(), R2, 1))
+                    .contains(&(x.catalog_name.clone(), R2, 1))
             );
             assert!(matches(&index, "stale").is_empty() && matches(&index, "old").is_empty());
             assert_eq!(matches(&index, "healthy")[0].public_name, z);
@@ -560,8 +563,8 @@ fn replacement_during_publication_never_inherits_an_older_scan_or_retirement() {
         let mut round = index.begin_round();
         prepare(&mut round, R2, vec![candidate(&x, "new")]);
         let change = round
-            .publish(&[(x.instance_id.clone(), status)].into())
-            .changes[&x.instance_id];
+            .publish(&[(x.catalog_name.clone(), status)].into())
+            .changes[&x.catalog_name];
         assert!(change.discarded);
         assert_eq!(change.retired, status != Unavailable);
         assert_eq!(witness.changed_since(&x), change.retired);

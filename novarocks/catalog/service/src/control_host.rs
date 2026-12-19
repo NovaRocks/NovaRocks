@@ -36,8 +36,8 @@ use novarocks_connector_api::connector::{
     ConnectorControlWriteBinding,
 };
 use novarocks_connector_types::{
-    CatalogHandle, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
+    CatalogHandle, CatalogName, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind,
+    ConnectorName, LocalConnectorBindingKey,
 };
 
 /// FE process owner of logical Connector control generations. It contains no
@@ -50,24 +50,24 @@ pub struct ConnectorControlHost {
     /// `CatalogGenerationOwner` remains the sole routing and retention owner.
     lifecycle: Arc<Mutex<()>>,
     compatibility: Arc<Mutex<CompatibilityState>>,
-    role_factories: Arc<BTreeMap<ConnectorProviderId, Arc<dyn ConnectorControlRoleBindingFactory>>>,
+    role_factories: Arc<BTreeMap<ConnectorName, Arc<dyn ConnectorControlRoleBindingFactory>>>,
 }
 
 #[derive(Default)]
 struct CompatibilityState {
     /// Temporary bridge for the legacy FE effect contract.
     /// It is not a control-generation owner and is removed with that contract.
-    legacy_execution_index: BTreeMap<ConnectorProviderBindingKey, ConnectorControlRuntimeId>,
+    legacy_execution_index: BTreeMap<LocalConnectorBindingKey, ConnectorControlRuntimeId>,
     /// Compatibility-only evidence retained until the FE effect contract stops
     /// carrying legacy execution keys. It never drives BE retirement.
-    installed_backends: BTreeMap<ConnectorProviderBindingKey, BTreeSet<String>>,
+    installed_backends: BTreeMap<LocalConnectorBindingKey, BTreeSet<String>>,
     ready_retires: Vec<ConnectorControlRetirement>,
 }
 
 impl CompatibilityState {
     fn runtime_for_legacy_effect(
         &self,
-        key: &ConnectorProviderBindingKey,
+        key: &LocalConnectorBindingKey,
     ) -> Result<ConnectorControlRuntimeId, ConnectorError> {
         self.legacy_execution_index
             .get(key)
@@ -84,12 +84,12 @@ impl CompatibilityState {
 // Design: ADR-0017 (docs/adr/ADR-0017-connector-catalog-mutation-outcomes.md)
 struct ControlGeneration {
     binding: Arc<ConnectorControlBinding>,
-    /// The complete role generation is the only typed-read authority.  The
+    /// The complete role generation is the only connector read authority.  The
     /// generic binding remains separately stored only while legacy SPI callers
     /// still consume it; a planning pin always resolves the typed group from
     /// this same exact generation rather than through a second registry.
     role_binding: Option<Arc<ConnectorControlRoleBinding>>,
-    legacy_execution_key: ConnectorProviderBindingKey,
+    legacy_execution_key: LocalConnectorBindingKey,
 }
 
 /// Compatibility-only retirement evidence for the remaining FE effect bridge.
@@ -97,7 +97,7 @@ struct ControlGeneration {
 /// reachability snapshots and `PruneCatalogs`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorControlRetirement {
-    pub key: ConnectorProviderBindingKey,
+    pub key: LocalConnectorBindingKey,
     pub installed_backends: Vec<String>,
 }
 
@@ -108,16 +108,16 @@ pub struct ConnectorControlRetirement {
 impl ConnectorControlHost {
     pub(crate) fn observe_configuration_binding(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<
         (
-            ConnectorProviderBindingKey,
+            LocalConnectorBindingKey,
             ConnectorControlRuntimeId,
             Arc<novarocks_connector_api::connector::ConnectorSessionDefaults>,
         ),
         ConnectorError,
     > {
-        let generation = self.current_generation(instance_id)?;
+        let generation = self.current_generation(catalog_name)?;
         Ok((
             generation.runtime().legacy_execution_key.clone(),
             generation.runtime_id(),
@@ -130,18 +130,21 @@ impl ConnectorControlHost {
     }
 
     /// Creates the production host from exactly one complete role factory per
-    /// provider.  Provider code is selected at composition time; request
+    /// connector.  Connector code is selected at composition time; request
     /// paths can only acquire already-published exact generations.
     pub fn with_role_factories(
         factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
     ) -> Result<Self, ConnectorError> {
         let mut factory_map = BTreeMap::new();
         for factory in factories {
-            let provider_id = factory.provider_id();
-            if factory_map.insert(provider_id.clone(), factory).is_some() {
+            let connector_name = factory.connector_name();
+            if factory_map
+                .insert(connector_name.clone(), factory)
+                .is_some()
+            {
                 return Err(invalid(format!(
-                    "duplicate connector control role factory for provider `{}`",
-                    provider_id.as_str()
+                    "duplicate connector control role factory for connector `{}`",
+                    connector_name.as_str()
                 )));
             }
         }
@@ -149,7 +152,7 @@ impl ConnectorControlHost {
     }
 
     fn from_factory_map(
-        role_factories: BTreeMap<ConnectorProviderId, Arc<dyn ConnectorControlRoleBindingFactory>>,
+        role_factories: BTreeMap<ConnectorName, Arc<dyn ConnectorControlRoleBindingFactory>>,
     ) -> Self {
         let compatibility = Arc::new(Mutex::new(CompatibilityState::default()));
         let weak_compatibility = Arc::downgrade(&compatibility);
@@ -186,22 +189,22 @@ impl ConnectorControlHost {
         }
     }
 
-    /// Resolve the one factory selected for a provider during composition.
+    /// Resolve the one factory selected for a connector during composition.
     /// The returned object owns no host state and cannot publish a generation
     /// by itself.
     pub fn role_factory(
         &self,
-        provider_id: &ConnectorProviderId,
+        connector_name: &ConnectorName,
     ) -> Result<Arc<dyn ConnectorControlRoleBindingFactory>, ConnectorError> {
         self.role_factories
-            .get(provider_id)
+            .get(connector_name)
             .cloned()
             .ok_or_else(|| {
                 ConnectorError::new(
                     ConnectorErrorKind::NotFound,
                     format!(
-                        "connector control role factory for provider `{}` is not installed",
-                        provider_id.as_str()
+                        "connector control role factory for connector `{}` is not installed",
+                        connector_name.as_str()
                     ),
                 )
             })
@@ -232,7 +235,7 @@ impl ConnectorControlHost {
     }
 
     /// Publishes one complete, immutable FE role generation.  The generic SPI
-    /// control binding and every typed-read capability are installed together;
+    /// control binding and every connector read capability are installed together;
     /// a subsequent planning pin cannot pair one generation's generic
     /// control with another generation's encoder or request factory.
     pub fn register_role_binding(
@@ -289,16 +292,16 @@ impl ConnectorControlHost {
     ) -> Result<(), ConnectorError> {
         let _lifecycle = self.lock_lifecycle()?;
         let control_runtime_id = binding.control_runtime_id();
-        let instance_id = binding.descriptor().instance_id.clone();
-        match self.generations.acquire_current(&instance_id) {
+        let catalog_name = binding.descriptor().catalog_name.clone();
+        match self.generations.acquire_current(&catalog_name) {
             Ok(current) => {
                 if current.runtime_id() == control_runtime_id {
                     return Ok(());
                 }
                 drop(current);
                 return Err(invalid(format!(
-                    "connector control instance `{}` already has an active generation",
-                    instance_id.as_str()
+                    "connector control catalog `{}` already has an active generation",
+                    catalog_name.as_str()
                 )));
             }
             Err(CatalogGenerationError::NotFound) => {}
@@ -323,10 +326,10 @@ impl ConnectorControlHost {
         Ok(())
     }
 
-    /// Returns the typed-read group carried by the exact generation already
+    /// Returns the connector read group carried by the exact generation already
     /// retained by `planning_pin`.  This is a snapshot lookup only; it does
     /// not acquire another host lease or consult a parallel typed registry.
-    pub fn typed_read_for_planning_pin(
+    pub fn read_for_planning_pin(
         &self,
         planning_pin: &ConnectorControlPlanningPin,
     ) -> Result<ConnectorControlReadBinding, ConnectorError> {
@@ -346,7 +349,7 @@ impl ConnectorControlHost {
             .ok_or_else(|| {
                 ConnectorError::new(
                     ConnectorErrorKind::Unsupported,
-                    "connector control generation has no typed read capability",
+                    "connector control generation has no connector read capability",
                 )
             })
     }
@@ -355,10 +358,10 @@ impl ConnectorControlHost {
     /// effect owner until their final local release, after which the control
     /// generation is removed. BE catalog eviction is independently driven by
     /// the complete desired-state snapshot.
-    pub fn retire_current(&self, instance_id: &ConnectorInstanceId) -> Result<(), ConnectorError> {
+    pub fn retire_current(&self, catalog_name: &CatalogName) -> Result<(), ConnectorError> {
         let _lifecycle = self.lock_lifecycle()?;
         self.generations
-            .retire(instance_id)
+            .retire(catalog_name)
             .map_err(map_generation_error)
     }
 
@@ -366,7 +369,7 @@ impl ConnectorControlHost {
     /// data is not used to manage BE catalog lifetime.
     pub fn record_installed_backend(
         &self,
-        key: &ConnectorProviderBindingKey,
+        key: &LocalConnectorBindingKey,
         endpoint: impl Into<String>,
     ) -> Result<(), ConnectorError> {
         let mut compatibility = self.lock_compatibility()?;
@@ -388,9 +391,9 @@ impl ConnectorControlHost {
 
     fn acquire(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorControlPlanningPin, ConnectorError> {
-        let generation = self.current_generation(instance_id)?;
+        let generation = self.current_generation(catalog_name)?;
         let binding = Arc::clone(&generation.runtime().binding);
         Ok(ConnectorControlPlanningPin::new(binding, move || {
             drop(generation);
@@ -399,9 +402,9 @@ impl ConnectorControlHost {
 
     fn acquire_mutation(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorCatalogMutationSession, ConnectorError> {
-        let generation = self.current_generation(instance_id)?;
+        let generation = self.current_generation(catalog_name)?;
         Self::build_mutation_lease(generation)
     }
 
@@ -417,7 +420,7 @@ impl ConnectorControlHost {
         generation: CatalogGenerationPin<ControlGeneration>,
     ) -> Result<ConnectorCatalogMutationSession, ConnectorError> {
         let control_runtime_id = generation.runtime_id();
-        let (descriptor, provider_incarnation, mutation) = {
+        let (descriptor, connector_incarnation, mutation) = {
             let binding = &generation.runtime().binding;
             let mutation = binding.mutation().cloned().ok_or_else(|| {
                 ConnectorError::new(
@@ -434,7 +437,7 @@ impl ConnectorControlHost {
         ConnectorCatalogMutationSession::new(
             descriptor,
             control_runtime_id,
-            provider_incarnation,
+            connector_incarnation,
             mutation,
             move || drop(generation),
         )
@@ -442,9 +445,9 @@ impl ConnectorControlHost {
 
     fn acquire_current_data_mutation(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorDataMutationSession, ConnectorError> {
-        let generation = self.current_generation(instance_id)?;
+        let generation = self.current_generation(catalog_name)?;
         Self::build_data_mutation_lease(generation)
     }
 
@@ -460,7 +463,7 @@ impl ConnectorControlHost {
         generation: CatalogGenerationPin<ControlGeneration>,
     ) -> Result<ConnectorDataMutationSession, ConnectorError> {
         let control_runtime_id = generation.runtime_id();
-        let (descriptor, provider_incarnation, metadata, mutation) = {
+        let (descriptor, connector_incarnation, metadata, mutation) = {
             let binding = &generation.runtime().binding;
             let mutation = binding.data_mutation().cloned().ok_or_else(|| {
                 ConnectorError::new(
@@ -478,7 +481,7 @@ impl ConnectorControlHost {
         ConnectorDataMutationSession::new(
             descriptor,
             control_runtime_id,
-            provider_incarnation,
+            connector_incarnation,
             metadata,
             mutation,
             move || drop(generation),
@@ -487,9 +490,9 @@ impl ConnectorControlHost {
 
     fn acquire_current_metadata_maintenance(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorMetadataMaintenanceSession, ConnectorError> {
-        let generation = self.current_generation(instance_id)?;
+        let generation = self.current_generation(catalog_name)?;
         Self::build_metadata_maintenance_lease(generation)
     }
 
@@ -505,7 +508,7 @@ impl ConnectorControlHost {
         generation: CatalogGenerationPin<ControlGeneration>,
     ) -> Result<ConnectorMetadataMaintenanceSession, ConnectorError> {
         let control_runtime_id = generation.runtime_id();
-        let (descriptor, provider_incarnation, metadata, maintenance) = {
+        let (descriptor, connector_incarnation, metadata, maintenance) = {
             let binding = &generation.runtime().binding;
             let maintenance = binding.metadata_maintenance().cloned().ok_or_else(|| {
                 ConnectorError::new(
@@ -523,7 +526,7 @@ impl ConnectorControlHost {
         ConnectorMetadataMaintenanceSession::new(
             descriptor,
             control_runtime_id,
-            provider_incarnation,
+            connector_incarnation,
             metadata,
             maintenance,
             move || drop(generation),
@@ -532,9 +535,9 @@ impl ConnectorControlHost {
 
     fn acquire_current_cleanup_maintenance(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorCleanupMaintenanceSession, ConnectorError> {
-        let generation = self.current_generation(instance_id)?;
+        let generation = self.current_generation(catalog_name)?;
         Self::build_cleanup_maintenance_lease(generation)
     }
 
@@ -553,7 +556,7 @@ impl ConnectorControlHost {
         generation: CatalogGenerationPin<ControlGeneration>,
     ) -> Result<ConnectorCleanupMaintenanceSession, ConnectorError> {
         let control_runtime_id = generation.runtime_id();
-        let (descriptor, provider_incarnation, metadata, cleanup) = {
+        let (descriptor, connector_incarnation, metadata, cleanup) = {
             let binding = &generation.runtime().binding;
             let cleanup = binding.cleanup_maintenance().cloned().ok_or_else(|| {
                 ConnectorError::new(
@@ -571,7 +574,7 @@ impl ConnectorControlHost {
         ConnectorCleanupMaintenanceSession::new(
             descriptor,
             control_runtime_id,
-            provider_incarnation,
+            connector_incarnation,
             metadata,
             cleanup,
             move || drop(generation),
@@ -580,9 +583,9 @@ impl ConnectorControlHost {
 
     fn acquire_current_distributed_rewrite(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<SharedConnectorDistributedRewrite, ConnectorError> {
-        let generation = self.current_generation(instance_id)?;
+        let generation = self.current_generation(catalog_name)?;
         self.build_distributed_rewrite_lease(generation)
     }
 
@@ -606,7 +609,7 @@ impl ConnectorControlHost {
         let (
             binding,
             descriptor,
-            provider_incarnation,
+            connector_incarnation,
             metadata,
             planning,
             rewrite,
@@ -648,7 +651,7 @@ impl ConnectorControlHost {
         SharedConnectorDistributedRewrite::new(
             descriptor,
             control_runtime_id,
-            provider_incarnation,
+            connector_incarnation,
             planning_pin,
             metadata,
             planning,
@@ -659,13 +662,10 @@ impl ConnectorControlHost {
         )
     }
 
-    fn acquire_write(
-        &self,
-        instance_id: &ConnectorInstanceId,
-    ) -> Result<ConnectorWrite, ConnectorError> {
-        let generation = self.current_generation(instance_id)?;
+    fn acquire_write(&self, catalog_name: &CatalogName) -> Result<ConnectorWrite, ConnectorError> {
+        let generation = self.current_generation(catalog_name)?;
         let runtime_id = generation.runtime_id();
-        let (write, provider_id, distribution, catalog_properties, legacy_key, runtime_id) = {
+        let (write, connector_name, distribution, catalog_properties, legacy_key, runtime_id) = {
             let control = generation.runtime();
             let write = control.binding.write().cloned().ok_or_else(|| {
                 ConnectorError::new(
@@ -673,12 +673,12 @@ impl ConnectorControlHost {
                     "connector control generation has no distributed write capability",
                 )
             })?;
-            let provider_id = control.binding.descriptor().provider_id.clone();
+            let connector_name = control.binding.descriptor().connector_name.clone();
             let distribution = control.binding.execution_distribution().clone();
             let catalog_properties = control.binding.catalog_properties()?.clone();
             (
                 write,
-                provider_id,
+                connector_name,
                 distribution,
                 catalog_properties,
                 control.legacy_execution_key.clone(),
@@ -689,7 +689,7 @@ impl ConnectorControlHost {
             runtime_id,
             legacy_key,
             write,
-            provider_id,
+            connector_name,
             distribution,
             move || drop(generation),
         )
@@ -720,9 +720,9 @@ impl ConnectorControlHost {
     /// against a retained generation must use [`Self::acquire_exact_write_stack`].
     pub fn acquire_current_write_stack(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorWriteStackPin, ConnectorError> {
-        let generation = self.current_generation(instance_id)?;
+        let generation = self.current_generation(catalog_name)?;
         Self::build_write_stack_lease(generation)
     }
 
@@ -750,9 +750,9 @@ impl ConnectorControlHost {
 
     fn acquire_statistics(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorStatisticsSession, ConnectorError> {
-        let generation = self.current_generation(instance_id)?;
+        let generation = self.current_generation(catalog_name)?;
         let (descriptor, incarnation, statistics) = {
             let binding = &generation.runtime().binding;
             let statistics = binding.statistics().cloned().ok_or_else(|| {
@@ -774,10 +774,10 @@ impl ConnectorControlHost {
 
     fn current_generation(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<CatalogGenerationPin<ControlGeneration>, ConnectorError> {
         self.generations
-            .acquire_current(instance_id)
+            .acquire_current(catalog_name)
             .map_err(map_generation_error)
     }
 
@@ -813,33 +813,33 @@ impl ConnectorControlHost {
 impl ConnectorControlResolver for ConnectorControlHost {
     fn observe_current_binding(
         &self,
-        instance_id: &ConnectorInstanceId,
-    ) -> Result<ConnectorProviderBindingKey, ConnectorError> {
-        let generation = self.current_generation(instance_id)?;
+        catalog_name: &CatalogName,
+    ) -> Result<LocalConnectorBindingKey, ConnectorError> {
+        let generation = self.current_generation(catalog_name)?;
         Ok(generation.runtime().legacy_execution_key.clone())
     }
 
     fn observe_current_control_runtime(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorControlRuntimeId, ConnectorError> {
-        Ok(self.current_generation(instance_id)?.runtime_id())
+        Ok(self.current_generation(catalog_name)?.runtime_id())
     }
 
     fn acquire_current(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorControlPlanningPin, ConnectorError> {
-        self.acquire(instance_id)
+        self.acquire(catalog_name)
     }
 }
 
 impl ConnectorCatalogMutationResolver for ConnectorControlHost {
     fn acquire_current_mutation(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorCatalogMutationSession, ConnectorError> {
-        self.acquire_mutation(instance_id)
+        self.acquire_mutation(catalog_name)
     }
 
     fn acquire_exact_mutation(
@@ -853,9 +853,9 @@ impl ConnectorCatalogMutationResolver for ConnectorControlHost {
 impl ConnectorDataMutationResolver for ConnectorControlHost {
     fn acquire_current_data_mutation(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorDataMutationSession, ConnectorError> {
-        Self::acquire_current_data_mutation(self, instance_id)
+        Self::acquire_current_data_mutation(self, catalog_name)
     }
 
     fn acquire_exact_data_mutation(
@@ -869,9 +869,9 @@ impl ConnectorDataMutationResolver for ConnectorControlHost {
 impl ConnectorMetadataMaintenanceResolver for ConnectorControlHost {
     fn acquire_current_metadata_maintenance(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorMetadataMaintenanceSession, ConnectorError> {
-        Self::acquire_current_metadata_maintenance(self, instance_id)
+        Self::acquire_current_metadata_maintenance(self, catalog_name)
     }
 
     fn acquire_exact_metadata_maintenance(
@@ -885,9 +885,9 @@ impl ConnectorMetadataMaintenanceResolver for ConnectorControlHost {
 impl ConnectorCleanupMaintenanceResolver for ConnectorControlHost {
     fn acquire_current_cleanup_maintenance(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorCleanupMaintenanceSession, ConnectorError> {
-        Self::acquire_current_cleanup_maintenance(self, instance_id)
+        Self::acquire_current_cleanup_maintenance(self, catalog_name)
     }
 
     fn acquire_exact_cleanup_maintenance(
@@ -901,9 +901,9 @@ impl ConnectorCleanupMaintenanceResolver for ConnectorControlHost {
 impl ConnectorDistributedRewriteResolver for ConnectorControlHost {
     fn acquire_current_distributed_rewrite(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<SharedConnectorDistributedRewrite, ConnectorError> {
-        Self::acquire_current_distributed_rewrite(self, instance_id)
+        Self::acquire_current_distributed_rewrite(self, catalog_name)
     }
 
     fn acquire_exact_distributed_rewrite(
@@ -917,9 +917,9 @@ impl ConnectorDistributedRewriteResolver for ConnectorControlHost {
 impl ConnectorStatisticsResolver for ConnectorControlHost {
     fn acquire_current_statistics(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorStatisticsSession, ConnectorError> {
-        self.acquire_statistics(instance_id)
+        self.acquire_statistics(catalog_name)
     }
 }
 
@@ -928,8 +928,8 @@ impl ConnectorControlRegistry for ConnectorControlHost {
         Self::register(self, binding)
     }
 
-    fn retire_current(&self, instance_id: &ConnectorInstanceId) -> Result<(), ConnectorError> {
-        Self::retire_current(self, instance_id)
+    fn retire_current(&self, catalog_name: &CatalogName) -> Result<(), ConnectorError> {
+        Self::retire_current(self, catalog_name)
     }
 }
 
@@ -1007,10 +1007,10 @@ fn prepare_control_generation(
     role_binding: Option<Arc<ConnectorControlRoleBinding>>,
 ) -> (
     PreparedCatalogGeneration<ControlGeneration>,
-    ConnectorProviderBindingKey,
+    LocalConnectorBindingKey,
 ) {
-    let legacy_execution_key = ConnectorProviderBindingKey {
-        instance_id: binding.descriptor().instance_id.clone(),
+    let legacy_execution_key = LocalConnectorBindingKey {
+        catalog_name: binding.descriptor().catalog_name.clone(),
         incarnation: binding.incarnation(),
     };
     let runtime_id = binding.control_runtime_id();
@@ -1026,7 +1026,7 @@ fn prepare_control_generation(
         }
         None => PreparedCatalogGeneration::without_execution_handle(
             runtime_id,
-            legacy_execution_key.instance_id.clone(),
+            legacy_execution_key.catalog_name.clone(),
             generation,
         ),
     };
@@ -1073,8 +1073,8 @@ pub(crate) mod tests {
         ConnectorSplitPlanningRequest, ConnectorTableMetadata, ConnectorTableRequest,
     };
     use novarocks_connector_types::{
-        ConnectorError, ConnectorInstanceDescriptor, ConnectorProviderBinding, ConnectorProviderId,
-        ConnectorScanHandle, ConnectorTableHandle, ProviderBindingEpoch,
+        CatalogConnectorBinding, ConnectorError, ConnectorName, ConnectorScanHandle,
+        ConnectorTableHandle, LocalConnectorBinding, LocalConnectorBindingEpoch,
     };
 
     fn request_context() -> novarocks_connector_api::connector::ConnectorRequestContext {
@@ -1089,13 +1089,13 @@ pub(crate) mod tests {
     }
 
     struct TestControl {
-        instance_id: ConnectorInstanceId,
-        incarnation: ProviderBindingEpoch,
+        catalog_name: CatalogName,
+        incarnation: LocalConnectorBindingEpoch,
     }
 
     impl ConnectorMetadata for TestControl {
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            &self.instance_id
+        fn catalog_name(&self) -> &CatalogName {
+            &self.catalog_name
         }
 
         fn namespace_exists(
@@ -1123,15 +1123,15 @@ pub(crate) mod tests {
             _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
-            Err(novarocks_connector_types::PureProviderCompileError::Provider(unsupported()))
+            Err(novarocks_connector_types::PureConnectorCompileError::Connector(unsupported()))
         }
     }
 
     impl ConnectorScanPlanning for TestControl {
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            &self.instance_id
+        fn catalog_name(&self) -> &CatalogName {
+            &self.catalog_name
         }
 
         fn begin_scan(
@@ -1156,11 +1156,11 @@ pub(crate) mod tests {
         fn declaration(
             &self,
             _context: &novarocks_connector_api::connector::ConnectorRequestContext,
-        ) -> Result<ConnectorProviderBinding, ConnectorError> {
-            ConnectorProviderBinding::try_new(
-                novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                    .expect("valid static provider identity"),
-                self.instance_id.as_str(),
+        ) -> Result<LocalConnectorBinding, ConnectorError> {
+            LocalConnectorBinding::try_new(
+                novarocks_connector_types::ConnectorName::parse("iceberg")
+                    .expect("valid static connector identity"),
+                self.catalog_name.as_str(),
                 self.incarnation.to_bytes(),
                 "default",
             )
@@ -1172,31 +1172,31 @@ pub(crate) mod tests {
 
     fn binding(incarnation: u8) -> ConnectorControlBinding {
         test_control_binding_for(
-            ConnectorInstanceId::parse("catalog.analytics").expect("instance ID"),
+            CatalogName::parse("catalog.analytics").expect("catalog name"),
             incarnation,
         )
     }
 
-    /// A control binding for an arbitrary instance ID, so a factory fixture can
+    /// A control binding for an arbitrary catalog name, so a factory fixture can
     /// answer whichever catalog name the request carries.
     pub(crate) fn test_control_binding_for(
-        instance_id: ConnectorInstanceId,
+        catalog_name: CatalogName,
         incarnation: u8,
     ) -> ConnectorControlBinding {
-        let provider = Arc::new(TestControl {
-            instance_id,
-            incarnation: ProviderBindingEpoch::from_bytes([incarnation; 16]),
+        let connector = Arc::new(TestControl {
+            catalog_name,
+            incarnation: LocalConnectorBindingEpoch::from_bytes([incarnation; 16]),
         });
         ConnectorControlBinding::try_new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").expect("provider ID"),
-                instance_id: provider.instance_id.clone(),
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").expect("connector name"),
+                catalog_name: connector.catalog_name.clone(),
             },
-            provider.incarnation,
+            connector.incarnation,
             novarocks_connector_types::testkit::connector_control_runtime_id(),
-            provider.clone(),
-            provider.clone(),
-            provider,
+            connector.clone(),
+            connector.clone(),
+            connector,
             None,
         )
         .expect("control binding")
@@ -1206,10 +1206,10 @@ pub(crate) mod tests {
     fn a_read_only_control_binding_refuses_distributed_writes() {
         let host = ConnectorControlHost::new();
         let control = binding(1);
-        let instance_id = control.descriptor().instance_id.clone();
+        let catalog_name = control.descriptor().catalog_name.clone();
         host.register(control)
             .expect("register read-only generation");
-        let planning_pin = host.acquire_current(&instance_id).expect("planning pin");
+        let planning_pin = host.acquire_current(&catalog_name).expect("planning pin");
 
         let typed_error = host
             .acquire_exact_write_stack(planning_pin.control_runtime_id())
@@ -1223,11 +1223,11 @@ pub(crate) mod tests {
         use novarocks_connector_types::{CatalogProperties, CatalogVersion};
 
         let prepared = |catalog: &str, marker: u8| {
-            let name = ConnectorInstanceId::try_from_canonical(catalog).unwrap();
+            let name = CatalogName::try_from_canonical(catalog).unwrap();
             let handle = CatalogHandle::new(name.clone(), CatalogVersion::from_bytes([marker; 32]));
             let properties = CatalogProperties::new(
                 handle.clone(),
-                ConnectorProviderId::parse("iceberg").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
                 1,
                 Vec::new(),
                 Vec::new(),
@@ -1272,30 +1272,30 @@ pub(crate) mod tests {
     #[test]
     fn observing_current_binding_does_not_require_a_planning_pin() {
         let host = ConnectorControlHost::new();
-        let instance_id = ConnectorInstanceId::parse("catalog.analytics").expect("instance ID");
+        let catalog_name = CatalogName::parse("catalog.analytics").expect("catalog name");
         let binding = binding(7);
         let control_runtime_id = binding.control_runtime_id();
         host.register(binding).expect("register generation");
 
         assert_eq!(
-            host.observe_current_binding(&instance_id)
+            host.observe_current_binding(&catalog_name)
                 .expect("observe active generation")
                 .incarnation
                 .to_bytes(),
             [7; 16]
         );
         assert_eq!(
-            host.observe_current_control_runtime(&instance_id)
+            host.observe_current_control_runtime(&catalog_name)
                 .expect("observe active control runtime"),
             control_runtime_id
         );
-        let planning_pin = host.acquire_current(&instance_id).expect("planning pin");
+        let planning_pin = host.acquire_current(&catalog_name).expect("planning pin");
         assert_eq!(planning_pin.control_runtime_id(), control_runtime_id);
         drop(planning_pin);
-        host.retire_current(&instance_id)
+        host.retire_current(&catalog_name)
             .expect("retire unleased generation");
         assert!(
-            host.acquire_current(&instance_id).is_err(),
+            host.acquire_current(&catalog_name).is_err(),
             "an observation must not keep a retiring generation live"
         );
     }
@@ -1303,16 +1303,16 @@ pub(crate) mod tests {
     #[test]
     fn retiring_generation_waits_for_planning_pin_before_remote_retire() {
         let host = ConnectorControlHost::new();
-        let instance_id = ConnectorInstanceId::parse("catalog.analytics").expect("instance ID");
+        let catalog_name = CatalogName::parse("catalog.analytics").expect("catalog name");
         host.register(binding(7)).expect("register old generation");
-        let lease = host.acquire_current(&instance_id).expect("planning pin");
-        let old_key = ConnectorProviderBindingKey {
-            instance_id: instance_id.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+        let lease = host.acquire_current(&catalog_name).expect("planning pin");
+        let old_key = LocalConnectorBindingKey {
+            catalog_name: catalog_name.clone(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
         };
         host.record_installed_backend(&old_key, "be-1")
             .expect("record ensure ack");
-        host.retire_current(&instance_id)
+        host.retire_current(&catalog_name)
             .expect("retire old generation");
         assert!(host.take_ready_retires().expect("retire queue").is_empty());
 
@@ -1326,7 +1326,7 @@ pub(crate) mod tests {
         assert_eq!(ready[0].key, old_key);
         assert_eq!(ready[0].installed_backends, vec![String::from("be-1")]);
         assert_eq!(
-            host.acquire_current(&instance_id)
+            host.acquire_current(&catalog_name)
                 .expect("replacement planning pin")
                 .binding()
                 .incarnation()
@@ -1339,28 +1339,30 @@ pub(crate) mod tests {
     fn planning_pin_keeps_the_original_generation_after_replacement() {
         let host = ConnectorControlHost::new();
         let first = binding(1);
-        let instance = first.descriptor().instance_id.clone();
+        let selected_catalog_name = first.descriptor().catalog_name.clone();
         let first_incarnation = first.incarnation();
         host.register(first).expect("register first generation");
-        let pin = host.acquire_current(&instance).expect("acquire first pin");
+        let pin = host
+            .acquire_current(&selected_catalog_name)
+            .expect("acquire first pin");
         let declaration = pin
             .binding()
-            .provider_binding(&request_context())
+            .local_connector_binding(&request_context())
             .expect("declaration");
         assert_eq!(
             declaration.binding_key().incarnation(),
             first_incarnation.to_bytes()
         );
 
-        host.retire_current(&instance)
+        host.retire_current(&selected_catalog_name)
             .expect("retire first generation");
-        host.register(test_control_binding_for(instance.clone(), 2))
+        host.register(test_control_binding_for(selected_catalog_name.clone(), 2))
             .expect("register replacement generation");
         assert_eq!(pin.binding().incarnation(), first_incarnation);
         drop(pin);
 
         assert_ne!(
-            host.acquire_current(&instance)
+            host.acquire_current(&selected_catalog_name)
                 .expect("acquire replacement")
                 .binding()
                 .incarnation(),

@@ -17,7 +17,7 @@
 
 //! Neutral facts about selected shared dependencies. These values carry no
 //! quota, credentials, execution identity or right to perform an operation.
-//! Providers and filesystem adapters project the route they actually selected;
+//! Connectors and filesystem adapters project the route they actually selected;
 //! governance consumes that fact without resolving catalog names or DNS aliases.
 
 mod retention;

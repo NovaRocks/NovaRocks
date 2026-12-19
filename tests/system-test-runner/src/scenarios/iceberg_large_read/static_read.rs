@@ -34,8 +34,8 @@ use novarocks_connector_api::{
     connector::read_stack::{SchemaTableName, SplitWeight, adapter::ReadRuntimeAdapter},
 };
 use novarocks_connector_types::{
-    CatalogHandle, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
-    ConnectorInstanceDescriptor, ConnectorProviderId, ConnectorReadArtifactCoverage,
+    CatalogConnectorBinding, CatalogHandle, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadArtifactCoverage,
     ConnectorReadDistribution, ConnectorReadExecutionSchema, ConnectorReadInputVersion,
     ConnectorReadProperties, ConnectorReadPublicFacts, ConnectorReadRelationKind,
     ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft, ConnectorReadStaticFacts,
@@ -44,9 +44,9 @@ use novarocks_connector_types::{
     TupleDomain,
 };
 use novarocks_iceberg::{
+    connector_types::{IcebergReadTypes, IcebergReadView},
     delete_semantics::{PinnedEndpointFacts, ReadDomain, ReadObservationId, TypedPartition},
     iceberg::spec::{PartitionSpec, Schema, Struct},
-    provider_types::{IcebergReadTypes, IcebergReadView},
     typed_read::{
         HiveTransactionHandle, IcebergColumnHandle, IcebergConnectorReadWireAdapter,
         IcebergExecutionReadRuntime, IcebergFileFormat, IcebergReadSplit, IcebergRuntimeRelation,
@@ -222,18 +222,24 @@ fn build(case: &Value, catalog: &CatalogHandle) -> Result<ScanInput> {
     input.unenforced_predicate = None;
     let version = table_digest(input.encode_to_vec());
     let transaction = HiveTransactionHandle::new(true, [7; 16]);
-    let descriptor = ConnectorInstanceDescriptor {
-        instance_id: catalog.catalog_name().clone(),
-        provider_id: ConnectorProviderId::parse(novarocks_iceberg::PROVIDER_ID)?,
+    let descriptor = CatalogConnectorBinding {
+        catalog_name: catalog.catalog_name().clone(),
+        connector_name: ConnectorName::parse(novarocks_iceberg::CONNECTOR_NAME)?,
     };
     let adapter = ReadRuntimeAdapter::new(Arc::new(IcebergExecutionReadRuntime::new(
-        descriptor.clone(),
-        catalog.clone(),
+        novarocks_connector_types::ConnectorReadBinding::new(
+            catalog.clone(),
+            descriptor.connector_name.clone(),
+        ),
         transaction,
     )));
     let payload = |category, bytes| {
         ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(descriptor.provider_id.clone(), catalog.clone(), category),
+            ConnectorEnvelopeHeader::new(
+                descriptor.connector_name.clone(),
+                catalog.clone(),
+                category,
+            ),
             bytes,
         )
     };
@@ -291,14 +297,14 @@ fn build(case: &Value, catalog: &CatalogHandle) -> Result<ScanInput> {
         vec![],
     )?;
     let frozen = freeze(scan, version, selection)?;
-    let compiled = ConnectorReadProgramRecipe::try_compile_with_provider(
+    let compiled = ConnectorReadProgramRecipe::try_compile_with_connector(
         &frozen,
         &IcebergReadRecipeCompiler,
         &Control,
     )?;
     ensure!(
         compiled.frozen() == &frozen,
-        "provider compilation changed the frozen read"
+        "connector compilation changed the frozen read"
     );
     drop(compiled);
     let fragment = package(frozen)?;
@@ -353,14 +359,14 @@ fn package(read: FrozenConnectorRead) -> Result<proto::FrozenFragment> {
         .columns()
         .iter()
         .cloned()
-        .map(|column_payload| ProviderColumnReference { column_payload })
+        .map(|column_payload| ConnectorColumnReference { column_payload })
         .collect::<Vec<_>>();
     let values = columns
         .iter()
         .map(|field| {
             builder.add_value(
                 bigint(),
-                ValueOrigin::ProviderField {
+                ValueOrigin::ConnectorField {
                     scan_node: node,
                     field: field.clone(),
                 },
@@ -370,9 +376,9 @@ fn package(read: FrozenConnectorRead) -> Result<proto::FrozenFragment> {
     builder.add_scan(
         node,
         NodeKind::Scan {
-            occurrence: ProviderReadOccurrenceId::new(0),
+            occurrence: ConnectorReadOccurrenceId::new(0),
             relation: Box::new(Relation::Data(DataRelation {
-                read: ProviderReadReference {
+                read: ConnectorReadReference {
                     binding: recipe.binding().clone(),
                     input_version: ExactInputVersion::try_new(source.input_version().as_bytes())?,
                     relation: recipe.relation().clone(),
@@ -392,7 +398,7 @@ fn package(read: FrozenConnectorRead) -> Result<proto::FrozenFragment> {
                     ordering: Box::default(),
                 },
             })),
-            provider_outputs: columns.into_iter().zip(values.iter().copied()).collect(),
+            connector_outputs: columns.into_iter().zip(values.iter().copied()).collect(),
             residuals: Box::default(),
         },
         values.clone().into_boxed_slice(),
@@ -637,7 +643,7 @@ pub(super) fn run(
     );
     let backend = context.handle().launched_worker_topology()?[0].verified_process_id()?;
     let catalog = read_single_static_catalog(context, 0, backend, CATALOG)?;
-    // Finish canonicalization before opening the participation.
+    // Finish canonicalization before opening the node execution.
     let ScanInput {
         fragment,
         split,
@@ -760,7 +766,7 @@ pub(super) fn run(
 #[test]
 fn static_iceberg_contract_crosses_default_apply_with_distinct_fields() -> Result<()> {
     use novarocks_cluster_types::WorkerProcessId;
-    use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId};
+    use novarocks_connector_types::{CatalogName, CatalogVersion};
     use novarocks_iceberg::iceberg::spec::{NestedField, PrimitiveType, Type};
     let schema = Schema::builder()
         .with_fields(NAMES.iter().enumerate().map(|(ordinal, name)| {
@@ -779,14 +785,14 @@ fn static_iceberg_contract_crosses_default_apply_with_distinct_fields() -> Resul
         "data_sequence_number":1,"data_size":1024,"data_path":"s3://warehouse/ns/static_read/data/data.parquet"
     });
     let handle = CatalogHandle::new(
-        ConnectorInstanceId::try_from_canonical(CATALOG)?,
+        CatalogName::try_from_canonical(CATALOG)?,
         CatalogVersion::from_bytes([7; 32]),
     );
     let input = build(&case, &handle)?;
     let create = RawCreate {
-        participation: rpc::raw_participation(
-            WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7())?,
-        ),
+        node_execution: rpc::raw_node_execution(WorkerProcessId::try_from_uuid(
+            uuid::Uuid::now_v7(),
+        )?),
         task_id: 1,
         backend_override: None,
         kernel_key_low: 1,

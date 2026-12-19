@@ -20,7 +20,7 @@
 use super::super::*;
 use super::fixtures::{CASES, Selection, data_files};
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadDynamicFilterSnapshot, ConnectorReadSplitManager,
+    ConnectorReadDynamicFilterSnapshot, ConnectorSplitManager,
 };
 
 #[test]

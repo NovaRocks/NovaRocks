@@ -114,7 +114,7 @@ impl TaskStartPermit {
             .take()
             .expect("one original dormant start input")
             .publish(
-                novarocks_worker_decisions::participation::ParticipationInput::Running {
+                novarocks_worker_decisions::node_execution::NodeExecutionInput::Running {
                     task: self.identity,
                 },
             )
@@ -197,7 +197,7 @@ impl TaskTerminalPermit {
             .take()
             .expect("one original terminal observation");
         let input =
-            novarocks_worker_decisions::participation::ParticipationInput::TerminalObservation {
+            novarocks_worker_decisions::node_execution::NodeExecutionInput::TerminalObservation {
                 task: self.identity,
                 observation,
             };

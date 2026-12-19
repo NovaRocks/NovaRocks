@@ -33,12 +33,12 @@ use super::{
         EstablishIngressPartial, EstablishIngressReturned, ValidatedMaterializationSource,
     },
     establish_route::{
-        EstablishRouteCustody, EstablishRouteError, PARTICIPATION_ROUTE_ESCROW_STORAGE,
+        EstablishRouteCustody, EstablishRouteError, NODE_EXECUTION_ROUTE_ESCROW_STORAGE,
         ROOT_ROUTE_RETURN_STORAGE,
     },
-    participation_host_jobs::{ParticipationHostJobError, ParticipationHostJobs},
+    node_execution_host_jobs::{NodeExecutionHostJobError, NodeExecutionHostJobs},
     process_control::ProcessControlOwner,
-    service::ParticipationHostAddress,
+    service::NodeExecutionHostAddress,
 };
 use crate::control_runtime::request_endpoint::runtime_generation;
 use crate::control_runtime_policy::{PolicyError, StorageNeed};
@@ -66,12 +66,12 @@ use novarocks_control_runtime_core::{
     scope::WorkKind,
 };
 use novarocks_execution_types::{
-    OperationOutcome, ParticipationCreationHeader, ParticipationRef, TaskOperationId,
+    NodeExecutionCreationHeader, NodeExecutionRef, OperationOutcome, TaskOperationId,
 };
 use novarocks_worker_decisions::{
     control::{ControlEffect, ControlInput},
     creation::PayloadId,
-    participation::{HeaderReplayRequest, RequestResult},
+    node_execution::{HeaderReplayRequest, RequestResult},
     retention::MonotonicInstant,
 };
 use std::sync::Arc;
@@ -86,22 +86,22 @@ pub(crate) const CONTROL_REQUEST_STORAGE: StorageNeed = StorageNeed {
     captures: 4 + super::request_observation::REQUEST_OBSERVATION_CAPTURES,
     work: 1,
 };
-/// The same RPC position pays for its source child, one Participation probe and
-/// its independent Root return. Participation materialization and opaque current-
+/// The same RPC position pays for its source child, one NodeExecution probe and
+/// its independent Root return. NodeExecution materialization and opaque current-
 /// credential comparison require their own actual roles and storage.
 pub(crate) const ESTABLISH_REQUEST_STORAGE: StorageNeed = StorageNeed {
     inputs: CONTROL_REQUEST_STORAGE.inputs
-        + PARTICIPATION_ROUTE_ESCROW_STORAGE.inputs
+        + NODE_EXECUTION_ROUTE_ESCROW_STORAGE.inputs
         + ROOT_ROUTE_RETURN_STORAGE.inputs,
     batches: CONTROL_REQUEST_STORAGE.batches
-        + PARTICIPATION_ROUTE_ESCROW_STORAGE.batches
+        + NODE_EXECUTION_ROUTE_ESCROW_STORAGE.batches
         + ROOT_ROUTE_RETURN_STORAGE.batches,
     effects: CONTROL_REQUEST_STORAGE.effects
-        + PARTICIPATION_ROUTE_ESCROW_STORAGE.effects
+        + NODE_EXECUTION_ROUTE_ESCROW_STORAGE.effects
         + ROOT_ROUTE_RETURN_STORAGE.effects,
-    work: 3 + PARTICIPATION_ROUTE_ESCROW_STORAGE.work,
-    completions: 2 + PARTICIPATION_ROUTE_ESCROW_STORAGE.completions,
-    captures: CONTROL_REQUEST_STORAGE.captures + 1 + PARTICIPATION_ROUTE_ESCROW_STORAGE.captures,
+    work: 3 + NODE_EXECUTION_ROUTE_ESCROW_STORAGE.work,
+    completions: 2 + NODE_EXECUTION_ROUTE_ESCROW_STORAGE.completions,
+    captures: CONTROL_REQUEST_STORAGE.captures + 1 + NODE_EXECUTION_ROUTE_ESCROW_STORAGE.captures,
     ..CONTROL_REQUEST_STORAGE
 };
 fn core_consumer() -> ConsumerId {
@@ -133,7 +133,7 @@ pub(crate) enum ControlRequestError {
     IngressPending,
     IngressUnresolved,
     Route(EstablishRouteError),
-    HostJob(ParticipationHostJobError),
+    HostJob(NodeExecutionHostJobError),
 }
 impl std::fmt::Display for ControlRequestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -187,7 +187,7 @@ impl std::fmt::Display for ControlRequestError {
                 write!(f, "Control request establishment route failed: {error:?}")
             }
             Self::HostJob(error) => {
-                write!(f, "Control request Participation host job failed: {error}")
+                write!(f, "Control request NodeExecution host job failed: {error}")
             }
         }
     }
@@ -307,10 +307,10 @@ pub(super) use super::request_endpoint::RequestNotice as ControlRequestNotice;
 #[must_use = "The original request remains owned on ingress refusal"]
 pub(crate) struct EstablishIngressBeginRefusal {
     pub error: ControlRequestError,
-    _original_request: std::mem::ManuallyDrop<ParticipationCreationHeader>,
+    _original_request: std::mem::ManuallyDrop<NodeExecutionCreationHeader>,
 }
 impl EstablishIngressBeginRefusal {
-    pub(super) fn new(error: ControlRequestError, request: ParticipationCreationHeader) -> Self {
+    pub(super) fn new(error: ControlRequestError, request: NodeExecutionCreationHeader) -> Self {
         Self {
             error,
             _original_request: std::mem::ManuallyDrop::new(request),
@@ -327,23 +327,23 @@ impl std::fmt::Debug for EstablishIngressBeginRefusal {
 #[derive(Clone, Copy)]
 enum RequestKind {
     Abort,
-    CreateWithoutParticipation,
+    CreateWithoutNodeExecution,
     Establish,
 }
 /// Neutral responsibility transferred by a validated original Root effect.
 /// Private fields prevent inventing a deferred route from numeric identities.
 pub(super) struct ValidatedEstablishRoute {
     root: ActorId,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     request: HeaderReplayRequest,
     order: u64,
 }
 /// Root already retains the same original route and return position. This
-/// transfer owns only the target address and neutral Participation half; the driver
+/// transfer owns only the target address and neutral NodeExecution half; the driver
 /// releases its Root inventory guard before binding the target inventory.
 #[must_use = "Bind the same original transfer outside the Root inventory lock"]
 pub(crate) struct PreparedEstablishRoute {
-    address: ParticipationHostAddress,
+    address: NodeExecutionHostAddress,
     route: Arc<EstablishRouteCustody>,
     initialization: Result<(), EstablishRouteError>,
 }
@@ -402,7 +402,7 @@ pub(crate) struct ControlRequestCustody {
     ingress_return: Option<OwnedReturnReader<EstablishIngressReturned>>,
     route_escrow: Option<ReservationObligation>,
     route: Option<Arc<EstablishRouteCustody>>,
-    creator: Option<ParticipationHostJobs>,
+    creator: Option<NodeExecutionHostJobs>,
     creator_retirement: Option<WorkRetirementObserver>,
     creator_return_input: Option<StandingInputId>,
     creator_source_consumed: bool,
@@ -521,9 +521,9 @@ impl ControlRequestCustody {
         let work_retirement = work.retirement_observer();
         let route_escrow = if ingress_enabled {
             match capacity.split_next(
-                &PARTICIPATION_ROUTE_ESCROW_STORAGE
+                &NODE_EXECUTION_ROUTE_ESCROW_STORAGE
                     .resources()
-                    .expect("fixed Participation route escrow"),
+                    .expect("fixed NodeExecution route escrow"),
             ) {
                 Ok(escrow) => Some(escrow),
                 Err(error) => {
@@ -674,7 +674,7 @@ impl ControlRequestCustody {
     }
     pub(crate) fn begin_establish_ingress(
         &mut self,
-        request: ParticipationCreationHeader,
+        request: NodeExecutionCreationHeader,
         payload: PayloadId,
     ) -> Result<EstablishIngressJob, EstablishIngressBeginRefusal> {
         // A refusal or invariant must never unwind an opaque DTO on a poller.
@@ -771,14 +771,14 @@ impl ControlRequestCustody {
         &mut self,
         ticket: &EffectTicket<WorkerAction>,
         order: u64,
-    ) -> Result<ParticipationRef, ControlRequestError> {
+    ) -> Result<NodeExecutionRef, ControlRequestError> {
         self.runtime
             .validate_effect_ticket(ticket)
             .map_err(ControlRequestError::ActorTurn)?;
         let WorkerAction::Control {
             effect:
                 ControlEffect::RouteHeader {
-                    participation,
+                    node_execution,
                     request,
                 },
             admitted: None,
@@ -799,7 +799,7 @@ impl ControlRequestCustody {
         let projection = self
             .ingress_projection()
             .ok_or(ControlRequestError::IngressPending)?;
-        if projection.participation != *participation
+        if projection.node_execution != *node_execution
             || projection.operation != request.request.operation
             || projection.payload != request.payload
             || projection.semantics != request.semantics
@@ -808,17 +808,17 @@ impl ControlRequestCustody {
         }
         self.pending_route = Some(ValidatedEstablishRoute {
             root: self.actor,
-            participation: *participation,
+            node_execution: *node_execution,
             request: *request,
             order,
         });
         self.route_issued = true;
-        Ok(*participation)
+        Ok(*node_execution)
     }
-    /// The elected creator lends its own raw input to the Participation host job.
-    /// The ticket proves selection only; the Participation issuer must separately
+    /// The elected creator lends its own raw input to the NodeExecution host job.
+    /// The ticket proves selection only; the NodeExecution issuer must separately
     /// admit its actual M Work, capture, return cell and input author before
-    /// capturing this loan. Root R and Participation M retain independent lifetimes.
+    /// capturing this loan. Root R and NodeExecution M retain independent lifetimes.
     pub(super) fn take_materialization_source(
         &self,
         ticket: &EffectTicket<WorkerAction>,
@@ -829,7 +829,7 @@ impl ControlRequestCustody {
         let WorkerAction::Control {
             effect:
                 ControlEffect::Materialize {
-                    participation,
+                    node_execution,
                     header: establishment,
                     reservation,
                     generation,
@@ -848,14 +848,14 @@ impl ControlRequestCustody {
             || !self.submitted
             || self.withdrawal
             || self.route_issued
-            || projection.participation != *participation
+            || projection.node_execution != *node_execution
             || projection.operation != establishment.operation
             || projection.payload != establishment.payload
             || projection.semantics != establishment.semantics
         {
             return Err(ControlRequestError::WrongRequest);
         }
-        // This exact runtime-issued M descriptor names its new Participation
+        // This exact runtime-issued M descriptor names its new NodeExecution
         // admission Work. It must not equal the original R author: taking the
         // committed guard independently validates that M Work binding.
         let loan = self
@@ -872,10 +872,10 @@ impl ControlRequestCustody {
             loan,
         ))
     }
-    pub(super) fn pending_route(&self) -> Option<(ParticipationRef, u64)> {
+    pub(super) fn pending_route(&self) -> Option<(NodeExecutionRef, u64)> {
         self.pending_route
             .as_ref()
-            .map(|seed| (seed.participation, seed.order))
+            .map(|seed| (seed.node_execution, seed.order))
     }
     pub(super) fn route_return_input_id(&self) -> Option<StandingInputId> {
         self.route
@@ -885,14 +885,14 @@ impl ControlRequestCustody {
                 self.creator_return_input.or_else(|| {
                     self.creator
                         .as_ref()
-                        .and_then(ParticipationHostJobs::creator_input_id)
+                        .and_then(NodeExecutionHostJobs::creator_input_id)
                 })
             })
     }
     pub(super) fn bind_creator_return(
         &mut self,
         ticket: &EffectTicket<WorkerAction>,
-        jobs: ParticipationHostJobs,
+        jobs: NodeExecutionHostJobs,
         author: &WorkObligation,
     ) -> Result<(), ControlRequestError> {
         self.runtime
@@ -901,7 +901,7 @@ impl ControlRequestCustody {
         let WorkerAction::Control {
             effect:
                 ControlEffect::Materialize {
-                    participation,
+                    node_execution,
                     header: establishment,
                     generation: _,
                     reservation,
@@ -921,7 +921,7 @@ impl ControlRequestCustody {
             || self.route_issued
             || self.creator.is_some()
             || self.withdrawal
-            || p.participation != *participation
+            || p.node_execution != *node_execution
             || p.operation != establishment.operation
             || p.payload != establishment.payload
             || p.semantics != establishment.semantics
@@ -953,7 +953,7 @@ impl ControlRequestCustody {
             || self
                 .creator
                 .as_ref()
-                .map(ParticipationHostJobs::source_consumed)
+                .map(NodeExecutionHostJobs::source_consumed)
                 .transpose()
                 .map_err(ControlRequestError::HostJob)?
                 .unwrap_or(false);
@@ -967,14 +967,14 @@ impl ControlRequestCustody {
     }
     pub(super) fn prepare_pending_establish_route(
         &mut self,
-        address: ParticipationHostAddress,
+        address: NodeExecutionHostAddress,
         root_author: &WorkObligation,
     ) -> Result<PreparedEstablishRoute, ControlRequestError> {
         let seed = self
             .pending_route
             .as_ref()
             .ok_or(ControlRequestError::WrongPhase)?;
-        if address.participation() != seed.participation || seed.root != self.actor {
+        if address.node_execution() != seed.node_execution || seed.root != self.actor {
             return Err(ControlRequestError::WrongRequest);
         }
         let ingress = self
@@ -991,7 +991,7 @@ impl ControlRequestCustody {
             self.ledger.clone(),
             self.actor,
             self.author.clone(),
-            seed.participation,
+            seed.node_execution,
             address.registration().clone(),
             seed.request,
             escrow,
@@ -1028,7 +1028,7 @@ impl ControlRequestCustody {
         let WorkerAction::Control {
             effect:
                 ControlEffect::CancelHeaderRoute {
-                    participation,
+                    node_execution,
                     request,
                 },
             ..
@@ -1041,23 +1041,23 @@ impl ControlRequestCustody {
             || !self.route_issued
             || self
                 .ingress_projection()
-                .is_none_or(|projection| projection.participation != *participation)
+                .is_none_or(|projection| projection.node_execution != *node_execution)
         {
             return Err(ControlRequestError::WrongRequest);
         }
         if let Some(route) = &self.route {
             route.cancel();
-            // A never-bound leg admitted no Participation Work or capture. An
-            // admitted Participation leg still exits through its actual owner.
+            // A never-bound leg admitted no NodeExecution Work or capture. An
+            // admitted NodeExecution leg still exits through its actual owner.
             route
-                .try_retire_unbound_participation()
+                .try_retire_unbound_node_execution()
                 .map_err(ControlRequestError::Route)?;
         }
         self.pending_route = None;
         self.route_cancelled = true;
         Ok(())
     }
-    /// A replay can dispose its exclusive source only after its actual Participation
+    /// A replay can dispose its exclusive source only after its actual NodeExecution
     /// leg retires, including every comparison loan. A reply alone cannot.
     pub(crate) fn take_retired_route_disposal(&self) -> Option<EstablishDisposalJob> {
         if !self.route_issued
@@ -1065,7 +1065,7 @@ impl ControlRequestCustody {
             || self
                 .route
                 .as_ref()
-                .is_some_and(|route| !route.participation_retired())
+                .is_some_and(|route| !route.node_execution_retired())
         {
             return None;
         }
@@ -1103,7 +1103,7 @@ impl ControlRequestCustody {
         }
         if let Some(route) = &self.route {
             route
-                .try_retire_unbound_participation()
+                .try_retire_unbound_node_execution()
                 .map_err(ControlRequestError::Route)?;
         }
         if let Some(route) = &self.route
@@ -1354,8 +1354,8 @@ impl ControlRequestCustody {
                 return Err(reject(ControlRequestError::IngressPending, command));
             };
             let matches_projection = matches!(&command,
-                ControlInput::CreationHeader { request, participation, payload, semantics, .. }
-                if *request == projection.operation && *participation == projection.participation
+                ControlInput::CreationHeader { request, node_execution, payload, semantics, .. }
+                if *request == projection.operation && *node_execution == projection.node_execution
                     && *payload == projection.payload && *semantics == projection.semantics);
             if self.authority.is_none() || !self.started || !matches_projection {
                 return Err(reject(ControlRequestError::WrongRequest, command));
@@ -1368,8 +1368,8 @@ impl ControlRequestCustody {
             {
                 RequestKind::Establish
             }
-            ControlInput::CreateWithoutParticipationAddress { .. } => {
-                RequestKind::CreateWithoutParticipation
+            ControlInput::CreateWithoutNodeExecutionAddress { .. } => {
+                RequestKind::CreateWithoutNodeExecution
             }
             _ => return Err(reject(ControlRequestError::WrongOperation, command)),
         };
@@ -1481,11 +1481,11 @@ impl ControlRequestCustody {
             let event = if let DirectoryDecision::Reply(decided_body) = &decision {
                 match (self.kind, decided_body) {
                     (
-                        Some(RequestKind::CreateWithoutParticipation),
-                        ControlReplyBody::CreateParticipation(_) | ControlReplyBody::Verdict(_),
+                        Some(RequestKind::CreateWithoutNodeExecution),
+                        ControlReplyBody::CreateNodeExecution(_) | ControlReplyBody::Verdict(_),
                     ) => {}
-                    (Some(RequestKind::CreateWithoutParticipation), _)
-                    | (_, ControlReplyBody::CreateParticipation(_)) => {
+                    (Some(RequestKind::CreateWithoutNodeExecution), _)
+                    | (_, ControlReplyBody::CreateNodeExecution(_)) => {
                         return Err(reject(ControlRequestError::WrongEffect, ticket));
                     }
                     _ => {}
@@ -1700,7 +1700,7 @@ mod tests {
         root: ProcessControlOwner,
         requests: BTreeMap<InputId, ControlRequestCustody>,
 
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     }
     struct HostInput {
         input: InputId,
@@ -1715,7 +1715,7 @@ mod tests {
                 AdmissionStorage {
                     loading: Default::default(),
                     accepted: Default::default(),
-                    participation: Default::default(),
+                    node_execution: Default::default(),
                 },
                 ReservationResources::default(),
             )
@@ -1787,7 +1787,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let participation = ParticipationRef::new(
+            let node_execution = NodeExecutionRef::new(
                 QueryExecutionId::new(QueryId::new(7001, 7002), AttemptId::new(1).unwrap())
                     .unwrap(),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -1799,7 +1799,7 @@ mod tests {
                 ledger,
                 root,
                 requests: BTreeMap::new(),
-                participation,
+                node_execution,
             }
         }
         fn admit(&mut self) -> (InputId, ControlRequestHandle) {
@@ -1821,9 +1821,9 @@ mod tests {
             (input, handle)
         }
         fn command(&self) -> ControlInput {
-            ControlInput::CreateWithoutParticipationAddress {
-                participation: self.participation,
-                task: crate::control_runtime::actors::tests::task(self.participation, 1),
+            ControlInput::CreateWithoutNodeExecutionAddress {
+                node_execution: self.node_execution,
+                task: crate::control_runtime::actors::tests::task(self.node_execution, 1),
             }
         }
         fn submit(&mut self, input: InputId) {
@@ -2019,19 +2019,19 @@ mod tests {
             &mut self,
             ticket: EffectTicket<WorkerAction>,
             route: &novarocks_control_runtime::publication::PublishedSnapshot<
-                novarocks_execution_types::ParticipationState,
+                novarocks_execution_types::NodeExecutionState,
             >,
         ) {
             let state = match &ticket.effect {
                 WorkerAction::Control {
                     effect:
                         ControlEffect::Route {
-                            participation,
+                            node_execution,
                             state,
                             ..
                         },
                     ..
-                } if *participation == self.participation => *state,
+                } if *node_execution == self.node_execution => *state,
                 _ => panic!("the actual directory route must precede its reply"),
             };
             drop(
@@ -2103,8 +2103,8 @@ mod tests {
         let delivery = handle.try_take().unwrap();
         assert!(matches!(
                     delivery.body(),
-        DirectoryDecision::Reply(ControlReplyBody::CreateParticipation(body))
-         if matches!(body.as_ref(),novarocks_worker_decisions::participation::ParticipationReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::ParticipationNotEstablished)))
+        DirectoryDecision::Reply(ControlReplyBody::CreateNodeExecution(body))
+         if matches!(body.as_ref(),novarocks_worker_decisions::node_execution::NodeExecutionReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::NodeExecutionNotEstablished)))
                 ));
         assert!(handle.try_take().is_none());
         drop(handle);
@@ -2272,10 +2272,10 @@ mod tests {
         use novarocks_control_runtime::publication::PublishedSnapshot;
         use novarocks_control_runtime_core::effect::EffectState;
         use novarocks_execution_types::{
-            ContentFingerprint, CredentialDomainId, CredentialEpoch, ParticipationState,
+            ContentFingerprint, CredentialDomainId, CredentialEpoch, NodeExecutionState,
         };
         use novarocks_worker_decisions::{control::HeaderFacts, creation::PayloadId};
-        let participation_storage = StorageNeed {
+        let node_execution_storage = StorageNeed {
             inputs: 1,
             batches: 1,
             effects: crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
@@ -2293,7 +2293,7 @@ mod tests {
         // Each actual owner is funded independently of the original RPC.
         // The unpublished bootstrap Scope below actually stops and joins;
         // neither a grant nor an unexecuted host callback supplies that exit.
-        let additional = participation_storage
+        let additional = node_execution_storage
             .resources()
             .unwrap()
             .checked_add(&host_storage.resources().unwrap())
@@ -2306,7 +2306,7 @@ mod tests {
             AdmissionStorage {
                 loading: Default::default(),
                 accepted: Default::default(),
-                participation: participation_storage.resources().unwrap(),
+                node_execution: node_execution_storage.resources().unwrap(),
             },
             additional,
         );
@@ -2318,10 +2318,10 @@ mod tests {
         bytes[8] = 0x80;
         let operation = TaskOperationId::try_from_bytes(bytes).unwrap();
         let (establish, external) = f.admit_operation(operation);
-        let participation = f.participation;
+        let node_execution = f.node_execution;
         let establish_command = || ControlInput::CreationHeader {
             request: operation,
-            participation,
+            node_execution,
             payload: PayloadId(1),
             semantics: HeaderFacts {
                 requires_task_catalogs: false,
@@ -2348,12 +2348,12 @@ mod tests {
             WorkerAction::Control {
                 effect:
                     ControlEffect::Materialize {
-                        participation,
+                        node_execution,
                         reservation,
                         ..
                     },
                 admitted: Some(original),
-            } if *participation == f.participation && reservation.get() == original.get() => {
+            } if *node_execution == f.node_execution && reservation.get() == original.get() => {
                 *original
             }
             _ => panic!("the real establish must issue its own materialization guard"),
@@ -2362,13 +2362,13 @@ mod tests {
             .runtime
             .take_step_reservation(&materialize, reservation)
             .unwrap();
-        let (mut participation_work, mut participation_capacity) =
+        let (mut node_execution_work, mut node_execution_capacity) =
             guard.bind(WorkKind::Business).unwrap();
-        participation_work.start().unwrap();
+        node_execution_work.start().unwrap();
         let (bootstrap_scope, bootstrap_root) = f
             .ledger
             .open_child_scope_with_root(
-                &participation_work,
+                &node_execution_work,
                 generation(),
                 WorkKind::Business,
                 ReservationResources::work_only(),
@@ -2387,7 +2387,7 @@ mod tests {
                 ReservationResources::work_only(),
             )
             .err()
-            .expect("the actual stopped Participation bootstrap cannot derive new Business work");
+            .expect("the actual stopped NodeExecution bootstrap cannot derive new Business work");
         assert_eq!(refusal, RuntimeError::Scope(ScopeError::Stopped));
         bootstrap_work.body_exited().unwrap();
         bootstrap_work.captures_exited().unwrap();
@@ -2402,17 +2402,17 @@ mod tests {
         f.ledger
             .reap_scope_ready(f.root.resources().scope.id(), 16)
             .unwrap();
-        assert!(!participation_work.actual_exit_ready().unwrap());
+        assert!(!node_execution_work.actual_exit_ready().unwrap());
         drop((bootstrap_work, bootstrap_capacity, bootstrap_scope));
         let route = PublishedSnapshot::new(
             &f.root.resources().scope,
-            Arc::new(ParticipationState::Absent),
+            Arc::new(NodeExecutionState::Absent),
         );
         let materialized = f.host_input(
             ControlInput::HeaderDecided {
-                participation: f.participation,
-                decision: novarocks_worker_decisions::participation::HeaderDecision {
-                    state: ParticipationState::Aborting,
+                node_execution: f.node_execution,
+                decision: novarocks_worker_decisions::node_execution::HeaderDecision {
+                    state: NodeExecutionState::Aborting,
                     outcome: Ok(OperationOutcome::OwnerFailed),
                     acknowledgement: None,
                     decided_at: MonotonicInstant::from_origin(Duration::from_nanos(3)),
@@ -2435,9 +2435,9 @@ mod tests {
         assert!(f.runtime.poll_one(Tick(3)).unwrap());
         f.root.index_control_effects(64).unwrap();
         assert!(f.root.take_control_effect(64).unwrap().is_none());
-        assert_eq!(*route.read(), ParticipationState::Absent);
+        assert_eq!(*route.read(), NodeExecutionState::Absent);
         f.publish_route(route_ticket, &route);
-        assert_eq!(*route.read(), ParticipationState::Aborting);
+        assert_eq!(*route.read(), NodeExecutionState::Aborting);
         let final_reply = f.ordered_reply(materialized.input);
         let reference = EffectRef {
             input: final_reply.input,
@@ -2460,21 +2460,21 @@ mod tests {
             WorkerAction::Control {
                 effect:
                     ControlEffect::RouteHeader {
-                        participation,
+                        node_execution,
                         request,
                     },
                 ..
-            } if *participation == f.participation => request.request,
+            } if *node_execution == f.node_execution => request.request,
             _ => panic!("the new RPC must route, not inherit the creation failure"),
         };
-        // This fixture's actual Participation-scope bootstrap stopped and joined.
+        // This fixture's actual NodeExecution-scope bootstrap stopped and joined.
         // The neutral route is handed off before the creator's independent
-        // unavailable-entity verdict returns; no Participation or I/O exit is faked.
+        // unavailable-entity verdict returns; no NodeExecution or I/O exit is faked.
         f.complete_ordered_body(joined_body);
         assert!(!f.retire(joined));
         let routed_result = f.host_input(
             ControlInput::RoutedHeaderFinished {
-                participation: f.participation,
+                node_execution: f.node_execution,
                 request: routed_request,
                 result: Ok(OperationOutcome::InvalidStateOrRequest),
                 acknowledgement: None,
@@ -2556,10 +2556,10 @@ mod tests {
 
         // The unpublished bootstrap Scope actually joined above. The failed
         // host has no child left to stop; its retained/removal facts retire the
-        // Participation metadata holder elected by its corresponding effect.
+        // NodeExecution metadata holder elected by its corresponding effect.
         let retained = f.host_input(
             ControlInput::ExecutionRetired {
-                participation: f.participation,
+                node_execution: f.node_execution,
                 retirement: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
             host_storage,
@@ -2567,29 +2567,29 @@ mod tests {
         f.runtime.poll_one(Tick(4)).unwrap();
         let retained_route = f.ordered_reply(retained.input);
         f.publish_route(retained_route, &route);
-        assert_eq!(*route.read(), ParticipationState::TerminalRetained);
+        assert_eq!(*route.read(), NodeExecutionState::TerminalRetained);
 
-        let retire_participation = f.ordered_reply(retained.input);
+        let retire_node_execution = f.ordered_reply(retained.input);
         f.runtime
-            .validate_effect_ticket(&retire_participation)
+            .validate_effect_ticket(&retire_node_execution)
             .unwrap();
         assert!(
-            matches!(&retire_participation.effect, WorkerAction::Control {
+            matches!(&retire_node_execution.effect, WorkerAction::Control {
             effect: ControlEffect::RetireReservation(actual), admitted: None,
-        } if actual.get() == participation_capacity.id().get())
+        } if actual.get() == node_execution_capacity.id().get())
         );
-        participation_work.body_exited().unwrap();
-        participation_work.captures_exited().unwrap();
-        assert!(participation_work.actual_exit_ready().unwrap());
-        participation_capacity
-            .release_quota(&participation_capacity.resources().unwrap().quota)
+        node_execution_work.body_exited().unwrap();
+        node_execution_work.captures_exited().unwrap();
+        assert!(node_execution_work.actual_exit_ready().unwrap());
+        node_execution_capacity
+            .release_quota(&node_execution_capacity.resources().unwrap().quota)
             .unwrap();
-        participation_capacity.finish().unwrap();
-        f.complete_ordered_body(retire_participation);
+        node_execution_capacity.finish().unwrap();
+        f.complete_ordered_body(retire_node_execution);
         f.finish_ordered_host_input(retained);
         let expired = f.host_input(
-            ControlInput::ParticipationExpired {
-                participation: f.participation,
+            ControlInput::NodeExecutionExpired {
+                node_execution: f.node_execution,
                 retirement: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
             host_storage,
@@ -2597,24 +2597,24 @@ mod tests {
         f.runtime.poll_one(Tick(11_000_000_000)).unwrap();
         let remove_host = f.ordered_reply(expired.input);
         assert!(
-            matches!(&remove_host.effect, WorkerAction::Control { effect: ControlEffect::RemoveHost { participation }, .. } if *participation == f.participation)
+            matches!(&remove_host.effect, WorkerAction::Control { effect: ControlEffect::RemoveHost { node_execution }, .. } if *node_execution == f.node_execution)
         );
         f.complete_ordered_body(remove_host);
         f.finish_ordered_host_input(expired);
         let removed = f.host_input(
             ControlInput::HostRemoved {
-                participation: f.participation,
+                node_execution: f.node_execution,
             },
             host_storage,
         );
         f.runtime.poll_one(Tick(11_000_000_001)).unwrap();
         let removed_route = f.ordered_reply(removed.input);
         f.publish_route(removed_route, &route);
-        assert_eq!(*route.read(), ParticipationState::Gone);
+        assert_eq!(*route.read(), NodeExecutionState::Gone);
         f.finish_ordered_host_input(removed);
         drop(route);
-        assert!(participation_capacity.is_released());
-        drop((participation_work, participation_capacity));
+        assert!(node_execution_capacity.is_released());
+        drop((node_execution_work, node_execution_capacity));
         f.drain_original_internal_source(Tick(11_000_000_001));
         assert!(f.root.resources().dispatch.is_empty());
         f.finish();

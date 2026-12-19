@@ -276,7 +276,7 @@ impl NodeVersionStatus {
     }
 }
 
-struct BackendFacts {
+struct WorkerRegistrationFacts {
     // First heartbeat sequence in this continuous Active/Draining membership.
     memory_joined: Option<u64>,
     descriptor: WorkerProcessDescriptor,
@@ -291,7 +291,7 @@ struct BackendFacts {
     observation: Arc<ProcessObservation>,
 }
 
-impl BackendFacts {
+impl WorkerRegistrationFacts {
     fn node_state(&self) -> WorkerNodeState {
         if self.eligible() {
             WorkerNodeState::Active
@@ -365,7 +365,7 @@ struct Registration {
     next_pull: Instant,
     sequence: u64,
     pending: Option<AbortHandle>,
-    process: Option<BackendFacts>,
+    process: Option<WorkerRegistrationFacts>,
     heartbeat_ms: Option<i64>,
     heartbeat_result: Option<&'static str>,
     failures: u32,
@@ -415,7 +415,7 @@ enum ProbeEffect {
     RetiredResponder,
 }
 
-pub(crate) struct ClusterWorkerService {
+pub(crate) struct CoordinatorNodeManager {
     state: Mutex<TopologyState>,
     node_version: NodeVersion,
     deployment_id: String,
@@ -433,14 +433,14 @@ pub(crate) struct ClusterWorkerService {
     memory_changes: watch::Sender<()>,
 }
 
-impl ClusterWorkerService {
+impl CoordinatorNodeManager {
     pub(crate) async fn open(
         config: ClusterWorkerOpenConfig,
         runtime: Handle,
         data_runtime: CoordinatorDataRuntime,
     ) -> Result<Arc<Self>, String> {
         if config.role() == ClusterRole::Worker {
-            return Err("role=worker must not open ClusterWorkerService".to_string());
+            return Err("role=worker must not open CoordinatorNodeManager".to_string());
         }
         let deployment_id = data_runtime
             .native_trust()
@@ -944,7 +944,7 @@ impl ClusterWorkerService {
             );
         }
         let expires_at = row.expires_at();
-        let process = row.process.get_or_insert_with(|| BackendFacts {
+        let process = row.process.get_or_insert_with(|| WorkerRegistrationFacts {
             memory_joined: None,
             descriptor,
             catalog_manifest: None,
@@ -1146,7 +1146,7 @@ impl ClusterWorkerService {
                     identity_verified: process.is_some_and(|facts| facts.exact_identity_verified),
                     reported_state: process.map(|facts| format!("{:?}", facts.reported_state)),
                     endpoint_owned: process.is_some_and(|facts| facts.endpoint_owned),
-                    eligible: process.is_some_and(BackendFacts::eligible),
+                    eligible: process.is_some_and(WorkerRegistrationFacts::eligible),
                     scheduled_fragments: process.map_or(0, |facts| facts.scheduled_fragments),
                     last_heartbeat_ms: row.heartbeat_ms,
                     last_heartbeat_result: row.heartbeat_result,
@@ -1190,7 +1190,7 @@ impl ClusterWorkerService {
     }
 }
 
-impl WorkerClusterSnapshotReader for ClusterWorkerService {
+impl WorkerClusterSnapshotReader for CoordinatorNodeManager {
     fn backend_cluster_snapshot(&self) -> WorkerClusterSnapshot {
         self.with_current_state(|state, _| {
             WorkerClusterSnapshot::new(
@@ -1219,7 +1219,7 @@ impl WorkerClusterSnapshotReader for ClusterWorkerService {
     }
 }
 
-impl WorkerTopologyPort for ClusterWorkerService {
+impl WorkerTopologyPort for CoordinatorNodeManager {
     fn snapshot(&self) -> Result<WorkerTopologySnapshot, WorkerTopologyError> {
         self.snapshot_inner()
     }
@@ -1252,9 +1252,9 @@ impl WorkerTopologyPort for ClusterWorkerService {
                     revision: expected.revision(),
                 }
             })?;
-            let Some(current_target) = current.target(expected_target.backend_idx()) else {
+            let Some(current_target) = current.target(expected_target.worker_index()) else {
                 return Err(WorkerTopologyValidationError::TargetMissing {
-                    backend_idx: expected_target.backend_idx(),
+                    worker_index: expected_target.worker_index(),
                     captured_generation: expected_process_id,
                     captured_revision: expected.revision(),
                     current_revision: current.revision(),
@@ -1267,7 +1267,7 @@ impl WorkerTopologyPort for ClusterWorkerService {
             })?;
             if current_process_id != expected_process_id {
                 return Err(WorkerTopologyValidationError::GenerationChanged {
-                    backend_idx: expected_target.backend_idx(),
+                    worker_index: expected_target.worker_index(),
                     captured_generation: expected_process_id,
                     current_generation: current_process_id,
                     captured_revision: expected.revision(),
@@ -1288,7 +1288,7 @@ impl WorkerTopologyPort for ClusterWorkerService {
         )
     }
 
-    fn record_successful_stage(&self, backend_idx: usize, fragment_count: usize) {
+    fn record_successful_stage(&self, worker_index: usize, fragment_count: usize) {
         self.with_current_state(|state, _| {
             let endpoint = state
                 .endpoint_owners
@@ -1298,9 +1298,9 @@ impl WorkerTopologyPort for ClusterWorkerService {
                         .registrations
                         .get(*endpoint)
                         .and_then(|row| row.process.as_ref())
-                        .is_some_and(BackendFacts::eligible)
+                        .is_some_and(WorkerRegistrationFacts::eligible)
                 })
-                .nth(backend_idx)
+                .nth(worker_index)
                 .cloned();
             if let Some(process) = endpoint.and_then(|endpoint| {
                 state
@@ -1313,7 +1313,7 @@ impl WorkerTopologyPort for ClusterWorkerService {
                     .saturating_add(fragment_count as u64);
             }
         });
-        crate::topology_metrics::record_successful_stage(backend_idx, fragment_count);
+        crate::topology_metrics::record_successful_stage(worker_index, fragment_count);
     }
 }
 
@@ -1326,7 +1326,7 @@ impl WorkerProcessObservationBinding for UnobservableBinding {
     }
 }
 
-impl WorkerProcessObservationPort for ClusterWorkerService {
+impl WorkerProcessObservationPort for CoordinatorNodeManager {
     fn subscribe_process_changes(&self) -> watch::Receiver<u64> {
         self.process_epoch.subscribe()
     }
@@ -1462,7 +1462,7 @@ fn row_diagnostics(
 fn update_endpoint_owner(
     owners: &mut BTreeMap<RuntimeEndpoint, RpcEndpoint>,
     control: &RpcEndpoint,
-    process: &mut BackendFacts,
+    process: &mut WorkerRegistrationFacts,
 ) {
     if process.can_own_endpoint() {
         let owner = owners
@@ -1477,7 +1477,7 @@ fn update_endpoint_owner(
 fn release_endpoint(
     owners: &mut BTreeMap<RuntimeEndpoint, RpcEndpoint>,
     control: &RpcEndpoint,
-    process: &mut BackendFacts,
+    process: &mut WorkerRegistrationFacts,
 ) {
     let endpoint = process.descriptor.endpoint();
     if owners.get(endpoint) == Some(control) {

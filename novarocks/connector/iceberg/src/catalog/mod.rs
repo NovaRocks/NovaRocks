@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The provider-private Iceberg catalog owner.
+//! The connector-private Iceberg catalog owner.
 //!
 //! Design: ADR-0118 (docs/adr/ADR-0118-iceberg-provider-private-catalog-owner.md)
 //!
@@ -45,7 +45,7 @@
 //! There is no `rename_table` or `rename_view`: the neutral
 //! `ConnectorCatalogMutationOperation` has no rename operation, so such methods
 //! would be surface no caller reaches and no test can exercise. The trait
-//! covers the operations the provider actually performs, and grows only when a
+//! covers the operations the connector actually performs, and grows only when a
 //! real caller appears.
 //!
 //! There is no `register_table`: every supported write protocol already
@@ -92,6 +92,28 @@ pub(crate) enum SnapshotLoading {
     Refs,
 }
 
+/// Carries provenance until the caller knows whether this is a column
+/// listing. Only the owner of the target operation can mark its failure.
+#[derive(Debug)]
+pub(crate) enum TableLoadError {
+    Target(ConnectorError),
+    Other(ConnectorError),
+}
+
+impl From<ConnectorError> for TableLoadError {
+    fn from(error: ConnectorError) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<TableLoadError> for ConnectorError {
+    fn from(error: TableLoadError) -> Self {
+        match error {
+            TableLoadError::Target(original) | TableLoadError::Other(original) => original,
+        }
+    }
+}
+
 /// A namespace this catalog can be asked about.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct CatalogNamespaceName {
@@ -129,7 +151,7 @@ pub(crate) struct CatalogTableName {
     exact_discovery: bool,
 }
 
-/// One provider-owned catalog page. The continuation remains opaque outside
+/// One connector-owned catalog page. The continuation remains opaque outside
 /// the REST implementation and is never synthesized from table names.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CatalogTablePage {
@@ -279,12 +301,12 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     #[cfg(not(test))]
     fn bind_publication_generation(
         &self,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     ) -> Result<(), ConnectorError>;
     #[cfg(test)]
     fn bind_publication_generation(
         &self,
-        _generation: novarocks_connector_types::ProviderBindingEpoch,
+        _generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     ) -> Result<(), ConnectorError> {
         Ok(())
     }
@@ -316,7 +338,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         operation: admission::CatalogOperation,
         staged_expectation: Option<StagedPublicationExpectation>,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> publication_send::PreparationResult<publication_send::PreparedPublication>;
 
@@ -382,7 +404,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         &self,
         _request: catalog_request::FrozenCatalogPublication,
         _descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        _generation: novarocks_connector_types::ProviderBindingEpoch,
+        _generation: novarocks_connector_types::LocalConnectorBindingEpoch,
         _preparation: novarocks_connector_api::connector::ConnectorRequestContext,
         _document: catalog_request::CatalogResponseDocument,
         _read_binding: crate::access_binding::IcebergReadBinding,
@@ -413,7 +435,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         _operation: admission::CatalogOperation,
         _staged_expectation: Option<StagedPublicationExpectation>,
         _descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        _generation: novarocks_connector_types::ProviderBindingEpoch,
+        _generation: novarocks_connector_types::LocalConnectorBindingEpoch,
         _preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> publication_send::PreparationResult<publication_send::PreparedPublication> {
         Err(publication_send::PreparationFailure(
@@ -432,7 +454,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         operation: admission::CatalogOperation,
         staged_expectation: Option<StagedPublicationExpectation>,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> publication_send::PreparationResult<publication_send::PreparedPublication> {
         self.prepare_frozen_publication(
@@ -446,7 +468,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         .await
     }
 
-    /// The provider-private REST client that may refresh an already-admitted
+    /// The connector-private REST client that may refresh an already-admitted
     /// vended credential scope. Only the REST implementation owns such a
     /// capability; callers never downcast or construct a second catalog.
     fn vended_credential_refresh_catalog(
@@ -551,6 +573,19 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         _snapshots: SnapshotLoading,
     ) -> Result<crate::loaded_table::IcebergLoadedTable, ConnectorError> {
         self.load_table_for_read(table, binding).await
+    }
+
+    /// Preserve the distinction between an upstream table failure and
+    /// the surrounding admission, authorization and credential operations.
+    async fn observe_table_for_read(
+        &self,
+        table: CatalogTableName,
+        binding: crate::access_binding::IcebergReadBinding,
+        snapshots: SnapshotLoading,
+    ) -> Result<crate::loaded_table::IcebergLoadedTable, TableLoadError> {
+        self.load_table_for_read_with_snapshots(table, binding, snapshots)
+            .await
+            .map_err(Into::into)
     }
 
     /// Load one table for an admitted read without retaining that read's
@@ -700,7 +735,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     async fn list_views_with_metadata_cpu(
         &self,
         _source: Arc<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>,
-        _cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        _cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     ) -> Result<Vec<novarocks_connector_types::ConnectorViewIdentity>, ConnectorError> {
         Err(views_unsupported("list_views"))
     }

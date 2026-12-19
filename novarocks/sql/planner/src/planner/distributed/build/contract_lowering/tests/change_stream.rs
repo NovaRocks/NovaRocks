@@ -545,7 +545,7 @@ fn change_stream_lowers_router_routes_to_exact_writers_and_one_finish() {
         {
             let singleton = first_route_singleton
                 && matches!(edge.role,
-            novarocks_physical_plan::OutputRole::ProviderRoute { target } if target.get() == 0);
+            novarocks_physical_plan::OutputRole::ConnectorRoute { target } if target.get() == 0);
             if singleton {
                 assert_eq!(edge.partitioning.source, Distribution::Singleton);
                 assert_eq!(edge.partitioning.destination, Distribution::Singleton);
@@ -560,7 +560,7 @@ fn change_stream_lowers_router_routes_to_exact_writers_and_one_finish() {
                 ));
             }
             let data = matches!(edge.role,
-                novarocks_physical_plan::OutputRole::ProviderRoute { target } if target.get() == 0);
+                novarocks_physical_plan::OutputRole::ConnectorRoute { target } if target.get() == 0);
             assert_eq!(
                 edge.partitioning.routing_only.len(),
                 usize::from(data && !singleton)
@@ -628,8 +628,8 @@ fn change_stream_lowers_router_routes_to_exact_writers_and_one_finish() {
         .join("\n");
         for expected in [
             "ROLE: summary(write-counts: inserted, replaced, deleted)",
-            "ROLE: provider-route(target=0)",
-            "ROLE: provider-route(target=1)",
+            "ROLE: connector-route(target=0)",
+            "ROLE: connector-route(target=1)",
             "ROLE: writer-results(physical-received-rows, commit-fragments)",
             "count mode: logical-changes",
             "STAGE PLACEMENT: spread(max-instances=eligible-backends)",

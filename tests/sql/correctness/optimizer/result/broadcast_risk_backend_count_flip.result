@@ -32,8 +32,8 @@ PLAN FRAGMENT 1
   4:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible stats={rows=450000}
     5:SCAN ${case_db}.probe_flip (alias=p) stats={rows=4500000}
          TABLE: ${case_db}.probe_flip
-         provider-filter scan=pr0 disposition=pruning-only
-           provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+         connector-filter scan=cr0 disposition=pruning-only
+           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
          columns: k, pad1, pad2
          min-max stats
          predicates: p.k IS NOT NULL
@@ -48,8 +48,8 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 7:SCAN ${case_db}.build_flip (alias=b) stats={rows=450000}
      TABLE: ${case_db}.build_flip
-     provider-filter scan=pr1 disposition=pruning-only
-       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     connector-filter scan=cr1 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k
      min-max stats
      predicates: b.k IS NOT NULL
@@ -98,8 +98,8 @@ PLAN FRAGMENT 2
     PARTITION: HASH_PARTITIONED (p.k)
 7:SCAN ${case_db}.probe_flip (alias=p) stats={rows=4500000}
      TABLE: ${case_db}.probe_flip
-     provider-filter scan=pr0 disposition=pruning-only
-       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     connector-filter scan=cr0 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k, pad1, pad2
      min-max stats
      predicates: p.k IS NOT NULL
@@ -113,8 +113,8 @@ PLAN FRAGMENT 3
     PARTITION: HASH_PARTITIONED (b.k)
 8:SCAN ${case_db}.build_flip (alias=b) stats={rows=450000}
      TABLE: ${case_db}.build_flip
-     provider-filter scan=pr1 disposition=pruning-only
-       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     connector-filter scan=cr1 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k
      min-max stats
      predicates: b.k IS NOT NULL

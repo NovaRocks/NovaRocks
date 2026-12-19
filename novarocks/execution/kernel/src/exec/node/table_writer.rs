@@ -17,8 +17,8 @@
 
 //! Runtime binding and value obligations of a compiled TableWriter.
 //!
-//! `TableWriter` is an ordinary unary processor *with output*, not a terminal
-//! sink. Every pipeline driver opens, owns, appends to, and finishes or aborts
+//! `TableWriter` is an ordinary unary operator *with output*, not a terminal
+//! sink. Every driver opens, owns, appends to, and finishes or aborts
 //! its own [`ConnectorBatchWriter`]. Nothing about the writer is shared between
 //! drivers, so this node carries no driver count, no writer mutex, and no
 //! "last driver finishes" protocol: only an immutable logical recipe plus the
@@ -955,7 +955,7 @@ mod required_value_source_properties {
     }
 }
 
-/// Provider and attempt capabilities moved out of the transient decoder node.
+/// Connector and attempt capabilities moved out of the transient decoder node.
 /// A pure local program never owns any of these values.
 pub struct TableWriterRuntimeBinding {
     pub(crate) resources: Option<ConnectorExecutionResources>,
@@ -1197,7 +1197,7 @@ mod runtime_projection_tests {
             ValueLogicalType::Json,
         )
         .unwrap();
-        let provider_schema = Arc::new(Schema::new(vec![Field::new(
+        let connector_schema = Arc::new(Schema::new(vec![Field::new(
             "document",
             DataType::LargeBinary,
             false,
@@ -1205,7 +1205,7 @@ mod runtime_projection_tests {
         let (frozen, projection, input_layout) =
             crate::exec::operators::table_writer::tests::compiled_projection(
                 ty.clone(),
-                provider_schema,
+                connector_schema,
                 errors.clone(),
             );
         let mut runtime = projection.create();
@@ -1278,7 +1278,7 @@ mod runtime_projection_tests {
         let first = Arc::new(RuntimeErrorState::default());
         let sibling = Arc::new(RuntimeErrorState::default());
         let ty = FunctionValueType::new(DataType::Boolean, false);
-        let provider_schema = Arc::new(Schema::new(vec![Field::new(
+        let connector_schema = Arc::new(Schema::new(vec![Field::new(
             "value",
             DataType::Boolean,
             false,
@@ -1286,13 +1286,13 @@ mod runtime_projection_tests {
         let (_frozen, projection, input_layout) =
             crate::exec::operators::table_writer::tests::compiled_projection(
                 ty.clone(),
-                provider_schema.clone(),
+                connector_schema.clone(),
                 first.clone(),
             );
         let (_sibling_frozen, sibling_projection, _) =
             crate::exec::operators::table_writer::tests::compiled_projection(
                 ty.clone(),
-                provider_schema,
+                connector_schema,
                 sibling,
             );
         let tracker =

@@ -101,7 +101,7 @@ enum Binding {
 
 #[derive(Clone, Copy)]
 enum Check {
-    ProviderPreflight,
+    ConnectorPreflight,
     CatalogType,
     StorageProtocol,
     Boolean,
@@ -170,7 +170,7 @@ impl Rule {
             binding: Binding::Core,
             inactive_selector: None,
             inactive_rejection: Rejection::InactiveProfile,
-            check: Check::ProviderPreflight,
+            check: Check::ConnectorPreflight,
             canonicalization: Canonicalization::Unchanged,
             digest_default: DigestDefault::None,
         }
@@ -275,7 +275,7 @@ macro_rules! rules {
 
 const RULES: &[Rule] = rules! {
     CONNECTOR_NAME, ALL, Policy::Required, Required, Role(Both),
-        "Literal Iceberg provider name";
+        "Literal Iceberg connector name";
     CATALOG_TYPE, ALL, Supported(Enum(ALL)), Required, Role(Both),
         "Explicit writable REST or read-only Hive Metastore catalog"
         => check(Check::CatalogType, Canonicalization::CatalogType);
@@ -491,7 +491,7 @@ pub enum Rejection {
 impl fmt::Display for Rejection {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::Undeclared => "is not declared by the Iceberg provider",
+            Self::Undeclared => "is not declared by the Iceberg connector",
             Self::InactiveProfile => "is not applicable to the selected Iceberg profile",
             Self::RequiresHive => "requires HIVE_METASTORE",
             Self::RequiresTrinoCatalogType => CATALOG_TYPE_GUIDANCE,
@@ -545,7 +545,7 @@ fn boolean(value: &str) -> Result<bool, Rejection> {
     parse_boolean(value).map_err(|_| Rejection::InvalidBoolean)
 }
 
-/// Check restrictions needed while binding the role's profile. The Provider's
+/// Check restrictions needed while binding the role's profile. The Connector's
 /// existing deployment preflight still validates the resulting typed inputs.
 pub fn validate(key: &str, value: &str, profile: Profile) -> Result<(), Rejection> {
     let row = rule(key).ok_or(Rejection::Undeclared)?;
@@ -553,7 +553,7 @@ pub fn validate(key: &str, value: &str, profile: Profile) -> Result<(), Rejectio
         return Err(rejection);
     }
     match row.check {
-        Check::ProviderPreflight => Ok(()),
+        Check::ConnectorPreflight => Ok(()),
         Check::CatalogType => catalog_kind(Some(value)).map(|_| ()),
         Check::StorageProtocol => storage_protocol(value).map(|_| ()),
         Check::Boolean => boolean(value).map(|_| ()),

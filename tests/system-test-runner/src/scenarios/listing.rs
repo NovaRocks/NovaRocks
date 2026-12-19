@@ -41,7 +41,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 // All four listing fixtures install a scan-eligible REST catalog. Authorize the
-// barrier on their single coordinator launch before any provider traffic.
+// barrier on their single coordinator launch before any connector traffic.
 pub(super) fn listing_plan(
     root: &Path,
     token: &str,
@@ -263,7 +263,7 @@ impl CatalogListing {
                 let audit = fixture.snapshot()?;
                 ensure!(audit.peak_listing_requests <= 8, "catalog generation exceeded eight active listing requests");
                 ensure!(audit.table_pages == (clients * NAMESPACES * 2) as u64, "information_schema skipped or duplicated table pages");
-                Ok(json!({"clients":clients,"provider":audit}))
+                Ok(json!({"clients":clients,"connector":audit}))
             })?);
         }
         fixture.set_mode(ListingMode::Normal)?;
@@ -277,7 +277,7 @@ impl CatalogListing {
                     && views[MEMBERS - 1] == "cl_view_000511",
                 "incomplete view-row output"
             );
-            Ok(json!({"rows":views.len(),"provider":fixture.snapshot()?}))
+            Ok(json!({"rows":views.len(),"connector":fixture.snapshot()?}))
         })?);
         for (phase, mode, table_pages, view_loads) in [
             ("drop-refusal", ListingMode::TokenCycle, 0, 0),
@@ -314,9 +314,9 @@ impl CatalogListing {
                 );
                 ensure!(
                     audit.destructive_mutations == 0 && audit.table_commits == 0,
-                    "DROP mutated provider state before complete discovery: {audit:?}"
+                    "DROP mutated connector state before complete discovery: {audit:?}"
                 );
-                Ok(json!({"mode":format!("{mode:?}"),"error":diagnostic,"provider":audit}))
+                Ok(json!({"mode":format!("{mode:?}"),"error":diagnostic,"connector":audit}))
             })?);
         }
         fixture.set_mode(ListingMode::PagedOverflow)?;
@@ -328,7 +328,7 @@ impl CatalogListing {
                     .and_then(listing_views)?;
                 require_numbered_view_names(&views, 65537)?;
                 let audit = views_only_listing_audit(fixture, 257)?;
-                Ok(json!({"rows":views.len(),"provider":audit}))
+                Ok(json!({"rows":views.len(),"connector":audit}))
             },
         )?);
         fixture.set_mode(ListingMode::NameOverflow)?;
@@ -351,7 +351,7 @@ impl CatalogListing {
                     views.len()
                 );
                 let audit = views_only_listing_audit(fixture, 2)?;
-                Ok(json!({"rows":views.len(),"name_bytes":name_bytes,"provider":audit}))
+                Ok(json!({"rows":views.len(),"name_bytes":name_bytes,"connector":audit}))
             },
         )?);
         fixture.set_mode(ListingMode::ExactEntries)?;
@@ -360,7 +360,7 @@ impl CatalogListing {
                 .and_then(listing_views)?;
             require_numbered_view_names(&views, 65536)?;
             let audit = views_only_listing_audit(fixture, 256)?;
-            Ok(json!({"rows":views.len(),"provider":audit}))
+            Ok(json!({"rows":views.len(),"connector":audit}))
         })?);
         fixture.set_mode(ListingMode::Normal)?;
         phases.push(record_listing_phase(context, "drop-success", || {
@@ -381,7 +381,7 @@ impl CatalogListing {
                 audit.destructive_mutations == (MEMBERS * 2 + 1) as u64,
                 "DROP omitted table, view or namespace mutations"
             );
-            Ok(json!({"provider":audit}))
+            Ok(json!({"connector":audit}))
         })?);
         await_resource_convergence(context, &baseline, "listing SQL")?;
         std::fs::write(
@@ -389,7 +389,7 @@ impl CatalogListing {
                 .scenario_root()
                 .join("listing-functional-evidence.json"),
             serde_json::to_vec_pretty(&json!({
-                "input_freeze":"docs/testing/mem-1-m07/inputs/cl-listing-freeze-v2.json",
+                "input_freeze":"tests/system-test-runner/fixtures/mem-1-m07/inputs/cl-listing-freeze-v2.json",
                 "catalog_attachment_oracle":"foreground attachment with the first MV index scan held performs zero listings and metadata loads",
                 "fixture":"controlled standard REST protocol; no row data",
                 "scope":"functional listing, pagination, complete refusal and mutation evidence; no allocator measurement or capacity proof",
@@ -400,7 +400,7 @@ impl CatalogListing {
     }
 }
 
-// These phases expose a views-only provider inventory. Request only names so
+// These phases expose a views-only connector inventory. Request only names so
 // the former listing quotas are exercised without loading view definitions.
 const VIEWS_ONLY_LISTING_SQL: &str = "SELECT table_name FROM information_schema.tables WHERE table_schema='cl_ns_0000' ORDER BY table_name";
 
@@ -449,7 +449,7 @@ fn observe_listing_catalog_attachment(
             audit.peak_listing_requests == 0 && audit.table_loads == 0 && audit.view_loads == 0,
             "catalog attachment enumerated or loaded metadata: {audit:?}"
         );
-        Ok(json!({"catalog":catalog,"provider":audit}))
+        Ok(json!({"catalog":catalog,"connector":audit}))
     })
 }
 
@@ -471,7 +471,7 @@ fn observe_empty_listing_catalog(
                 && audit.emitted_entries == 0,
             "controlled catalog binding must finish one empty namespace page: {audit:?}"
         );
-        Ok(json!({"provider":audit}))
+        Ok(json!({"connector":audit}))
     })?;
     Ok(())
 }
@@ -788,7 +788,7 @@ impl ObjectStoreListingBoundary {
                         == Some(1),
                     "listing refusal left the connection unusable"
                 );
-                Ok(json!({"response_bytes":bytes,"error":diagnostic,"provider":audit}))
+                Ok(json!({"response_bytes":bytes,"error":diagnostic,"connector":audit}))
             })?;
         }
         await_resource_convergence(context, &baseline, "OpenDAL listing boundary")?;
@@ -902,10 +902,10 @@ impl CatalogListingCancellation {
                 one == Some(1),
                 "deadline left the statement generation unusable"
             );
-            Ok(json!({"error":error.to_string(),"provider":fixture.snapshot()?}))
+            Ok(json!({"error":error.to_string(),"connector":fixture.snapshot()?}))
         })?;
         // The remote HTTP handler can outlive its cancelled client future.
-        // Drain that fixture handler before resetting provider observations.
+        // Drain that fixture handler before resetting connector observations.
         await_fixture(fixture, timeout, |audit| audit.active_listing_requests == 0)?;
         fixture.set_mode(ListingMode::Delayed)?;
         let mut victim = SqlSession::new(&user, port, deadline)?;
@@ -973,7 +973,7 @@ impl CatalogListingCancellation {
                 listing_integer(&listing_sql(&mut victim, "SELECT 1", deadline)?)? == 1,
                 "cancelled listing left the statement generation unusable"
             );
-            Ok(json!({"error":error.to_string(),"provider":fixture.snapshot()?}))
+            Ok(json!({"error":error.to_string(),"connector":fixture.snapshot()?}))
         })?;
         await_fixture(fixture, timeout, |audit| audit.active_listing_requests == 0)?;
         fixture.set_mode(ListingMode::Delayed)?;
@@ -1034,8 +1034,8 @@ impl CatalogListingCancellation {
             let first_failure = std::sync::OnceLock::new();
             let record_first_failure = |actor_id, trigger| {
                 first_failure.get_or_init(|| {
-                    let provider = fixture.snapshot();
-                    if let Err(error) = &provider {
+                    let connector = fixture.snapshot();
+                    if let Err(error) = &connector {
                         eprintln!("listing reuse first-error fixture snapshot failed: {error:#}");
                     }
                     json!({
@@ -1043,8 +1043,8 @@ impl CatalogListingCancellation {
                         "trigger": trigger,
                         "elapsed_millis": started.elapsed().as_millis(),
                         "observation": "instantaneous; other actors may still be active",
-                        "provider": provider.as_ref().ok(),
-                        "snapshot_error": provider.as_ref().err().map(|error| format!("{error:#}")),
+                        "connector": connector.as_ref().ok(),
+                        "snapshot_error": connector.as_ref().err().map(|error| format!("{error:#}")),
                     })
                 });
             };
@@ -1159,8 +1159,8 @@ impl CatalogListingCancellation {
                 "actors": observations,
                 "first_failure_observation": first_failure.get(),
                 "post_join_observation": {
-                    "observation": "all eight actor threads actually joined; provider work may still be active",
-                    "provider": post_join.as_ref().ok(),
+                    "observation": "all eight actor threads actually joined; connector work may still be active",
+                    "connector": post_join.as_ref().ok(),
                     "snapshot_error": post_join.as_ref().err().map(|error| format!("{error:#}")),
                 },
                 "primary_error_order": "first error in original actor join order; all errors retained above",
@@ -1190,7 +1190,7 @@ impl CatalogListingCancellation {
                 "all eight listing positions were not reused: {audit:?}"
             );
             written.context("persist listing reuse diagnostic artifact")?;
-            Ok(json!({"clients":8,"provider":audit}))
+            Ok(json!({"clients":8,"connector":audit}))
         })?;
         await_resource_convergence(context, &baseline, "listing cancellation")?;
         Ok(())

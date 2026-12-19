@@ -17,14 +17,14 @@
 
 //! Fragment wrapper for occurrence declarations authored by the Expression testkit.
 use super::{FixtureControl, options, package_admission};
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression::testkit::ClaimAuthor as Author;
 use novarocks_expression::testkit::{
     add_call, declare_call_controls, finish_unit, register_call_requests,
 };
 use novarocks_expression_types::ExprId;
 use novarocks_functions::{FunctionArgument, PureEngineFunctionCatalog};
-use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
+use novarocks_local_compiler::{compile_fragment, validate_fragment_connectors};
 use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentPackage, FragmentPackageInput, FragmentSink,
@@ -162,12 +162,12 @@ pub(crate) fn compile_checked_fragment_with_parameters(
         )
         .unwrap(),
     );
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     Arc::new(
         compile_fragment(
-            validate_fragment_providers(package, &providers, &FixtureControl).unwrap(),
+            validate_fragment_connectors(package, &connectors, &FixtureControl).unwrap(),
             functions,
             options(1),
             &FixtureControl,

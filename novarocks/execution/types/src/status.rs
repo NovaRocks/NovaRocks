@@ -188,7 +188,7 @@ impl SafeDetail {
     }
 
     /// Formats directly into the diagnostic bound, without first allocating
-    /// an unbounded rendering of a provider error or panic payload.
+    /// an unbounded rendering of a connector error or panic payload.
     pub fn truncating_display(value: impl fmt::Display) -> Self {
         Self(novarocks_failure_types::BoundedDetail::truncating_display(value).into_string())
     }
@@ -377,7 +377,7 @@ impl fmt::Display for CancelReason {
 pub enum AbortCause {
     /// The client or the query itself failed, including an explicit kill.
     QueryFailed,
-    /// The participation lost contact with its coordinator.
+    /// The node execution lost contact with its coordinator.
     Abandoned,
     /// Another task of the same query failed.
     PeerTaskFailed,
@@ -1048,7 +1048,7 @@ pub const OPERATOR_COUNTER_BUDGET: usize = 64;
 
 /// Bounded operator statistics of one final task info entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OperatorStatistics {
+pub struct OperatorStats {
     plan_node_id: i32,
     operator: SafeDetail,
     input_rows: Option<u64>,
@@ -1072,7 +1072,7 @@ pub struct OperatorStatistics {
     counters_truncated: bool,
 }
 
-impl OperatorStatistics {
+impl OperatorStats {
     pub const fn new(plan_node_id: i32, operator: SafeDetail) -> Self {
         Self {
             plan_node_id,
@@ -1209,26 +1209,26 @@ impl std::error::Error for FinalTaskInfoError {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FinalTaskInfo {
     key: FinalTaskInfoKey,
-    operator_statistics: Vec<OperatorStatistics>,
-    operator_statistics_truncated: bool,
+    operator_stats: Vec<OperatorStats>,
+    operator_stats_truncated: bool,
 }
 
 impl FinalTaskInfo {
     pub fn try_new(
         key: FinalTaskInfoKey,
-        operator_statistics: Vec<OperatorStatistics>,
-        operator_statistics_truncated: bool,
+        operator_stats: Vec<OperatorStats>,
+        operator_stats_truncated: bool,
     ) -> Result<Self, FinalTaskInfoError> {
-        if operator_statistics.len() > FINAL_TASK_INFO_MAX_OPERATORS {
+        if operator_stats.len() > FINAL_TASK_INFO_MAX_OPERATORS {
             return Err(FinalTaskInfoError::OperatorBudgetExceeded {
                 limit: FINAL_TASK_INFO_MAX_OPERATORS,
-                actual: operator_statistics.len(),
+                actual: operator_stats.len(),
             });
         }
         Ok(Self {
             key,
-            operator_statistics,
-            operator_statistics_truncated,
+            operator_stats,
+            operator_stats_truncated,
         })
     }
 
@@ -1236,25 +1236,24 @@ impl FinalTaskInfo {
         self.key
     }
 
-    pub fn operator_statistics(&self) -> &[OperatorStatistics] {
-        &self.operator_statistics
+    pub fn operator_stats(&self) -> &[OperatorStats] {
+        &self.operator_stats
     }
 
     /// Whether operator statistics were dropped to stay inside the bound.
     ///
     /// Truncation is reported explicitly rather than silently, so a missing
     /// operator is never mistaken for an operator that did no work.
-    pub const fn operator_statistics_truncated(&self) -> bool {
-        self.operator_statistics_truncated
+    pub const fn operator_stats_truncated(&self) -> bool {
+        self.operator_stats_truncated
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStatistics, SAFE_DETAIL_MAX_BYTES,
-        SafeDetail, SafeFieldPath, TaskOutputFacts, TaskState, TaskStatus, TaskStatusError,
-        TaskStatusVersion,
+        OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStats, SAFE_DETAIL_MAX_BYTES, SafeDetail,
+        SafeFieldPath, TaskOutputFacts, TaskState, TaskStatus, TaskStatusError, TaskStatusVersion,
     };
     use crate::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use crate::{
@@ -1412,7 +1411,7 @@ mod tests {
             );
             assert!(counters.capacity() > OPERATOR_COUNTER_BUDGET);
 
-            let statistics = OperatorStatistics::new(7, SafeDetail::new("scan").unwrap())
+            let statistics = OperatorStats::new(7, SafeDetail::new("scan").unwrap())
                 .with_peak_memory_bytes(u64::MAX)
                 .with_counters(counters);
             assert_eq!(statistics.peak_memory_bytes(), Some(u64::MAX));

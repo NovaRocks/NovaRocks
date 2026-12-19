@@ -255,7 +255,7 @@ fn tiny_small_remain_top_level_and_document_limits_are_resource_errors() {
 #[test]
 fn planning_semantic_kind_follows_external_rename_by_source_id() {
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableColumnSemanticKind};
+    use novarocks_connector_types::{CatalogName, ConnectorTableColumnSemanticKind};
     let mut raw = serde_json::to_value(metadata()).unwrap();
     raw["schemas"][0]["fields"][0]["name"] = serde_json::json!("renamed_hll");
     raw["schemas"][0]["fields"][1]["name"] = serde_json::json!("renamed_bitmap");
@@ -275,7 +275,7 @@ fn planning_semantic_kind_follows_external_rename_by_source_id() {
     )
     .unwrap();
     let namespace = Arc::from("db");
-    let instance = ConnectorInstanceId::parse("ice").unwrap();
+    let selected_catalog_name = CatalogName::parse("ice").unwrap();
     let facts = crate::planning_facts::table_planning_facts(
         crate::planning_facts::IcebergTablePlanningFactsInput {
             schema: &schema,
@@ -284,7 +284,7 @@ fn planning_semantic_kind_follows_external_rename_by_source_id() {
             nominal_declarations: &document.nominals,
             table_metadata: Some(&metadata),
             namespace: &namespace,
-            instance_id: &instance,
+            catalog_name: &selected_catalog_name,
             context: &context,
         },
     )

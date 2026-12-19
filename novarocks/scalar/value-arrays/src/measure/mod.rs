@@ -110,7 +110,7 @@ impl<'a> OutputColumn<'a> {
         self.constant
     }
 
-    /// The provider's binding has verified the selected Fixed storage
+    /// The connector's binding has verified the selected Fixed storage
     /// occurrences and has authored Binary at the corresponding output leaves.
     pub const fn with_fixed_binary_projection(mut self) -> Self {
         self.project_fixed_binary = true;

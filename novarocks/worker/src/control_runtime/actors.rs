@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A participation step has one protocol decision and one atomic responsibility
+//! A node execution step has one protocol decision and one atomic responsibility
 //! handoff. Host jobs, rich sources and reply channels stay outside this actor.
 
 use crate::control_admission::{AdmissionStorage, ScopeAdmissionPort};
@@ -30,11 +30,11 @@ use novarocks_control_runtime_core::{
     identity::{ActionId, Generation, InputId, ScopeId, ScopedWorkRef, Tick},
     mailbox::InputEnvelope,
 };
-use novarocks_execution_types::{ParticipationState, TaskIdentity};
+use novarocks_execution_types::{NodeExecutionState, TaskIdentity};
 use novarocks_worker_decisions::creation::RequestReplyTag;
 use novarocks_worker_decisions::{
-    participation::{
-        ParticipationCore, ParticipationEffect, ParticipationInput, ParticipationRequestSettlement,
+    node_execution::{
+        NodeExecutionCore, NodeExecutionEffect, NodeExecutionInput, NodeExecutionRequestSettlement,
     },
     retention::MonotonicInstant,
 };
@@ -69,11 +69,11 @@ impl<R> std::ops::Deref for BoundReply<R> {
 }
 
 #[derive(Debug)]
-pub(crate) enum ParticipationMessage {
+pub(crate) enum NodeExecutionMessage {
     Command {
         work: ScopedWorkRef,
         request: Option<RequestMetadata>,
-        command: ParticipationInput,
+        command: NodeExecutionInput,
     },
     /// A declared experimental action selects this same admitted R occurrence.
     /// It changes no pure protocol input and allocates no additional position.
@@ -81,7 +81,7 @@ pub(crate) enum ParticipationMessage {
     TestOwnerPanicOnRequest {
         work: ScopedWorkRef,
         request: RequestMetadata,
-        command: ParticipationInput,
+        command: NodeExecutionInput,
     },
     Timer,
 }
@@ -93,14 +93,14 @@ pub(crate) enum ParticipationMessage {
 #[derive(Clone, Debug)]
 pub(crate) enum WorkerAction {
     ControlRetention(super::node_metrics::ControlRetentionProjection),
-    Participation(ParticipationEffect),
+    NodeExecution(NodeExecutionEffect),
     Control {
         effect: novarocks_worker_decisions::control::ControlEffect,
-        /// Only actual Participation materialization has an original guard in this
+        /// Only actual NodeExecution materialization has an original guard in this
         /// batch. Ticket grants carry protocol metadata without a reservation.
         admitted: Option<novarocks_control_runtime_core::identity::ReservationId>,
     },
-    Reply(BoundReply<ParticipationRequestSettlement>),
+    Reply(BoundReply<NodeExecutionRequestSettlement>),
     ControlReply(BoundReply<novarocks_worker_decisions::control::ControlRequestSettlement>),
     ForwardAbort(RequestBinding),
     OwnerFailed {
@@ -109,8 +109,8 @@ pub(crate) enum WorkerAction {
     },
 }
 
-pub(crate) struct ParticipationActor {
-    core: ParticipationCore,
+pub(crate) struct NodeExecutionActor {
+    core: NodeExecutionCore,
     // The only live port is the explicitly allowed synchronous ledger port.
     // Its generation is the runtime failure fence, not the protocol close epoch.
     scope: ScopeHandle,
@@ -121,17 +121,17 @@ pub(crate) struct ParticipationActor {
     // Read-only origins only. Reply decisions/once cells remain in their
     // original pure Core/host owners; no credit is cloned by these proofs.
     request_authors: BTreeMap<InputId, InputAuthor>,
-    expired_before_retirement: Option<ParticipationEffect>,
+    expired_before_retirement: Option<NodeExecutionEffect>,
     pub(super) final_info_expiry: super::lifecycle_read::FinalInfoExpiry,
 }
-impl ParticipationActor {
+impl NodeExecutionActor {
     // The runtime schedules one atomic decision. Its actual member count
     // comes from the original decision and is not an admission limit.
     pub(crate) const BATCH_COST: usize = 1;
     pub(crate) const BATCH_SLOTS: usize = 1;
     pub(crate) const TURN_BUDGET: usize = 4 * (Self::BATCH_COST + 1);
     pub(crate) fn new(
-        core: ParticipationCore,
+        core: NodeExecutionCore,
         scope: ScopeHandle,
         storage: AdmissionStorage,
         timer_work: ScopedWorkRef,
@@ -140,14 +140,14 @@ impl ParticipationActor {
         assert_eq!(
             timer_work.scope,
             scope.id(),
-            "original Participation timer scope"
+            "original NodeExecution timer scope"
         );
         assert_eq!(
             lifetime_work.scope,
             scope.id(),
-            "original Participation lifetime scope"
+            "original NodeExecution lifetime scope"
         );
-        let runtime_generation = scope.gates().expect("live participation scope").generation;
+        let runtime_generation = scope.gates().expect("live node execution scope").generation;
         Self {
             core,
             scope,
@@ -161,26 +161,26 @@ impl ParticipationActor {
         }
     }
 }
-impl Actor for ParticipationActor {
-    type Input = ParticipationMessage;
+impl Actor for NodeExecutionActor {
+    type Input = NodeExecutionMessage;
     type Effect = WorkerAction;
     fn timer_input(_: Tick) -> Self::Input {
-        ParticipationMessage::Timer
+        NodeExecutionMessage::Timer
     }
     fn handle(
         &mut self,
         now: Tick,
         envelope: InputEnvelope,
-        message: ParticipationMessage,
+        message: NodeExecutionMessage,
         step: &mut ActorStep<'_, WorkerAction>,
     ) {
         let now = MonotonicInstant::from_origin(Duration::from_nanos(now.0));
-        let metadata_timer = step.is_retained() && matches!(&message, ParticipationMessage::Timer);
+        let metadata_timer = step.is_retained() && matches!(&message, NodeExecutionMessage::Timer);
         if metadata_timer {
             assert!(
                 matches!(
                     self.core.state(),
-                    ParticipationState::TerminalRetained | ParticipationState::Gone
+                    NodeExecutionState::TerminalRetained | NodeExecutionState::Gone
                 ),
                 "an original retained actor keeps only terminal protocol state"
             );
@@ -188,16 +188,16 @@ impl Actor for ParticipationActor {
         #[cfg(novarocks_dev_controls)]
         let panic_on_request = matches!(
             &message,
-            ParticipationMessage::TestOwnerPanicOnRequest { .. }
+            NodeExecutionMessage::TestOwnerPanicOnRequest { .. }
         );
         let (work, request, command) = match message {
-            ParticipationMessage::Command {
+            NodeExecutionMessage::Command {
                 work,
                 request,
                 command,
             } => (work, request, command),
             #[cfg(novarocks_dev_controls)]
-            ParticipationMessage::TestOwnerPanicOnRequest {
+            NodeExecutionMessage::TestOwnerPanicOnRequest {
                 work,
                 request,
                 command,
@@ -205,15 +205,15 @@ impl Actor for ParticipationActor {
                 assert!(
                     matches!(
                         &command,
-                        ParticipationInput::Request(
-                            novarocks_worker_decisions::participation::ParticipationCommand::Release | novarocks_worker_decisions::participation::ParticipationCommand::UpdateParticipation { .. }
+                        NodeExecutionInput::Request(
+                            novarocks_worker_decisions::node_execution::NodeExecutionCommand::Release | novarocks_worker_decisions::node_execution::NodeExecutionCommand::UpdateNodeExecution { .. }
                         )
                     ),
                     "the selected experimental turn retains its original operation"
                 );
                 (work, Some(request), command)
             }
-            ParticipationMessage::Timer => (self.timer_work, None, ParticipationInput::Tick),
+            NodeExecutionMessage::Timer => (self.timer_work, None, NodeExecutionInput::Tick),
         };
         let mut admission = ScopeAdmissionPort::new(
             self.scope.clone(),
@@ -225,13 +225,13 @@ impl Actor for ParticipationActor {
         // Keep failure diagnostics neutral and finite. The command may own
         // large domain inputs; never format its payload during unwinding.
         let (input_kind, input_task) = match &command {
-            ParticipationInput::RejectedCreationRetired { task, .. } => {
+            NodeExecutionInput::RejectedCreationRetired { task, .. } => {
                 ("RejectedCreationRetired", Some(*task))
             }
-            ParticipationInput::LoadedTask { task, .. } => ("LoadedTask", Some(*task)),
-            ParticipationInput::Loaded { task, .. } => ("Loaded", Some(*task)),
-            ParticipationInput::Request(_) => ("Request", None),
-            _ => ("OtherParticipationInput", None),
+            NodeExecutionInput::LoadedTask { task, .. } => ("LoadedTask", Some(*task)),
+            NodeExecutionInput::Loaded { task, .. } => ("Loaded", Some(*task)),
+            NodeExecutionInput::Request(_) => ("Request", None),
+            _ => ("OtherNodeExecutionInput", None),
         };
         let current_author = step.input_author().cloned();
         if let Some(proof) = &current_author {
@@ -257,9 +257,9 @@ impl Actor for ParticipationActor {
                     deadline: request.deadline,
                 };
                 match command {
-                    ParticipationInput::Request(command) => self.core.handle_request(now, original.decision_tag(), command, &mut admission),
-                    ParticipationInput::RootEndAcknowledged { task } => self.core.handle_root_end_acknowledged(now, original.decision_tag(), task, &mut admission),
-                    _ => panic!("an admitted Participation R carries its original command or End ACK"),
+                    NodeExecutionInput::Request(command) => self.core.handle_request(now, original.decision_tag(), command, &mut admission),
+                    NodeExecutionInput::RootEndAcknowledged { task } => self.core.handle_root_end_acknowledged(now, original.decision_tag(), task, &mut admission),
+                    _ => panic!("an admitted NodeExecution R carries its original command or End ACK"),
                 }
             }
             None => self.core.handle(now, command, &mut admission),
@@ -267,7 +267,7 @@ impl Actor for ParticipationActor {
         .unwrap_or_else(|error| {
             self.request_authors.clear();
             panic!(
-                "participation protocol input preserves its frozen invariants: input={input_kind}, task={input_task:?}, error={error:?}"
+                "node execution protocol input preserves its frozen invariants: input={input_kind}, task={input_task:?}, error={error:?}"
             )
         });
         #[cfg(novarocks_dev_controls)]
@@ -276,7 +276,7 @@ impl Actor for ParticipationActor {
             // Common catches this panic and owns the actual scope-failure path.
             self.request_authors.clear();
             panic!(
-                "declared Participation owner panic participation={:?} operation={}",
+                "declared NodeExecution owner panic node_execution={:?} operation={}",
                 self.core.identity(),
                 request.expect("original operation metadata").operation
             );
@@ -284,9 +284,9 @@ impl Actor for ParticipationActor {
         if !step.is_retained()
             && matches!(
                 self.core.state(),
-                ParticipationState::Aborting
-                    | ParticipationState::Releasing
-                    | ParticipationState::TerminalRetained
+                NodeExecutionState::Aborting
+                    | NodeExecutionState::Releasing
+                    | NodeExecutionState::TerminalRetained
             )
         {
             // Commit the start fence with this same pure decision, before a
@@ -304,14 +304,14 @@ impl Actor for ParticipationActor {
             && result
                 .effects
                 .iter()
-                .any(|effect| matches!(effect, ParticipationEffect::RetainParticipation { .. }))
+                .any(|effect| matches!(effect, NodeExecutionEffect::RetainNodeExecution { .. }))
         {
             result.effects.extend(self.expired_before_retirement.take());
         } else if !step.is_retained()
             && let Some(index) = result
                 .effects
                 .iter()
-                .position(|effect| matches!(effect, ParticipationEffect::Expired { .. }))
+                .position(|effect| matches!(effect, NodeExecutionEffect::Expired { .. }))
         {
             assert!(
                 self.expired_before_retirement
@@ -334,7 +334,7 @@ impl Actor for ParticipationActor {
             if let Err((error, guard)) = step.reservation(guard) {
                 // Still pure and unbound. Roll back outside every ledger lock.
                 drop(guard);
-                panic!("participation reservation handoff invariant: {error:?}");
+                panic!("node execution reservation handoff invariant: {error:?}");
             }
         }
         let mut next = 0u64;
@@ -344,13 +344,13 @@ impl Actor for ParticipationActor {
             if step.is_retained()
                 && matches!(
                     &effect,
-                    ParticipationEffect::RetainParticipation { .. }
-                        | ParticipationEffect::Expired { .. }
+                    NodeExecutionEffect::RetainNodeExecution { .. }
+                        | NodeExecutionEffect::Expired { .. }
                 )
             {
-                step.metadata(WorkerAction::Participation(effect))
+                step.metadata(WorkerAction::NodeExecution(effect))
                     .unwrap_or_else(|(error, _)| {
-                        panic!("bounded Participation metadata handoff: {error:?}")
+                        panic!("bounded NodeExecution metadata handoff: {error:?}")
                     });
                 continue;
             }
@@ -361,8 +361,8 @@ impl Actor for ParticipationActor {
             let mut dependencies = Vec::new();
             let mut effect_work = work;
             let kind = match &effect {
-                ParticipationEffect::LoadInput { .. } => EffectKind::Business,
-                ParticipationEffect::EnqueuePreparation {
+                NodeExecutionEffect::LoadInput { .. } => EffectKind::Business,
+                NodeExecutionEffect::EnqueuePreparation {
                     task, reservation, ..
                 } => {
                     effect_work = *reservations
@@ -375,29 +375,29 @@ impl Actor for ParticipationActor {
                     );
                     EffectKind::Business
                 }
-                ParticipationEffect::PublishFinalCounters(counters) => {
+                NodeExecutionEffect::PublishFinalCounters(counters) => {
                     dependencies.extend(publications.get(&counters.identity()).copied());
                     EffectKind::Publication
                 }
-                ParticipationEffect::PublishTask { task, .. }
-                | ParticipationEffect::PublishMetrics { task, .. }
-                | ParticipationEffect::LocalTaskProgress { task, .. }
-                | ParticipationEffect::SummaryConsumed { task, .. }
-                | ParticipationEffect::RetireTask { task, .. }
-                | ParticipationEffect::FinalizeTaskExecution { task, .. }
-                | ParticipationEffect::PublishConclusion { task, .. } => {
+                NodeExecutionEffect::PublishTask { task, .. }
+                | NodeExecutionEffect::PublishMetrics { task, .. }
+                | NodeExecutionEffect::LocalTaskProgress { task, .. }
+                | NodeExecutionEffect::SummaryConsumed { task, .. }
+                | NodeExecutionEffect::RetireTask { task, .. }
+                | NodeExecutionEffect::FinalizeTaskExecution { task, .. }
+                | NodeExecutionEffect::PublishConclusion { task, .. } => {
                     if let Some(previous) = publications.get(task) {
                         dependencies.push(*previous);
                     }
                     EffectKind::Publication
                 }
-                ParticipationEffect::StopTask { task, .. } => {
+                NodeExecutionEffect::StopTask { task, .. } => {
                     if let Some(previous) = publications.get(task) {
                         dependencies.push(*previous);
                     }
                     EffectKind::Cleanup
                 }
-                ParticipationEffect::SettlementBarrier { task, work: role } => {
+                NodeExecutionEffect::SettlementBarrier { task, work: role } => {
                     assert_eq!(
                         role.get(),
                         work.work.get(),
@@ -408,11 +408,11 @@ impl Actor for ParticipationActor {
                     }
                     EffectKind::Publication
                 }
-                ParticipationEffect::DisposeSource { .. }
-                | ParticipationEffect::DisposeLoadedInput { .. }
-                | ParticipationEffect::CancelLoader { .. }
-                | ParticipationEffect::ReleaseHost { .. }
-                | ParticipationEffect::SealRoot { .. } => EffectKind::Cleanup,
+                NodeExecutionEffect::DisposeSource { .. }
+                | NodeExecutionEffect::DisposeLoadedInput { .. }
+                | NodeExecutionEffect::CancelLoader { .. }
+                | NodeExecutionEffect::ReleaseHost { .. }
+                | NodeExecutionEffect::SealRoot { .. } => EffectKind::Cleanup,
                 // These are neutral control/publication handoffs. Their actual
                 // subsystem jobs require their own originally admitted roles.
                 _ => EffectKind::Publication,
@@ -420,21 +420,21 @@ impl Actor for ParticipationActor {
             next += 1;
             let id = ActionId::new(next).unwrap();
             match &effect {
-                ParticipationEffect::PublishFinalCounters(counters) => {
+                NodeExecutionEffect::PublishFinalCounters(counters) => {
                     publications.insert(counters.identity(), id);
                 }
-                ParticipationEffect::PublishTask { task, .. }
-                | ParticipationEffect::PublishMetrics { task, .. }
-                | ParticipationEffect::LocalTaskProgress { task, .. }
-                | ParticipationEffect::SummaryConsumed { task, .. }
-                | ParticipationEffect::RetireTask { task, .. }
-                | ParticipationEffect::FinalizeTaskExecution { task, .. }
-                | ParticipationEffect::PublishConclusion { task, .. } => {
+                NodeExecutionEffect::PublishTask { task, .. }
+                | NodeExecutionEffect::PublishMetrics { task, .. }
+                | NodeExecutionEffect::LocalTaskProgress { task, .. }
+                | NodeExecutionEffect::SummaryConsumed { task, .. }
+                | NodeExecutionEffect::RetireTask { task, .. }
+                | NodeExecutionEffect::FinalizeTaskExecution { task, .. }
+                | NodeExecutionEffect::PublishConclusion { task, .. } => {
                     publications.insert(*task, id);
                 }
                 _ => {}
             }
-            if let ParticipationEffect::PrepareReadPayload { request, task, .. } = &effect {
+            if let NodeExecutionEffect::PrepareReadPayload { request, task, .. } = &effect {
                 // This is an actual mechanical read preparation, not a second
                 // copy of the Core-authored reply body. A real loan pin must be
                 // established before the corresponding reply can start.
@@ -450,9 +450,11 @@ impl Actor for ParticipationActor {
                     kind,
                     dependencies,
                 },
-                WorkerAction::Participation(effect),
+                WorkerAction::NodeExecution(effect),
             )
-            .unwrap_or_else(|(error, _)| panic!("bounded participation effect handoff: {error:?}"));
+            .unwrap_or_else(|(error, _)| {
+                panic!("bounded node execution effect handoff: {error:?}")
+            });
         }
         for reply in result.requests {
             next += 1;
@@ -480,7 +482,7 @@ impl Actor for ParticipationActor {
                 },
                 WorkerAction::Reply(BoundReply::new(&proof, reply.request, reply)),
             )
-            .unwrap_or_else(|(error, _)| panic!("bounded participation reply handoff: {error:?}"));
+            .unwrap_or_else(|(error, _)| panic!("bounded node execution reply handoff: {error:?}"));
         }
     }
     fn next_deadline(&self) -> Option<Tick> {
@@ -495,7 +497,7 @@ impl Actor for ParticipationActor {
         step: &mut ActorStep<'_, WorkerAction>,
     ) {
         let work = step.failure_work().expect(
-            "participation registration retains its original cleanup role outside the core",
+            "node execution registration retains its original cleanup role outside the core",
         );
         step.effect(
             EffectDescriptor {
@@ -506,7 +508,7 @@ impl Actor for ParticipationActor {
             },
             WorkerAction::OwnerFailed { scope, generation },
         )
-        .unwrap_or_else(|(error, _)| panic!("fixed participation failure handoff: {error:?}"));
+        .unwrap_or_else(|(error, _)| panic!("fixed node execution failure handoff: {error:?}"));
     }
 }
 

@@ -32,8 +32,8 @@ use novarocks_cluster_harness::test_sessions::{
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_observation_markers::{
-    EXCHANGE_GRANT_ONLY_PROBE, ObservationAction, PARTICIPATION_ABANDONED,
-    PARTICIPATION_HEADER_APPLIED, PARTICIPATION_SUBSCRIPTION, PARTICIPATION_TERMINATION_COMPLETED,
+    EXCHANGE_GRANT_ONLY_PROBE, NODE_EXECUTION_ABANDONED, NODE_EXECUTION_HEADER_APPLIED,
+    NODE_EXECUTION_SUBSCRIPTION, NODE_EXECUTION_TERMINATION_COMPLETED, ObservationAction,
     TASK_CREATE_APPLIED, TASK_TERMINAL_RETAINED,
 };
 use serde_json::{Value, json};
@@ -390,7 +390,7 @@ impl Scenario for CoordinatorCrash {
     ) -> Result<Option<ClusterTestSessionPlan>> {
         let mut actions = vec![
             ObservationAction::TaskProtocol,
-            ObservationAction::ParticipationLifecycle,
+            ObservationAction::NodeExecutionLifecycle,
         ];
         if self.retained_build {
             actions.push(ObservationAction::ExchangeSnapshot);
@@ -563,11 +563,11 @@ fn witness_readiness(
         let execution = execution_text(id);
         let backend = backend.to_string();
         let log = context.handle().be_stdout_contents(index, usize::MAX)?;
-        let same_participation =
+        let same_node_execution =
             |fields: &Fields<'_>| same_identity(fields, &execution, &roles.coordinator, &backend);
         let established = log.lines().any(|line| {
-            marker_fields(line, PARTICIPATION_HEADER_APPLIED)
-                .is_some_and(|fields| same_participation(&fields))
+            marker_fields(line, NODE_EXECUTION_HEADER_APPLIED)
+                .is_some_and(|fields| same_node_execution(&fields))
         });
         let task = log.lines().any(|line| {
             marker_fields(line, TASK_CREATE_APPLIED).is_some_and(|fields| {
@@ -584,7 +584,7 @@ fn witness_readiness(
         // error stream. Existing Task and Exchange witnesses stay on stdout.
         let transport = context.handle().be_log_contents(index)?;
         let Some(subscription) = transport.lines().rev().find(|line| {
-            marker_fields(line, PARTICIPATION_SUBSCRIPTION).is_some_and(|fields| {
+            marker_fields(line, NODE_EXECUTION_SUBSCRIPTION).is_some_and(|fields| {
                 fields.get("backend") == Some(&backend.as_str())
                     && fields.get("execution_id") == Some(&execution.as_str())
                     && fields.get("event") == Some(&"caught_up")
@@ -632,12 +632,12 @@ fn execution_text(id: QueryExecutionId) -> String {
 }
 
 fn subscription_exited(log: &str, caught_up: &str) -> Result<bool> {
-    let expected = marker_fields(caught_up, PARTICIPATION_SUBSCRIPTION)
+    let expected = marker_fields(caught_up, NODE_EXECUTION_SUBSCRIPTION)
         .context("invalid original subscription witness")?;
     let exits = log
         .lines()
         .filter(|line| {
-            marker_fields(line, PARTICIPATION_SUBSCRIPTION).is_some_and(|actual| {
+            marker_fields(line, NODE_EXECUTION_SUBSCRIPTION).is_some_and(|actual| {
                 actual.get("event") == Some(&"exited")
                     && [
                         "backend",
@@ -660,10 +660,10 @@ fn ensure_no_early_close(context: &mut ScenarioContext, token: &str) -> Result<(
         ensure!(
             context
                 .handle()
-                .i4_participation_records(index, token, ATTEMPT)?
+                .i4_node_execution_records(index, token, ATTEMPT)?
                 .iter()
                 .all(Option::is_none),
-            "BE[{index}] already published original participation close evidence before FE kill"
+            "BE[{index}] already published original node execution close evidence before FE kill"
         );
     }
     Ok(())
@@ -684,7 +684,7 @@ fn await_offline_convergence(
         wait_available(
             deadline,
             &format!(
-                "observe original BE closure and resource convergence, participation={completed:?}, probe_exit={probe_complete}"
+                "observe original BE closure and resource convergence, node_execution={completed:?}, probe_exit={probe_complete}"
             ),
         )?;
         let sample = roles.sample_resources(context, false)?;
@@ -704,7 +704,7 @@ fn await_offline_convergence(
             }
             let records = context
                 .handle()
-                .i4_participation_records(index, token, ATTEMPT)?;
+                .i4_node_execution_records(index, token, ATTEMPT)?;
             if let Some(abandonment) = records[0].as_deref()
                 && !expired[index]
             {
@@ -858,21 +858,21 @@ fn parse_abandonment_record(
 ) -> Result<u64> {
     let line = record
         .strip_suffix('\n')
-        .context("participation record lacks its complete final line")?;
+        .context("node execution record lacks its complete final line")?;
     ensure!(
         !line.contains(['\n', '\r']),
-        "participation record contains multiple or conflicting lines"
+        "node execution record contains multiple or conflicting lines"
     );
     let fields = marker_fields(line, marker)
-        .context("malformed or duplicate participation observation fields")?;
+        .context("malformed or duplicate node execution observation fields")?;
     ensure!(
         same_identity(&fields, execution, coordinator, backend),
-        "participation observation names another execution, coordinator or backend"
+        "node execution observation names another execution, coordinator or backend"
     );
-    if marker == PARTICIPATION_TERMINATION_COMPLETED {
+    if marker == NODE_EXECUTION_TERMINATION_COMPLETED {
         ensure!(
             fields.len() == 5 && fields.get("cause") == Some(&"ABANDONED"),
-            "original participation completion did not report the exact ABANDONED cause"
+            "original node execution completion did not report the exact ABANDONED cause"
         );
     } else {
         ensure!(
@@ -882,11 +882,11 @@ fn parse_abandonment_record(
     }
     let epoch = fields
         .get("close_epoch")
-        .context("participation observation lacks a close epoch")?
+        .context("node execution observation lacks a close epoch")?
         .parse::<u64>()?;
     ensure!(
         epoch > 0,
-        "participation observation has a zero close epoch"
+        "node execution observation has a zero close epoch"
     );
     Ok(epoch)
 }
@@ -903,7 +903,7 @@ fn verify_abandonment_pair(
         .map(|record| {
             parse_abandonment_record(
                 record,
-                PARTICIPATION_ABANDONED,
+                NODE_EXECUTION_ABANDONED,
                 execution,
                 coordinator,
                 backend,
@@ -919,7 +919,7 @@ fn verify_abandonment_pair(
         abandonment.context("observed termination without its original local abandonment")?;
     let termination = parse_abandonment_record(
         termination,
-        PARTICIPATION_TERMINATION_COMPLETED,
+        NODE_EXECUTION_TERMINATION_COMPLETED,
         execution,
         coordinator,
         backend,

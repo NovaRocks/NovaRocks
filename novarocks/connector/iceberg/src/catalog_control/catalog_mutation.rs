@@ -32,14 +32,14 @@ use novarocks_connector_api::connector::{
     ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
 };
 use novarocks_connector_types::{
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId,
+    ConnectorTableIdentity, LocalConnectorBindingEpoch,
+};
+use novarocks_connector_types::{
     ConnectorColumnDefinition, ConnectorColumnPath, ConnectorColumnPosition,
     ConnectorCommittedVersion, ConnectorDataType, ConnectorObjectKind, ConnectorPartitionTransform,
     ConnectorPropertyAuthority, ConnectorPropertyChange, ConnectorSchemaChange,
     CreateOrReplacePolicy, CreatePolicy, DropPolicy,
-};
-use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId,
-    ConnectorTableIdentity, ProviderBindingEpoch,
 };
 
 use crate::catalog::admission::{
@@ -82,11 +82,11 @@ pub(super) mod materialized_views;
 pub(crate) const INITIAL_PARTITION_FIELD_ID: i32 = 1000;
 
 impl ConnectorCatalogMutation for IcebergMetadata {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         self.descriptor()
     }
 
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation()
     }
 
@@ -387,12 +387,12 @@ fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> Catal
 }
 
 fn validate_request(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<(), ConnectorError> {
     validate_context(&request.context)?;
-    if request.target.instance_id != provider.descriptor().instance_id
-        || request.target.incarnation != provider.incarnation()
+    if request.target.catalog_name != connector.descriptor().catalog_name
+        || request.target.incarnation != connector.incarnation()
     {
         return Err(invalid(
             "Iceberg catalog mutation does not match this control generation",
@@ -402,12 +402,12 @@ fn validate_request(
     // JSON definitions are rejected only on the actual create/evolution paths.
     match &request.operation {
         ConnectorCatalogMutationOperation::CreateTable { table, columns, .. } => {
-            ensure_owner(provider, &table.instance_id)?;
+            ensure_owner(connector, &table.catalog_name)?;
             deny_column_definitions(
                 columns,
                 &format!(
                     "{}.{}.{}",
-                    table.instance_id.as_str(),
+                    table.catalog_name.as_str(),
                     table.namespace,
                     table.table
                 ),
@@ -422,7 +422,7 @@ fn validate_request(
             fence.validate_for(&request.target, request.operation_id, table)?;
         }
         ConnectorCatalogMutationOperation::AlterSchema { table, changes } => {
-            ensure_owner(provider, &table.instance_id)?;
+            ensure_owner(connector, &table.catalog_name)?;
             for change in changes {
                 if let ConnectorSchemaChange::AddColumn { parent, column, .. } = change {
                     let path = schema_add_path(parent, &column.name);
@@ -431,7 +431,7 @@ fn validate_request(
                         &path,
                         &format!(
                             "{}.{}.{}",
-                            table.instance_id.as_str(),
+                            table.catalog_name.as_str(),
                             table.namespace,
                             table.table
                         ),
@@ -477,7 +477,7 @@ fn validate_context(
 /// certainty off the error's kind and turns an unknown into `CommitUnknown`,
 /// so `Unavailable` is the unknown rather than a flat failure.
 fn publish_existing_frozen(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
     frozen: crate::commit::model::FrozenRequest,
     external_evidence: ExternalMutationEvidence,
@@ -486,16 +486,16 @@ fn publish_existing_frozen(
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
     let journal = crate::commit::attempt::observation::PublicationJournal::for_runtime(
         crate::commit::model::OperationToken::from_mutation(request.operation_id),
-        provider.runtime().resources().catalog_runtime(),
+        connector.runtime().resources().catalog_runtime(),
     );
     if let Err(error) = journal.record(external_evidence, seed, &frozen) {
         return Ok(known_uncommitted(invalid(error.to_string())));
     }
-    let catalog = Arc::clone(provider.runtime().novarocks_catalog());
+    let catalog = Arc::clone(connector.runtime().novarocks_catalog());
     let publication = journal.clone();
     let preparation = request.context.clone();
     let policy = catalog.evidence_policy();
-    let result = provider
+    let result = connector
         .runtime()
         .resources()
         .catalog_runtime()
@@ -527,11 +527,11 @@ fn publish_existing_frozen(
 
 // Design: ADR-0321 (docs/adr/ADR-0321-use-catalog-commit-conditions-for-iceberg-refs.md)
 fn execute_existing_publication(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
     use crate::commit::model::{AttemptToken, OperationToken, RequestShape};
-    let prepared = provider
+    let prepared = connector
         .runtime()
         .resources()
         .catalog_runtime()
@@ -550,13 +550,13 @@ fn execute_existing_publication(
                             .into());
                         }
                     };
-                    ensure_owner(provider, &table.instance_id)?;
+                    ensure_owner(connector, &table.catalog_name)?;
                     let is_ref = matches!(
                         &request.operation,
                         ConnectorCatalogMutationOperation::AlterRef { .. }
                     );
                     let loaded = if is_ref {
-                        provider.runtime().observe_table_classified_for_request(
+                        connector.runtime().observe_table_classified_for_request(
                             &table.namespace,
                             &table.table,
                             &request.context,
@@ -568,7 +568,7 @@ fn execute_existing_publication(
                             ..
                         }
                     ) {
-                        provider
+                        connector
                             .runtime()
                             .observe_table_classified_for_request_with_snapshots(
                                 &table.namespace,
@@ -577,7 +577,7 @@ fn execute_existing_publication(
                                 crate::catalog::SnapshotLoading::Refs,
                             )
                     } else {
-                        provider.runtime().load_table_classified_for_request(
+                        connector.runtime().load_table_classified_for_request(
                             &table.namespace,
                             &table.table,
                             &request.context,
@@ -588,7 +588,7 @@ fn execute_existing_publication(
                     let change = match &request.operation {
                         ConnectorCatalogMutationOperation::AlterSchema { changes, .. } => {
                             prepare_schema_change(
-                                provider.runtime(),
+                                connector.runtime(),
                                 table,
                                 &loaded.table,
                                 changes,
@@ -620,7 +620,7 @@ fn execute_existing_publication(
                                 metadata,
                                 &table.namespace,
                                 &table.table,
-                                provider.descriptor().instance_id.as_str(),
+                                connector.descriptor().catalog_name.as_str(),
                             )?
                             .prepare(&loaded.table)
                             .map_err(crate::catalog::publication_send::PreparationFailure)?
@@ -646,7 +646,7 @@ fn execute_existing_publication(
                     )
                     .map_err(|error| invalid(error.to_string()))?;
                     let external_evidence = evidence(
-                        provider,
+                        connector,
                         request.operation_id,
                         request.operation.kind(),
                         IcebergMutationEvidenceTarget::TableVersion {
@@ -659,7 +659,7 @@ fn execute_existing_publication(
                                 .map(str::to_owned),
                         },
                     )?;
-                    let seed = receipt(provider, request.operation_id, request.operation.kind())?;
+                    let seed = receipt(connector, request.operation_id, request.operation.kind())?;
                     Ok((frozen, external_evidence, seed, table.clone()))
                 };
                 prepare()
@@ -676,7 +676,7 @@ fn execute_existing_publication(
         }
     };
     let outcome = publish_existing_frozen(
-        provider,
+        connector,
         request,
         frozen,
         external_evidence,
@@ -684,7 +684,7 @@ fn execute_existing_publication(
         catalog_admission_request(request).operation,
     )?;
     if matches!(&outcome, ExternalMutationOutcome::KnownCommitted { .. }) {
-        provider
+        connector
             .runtime()
             .control_state()
             .invalidate_table_cache(&table.namespace, &table.table);
@@ -700,7 +700,7 @@ fn view_properties(
         crate::document_storage::keyed::write::reject_reserved_property(key)?;
         if key.as_ref() == "engine-name" || reserved_property(key).is_some() {
             return Err(invalid(format!(
-                "Iceberg view property `{key}` is reserved for provider or engine provenance"
+                "Iceberg view property `{key}` is reserved for connector or engine provenance"
             )));
         }
         if validated
@@ -715,7 +715,7 @@ fn view_properties(
 
 /// Build the neutral request's table definition.
 ///
-/// It no longer takes the provider: the one thing it used it for was asking
+/// It no longer takes the connector: the one thing it used it for was asking
 /// which catalog kind this is, so it could spell out the format version for
 /// REST. That belongs to the REST implementation, which now adds it itself.
 fn prepare_table_creation(
@@ -862,10 +862,10 @@ impl CreateCatalogReads for AsyncCreateCatalogReads {
         table: CatalogTableName,
         context: ConnectorRequestContext,
     ) -> Self::Read<'a> {
-        let catalog = Arc::clone(self.original.provider.runtime().novarocks_catalog());
+        let catalog = Arc::clone(self.original.connector.runtime().novarocks_catalog());
         let binding = self
             .original
-            .provider
+            .connector
             .runtime()
             .resources()
             .planning_binding()
@@ -878,10 +878,10 @@ impl CreateCatalogReads for AsyncCreateCatalogReads {
         explicit: Option<String>,
         context: ConnectorRequestContext,
     ) -> Self::CreateLocation<'a> {
-        let catalog = Arc::clone(self.original.provider.runtime().novarocks_catalog());
+        let catalog = Arc::clone(self.original.connector.runtime().novarocks_catalog());
         let binding = self
             .original
-            .provider
+            .connector
             .runtime()
             .resources()
             .planning_binding()
@@ -895,7 +895,7 @@ impl CreateCatalogReads for AsyncCreateCatalogReads {
 }
 
 struct SynchronousCreateCatalogReads<'a> {
-    provider: &'a IcebergMetadata,
+    connector: &'a IcebergMetadata,
     request: &'a ConnectorCatalogMutationRequest,
 }
 impl CreateCatalogReads for SynchronousCreateCatalogReads<'_> {
@@ -928,14 +928,14 @@ impl CreateCatalogReads for SynchronousCreateCatalogReads<'_> {
         };
         std::future::ready(
             prepare_create_preflight(
-                self.provider,
+                self.connector,
                 self.request,
                 table,
                 columns,
                 comment.as_deref(),
                 properties,
             )
-            .map_err(CreatePreparationFailure::Provider),
+            .map_err(CreatePreparationFailure::Connector),
         )
     }
     fn freeze(&self, facts: CreatePreflightFacts) -> Self::Freeze<'_> {
@@ -949,8 +949,15 @@ impl CreateCatalogReads for SynchronousCreateCatalogReads<'_> {
             unreachable!("only CREATE constructs its synchronous read transport");
         };
         std::future::ready(
-            freeze_ordinary_create(self.provider, self.request, table, columns, *policy, &facts)
-                .map_err(CreatePreparationFailure::Provider),
+            freeze_ordinary_create(
+                self.connector,
+                self.request,
+                table,
+                columns,
+                *policy,
+                &facts,
+            )
+            .map_err(CreatePreparationFailure::Connector),
         )
     }
     fn table_exists<'a>(
@@ -958,15 +965,15 @@ impl CreateCatalogReads for SynchronousCreateCatalogReads<'_> {
         table: CatalogTableName,
         context: ConnectorRequestContext,
     ) -> Self::Read<'a> {
-        let catalog = Arc::clone(self.provider.runtime().novarocks_catalog());
+        let catalog = Arc::clone(self.connector.runtime().novarocks_catalog());
         let binding = self
-            .provider
+            .connector
             .runtime()
             .resources()
             .planning_binding()
             .for_request(context);
         std::future::ready(
-            self.provider
+            self.connector
                 .runtime()
                 .resources()
                 .catalog_runtime()
@@ -981,15 +988,15 @@ impl CreateCatalogReads for SynchronousCreateCatalogReads<'_> {
         explicit: Option<String>,
         context: ConnectorRequestContext,
     ) -> Self::CreateLocation<'a> {
-        let catalog = Arc::clone(self.provider.runtime().novarocks_catalog());
+        let catalog = Arc::clone(self.connector.runtime().novarocks_catalog());
         let binding = self
-            .provider
+            .connector
             .runtime()
             .resources()
             .planning_binding()
             .for_request(context);
         std::future::ready(
-            self.provider
+            self.connector
                 .runtime()
                 .resources()
                 .catalog_runtime()
@@ -1005,17 +1012,17 @@ impl CreateCatalogReads for SynchronousCreateCatalogReads<'_> {
 }
 
 enum CreatePreparationFailure {
-    Provider(crate::catalog::publication_send::PreparationFailure),
+    Connector(crate::catalog::publication_send::PreparationFailure),
     Source(ConnectorError),
 }
 impl From<ConnectorError> for CreatePreparationFailure {
     fn from(error: ConnectorError) -> Self {
-        Self::Provider(error.into())
+        Self::Connector(error.into())
     }
 }
 impl From<crate::catalog::publication_send::PreparationFailure> for CreatePreparationFailure {
     fn from(error: crate::catalog::publication_send::PreparationFailure) -> Self {
-        Self::Provider(error)
+        Self::Connector(error)
     }
 }
 
@@ -1042,14 +1049,14 @@ pub(in crate::catalog_control) struct CreatePreflightFacts {
 }
 
 fn prepare_create_preflight(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
     table: &ConnectorTableIdentity,
     columns: &[ConnectorColumnDefinition],
     comment: Option<&str>,
     properties: &[(Arc<str>, novarocks_connector_types::DdlPropertyValue)],
 ) -> crate::catalog::publication_send::PreparationResult<CreatePreflightFacts> {
-    ensure_owner(provider, &table.instance_id)?;
+    ensure_owner(connector, &table.catalog_name)?;
     let properties = crate::table_properties::prepare_create_table_properties(
         properties,
         comment,
@@ -1065,14 +1072,14 @@ fn prepare_create_preflight(
     if novarocks_connector_api::connector::is_mv_storage_table_name(&name) {
         return Err(invalid("Iceberg materialized view storage table has a reserved name").into());
     }
-    let seed = receipt(provider, request.operation_id, request.operation.kind())?;
+    let seed = receipt(connector, request.operation_id, request.operation.kind())?;
     // Collect the declaration fact in the original metadata CPU phase.
     // Only the absence branch below may consume a type refusal.
     let json_refusal = check_column_definitions(
         columns,
         &format!(
             "{}.{}.{}",
-            table.instance_id.as_str(),
+            table.catalog_name.as_str(),
             table.namespace,
             table.table
         ),
@@ -1089,7 +1096,7 @@ fn prepare_create_preflight(
 }
 
 fn freeze_ordinary_create(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
     table: &ConnectorTableIdentity,
     columns: &[ConnectorColumnDefinition],
@@ -1103,7 +1110,7 @@ fn freeze_ordinary_create(
     let seed = facts.seed.clone();
     let (_, creation) =
         prepare_table_creation(table, columns, &facts.properties, &request.context)?;
-    let frozen = provider
+    let frozen = connector
         .runtime()
         .novarocks_catalog()
         .freeze_create_publication(CatalogCreatePublicationRequest {
@@ -1113,7 +1120,7 @@ fn freeze_ordinary_create(
             no_op_if_exists: policy == CreatePolicy::NoOpIfExists,
         })?;
     let evidence = evidence(
-        provider,
+        connector,
         request.operation_id,
         request.operation.kind(),
         IcebergMutationEvidenceTarget::Table {
@@ -1131,13 +1138,13 @@ fn freeze_ordinary_create(
 }
 
 async fn prepare_ordinary_create<R: CreateCatalogReads>(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
     policy: CreatePolicy,
     reads: &R,
 ) -> Result<PreparedCreate, CreatePreparationFailure> {
     use crate::catalog::publication_send::PreparationFailure;
-    provider
+    connector
         .runtime()
         .resources()
         .catalog_runtime()
@@ -1173,7 +1180,7 @@ async fn prepare_ordinary_create<R: CreateCatalogReads>(
                 reads.freeze(facts).await
             },
             |error| match error {
-                CreatePreparationFailure::Provider(error) => error.0.clone(),
+                CreatePreparationFailure::Connector(error) => error.0.clone(),
                 CreatePreparationFailure::Source(error) => failure(error),
             },
         )
@@ -1181,7 +1188,7 @@ async fn prepare_ordinary_create<R: CreateCatalogReads>(
 }
 
 fn execute_create_table(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
     use crate::catalog::publication_send::PreparationFailure;
@@ -1191,14 +1198,14 @@ fn execute_create_table(
         unreachable!("only CREATE enters its ordinary synchronous preparation");
     };
     let policy = *policy;
-    let reads = SynchronousCreateCatalogReads { provider, request };
+    let reads = SynchronousCreateCatalogReads { connector, request };
     // Both read adapters return Ready. Pure preparation remains on this
     // caller; only each real metadata read crosses the original runtime bridge.
-    let setup = prepare_ordinary_create(provider, request, policy, &reads)
+    let setup = prepare_ordinary_create(connector, request, policy, &reads)
         .now_or_never()
         .ok_or_else(|| internal("synchronous CREATE preparation unexpectedly became pending"))?;
     match setup {
-        Err(CreatePreparationFailure::Provider(PreparationFailure(failure))) => {
+        Err(CreatePreparationFailure::Connector(PreparationFailure(failure))) => {
             Ok(ExternalMutationOutcome::KnownUncommitted {
                 failure,
                 cleanup: ExternalMutationFinalization::Complete,
@@ -1214,10 +1221,10 @@ fn execute_create_table(
         Ok(PreparedCreate::Mutation(prepared)) => {
             let (frozen, evidence, receipts) = *prepared;
             let outcome = execute_catalog_publication_with_receipts(
-                provider, request, frozen, evidence, receipts,
+                connector, request, frozen, evidence, receipts,
             )?;
             if matches!(outcome, ExternalMutationOutcome::KnownCommitted { .. }) {
-                provider
+                connector
                     .runtime()
                     .control_state()
                     .invalidate_table_cache(&table.namespace, &table.table);
@@ -1242,7 +1249,7 @@ fn execute_create_table(
 /// deletes nothing — those objects leak, and identity-aware collection reclaims
 /// them later by re-proving they are dead.
 fn execute_drop_table(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
     use crate::catalog::catalog_request::CatalogPublicationRequest;
@@ -1259,30 +1266,30 @@ fn execute_drop_table(
             "Table drop requires a drop operation",
         )));
     };
-    let seed = match receipt(provider, request.operation_id, request.operation.kind()) {
+    let seed = match receipt(connector, request.operation_id, request.operation.kind()) {
         Ok(receipt) => receipt,
         Err(error) => return Ok(known_uncommitted(error)),
     };
-    let setup = provider
+    let setup = connector
         .runtime()
         .resources()
         .catalog_runtime()
         .observe_preparation(
             || -> PreparationResult<_> {
-                ensure_owner(provider, &table.instance_id)?;
+                ensure_owner(connector, &table.catalog_name)?;
                 request.context.check_active()?;
                 let namespace = normalize_identifier(&table.namespace).map_err(invalid)?;
                 let name = normalize_identifier(&table.table).map_err(invalid)?;
                 let target = CatalogTableName::new(namespace.clone(), name.clone());
                 let canonical = target.canonical();
-                let owner = Arc::clone(provider.runtime().novarocks_catalog());
-                let binding = provider
+                let owner = Arc::clone(connector.runtime().novarocks_catalog());
+                let binding = connector
                     .runtime()
                     .resources()
                     .planning_binding()
                     .for_request(request.context.clone());
                 let lookup = target.clone();
-                let exists = provider
+                let exists = connector
                     .runtime()
                     .resources()
                     .catalog_runtime()
@@ -1297,14 +1304,14 @@ fn execute_drop_table(
                 }
                 // Cleanup identity is captured before deletion. A failed capture may
                 // leak objects, but cannot authorize collection of a replacement.
-                let owner = Arc::clone(provider.runtime().novarocks_catalog());
-                let binding = provider
+                let owner = Arc::clone(connector.runtime().novarocks_catalog());
+                let binding = connector
                     .runtime()
                     .resources()
                     .planning_binding()
                     .for_request(request.context.clone());
                 let lookup = target.clone();
-                let loaded = provider
+                let loaded = connector
                     .runtime()
                     .resources()
                     .catalog_runtime()
@@ -1330,7 +1337,7 @@ fn execute_drop_table(
                     },
                 };
                 let evidence = evidence(
-                    provider,
+                    connector,
                     request.operation_id,
                     request.operation.kind(),
                     IcebergMutationEvidenceTarget::Table {
@@ -1369,7 +1376,7 @@ fn execute_drop_table(
         Ok(Some(value)) => value,
     };
     let (outcome, witness) = execute_catalog_publication_recorded(
-        provider,
+        connector,
         request,
         frozen,
         evidence,
@@ -1382,7 +1389,7 @@ fn execute_drop_table(
             ..
         }
     ) {
-        provider
+        connector
             .runtime()
             .control_state()
             .invalidate_table_cache(&table.namespace, &table.table);
@@ -1393,7 +1400,7 @@ fn execute_drop_table(
                 )
             })
         {
-            provider.runtime().drop_cleanup().enqueue(cleanup);
+            connector.runtime().drop_cleanup().enqueue(cleanup);
         }
     }
     Ok(outcome)
@@ -1422,7 +1429,7 @@ fn validate_managed_drop_current(
 
 #[cfg(test)]
 fn drop_table(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     table: &ConnectorTableIdentity,
     policy: DropPolicy,
     data_disposition: ConnectorDropTableDataDisposition,
@@ -1430,9 +1437,9 @@ fn drop_table(
 ) -> Result<ExternalMutationEffect, ConnectorError> {
     let request = ConnectorCatalogMutationRequest {
         operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-        target: novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: provider.descriptor().instance_id.clone(),
-            incarnation: provider.incarnation(),
+        target: novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: connector.descriptor().catalog_name.clone(),
+            incarnation: connector.incarnation(),
         },
         operation: ConnectorCatalogMutationOperation::DropTable {
             table: table.clone(),
@@ -1442,7 +1449,7 @@ fn drop_table(
         },
         context: context.clone(),
     };
-    match execute_drop_table(provider, &request)? {
+    match execute_drop_table(connector, &request)? {
         ExternalMutationOutcome::KnownCommitted { effect, .. } => Ok(effect),
         ExternalMutationOutcome::KnownUncommitted { failure, .. } => {
             Err(map_mutation_failure(&failure))
@@ -1500,7 +1507,7 @@ pub(crate) fn reject_variant_shredding_property(key: &str) -> Result<(), Connect
     Ok(())
 }
 
-/// The actual create-table default, shared with the provider's DDL declaration.
+/// The actual create-table default, shared with the connector's DDL declaration.
 pub(crate) fn default_create_format_version() -> FormatVersion {
     FormatVersion::V2
 }
@@ -2095,7 +2102,7 @@ fn property_updates(
 }
 
 pub(crate) fn reserved_property(key: &str) -> Option<&'static str> {
-    // These ordinary user properties no longer author provider type facts.
+    // These ordinary user properties no longer author connector type facts.
     if key.starts_with("novarocks.logical_type.") || key == "novarocks.scalar_integer_domains.v1" {
         return None;
     }
@@ -2229,7 +2236,7 @@ fn validate_json_schema_definition(
         &path,
         &format!(
             "{}.{}.{}",
-            table.instance_id.as_str(),
+            table.catalog_name.as_str(),
             table.namespace,
             table.table
         ),
@@ -2798,14 +2805,14 @@ fn widen_type(current: &Type, target: Type) -> Result<Type, ConnectorError> {
 }
 
 fn ensure_owner(
-    provider: &IcebergMetadata,
-    owner: &novarocks_connector_types::ConnectorInstanceId,
+    connector: &IcebergMetadata,
+    owner: &novarocks_connector_types::CatalogName,
 ) -> Result<(), ConnectorError> {
-    if owner == &provider.descriptor().instance_id {
+    if owner == &connector.descriptor().catalog_name {
         Ok(())
     } else {
         Err(invalid(
-            "Iceberg catalog mutation belongs to another connector instance",
+            "Iceberg catalog mutation belongs to another catalog",
         ))
     }
 }
@@ -2819,7 +2826,7 @@ fn table_ident(table: &ConnectorTableIdentity) -> Result<TableIdent, String> {
 }
 
 fn execute_view_publication(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
     use crate::catalog::catalog_request::CatalogPublicationRequest;
@@ -2838,7 +2845,7 @@ fn execute_view_publication(
             )>,
         ),
     }
-    let preparation = provider
+    let preparation = connector
         .runtime()
         .resources()
         .catalog_runtime()
@@ -2849,11 +2856,11 @@ fn execute_view_publication(
                     ConnectorCatalogMutationOperation::DropView { view, .. } => (view, false),
                     _ => return Err(internal("View publication requires a view mutation").into()),
                 };
-                ensure_owner(provider, &view.instance_id)?;
+                ensure_owner(connector, &view.catalog_name)?;
                 let namespace = normalize_identifier(&view.namespace).map_err(invalid)?;
                 let name = normalize_identifier(&view.view).map_err(invalid)?;
                 if create
-                    && provider
+                    && connector
                         .runtime()
                         .list_tables_for_request(
                             &namespace,
@@ -2873,7 +2880,7 @@ fn execute_view_publication(
                     ));
                 }
                 let document = super::views::load_view_document_for_request(
-                    provider.runtime(),
+                    connector.runtime(),
                     &namespace,
                     &name,
                     &request.context,
@@ -2894,7 +2901,7 @@ fn execute_view_publication(
                     };
                     return Err(PreparationFailure(failure));
                 }
-                let seed = receipt(provider, request.operation_id, request.operation.kind())?;
+                let seed = receipt(connector, request.operation_id, request.operation.kind())?;
                 let publication = match &request.operation {
                     ConnectorCatalogMutationOperation::CreateView {
                         definition,
@@ -2984,7 +2991,7 @@ fn execute_view_publication(
                     },
                 };
                 let evidence = evidence(
-                    provider,
+                    connector,
                     request.operation_id,
                     request.operation.kind(),
                     target,
@@ -3010,26 +3017,26 @@ fn execute_view_publication(
         }),
         Ok(PreparedView::Mutation(prepared)) => {
             let (publication, evidence, seed) = *prepared;
-            execute_catalog_publication(provider, request, publication, evidence, seed)
+            execute_catalog_publication(connector, request, publication, evidence, seed)
         }
     }
 }
 
 fn execute_namespace_publication(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
-    let (frozen, evidence, seed) = match prepare_namespace_publication(provider, request) {
+    let (frozen, evidence, seed) = match prepare_namespace_publication(connector, request) {
         Ok(prepared) => prepared,
         Err(error) => return Ok(known_uncommitted(error)),
     };
-    execute_catalog_publication(provider, request, frozen, evidence, seed)
+    execute_catalog_publication(connector, request, frozen, evidence, seed)
 }
 
 /// Freeze the original namespace request, operation evidence and receipt
 /// before either execution entry advances the journal.
 fn prepare_namespace_publication(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<
     (
@@ -3049,7 +3056,7 @@ fn prepare_namespace_publication(
             ));
         }
     };
-    ensure_owner(provider, &namespace.instance_id)?;
+    ensure_owner(connector, &namespace.catalog_name)?;
     let frozen = match &request.operation {
         ConnectorCatalogMutationOperation::CreateNamespace {
             namespace,
@@ -3089,24 +3096,24 @@ fn prepare_namespace_publication(
     .freeze(request.operation_id.to_bytes())
     .map_err(|error| invalid(error.to_string()))?;
     let evidence = mutation_evidence(
-        provider,
+        connector,
         request.operation_id,
         &request.operation,
         &request.context,
     )?;
-    let seed = receipt(provider, request.operation_id, request.operation.kind())?;
+    let seed = receipt(connector, request.operation_id, request.operation.kind())?;
     Ok((frozen, evidence, seed))
 }
 
 fn execute_catalog_publication(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
     frozen: crate::catalog::catalog_request::FrozenCatalogPublication,
     evidence: ExternalMutationEvidence,
     seed: ConnectorCatalogMutationReceipt,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
     execute_catalog_publication_with_receipts(
-        provider,
+        connector,
         request,
         frozen,
         evidence,
@@ -3115,7 +3122,7 @@ fn execute_catalog_publication(
 }
 
 fn execute_catalog_publication_with_receipts(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
     frozen: crate::catalog::catalog_request::FrozenCatalogPublication,
     evidence: ExternalMutationEvidence,
@@ -3123,12 +3130,12 @@ fn execute_catalog_publication_with_receipts(
         ConnectorCatalogMutationReceipt,
     >,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
-    execute_catalog_publication_recorded(provider, request, frozen, evidence, receipts)
+    execute_catalog_publication_recorded(connector, request, frozen, evidence, receipts)
         .map(|(outcome, _)| outcome)
 }
 
 fn execute_catalog_publication_recorded(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
     frozen: crate::catalog::catalog_request::FrozenCatalogPublication,
     evidence: ExternalMutationEvidence,
@@ -3146,7 +3153,7 @@ fn execute_catalog_publication_recorded(
     let drop_scope = frozen.drop_scope();
     let journal = crate::commit::attempt::observation::PublicationJournal::for_runtime(
         crate::commit::model::OperationToken::from_mutation(request.operation_id),
-        provider.runtime().resources().catalog_runtime(),
+        connector.runtime().resources().catalog_runtime(),
     );
     if let Err(error) = journal.prepare_catalog_with_receipts(
         evidence,
@@ -3158,12 +3165,12 @@ fn execute_catalog_publication_recorded(
     ) {
         return Ok((known_uncommitted(invalid(error.to_string())), None));
     }
-    let catalog = Arc::clone(provider.runtime().novarocks_catalog());
+    let catalog = Arc::clone(connector.runtime().novarocks_catalog());
     let policy = catalog.evidence_policy();
-    let read_binding = provider.runtime().resources().planning_binding().clone();
+    let read_binding = connector.runtime().resources().planning_binding().clone();
     let publication = journal.clone();
     let preparation = request.context.clone();
-    let result = provider
+    let result = connector
         .runtime()
         .resources()
         .catalog_runtime()
@@ -3213,7 +3220,7 @@ fn guarded_property_commit_conflict(kind: crate::iceberg::ErrorKind) -> bool {
 }
 
 fn mutation_evidence(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     operation_id: ConnectorMutationOperationId,
     operation: &ConnectorCatalogMutationOperation,
     context: &ConnectorRequestContext,
@@ -3237,7 +3244,7 @@ fn mutation_evidence(
                 operation,
                 ConnectorCatalogMutationOperation::CreateTable { .. }
             );
-            let before_uuid = load_optional_table(provider.runtime(), table, context)?
+            let before_uuid = load_optional_table(connector.runtime(), table, context)?
                 .map(|loaded| loaded.table.metadata().uuid().to_string());
             IcebergMutationEvidenceTarget::Table {
                 namespace: table.namespace.to_string(),
@@ -3260,7 +3267,7 @@ fn mutation_evidence(
         ConnectorCatalogMutationOperation::AlterSchema { table, .. }
         | ConnectorCatalogMutationOperation::SetTableProperties { table, .. }
         | ConnectorCatalogMutationOperation::AlterProperties { table, .. } => {
-            let loaded = provider
+            let loaded = connector
                 .runtime()
                 .load_table_for_request(&table.namespace, &table.table, context)
                 .map_err(unavailable)?;
@@ -3272,7 +3279,7 @@ fn mutation_evidence(
             }
         }
         ConnectorCatalogMutationOperation::AlterRef { table, action } => {
-            let loaded = provider
+            let loaded = connector
                 .runtime()
                 .load_table_for_request(&table.namespace, &table.table, context)
                 .map_err(unavailable)?;
@@ -3305,11 +3312,11 @@ fn mutation_evidence(
             ));
         }
     };
-    evidence(provider, operation_id, operation.kind(), target)
+    evidence(connector, operation_id, operation.kind(), target)
 }
 
 fn evidence(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     operation_id: ConnectorMutationOperationId,
     operation_kind: &str,
     target: IcebergMutationEvidenceTarget,
@@ -3321,8 +3328,8 @@ fn evidence(
     .map_err(internal)?;
     ExternalMutationEvidence::try_new(
         ICEBERG_MUTATION_EVIDENCE_VERSION,
-        provider.descriptor().clone(),
-        provider.incarnation(),
+        connector.descriptor().clone(),
+        connector.incarnation(),
         operation_id,
         operation_kind,
         Bytes::from(payload),
@@ -3332,7 +3339,7 @@ fn evidence(
 /// Observe an ordinary ALTER's exact table without producing attribution facts.
 /// Neither a matching schema nor a failed read decides the original publication.
 fn observe_only_alter_table_version(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     target: &IcebergMutationEvidenceTarget,
     descriptor: &crate::commit::publication_descriptor::PublicationDescriptor,
     evidence: &ExternalMutationEvidence,
@@ -3369,7 +3376,7 @@ fn observe_only_alter_table_version(
     let fresh = context.clone().after_external_effect();
     // Success, absence, a foreign incarnation and read errors are observations
     // only. Do not materialize a proof, install caches or perform finalization.
-    let _ = provider
+    let _ = connector
         .runtime()
         .observe_table_classified_for_request(namespace, table, &fresh);
     Ok(())
@@ -3378,18 +3385,18 @@ fn observe_only_alter_table_version(
 type ReconciliationOutcome = ExternalMutationOutcome<ConnectorCatalogMutationReceipt>;
 
 fn validated_reconciliation_target(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     evidence: &ExternalMutationEvidence,
 ) -> Result<IcebergMutationEvidenceTarget, ConnectorError> {
-    if evidence.descriptor() != provider.descriptor()
-        || evidence.incarnation() != provider.incarnation()
+    if evidence.descriptor() != connector.descriptor()
+        || evidence.incarnation() != connector.incarnation()
         || evidence.schema_version() != ICEBERG_MUTATION_EVIDENCE_VERSION
     {
         return Err(invalid(
             "Iceberg mutation evidence does not match this generation",
         ));
     }
-    let decoded = decode_mutation_evidence(evidence.provider_payload())
+    let decoded = decode_mutation_evidence(evidence.connector_payload())
         .map_err(|error| invalid(format!("decode Iceberg mutation evidence: {error}")))?;
     Ok(decoded.target)
 }
@@ -3455,7 +3462,7 @@ fn recover_reconciliation(
 
 /// A positive observation can refine Unknown; absence and failures cannot.
 fn finish_reconciliation_observation(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     journal: &crate::commit::attempt::observation::PublicationJournal<
         ConnectorCatalogMutationReceipt,
     >,
@@ -3485,7 +3492,7 @@ fn finish_reconciliation_observation(
     if let Err(error) = journal.append_positive_proof_with_finalization(
         descriptor.key,
         observation,
-        provider
+        connector
             .runtime()
             .novarocks_catalog()
             .positive_attribution_finalization(),
@@ -3504,7 +3511,7 @@ fn finish_reconciliation_observation(
 }
 
 fn reconcile_evidence(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     target: IcebergMutationEvidenceTarget,
     evidence: ExternalMutationEvidence,
     context: &ConnectorRequestContext,
@@ -3548,7 +3555,7 @@ fn reconcile_evidence(
         } => (journal, entry, descriptor),
     };
     if matches!(&descriptor.attribution, AttributionPlan::ObserveOnly) {
-        observe_only_alter_table_version(provider, &target, &descriptor, &evidence, context)?;
+        observe_only_alter_table_version(connector, &target, &descriptor, &evidence, context)?;
         return Ok(journal.catalog_entry_outcome(entry));
     }
     let fresh = context.clone().after_external_effect();
@@ -3564,7 +3571,7 @@ fn reconcile_evidence(
                 AttributionPlan::ViewOperation { .. },
             ) => {
                 let current = super::views::load_view_metadata_for_request(
-                    provider.runtime(),
+                    connector.runtime(),
                     namespace,
                     view,
                     &fresh,
@@ -3588,7 +3595,7 @@ fn reconcile_evidence(
     };
     let observed = probe();
     Ok(finish_reconciliation_observation(
-        provider,
+        connector,
         &journal,
         entry,
         &descriptor,
@@ -3615,13 +3622,13 @@ fn load_optional_table(
 }
 
 fn receipt(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     operation_id: ConnectorMutationOperationId,
     operation_kind: &str,
 ) -> Result<ConnectorCatalogMutationReceipt, ConnectorError> {
     ConnectorCatalogMutationReceipt::try_new(
-        provider.descriptor().clone(),
-        provider.incarnation(),
+        connector.descriptor().clone(),
+        connector.incarnation(),
         operation_id,
         operation_kind,
         None,
@@ -3629,10 +3636,10 @@ fn receipt(
 }
 
 fn committed_metadata_receipt(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     operation_id: ConnectorMutationOperationId,
     operation_kind: &str,
-    provider_version: Option<Bytes>,
+    connector_version: Option<Bytes>,
     committed_version: Option<ConnectorCommittedVersion>,
     finalization: ExternalMutationFinalization,
 ) -> (
@@ -3640,11 +3647,11 @@ fn committed_metadata_receipt(
     ExternalMutationFinalization,
 ) {
     match ConnectorCatalogMutationReceipt::try_new_with_committed_version(
-        provider.descriptor().clone(),
-        provider.incarnation(),
+        connector.descriptor().clone(),
+        connector.incarnation(),
         operation_id,
         operation_kind,
-        provider_version,
+        connector_version,
         committed_version.clone(),
     ) {
         Ok(receipt) => (receipt, finalization),
@@ -3659,15 +3666,15 @@ fn committed_metadata_receipt(
                 ),
             };
             let receipt = ConnectorCatalogMutationReceipt::try_new_with_committed_version(
-                provider.descriptor().clone(),
-                provider.incarnation(),
+                connector.descriptor().clone(),
+                connector.incarnation(),
                 operation_id,
                 operation_kind,
                 None,
                 committed_version,
             )
             .expect(
-                "a validated committed version always forms a provider-version-free mutation receipt",
+                "a validated committed version always forms a connector-version-free mutation receipt",
             );
             (
                 receipt,
@@ -3775,9 +3782,8 @@ mod tests {
     use novarocks_connector_types::ConnectorDocumentFormat;
     use novarocks_connector_types::ConnectorRefKind;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId,
-        ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableObjectBindingFailure,
-        ConnectorTableObjectSelector,
+        CatalogHandle, CatalogName, CatalogProperties, CatalogVersion, ConnectorName,
+        ConnectorTableObjectBindingFailure, ConnectorTableObjectSelector, LocalConnectorBindingKey,
     };
 
     use crate::access_binding::IcebergReadBinding;
@@ -3793,11 +3799,11 @@ mod tests {
     }
 
     impl ConnectorDocumentStorageManagement for DocumentFixtureCapability {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             self.storage.descriptor()
         }
 
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.storage.incarnation()
         }
 
@@ -3844,17 +3850,17 @@ mod tests {
         .expect("context")
     }
 
-    fn provider() -> (
+    fn connector() -> (
         tokio::runtime::Runtime,
         crate::testkit::rest_catalog::RestTestCatalog,
         IcebergMetadata,
     ) {
         let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
-        let (executor, provider) = provider_with_properties(&warehouse.catalog_properties());
-        (executor, warehouse, provider)
+        let (executor, connector) = connector_with_properties(&warehouse.catalog_properties());
+        (executor, warehouse, connector)
     }
 
-    fn provider_with_properties(
+    fn connector_with_properties(
         properties: &[(String, String)],
     ) -> (tokio::runtime::Runtime, IcebergMetadata) {
         let executor = tokio::runtime::Runtime::new().expect("runtime");
@@ -3878,38 +3884,38 @@ mod tests {
             )
             .expect("control runtime"),
         );
-        let provider = IcebergMetadata::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-                instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
+        let connector = IcebergMetadata::new(
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").expect("connector"),
+                catalog_name: CatalogName::parse("ice").expect("instance"),
             },
-            ProviderBindingEpoch::from_bytes([6; 16]),
+            LocalConnectorBindingEpoch::from_bytes([6; 16]),
             runtime,
         );
-        (executor, provider)
+        (executor, connector)
     }
 
     /// Only document publication tests replace the owner's admission rule.
     /// The REST client and all publication/reconciliation behavior stay real.
-    fn document_provider() -> (
+    fn document_connector() -> (
         tokio::runtime::Runtime,
         crate::testkit::rest_catalog::RestTestCatalog,
         IcebergMetadata,
     ) {
-        let (executor, warehouse, provider) = provider();
+        let (executor, warehouse, connector) = connector();
         let runtime = IcebergMetadataContext::with_catalog_for_test(
-            provider.runtime().control_state().clone(),
-            provider.runtime().resources().clone(),
+            connector.runtime().control_state().clone(),
+            connector.runtime().resources().clone(),
             crate::catalog::admission_test_support::all_admitted(Arc::clone(
-                provider.runtime().novarocks_catalog(),
+                connector.runtime().novarocks_catalog(),
             )),
         );
-        let provider = IcebergMetadata::new(
-            provider.descriptor().clone(),
-            provider.incarnation(),
+        let connector = IcebergMetadata::new(
+            connector.descriptor().clone(),
+            connector.incarnation(),
             Arc::new(runtime),
         );
-        (executor, warehouse, provider)
+        (executor, warehouse, connector)
     }
 
     struct RefuseFileIo;
@@ -3950,10 +3956,10 @@ mod tests {
         };
         // Build an opaque, valid document intent using the explicit publication
         // test owner. No preparation is performed through the HMS generation.
-        let (_document_executor, _document_warehouse, document_provider) = document_provider();
-        let document_table = guarded_table(&document_provider);
+        let (_document_executor, _document_warehouse, document_connector) = document_connector();
+        let document_table = guarded_table(&document_connector);
         let document_request = keyed_channel_request(
-            &document_provider,
+            &document_connector,
             &document_table,
             keyed_configuration_change(),
         );
@@ -3992,18 +3998,18 @@ mod tests {
             )
             .expect("HMS generation must not connect"),
         );
-        let provider = IcebergMetadata::new(
-            document_provider.descriptor().clone(),
-            document_provider.incarnation(),
+        let connector = IcebergMetadata::new(
+            document_connector.descriptor().clone(),
+            document_connector.incarnation(),
             runtime,
         );
         let table = document_table;
         let namespace = ConnectorNamespaceIdentity {
-            instance_id: table.instance_id.clone(),
+            catalog_name: table.catalog_name.clone(),
             namespace: table.namespace.clone(),
         };
         let view = ConnectorViewIdentity {
-            instance_id: table.instance_id.clone(),
+            catalog_name: table.catalog_name.clone(),
             namespace: table.namespace.clone(),
             view: "v".into(),
         };
@@ -4025,7 +4031,7 @@ mod tests {
             ),
             (
                 create_request(
-                    &provider,
+                    &connector,
                     novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     CreatePolicy::FailIfExists,
                 )
@@ -4146,20 +4152,20 @@ mod tests {
             ] {
                 let request = ConnectorCatalogMutationRequest {
                     operation_id,
-                    target: ConnectorProviderBindingKey {
-                        instance_id: provider.descriptor().instance_id.clone(),
-                        incarnation: provider.incarnation(),
+                    target: LocalConnectorBindingKey {
+                        catalog_name: connector.descriptor().catalog_name.clone(),
+                        incarnation: connector.incarnation(),
                     },
                     operation: operation.clone(),
                     context: context_with_identity(identity),
                 };
                 let admission = catalog_admission_request(&request);
                 assert_eq!(admission.operation, expected);
-                let error = ConnectorCatalogMutation::admit(&provider, &request)
+                let error = ConnectorCatalogMutation::admit(&connector, &request)
                     .expect_err("preflight must use the same read-only owner");
                 assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
                 assert!(error.to_string().contains("read-only compatibility entry"));
-                match provider.execute(request).expect("typed refusal") {
+                match connector.execute(request).expect("typed refusal") {
                     ExternalMutationOutcome::KnownUncommitted { failure, .. } => {
                         assert_eq!(failure.kind(), ConnectorMutationFailureKind::Unsupported);
                         assert!(
@@ -4186,31 +4192,31 @@ mod tests {
             }
         }
         let mut invalid = create_request(
-            &provider,
+            &connector,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             CreatePolicy::FailIfExists,
         );
-        invalid.target.incarnation = ProviderBindingEpoch::from_bytes([7; 16]);
+        invalid.target.incarnation = LocalConnectorBindingEpoch::from_bytes([7; 16]);
         assert!(
-            matches!(provider.execute(invalid).unwrap(), ExternalMutationOutcome::KnownUncommitted { failure, .. } if failure.kind() == ConnectorMutationFailureKind::InvalidRequest),
+            matches!(connector.execute(invalid).unwrap(), ExternalMutationOutcome::KnownUncommitted { failure, .. } if failure.kind() == ConnectorMutationFailureKind::InvalidRequest),
             "generation validation must precede owner admission"
         );
     }
 
     fn namespace_request(
-        provider: &IcebergMetadata,
+        connector: &IcebergMetadata,
         create: bool,
         conditional: bool,
     ) -> ConnectorCatalogMutationRequest {
         let namespace = novarocks_connector_types::ConnectorNamespaceIdentity {
-            instance_id: provider.descriptor().instance_id.clone(),
+            catalog_name: connector.descriptor().catalog_name.clone(),
             namespace: "db".into(),
         };
         ConnectorCatalogMutationRequest {
             operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            target: ConnectorProviderBindingKey {
-                instance_id: provider.descriptor().instance_id.clone(),
-                incarnation: provider.incarnation(),
+            target: LocalConnectorBindingKey {
+                catalog_name: connector.descriptor().catalog_name.clone(),
+                incarnation: connector.incarnation(),
             },
             operation: if create {
                 ConnectorCatalogMutationOperation::CreateNamespace {
@@ -4250,8 +4256,8 @@ mod tests {
                 .on("GET", "/v1/namespaces/db", Reply::status(404))
                 .on("POST", "/v1/namespaces", Reply::json(200, &response)),
         );
-        let (_executor, provider) = variant_definition_provider(&server.url());
-        let declarations = provider.schema_property_declarations().unwrap();
+        let (_executor, connector) = variant_definition_connector(&server.url());
+        let declarations = connector.schema_property_declarations().unwrap();
         let [location_declaration] = declarations.as_slice() else {
             panic!("one schema location declaration");
         };
@@ -4261,7 +4267,7 @@ mod tests {
             *location_declaration.default_value(),
             DdlPropertyValue::Null
         );
-        let mut request = namespace_request(&provider, true, false);
+        let mut request = namespace_request(&connector, true, false);
         let ConnectorCatalogMutationOperation::CreateNamespace { properties, .. } =
             &mut request.operation
         else {
@@ -4272,7 +4278,7 @@ mod tests {
             DdlPropertyValue::Varchar(location.into()),
         ));
         assert!(matches!(
-            provider.execute(request).unwrap(),
+            connector.execute(request).unwrap(),
             ExternalMutationOutcome::KnownCommitted {
                 effect: ExternalMutationEffect::Applied,
                 ..
@@ -4302,11 +4308,11 @@ mod tests {
                     .on("GET", "/v1/namespaces/db", Reply::status(404))
                     .on("POST", "/v1/namespaces", Reply::json(200, &response))
             });
-            let (executor, provider) = variant_definition_provider(&server.url());
-            let lease = document_control_planning_pin(&provider)
+            let (executor, connector) = variant_definition_connector(&server.url());
+            let lease = document_control_planning_pin(&connector)
                 .derive_mutation_lease()
                 .unwrap();
-            let mut request = namespace_request(&provider, true, conditional);
+            let mut request = namespace_request(&connector, true, conditional);
             let ConnectorCatalogMutationOperation::CreateNamespace { properties, .. } =
                 &mut request.operation
             else {
@@ -4321,7 +4327,7 @@ mod tests {
                 .block_on(lease.execute_async_in(request, &receiving))
                 .unwrap();
             let observation = receiving.observation();
-            assert!(observation.provider_exited());
+            assert!(observation.connector_call_exited());
             let outcome = observation.validated_outcome().unwrap().unwrap();
             let requests = server.requests_to("POST", "/v1/namespaces");
             match (exists, conditional, outcome) {
@@ -4408,9 +4414,9 @@ mod tests {
                         )
                         .on(method, path, reply),
                 );
-                let (_executor, provider) = variant_definition_provider(&server.url());
-                let outcome = provider
-                    .execute(namespace_request(&provider, create, false))
+                let (_executor, connector) = variant_definition_connector(&server.url());
+                let outcome = connector
+                    .execute(namespace_request(&connector, create, false))
                     .unwrap();
                 match (expected, outcome) {
                     (
@@ -4433,7 +4439,7 @@ mod tests {
                         );
                     }
                     ("unknown", ExternalMutationOutcome::CommitUnknown { evidence, .. }) => {
-                        let outcome = provider
+                        let outcome = connector
                             .reconcile(ConnectorCatalogMutationReconcileRequest {
                                 evidence,
                                 context: context(),
@@ -4476,18 +4482,18 @@ mod tests {
                     )
                     .on("DELETE", path, Reply::status(status)),
             );
-            let (executor, provider) = variant_definition_provider(&server.url());
-            let lease = document_control_planning_pin(&provider)
+            let (executor, connector) = variant_definition_connector(&server.url());
+            let lease = document_control_planning_pin(&connector)
                 .derive_mutation_lease()
                 .unwrap();
-            let request = namespace_request(&provider, false, false);
+            let request = namespace_request(&connector, false, false);
             let first = ConnectorCatalogMutationReceiving::new();
             executor
                 .block_on(lease.execute_async_in(request.clone(), &first))
                 .unwrap();
             let (original, evidence) = {
                 let observed = first.observation();
-                assert!(observed.provider_exited());
+                assert!(observed.connector_call_exited());
                 assert!(!first.foreign_exit_unproven());
                 let outcome = observed.validated_outcome().unwrap().unwrap().clone();
                 let evidence = match &outcome {
@@ -4498,7 +4504,7 @@ mod tests {
                             .original_owner()
                             .unwrap()
                             .value::<async_existing::Original>(
-                                provider.descriptor().instance_id.as_str(),
+                                connector.descriptor().catalog_name.as_str(),
                             )
                             .unwrap()
                             .current_evidence()
@@ -4533,7 +4539,7 @@ mod tests {
                 ))
                 .unwrap();
             let observed = receiving.observation();
-            assert!(observed.provider_exited());
+            assert!(observed.connector_call_exited());
             assert!(!receiving.foreign_exit_unproven());
             assert_eq!(observed.validated_outcome(), Some(Ok(&original)));
 
@@ -4548,7 +4554,7 @@ mod tests {
             wrong_operation_id.operation_id =
                 novarocks_connector_types::testkit::connector_mutation_operation_id();
             let mut wrong_generation = request.clone();
-            wrong_generation.target.incarnation = ProviderBindingEpoch::from_bytes([9; 16]);
+            wrong_generation.target.incarnation = LocalConnectorBindingEpoch::from_bytes([9; 16]);
             for wrong in [wrong_namespace, wrong_operation_id, wrong_generation] {
                 let invalid = ConnectorCatalogMutationReceiving::new();
                 let error = executor
@@ -4594,8 +4600,8 @@ mod tests {
                         .with_delay(Duration::from_millis(250)),
                     ),
             );
-            let (_executor, provider) = variant_definition_provider(&server.url());
-            let mut request = namespace_request(&provider, true, false);
+            let (_executor, connector) = variant_definition_connector(&server.url());
+            let mut request = namespace_request(&connector, true, false);
             let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
             request.context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
@@ -4606,7 +4612,7 @@ mod tests {
             )
             .unwrap();
             let outcome = std::thread::scope(|scope| {
-                let worker = scope.spawn(|| provider.execute(request));
+                let worker = scope.spawn(|| connector.execute(request));
                 let deadline = Instant::now() + Duration::from_secs(10);
                 let (method, path) = if during_probe {
                     ("GET", "/v1/namespaces/db")
@@ -4645,7 +4651,7 @@ mod tests {
     fn namespace_local_setup_refusal_keeps_zero_send_evidence() {
         use crate::rest_protocol::test_server::{Script, TestServer};
         let server = TestServer::start(Script::new());
-        let (_executor, provider) = variant_definition_provider(&server.url());
+        let (_executor, connector) = variant_definition_connector(&server.url());
         for create in [true, false] {
             for (name, expected) in [
                 (
@@ -4657,7 +4663,7 @@ mod tests {
                     ConnectorMutationFailureKind::ResourceExhausted,
                 ),
             ] {
-                let mut request = namespace_request(&provider, create, false);
+                let mut request = namespace_request(&connector, create, false);
                 let (ConnectorCatalogMutationOperation::CreateNamespace { namespace, .. }
                 | ConnectorCatalogMutationOperation::DropNamespace { namespace, .. }) =
                     &mut request.operation
@@ -4666,7 +4672,7 @@ mod tests {
                 };
                 namespace.namespace = name.into();
                 assert!(
-                    matches!(provider.execute(request).unwrap(), ExternalMutationOutcome::KnownUncommitted { failure, .. } if failure.kind() == expected)
+                    matches!(connector.execute(request).unwrap(), ExternalMutationOutcome::KnownUncommitted { failure, .. } if failure.kind() == expected)
                 );
             }
         }
@@ -4677,19 +4683,19 @@ mod tests {
     fn namespace_target_instance_mismatch_is_refused_before_session_io() {
         use crate::rest_protocol::test_server::{Script, TestServer};
         let server = TestServer::start(Script::new());
-        let (_executor, provider) = variant_definition_provider(&server.url());
+        let (_executor, connector) = variant_definition_connector(&server.url());
         for create in [true, false] {
-            let mut request = namespace_request(&provider, create, false);
+            let mut request = namespace_request(&connector, create, false);
             let (ConnectorCatalogMutationOperation::CreateNamespace { namespace, .. }
             | ConnectorCatalogMutationOperation::DropNamespace { namespace, .. }) =
                 &mut request.operation
             else {
                 unreachable!()
             };
-            namespace.instance_id =
-                novarocks_connector_types::ConnectorInstanceId::parse("foreign").unwrap();
+            namespace.catalog_name =
+                novarocks_connector_types::CatalogName::parse("foreign").unwrap();
             assert!(
-                matches!(provider.execute(request).unwrap(), ExternalMutationOutcome::KnownUncommitted { failure, .. } if failure.kind() == ConnectorMutationFailureKind::InvalidRequest)
+                matches!(connector.execute(request).unwrap(), ExternalMutationOutcome::KnownUncommitted { failure, .. } if failure.kind() == ConnectorMutationFailureKind::InvalidRequest)
             );
         }
         assert!(server.requests().is_empty());
@@ -4700,7 +4706,7 @@ mod tests {
         use crate::catalog::catalog_request::{CatalogPublicationRequest, CatalogResponseDocument};
         use crate::rest_protocol::test_server::{Script, TestServer};
         let server = TestServer::start(Script::new());
-        let (_executor, provider) = variant_definition_provider(&server.url());
+        let (_executor, connector) = variant_definition_connector(&server.url());
         let table = CatalogTableName::new("db", "t");
         let original = CatalogPublicationRequest::DropTable {
             table: table.clone(),
@@ -4720,10 +4726,10 @@ mod tests {
         let other = CatalogPublicationRequest::DropView(table)
             .freeze([9; 16])
             .unwrap();
-        let catalog = Arc::clone(provider.runtime().novarocks_catalog());
-        let generation = provider.incarnation();
-        let read_binding = provider.runtime().resources().planning_binding().clone();
-        let result = provider
+        let catalog = Arc::clone(connector.runtime().novarocks_catalog());
+        let generation = connector.incarnation();
+        let read_binding = connector.runtime().resources().planning_binding().clone();
+        let result = connector
             .runtime()
             .resources()
             .catalog_runtime()
@@ -4772,11 +4778,11 @@ mod tests {
                         },
                     ),
             );
-            let (_executor, provider) = variant_definition_provider(&server.url());
+            let (_executor, connector) = variant_definition_connector(&server.url());
             match (
                 expected,
-                provider
-                    .execute(namespace_request(&provider, create, conditional))
+                connector
+                    .execute(namespace_request(&connector, create, conditional))
                     .unwrap(),
             ) {
                 (
@@ -4800,17 +4806,17 @@ mod tests {
         }
     }
 
-    fn view_request(provider: &IcebergMetadata, mode: &str) -> ConnectorCatalogMutationRequest {
+    fn view_request(connector: &IcebergMetadata, mode: &str) -> ConnectorCatalogMutationRequest {
         let view = novarocks_connector_types::ConnectorViewIdentity {
-            instance_id: provider.descriptor().instance_id.clone(),
+            catalog_name: connector.descriptor().catalog_name.clone(),
             namespace: "db".into(),
             view: "v".into(),
         };
         ConnectorCatalogMutationRequest {
             operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            target: ConnectorProviderBindingKey {
-                instance_id: provider.descriptor().instance_id.clone(),
-                incarnation: provider.incarnation(),
+            target: LocalConnectorBindingKey {
+                catalog_name: connector.descriptor().catalog_name.clone(),
+                incarnation: connector.incarnation(),
             },
             operation: if mode == "drop" {
                 ConnectorCatalogMutationOperation::DropView {
@@ -4879,9 +4885,9 @@ mod tests {
                         Reply::json(200, &document),
                     ),
             );
-            let (_executor, provider) = variant_definition_provider(&server.url());
+            let (_executor, connector) = variant_definition_connector(&server.url());
             let is_drop = mode.starts_with("drop");
-            let mut request = view_request(&provider, if is_drop { "drop" } else { mode });
+            let mut request = view_request(&connector, if is_drop { "drop" } else { mode });
             match &mut request.operation {
                 ConnectorCatalogMutationOperation::CreateView { policy, .. }
                     if mode == "create-noop" =>
@@ -4896,7 +4902,7 @@ mod tests {
                 _ => (),
             }
             let ExternalMutationOutcome::KnownUncommitted { failure, .. } =
-                provider.execute(request).unwrap()
+                connector.execute(request).unwrap()
             else {
                 panic!("{mode} must refuse a materialized view before send");
             };
@@ -4960,8 +4966,8 @@ mod tests {
                     )
                     .on("DELETE", "/v1/namespaces/db/views/v", Reply::status(204)),
             );
-            let (_executor, provider) = variant_definition_provider(&server.url());
-            let result = provider.execute(view_request(&provider, mode)).unwrap();
+            let (_executor, connector) = variant_definition_connector(&server.url());
+            let result = connector.execute(view_request(&connector, mode)).unwrap();
             if deletes {
                 assert!(
                     matches!(
@@ -5018,10 +5024,10 @@ mod tests {
                     .on("GET", "/v1/namespaces/db/views/plain", Reply::json(200, &plain))
                     .on("GET", "/v1/namespaces/db/views/spark", Reply::json(200, &spark)),
             );
-            let (_executor, provider) = variant_definition_provider(&server.url());
-            let classified = provider.list_classified_views(ConnectorListViewsRequest {
+            let (_executor, connector) = variant_definition_connector(&server.url());
+            let classified = connector.list_classified_views(ConnectorListViewsRequest {
                 namespace: ConnectorNamespaceIdentity {
-                    instance_id: provider.descriptor().instance_id.clone(),
+                    catalog_name: connector.descriptor().catalog_name.clone(),
                     namespace: "db".into(),
                 },
                 page_size: ConnectorListingPageSize::DEFAULT,
@@ -5064,8 +5070,8 @@ mod tests {
                         },
                     ),
             );
-            let (_executor, provider) = variant_definition_provider(&server.url());
-            let mut request = view_request(&provider, mode);
+            let (_executor, connector) = variant_definition_connector(&server.url());
+            let mut request = view_request(&connector, mode);
             let ConnectorCatalogMutationOperation::CreateView { definition, .. } =
                 &mut request.operation
             else {
@@ -5081,7 +5087,7 @@ mod tests {
             }]
             .into();
             let ExternalMutationOutcome::KnownUncommitted { failure, .. } =
-                provider.execute(request).unwrap()
+                connector.execute(request).unwrap()
             else {
                 panic!("unsupported view declaration must fail before publication")
             };
@@ -5166,10 +5172,10 @@ mod tests {
                         Reply::status(503)
                     }),
             );
-            let (_executor, provider) = variant_definition_provider(&server.url());
-            let request = view_request(&provider, "replace");
+            let (_executor, connector) = variant_definition_connector(&server.url());
+            let request = view_request(&connector, "replace");
             let ExternalMutationOutcome::CommitUnknown { evidence, .. } =
-                provider.execute(request).unwrap()
+                connector.execute(request).unwrap()
             else {
                 panic!("lost view response stays Unknown");
             };
@@ -5184,7 +5190,7 @@ mod tests {
                     .unwrap();
             let reads = server.count("GET", "/v1/namespaces/db/views/v");
             assert!(matches!(
-                provider
+                connector
                     .reconcile(ConnectorCatalogMutationReconcileRequest {
                         evidence: wire_only,
                         context: context()
@@ -5197,7 +5203,7 @@ mod tests {
                 reads,
                 "wire-only facts cannot synthesize the original entry"
             );
-            let result = provider
+            let result = connector
                 .reconcile(ConnectorCatalogMutationReconcileRequest {
                     evidence: evidence.clone(),
                     context: context(),
@@ -5219,7 +5225,7 @@ mod tests {
                     ExternalMutationOutcome::KnownCommitted { .. }
                 ));
                 assert!(matches!(
-                    provider
+                    connector
                         .reconcile(ConnectorCatalogMutationReconcileRequest {
                             evidence,
                             context: context()
@@ -5286,10 +5292,10 @@ mod tests {
                             },
                         ),
                 );
-                let (_executor, provider) = variant_definition_provider(&server.url());
+                let (_executor, connector) = variant_definition_connector(&server.url());
                 match (
                     code,
-                    provider.execute(view_request(&provider, mode)).unwrap(),
+                    connector.execute(view_request(&connector, mode)).unwrap(),
                 ) {
                     (
                         200 | 204,
@@ -5314,7 +5320,7 @@ mod tests {
                     (404 | 503, ExternalMutationOutcome::CommitUnknown { evidence, .. }) => {
                         if mode == "replace" {
                             let decoded =
-                                decode_mutation_evidence(evidence.provider_payload()).unwrap();
+                                decode_mutation_evidence(evidence.connector_payload()).unwrap();
                             let IcebergMutationEvidenceTarget::ViewOperation {
                                 view_uuid,
                                 operation_marker,
@@ -5346,7 +5352,7 @@ mod tests {
                         }
                         let before = server.requests().len();
                         assert!(matches!(
-                            provider
+                            connector
                                 .reconcile(ConnectorCatalogMutationReconcileRequest {
                                     evidence: evidence.clone(),
                                     context: context()
@@ -5421,8 +5427,8 @@ mod tests {
                         },
                     ),
             );
-            let (_executor, provider) = variant_definition_provider(&server.url());
-            let mut request = view_request(&provider, if is_drop { "drop" } else { "create" });
+            let (_executor, connector) = variant_definition_connector(&server.url());
+            let mut request = view_request(&connector, if is_drop { "drop" } else { "create" });
             match &mut request.operation {
                 ConnectorCatalogMutationOperation::CreateView { policy, .. }
                     if case == "create-noop" =>
@@ -5436,7 +5442,7 @@ mod tests {
                 }
                 _ => (),
             }
-            match (case, provider.execute(request).unwrap()) {
+            match (case, connector.execute(request).unwrap()) {
                 (
                     "create-noop" | "drop-noop",
                     ExternalMutationOutcome::KnownCommitted {
@@ -5498,7 +5504,7 @@ mod tests {
                             .with_delay(Duration::from_millis(250)),
                     ),
             );
-            let (_executor, provider) = variant_definition_provider(&server.url());
+            let (_executor, connector) = variant_definition_connector(&server.url());
             let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
@@ -5510,18 +5516,18 @@ mod tests {
             .unwrap();
             std::thread::scope(|scope| {
                 let worker = scope.spawn(|| {
-                    let mut request = view_request(&provider, "create");
+                    let mut request = view_request(&connector, "create");
                     request.context = context;
                     if action == "create" {
-                        assert!(matches!(provider.execute(request).unwrap(), ExternalMutationOutcome::KnownUncommitted { failure, .. } if failure.kind() == ConnectorMutationFailureKind::Cancelled));
+                        assert!(matches!(connector.execute(request).unwrap(), ExternalMutationOutcome::KnownUncommitted { failure, .. } if failure.kind() == ConnectorMutationFailureKind::Cancelled));
                     } else {
                         let ConnectorCatalogMutationOperation::CreateView { view, .. } = request.operation else { unreachable!() };
                         let request = novarocks_connector_api::connector::ConnectorViewRequest { view, context: request.context };
                         let error = if action == "exists" {
-                            novarocks_connector_api::connector::ConnectorViewMetadata::view_exists(&provider, request).unwrap_err()
+                            novarocks_connector_api::connector::ConnectorViewMetadata::view_exists(&connector, request).unwrap_err()
                         } else {
                             crate::metadata::with_pure_schema_creation(&request.context.clone(), |creation|
-                                novarocks_connector_api::connector::ConnectorViewMetadata::load_view(&provider, request, creation)
+                                novarocks_connector_api::connector::ConnectorViewMetadata::load_view(&connector, request, creation)
                                     .map_err(crate::metadata::metadata_creation_error)).unwrap_err()
                         };
                         assert_eq!(error.kind(), ConnectorErrorKind::Cancelled);
@@ -5555,12 +5561,12 @@ mod tests {
     fn view_identity_and_local_name_refusals_precede_session_io() {
         use crate::rest_protocol::test_server::{Script, TestServer};
         let server = TestServer::start(Script::new());
-        let (_executor, provider) = variant_definition_provider(&server.url());
+        let (_executor, connector) = variant_definition_connector(&server.url());
         for mode in ["create", "replace", "drop"] {
             for invalid in ["nested-instance", "generation", "name"] {
-                let mut request = view_request(&provider, mode);
+                let mut request = view_request(&connector, mode);
                 if invalid == "generation" {
-                    request.target.incarnation = ProviderBindingEpoch::from_bytes([99; 16]);
+                    request.target.incarnation = LocalConnectorBindingEpoch::from_bytes([99; 16]);
                 }
                 let (ConnectorCatalogMutationOperation::CreateView { view, .. }
                 | ConnectorCatalogMutationOperation::DropView { view, .. }) =
@@ -5569,14 +5575,14 @@ mod tests {
                     unreachable!()
                 };
                 if invalid == "nested-instance" {
-                    view.instance_id =
-                        novarocks_connector_types::ConnectorInstanceId::parse("foreign").unwrap();
+                    view.catalog_name =
+                        novarocks_connector_types::CatalogName::parse("foreign").unwrap();
                 }
                 if invalid == "name" {
                     view.view = "bad/name".into();
                 }
                 assert!(
-                    matches!(provider.execute(request).unwrap(), ExternalMutationOutcome::KnownUncommitted { failure, .. } if failure.kind() == ConnectorMutationFailureKind::InvalidRequest)
+                    matches!(connector.execute(request).unwrap(), ExternalMutationOutcome::KnownUncommitted { failure, .. } if failure.kind() == ConnectorMutationFailureKind::InvalidRequest)
                 );
             }
         }
@@ -5621,9 +5627,9 @@ mod tests {
                             },
                         ),
                 );
-                let (_executor, provider) = variant_definition_provider(&server.url());
+                let (_executor, connector) = variant_definition_connector(&server.url());
                 let mut request = view_request(
-                    &provider,
+                    &connector,
                     if phase == "replacement-view-read" {
                         "replace"
                     } else {
@@ -5649,7 +5655,7 @@ mod tests {
                     _ => ("GET", "/v1/namespaces/db/views/v"),
                 };
                 let outcome = std::thread::scope(|scope| {
-                    let worker = scope.spawn(|| provider.execute(request));
+                    let worker = scope.spawn(|| connector.execute(request));
                     if cancel {
                         let deadline = Instant::now() + Duration::from_secs(10);
                         while server.requests_to(method, path).is_empty() {
@@ -5707,9 +5713,9 @@ mod tests {
                         },
                     ),
             );
-            let (_executor, provider) = variant_definition_provider(&server.url());
+            let (_executor, connector) = variant_definition_connector(&server.url());
             let mut request = view_request(
-                &provider,
+                &connector,
                 if case == "history-create" {
                     "create"
                 } else {
@@ -5724,7 +5730,7 @@ mod tests {
                 };
                 properties.push(("version.history.num-entries".into(), "0".into()));
             }
-            let outcome = provider.execute(request).unwrap();
+            let outcome = connector.execute(request).unwrap();
             let ExternalMutationOutcome::KnownUncommitted { failure, .. } = outcome else {
                 panic!("View local validation did not prove zero send")
             };
@@ -5744,27 +5750,27 @@ mod tests {
     }
 
     fn document_storage_lease(
-        provider: &IcebergMetadata,
+        connector: &IcebergMetadata,
     ) -> novarocks_connector_api::connector::ConnectorDocumentStorage {
-        document_control_planning_pin(provider)
+        document_control_planning_pin(connector)
             .derive_document_storage_lease()
             .expect("document storage lease")
     }
 
-    fn document_control_planning_pin(provider: &IcebergMetadata) -> ConnectorControlPlanningPin {
-        let descriptor = provider.descriptor().clone();
-        let incarnation = provider.incarnation();
+    fn document_control_planning_pin(connector: &IcebergMetadata) -> ConnectorControlPlanningPin {
+        let descriptor = connector.descriptor().clone();
+        let incarnation = connector.incarnation();
         let storage = Arc::new(crate::document_storage::IcebergDocumentStorage::new(
             descriptor.clone(),
             incarnation,
-            Arc::clone(provider.runtime()),
+            Arc::clone(connector.runtime()),
         ));
         let document_storage = ConnectorDocumentStorageBinding::try_new(
             descriptor.clone(),
             incarnation,
             Some(storage.clone()),
             Some(
-                if provider.runtime().control_state().configuration().kind
+                if connector.runtime().control_state().configuration().kind
                     == crate::catalog_config::IcebergCatalogKind::Rest
                 {
                     storage as Arc<dyn ConnectorDocumentStorageManagement>
@@ -5774,11 +5780,13 @@ mod tests {
             ),
         )
         .expect("document storage binding");
-        let capability = Arc::new(provider.clone());
-        let distribution = Arc::new(crate::provider_binding::IcebergInstanceDistribution::new(
-            descriptor.clone(),
-            incarnation,
-        ));
+        let capability = Arc::new(connector.clone());
+        let distribution = Arc::new(
+            crate::local_connector_binding::IcebergInstanceDistribution::new(
+                descriptor.clone(),
+                incarnation,
+            ),
+        );
         let binding = ConnectorControlBinding::try_new(
             descriptor.clone(),
             incarnation,
@@ -5792,10 +5800,10 @@ mod tests {
             binding.with_catalog_properties(
                 CatalogProperties::new(
                     CatalogHandle::new(
-                        descriptor.instance_id.clone(),
+                        descriptor.catalog_name.clone(),
                         CatalogVersion::from_bytes([17; 32]),
                     ),
-                    descriptor.provider_id.clone(),
+                    descriptor.connector_name.clone(),
                     1,
                     Vec::new(),
                     Vec::new(),
@@ -5841,15 +5849,15 @@ mod tests {
         .metadata
     }
 
-    fn guarded_table(provider: &IcebergMetadata) -> ConnectorTableIdentity {
-        create_namespace(provider, "guarded");
+    fn guarded_table(connector: &IcebergMetadata) -> ConnectorTableIdentity {
+        create_namespace(connector, "guarded");
         let table = ConnectorTableIdentity {
-            instance_id: provider.descriptor().instance_id.clone(),
+            catalog_name: connector.descriptor().catalog_name.clone(),
             namespace: "guarded".into(),
             table: "orders".into(),
         };
         create_table_fixture(
-            provider,
+            connector,
             &table,
             &[ConnectorColumnDefinition {
                 name: "id".into(),
@@ -5889,11 +5897,11 @@ mod tests {
         }
     }
 
-    fn create_namespace(provider: &IcebergMetadata, name: &str) {
-        let runtime = provider.runtime().clone();
-        let epoch = provider.incarnation();
+    fn create_namespace(connector: &IcebergMetadata, name: &str) {
+        let runtime = connector.runtime().clone();
+        let epoch = connector.incarnation();
         let namespace = crate::catalog::CatalogNamespaceName::new(name);
-        let outcome = provider
+        let outcome = connector
             .runtime()
             .resources()
             .catalog_runtime()
@@ -5922,7 +5930,7 @@ mod tests {
     /// existing at all is what let `CREATE TABLE IF NOT EXISTS` lose its no-op
     /// once, so fixtures go through the same transaction production does.
     fn create_table_fixture(
-        provider: &IcebergMetadata,
+        connector: &IcebergMetadata,
         table: &ConnectorTableIdentity,
         columns: &[ConnectorColumnDefinition],
         partitioning: &[Option<String>],
@@ -5937,9 +5945,9 @@ mod tests {
         let properties = evaluated_create_property_inputs(&overrides);
         let request = ConnectorCatalogMutationRequest {
             operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            target: ConnectorProviderBindingKey {
-                instance_id: provider.descriptor().instance_id.clone(),
-                incarnation: provider.incarnation(),
+            target: LocalConnectorBindingKey {
+                catalog_name: connector.descriptor().catalog_name.clone(),
+                incarnation: connector.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::CreateTable {
                 table: table.clone(),
@@ -5950,7 +5958,7 @@ mod tests {
             },
             context: context(),
         };
-        match execute_create_table(provider, &request)? {
+        match execute_create_table(connector, &request)? {
             ExternalMutationOutcome::KnownCommitted { effect, .. } => Ok(effect),
             ExternalMutationOutcome::KnownUncommitted { failure, .. } => {
                 Err(map_mutation_failure(&failure))
@@ -5963,19 +5971,19 @@ mod tests {
     }
 
     fn create_request(
-        provider: &IcebergMetadata,
+        connector: &IcebergMetadata,
         operation_id: ConnectorMutationOperationId,
         policy: CreatePolicy,
     ) -> ConnectorCatalogMutationRequest {
         ConnectorCatalogMutationRequest {
             operation_id,
-            target: ConnectorProviderBindingKey {
-                instance_id: provider.descriptor().instance_id.clone(),
-                incarnation: provider.incarnation(),
+            target: LocalConnectorBindingKey {
+                catalog_name: connector.descriptor().catalog_name.clone(),
+                incarnation: connector.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::CreateTable {
                 table: ConnectorTableIdentity {
-                    instance_id: provider.descriptor().instance_id.clone(),
+                    catalog_name: connector.descriptor().catalog_name.clone(),
                     namespace: "atomic".into(),
                     table: "events".into(),
                 },
@@ -6040,12 +6048,12 @@ mod tests {
     }
 
     fn drop_request(
-        provider: &IcebergMetadata,
+        connector: &IcebergMetadata,
         policy: DropPolicy,
         purge: bool,
     ) -> ConnectorCatalogMutationRequest {
         let mut request = create_request(
-            provider,
+            connector,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             CreatePolicy::FailIfExists,
         );
@@ -6077,9 +6085,9 @@ mod tests {
                 .on("GET", "/v1/config", Reply::config(&[], &[], None))
                 .on("GET", "/v1/namespaces/atomic/tables/events", Reply::json(200, &serde_json::json!({"metadata-location":"memory://warehouse/managed/mv/metadata/old.json", "metadata":metadata})))
                 .on("DELETE", "/v1/namespaces/atomic/tables/events", Reply::status(code)));
-                let (_executor, provider) = variant_definition_provider(&server.url());
-                let outcome = provider
-                    .execute(drop_request(&provider, DropPolicy::FailIfMissing, purge))
+                let (_executor, connector) = variant_definition_connector(&server.url());
+                let outcome = connector
+                    .execute(drop_request(&connector, DropPolicy::FailIfMissing, purge))
                     .unwrap();
                 match (code, outcome) {
                     (
@@ -6102,7 +6110,7 @@ mod tests {
                     ),
                     (_, ExternalMutationOutcome::CommitUnknown { evidence, .. }) => {
                         assert!(matches!(
-                            provider
+                            connector
                                 .reconcile(ConnectorCatalogMutationReconcileRequest {
                                     evidence,
                                     context: context()
@@ -6119,7 +6127,7 @@ mod tests {
                         .len(),
                     1
                 );
-                let captured = provider.runtime().drop_cleanup().take_eligible(i64::MAX);
+                let captured = connector.runtime().drop_cleanup().take_eligible(i64::MAX);
                 assert_eq!(
                     captured.len(),
                     usize::from(purge && matches!(code, 200 | 204))
@@ -6150,9 +6158,9 @@ mod tests {
                 .on_sequence("GET", path, vec![Reply::json(200, &serde_json::json!({})),
                     Reply::json(200, &serde_json::json!({"metadata-location":"memory://metadata/old.json", "metadata":test_metadata(HashMap::new())})).with_delay(Duration::from_secs(2))])
                 .on("DELETE", path, Reply::status(204)));
-            let (_executor, provider) = variant_definition_provider(&server.url());
+            let (_executor, connector) = variant_definition_connector(&server.url());
             let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
-            let mut request = drop_request(&provider, DropPolicy::FailIfMissing, true);
+            let mut request = drop_request(&connector, DropPolicy::FailIfMissing, true);
             request.context = ConnectorRequestContext::try_new(
                 Instant::now()
                     + if cancel {
@@ -6168,7 +6176,7 @@ mod tests {
             .unwrap();
             let started = Instant::now();
             std::thread::scope(|scope| {
-                let worker = scope.spawn(|| provider.execute(request).unwrap());
+                let worker = scope.spawn(|| connector.execute(request).unwrap());
                 if cancel {
                     let until = Instant::now() + Duration::from_secs(5);
                     while server.requests_to("GET", path).len() < 2 {
@@ -6186,7 +6194,7 @@ mod tests {
                 "capture ignored request control"
             );
             assert!(server.requests_to("DELETE", path).is_empty());
-            assert_eq!(provider.runtime().drop_cleanup().pending_len(), 0);
+            assert_eq!(connector.runtime().drop_cleanup().pending_len(), 0);
         }
     }
 
@@ -6212,9 +6220,9 @@ mod tests {
                         Reply::status(204),
                     ),
             );
-            let (_executor, provider) = variant_definition_provider(&server.url());
-            let outcome = provider
-                .execute(drop_request(&provider, DropPolicy::NoOpIfMissing, true))
+            let (_executor, connector) = variant_definition_connector(&server.url());
+            let outcome = connector
+                .execute(drop_request(&connector, DropPolicy::NoOpIfMissing, true))
                 .unwrap();
             assert!(
                 matches!(outcome,ExternalMutationOutcome::KnownCommitted { effect,.. } if effect == if present { ExternalMutationEffect::Applied } else { ExternalMutationEffect::NoOp })
@@ -6225,7 +6233,7 @@ mod tests {
                     .len(),
                 usize::from(present)
             );
-            assert_eq!(provider.runtime().drop_cleanup().pending_len(), 0);
+            assert_eq!(connector.runtime().drop_cleanup().pending_len(), 0);
         }
     }
 
@@ -6263,9 +6271,9 @@ mod tests {
             }
         }
 
-        fn request(provider: &IcebergMetadata, kind: &str) -> ConnectorCatalogMutationRequest {
+        fn request(connector: &IcebergMetadata, kind: &str) -> ConnectorCatalogMutationRequest {
             let table = ConnectorTableIdentity {
-                instance_id: provider.descriptor().instance_id.clone(),
+                catalog_name: connector.descriptor().catalog_name.clone(),
                 namespace: "managed".into(),
                 table: "mv".into(),
             };
@@ -6292,9 +6300,9 @@ mod tests {
             };
             ConnectorCatalogMutationRequest {
                 operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                target: ConnectorProviderBindingKey {
-                    instance_id: provider.descriptor().instance_id.clone(),
-                    incarnation: provider.incarnation(),
+                target: LocalConnectorBindingKey {
+                    catalog_name: connector.descriptor().catalog_name.clone(),
+                    incarnation: connector.incarnation(),
                 },
                 operation,
                 context: context(),
@@ -6412,10 +6420,10 @@ mod tests {
                 for observed in ["old", "new", "absent", "foreign", "failure"] {
                     let base = test_metadata(HashMap::new());
                     let (server, applied) = server(&base, observed, false);
-                    let (_executor, provider) = variant_definition_provider(&server.url());
-                    let request = request(&provider, kind);
+                    let (_executor, connector) = variant_definition_connector(&server.url());
+                    let request = request(&connector, kind);
                     let original_context = request.context.clone();
-                    let original = unknown(provider.execute(request).unwrap());
+                    let original = unknown(connector.execute(request).unwrap());
                     {
                         let applied = applied.lock().unwrap();
                         let applied = applied.as_ref().expect("actual frozen updates applied");
@@ -6452,7 +6460,7 @@ mod tests {
                     assert_eq!(descriptor.attribution, AttributionPlan::ObserveOnly);
                     let reads = server.count("GET", PATH);
                     // Reusing the original request scope must not reuse its old table cache.
-                    let outcome = provider
+                    let outcome = connector
                         .reconcile(ConnectorCatalogMutationReconcileRequest {
                             evidence: original.1.clone(),
                             context: original_context,
@@ -6472,8 +6480,8 @@ mod tests {
             for expired in [false, true] {
                 let base = test_metadata(HashMap::new());
                 let (server, _) = server(&base, "new", false);
-                let (_executor, provider) = variant_definition_provider(&server.url());
-                let original = unknown(provider.execute(request(&provider, "schema")).unwrap());
+                let (_executor, connector) = variant_definition_connector(&server.url());
+                let original = unknown(connector.execute(request(&connector, "schema")).unwrap());
                 let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
                 let context = ConnectorRequestContext::try_new(
                     if expired {
@@ -6492,7 +6500,7 @@ mod tests {
                 }
                 let reads = server.count("GET", PATH);
                 assert_original_unknown(
-                    provider
+                    connector
                         .reconcile(ConnectorCatalogMutationReconcileRequest {
                             evidence: original.1.clone(),
                             context,
@@ -6509,8 +6517,8 @@ mod tests {
         fn stopped_wire_only_alter_retains_context_rejection_without_observation() {
             let base = test_metadata(HashMap::new());
             let (server, _) = server(&base, "new", false);
-            let (_executor, provider) = variant_definition_provider(&server.url());
-            let original = unknown(provider.execute(request(&provider, "schema")).unwrap());
+            let (_executor, connector) = variant_definition_connector(&server.url());
+            let original = unknown(connector.execute(request(&connector, "schema")).unwrap());
             let wire = original.1.without_process_local_payload();
             let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
             stop.request_stop();
@@ -6524,7 +6532,7 @@ mod tests {
             .unwrap();
             let reads = server.count("GET", PATH);
             let (failure, retained) = unknown(
-                provider
+                connector
                     .reconcile(ConnectorCatalogMutationReconcileRequest {
                         evidence: wire.clone(),
                         context,
@@ -6542,8 +6550,8 @@ mod tests {
         fn ordinary_alter_checks_frozen_target_and_uuid_before_observation() {
             let base = test_metadata(HashMap::new());
             let (server, _) = server(&base, "new", false);
-            let (_executor, provider) = variant_definition_provider(&server.url());
-            let original = unknown(provider.execute(request(&provider, "schema")).unwrap());
+            let (_executor, connector) = variant_definition_connector(&server.url());
+            let original = unknown(connector.execute(request(&connector, "schema")).unwrap());
             let (journal, entry) =
                 PublicationJournal::<ConnectorCatalogMutationReceipt>::from_evidence(&original.1)
                     .unwrap()
@@ -6566,7 +6574,7 @@ mod tests {
             ] {
                 assert!(
                     observe_only_alter_table_version(
-                        &provider,
+                        &connector,
                         &target,
                         &descriptor,
                         &original.1,
@@ -6585,8 +6593,8 @@ mod tests {
             use crate::commit::model::{AttemptToken, OperationToken, RequestShape};
             let base = test_metadata(HashMap::new());
             let (server, _) = server(&base, "failure", true);
-            let (_executor, provider) = variant_definition_provider(&server.url());
-            let request = request(&provider, "schema");
+            let (_executor, connector) = variant_definition_connector(&server.url());
+            let request = request(&connector, "schema");
             let token = OperationToken::from_mutation(request.operation_id);
             let frozen = crate::commit::staging::freeze_existing_change(
                 TableIdent::new(NamespaceIdent::new("managed".into()), "mv".into()),
@@ -6600,7 +6608,7 @@ mod tests {
             )
             .unwrap();
             let external = evidence(
-                &provider,
+                &connector,
                 request.operation_id,
                 request.operation.kind(),
                 IcebergMutationEvidenceTarget::TableVersion {
@@ -6613,19 +6621,19 @@ mod tests {
             .unwrap();
             let journal = PublicationJournal::for_runtime(
                 token,
-                provider.runtime().resources().catalog_runtime(),
+                connector.runtime().resources().catalog_runtime(),
             );
             journal
                 .record(
                     external,
-                    receipt(&provider, request.operation_id, request.operation.kind()).unwrap(),
+                    receipt(&connector, request.operation_id, request.operation.kind()).unwrap(),
                     &frozen,
                 )
                 .unwrap();
-            let catalog = provider.runtime().novarocks_catalog().clone();
+            let catalog = connector.runtime().novarocks_catalog().clone();
             let publication = journal.clone();
             let policy = catalog.evidence_policy();
-            let entry = provider
+            let entry = connector
                 .runtime()
                 .resources()
                 .catalog_runtime()
@@ -6671,7 +6679,7 @@ mod tests {
             )
             .unwrap();
             assert!(matches!(
-                provider
+                connector
                     .reconcile(ConnectorCatalogMutationReconcileRequest {
                         evidence,
                         context: stopped
@@ -6708,18 +6716,18 @@ mod tests {
                 )
                 .on("POST", "/v1/namespaces/atomic/tables", Reply::status(503)),
         );
-        let (_executor, provider) = variant_definition_provider(&server.url());
+        let (_executor, connector) = variant_definition_connector(&server.url());
         let request = create_request(
-            &provider,
+            &connector,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             CreatePolicy::FailIfExists,
         );
-        let evidence = match provider.execute(request).unwrap() {
+        let evidence = match connector.execute(request).unwrap() {
             ExternalMutationOutcome::CommitUnknown { evidence, .. } => evidence,
             other => panic!("ambiguous POST must remain Unknown: {other:?}"),
         };
         assert!(matches!(
-            provider
+            connector
                 .reconcile(ConnectorCatalogMutationReconcileRequest {
                     evidence,
                     context: context()
@@ -6775,10 +6783,10 @@ mod tests {
                             }),
                         ),
                 );
-                let (_executor, provider) = variant_definition_provider(&server.url());
+                let (_executor, connector) = variant_definition_connector(&server.url());
                 let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
                 let mut request = create_request(
-                    &provider,
+                    &connector,
                     novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     CreatePolicy::FailIfExists,
                 );
@@ -6797,7 +6805,7 @@ mod tests {
                 .unwrap();
                 let started = Instant::now();
                 std::thread::scope(|scope| {
-                    let worker = scope.spawn(|| provider.execute(request).unwrap());
+                    let worker = scope.spawn(|| connector.execute(request).unwrap());
                     if cancel {
                         let until = Instant::now() + Duration::from_secs(5);
                         while server
@@ -6844,7 +6852,7 @@ mod tests {
         let (intercept, held) =
             hold_request(move |request| request.method == "POST" && request.path() == path);
         let warehouse = RestTestCatalog::with_interceptor(intercept);
-        let (executor, provider) = provider_with_properties(&warehouse.catalog_properties());
+        let (executor, connector) = connector_with_properties(&warehouse.catalog_properties());
         let table = executor.block_on(async {
             let location = format!("{}/refs/orders", warehouse.warehouse());
             let manifest = format!("{location}/snap-7.avro");
@@ -6903,13 +6911,13 @@ mod tests {
         });
         let request = || ConnectorCatalogMutationRequest {
             operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            target: ConnectorProviderBindingKey {
-                instance_id: provider.descriptor().instance_id.clone(),
-                incarnation: provider.incarnation(),
+            target: LocalConnectorBindingKey {
+                catalog_name: connector.descriptor().catalog_name.clone(),
+                incarnation: connector.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::AlterRef {
                 table: ConnectorTableIdentity {
-                    instance_id: provider.descriptor().instance_id.clone(),
+                    catalog_name: connector.descriptor().catalog_name.clone(),
                     namespace: "refs".into(),
                     table: "orders".into(),
                 },
@@ -6928,9 +6936,9 @@ mod tests {
         assert_ne!(earlier.operation_id, winner);
         std::thread::scope(|scope| {
             let mut held = held;
-            let waiting = scope.spawn(|| provider.execute(earlier).unwrap());
+            let waiting = scope.spawn(|| connector.execute(earlier).unwrap());
             executor.block_on(held.reached());
-            let applied = provider.execute(later).unwrap();
+            let applied = connector.execute(later).unwrap();
             held.release();
             let conflict = waiting.join().unwrap();
             assert!(matches!(applied, ExternalMutationOutcome::KnownCommitted {
@@ -7031,16 +7039,16 @@ mod tests {
                         Reply::status(503)
                     }),
             );
-            let (_executor, provider) = variant_definition_provider(&server.url());
+            let (_executor, connector) = variant_definition_connector(&server.url());
             let request = ConnectorCatalogMutationRequest {
                 operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                target: ConnectorProviderBindingKey {
-                    instance_id: provider.descriptor().instance_id.clone(),
-                    incarnation: provider.incarnation(),
+                target: LocalConnectorBindingKey {
+                    catalog_name: connector.descriptor().catalog_name.clone(),
+                    incarnation: connector.incarnation(),
                 },
                 operation: ConnectorCatalogMutationOperation::AlterRef {
                     table: ConnectorTableIdentity {
-                        instance_id: provider.descriptor().instance_id.clone(),
+                        catalog_name: connector.descriptor().catalog_name.clone(),
                         namespace: "managed".into(),
                         table: "mv".into(),
                     },
@@ -7054,13 +7062,13 @@ mod tests {
                 context: context(),
             };
             let ExternalMutationOutcome::CommitUnknown { evidence, .. } =
-                provider.execute(request).unwrap()
+                connector.execute(request).unwrap()
             else {
                 panic!("lost ref response remains Unknown");
             };
             let reads = server.count("GET", "/v1/namespaces/managed/tables/mv");
             assert!(matches!(
-                provider
+                connector
                     .reconcile(ConnectorCatalogMutationReconcileRequest {
                         evidence,
                         context: context()
@@ -7083,15 +7091,15 @@ mod tests {
         use novarocks_connector_types::{
             DdlPropertyChange, DdlPropertyValue, InvalidTableProperty,
         };
-        let (executor, warehouse, provider) = provider();
-        let table = guarded_table(&provider);
-        let pin = document_control_planning_pin(&provider);
+        let (executor, warehouse, connector) = connector();
+        let table = guarded_table(&connector);
+        let pin = document_control_planning_pin(&connector);
         let lease = pin.derive_mutation_lease().unwrap();
         let request = |value| ConnectorCatalogMutationRequest {
             operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            target: ConnectorProviderBindingKey {
-                instance_id: provider.descriptor().instance_id.clone(),
-                incarnation: provider.incarnation(),
+            target: LocalConnectorBindingKey {
+                catalog_name: connector.descriptor().catalog_name.clone(),
+                incarnation: connector.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::SetTableProperties {
                 expected_mv: None,
@@ -7100,7 +7108,7 @@ mod tests {
             },
             context: context(),
         };
-        let before = provider
+        let before = connector
             .runtime()
             .observe_table_for_request(&table.namespace, &table.table, &context())
             .unwrap();
@@ -7127,7 +7135,7 @@ mod tests {
             .unwrap();
         {
             let observed = receiving.observation();
-            assert!(observed.provider_exited());
+            assert!(observed.connector_call_exited());
             let needed = observed
                 .needed_committed()
                 .expect("actual applied metadata update");
@@ -7139,7 +7147,7 @@ mod tests {
                 &ExternalMutationFinalization::Complete
             );
         }
-        let after = provider
+        let after = connector
             .runtime()
             .observe_table_for_request(&table.namespace, &table.table, &context())
             .unwrap();
@@ -7176,8 +7184,8 @@ mod tests {
             .unwrap();
         {
             let observed = rejected.observation();
-            assert!(observed.provider_exited());
-            assert!(observed.provider_call_started());
+            assert!(observed.connector_call_exited());
+            assert!(observed.connector_call_started());
             assert!(observed.applied_receipt().is_none());
             assert!(observed.needed_committed().is_none());
             let Some(Ok(ExternalMutationOutcome::KnownUncommitted { failure, .. })) =
@@ -7195,7 +7203,7 @@ mod tests {
                     .contains("map(varchar, varchar)")
             );
         }
-        let current = provider
+        let current = connector
             .runtime()
             .observe_table_for_request(&table.namespace, &table.table, &context())
             .unwrap();
@@ -7207,15 +7215,15 @@ mod tests {
         use novarocks_connector_types::DdlPropertyChange::Set;
         use novarocks_connector_types::DdlPropertyValue;
 
-        let (_executor, warehouse, provider) = provider();
-        create_namespace(&provider, "typed");
+        let (_executor, warehouse, connector) = connector();
+        create_namespace(&connector, "typed");
         let table = ConnectorTableIdentity {
-            instance_id: provider.descriptor().instance_id.clone(),
+            catalog_name: connector.descriptor().catalog_name.clone(),
             namespace: "typed".into(),
             table: "events".into(),
         };
         create_table_fixture(
-            &provider,
+            &connector,
             &table,
             &[ConnectorColumnDefinition {
                 name: "id".into(),
@@ -7228,7 +7236,7 @@ mod tests {
             CreatePolicy::FailIfExists,
         )
         .unwrap();
-        let initial = provider
+        let initial = connector
             .runtime()
             .observe_table_for_request("typed", "events", &context())
             .unwrap();
@@ -7238,9 +7246,9 @@ mod tests {
         assert_eq!(original.default_partition_spec().fields()[0].name, "id");
         let request = ConnectorCatalogMutationRequest {
             operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            target: ConnectorProviderBindingKey {
-                instance_id: provider.descriptor().instance_id.clone(),
-                incarnation: provider.incarnation(),
+            target: LocalConnectorBindingKey {
+                catalog_name: connector.descriptor().catalog_name.clone(),
+                incarnation: connector.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::SetTableProperties {
                 expected_mv: None,
@@ -7259,7 +7267,7 @@ mod tests {
             context: context(),
         };
         assert!(matches!(
-            provider.execute(request).unwrap(),
+            connector.execute(request).unwrap(),
             ExternalMutationOutcome::KnownCommitted {
                 effect: ExternalMutationEffect::Applied,
                 finalization: ExternalMutationFinalization::Complete,
@@ -7267,7 +7275,7 @@ mod tests {
                 ..
             }
         ));
-        let committed = provider
+        let committed = connector
             .runtime()
             .observe_table_for_request("typed", "events", &context())
             .unwrap();
@@ -7299,15 +7307,15 @@ mod tests {
 
     #[test]
     fn typed_existing_metadata_publications_apply_schema_partition_properties_and_noop() {
-        let (_executor, _warehouse, provider) = provider();
-        create_namespace(&provider, "typed");
+        let (_executor, _warehouse, connector) = connector();
+        create_namespace(&connector, "typed");
         let table = ConnectorTableIdentity {
-            instance_id: provider.descriptor().instance_id.clone(),
+            catalog_name: connector.descriptor().catalog_name.clone(),
             namespace: "typed".into(),
             table: "events".into(),
         };
         create_table_fixture(
-            &provider,
+            &connector,
             &table,
             &[ConnectorColumnDefinition {
                 name: "id".into(),
@@ -7320,7 +7328,7 @@ mod tests {
             CreatePolicy::FailIfExists,
         )
         .unwrap();
-        let initial = provider
+        let initial = connector
             .runtime()
             .observe_table_for_request("typed", "events", &context())
             .unwrap();
@@ -7351,13 +7359,13 @@ mod tests {
             },
         ];
         for operation in operations {
-            let outcome = provider
+            let outcome = connector
                 .execute(ConnectorCatalogMutationRequest {
                     operation_id:
                         novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                    target: ConnectorProviderBindingKey {
-                        instance_id: provider.descriptor().instance_id.clone(),
-                        incarnation: provider.incarnation(),
+                    target: LocalConnectorBindingKey {
+                        catalog_name: connector.descriptor().catalog_name.clone(),
+                        incarnation: connector.incarnation(),
                     },
                     operation,
                     context: context(),
@@ -7374,7 +7382,7 @@ mod tests {
                 "{outcome:?}"
             );
         }
-        let current = provider
+        let current = connector
             .runtime()
             .observe_table_for_request("typed", "events", &context())
             .unwrap();
@@ -7398,12 +7406,12 @@ mod tests {
         );
         assert_eq!(current.table.metadata().properties()["owner"], "analytics");
         let location = current.table.metadata_location().map(str::to_owned);
-        let outcome = provider
+        let outcome = connector
             .execute(ConnectorCatalogMutationRequest {
                 operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                target: ConnectorProviderBindingKey {
-                    instance_id: provider.descriptor().instance_id.clone(),
-                    incarnation: provider.incarnation(),
+                target: LocalConnectorBindingKey {
+                    catalog_name: connector.descriptor().catalog_name.clone(),
+                    incarnation: connector.incarnation(),
                 },
                 operation: ConnectorCatalogMutationOperation::AlterProperties {
                     table,
@@ -7425,7 +7433,7 @@ mod tests {
             }
         ));
         assert_eq!(
-            provider
+            connector
                 .runtime()
                 .observe_table_for_request("typed", "events", &context())
                 .unwrap()
@@ -7438,9 +7446,9 @@ mod tests {
 
     #[test]
     fn guarded_properties_succeed_with_exact_partitioning_and_reject_mismatch() {
-        let (_executor, _warehouse, provider) = provider();
-        let table = guarded_table(&provider);
-        let loaded = provider
+        let (_executor, _warehouse, connector) = connector();
+        let table = guarded_table(&connector);
+        let loaded = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .expect("load guarded table");
@@ -7449,12 +7457,12 @@ mod tests {
             loaded.table.metadata().default_partition_spec_id(),
         )
         .expect("canonical partitioning");
-        let success = provider
+        let success = connector
             .execute(ConnectorCatalogMutationRequest {
                 operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                target: ConnectorProviderBindingKey {
-                    instance_id: provider.descriptor().instance_id.clone(),
-                    incarnation: provider.incarnation(),
+                target: LocalConnectorBindingKey {
+                    catalog_name: connector.descriptor().catalog_name.clone(),
+                    incarnation: connector.incarnation(),
                 },
                 operation: ConnectorCatalogMutationOperation::AlterProperties {
                     table: table.clone(),
@@ -7473,12 +7481,12 @@ mod tests {
             ExternalMutationOutcome::KnownCommitted { .. }
         ));
 
-        let empty = provider
+        let empty = connector
             .execute(ConnectorCatalogMutationRequest {
                 operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                target: ConnectorProviderBindingKey {
-                    instance_id: provider.descriptor().instance_id.clone(),
-                    incarnation: provider.incarnation(),
+                target: LocalConnectorBindingKey {
+                    catalog_name: connector.descriptor().catalog_name.clone(),
+                    incarnation: connector.incarnation(),
                 },
                 operation: ConnectorCatalogMutationOperation::AlterProperties {
                     table: table.clone(),
@@ -7510,12 +7518,12 @@ mod tests {
         let mismatched =
             ConnectorCommittedPartitioning::try_new(current.spec_id(), mismatched_fields)
                 .expect("different canonical partitioning");
-        let mismatch = provider
+        let mismatch = connector
             .execute(ConnectorCatalogMutationRequest {
                 operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                target: ConnectorProviderBindingKey {
-                    instance_id: provider.descriptor().instance_id.clone(),
-                    incarnation: provider.incarnation(),
+                target: LocalConnectorBindingKey {
+                    catalog_name: connector.descriptor().catalog_name.clone(),
+                    incarnation: connector.incarnation(),
                 },
                 operation: ConnectorCatalogMutationOperation::AlterProperties {
                     table,
@@ -7538,22 +7546,22 @@ mod tests {
 
     #[test]
     fn object_binding_rebind_rejects_replaced_and_missing_rest_tables() {
-        let (_executor, _warehouse, provider) = provider();
-        let table = guarded_table(&provider);
-        let captured = provider
+        let (_executor, _warehouse, connector) = connector();
+        let table = guarded_table(&connector);
+        let captured = connector
             .capture_table_object_binding(object_binding_capture_request(table.clone()))
             .expect("capture current Iceberg table object");
 
-        let rebound = provider
+        let rebound = connector
             .rebind_table_object_binding(object_binding_rebind_request(
                 table.clone(),
                 captured.object_id.clone(),
             ))
             .expect("rebind unchanged Iceberg table object");
         assert_eq!(rebound.object_id, captured.object_id);
-        let rebound_payload = provider
+        let rebound_payload = connector
             .table_payload(&rebound.metadata.table)
-            .expect("rebound table handle remains provider-owned and usable");
+            .expect("rebound table handle remains connector-owned and usable");
         let rebound_uuid = rebound_payload
             .table_info
             .as_ref()
@@ -7562,7 +7570,7 @@ mod tests {
         assert_eq!(rebound_uuid.as_bytes(), rebound.object_id.as_bytes());
 
         drop_table(
-            &provider,
+            &connector,
             &table,
             DropPolicy::FailIfMissing,
             ConnectorDropTableDataDisposition::Purge,
@@ -7570,7 +7578,7 @@ mod tests {
         )
         .expect("drop captured Iceberg table");
         create_table_fixture(
-            &provider,
+            &connector,
             &table,
             &[ConnectorColumnDefinition {
                 name: "id".into(),
@@ -7584,7 +7592,7 @@ mod tests {
         )
         .expect("recreate logical Iceberg table with a new physical UUID");
 
-        let replaced = match provider.rebind_table_object_binding(object_binding_rebind_request(
+        let replaced = match connector.rebind_table_object_binding(object_binding_rebind_request(
             table.clone(),
             captured.object_id.clone(),
         )) {
@@ -7598,14 +7606,14 @@ mod tests {
         assert!(!replaced.retryable_before_progress());
 
         drop_table(
-            &provider,
+            &connector,
             &table,
             DropPolicy::FailIfMissing,
             ConnectorDropTableDataDisposition::Purge,
             &context(),
         )
         .expect("drop replacement Iceberg table");
-        let missing = match provider
+        let missing = match connector
             .rebind_table_object_binding(object_binding_rebind_request(table, captured.object_id))
         {
             Ok(_) => panic!("rebind must reject a missing physical table"),
@@ -7635,7 +7643,7 @@ mod tests {
     }
 
     #[test]
-    fn partition_facts_build_stable_provider_owned_spec() {
+    fn partition_facts_build_stable_connector_owned_spec() {
         let spec = crate::table_properties::bind_create_table_partitioning(
             Arc::new(schema()),
             &[Some("month(ts)".into()), Some("bucket(id, 16)".into())],
@@ -7683,20 +7691,20 @@ mod tests {
 
     #[test]
     fn reserved_schema_drop_is_rejected_before_field_lookup() {
-        let (_executor, _warehouse, provider) = provider();
-        let table = guarded_table(&provider);
+        let (_executor, _warehouse, connector) = connector();
+        let table = guarded_table(&connector);
         let change = ConnectorSchemaChange::DropColumn {
             path: ConnectorColumnPath {
                 segments: vec![crate::row_lineage_synth::ICEBERG_ROW_ID_COL.into()],
             },
         };
 
-        let outcome = provider
+        let outcome = connector
             .execute(ConnectorCatalogMutationRequest {
                 operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                target: ConnectorProviderBindingKey {
-                    instance_id: provider.descriptor().instance_id.clone(),
-                    incarnation: provider.incarnation(),
+                target: LocalConnectorBindingKey {
+                    catalog_name: connector.descriptor().catalog_name.clone(),
+                    incarnation: connector.incarnation(),
                 },
                 operation: ConnectorCatalogMutationOperation::AlterSchema {
                     table,
@@ -7848,17 +7856,17 @@ mod tests {
 
     #[test]
     fn reconcile_rejects_foreign_incarnation_before_decoding_payload() {
-        let (_executor, _warehouse, provider) = provider();
+        let (_executor, _warehouse, connector) = connector();
         let evidence = ExternalMutationEvidence::try_new(
             ICEBERG_MUTATION_EVIDENCE_VERSION,
-            provider.descriptor().clone(),
-            ProviderBindingEpoch::from_bytes([7; 16]),
+            connector.descriptor().clone(),
+            LocalConnectorBindingEpoch::from_bytes([7; 16]),
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "create-table",
             Bytes::from_static(b"intentionally-not-json"),
         )
         .expect("foreign evidence");
-        let error = provider
+        let error = connector
             .reconcile(ConnectorCatalogMutationReconcileRequest {
                 evidence,
                 context: context(),
@@ -7870,17 +7878,17 @@ mod tests {
 
     #[test]
     fn reconcile_rejects_malformed_exact_generation_evidence() {
-        let (_executor, _warehouse, provider) = provider();
+        let (_executor, _warehouse, connector) = connector();
         let evidence = ExternalMutationEvidence::try_new(
             ICEBERG_MUTATION_EVIDENCE_VERSION,
-            provider.descriptor().clone(),
-            provider.incarnation(),
+            connector.descriptor().clone(),
+            connector.incarnation(),
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "create-table",
             Bytes::from_static(b"intentionally-not-json"),
         )
         .expect("evidence envelope");
-        let error = provider
+        let error = connector
             .reconcile(ConnectorCatalogMutationReconcileRequest {
                 evidence,
                 context: context(),
@@ -7896,7 +7904,7 @@ mod tests {
 
     #[test]
     fn mv_commit_unknown_reconcile_fails_before_any_catalog_read() {
-        let (_executor, _warehouse, provider) = provider();
+        let (_executor, _warehouse, connector) = connector();
         let target = IcebergMutationEvidenceTarget::MvMetadataOnlyStage {
             namespace: "missing".to_string(),
             table: "mv".to_string(),
@@ -7908,8 +7916,8 @@ mod tests {
         };
         let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let evidence =
-            evidence(&provider, operation_id, "mv-publication", target).expect("MV evidence");
-        let outcome = provider
+            evidence(&connector, operation_id, "mv-publication", target).expect("MV evidence");
+        let outcome = connector
             .reconcile(ConnectorCatalogMutationReconcileRequest {
                 evidence,
                 context: context(),
@@ -7957,20 +7965,20 @@ mod tests {
                 );
                 let _server_release = ReleaseProducerRead(wire.clone());
                 let root = crate::activity::CatalogActivity::new(CatalogScopeIdentity::new(
-                    ConnectorProviderId::parse("iceberg").unwrap(),
-                    ConnectorInstanceId::parse("ice").unwrap(),
+                    ConnectorName::parse("iceberg").unwrap(),
+                    CatalogName::parse("ice").unwrap(),
                     uuid::Uuid::now_v7(),
                 ));
-                let (_executor, provider) =
-                    variant_definition_provider_observed(&server.url(), Some(root.generation()));
+                let (_executor, connector) =
+                    variant_definition_connector_observed(&server.url(), Some(root.generation()));
                 let mut request = match kind {
                     "create" => create_request(
-                        &provider,
+                        &connector,
                         novarocks_connector_types::testkit::connector_mutation_operation_id(),
                         CreatePolicy::FailIfExists,
                     ),
-                    "drop" => drop_request(&provider, DropPolicy::FailIfMissing, false),
-                    _ => view_request(&provider, "create"),
+                    "drop" => drop_request(&connector, DropPolicy::FailIfMissing, false),
+                    _ => view_request(&connector, "create"),
                 };
                 let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
                 request.context = ConnectorRequestContext::try_new(
@@ -7983,7 +7991,7 @@ mod tests {
                 .unwrap();
                 std::thread::scope(|threads| {
                     let release = ReleaseProducerRead(wire.clone());
-                    let worker = threads.spawn(|| provider.execute(request));
+                    let worker = threads.spawn(|| connector.execute(request));
                     entered_rx
                         .recv_timeout(Duration::from_secs(5))
                         .expect("original-control preflight reached actual GET");
@@ -8037,7 +8045,7 @@ mod tests {
                     );
                     drop(release);
                 });
-                drop(provider);
+                drop(connector);
                 server.shut_down();
             }
         }
@@ -8059,7 +8067,7 @@ mod tests {
         server: crate::rest_protocol::test_server::TestServer,
         root: Arc<crate::activity::CatalogActivity>,
         executor: tokio::runtime::Runtime,
-        provider: IcebergMetadata,
+        connector: IcebergMetadata,
         request: ConnectorCatalogMutationRequest,
         operation_id: ConnectorMutationOperationId,
         stop: novarocks_connector_api::connector::ConnectorStopOwner,
@@ -8170,8 +8178,8 @@ mod tests {
         );
         let _server_release = ReleaseProducerRead(wire.clone());
         let root = crate::activity::CatalogActivity::new(CatalogScopeIdentity::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
-            ConnectorInstanceId::parse("ice").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
+            CatalogName::parse("ice").unwrap(),
             uuid::Uuid::now_v7(),
         ));
         let executor = tokio::runtime::Runtime::new().unwrap();
@@ -8204,20 +8212,20 @@ mod tests {
                 .with_activity(root.generation()),
         )
         .unwrap();
-        let provider = IcebergMetadata::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+        let connector = IcebergMetadata::new(
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("ice").unwrap(),
             },
-            ProviderBindingEpoch::from_bytes([6; 16]),
+            LocalConnectorBindingEpoch::from_bytes([6; 16]),
             Arc::new(metadata),
         );
         let table = ConnectorTableIdentity {
-            instance_id: provider.descriptor().instance_id.clone(),
+            catalog_name: connector.descriptor().catalog_name.clone(),
             namespace: "managed".into(),
             table: "mv".into(),
         };
-        let mut request = keyed_channel_request(&provider, &table, keyed_configuration_change());
+        let mut request = keyed_channel_request(&connector, &table, keyed_configuration_change());
         let operation_id = request.operation_id;
         let stop = ConnectorStopOwner::new();
         request.context = ConnectorRequestContext::try_new(
@@ -8235,7 +8243,7 @@ mod tests {
             server,
             root,
             executor,
-            provider,
+            connector,
             request,
             operation_id,
             stop,
@@ -8259,7 +8267,7 @@ mod tests {
                 server,
                 root,
                 executor: _executor,
-                provider,
+                connector,
                 request,
                 operation_id,
                 stop,
@@ -8268,7 +8276,7 @@ mod tests {
             std::thread::scope(|threads| {
                 // The real HTTP request is released before scope joins on panic.
                 let release = ReleaseProducerRead(wire.clone());
-                let worker = threads.spawn(|| provider.execute(request));
+                let worker = threads.spawn(|| connector.execute(request));
                 entered_rx
                     .recv_timeout(Duration::from_secs(5))
                     .expect("real keyed post-publication reload entered");
@@ -8329,7 +8337,7 @@ mod tests {
                 assert_eq!(row.elapsed_count, row.exited);
             }
             assert_eq!(server.count("POST", "/v1/namespaces/managed/tables/mv"), 1);
-            drop(provider);
+            drop(connector);
             server.shut_down();
             assert!(root.snapshot().generations.is_empty());
         }
@@ -8337,14 +8345,14 @@ mod tests {
 
     #[test]
     fn committed_keyed_receipt_overflow_is_only_a_finalization_failure() {
-        let (_executor, _warehouse, provider) = provider();
+        let (_executor, _warehouse, connector) = connector();
         let committed_version = ConnectorCommittedVersion::try_new(
             Bytes::from_static(b"iceberg/document-update/v1"),
             None,
         )
         .expect("committed version");
         let (receipt, finalization) = committed_metadata_receipt(
-            &provider,
+            &connector,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "keyed-documents",
             Some(Bytes::from(vec![
@@ -8356,7 +8364,7 @@ mod tests {
             ExternalMutationFinalization::Complete,
         );
 
-        assert!(receipt.provider_version().is_none());
+        assert!(receipt.connector_version().is_none());
         assert_eq!(receipt.committed_version(), Some(&committed_version));
         match finalization {
             ExternalMutationFinalization::Failed(failure) => assert!(
@@ -8580,7 +8588,7 @@ mod tests {
     #[test]
     fn scalar_integer_creation_declarations_match_the_catalogs_fresh_field_ids() {
         let table = ConnectorTableIdentity {
-            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+            catalog_name: CatalogName::parse("ice").unwrap(),
             namespace: "db".into(),
             table: "fresh".into(),
         };
@@ -8646,15 +8654,15 @@ mod tests {
     }
     #[test]
     fn scalar_integer_noop_and_unfenced_modify_publish_no_metadata_file() {
-        let (_executor, _warehouse, provider) = provider();
-        create_namespace(&provider, "scalar_lifecycle");
+        let (_executor, _warehouse, connector) = connector();
+        create_namespace(&connector, "scalar_lifecycle");
         let table = ConnectorTableIdentity {
-            instance_id: provider.descriptor().instance_id.clone(),
+            catalog_name: connector.descriptor().catalog_name.clone(),
             namespace: "scalar_lifecycle".into(),
             table: "tiny".into(),
         };
         create_table_fixture(
-            &provider,
+            &connector,
             &table,
             &[ConnectorColumnDefinition {
                 name: "t".into(),
@@ -8667,16 +8675,16 @@ mod tests {
             CreatePolicy::FailIfExists,
         )
         .unwrap();
-        let before = provider
+        let before = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
         let count = metadata_file_count(before.table.metadata().location());
         let request = |data_type| ConnectorCatalogMutationRequest {
             operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            target: ConnectorProviderBindingKey {
-                instance_id: provider.descriptor().instance_id.clone(),
-                incarnation: provider.incarnation(),
+            target: LocalConnectorBindingKey {
+                catalog_name: connector.descriptor().catalog_name.clone(),
+                incarnation: connector.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::AlterSchema {
                 table: table.clone(),
@@ -8690,7 +8698,7 @@ mod tests {
             context: context(),
         };
         assert!(matches!(
-            provider
+            connector
                 .execute(request(ConnectorDataType::TinyInt))
                 .unwrap(),
             ExternalMutationOutcome::KnownCommitted {
@@ -8699,18 +8707,18 @@ mod tests {
             }
         ));
         assert!(
-            matches!(provider.execute(request(ConnectorDataType::Int)).unwrap(),ExternalMutationOutcome::KnownUncommitted {failure, .. } if failure.kind()==ConnectorMutationFailureKind::Unsupported)
+            matches!(connector.execute(request(ConnectorDataType::Int)).unwrap(),ExternalMutationOutcome::KnownUncommitted {failure, .. } if failure.kind()==ConnectorMutationFailureKind::Unsupported)
         );
         assert_eq!(
             metadata_file_count(before.table.metadata().location()),
             count,
             "neither request reaches external metadata publication"
         );
-        provider
+        connector
             .runtime()
             .control_state()
             .invalidate_table_cache(&table.namespace, &table.table);
-        let after = provider
+        let after = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
@@ -8724,16 +8732,16 @@ mod tests {
     /// applied to the replacement table.
     #[test]
     fn existing_table_commits_reject_a_recreated_table_with_the_produced_uuid() {
-        let (_executor, _warehouse, provider) = provider();
-        create_namespace(&provider, "replaced");
+        let (_executor, _warehouse, connector) = connector();
+        create_namespace(&connector, "replaced");
         let table = ConnectorTableIdentity {
-            instance_id: provider.descriptor().instance_id.clone(),
+            catalog_name: connector.descriptor().catalog_name.clone(),
             namespace: "replaced".into(),
             table: "orders".into(),
         };
         let create = || {
             create_table_fixture(
-                &provider,
+                &connector,
                 &table,
                 &[ConnectorColumnDefinition {
                     name: "id".into(),
@@ -8749,12 +8757,12 @@ mod tests {
         };
         create();
         let stale = context();
-        let original = provider
+        let original = connector
             .runtime()
             .load_table_for_request(&table.namespace, &table.table, &stale)
             .expect("load original table into the request scope");
         drop_table(
-            &provider,
+            &connector,
             &table,
             DropPolicy::FailIfMissing,
             ConnectorDropTableDataDisposition::Purge,
@@ -8762,7 +8770,7 @@ mod tests {
         )
         .expect("drop original table");
         create();
-        let replacement = provider
+        let replacement = connector
             .runtime()
             .load_table_for_request(&table.namespace, &table.table, &context())
             .expect("load replacement table");
@@ -8814,18 +8822,18 @@ mod tests {
             },
         ];
         for operation in operations {
-            let outcome = provider
+            let outcome = connector
                 .execute(ConnectorCatalogMutationRequest {
                     operation_id:
                         novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                    target: ConnectorProviderBindingKey {
-                        instance_id: provider.descriptor().instance_id.clone(),
-                        incarnation: provider.incarnation(),
+                    target: LocalConnectorBindingKey {
+                        catalog_name: connector.descriptor().catalog_name.clone(),
+                        incarnation: connector.incarnation(),
                     },
                     operation,
                     context: stale.clone(),
                 })
-                .expect("send stale request through its provider");
+                .expect("send stale request through its connector");
             assert!(
                 matches!(outcome,ExternalMutationOutcome::KnownUncommitted{ref failure,..}
                 if failure.kind()==ConnectorMutationFailureKind::Conflict),
@@ -8837,12 +8845,12 @@ mod tests {
             original.table.metadata().default_partition_spec_id(),
         )
         .expect("canonical partitioning");
-        let guarded = provider
+        let guarded = connector
             .execute(ConnectorCatalogMutationRequest {
                 operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                target: ConnectorProviderBindingKey {
-                    instance_id: provider.descriptor().instance_id.clone(),
-                    incarnation: provider.incarnation(),
+                target: LocalConnectorBindingKey {
+                    catalog_name: connector.descriptor().catalog_name.clone(),
+                    incarnation: connector.incarnation(),
                 },
                 operation: ConnectorCatalogMutationOperation::AlterProperties {
                     table: table.clone(),
@@ -8859,7 +8867,7 @@ mod tests {
                 if failure.kind() == ConnectorMutationFailureKind::Conflict
         ));
 
-        let after = provider
+        let after = connector
             .runtime()
             .load_table_for_request(&table.namespace, &table.table, &context())
             .expect("reload replacement table");
@@ -8894,17 +8902,17 @@ mod tests {
     }
     /// The REST spy detects catalog requests; the existing refusing FileIO
     /// owner makes either synchronous or spawned object access fail the test.
-    fn variant_definition_provider(endpoint: &str) -> (tokio::runtime::Runtime, IcebergMetadata) {
-        variant_definition_provider_observed(endpoint, None)
+    fn variant_definition_connector(endpoint: &str) -> (tokio::runtime::Runtime, IcebergMetadata) {
+        variant_definition_connector_observed(endpoint, None)
     }
-    fn variant_definition_provider_observed(
+    fn variant_definition_connector_observed(
         endpoint: &str,
         activity: Option<Arc<crate::activity::GenerationActivity>>,
     ) -> (tokio::runtime::Runtime, IcebergMetadata) {
-        rest_provider_observed(endpoint, activity, false)
+        rest_connector_observed(endpoint, activity, false)
     }
 
-    fn rest_provider_observed(
+    fn rest_connector_observed(
         endpoint: &str,
         activity: Option<Arc<crate::activity::GenerationActivity>>,
         view_storage_enabled: bool,
@@ -8940,15 +8948,15 @@ mod tests {
             resources,
         )
         .expect("lazy REST generation");
-        let provider = IcebergMetadata::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+        let connector = IcebergMetadata::new(
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("ice").unwrap(),
             },
-            ProviderBindingEpoch::from_bytes([6; 16]),
+            LocalConnectorBindingEpoch::from_bytes([6; 16]),
             Arc::new(runtime),
         );
-        (executor, provider)
+        (executor, connector)
     }
 
     fn definition_column(data_type: ConnectorDataType) -> ConnectorColumnDefinition {
@@ -8964,17 +8972,17 @@ mod tests {
     fn json_create_and_alter_refuse_only_actual_new_definitions() {
         use novarocks_connector_types::ConnectorStructField;
 
-        let (_runtime, _warehouse, provider) = provider();
-        create_namespace(&provider, "atomic");
+        let (_runtime, _warehouse, connector) = connector();
+        create_namespace(&connector, "atomic");
         let create = |policy| {
             create_request(
-                &provider,
+                &connector,
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 policy,
             )
         };
         assert!(matches!(
-            provider
+            connector
                 .execute(create(CreatePolicy::FailIfExists))
                 .unwrap(),
             ExternalMutationOutcome::KnownCommitted {
@@ -8983,7 +8991,7 @@ mod tests {
             }
         ));
         let current = || {
-            provider
+            connector
                 .runtime()
                 .load_table_for_request("atomic", "events", &context())
                 .unwrap()
@@ -8993,7 +9001,7 @@ mod tests {
         let location = initial.metadata().location();
         let count = metadata_file_count(location);
         let assert_refusal = |request, kind, detail: &str| {
-            let outcome = provider.execute(request).unwrap();
+            let outcome = connector.execute(request).unwrap();
             let ExternalMutationOutcome::KnownUncommitted { failure, cleanup } = outcome else {
                 panic!("expected a known refusal: {outcome:?}");
             };
@@ -9014,7 +9022,7 @@ mod tests {
         };
         let json = ConnectorDataType::Json;
         assert!(matches!(
-            provider
+            connector
                 .execute(create_json(
                     CreatePolicy::NoOpIfExists,
                     "events",
@@ -9129,7 +9137,7 @@ mod tests {
         assert_eq!(after.metadata(), initial.metadata());
         assert_eq!(metadata_file_count(location), count);
         assert_eq!(
-            provider
+            connector
                 .runtime()
                 .load_table_classified_for_request("atomic", "fresh", &context())
                 .expect_err("JSON CREATE must leave no table")
@@ -9171,18 +9179,18 @@ mod tests {
     }
 
     fn assert_definition_refused(
-        provider: &IcebergMetadata,
+        connector: &IcebergMetadata,
         request: ConnectorCatalogMutationRequest,
         kind: ConnectorErrorKind,
         message: &str,
     ) {
-        let error = ConnectorCatalogMutation::admit(provider, &request)
-            .expect_err("pure provider admission must refuse");
+        let error = ConnectorCatalogMutation::admit(connector, &request)
+            .expect_err("pure connector admission must refuse");
         assert_eq!(error.kind(), kind);
         assert_eq!(error.message(), message);
         assert!(!error.retryable_before_progress());
         assert!(error.table_object_binding_failure().is_none());
-        match provider.execute(request).expect("typed known refusal") {
+        match connector.execute(request).expect("typed known refusal") {
             ExternalMutationOutcome::KnownUncommitted { failure, cleanup } => {
                 assert_eq!(failure.kind(), failure_kind(error.kind()));
                 assert_eq!(failure.message(), error.to_string());
@@ -9217,7 +9225,7 @@ mod tests {
             }
         }
         let table = ConnectorTableIdentity {
-            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+            catalog_name: CatalogName::parse("ice").unwrap(),
             namespace: "db".into(),
             table: "t".into(),
         };
@@ -9297,12 +9305,12 @@ mod tests {
     fn variant_new_definitions_refuse_create_and_add_before_catalog_or_file_io() {
         use crate::rest_protocol::test_server::{Script, TestServer};
         let server = TestServer::start(Script::new());
-        let (_executor, provider) = variant_definition_provider(&server.url());
+        let (_executor, connector) = variant_definition_connector(&server.url());
         for (data_type, path) in variant_definitions() {
             for format in [None, Some(2), Some(3)] {
                 for policy in [CreatePolicy::FailIfExists, CreatePolicy::NoOpIfExists] {
                     let mut request = create_request(
-                        &provider,
+                        &connector,
                         novarocks_connector_types::testkit::connector_mutation_operation_id(),
                         policy,
                     );
@@ -9326,7 +9334,7 @@ mod tests {
                         .collect::<Vec<_>>();
                     *properties = evaluated_create_property_inputs(&overrides);
                     assert_definition_refused(
-                        &provider,
+                        &connector,
                         request,
                         ConnectorErrorKind::Unsupported,
                         &format!(
@@ -9342,13 +9350,13 @@ mod tests {
                     format!("outer.record.{path}")
                 };
                 let mut request = create_request(
-                    &provider,
+                    &connector,
                     novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     CreatePolicy::FailIfExists,
                 );
                 request.operation = ConnectorCatalogMutationOperation::AlterSchema {
                     table: ConnectorTableIdentity {
-                        instance_id: provider.descriptor().instance_id.clone(),
+                        catalog_name: connector.descriptor().catalog_name.clone(),
                         namespace: "atomic".into(),
                         table: "events".into(),
                     },
@@ -9359,7 +9367,7 @@ mod tests {
                     }],
                 };
                 assert_definition_refused(
-                    &provider,
+                    &connector,
                     request,
                     ConnectorErrorKind::Unsupported,
                     &format!(
@@ -9378,9 +9386,9 @@ mod tests {
     fn variant_new_definition_admission_preserves_context_and_generation_failures() {
         use crate::rest_protocol::test_server::{Script, TestServer};
         let server = TestServer::start(Script::new());
-        let (_executor, provider) = variant_definition_provider(&server.url());
+        let (_executor, connector) = variant_definition_connector(&server.url());
         let mut request = create_request(
-            &provider,
+            &connector,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             CreatePolicy::FailIfExists,
         );
@@ -9401,7 +9409,7 @@ mod tests {
         )
         .unwrap();
         assert_definition_refused(
-            &provider,
+            &connector,
             cancelled,
             ConnectorErrorKind::Cancelled,
             "connector request was cancelled",
@@ -9416,15 +9424,15 @@ mod tests {
         )
         .unwrap();
         assert_definition_refused(
-            &provider,
+            &connector,
             expired,
             ConnectorErrorKind::DeadlineExceeded,
             "connector request deadline elapsed",
         );
         let mut foreign_epoch = request.clone();
-        foreign_epoch.target.incarnation = ProviderBindingEpoch::from_bytes([7; 16]);
+        foreign_epoch.target.incarnation = LocalConnectorBindingEpoch::from_bytes([7; 16]);
         assert_definition_refused(
-            &provider,
+            &connector,
             foreign_epoch,
             ConnectorErrorKind::InvalidRequest,
             "Iceberg catalog mutation does not match this control generation",
@@ -9433,17 +9441,17 @@ mod tests {
         if let ConnectorCatalogMutationOperation::CreateTable { table, .. } =
             &mut foreign_table.operation
         {
-            table.instance_id = ConnectorInstanceId::parse("other").unwrap();
+            table.catalog_name = CatalogName::parse("other").unwrap();
         }
         assert_definition_refused(
-            &provider,
+            &connector,
             foreign_table,
             ConnectorErrorKind::InvalidRequest,
-            "Iceberg catalog mutation belongs to another connector instance",
+            "Iceberg catalog mutation belongs to another catalog",
         );
-        request.target.instance_id = ConnectorInstanceId::parse("other").unwrap();
+        request.target.catalog_name = CatalogName::parse("other").unwrap();
         assert_definition_refused(
-            &provider,
+            &connector,
             request,
             ConnectorErrorKind::InvalidRequest,
             "Iceberg catalog mutation does not match this control generation",
@@ -9455,7 +9463,7 @@ mod tests {
     fn variant_new_definition_guard_preserves_plain_types_and_existing_schema_changes() {
         use crate::rest_protocol::test_server::{Script, TestServer};
         let server = TestServer::start(Script::new());
-        let (_executor, provider) = variant_definition_provider(&server.url());
+        let (_executor, connector) = variant_definition_connector(&server.url());
         let plain = ConnectorDataType::Struct(vec![
             novarocks_connector_types::ConnectorStructField {
                 name: "metadata".into(),
@@ -9474,7 +9482,7 @@ mod tests {
             plain.clone(),
         ] {
             let mut request = create_request(
-                &provider,
+                &connector,
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 CreatePolicy::FailIfExists,
             );
@@ -9484,7 +9492,7 @@ mod tests {
                 unreachable!()
             };
             *columns = vec![definition_column(data_type)];
-            ConnectorCatalogMutation::admit(&provider, &request)
+            ConnectorCatalogMutation::admit(&connector, &request)
                 .expect("plain definitions are admitted without I/O");
         }
         let variant_type = Type::Variant(crate::iceberg::spec::VariantType);
@@ -9543,13 +9551,13 @@ mod tests {
             },
         ] {
             let mut request = create_request(
-                &provider,
+                &connector,
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 CreatePolicy::FailIfExists,
             );
             request.operation = ConnectorCatalogMutationOperation::AlterSchema {
                 table: ConnectorTableIdentity {
-                    instance_id: provider.descriptor().instance_id.clone(),
+                    catalog_name: connector.descriptor().catalog_name.clone(),
                     namespace: "atomic".into(),
                     table: "events".into(),
                 },
@@ -9566,7 +9574,7 @@ mod tests {
                 }
                 _ => unreachable!(),
             };
-            ConnectorCatalogMutation::admit(&provider, &request)
+            ConnectorCatalogMutation::admit(&connector, &request)
                 .expect("existing Variant does not make metadata read-only");
             apply_schema_change(&fields, &change, metadata.format_version(), &mut 3)
                 .expect("existing schema-change semantics remain legal");
@@ -9633,19 +9641,19 @@ mod tests {
         assert!(reject_variant_shredding_property("write.parquet.compression-codec").is_ok());
     }
     fn keyed_channel_request(
-        provider: &IcebergMetadata,
+        connector: &IcebergMetadata,
         table: &ConnectorTableIdentity,
         mutation: novarocks_connector_api::connector::KeyedMutation,
     ) -> ConnectorCatalogMutationRequest {
         use novarocks_connector_api::connector::{
             KeyedDocumentObservationRequest, KeyedMutationIntent,
         };
-        let lease = document_storage_lease(provider);
-        let owner = ConnectorProviderBindingKey {
-            instance_id: provider.descriptor().instance_id.clone(),
-            incarnation: provider.incarnation(),
+        let lease = document_storage_lease(connector);
+        let owner = LocalConnectorBindingKey {
+            catalog_name: connector.descriptor().catalog_name.clone(),
+            incarnation: connector.incarnation(),
         };
-        let loaded = provider
+        let loaded = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
@@ -9714,14 +9722,14 @@ mod tests {
         use novarocks_connector_types::{
             DdlPropertyChange, DdlPropertyValue, InvalidTableProperty,
         };
-        let (executor, warehouse, provider) = document_provider();
-        let table = guarded_table(&provider);
-        let planning = document_control_planning_pin(&provider);
+        let (executor, warehouse, connector) = document_connector();
+        let table = guarded_table(&connector);
+        let planning = document_control_planning_pin(&connector);
         let lease = planning.derive_mutation_lease().unwrap();
         let property = "read.split.target-size";
         let make = |value| {
             let mut request =
-                keyed_channel_request(&provider, &table, keyed_configuration_change());
+                keyed_channel_request(&connector, &table, keyed_configuration_change());
             let ConnectorCatalogMutationOperation::KeyedDocuments { intent } =
                 &mut request.operation
             else {
@@ -9740,7 +9748,7 @@ mod tests {
             DdlPropertyValue::MapVarcharVarchar(vec![(property.into(), Some("16777216".into()))])
         };
         let stale = make(storage());
-        let before = provider
+        let before = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
@@ -9755,8 +9763,8 @@ mod tests {
             .unwrap();
         {
             let outcome = rejected.observation();
-            assert!(outcome.provider_exited());
-            assert!(outcome.provider_call_started());
+            assert!(outcome.connector_call_exited());
+            assert!(outcome.connector_call_started());
             assert!(outcome.original_owner().is_none());
             assert!(outcome.applied_receipt().is_none());
             let Some(Ok(ExternalMutationOutcome::KnownUncommitted { failure, .. })) =
@@ -9769,7 +9777,7 @@ mod tests {
                     .is_some()
             );
         }
-        let after_rejection = provider
+        let after_rejection = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
@@ -9784,7 +9792,7 @@ mod tests {
             .unwrap();
         {
             let outcome = applied.observation();
-            assert!(outcome.provider_exited());
+            assert!(outcome.connector_call_exited());
             let needed = outcome
                 .needed_committed()
                 .expect("original combined applied receipt");
@@ -9795,7 +9803,7 @@ mod tests {
                 &ExternalMutationFinalization::Complete
             );
         }
-        let loaded = provider
+        let loaded = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
@@ -9828,8 +9836,8 @@ mod tests {
             .block_on(lease.execute_async_in(stale, &stale_outcome))
             .unwrap();
         let outcome = stale_outcome.observation();
-        assert!(outcome.provider_exited());
-        assert!(outcome.provider_call_started());
+        assert!(outcome.connector_call_exited());
+        assert!(outcome.connector_call_started());
         assert!(outcome.original_owner().is_none());
         assert!(outcome.applied_receipt().is_none());
         assert!(matches!(
@@ -9837,7 +9845,7 @@ mod tests {
             Some(Ok(ExternalMutationOutcome::KnownUncommitted { failure, .. }))
                 if failure.kind() == ConnectorMutationFailureKind::Conflict
         ));
-        let after_stale = provider
+        let after_stale = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
@@ -9850,14 +9858,14 @@ mod tests {
     #[test]
     fn keyed_slot_channel_commits_same_values_and_refuses_stale_observations() {
         use novarocks_connector_api::connector::ConnectorSlotName;
-        let (_executor, _warehouse, provider) = document_provider();
-        let table = guarded_table(&provider);
-        let first = keyed_channel_request(&provider, &table, keyed_configuration_change());
+        let (_executor, _warehouse, connector) = document_connector();
+        let table = guarded_table(&connector);
+        let first = keyed_channel_request(&connector, &table, keyed_configuration_change());
         assert!(matches!(
-            provider.execute(first).unwrap(),
+            connector.execute(first).unwrap(),
             ExternalMutationOutcome::KnownCommitted { .. }
         ));
-        let loaded = provider
+        let loaded = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
@@ -9872,13 +9880,13 @@ mod tests {
                 .operation,
             Operation::Append
         );
-        let late = keyed_channel_request(&provider, &table, keyed_configuration_change());
-        let next = keyed_channel_request(&provider, &table, keyed_configuration_change());
+        let late = keyed_channel_request(&connector, &table, keyed_configuration_change());
+        let next = keyed_channel_request(&connector, &table, keyed_configuration_change());
         assert!(matches!(
-            provider.execute(next).unwrap(),
+            connector.execute(next).unwrap(),
             ExternalMutationOutcome::KnownCommitted { .. }
         ));
-        let loaded = provider
+        let loaded = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
@@ -9903,12 +9911,12 @@ mod tests {
                 .writer,
             Some(next_id)
         );
-        let outcome = provider.execute(late).unwrap();
+        let outcome = connector.execute(late).unwrap();
         assert!(
             matches!(outcome,ExternalMutationOutcome::KnownUncommitted {failure,..} if failure.kind()==ConnectorMutationFailureKind::Conflict)
         );
         assert_eq!(
-            provider
+            connector
                 .runtime()
                 .load_table(&table.namespace, &table.table)
                 .unwrap()
@@ -9967,9 +9975,9 @@ mod tests {
         use novarocks_connector_api::connector::{
             ConnectorDocumentVersion, KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation,
         };
-        let (_executor, _warehouse, provider) = document_provider();
-        let table = guarded_table(&provider);
-        let loaded = provider
+        let (_executor, _warehouse, connector) = document_connector();
+        let table = guarded_table(&connector);
+        let loaded = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
@@ -10009,10 +10017,10 @@ mod tests {
             &setup_context,
         )
         .unwrap();
-        let owner = Arc::clone(provider.runtime().novarocks_catalog());
-        let descriptor = provider.descriptor().clone();
-        let generation = provider.incarnation();
-        let seeded = provider
+        let owner = Arc::clone(connector.runtime().novarocks_catalog());
+        let descriptor = connector.descriptor().clone();
+        let generation = connector.incarnation();
+        let seeded = connector
             .runtime()
             .resources()
             .catalog_runtime()
@@ -10030,16 +10038,16 @@ mod tests {
             })
             .unwrap();
         assert!(matches!(seeded, CatalogOutcome::KnownCommitted { .. }));
-        provider
+        connector
             .runtime()
             .control_state()
             .invalidate_table_cache(&table.namespace, &table.table);
-        let lease = document_storage_lease(&provider);
+        let lease = document_storage_lease(&connector);
         let full = lease
             .observe_full_keyed_documents(KeyedDocumentObservationRequest {
-                owner: ConnectorProviderBindingKey {
-                    instance_id: provider.descriptor().instance_id.clone(),
-                    incarnation: provider.incarnation(),
+                owner: LocalConnectorBindingKey {
+                    catalog_name: connector.descriptor().catalog_name.clone(),
+                    incarnation: connector.incarnation(),
                 },
                 catalog_handle: lease.catalog_handle().clone(),
                 target: table.clone(),
@@ -10052,7 +10060,7 @@ mod tests {
             .unwrap();
         assert!(full.snapshots.is_empty());
         let request = keyed_channel_request(
-            &provider,
+            &connector,
             &table,
             KeyedMutation::Expiry(Box::new(KeyedExpiry {
                 observation: full.token,
@@ -10060,10 +10068,10 @@ mod tests {
             })),
         );
         assert!(matches!(
-            provider.execute(request).unwrap(),
+            connector.execute(request).unwrap(),
             ExternalMutationOutcome::KnownCommitted { .. }
         ));
-        let loaded = provider
+        let loaded = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
@@ -10076,17 +10084,17 @@ mod tests {
         use novarocks_connector_api::connector::{
             KeyedDocumentObservationRequest, UnknownCommitIdentity,
         };
-        let (_executor, _warehouse, provider) = document_provider();
-        let table = guarded_table(&provider);
-        let loaded = provider
+        let (_executor, _warehouse, connector) = document_connector();
+        let table = guarded_table(&connector);
+        let loaded = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
-        let lease = document_storage_lease(&provider);
+        let lease = document_storage_lease(&connector);
         let request = KeyedDocumentObservationRequest {
-            owner: ConnectorProviderBindingKey {
-                instance_id: provider.descriptor().instance_id.clone(),
-                incarnation: provider.incarnation(),
+            owner: LocalConnectorBindingKey {
+                catalog_name: connector.descriptor().catalog_name.clone(),
+                incarnation: connector.incarnation(),
             },
             catalog_handle: lease.catalog_handle().clone(),
             target: table.clone(),
@@ -10099,7 +10107,7 @@ mod tests {
         let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let make = |uuid: String, op: [u8; 16], slots: Vec<(String, String)>| {
             evidence(
-                &provider,
+                &connector,
                 operation,
                 "keyed-documents",
                 IcebergMutationEvidenceTarget::KeyedSlotChange {
@@ -10178,7 +10186,7 @@ mod tests {
     fn recursive_nominal_create_add_rename_drop_and_name_reuse_keep_stable_source_ids() {
         use crate::schema_mapping::nominal_declaration::{self, NominalSourceDomain};
         let table = ConnectorTableIdentity {
-            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+            catalog_name: CatalogName::parse("ice").unwrap(),
             namespace: "db".into(),
             table: "recursive".into(),
         };
@@ -10375,11 +10383,11 @@ mod tests {
         use novarocks_connector_api::connector::{
             ConnectorCatalogMutationReceiving, ConnectorSlotName,
         };
-        let (executor, _warehouse, provider) = document_provider();
-        let table = guarded_table(&provider);
-        let planning = document_control_planning_pin(&provider);
+        let (executor, _warehouse, connector) = document_connector();
+        let table = guarded_table(&connector);
+        let planning = document_control_planning_pin(&connector);
         let lease = planning.derive_mutation_lease().unwrap();
-        let first = keyed_channel_request(&provider, &table, keyed_configuration_change());
+        let first = keyed_channel_request(&connector, &table, keyed_configuration_change());
         let operation_id = first.operation_id;
         let operation_kind = first.operation.kind();
         let original_request = first.clone();
@@ -10389,15 +10397,15 @@ mod tests {
             .unwrap();
         let original_owner_address = {
             let observed = receiving.observation();
-            assert!(observed.provider_exited());
+            assert!(observed.connector_call_exited());
             assert!(!receiving.foreign_exit_unproven());
             assert_eq!(observed.validation(), Some(&Ok(())));
             assert_eq!(observed.needed_validation(), Some(&Ok(())));
             let context = observed.finalization_context().unwrap().as_ref().unwrap();
             assert!(context.necessary_finalization_deadline_cap().is_some());
             let applied = observed.applied_receipt().unwrap();
-            assert_eq!(applied.descriptor(), provider.descriptor());
-            assert_eq!(applied.incarnation(), provider.incarnation());
+            assert_eq!(applied.descriptor(), connector.descriptor());
+            assert_eq!(applied.incarnation(), connector.incarnation());
             assert_eq!(applied.operation_id(), operation_id);
             assert_eq!(applied.operation_kind(), operation_kind);
             let needed = observed.needed_committed().unwrap();
@@ -10426,7 +10434,7 @@ mod tests {
             owner.validate_owner(&original_request.target).unwrap();
             owner as *const _ as usize
         };
-        let first_table = provider
+        let first_table = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
@@ -10463,7 +10471,7 @@ mod tests {
             original_owner_address
         );
         assert_eq!(
-            provider
+            connector
                 .runtime()
                 .load_table(&table.namespace, &table.table)
                 .unwrap()
@@ -10474,8 +10482,8 @@ mod tests {
             1
         );
 
-        let late = keyed_channel_request(&provider, &table, keyed_configuration_change());
-        let next = keyed_channel_request(&provider, &table, keyed_configuration_change());
+        let late = keyed_channel_request(&connector, &table, keyed_configuration_change());
+        let next = keyed_channel_request(&connector, &table, keyed_configuration_change());
         let next_id = next.operation_id;
         let next_receiving = ConnectorCatalogMutationReceiving::new();
         executor
@@ -10490,7 +10498,7 @@ mod tests {
                 .operation_id(),
             next_id
         );
-        let actual = provider
+        let actual = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
@@ -10527,11 +10535,11 @@ mod tests {
             assert!(observed.applied_receipt().is_none());
             assert!(observed.needed_committed().is_none());
             assert_eq!(observed.validation(), Some(&Ok(())));
-            assert!(observed.provider_exited());
+            assert!(observed.connector_call_exited());
         }
         assert!(!stale.foreign_exit_unproven());
         assert_eq!(
-            provider
+            connector
                 .runtime()
                 .load_table(&table.namespace, &table.table)
                 .unwrap()
@@ -10557,7 +10565,7 @@ mod tests {
                 server,
                 root,
                 executor,
-                provider,
+                connector,
                 request,
                 operation_id,
                 stop,
@@ -10565,7 +10573,7 @@ mod tests {
             } = keyed_finalization_fixture(projection_error);
             let expected_owner = request.target.clone();
             let operation_kind = request.operation.kind();
-            let planning = document_control_planning_pin(&provider);
+            let planning = document_control_planning_pin(&connector);
             let lease = planning.derive_mutation_lease().unwrap();
             let receiving = ConnectorCatalogMutationReceiving::new();
             std::thread::scope(|threads| {
@@ -10581,14 +10589,14 @@ mod tests {
                     let applied = observed
                         .applied_receipt()
                         .expect("actual Applied proof before finalization I/O");
-                    assert_eq!(applied.descriptor(), provider.descriptor());
-                    assert_eq!(applied.incarnation(), provider.incarnation());
+                    assert_eq!(applied.descriptor(), connector.descriptor());
+                    assert_eq!(applied.incarnation(), connector.incarnation());
                     assert_eq!(applied.operation_id(), operation_id);
                     assert_eq!(applied.operation_kind(), operation_kind);
                     assert!(observed.needed_committed().is_none());
                     assert!(observed.raw_outcome().is_none());
                     assert!(observed.validation().is_none());
-                    assert!(!observed.provider_exited());
+                    assert!(!observed.connector_call_exited());
                     let owner = observed
                         .original_owner()
                         .expect("same actual journal and operation are already received");
@@ -10625,7 +10633,7 @@ mod tests {
                     );
                     assert!(observed.needed_committed().is_none());
                     assert!(observed.raw_outcome().is_none());
-                    assert!(!observed.provider_exited());
+                    assert!(!observed.connector_call_exited());
                     let context = observed.finalization_context().unwrap().as_ref().unwrap();
                     assert_eq!(context.deadline(), finalization_deadline);
                     context.check_active().unwrap();
@@ -10680,11 +10688,11 @@ mod tests {
                         .deadline(),
                     finalization_deadline
                 );
-                assert!(observed.provider_exited());
+                assert!(observed.connector_call_exited());
                 assert!(!receiving.foreign_exit_unproven());
                 let owner = observed
                     .original_owner()
-                    .expect("Provider child exit does not discard original journal custody");
+                    .expect("Connector child exit does not discard original journal custody");
                 owner.validate_owner(&expected_owner).unwrap();
                 assert_eq!(owner as *const _ as usize, owner_address);
             });
@@ -10705,7 +10713,7 @@ mod tests {
             drop(receiving);
             drop(lease);
             drop(planning);
-            drop(provider);
+            drop(connector);
             server.shut_down();
             assert!(root.snapshot().generations.is_empty());
         }
@@ -10714,12 +10722,12 @@ mod tests {
     #[test]
     fn async_property_publication_retains_original_and_applies_then_noops() {
         use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
-        let (executor, _warehouse, provider) = document_provider();
-        let table = guarded_table(&provider);
-        let lease = document_control_planning_pin(&provider)
+        let (executor, _warehouse, connector) = document_connector();
+        let table = guarded_table(&connector);
+        let lease = document_control_planning_pin(&connector)
             .derive_mutation_lease()
             .unwrap();
-        let before = provider
+        let before = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
@@ -10729,9 +10737,9 @@ mod tests {
         )
         .unwrap();
         let uuid = before.table.metadata().uuid();
-        let target = ConnectorProviderBindingKey {
-            instance_id: provider.descriptor().instance_id.clone(),
-            incarnation: provider.incarnation(),
+        let target = LocalConnectorBindingKey {
+            catalog_name: connector.descriptor().catalog_name.clone(),
+            incarnation: connector.incarnation(),
         };
         for (change, expected_effect) in [
             (
@@ -10770,7 +10778,7 @@ mod tests {
                 .unwrap();
             let observed = receiving.observation();
             assert_eq!(observed.validation(), Some(&Ok(())));
-            assert!(observed.provider_exited());
+            assert!(observed.connector_call_exited());
             observed
                 .original_owner()
                 .unwrap()
@@ -10805,7 +10813,7 @@ mod tests {
             drop(observed);
             assert!(!receiving.foreign_exit_unproven());
         }
-        let current = provider
+        let current = connector
             .runtime()
             .observe_table_for_request(&table.namespace, &table.table, &context())
             .unwrap();
@@ -10828,9 +10836,9 @@ mod tests {
     fn async_property_partition_conflict_is_original_uncommitted_without_send() {
         use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
         use novarocks_failure_types::FailureProjection;
-        let (executor, _warehouse, provider) = document_provider();
-        let table = guarded_table(&provider);
-        let loaded = provider
+        let (executor, _warehouse, connector) = document_connector();
+        let table = guarded_table(&connector);
+        let loaded = connector
             .runtime()
             .load_table(&table.namespace, &table.table)
             .unwrap();
@@ -10865,13 +10873,13 @@ mod tests {
             Err(crate::catalog::publication_send::PreparationFailure(failure)) => failure,
             Ok(_) => panic!("the original partition author must reject the mismatch"),
         };
-        let lease = document_control_planning_pin(&provider)
+        let lease = document_control_planning_pin(&connector)
             .derive_mutation_lease()
             .unwrap();
         let receiving = ConnectorCatalogMutationReceiving::new();
-        let target = ConnectorProviderBindingKey {
-            instance_id: provider.descriptor().instance_id.clone(),
-            incarnation: provider.incarnation(),
+        let target = LocalConnectorBindingKey {
+            catalog_name: connector.descriptor().catalog_name.clone(),
+            incarnation: connector.incarnation(),
         };
         executor
             .block_on(lease.execute_async_in(
@@ -10891,7 +10899,7 @@ mod tests {
             ))
             .unwrap();
         let observed = receiving.observation();
-        assert!(observed.provider_exited());
+        assert!(observed.connector_call_exited());
         assert_eq!(observed.validation(), Some(&Ok(())));
         observed
             .original_owner()
@@ -10911,7 +10919,7 @@ mod tests {
         assert_eq!(cleanup, &ExternalMutationFinalization::Complete);
         drop(observed);
         assert!(!receiving.foreign_exit_unproven());
-        let after = provider
+        let after = connector
             .runtime()
             .observe_table_for_request(&table.namespace, &table.table, &context())
             .unwrap();
@@ -10925,14 +10933,14 @@ mod tests {
     #[test]
     fn async_drop_publication_preserves_positive_receipt_and_missing_noop() {
         use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
-        let (executor, _warehouse, provider) = document_provider();
-        let table = guarded_table(&provider);
-        let lease = document_control_planning_pin(&provider)
+        let (executor, _warehouse, connector) = document_connector();
+        let table = guarded_table(&connector);
+        let lease = document_control_planning_pin(&connector)
             .derive_mutation_lease()
             .unwrap();
-        let target = ConnectorProviderBindingKey {
-            instance_id: provider.descriptor().instance_id.clone(),
-            incarnation: provider.incarnation(),
+        let target = LocalConnectorBindingKey {
+            catalog_name: connector.descriptor().catalog_name.clone(),
+            incarnation: connector.incarnation(),
         };
         for (policy, effect) in [
             (DropPolicy::FailIfMissing, ExternalMutationEffect::Applied),
@@ -10958,7 +10966,7 @@ mod tests {
                 ))
                 .unwrap();
             let observed = receiving.observation();
-            assert!(observed.provider_exited());
+            assert!(observed.connector_call_exited());
             assert_eq!(observed.validation(), Some(&Ok(())));
             observed
                 .original_owner()
@@ -10990,7 +10998,7 @@ mod tests {
             drop(observed);
             assert!(!receiving.foreign_exit_unproven());
             let exists = executor
-                .block_on(provider.runtime().novarocks_catalog().table_exists(
+                .block_on(connector.runtime().novarocks_catalog().table_exists(
                     CatalogTableName::new(table.namespace.to_string(), table.table.to_string()),
                 ))
                 .unwrap();
@@ -11011,11 +11019,11 @@ mod tests {
                     "metadata":test_metadata(HashMap::new()),
                 })))
                 .on("DELETE", path, Reply::status(code)));
-            let (executor, provider) = variant_definition_provider(&server.url());
-            let lease = document_control_planning_pin(&provider)
+            let (executor, connector) = variant_definition_connector(&server.url());
+            let lease = document_control_planning_pin(&connector)
                 .derive_mutation_lease()
                 .unwrap();
-            let request = drop_request(&provider, DropPolicy::FailIfMissing, true);
+            let request = drop_request(&connector, DropPolicy::FailIfMissing, true);
             let target = request.target.clone();
             let operation_id = request.operation_id;
             let receiving = ConnectorCatalogMutationReceiving::new();
@@ -11023,7 +11031,7 @@ mod tests {
                 .block_on(lease.execute_async_in(request, &receiving))
                 .unwrap();
             let observed = receiving.observation();
-            assert!(observed.provider_exited());
+            assert!(observed.connector_call_exited());
             assert_eq!(observed.validation(), Some(&Ok(())));
             observed
                 .original_owner()
@@ -11056,7 +11064,7 @@ mod tests {
             assert!(!receiving.foreign_exit_unproven());
             assert_eq!(server.requests_to("DELETE", path).len(), 1);
             assert_eq!(server.requests_to("DELETE", path)[0].target, path);
-            let requests = provider.runtime().drop_cleanup().take_eligible(i64::MAX);
+            let requests = connector.runtime().drop_cleanup().take_eligible(i64::MAX);
             assert_eq!(requests.len(), usize::from(code == 204));
         }
     }
@@ -11082,11 +11090,11 @@ mod tests {
                     "metadata": observed,
                 })))
                 .on("DELETE", path, Reply::status(code)));
-            let (executor, provider) = variant_definition_provider(&server.url());
-            let lease = document_control_planning_pin(&provider)
+            let (executor, connector) = variant_definition_connector(&server.url());
+            let lease = document_control_planning_pin(&connector)
                 .derive_mutation_lease()
                 .unwrap();
-            let mut request = drop_request(&provider, DropPolicy::FailIfMissing, true);
+            let mut request = drop_request(&connector, DropPolicy::FailIfMissing, true);
             let ConnectorCatalogMutationOperation::DropTable { table, .. } = request.operation
             else {
                 panic!("ordinary drop fixture must supply a table identity")
@@ -11114,7 +11122,7 @@ mod tests {
                 .block_on(lease.execute_async_in(request, &receiving))
                 .unwrap();
             let observation = receiving.observation();
-            assert!(observation.provider_exited());
+            assert!(observation.connector_call_exited());
             assert_eq!(observation.validation(), Some(&Ok(())));
             let requests = server.requests_to("DELETE", path);
             match observation.raw_outcome() {
@@ -11136,7 +11144,7 @@ mod tests {
                     if code == 503 =>
                 {
                     assert_eq!(evidence.operation_id(), operation_id);
-                    let raw = decode_mutation_evidence(evidence.provider_payload()).unwrap();
+                    let raw = decode_mutation_evidence(evidence.connector_payload()).unwrap();
                     assert!(
                         matches!(raw.target, IcebergMutationEvidenceTarget::Unattributable {
                         expected_uuid: Some(uuid), ..
@@ -11155,7 +11163,7 @@ mod tests {
                 assert!(requests[0].body.is_empty());
             }
             assert!(
-                provider
+                connector
                     .runtime()
                     .drop_cleanup()
                     .take_eligible(i64::MAX)
@@ -11184,11 +11192,12 @@ mod tests {
                     .on("GET", "/v1/namespaces/db/tables/v", Reply::status(404))
                     .on("POST", path, Reply::json(code, &fixture)),
             );
-            let (executor, provider) = rest_provider_observed(&server.url(), None, storage_enabled);
-            let lease = document_control_planning_pin(&provider)
+            let (executor, connector) =
+                rest_connector_observed(&server.url(), None, storage_enabled);
+            let lease = document_control_planning_pin(&connector)
                 .derive_mutation_lease()
                 .unwrap();
-            let mut request = view_request(&provider, "create");
+            let mut request = view_request(&connector, "create");
             let ConnectorCatalogMutationOperation::CreateView {
                 view, definition, ..
             } = request.operation
@@ -11214,7 +11223,7 @@ mod tests {
                 .unwrap();
             let observation = receiving.observation();
             assert_eq!(observation.validation(), Some(&Ok(())));
-            assert!(observation.provider_exited());
+            assert!(observation.connector_call_exited());
             let writes = server.requests_to("POST", path);
             if storage_enabled {
                 assert_eq!(writes.len(), 1);
@@ -11302,11 +11311,11 @@ mod tests {
             .on("GET", "/v1/config", Reply::config(&[], &[], None))
             .on("GET", "/v1/namespaces/db/views/materialized", Reply::json(200, &fixture))
             .on("GET", "/v1/namespaces/db/views/broken", Reply::status(403)));
-        let (executor, provider) = variant_definition_provider(&server.url());
+        let (executor, connector) = variant_definition_connector(&server.url());
         let page = |page_token| ConnectorViewPageRequest {
             listing: ConnectorListViewsRequest {
                 namespace: ConnectorNamespaceIdentity {
-                    instance_id: provider.descriptor().instance_id.clone(),
+                    catalog_name: connector.descriptor().catalog_name.clone(),
                     namespace: "db".into(),
                 },
                 context: context(),
@@ -11315,13 +11324,13 @@ mod tests {
             mode: novarocks_connector_api::connector::ConnectorListingMode::Page(page_token),
         };
         let names = executor
-            .block_on(provider.list_view_page(page(None)))
+            .block_on(connector.list_view_page(page(None)))
             .unwrap();
         assert_eq!(names.views[0].view.as_ref(), "first");
         assert_eq!(names.next_page_token.as_deref(), Some("next"));
         assert_eq!(server.count("GET", "/v1/namespaces/db/views/first"), 0);
         let kinds = executor
-            .block_on(provider.classify_view_page(page(names.next_page_token)))
+            .block_on(connector.classify_view_page(page(names.next_page_token)))
             .unwrap();
         assert!(kinds.next_page_token.is_none());
         assert_eq!(kinds.views.len(), 2);
@@ -11371,11 +11380,11 @@ mod tests {
                     .on("DELETE", source, Reply::status(204))
                     .on("POST", source, Reply::json(200, &updated)),
             );
-            let (executor, provider) = variant_definition_provider(&server.url());
-            let lease = document_control_planning_pin(&provider)
+            let (executor, connector) = variant_definition_connector(&server.url());
+            let lease = document_control_planning_pin(&connector)
                 .derive_mutation_lease()
                 .unwrap();
-            let mut request = view_request(&provider, "drop");
+            let mut request = view_request(&connector, "drop");
             let ConnectorCatalogMutationOperation::DropView { view, .. } = request.operation else {
                 unreachable!()
             };
@@ -11386,7 +11395,7 @@ mod tests {
                 "rename" => ConnectorMaterializedViewMutation::Rename {
                     expected_uuid,
                     target: novarocks_connector_types::ConnectorViewIdentity {
-                        instance_id: view.instance_id.clone(),
+                        catalog_name: view.catalog_name.clone(),
                         namespace: "target".into(),
                         view: "renamed".into(),
                     },
@@ -11584,16 +11593,16 @@ mod tests {
         let value = "copy-on-write";
         let extra = DdlPropertyValue::MapVarcharVarchar(vec![(key.into(), Some(value.into()))]);
 
-        let (_executor, _warehouse, provider) = provider();
-        create_namespace(&provider, "opaque");
+        let (_executor, _warehouse, connector) = connector();
+        create_namespace(&connector, "opaque");
         let table = ConnectorTableIdentity {
-            instance_id: provider.descriptor().instance_id.clone(),
+            catalog_name: connector.descriptor().catalog_name.clone(),
             namespace: "opaque".into(),
             table: "events".into(),
         };
         assert_eq!(
             create_table_fixture(
-                &provider,
+                &connector,
                 &table,
                 &[ConnectorColumnDefinition {
                     name: "id".into(),
@@ -11611,7 +11620,7 @@ mod tests {
             .unwrap(),
             ExternalMutationEffect::Applied,
         );
-        let loaded = provider
+        let loaded = connector
             .runtime()
             .observe_table_for_request("opaque", "events", &context())
             .unwrap();
@@ -12749,12 +12758,12 @@ mod tests {
                 .on("GET", "/v1/config", Reply::config(&[], &[], None))
                 .on("GET", table_path, Reply::NeverAnswer),
         );
-        let (executor, provider) = variant_definition_provider(&server.url());
-        let planning = document_control_planning_pin(&provider);
+        let (executor, connector) = variant_definition_connector(&server.url());
+        let planning = document_control_planning_pin(&connector);
         let lease = planning.derive_mutation_lease().unwrap();
         let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let mut request = create_request(
-            &provider,
+            &connector,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             CreatePolicy::FailIfExists,
         );
@@ -12766,7 +12775,7 @@ mod tests {
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
-        let (request, cpu) = with_actual_create_cpu(&provider, request);
+        let (request, cpu) = with_actual_create_cpu(&connector, request);
         let target = request.target.clone();
         let receiving = ConnectorCatalogMutationReceiving::new();
         executor.block_on(async {
@@ -12782,7 +12791,7 @@ mod tests {
                 let observed = receiving.observation();
                 let owner = observed.original_owner().unwrap();
                 owner.validate_owner(&target).unwrap();
-                assert!(!observed.provider_exited());
+                assert!(!observed.connector_call_exited());
                 assert!(observed.raw_outcome().is_none());
                 owner as *const _ as usize
             };
@@ -12791,13 +12800,13 @@ mod tests {
             {
                 let observed = receiving.observation();
                 assert_eq!(observed.original_owner().unwrap() as *const _ as usize, owner_address);
-                assert!(!observed.provider_exited());
+                assert!(!observed.connector_call_exited());
                 assert!(observed.raw_outcome().is_none());
             }
             stop.request_stop();
             original.await.unwrap();
             let observed = receiving.observation();
-            assert!(observed.provider_exited());
+            assert!(observed.connector_call_exited());
             assert!(!receiving.foreign_exit_unproven());
             assert_eq!(observed.original_owner().unwrap() as *const _ as usize, owner_address);
             assert!(observed.applied_receipt().is_none());
@@ -12834,13 +12843,13 @@ mod tests {
                 )
                 .on("POST", "/v1/namespaces/atomic/tables", Reply::status(503)),
         );
-        let (executor, provider) = variant_definition_provider(&server.url());
-        let lease = document_control_planning_pin(&provider)
+        let (executor, connector) = variant_definition_connector(&server.url());
+        let lease = document_control_planning_pin(&connector)
             .derive_mutation_lease()
             .unwrap();
         let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
-        let request = create_request(&provider, operation_id, CreatePolicy::FailIfExists);
-        let (request, cpu) = with_actual_create_cpu(&provider, request);
+        let request = create_request(&connector, operation_id, CreatePolicy::FailIfExists);
+        let (request, cpu) = with_actual_create_cpu(&connector, request);
         let kind = request.operation.kind();
         let receiving = ConnectorCatalogMutationReceiving::new();
         executor
@@ -12848,7 +12857,7 @@ mod tests {
             .unwrap();
         assert!(cpu.runs.load(std::sync::atomic::Ordering::SeqCst) >= 2);
         let observed = receiving.observation();
-        assert!(observed.provider_exited());
+        assert!(observed.connector_call_exited());
         assert!(!receiving.foreign_exit_unproven());
         let Some(Ok(ExternalMutationOutcome::CommitUnknown { evidence, .. })) =
             observed.validated_outcome()
@@ -12857,8 +12866,8 @@ mod tests {
         };
         assert_eq!(evidence.operation_id(), operation_id);
         assert_eq!(evidence.operation_kind(), kind);
-        assert_eq!(evidence.descriptor(), provider.descriptor());
-        assert_eq!(evidence.incarnation(), provider.incarnation());
+        assert_eq!(evidence.descriptor(), connector.descriptor());
+        assert_eq!(evidence.incarnation(), connector.incarnation());
         assert!(observed.applied_receipt().is_none());
         assert!(observed.needed_committed().is_none());
         assert!(observed.original_owner().is_some());
@@ -12892,16 +12901,16 @@ mod tests {
                 )
                 .on("POST", "/v1/namespaces/atomic/tables", Reply::status(503)),
         );
-        let (executor, provider) = variant_definition_provider(&server.url());
-        let lease = document_control_planning_pin(&provider)
+        let (executor, connector) = variant_definition_connector(&server.url());
+        let lease = document_control_planning_pin(&connector)
             .derive_mutation_lease()
             .unwrap();
         let request = create_request(
-            &provider,
+            &connector,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             CreatePolicy::FailIfExists,
         );
-        let (request, cpu) = with_actual_create_cpu(&provider, request);
+        let (request, cpu) = with_actual_create_cpu(&connector, request);
         let first = ConnectorCatalogMutationReceiving::new();
         executor
             .block_on(lease.execute_async_in(request.clone(), &first))
@@ -12926,7 +12935,7 @@ mod tests {
             .unwrap();
         for call in [&first, &receiving] {
             let observed = call.observation();
-            assert!(observed.provider_exited());
+            assert!(observed.connector_call_exited());
             assert!(!call.foreign_exit_unproven());
             assert!(observed.original_owner().is_some());
             assert!(matches!(observed.validated_outcome(),
@@ -12951,14 +12960,14 @@ mod tests {
         );
     }
     struct ActualCreateMetadataCpu {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         runs: std::sync::atomic::AtomicUsize,
     }
-    impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ActualCreateMetadataCpu {
+    impl novarocks_connector_api::connector::ConnectorMetadataCpuPort for ActualCreateMetadataCpu {
         fn submit_metadata_in(
             &self,
-            input: &mut Option<novarocks_connector_api::connector::ProviderMetadataCpuInput>,
+            input: &mut Option<novarocks_connector_api::connector::ConnectorMetadataCpuInput>,
         ) -> Result<(), ConnectorError> {
             let source = input.as_ref().expect("actual metadata phase");
             assert_eq!(source.descriptor(), &self.descriptor);
@@ -12991,15 +13000,15 @@ mod tests {
         }
     }
     fn with_actual_create_cpu(
-        provider: &IcebergMetadata,
+        connector: &IcebergMetadata,
         mut request: ConnectorCatalogMutationRequest,
     ) -> (
         ConnectorCatalogMutationRequest,
         Arc<ActualCreateMetadataCpu>,
     ) {
         let cpu = Arc::new(ActualCreateMetadataCpu {
-            descriptor: provider.descriptor().clone(),
-            incarnation: provider.incarnation(),
+            descriptor: connector.descriptor().clone(),
+            incarnation: connector.incarnation(),
             runs: std::sync::atomic::AtomicUsize::new(0),
         });
         request.context = request.context.with_metadata_cpu(cpu.clone());
@@ -13009,15 +13018,15 @@ mod tests {
     #[test]
     fn async_ordinary_create_without_cpu_keeps_a_typed_source_refusal_before_publication() {
         use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
-        let (executor, _warehouse, provider) = provider();
-        create_namespace(&provider, "atomic");
+        let (executor, _warehouse, connector) = connector();
+        create_namespace(&connector, "atomic");
         let request = create_request(
-            &provider,
+            &connector,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             CreatePolicy::FailIfExists,
         );
         assert!(request.context.metadata_cpu().is_none());
-        let lease = document_control_planning_pin(&provider)
+        let lease = document_control_planning_pin(&connector)
             .derive_mutation_lease()
             .unwrap();
         let receiving = ConnectorCatalogMutationReceiving::new();
@@ -13026,7 +13035,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
         let observed = receiving.observation();
-        assert!(observed.provider_exited());
+        assert!(observed.connector_call_exited());
         assert!(!receiving.foreign_exit_unproven());
         assert!(
             matches!(observed.raw_outcome(), Some(Err(error)) if error.kind() == ConnectorErrorKind::Unsupported)
@@ -13037,7 +13046,7 @@ mod tests {
         assert!(observed.applied_receipt().is_none());
         assert!(observed.needed_committed().is_none());
         assert!(
-            !provider
+            !connector
                 .runtime()
                 .table_exists_for_request("atomic", "events", &context())
                 .unwrap()
@@ -13198,7 +13207,7 @@ mod tests {
         )
         .unwrap();
         let table = ConnectorTableIdentity {
-            instance_id: ConnectorInstanceId::parse("schema_test").unwrap(),
+            catalog_name: CatalogName::parse("schema_test").unwrap(),
             namespace: "db".into(),
             table: "t".into(),
         };

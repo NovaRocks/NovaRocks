@@ -132,11 +132,11 @@ pub(in crate::task_execution) fn failure_site(site: ExecutionFailureSite) -> Att
             AttemptFailureSite::TaskControl { identity }
         }
         ExecutionFailureSite::Operation {
-            participation,
+            node_execution,
             operation_id,
             kind,
         } => AttemptFailureSite::Operation {
-            participation,
+            node_execution,
             operation_id,
             kind,
         },

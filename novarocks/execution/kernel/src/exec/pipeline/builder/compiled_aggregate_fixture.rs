@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::{BoundFunction, ExprKind, PhysicalCallRequest, RootScope};
 use novarocks_functions::{
     AggregateKernelPhase, AggregatePreparationOptions, CallEffectInput,
@@ -43,7 +43,7 @@ use novarocks_functions::{
     PureCallPreparation, PureEngineFunctionCatalog, PureKernelAbi, ScopedRelationalEffects,
 };
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::{
@@ -758,11 +758,11 @@ pub(crate) fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPack
     packages_with_reads(plan, &BTreeMap::new())
 }
 
-/// The same aggregate root/call author with explicitly frozen provider reads.
+/// The same aggregate root/call author with explicitly frozen connector reads.
 pub(crate) fn packages_with_reads(
     plan: &PhysicalPlan,
     reads: &BTreeMap<
-        novarocks_physical_plan::ProviderReadOccurrenceId,
+        novarocks_physical_plan::ConnectorReadOccurrenceId,
         novarocks_connector_types::FrozenConnectorRead,
     >,
 ) -> BTreeMap<FragmentId, FragmentPackage> {
@@ -798,20 +798,20 @@ pub(crate) fn try_compile(
     pipeline_dop: usize,
     result: bool,
 ) -> Result<Arc<LocalProgram>, String> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
-    try_compile_with_providers(package, catalog, pipeline_dop, result, &providers)
+    try_compile_with_connectors(package, catalog, pipeline_dop, result, &connectors)
 }
 
-fn try_compile_with_providers<E: std::error::Error + 'static>(
+fn try_compile_with_connectors<E: std::error::Error + 'static>(
     package: FragmentPackage,
     catalog: &PureEngineFunctionCatalog,
     pipeline_dop: usize,
     result: bool,
-    providers: &PureProviderProgramCatalog<E>,
+    connectors: &PureConnectorProgramCatalog<E>,
 ) -> Result<Arc<LocalProgram>, String> {
-    let validated = validate_fragment_providers(Arc::new(package), providers, &FixtureControl)
+    let validated = validate_fragment_connectors(Arc::new(package), connectors, &FixtureControl)
         .map_err(|error| error.to_string())?;
     let options = LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(pipeline_dop).unwrap(),
@@ -836,15 +836,15 @@ pub(crate) fn compile(
 }
 
 /// Preserve the original compile/options author while admitting the fixture's
-/// actual frozen Scan through its existing pure provider catalogue.
-pub(crate) fn compile_with_providers<E: std::error::Error + 'static>(
+/// actual frozen Scan through its existing pure connector catalogue.
+pub(crate) fn compile_with_connectors<E: std::error::Error + 'static>(
     package: FragmentPackage,
     catalog: &PureEngineFunctionCatalog,
     pipeline_dop: usize,
     result: bool,
-    providers: &PureProviderProgramCatalog<E>,
+    connectors: &PureConnectorProgramCatalog<E>,
 ) -> Arc<LocalProgram> {
-    try_compile_with_providers(package, catalog, pipeline_dop, result, providers)
+    try_compile_with_connectors(package, catalog, pipeline_dop, result, connectors)
         .unwrap_or_else(|error| panic!("aggregate scan fragment compiles: {error}"))
 }
 

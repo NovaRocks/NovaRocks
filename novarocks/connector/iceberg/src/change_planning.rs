@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned Iceberg change-window facts and manifest planning.
+//! Connector-owned Iceberg change-window facts and manifest planning.
 
 // Design: ADR-0271 (docs/adr/ADR-0271-iceberg-change-window-facts-and-complete-enumeration.md)
 

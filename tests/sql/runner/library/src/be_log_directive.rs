@@ -72,7 +72,7 @@ pub(crate) fn step_evidence_deadline(meta: &QueryMeta) -> Option<Instant> {
     // post-query worker runs against, but they must not be held to the
     // retired protocol's terminal facts.
     (meta
-        .restart_be_after_participation_creation_header_index
+        .restart_be_after_node_execution_creation_header_index
         .is_some()
         || meta.kill_fe_after_be_log_contains.is_some()
         || is_query_lifecycle_step(meta))
@@ -509,7 +509,7 @@ mod tests {
     fn post_query_process_fault_starts_the_shared_evidence_deadline_before_execution() {
         let handle = FakeBeLogHandle::new(vec!["", "", ""]);
         let meta = QueryMeta {
-            restart_be_after_participation_creation_header_index: Some(1),
+            restart_be_after_node_execution_creation_header_index: Some(1),
             ..QueryMeta::default()
         };
 

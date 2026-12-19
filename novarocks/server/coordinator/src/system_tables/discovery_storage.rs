@@ -46,7 +46,7 @@ impl DiscoveryAllocation for DiscoveryStorage {
                     requested_bytes = bytes,
                     discovery_retained_bytes = held.bytes(),
                     error = %error,
-                    "Provider metadata layout request refused"
+                    "Connector metadata layout request refused"
                 );
             })
             .map_err(|error| CompileControlError::Source(SharedFailureCause::new(error)))
@@ -83,6 +83,11 @@ mod tests {
             .request(Layout::array::<u8>(too_wide).unwrap())
             .unwrap_err();
         assert_eq!(error.failure_fact().class(), FailureClass::Resource);
+        assert!(matches!(
+            error,
+            CompileControlError::Source(cause)
+                if matches!(cause.downcast_ref::<WorkError>(), Some(WorkError::ArithmeticOverflow))
+        ));
         drop(overflow);
         assert_eq!(window.retained_payload_bytes(), retained);
 

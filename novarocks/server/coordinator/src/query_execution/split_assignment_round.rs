@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Split-assignment source preparation and original driver.
+//! Split-assignment source preparation and original scheduler.
 //!
-//! The admitted executor advances the driver. Each synchronous Connector call
+//! The admitted executor advances the scheduler. Each synchronous Connector call
 //! moves one source into supervised blocking-I/O work. TaskUpdate submission,
-//! acknowledgement, retry delay, and source custody stay with the driver.
+//! acknowledgement, retry delay, and source custody stay with the scheduler.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -37,7 +37,7 @@ use crate::query_execution::attempt_initialization::{
 use crate::query_execution::split_assignment::{
     AssignmentTarget, RoundSplitAssignment, RoundSplitAssignmentStop, RoundSplitEnumeration,
     RoundSplitEnumerationRequest, RoundSplitEnumerationResult, RoundSplitSource, ScanNodeKey,
-    SplitAssignmentDriverError, SupervisedSplitSource, TaskUpdateTransport,
+    SplitAssignmentSchedulerError, SupervisedSplitSource, TaskUpdateTransport,
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
@@ -51,10 +51,10 @@ use crate::task_execution::pump_health::PumpCloseUnresolved;
 use crate::wake::StatusIntakeWake;
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
 
-/// How many splits one task may hold before the driver stops pulling for it.
+/// How many splits one task may hold before the scheduler stops pulling for it.
 const DEFAULT_MAX_QUEUED_SPLITS_PER_TASK: u64 = 4096;
 
-/// The admitted tasks that will read each typed scan node.
+/// The admitted tasks that will read each connector scan node.
 ///
 /// Derived from the schedule rather than from placed splits: with runtime
 /// assignment every instance of a fragment that owns the scan node is a
@@ -75,7 +75,7 @@ pub(crate) fn assignment_targets(
             .or_default();
         for placement in placements {
             entry.push(AssignmentTarget {
-                backend_idx: placement.backend_idx,
+                worker_index: placement.worker_index,
                 task_key: placement.task_key,
             });
         }
@@ -90,10 +90,10 @@ pub(crate) fn assignment_targets(
 pub(crate) struct RoundSplitSourceRecipe {
     fragment_id: FragmentId,
     plan_node_id: i32,
-    /// The provider columns this scan reads, in the order it produces them.
+    /// The connector columns this scan reads, in the order it produces them.
     assignments:
         Vec<novarocks_connector_api::connector::read_stack::runtime::ConnectorReadAssignment>,
-    /// Which runtime filter constrains which provider column.
+    /// Which runtime filter constrains which connector column.
     ///
     /// Held as resolved pairs rather than as named bindings to be matched
     /// against the assignments again: the match was already made where the
@@ -142,14 +142,14 @@ impl RoundSplitSourceRecipe {
             .scan_facts(fragment_id, plan_node_id)
             .ok_or_else(|| {
                 format!(
-                    "typed connector scan fragment_id={fragment_id} node_id={plan_node_id} is absent from its frozen artifact"
+                    "connector scan fragment_id={fragment_id} node_id={plan_node_id} is absent from its frozen artifact"
                 )
             })?;
         let access = artifacts
             .share_connector_attempt_access(fragment_id, plan_node_id)
             .ok_or_else(|| {
                 format!(
-                    "typed connector scan fragment_id={fragment_id} node_id={plan_node_id} has no attempt access"
+                    "connector scan fragment_id={fragment_id} node_id={plan_node_id} has no attempt access"
                 )
             })?;
         Ok(Self {
@@ -282,9 +282,9 @@ impl RoundSplitSourceRecipe {
         original_owner: &mut Option<
             novarocks_connector_api::connector::ConnectorProcessLocalPayload,
         >,
-    ) -> novarocks_connector_api::connector::read_stack::ConnectorReadSplitOpenFuture {
+    ) -> novarocks_connector_api::connector::read_stack::ConnectorSplitOpenFuture {
         let request =
-            novarocks_connector_api::connector::read_stack::ConnectorReadSplitOpenRequest::new(
+            novarocks_connector_api::connector::read_stack::ConnectorSplitOpenRequest::new(
                 session.clone(),
                 capabilities.frozen().clone(),
                 self.assignments.clone(),
@@ -307,7 +307,7 @@ impl RoundSplitSourceRecipe {
     }
     pub(crate) fn finish_open(
         self,
-        raw: Box<dyn novarocks_connector_api::connector::read_stack::ConnectorReadSplitSource>,
+        raw: Box<dyn novarocks_connector_api::connector::read_stack::ConnectorSplitSource>,
         capabilities: novarocks_connector_api::connector::ConnectorReadAttemptCapabilities,
         responsibility: ConnectorBlockingIoResponsibility,
     ) -> OpenedRoundSplitSource {
@@ -414,7 +414,7 @@ impl OpenRoundSplitSources {
 
 impl Drop for OpenRoundSplitSources {
     fn drop(&mut self) {
-        // Only the existing stable close_in driver performs source retirement.
+        // Only the existing stable close_in scheduler performs source retirement.
         // A dropped invalid owner cannot publish detached cleanup work.
     }
 }
@@ -554,7 +554,7 @@ impl RoundSplitAssignmentPlan {
 
 impl Drop for RoundSplitAssignmentPlan {
     fn drop(&mut self) {
-        // Only the existing stable close_in driver performs source retirement.
+        // Only the existing stable close_in scheduler performs source retirement.
         // A dropped invalid owner cannot publish detached cleanup work.
     }
 }
@@ -563,7 +563,7 @@ impl Drop for RoundSplitAssignmentPlan {
 struct SplitUnresolved {
     close_joined: bool,
     deferred_open: Option<Arc<DeferredOpenHealth>>,
-    provider_close: Option<Arc<ConnectorError>>,
+    connector_close: Option<Arc<ConnectorError>>,
     enumeration: Option<Arc<crate::task_execution::blocking_io::ConnectorBlockingIoError>>,
     close: Option<Arc<crate::task_execution::blocking_io::ConnectorBlockingIoError>>,
 }
@@ -594,7 +594,7 @@ impl std::error::Error for DeferredOpenHealth {
 struct SplitAssignmentPump {
     assignment: Option<RoundSplitAssignment>,
     deferred: BTreeMap<ScanNodeKey, DeferredSourceSlot>,
-    /// Only this scan may run Provider open. It remains installed if exit is unproven.
+    /// Only this scan may run Connector open. It remains installed if exit is unproven.
     deferred_active: Option<ScanNodeKey>,
     deferred_retiring: DeferredSources,
     stop: RoundSplitAssignmentStop,
@@ -604,16 +604,16 @@ struct SplitAssignmentPump {
     enumeration_result: Option<RoundSplitEnumerationResult>,
     enumeration_in_flight: bool,
     close_job:
-        Option<ConnectorBlockingIoJob<Result<SplitSourceProfile, SplitAssignmentDriverError>>>,
-    closing_reason: Option<SplitAssignmentDriverError>,
+        Option<ConnectorBlockingIoJob<Result<SplitSourceProfile, SplitAssignmentSchedulerError>>>,
+    closing_reason: Option<SplitAssignmentSchedulerError>,
     source_waker: std::task::Waker,
     timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
     timer_at: Option<Instant>,
-    failure: Arc<Mutex<Option<SplitAssignmentDriverError>>>,
-    outcome: Arc<Mutex<Option<Result<SplitSourceProfile, SplitAssignmentDriverError>>>>,
+    failure: Arc<Mutex<Option<SplitAssignmentSchedulerError>>>,
+    outcome: Arc<Mutex<Option<Result<SplitSourceProfile, SplitAssignmentSchedulerError>>>>,
     closing: bool,
     #[cfg(test)]
-    cleanup_failure: Arc<Mutex<Option<SplitAssignmentDriverError>>>,
+    cleanup_failure: Arc<Mutex<Option<SplitAssignmentSchedulerError>>>,
     #[cfg(test)]
     cleanup_failure_reported: bool,
     unresolved: Arc<Mutex<SplitUnresolved>>,
@@ -638,7 +638,7 @@ struct CloseInput {
 fn close_assignment(
     input: &mut CloseInput,
     result: &ConnectorSourceCloseResult<'_>,
-) -> Option<Result<SplitSourceProfile, SplitAssignmentDriverError>> {
+) -> Option<Result<SplitSourceProfile, SplitAssignmentSchedulerError>> {
     let unused = input
         .enumeration
         .take()
@@ -700,12 +700,12 @@ impl SplitAssignmentPump {
             self.wake.wake();
         }
     }
-    fn start_close(&mut self, error: Option<SplitAssignmentDriverError>) {
+    fn start_close(&mut self, error: Option<SplitAssignmentSchedulerError>) {
         self.start_close_with_enumeration(error, None);
     }
     fn start_close_with_enumeration(
         &mut self,
-        error: Option<SplitAssignmentDriverError>,
+        error: Option<SplitAssignmentSchedulerError>,
         enumeration: Option<RoundSplitEnumerationResult>,
     ) {
         self.closing = true;
@@ -759,7 +759,7 @@ impl SplitAssignmentPump {
         let unresolved = self.has_unresolved_deferred_open();
         let started = self
             .deferred_active
-            .filter(|scan| unresolved || self.deferred[scan].source.has_begun_provider_open());
+            .filter(|scan| unresolved || self.deferred[scan].source.has_begun_connector_open());
         self.deferred_active = started;
         if self.deferred.len() <= usize::from(started.is_some()) {
             return 0;
@@ -798,7 +798,7 @@ impl SplitAssignmentPump {
                 return moved;
             }
         } else if self.enumeration_in_flight || self.enumeration_result.is_some() {
-            // Do not open a source concurrently with provider enumeration.
+            // Do not open a source concurrently with connector enumeration.
             return 0;
         }
         let wake = self.source_waker.clone();
@@ -832,7 +832,7 @@ impl SplitAssignmentPump {
                 }
                 Some((scan, Err(cause))) => {
                     self.retire_deferred(scan);
-                    self.start_close(Some(SplitAssignmentDriverError::DeferredOpen {
+                    self.start_close(Some(SplitAssignmentSchedulerError::DeferredOpen {
                         scan,
                         cause,
                     }));
@@ -868,7 +868,7 @@ impl SplitAssignmentPump {
             DeferredSourceProgress::Failed(cause) => {
                 self.retire_deferred(scan);
                 self.deferred_active = None;
-                self.start_close(Some(SplitAssignmentDriverError::DeferredOpen {
+                self.start_close(Some(SplitAssignmentSchedulerError::DeferredOpen {
                     scan,
                     cause,
                 }));
@@ -941,7 +941,7 @@ impl SplitAssignmentPump {
                     }
                     self.enumeration_in_flight = false;
                     let cause = novarocks_failure_types::SharedFailureCause::new(error);
-                    self.start_close(Some(SplitAssignmentDriverError::Executor(cause)));
+                    self.start_close(Some(SplitAssignmentSchedulerError::Executor(cause)));
                     if withdrawn {
                         drop(self.enumeration.take());
                     }
@@ -997,7 +997,7 @@ impl SplitAssignmentPump {
                             self.unresolved.lock().unwrap_or_else(|e| e.into_inner());
                         observation.close_joined = true;
                         if let Some(primary) = primary {
-                            observation.provider_close = Some(primary);
+                            observation.connector_close = Some(primary);
                         }
                     }
                     let result = self.closing_reason.clone().map_or(closed, Err);
@@ -1035,13 +1035,13 @@ impl SplitAssignmentPump {
                     if first {
                         unresolved.close = Some(Arc::new(error.clone()));
                         unresolved.close_joined = joined;
-                        unresolved.provider_close = primary;
+                        unresolved.connector_close = primary;
                     }
                     drop(unresolved);
                     if first {
                         let executor_failure = || {
                             self.closing_reason.clone().unwrap_or_else(|| {
-                                SplitAssignmentDriverError::Executor(
+                                SplitAssignmentSchedulerError::Executor(
                                     novarocks_failure_types::SharedFailureCause::new(error),
                                 )
                             })
@@ -1231,9 +1231,9 @@ impl SplitAssignmentPump {
             } else if let Some(cause) = fault.enumeration.as_ref().or(fault.close.as_ref()) {
                 cause.clone()
             } else if !fault.close_joined {
-                fault.provider_close.as_ref()?.clone()
+                fault.connector_close.as_ref()?.clone()
             } else {
-                // A typed Provider close error with a genuinely joined job
+                // A typed Connector close error with a genuinely joined job
                 // remains cleanup data. It is not missing actual-exit proof.
                 return None;
             }
@@ -1258,8 +1258,8 @@ impl Drop for SplitAssignmentPump {
 #[cfg(test)]
 struct SplitAssignmentSourceGuard {
     stop: RoundSplitAssignmentStop,
-    failure: Arc<Mutex<Option<SplitAssignmentDriverError>>>,
-    outcome: Arc<Mutex<Option<Result<SplitSourceProfile, SplitAssignmentDriverError>>>>,
+    failure: Arc<Mutex<Option<SplitAssignmentSchedulerError>>>,
+    outcome: Arc<Mutex<Option<Result<SplitSourceProfile, SplitAssignmentSchedulerError>>>>,
     wake: Arc<dyn StatusIntakeWake>,
 }
 
@@ -1268,7 +1268,8 @@ struct SplitAssignmentSourceGuard {
 #[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct SplitAssignmentProfileSource {
-    outcome: std::sync::Weak<Mutex<Option<Result<SplitSourceProfile, SplitAssignmentDriverError>>>>,
+    outcome:
+        std::sync::Weak<Mutex<Option<Result<SplitSourceProfile, SplitAssignmentSchedulerError>>>>,
 }
 
 #[cfg(test)]
@@ -1290,12 +1291,12 @@ impl SplitAssignmentProfileSource {
 #[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct SplitAssignmentFailureSource {
-    failure: Arc<Mutex<Option<SplitAssignmentDriverError>>>,
+    failure: Arc<Mutex<Option<SplitAssignmentSchedulerError>>>,
 }
 
 #[cfg(test)]
 impl SplitAssignmentFailureSource {
-    pub(crate) fn failure(&self) -> Option<SplitAssignmentDriverError> {
+    pub(crate) fn failure(&self) -> Option<SplitAssignmentSchedulerError> {
         self.failure
             .lock()
             .unwrap_or_else(|lock| lock.into_inner())
@@ -1384,7 +1385,7 @@ impl SplitAssignmentSourceGuard {
         })
     }
 
-    /// Request the original source-owned close; never run provider code here.
+    /// Request the original source-owned close; never run connector code here.
     pub(crate) fn request_stop(&self) {
         self.stop.stop();
         self.wake.wake();
@@ -1414,7 +1415,7 @@ impl SplitAssignmentSourceGuard {
     /// ADR-0123 froze a bounded budget for, whose exhaustion is longer than a
     /// typical statement timeout and so could never be seen.
     #[cfg(test)]
-    pub(crate) fn failure(&self) -> Option<SplitAssignmentDriverError> {
+    pub(crate) fn failure(&self) -> Option<SplitAssignmentSchedulerError> {
         self.failure
             .lock()
             .unwrap_or_else(|lock| lock.into_inner())
@@ -1424,7 +1425,7 @@ impl SplitAssignmentSourceGuard {
     /// Read only an error from the original pump's published outcome.
     /// This does not prove actual exit.
     #[cfg(test)]
-    pub(crate) fn published_close_failure_for_test(&self) -> Option<SplitAssignmentDriverError> {
+    pub(crate) fn published_close_failure_for_test(&self) -> Option<SplitAssignmentSchedulerError> {
         self.outcome
             .lock()
             .unwrap_or_else(|lock| lock.into_inner())
@@ -1451,15 +1452,15 @@ mod tests {
     use std::time::Duration;
 
     use novarocks_connector_api::connector::read_stack::{
-        ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorReadSplitSource,
-        ConnectorSplitBatch,
+        ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorSplitBatch,
+        ConnectorSplitSource,
     };
     use novarocks_connector_types::ConnectorError;
     use novarocks_execution_types::{AttemptId, QueryId};
 
     use super::*;
 
-    use crate::query_execution::connector_domain::TaskUpdateRequest;
+    use crate::query_execution::connector_domain::TaskSplitAssignments;
     use crate::query_execution::split_assignment::{
         AcceptedPlanNode, TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransportError,
     };
@@ -1483,13 +1484,13 @@ mod tests {
             &self,
             _: QueryExecutionId,
             target: &AssignmentTarget,
-            request: &TaskUpdateRequest,
+            request: &TaskSplitAssignments,
         ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
             assert_eq!(request.assignments().len(), 1);
             let a = &request.assignments()[0];
             let mut requests = self.requests.lock().unwrap();
             requests.push((
-                target.backend_idx,
+                target.worker_index,
                 a.splits().len(),
                 a.no_more_splits(),
                 a.splits().last().map_or(0, |split| split.sequence_id),
@@ -1522,7 +1523,7 @@ mod tests {
         closed: Option<mpsc::Sender<()>>,
     }
 
-    impl ConnectorReadSplitSource for CloseSignalSource {
+    impl ConnectorSplitSource for CloseSignalSource {
         fn next_batch(
             &mut self,
             _max_size: usize,
@@ -1598,7 +1599,7 @@ mod tests {
         closes: Arc<std::sync::atomic::AtomicUsize>,
     }
 
-    impl ConnectorReadSplitSource for FailureObservationSource {
+    impl ConnectorSplitSource for FailureObservationSource {
         fn next_batch(
             &mut self,
             _: usize,
@@ -1607,7 +1608,7 @@ mod tests {
             self.enumerations.fetch_add(1, Ordering::SeqCst);
             Err(ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
-                "BackendLost is only opaque provider text, not process evidence",
+                "BackendLost is only opaque connector text, not process evidence",
             ))
         }
 
@@ -1623,7 +1624,7 @@ mod tests {
             if self.fail_close {
                 return Err(ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
-                    "original provider close diagnostics must remain private",
+                    "original connector close diagnostics must remain private",
                 ));
             }
             Ok(())
@@ -1758,9 +1759,9 @@ mod tests {
                 .unwrap(),
             );
             let targets = (0..3)
-                .map(|backend_idx| AssignmentTarget {
-                    backend_idx,
-                    task_key: novarocks_cluster_types::UniqueId::new(17, 20 + backend_idx as i64),
+                .map(|worker_index| AssignmentTarget {
+                    worker_index,
+                    task_key: novarocks_cluster_types::UniqueId::new(17, 20 + worker_index as i64),
                 })
                 .collect();
             let transport = Arc::new(AcknowledgedSplitUpdates {
@@ -1781,14 +1782,14 @@ mod tests {
             let (_, foreign) = cover(execution, scan);
             assert_eq!(
                 round.deliver_proven_empty_scope(foreign),
-                Err(SplitAssignmentDriverError::ScopeCoverageMismatch { scan })
+                Err(SplitAssignmentSchedulerError::ScopeCoverageMismatch { scan })
             );
             let newer =
                 QueryExecutionId::new(QueryId::new(17, 19), AttemptId::new(2).unwrap()).unwrap();
             let (_, stale) = cover(newer, scan);
             assert_eq!(
                 round.deliver_proven_empty_scope(stale),
-                Err(SplitAssignmentDriverError::ScopeCoverageMismatch { scan }),
+                Err(SplitAssignmentSchedulerError::ScopeCoverageMismatch { scan }),
             );
             assert!(transport.requests.lock().unwrap().is_empty());
             round.deliver_proven_empty_scope(proof.clone()).unwrap();
@@ -1836,7 +1837,7 @@ mod tests {
         // Both physical scans belong to the same destination Task. Their
         // terminal assignment and exact cover still have separate node keys.
         let target = AssignmentTarget {
-            backend_idx: 0,
+            worker_index: 0,
             task_key: novarocks_cluster_types::UniqueId::new(17, 20),
         };
         let transport = Arc::new(AcknowledgedSplitUpdates::default());
@@ -1855,14 +1856,14 @@ mod tests {
         let (_, second_foreign) = cover(execution, second);
         assert_eq!(
             round.deliver_proven_empty_scope(second_foreign),
-            Err(SplitAssignmentDriverError::ScopeCoverageMismatch { scan: second }),
+            Err(SplitAssignmentSchedulerError::ScopeCoverageMismatch { scan: second }),
         );
         round
             .deliver_proven_empty_scope(first_proof.clone())
             .unwrap();
         assert_eq!(
             round.deliver_proven_empty_scope(first_proof.clone()),
-            Err(SplitAssignmentDriverError::DeliveryInProgress),
+            Err(SplitAssignmentSchedulerError::DeliveryInProgress),
         );
         // Both independent node suffixes can be retained. A single Task
         // channel still prevents the second from overtaking the first ACK.
@@ -1877,7 +1878,7 @@ mod tests {
         }
         assert!(matches!(
             round.deliver_proven_empty_scope(first_proof.clone()),
-            Err(SplitAssignmentDriverError::Assignment(
+            Err(SplitAssignmentSchedulerError::Assignment(
                 crate::query_execution::connector_domain::SplitAssignmentError::AlreadyTerminal {
                     plan_node_id: 7
                 }
@@ -1908,9 +1909,9 @@ mod tests {
             ),
         );
         let targets = (0..3)
-            .map(|backend_idx| AssignmentTarget {
-                backend_idx,
-                task_key: novarocks_cluster_types::UniqueId::new(17, 20 + backend_idx as i64),
+            .map(|worker_index| AssignmentTarget {
+                worker_index,
+                task_key: novarocks_cluster_types::UniqueId::new(17, 20 + worker_index as i64),
             })
             .collect();
         let transport = Arc::new(AcknowledgedSplitUpdates::default());
@@ -1960,9 +1961,9 @@ mod tests {
                 ),
             );
             let targets = (0..2)
-                .map(|backend_idx| AssignmentTarget {
-                    backend_idx,
-                    task_key: novarocks_cluster_types::UniqueId::new(17, 20 + backend_idx as i64),
+                .map(|worker_index| AssignmentTarget {
+                    worker_index,
+                    task_key: novarocks_cluster_types::UniqueId::new(17, 20 + worker_index as i64),
                 })
                 .collect();
             let transport = Arc::new(AcknowledgedSplitUpdates {
@@ -1994,10 +1995,10 @@ mod tests {
     }
 
     #[test]
-    fn one_provider_unit_is_delivered_once_and_all_three_tasks_receive_eos() {
+    fn one_connector_unit_is_delivered_once_and_all_three_tasks_receive_eos() {
         use novarocks_connector_api::connector as spi;
         use spi::ConnectorReadWireEncoder;
-        use spi::read_stack::adapter::{ProviderReadRuntime, ReadRuntimeAdapter};
+        use spi::read_stack::adapter::{ReadRuntimeAdapter, TypedConnectorReadRuntime};
         use spi::read_stack::{ColumnHandle, ConnectorSplit};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2011,21 +2012,17 @@ mod tests {
                 0
             }
         }
-        struct Provider {
-            descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
-            catalog: novarocks_connector_types::CatalogHandle,
+        struct Connector {
+            binding: novarocks_connector_types::ConnectorReadBinding,
         }
-        impl ProviderReadRuntime for Provider {
+        impl TypedConnectorReadRuntime for Connector {
             type Table = ();
             type Execution = ();
             type Column = Column;
             type Transaction = ();
             type Split = Unit;
-            fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
-                &self.descriptor
-            }
-            fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
-                &self.catalog
+            fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+                &self.binding
             }
             fn transaction(&self) -> Self::Transaction {}
         }
@@ -2034,7 +2031,7 @@ mod tests {
             calls: Arc<AtomicUsize>,
             closes: Arc<AtomicUsize>,
         }
-        impl ConnectorReadSplitSource for UnitSource {
+        impl ConnectorSplitSource for UnitSource {
             fn next_batch(
                 &mut self,
                 max_size: usize,
@@ -2102,28 +2099,30 @@ mod tests {
                 ))
             }
         }
-        let instance =
-            novarocks_connector_types::ConnectorInstanceId::parse("single.unit").unwrap();
-        let descriptor = novarocks_connector_types::ConnectorInstanceDescriptor {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse("single-unit-test")
+        let selected_catalog_name =
+            novarocks_connector_types::CatalogName::parse("single.unit").unwrap();
+        let descriptor = novarocks_connector_types::CatalogConnectorBinding {
+            connector_name: novarocks_connector_types::ConnectorName::parse("single-unit-test")
                 .unwrap(),
-            instance_id: instance.clone(),
+            catalog_name: selected_catalog_name.clone(),
         };
         let catalog = novarocks_connector_types::CatalogHandle::new(
-            instance,
+            selected_catalog_name,
             novarocks_connector_types::CatalogVersion::from_bytes([11; 32]),
         );
         let payload = novarocks_connector_types::ConnectorEncodedPayload::new(
             novarocks_connector_types::ConnectorEnvelopeHeader::new(
-                descriptor.provider_id.clone(),
+                descriptor.connector_name.clone(),
                 catalog.clone(),
                 novarocks_connector_types::ConnectorCodecCategory::ReadSplit,
             ),
             vec![42u8].into(),
         );
-        let adapter = ReadRuntimeAdapter::new(Arc::new(Provider {
-            descriptor,
-            catalog,
+        let adapter = ReadRuntimeAdapter::new(Arc::new(Connector {
+            binding: novarocks_connector_types::ConnectorReadBinding::new(
+                catalog,
+                descriptor.connector_name,
+            ),
         }));
         let calls = Arc::new(AtomicUsize::new(0));
         let closes = Arc::new(AtomicUsize::new(0));
@@ -2140,9 +2139,9 @@ mod tests {
             QueryExecutionId::new(QueryId::new(17, 19), AttemptId::new(1).unwrap()).unwrap();
         let transport = Arc::new(AcknowledgedSplitUpdates::default());
         let targets = (0..3)
-            .map(|backend_idx| AssignmentTarget {
-                backend_idx,
-                task_key: novarocks_cluster_types::UniqueId::new(17, 20 + backend_idx as i64),
+            .map(|worker_index| AssignmentTarget {
+                worker_index,
+                task_key: novarocks_cluster_types::UniqueId::new(17, 20 + worker_index as i64),
             })
             .collect();
         let receipts = Arc::new(
@@ -2226,9 +2225,9 @@ mod tests {
         panic_profile: bool,
     }
 
-    impl ConnectorReadSplitSource for ObservedSource {
+    impl ConnectorSplitSource for ObservedSource {
         fn profile_snapshot(&self) -> SplitSourceProfile {
-            assert!(!self.panic_profile, "injected provider profile panic");
+            assert!(!self.panic_profile, "injected connector profile panic");
             SplitSourceProfile::default()
         }
         fn next_batch(
@@ -2268,7 +2267,7 @@ mod tests {
         }
     }
 
-    fn owned_round_source<S: ConnectorReadSplitSource + 'static>(
+    fn owned_round_source<S: ConnectorSplitSource + 'static>(
         source: S,
         responsibility: ConnectorBlockingIoResponsibility,
         _supervisor: ConnectorBlockingIoSupervisor,
@@ -2385,7 +2384,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn borrowed_plan_close_returns_the_original_provider_error() {
+    async fn borrowed_plan_close_returns_the_original_connector_error() {
         let (mut executors, supervisor) =
             crate::task_execution::blocking_io::tests::original_executors(
                 tokio::runtime::Handle::current(),
@@ -2416,13 +2415,13 @@ mod tests {
         );
         assert_eq!(
             error.message(),
-            "original provider close diagnostics must remain private"
+            "original connector close diagnostics must remain private"
         );
         let health = crate::query_execution::attempt_initialization::check_source_close(
             job.as_ref().unwrap(),
             outcome.as_ref().unwrap(),
         )
-        .expect_err("a typed provider close error cannot become successful convergence");
+        .expect_err("a typed connector close error cannot become successful convergence");
         let original = health.cause().downcast_ref::<ConnectorError>().unwrap();
         assert!(
             std::ptr::eq(original, error.as_ref()),
@@ -2471,7 +2470,7 @@ mod tests {
             drops: Arc<AtomicUsize>,
             panic_drops: Arc<AtomicUsize>,
         }
-        impl ConnectorReadSplitSource for ErrorThenDropPanic {
+        impl ConnectorSplitSource for ErrorThenDropPanic {
             fn next_batch(
                 &mut self,
                 _: usize,
@@ -2776,12 +2775,12 @@ mod tests {
     }
 
     #[test]
-    fn protected_close_does_not_depend_on_provider_profile() {
+    fn protected_close_does_not_depend_on_connector_profile() {
         source_batch_cleanup(false, true);
     }
 
     #[tokio::test]
-    async fn a_round_with_no_typed_scan_starts_no_worker() {
+    async fn a_round_with_no_connector_scan_starts_no_worker() {
         let plan = RoundSplitAssignmentPlan::new(
             BTreeMap::new(),
             Vec::new(),
@@ -2873,12 +2872,12 @@ mod tests {
         let failed = SplitAssignmentSourceGuard {
             stop: RoundSplitAssignmentStop::default(),
             failure: Arc::new(Mutex::new(Some(
-                SplitAssignmentDriverError::NoAdmittedTask {
+                SplitAssignmentSchedulerError::NoAdmittedTask {
                     scan: ScanNodeKey::new(FragmentId::from(1u32), 4),
                 },
             ))),
             outcome: Arc::new(Mutex::new(Some(Err(
-                SplitAssignmentDriverError::NoAdmittedTask {
+                SplitAssignmentSchedulerError::NoAdmittedTask {
                     scan: ScanNodeKey::new(FragmentId::from(1u32), 4),
                 },
             )))),
@@ -2931,7 +2930,7 @@ mod tests {
             &self,
             _: QueryExecutionId,
             _: &AssignmentTarget,
-            _: &crate::query_execution::connector_domain::TaskUpdateRequest,
+            _: &crate::query_execution::connector_domain::TaskSplitAssignments,
         ) -> Result<
             crate::query_execution::split_assignment::TaskUpdateTicket,
             crate::query_execution::split_assignment::TaskUpdateTransportError,
@@ -2956,7 +2955,7 @@ mod tests {
         fail: bool,
         finish_normally: bool,
     }
-    impl ConnectorReadSplitSource for CloseDomainErrorSource {
+    impl ConnectorSplitSource for CloseDomainErrorSource {
         fn profile_snapshot(&self) -> SplitSourceProfile {
             self.inner.profile_snapshot()
         }
@@ -2979,7 +2978,7 @@ mod tests {
             if self.fail {
                 Err(ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
-                    "private provider diagnostics are not safe detail",
+                    "private connector diagnostics are not safe detail",
                 ))
             } else {
                 Ok(())
@@ -3011,7 +3010,7 @@ mod tests {
         terminal_cleanup: bool,
         panic_profile: bool,
         panic_close: bool,
-        provider_error: bool,
+        connector_error: bool,
     ) {
         use crate::task_execution::blocking_io::tests::{admitted, until};
         use crate::wake::CountingWake;
@@ -3050,7 +3049,7 @@ mod tests {
                         panic_close: first && panic_close,
                         panic_profile: first && panic_profile,
                     },
-                    fail: first && provider_error,
+                    fail: first && connector_error,
                     finish_normally: natural_exhaustion,
                 },
                 responsibility,
@@ -3065,7 +3064,7 @@ mod tests {
             BTreeMap::from([(
                 sources[0].scan,
                 vec![AssignmentTarget {
-                    backend_idx: 0,
+                    worker_index: 0,
                     task_key: graph.task(identity.task_id()).unwrap().task_key(),
                 }],
             )])
@@ -3185,7 +3184,7 @@ mod tests {
             assert_eq!((requests[0].1, requests[0].2), (0, true));
         }
         assert!(repeated_error.is_none());
-        if panic_profile || panic_close || provider_error {
+        if panic_profile || panic_close || connector_error {
             assert!(matches!(result, SplitAssignmentProfileRead::Failed));
             let error = published_failure.expect("the original close error must not be hidden");
             let input = error
@@ -3199,7 +3198,7 @@ mod tests {
                 input.site(),
                 novarocks_query::execution_error::ExecutionFailureSite::Coordinator
             );
-            if provider_error {
+            if connector_error {
                 let original = ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
                     "diagnostic",
@@ -3236,7 +3235,7 @@ mod tests {
         closing_round_joins_its_original_sources(false, true, false, false, false);
     }
     #[test]
-    fn a_provider_close_error_keeps_its_fact_without_stopping_status_progress() {
+    fn a_connector_close_error_keeps_its_fact_without_stopping_status_progress() {
         closing_round_joins_its_original_sources(false, false, false, false, true);
     }
     #[test]
@@ -3250,7 +3249,7 @@ mod tests {
 
     #[test]
     fn naturally_exhausted_sources_keep_close_failures_out_of_computation() {
-        for (panic_profile, panic_close, provider_error) in [
+        for (panic_profile, panic_close, connector_error) in [
             (false, false, true),
             (true, false, false),
             (false, true, false),
@@ -3260,7 +3259,7 @@ mod tests {
                 false,
                 panic_profile,
                 panic_close,
-                provider_error,
+                connector_error,
             );
         }
     }
@@ -3268,7 +3267,7 @@ mod tests {
     struct DropPanicSource {
         inner: ObservedSource,
     }
-    impl ConnectorReadSplitSource for DropPanicSource {
+    impl ConnectorSplitSource for DropPanicSource {
         fn profile_snapshot(&self) -> SplitSourceProfile {
             self.inner.profile_snapshot()
         }
@@ -3412,7 +3411,7 @@ mod tests {
         started: Option<mpsc::Sender<()>>,
         release: mpsc::Receiver<()>,
     }
-    impl ConnectorReadSplitSource for EnumeratingGateSource {
+    impl ConnectorSplitSource for EnumeratingGateSource {
         fn profile_snapshot(&self) -> SplitSourceProfile {
             self.inner.profile_snapshot()
         }
@@ -3479,7 +3478,7 @@ mod tests {
         let tasks = BTreeMap::from([(
             source.scan,
             vec![AssignmentTarget {
-                backend_idx: 0,
+                worker_index: 0,
                 task_key: novarocks_cluster_types::UniqueId::new(17, 19),
             }],
         )]);
@@ -3577,7 +3576,7 @@ mod tests {
         let tasks = BTreeMap::from([(
             scan,
             vec![AssignmentTarget {
-                backend_idx: 0,
+                worker_index: 0,
                 task_key: novarocks_cluster_types::UniqueId::new(17, 19),
             }],
         )]);

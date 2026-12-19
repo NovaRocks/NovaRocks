@@ -20,7 +20,7 @@ use arrow_array::LargeBinaryArray;
 use arrow_schema::DataType;
 use novarocks_local_compiler::testkit::fragment::*;
 use novarocks_local_compiler::testkit::ordering::sort_package as package;
-use novarocks_local_compiler::testkit::values::{checked_pool, compile_options, providers};
+use novarocks_local_compiler::testkit::values::{checked_pool, compile_options, connectors};
 use novarocks_local_compiler::{FragmentCompileError, compile_fragment};
 use novarocks_local_program::{LocalSortMode, PartitionRank, ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{FragmentPackage, NodeId, SortMode};
@@ -32,7 +32,7 @@ fn compile(
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
     compile_fragment(
-        providers(package),
+        connectors(package),
         &crate::fragment_fixture::rng_subset(),
         compile_options(),
         control,

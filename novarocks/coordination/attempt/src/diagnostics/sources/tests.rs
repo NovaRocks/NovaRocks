@@ -27,9 +27,9 @@ fn reference(value: u64) -> PayloadRef {
 fn now(value: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_secs(value))
 }
-fn parts() -> Vec<ParticipationRef> {
+fn parts() -> Vec<NodeExecutionRef> {
     (1..=3)
-        .map(|n| crate::test_support::remote(n).participation())
+        .map(|n| crate::test_support::remote(n).node_execution())
         .collect()
 }
 fn finish(frontier: DiagnosticSourceFrontier, state: &DiagnosticSourcesState) -> DiagnosticSources {
@@ -38,9 +38,9 @@ fn finish(frontier: DiagnosticSourceFrontier, state: &DiagnosticSourcesState) ->
     while !assembly.complete() {
         assert!(assembly.advance(state));
         steps += 1;
-        assert!(steps <= state.participations.len() + 1);
+        assert!(steps <= state.node_executions.len() + 1);
     }
-    assert_eq!(steps, state.participations.len() + 1);
+    assert_eq!(steps, state.node_executions.len() + 1);
     assembly.finish().unwrap()
 }
 #[test]
@@ -160,7 +160,7 @@ fn foreign_sources_and_regressing_or_changed_release_refs_are_rejected() {
     }
     assert!(
         state
-            .observe_info(crate::test_support::remote(4).participation(), true, None)
+            .observe_info(crate::test_support::remote(4).node_execution(), true, None)
             .is_err()
     );
     assert!(

@@ -1,4 +1,4 @@
-use super::declarations::{DOCKER_ENVIRONMENT, PROVIDER_FIXTURE};
+use super::declarations::{CONNECTOR_FIXTURE, DOCKER_ENVIRONMENT};
 use super::static_catalog_placement::StaticRestCatalogs;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
@@ -169,7 +169,7 @@ impl Scenario for CatalogPartialReadiness {
                 server.error_name == "NOT_SUPPORTED",
                 "paused catalog returned an unexpected error: {server:?}"
             );
-            context.action("verified FE readiness and a healthy static catalog with a paused provider also declared");
+            context.action("verified FE readiness and a healthy static catalog with a paused connector also declared");
             Ok(())
         })();
         let cleanup = connection
@@ -381,7 +381,7 @@ impl Scenario for BlueGreenSessionCutover {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(REQUIRED_BACKENDS)
             .with_fixture(ScenarioFixture::PublishedRest)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(CONNECTOR_FIXTURE)
             .with_environment(&BLUE_GREEN_INPUTS)
     }
 

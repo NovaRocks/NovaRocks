@@ -40,7 +40,7 @@ use novarocks_physical_plan::{
 };
 
 use crate::common::negation::{is_negation, write_negation};
-use crate::compiler::{ProviderFilterDisplays, SqlCompileError, SqlDisplayAnnotation};
+use crate::compiler::{ConnectorFilterDisplays, SqlCompileError, SqlDisplayAnnotation};
 use crate::explain::ExplainLevel;
 use novarocks_expression_types::{BoundExprSet, ExprId, ExprKind, RootOrdinal};
 
@@ -70,9 +70,9 @@ pub fn render_completed_plan_tree_with_display(
     let mut out = ExplainRenderOutput::new_observed(budget, control)?;
     let mut path = Vec::new();
     let mut context = TreeContext::new_observed(plan, level, &mut out, Some(control), &mut path)?;
-    context.provider_filters = display
+    context.connector_filters = display
         .iter()
-        .find_map(SqlDisplayAnnotation::provider_filters);
+        .find_map(SqlDisplayAnnotation::connector_filters);
     let result: Result<(), SqlCompileError> = (|| {
         if context.costs() {
             for annotation in plan.annotations() {
@@ -332,7 +332,7 @@ struct TreeContext<'a> {
     value_names: Vec<&'a PlanAnnotation>,
     display_ids: Vec<DisplayNode>,
     diagnostic: Option<RenderDiagnostic<'a>>,
-    provider_filters: Option<&'a ProviderFilterDisplays>,
+    connector_filters: Option<&'a ConnectorFilterDisplays>,
 }
 
 fn annotation_key(annotation: &PlanAnnotation) -> (FragmentId, u32) {
@@ -526,7 +526,7 @@ impl<'a> TreeContext<'a> {
             value_names,
             display_ids,
             diagnostic: diagnostic_control.map(RenderDiagnostic::new),
-            provider_filters: None,
+            connector_filters: None,
         };
         let mut next = 0;
         // Iterate the borrowed plan so the context remains mutable while IDs
@@ -701,9 +701,9 @@ impl<'a> TreeContext<'a> {
         out.push(format_args!("  STREAM DATA SINK"))?;
         match edge.role {
             novarocks_physical_plan::OutputRole::Relational => {}
-            novarocks_physical_plan::OutputRole::ProviderRoute { target } => {
+            novarocks_physical_plan::OutputRole::ConnectorRoute { target } => {
                 out.push(format_args!(
-                    "    ROLE: provider-route(target={})",
+                    "    ROLE: connector-route(target={})",
                     target.get()
                 ))?;
             }
@@ -1297,8 +1297,8 @@ impl TreeContext<'_> {
                     "{pad}     TABLE: {}",
                     relation_table(relation)
                 ))?;
-                super::completed::render_provider_filter(
-                    self.provider_filters,
+                super::completed::render_connector_filter(
+                    self.connector_filters,
                     *occurrence,
                     format_args!("{pad}     "),
                     out,

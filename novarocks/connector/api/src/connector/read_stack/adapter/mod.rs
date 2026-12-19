@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Generic, provider-side adapters for the transport-neutral read runtime.
+//! Generic, connector-side adapters for the transport-neutral read runtime.
 //!
 //! This is the sole SPI location that recovers a concrete value from an
 //! opaque handle.  A connector implements the typed traits below; FE and BE
 //! use only `ConnectorRead*` trait objects and therefore cannot downcast a
-//! provider payload or acquire a typed accessor after installation.
+//! connector payload or acquire a typed accessor after installation.
 
 use novarocks_connector_types::ConnectorReadBinding;
 use novarocks_connector_types::ConnectorReadRelationKind;
@@ -47,15 +47,15 @@ use super::page_stream::{
     ConnectorPageStream, ConnectorTurn, FileReaderFirstBatch, OwnedConnectorPageStream,
 };
 use super::runtime::{
-    ConnectorAdmittedReadProviderFactory, ConnectorReadColumnBinding, ConnectorReadColumnHandle,
-    ConnectorReadConstraint, ConnectorReadDynamicFilter, ConnectorReadDynamicFilterSnapshot,
-    ConnectorReadFilterApplication, ConnectorReadLimitApplication, ConnectorReadMetadata,
-    ConnectorReadPageSourceProvider, ConnectorReadRelation, ConnectorReadSplit,
-    ConnectorReadSplitFacts, ConnectorReadSplitManager, ConnectorReadSplitSource,
-    ConnectorReadSystemTablePlan, ConnectorReadTableHandle, ConnectorReadTransactionHandle,
-    binding_error, column_handle, column_value, execution_input, execution_value, map_constraint,
-    map_tuple_domain, split_handle, split_value, table_handle, table_value, transaction_handle,
-    transaction_value, type_error,
+    ConnectorPageSourceProvider, ConnectorPageSourceProviderFactory, ConnectorReadColumnBinding,
+    ConnectorReadColumnHandle, ConnectorReadConstraint, ConnectorReadDynamicFilter,
+    ConnectorReadDynamicFilterSnapshot, ConnectorReadFilterApplication,
+    ConnectorReadLimitApplication, ConnectorReadMetadata, ConnectorReadRelation,
+    ConnectorReadSplit, ConnectorReadSplitFacts, ConnectorReadSystemTablePlan,
+    ConnectorReadTableHandle, ConnectorReadTransactionHandle, ConnectorSplitManager,
+    ConnectorSplitSource, binding_error, column_handle, column_value, execution_input,
+    execution_value, map_constraint, map_tuple_domain, split_handle, split_value, table_handle,
+    table_value, transaction_handle, transaction_value, type_error,
 };
 use super::{
     Assignment, BoundsMatch, ColumnHandle, ColumnValueBounds, ConnectorMvTargetPartitionSelection,
@@ -64,25 +64,23 @@ use super::{
     SystemTableUnitHint,
 };
 use crate::connector::{
-    CatalogHandle, ConnectorError, ConnectorExecutionResources, ConnectorInstanceDescriptor,
-    ConnectorPinnedFileSet, ConnectorRequestContext,
+    ConnectorError, ConnectorExecutionResources, ConnectorPinnedFileSet, ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorReadChangeWindow;
 
-/// One concrete provider type family.  The associated values never escape the
+/// One concrete connector type family.  The associated values never escape the
 /// adapter: their only cross-role representation is an opaque SPI handle.
-pub trait ProviderReadRuntime: Send + Sync + 'static {
+pub trait TypedConnectorReadRuntime: Send + Sync + 'static {
     type Table: Debug + Send + Sync + 'static;
     type Execution: Send + Sync + 'static;
     type Column: ColumnHandle;
     type Transaction: Clone + Debug + Send + Sync + 'static;
     type Split: ConnectorSplit;
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn catalog_handle(&self) -> &CatalogHandle;
+    fn binding(&self) -> &ConnectorReadBinding;
 
-    /// The transaction frozen with this exact provider binding.  It is copied
-    /// only into an opaque relation at the provider-side creation boundary.
+    /// The transaction frozen with this exact connector binding.  It is copied
+    /// only into an opaque relation at the connector-side creation boundary.
     fn transaction(&self) -> Self::Transaction;
 
     fn freeze_read_execution(
@@ -95,13 +93,13 @@ pub trait ProviderReadRuntime: Send + Sync + 'static {
 }
 
 #[derive(Clone, Debug)]
-pub struct ProviderReadColumnBinding<C> {
+pub struct TypedConnectorReadColumnBinding<C> {
     name: Arc<str>,
     column: C,
     hidden: bool,
 }
 
-impl<C> ProviderReadColumnBinding<C> {
+impl<C> TypedConnectorReadColumnBinding<C> {
     pub fn new(name: impl AsRef<str>, column: C, hidden: bool) -> Self {
         Self {
             name: Arc::from(name.as_ref()),
@@ -124,13 +122,13 @@ impl<C> ProviderReadColumnBinding<C> {
 }
 
 #[derive(Clone, Debug)]
-pub struct ProviderReadFilterApplication<T, C: Ord + Clone + Debug> {
+pub struct TypedConnectorReadFilterApplication<T, C: Ord + Clone + Debug> {
     handle: T,
     remaining_constraint: Constraint<C>,
     remaining_expression: Option<ConnectorExpression>,
 }
 
-impl<T, C: Ord + Clone + Debug> ProviderReadFilterApplication<T, C> {
+impl<T, C: Ord + Clone + Debug> TypedConnectorReadFilterApplication<T, C> {
     pub const fn new(
         handle: T,
         remaining_constraint: Constraint<C>,
@@ -160,16 +158,16 @@ impl<T, C: Ord + Clone + Debug> ProviderReadFilterApplication<T, C> {
     }
 }
 
-pub type ProviderReadFilterResult<T, C> =
-    Result<Option<ProviderReadFilterApplication<T, C>>, ConnectorError>;
+pub type TypedConnectorReadFilterResult<T, C> =
+    Result<Option<TypedConnectorReadFilterApplication<T, C>>, ConnectorError>;
 
 #[derive(Clone, Debug)]
-pub struct ProviderReadLimitApplication<T> {
+pub struct TypedConnectorReadLimitApplication<T> {
     handle: T,
     limit_guaranteed: bool,
 }
 
-impl<T> ProviderReadLimitApplication<T> {
+impl<T> TypedConnectorReadLimitApplication<T> {
     pub const fn new(handle: T, limit_guaranteed: bool) -> Self {
         Self {
             handle,
@@ -191,12 +189,12 @@ impl<T> ProviderReadLimitApplication<T> {
 }
 
 #[derive(Clone, Debug)]
-pub struct ProviderReadSystemTablePlan<T> {
+pub struct TypedConnectorReadSystemTablePlan<T> {
     handle: T,
     unit_hint: SystemTableUnitHint,
 }
 
-impl<T> ProviderReadSystemTablePlan<T> {
+impl<T> TypedConnectorReadSystemTablePlan<T> {
     pub const fn new(handle: T, unit_hint: SystemTableUnitHint) -> Self {
         Self { handle, unit_hint }
     }
@@ -214,18 +212,18 @@ impl<T> ProviderReadSystemTablePlan<T> {
     }
 }
 
-/// No preparation value exists for a provider which does not implement the
+/// No preparation value exists for a connector which does not implement the
 /// frozen-source preparation contract.
 pub enum UnsupportedPreparedSourceRead {}
 
-pub struct ProviderPreparedSourceRead<T> {
+pub struct TypedConnectorPreparedSourceRead<T> {
     source: T,
     window_facts: Option<crate::connector::ConnectorChangeWindowFacts>,
     to_metadata: Arc<crate::connector::ConnectorTableMetadata>,
     exact_partition_slice: Option<novarocks_connector_types::ConnectorExactPartitionSliceOutcome>,
 }
 
-impl<T> ProviderPreparedSourceRead<T> {
+impl<T> TypedConnectorPreparedSourceRead<T> {
     pub const fn snapshot(
         source: T,
         to_metadata: Arc<crate::connector::ConnectorTableMetadata>,
@@ -265,11 +263,11 @@ impl<T> ProviderPreparedSourceRead<T> {
     }
 }
 
-pub struct ProviderReadOpenedRelation<T> {
+pub struct TypedConnectorReadOpenedRelation<T> {
     handle: T,
     unit_hint: Option<SystemTableUnitHint>,
 }
-impl<T> ProviderReadOpenedRelation<T> {
+impl<T> TypedConnectorReadOpenedRelation<T> {
     pub const fn new(handle: T, unit_hint: Option<SystemTableUnitHint>) -> Self {
         Self { handle, unit_hint }
     }
@@ -278,9 +276,9 @@ impl<T> ProviderReadOpenedRelation<T> {
     }
 }
 
-pub trait ProviderReadMetadata: ProviderReadRuntime {
+pub trait TypedConnectorReadMetadata: TypedConnectorReadRuntime {
     /// Completed resource-free facts own their retained data independently of
-    /// the preparing request/provider. Projection borrows a current exact
+    /// the preparing request/connector. Projection borrows a current exact
     /// binding; a receipt does not keep the old request's live capabilities.
     type PreparedSourceRead: Send + Sync + 'static;
 
@@ -288,15 +286,17 @@ pub trait ProviderReadMetadata: ProviderReadRuntime {
         &'a self,
         _session: &'a ConnectorSession,
         _request: &'a super::runtime::ConnectorReadSourcePreparationRequest,
-        _cpu: &'a Arc<dyn crate::connector::ProviderMetadataCpuPort>,
+        _cpu: &'a Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
         _original: &'a crate::connector::ConnectorOriginalResultScope,
         _owner: &'a mut Option<crate::connector::ConnectorProcessLocalPayload>,
-    ) -> BoxFuture<'a, Result<ProviderPreparedSourceRead<Self::PreparedSourceRead>, ConnectorError>>
-    {
+    ) -> BoxFuture<
+        'a,
+        Result<TypedConnectorPreparedSourceRead<Self::PreparedSourceRead>, ConnectorError>,
+    > {
         Box::pin(async {
             Err(ConnectorError::new(
                 crate::connector::ConnectorErrorKind::Unsupported,
-                "provider does not prepare frozen source reads",
+                "connector does not prepare frozen source reads",
             ))
         })
     }
@@ -310,7 +310,7 @@ pub trait ProviderReadMetadata: ProviderReadRuntime {
     ) -> Result<Self::Table, ConnectorError> {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
-            "provider does not project frozen source reads",
+            "connector does not project frozen source reads",
         ))
     }
 
@@ -323,7 +323,7 @@ pub trait ProviderReadMetadata: ProviderReadRuntime {
     fn create_prepared_relation(
         &self,
         prepared: Self::PreparedRelation,
-    ) -> Result<Option<ProviderReadOpenedRelation<Self::Table>>, ConnectorError>;
+    ) -> Result<Option<TypedConnectorReadOpenedRelation<Self::Table>>, ConnectorError>;
 
     fn get_table_handle(
         &self,
@@ -342,7 +342,7 @@ pub trait ProviderReadMetadata: ProviderReadRuntime {
     ) -> Result<Option<Self::Table>, ConnectorError> {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
-            "provider read generation does not support frozen MV target reads",
+            "connector read generation does not support frozen MV target reads",
         ))
     }
 
@@ -361,7 +361,7 @@ pub trait ProviderReadMetadata: ProviderReadRuntime {
     ) -> Result<Option<Self::Table>, ConnectorError> {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
-            "provider read generation does not support MV target partition selection",
+            "connector read generation does not support MV target partition selection",
         ))
     }
 
@@ -369,7 +369,7 @@ pub trait ProviderReadMetadata: ProviderReadRuntime {
         &self,
         session: &ConnectorSession,
         table: &Self::Table,
-    ) -> Result<Vec<ProviderReadColumnBinding<Self::Column>>, ConnectorError>;
+    ) -> Result<Vec<TypedConnectorReadColumnBinding<Self::Column>>, ConnectorError>;
 
     fn final_static_facts(
         &self,
@@ -378,13 +378,13 @@ pub trait ProviderReadMetadata: ProviderReadRuntime {
     ) -> Result<ConnectorReadStaticFacts<Self::Column>, ConnectorError> {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
-            "provider read generation does not publish final static facts",
+            "connector read generation does not publish final static facts",
         ))
     }
 
     /// One public field per column, in the given order, authored by the same
-    /// field derivation this provider's pure read compiler checks a frozen
-    /// public schema against. A provider has exactly one such author; it never
+    /// field derivation this connector's pure read compiler checks a frozen
+    /// public schema against. A connector has exactly one such author; it never
     /// takes a field name from a SQL alias or a type from an engine type.
     fn read_public_schema(
         &self,
@@ -394,11 +394,11 @@ pub trait ProviderReadMetadata: ProviderReadRuntime {
         _creation: &mut super::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorReadPublicSchema,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
-            "provider read generation does not publish a public read schema",
+            "connector read generation does not publish a public read schema",
         )
         .into())
     }
@@ -408,7 +408,7 @@ pub trait ProviderReadMetadata: ProviderReadRuntime {
         session: &ConnectorSession,
         table: &Self::Table,
         constraint: &Constraint<Self::Column>,
-    ) -> ProviderReadFilterResult<Self::Table, Self::Column>;
+    ) -> TypedConnectorReadFilterResult<Self::Table, Self::Column>;
 
     fn apply_projection(
         &self,
@@ -422,23 +422,23 @@ pub trait ProviderReadMetadata: ProviderReadRuntime {
         session: &ConnectorSession,
         table: &Self::Table,
         limit: u64,
-    ) -> Result<Option<ProviderReadLimitApplication<Self::Table>>, ConnectorError>;
+    ) -> Result<Option<TypedConnectorReadLimitApplication<Self::Table>>, ConnectorError>;
 
     fn get_system_table_plan(
         &self,
         session: &ConnectorSession,
         name: &SchemaTableName,
-    ) -> Result<Option<ProviderReadSystemTablePlan<Self::Table>>, ConnectorError>;
+    ) -> Result<Option<TypedConnectorReadSystemTablePlan<Self::Table>>, ConnectorError>;
 
     fn get_system_table_plan_for_request(
         &self,
         _session: &ConnectorSession,
         _name: &SchemaTableName,
         _request: &novarocks_connector_types::ConnectorReadMetadataRequest,
-    ) -> Result<Option<ProviderReadSystemTablePlan<Self::Table>>, ConnectorError> {
+    ) -> Result<Option<TypedConnectorReadSystemTablePlan<Self::Table>>, ConnectorError> {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
-            "provider read generation does not support typed metadata requests",
+            "connector read generation does not support typed metadata requests",
         ))
     }
 
@@ -450,7 +450,7 @@ pub trait ProviderReadMetadata: ProviderReadRuntime {
     ) -> Result<Option<Self::Table>, ConnectorError>;
 }
 
-pub trait ProviderReadSplitSource<P: ProviderReadRuntime>: Send {
+pub trait TypedConnectorSplitSource<P: TypedConnectorReadRuntime>: Send {
     fn profile_snapshot(&self) -> super::SplitSourceProfile {
         super::SplitSourceProfile::default()
     }
@@ -483,8 +483,8 @@ pub trait ProviderReadSplitSource<P: ProviderReadRuntime>: Send {
 }
 
 /// Original owned split inputs. Sharing an opaque table keeps its actual
-/// concrete value without imposing Clone or re-creating Provider facts.
-pub struct ProviderReadSplitOpenRequest<P: ProviderReadRuntime> {
+/// concrete value without imposing Clone or re-creating Connector facts.
+pub struct TypedConnectorSplitOpenRequest<P: TypedConnectorReadRuntime> {
     pub session: ConnectorSession,
     pub table: Arc<P::Table>,
     pub columns: Vec<Assignment<P::Column>>,
@@ -495,18 +495,18 @@ pub struct ProviderReadSplitOpenRequest<P: ProviderReadRuntime> {
 }
 
 /// Driver returned after the original split-open source has been installed.
-pub type ProviderReadSplitOpenFuture<P> =
-    BoxFuture<'static, Result<Box<dyn ProviderReadSplitSource<P>>, ConnectorError>>;
+pub type TypedConnectorSplitOpenFuture<P> =
+    BoxFuture<'static, Result<Box<dyn TypedConnectorSplitSource<P>>, ConnectorError>>;
 
-pub trait ProviderReadSplitManager: ProviderReadRuntime {
-    /// Prepared-source providers install their closed original Source here,
+pub trait TypedConnectorSplitManager: TypedConnectorReadRuntime {
+    /// Prepared-source connectors install their closed original Source here,
     /// synchronously into the caller-owned slot before returning its driver.
     /// Ordinary reads retain their existing borrowed planning implementation.
     fn begin_get_splits(
         self: Arc<Self>,
-        request: ProviderReadSplitOpenRequest<Self>,
+        request: TypedConnectorSplitOpenRequest<Self>,
         original_owner: &mut Option<crate::connector::ConnectorProcessLocalPayload>,
-    ) -> Result<ProviderReadSplitOpenFuture<Self>, ConnectorError>
+    ) -> Result<TypedConnectorSplitOpenFuture<Self>, ConnectorError>
     where
         Self: Sized,
     {
@@ -519,7 +519,7 @@ pub trait ProviderReadSplitManager: ProviderReadRuntime {
         if request.enumeration_coverage {
             return Err(ConnectorError::new(
                 crate::connector::ConnectorErrorKind::Unsupported,
-                "Provider has no complete split enumeration author",
+                "Connector has no complete split enumeration author",
             ));
         }
         Ok(Box::pin(async move {
@@ -541,12 +541,12 @@ pub trait ProviderReadSplitManager: ProviderReadRuntime {
         columns: &'a [Assignment<Self::Column>],
         dynamic_filter_columns: &'a BTreeSet<Self::Column>,
         constraint: &'a Constraint<Self::Column>,
-    ) -> BoxFuture<'a, Result<Box<dyn ProviderReadSplitSource<Self>>, ConnectorError>>
+    ) -> BoxFuture<'a, Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError>>
     where
         Self: Sized;
 }
 
-pub trait ProviderReadPageSourceProvider<P: ProviderReadRuntime>: Send + Sync {
+pub trait TypedConnectorPageSourceProvider<P: TypedConnectorReadRuntime>: Send + Sync {
     /// Opens one split as a page stream the host polls with `turn`, the
     /// CPU turn it refills every turn; nested streams share it. Opening
     /// must not wait for I/O: the stream opens its input when first polled.
@@ -562,7 +562,7 @@ pub trait ProviderReadPageSourceProvider<P: ProviderReadRuntime>: Send + Sync {
         turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError>;
 
-    /// Return `Unsupported` when this provider has no future-split preparation
+    /// Return `Unsupported` when this connector has no future-split preparation
     /// path. This must not open a page stream or construct a decoder.
     fn prepare_page_source(
         &self,
@@ -573,18 +573,18 @@ pub trait ProviderReadPageSourceProvider<P: ProviderReadRuntime>: Send + Sync {
         _scheduled_split_sequence_id: u64,
         _columns: &[Assignment<P::Column>],
         _dynamic_filter: &Arc<dyn DynamicFilter<P::Column>>,
-    ) -> Result<ProviderPreparationStart<P>, ConnectorError> {
-        Ok(ProviderPreparationStart::Unsupported)
+    ) -> Result<TypedConnectorPreparationStart<P>, ConnectorError> {
+        Ok(TypedConnectorPreparationStart::Unsupported)
     }
 }
 
-pub enum ProviderPreparationStart<P: ProviderReadRuntime> {
+pub enum TypedConnectorPreparationStart<P: TypedConnectorReadRuntime> {
     Unsupported,
-    Prepared(Box<dyn ProviderPreparedPageSource<P>>),
+    Prepared(Box<dyn TypedConnectorPreparedPageSource<P>>),
 }
 
-/// Concrete provider input remains hidden behind the generic adapter.
-pub trait ProviderPreparedPageSource<P: ProviderReadRuntime>: Send {
+/// Concrete connector input remains hidden behind the generic adapter.
+pub trait TypedConnectorPreparedPageSource<P: TypedConnectorReadRuntime>: Send {
     fn advance(
         &mut self,
         remaining_input_bytes: u64,
@@ -603,57 +603,51 @@ pub trait ProviderPreparedPageSource<P: ProviderReadRuntime>: Send {
     ) -> Result<OwnedConnectorPageStream, ConnectorError>;
 }
 
-/// Concrete backend factory contract. The provider receives an admitted
+/// Concrete backend factory contract. The connector receives an admitted
 /// resource capability separately from operation control and authorized I/O.
-pub trait ProviderAdmittedReadFactory<P: ProviderReadRuntime>: Send + Sync {
+pub trait TypedConnectorPageSourceProviderFactory<P: TypedConnectorReadRuntime>:
+    Send + Sync
+{
     fn create_page_source_provider(
         &self,
         request: &ConnectorRequestContext,
         resources: ConnectorExecutionResources,
         options: super::ConnectorPageSourceProviderOptions,
-    ) -> Result<Arc<dyn ProviderReadPageSourceProvider<P>>, ConnectorError>;
+    ) -> Result<Arc<dyn TypedConnectorPageSourceProvider<P>>, ConnectorError>;
 }
 
-/// The single generic bridge from provider-owned types to role-visible SPI.
+/// The single generic bridge from connector-owned types to role-visible SPI.
 pub struct ReadRuntimeAdapter<P> {
-    provider: Arc<P>,
+    connector: Arc<P>,
     binding: ConnectorReadBinding,
 }
 
 impl<P> Clone for ReadRuntimeAdapter<P> {
     fn clone(&self) -> Self {
         Self {
-            provider: self.provider.clone(),
+            connector: self.connector.clone(),
             binding: self.binding.clone(),
         }
     }
 }
 
-impl<P: ProviderReadRuntime> ReadRuntimeAdapter<P> {
-    pub fn new(provider: Arc<P>) -> Self {
-        assert_eq!(
-            provider.descriptor().instance_id,
-            *provider.catalog_handle().catalog_name(),
-            "provider read runtime descriptor and catalog handle must name the same catalog"
-        );
-        let binding = ConnectorReadBinding::new(
-            provider.descriptor().clone(),
-            provider.catalog_handle().clone(),
-        );
-        Self { provider, binding }
+impl<P: TypedConnectorReadRuntime> ReadRuntimeAdapter<P> {
+    pub fn new(connector: Arc<P>) -> Self {
+        let binding = connector.binding().clone();
+        Self { connector, binding }
     }
 
     pub const fn binding(&self) -> &ConnectorReadBinding {
         &self.binding
     }
 
-    /// Wrap a provider transaction at a provider-owned codec or service
+    /// Wrap a connector transaction at a connector-owned codec or service
     /// boundary. Roles receive only the opaque result.
     pub fn wrap_transaction(&self, transaction: P::Transaction) -> ConnectorReadTransactionHandle {
         transaction_handle(self.binding.clone(), transaction)
     }
 
-    /// Pair a provider-bound table with this adapter's frozen transaction.
+    /// Pair a connector-bound table with this adapter's frozen transaction.
     ///
     /// Coordinator code uses the returned neutral relation through planning and
     /// lets the exact installed codec serialize it at fragment egress.  It
@@ -665,12 +659,12 @@ impl<P: ProviderReadRuntime> ReadRuntimeAdapter<P> {
         table: ConnectorReadTableHandle,
     ) -> Result<ConnectorReadRelation, ConnectorError> {
         let execution = self
-            .provider
+            .connector
             .freeze_read_execution(session, self.table(&table)?)?;
         let relation = ConnectorReadRelation::new(
             kind,
             table,
-            self.wrap_transaction(self.provider.transaction()),
+            self.wrap_transaction(self.connector.transaction()),
         );
         match execution {
             Some(execution) => self.bind_read_execution(relation, execution),
@@ -709,17 +703,17 @@ impl<P: ProviderReadRuntime> ReadRuntimeAdapter<P> {
             .transpose()
     }
 
-    /// Wrap a provider table at a provider-owned codec or service boundary.
+    /// Wrap a connector table at a connector-owned codec or service boundary.
     pub fn wrap_table(&self, table: P::Table) -> ConnectorReadTableHandle {
         table_handle(self.binding.clone(), table)
     }
 
-    /// Wrap a provider column at a provider-owned codec or service boundary.
+    /// Wrap a connector column at a connector-owned codec or service boundary.
     pub fn wrap_column(&self, column: P::Column) -> ConnectorReadColumnHandle {
         column_handle(self.binding.clone(), column)
     }
 
-    /// Wrap a provider split at a provider-owned codec or service boundary.
+    /// Wrap a connector split at a connector-owned codec or service boundary.
     pub fn wrap_split(&self, split: P::Split) -> ConnectorReadSplit {
         let facts = ConnectorReadSplitFacts::new(
             split.is_remotely_accessible(),
@@ -731,7 +725,7 @@ impl<P: ProviderReadRuntime> ReadRuntimeAdapter<P> {
         split_handle(self.binding.clone(), facts, split)
     }
 
-    /// Recover a provider table only through this adapter's exact binding.
+    /// Recover a connector table only through this adapter's exact binding.
     ///
     /// A codec keeps the adapter privately.  No installed role service exposes
     /// an adapter, an erased payload, or a generic downcast operation.
@@ -745,7 +739,7 @@ impl<P: ProviderReadRuntime> ReadRuntimeAdapter<P> {
         table_value(handle).ok_or_else(type_error)
     }
 
-    /// Recover a provider column only through this adapter's exact binding.
+    /// Recover a connector column only through this adapter's exact binding.
     pub fn column<'a>(
         &self,
         handle: &'a ConnectorReadColumnHandle,
@@ -756,7 +750,7 @@ impl<P: ProviderReadRuntime> ReadRuntimeAdapter<P> {
         column_value(handle).ok_or_else(type_error)
     }
 
-    /// Recover a provider split only through this adapter's exact binding.
+    /// Recover a connector split only through this adapter's exact binding.
     pub fn split<'a>(
         &self,
         handle: &'a ConnectorReadSplit,
@@ -767,7 +761,7 @@ impl<P: ProviderReadRuntime> ReadRuntimeAdapter<P> {
         split_value(handle).ok_or_else(type_error)
     }
 
-    /// Recover a provider transaction only through this adapter's exact binding.
+    /// Recover a connector transaction only through this adapter's exact binding.
     pub fn transaction<'a>(
         &self,
         handle: &'a ConnectorReadTransactionHandle,
@@ -821,11 +815,11 @@ impl<P: ProviderReadRuntime> ReadRuntimeAdapter<P> {
             .map(|(name, column)| (name.clone(), self.wrap_column(column.clone())))
             .collect();
         Constraint::try_new(summary, constraint.expression().clone(), assignments)
-            .expect("provider returned a valid constraint")
+            .expect("connector returned a valid constraint")
     }
 }
 
-impl<P: ProviderReadMetadata> ReadRuntimeAdapter<P> {
+impl<P: TypedConnectorReadMetadata> ReadRuntimeAdapter<P> {
     fn bridge_filter(
         &self,
         session: &ConnectorSession,
@@ -834,7 +828,7 @@ impl<P: ProviderReadMetadata> ReadRuntimeAdapter<P> {
     ) -> Result<Option<ConnectorReadFilterApplication>, ConnectorError> {
         let table = self.table(table)?;
         let constraint = self.typed_constraint(constraint)?;
-        self.provider
+        self.connector
             .apply_filter(session, table, &constraint)
             .map(|result| {
                 result.map(|result| {
@@ -858,7 +852,7 @@ impl<P: ProviderReadMetadata> ReadRuntimeAdapter<P> {
     ) -> Result<Option<ConnectorReadTableHandle>, ConnectorError> {
         let table = self.table(table)?;
         let assignments = self.typed_assignments(assignments)?;
-        self.provider
+        self.connector
             .apply_projection(session, table, &assignments)
             .map(|value| value.map(|table| self.wrap_table(table)))
     }
@@ -870,7 +864,7 @@ impl<P: ProviderReadMetadata> ReadRuntimeAdapter<P> {
         limit: u64,
     ) -> Result<Option<ConnectorReadLimitApplication>, ConnectorError> {
         let table = self.table(table)?;
-        self.provider
+        self.connector
             .apply_limit(session, table, limit)
             .map(|result| {
                 result.map(|result| {
@@ -882,30 +876,30 @@ impl<P: ProviderReadMetadata> ReadRuntimeAdapter<P> {
     }
 }
 
-struct BoundRelationPreparation<P: ProviderReadMetadata> {
+struct BoundRelationPreparation<P: TypedConnectorReadMetadata> {
     facts: P::PreparedRelation,
-    provider: Arc<P>,
+    connector: Arc<P>,
 }
 
-struct BoundSourcePreparation<P: ProviderReadMetadata> {
+struct BoundSourcePreparation<P: TypedConnectorReadMetadata> {
     facts: P::PreparedSourceRead,
 }
 
-impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
+impl<P: TypedConnectorReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
     fn prepare_source_read<'a>(
         &'a self,
         session: &'a ConnectorSession,
         request: &'a super::runtime::ConnectorReadSourcePreparationRequest,
-        cpu: &'a Arc<dyn crate::connector::ProviderMetadataCpuPort>,
+        cpu: &'a Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
         original: &'a crate::connector::ConnectorOriginalResultScope,
         owner: &'a mut Option<crate::connector::ConnectorProcessLocalPayload>,
     ) -> super::runtime::ConnectorPreparedSourceReadFuture<'a> {
         Box::pin(async move {
-            if request.observed_table().owner() != &self.provider.descriptor().instance_id {
+            if request.observed_table().owner() != self.binding.catalog_handle().catalog_name() {
                 return Err(binding_error());
             }
             let prepared = self
-                .provider
+                .connector
                 .prepare_source_read(session, request, cpu, original, owner)
                 .await?;
             let is_window = matches!(
@@ -915,14 +909,14 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
             if is_window != prepared.window_facts.is_some() {
                 return Err(ConnectorError::new(
                     crate::connector::ConnectorErrorKind::InvalidRequest,
-                    "provider source preparation window facts differ from its selection",
+                    "connector source preparation window facts differ from its selection",
                 ));
             }
             if request.exact_partition_slice().is_some() != prepared.exact_partition_slice.is_some()
             {
                 return Err(ConnectorError::new(
                     crate::connector::ConnectorErrorKind::InvalidRequest,
-                    "provider source preparation did not prove its exact partition slice",
+                    "connector source preparation did not prove its exact partition slice",
                 ));
             }
             Ok(super::runtime::ConnectorPreparedSourceRead::new(
@@ -956,7 +950,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         let prepared = source
             .facts::<BoundSourcePreparation<P>>()
             .ok_or_else(type_error)?;
-        self.provider
+        self.connector
             .project_prepared_source_read(session, source.request(), &prepared.facts, projection)
             .map(|table| self.wrap_table(table))
     }
@@ -967,7 +961,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         request: &'a super::runtime::ConnectorReadRelationPreparationRequest,
     ) -> super::runtime::ConnectorReadRelationPreparationFuture<'a> {
         Box::pin(async move {
-            self.provider
+            self.connector
                 .prepare_relation(session, request)
                 .await
                 .map(|facts| {
@@ -976,7 +970,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
                             self.binding.clone(),
                             BoundRelationPreparation::<P> {
                                 facts,
-                                provider: Arc::clone(&self.provider),
+                                connector: Arc::clone(&self.connector),
                             },
                         )
                     })
@@ -988,10 +982,10 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         prepared: super::runtime::ConnectorReadRelationPreparation,
     ) -> Result<Option<super::runtime::ConnectorReadOpenedRelation>, ConnectorError> {
         let original = prepared.into_facts::<BoundRelationPreparation<P>>(&self.binding)?;
-        if !Arc::ptr_eq(&original.provider, &self.provider) {
+        if !Arc::ptr_eq(&original.connector, &self.connector) {
             return Err(binding_error());
         }
-        self.provider
+        self.connector
             .create_prepared_relation(original.facts)
             .map(|relation| {
                 relation.map(|relation| {
@@ -1033,7 +1027,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
                     match self.bridge_filter(session, &handle, constraint)? {
                         Some(application) => {
                             let remaining = application.remaining_constraint().clone();
-                            // A provider that hands back nothing to evaluate has
+                            // A connector that hands back nothing to evaluate has
                             // guaranteed the predicate; anything left over is a
                             // pruning answer with the residual named.
                             let exact = remaining.summary().is_all()
@@ -1100,7 +1094,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         version: ConnectorReadRelationVersion,
         reference: Option<&str>,
     ) -> Result<Option<ConnectorReadTableHandle>, ConnectorError> {
-        self.provider
+        self.connector
             .get_table_handle(session, name, version, reference)
             .map(|value| value.map(|table| self.wrap_table(table)))
     }
@@ -1112,7 +1106,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         object_id: &crate::connector::ConnectorTableObjectId,
         snapshot_id: Option<i64>,
     ) -> Result<Option<ConnectorReadTableHandle>, ConnectorError> {
-        self.provider
+        self.connector
             .get_mv_target_handle(session, name, object_id, snapshot_id)
             .map(|value| value.map(|table| self.wrap_table(table)))
     }
@@ -1123,7 +1117,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         name: &SchemaTableName,
         pinned: &ConnectorPinnedFileSet,
     ) -> Result<Option<ConnectorReadTableHandle>, ConnectorError> {
-        self.provider
+        self.connector
             .get_pinned_file_set_handle(session, name, pinned)
             .map(|value| value.map(|table| self.wrap_table(table)))
     }
@@ -1134,7 +1128,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         name: &SchemaTableName,
         selection: &ConnectorMvTargetPartitionSelection,
     ) -> Result<Option<ConnectorReadTableHandle>, ConnectorError> {
-        self.provider
+        self.connector
             .get_mv_target_partition_handle(session, name, selection)
             .map(|value| value.map(|table| self.wrap_table(table)))
     }
@@ -1145,13 +1139,13 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         table: &ConnectorReadTableHandle,
     ) -> Result<Vec<ConnectorReadColumnBinding>, ConnectorError> {
         let table = self.table(table)?;
-        self.provider
+        self.connector
             .get_column_bindings(session, table)
             .map(|columns| {
                 columns
                     .into_iter()
                     .map(|column| {
-                        let ProviderReadColumnBinding {
+                        let TypedConnectorReadColumnBinding {
                             name,
                             column,
                             hidden,
@@ -1171,7 +1165,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         ConnectorError,
     > {
         let table = self.table(&request.handle)?;
-        let facts = self.provider.final_static_facts(session, table)?;
+        let facts = self.connector.final_static_facts(session, table)?;
         let distribution = match facts.properties().distribution() {
             ConnectorReadDistribution::Unconstrained => ConnectorReadDistribution::Unconstrained,
             ConnectorReadDistribution::Singleton => ConnectorReadDistribution::Singleton,
@@ -1252,7 +1246,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         creation: &mut super::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorReadPublicSchema,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         creation.work(1)?;
         let table = self.table(table)?;
@@ -1277,7 +1271,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
             borrowed.push(self.column(column)?);
         }
         let schema = self
-            .provider
+            .connector
             .read_public_schema(session, table, &borrowed, creation)?;
         // The fields are positional facts of the columns asked about. An answer
         // of any other arity cannot be paired back with them, so it is refused
@@ -1286,7 +1280,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
             return Err(ConnectorError::new(
                 crate::connector::ConnectorErrorKind::InvalidRequest,
                 format!(
-                    "provider published {} public read fields for {} columns",
+                    "connector published {} public read fields for {} columns",
                     schema.schema().fields().len(),
                     columns.len()
                 ),
@@ -1297,7 +1291,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         if schema.execution_schema().is_none() || schema.source_schema_facts().is_none() {
             return Err(ConnectorError::new(
                 crate::connector::ConnectorErrorKind::InvalidRequest,
-                "provider public schema lacks complete execution/source declarations",
+                "connector public schema lacks complete execution/source declarations",
             )
             .into());
         }
@@ -1309,7 +1303,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         session: &ConnectorSession,
         name: &SchemaTableName,
     ) -> Result<Option<ConnectorReadSystemTablePlan>, ConnectorError> {
-        self.provider
+        self.connector
             .get_system_table_plan(session, name)
             .map(|result| {
                 result.map(|result| {
@@ -1326,7 +1320,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         name: &SchemaTableName,
         request: &novarocks_connector_types::ConnectorReadMetadataRequest,
     ) -> Result<Option<ConnectorReadSystemTablePlan>, ConnectorError> {
-        self.provider
+        self.connector
             .get_system_table_plan_for_request(session, name, request)
             .map(|result| {
                 result.map(|result| {
@@ -1343,24 +1337,24 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         name: &SchemaTableName,
         window: ConnectorReadChangeWindow,
     ) -> Result<Option<ConnectorReadTableHandle>, ConnectorError> {
-        self.provider
+        self.connector
             .get_change_window_plan(session, name, window)
             .map(|value| value.map(|table| self.wrap_table(table)))
     }
 }
 
-impl<P: ProviderReadSplitManager> ConnectorReadSplitManager for ReadRuntimeAdapter<P> {
+impl<P: TypedConnectorSplitManager> ConnectorSplitManager for ReadRuntimeAdapter<P> {
     fn binding(&self) -> &ConnectorReadBinding {
         &self.binding
     }
 
     fn get_splits(
         &self,
-        request: super::runtime::ConnectorReadSplitOpenRequest,
+        request: super::runtime::ConnectorSplitOpenRequest,
         original_owner: &mut Option<crate::connector::ConnectorProcessLocalPayload>,
-    ) -> super::runtime::ConnectorReadSplitOpenFuture {
+    ) -> super::runtime::ConnectorSplitOpenFuture {
         let adapter = self.clone();
-        // Typed input and the Provider Source are received before an async
+        // Typed input and the Connector Source are received before an async
         // borrower can poll or unwind. A pending driver never owns this slot.
         let opening = (|| {
             if original_owner.is_some() {
@@ -1381,7 +1375,7 @@ impl<P: ProviderReadSplitManager> ConnectorReadSplitManager for ReadRuntimeAdapt
             adapter.table(&table)?;
             let table =
                 super::runtime::shared_table_value::<P::Table>(&table).ok_or_else(type_error)?;
-            let request = ProviderReadSplitOpenRequest::<P> {
+            let request = TypedConnectorSplitOpenRequest::<P> {
                 session,
                 table,
                 columns: adapter.typed_assignments(&columns)?,
@@ -1390,23 +1384,22 @@ impl<P: ProviderReadSplitManager> ConnectorReadSplitManager for ReadRuntimeAdapt
                 preparation,
                 enumeration_coverage,
             };
-            Arc::clone(&adapter.provider).begin_get_splits(request, original_owner)
+            Arc::clone(&adapter.connector).begin_get_splits(request, original_owner)
         })();
         Box::pin(async move {
             let source = opening?.await?;
-            Ok(Box::new(AdapterSplitSource { source, adapter })
-                as Box<dyn ConnectorReadSplitSource>)
+            Ok(Box::new(AdapterSplitSource { source, adapter }) as Box<dyn ConnectorSplitSource>)
         })
     }
 }
 
-struct AdapterSplitSource<P: ProviderReadRuntime> {
-    source: Box<dyn ProviderReadSplitSource<P>>,
+struct AdapterSplitSource<P: TypedConnectorReadRuntime> {
+    source: Box<dyn TypedConnectorSplitSource<P>>,
     adapter: ReadRuntimeAdapter<P>,
 }
 
-impl<P: ProviderReadRuntime> AdapterSplitSource<P> {
-    fn provider_filter(
+impl<P: TypedConnectorReadRuntime> AdapterSplitSource<P> {
+    fn connector_filter(
         &self,
         filter: &ConnectorReadDynamicFilterSnapshot,
     ) -> Result<DynamicFilterSnapshot<P::Column>, ConnectorError> {
@@ -1420,7 +1413,7 @@ impl<P: ProviderReadRuntime> AdapterSplitSource<P> {
     }
 }
 
-impl<P: ProviderReadRuntime> ConnectorReadSplitSource for AdapterSplitSource<P> {
+impl<P: TypedConnectorReadRuntime> ConnectorSplitSource for AdapterSplitSource<P> {
     fn profile_snapshot(&self) -> super::SplitSourceProfile {
         self.source.profile_snapshot()
     }
@@ -1434,7 +1427,7 @@ impl<P: ProviderReadRuntime> ConnectorReadSplitSource for AdapterSplitSource<P> 
         max_size: usize,
         dynamic_filter: &ConnectorReadDynamicFilterSnapshot,
     ) -> Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError> {
-        let dynamic_filter = self.provider_filter(dynamic_filter)?;
+        let dynamic_filter = self.connector_filter(dynamic_filter)?;
         self.source
             .next_batch(max_size, &dynamic_filter)
             .map(|batch| batch.map_splits(|split| self.adapter.wrap_split(split)))
@@ -1446,7 +1439,7 @@ impl<P: ProviderReadRuntime> ConnectorReadSplitSource for AdapterSplitSource<P> 
         max_size: usize,
         dynamic_filter: &ConnectorReadDynamicFilterSnapshot,
     ) -> Poll<Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError>> {
-        let dynamic_filter = self.provider_filter(dynamic_filter)?;
+        let dynamic_filter = self.connector_filter(dynamic_filter)?;
         self.source
             .poll_next_batch(context, max_size, &dynamic_filter)
             .map_ok(|batch| batch.map_splits(|split| self.adapter.wrap_split(split)))
@@ -1467,7 +1460,7 @@ impl<P: ProviderReadRuntime> ConnectorReadSplitSource for AdapterSplitSource<P> 
 
 /// A live filter mapping.  Any mapping violation is latched and converted to a
 /// connector error at the next Result-returning source boundary.
-pub struct ProviderDynamicFilter<P: ProviderReadRuntime> {
+pub struct TypedConnectorDynamicFilter<P: TypedConnectorReadRuntime> {
     inner: Arc<ConnectorReadDynamicFilter>,
     covered: BTreeSet<P::Column>,
     reverse: BTreeMap<P::Column, ConnectorReadColumnHandle>,
@@ -1475,7 +1468,7 @@ pub struct ProviderDynamicFilter<P: ProviderReadRuntime> {
     error: Mutex<Option<ConnectorError>>,
 }
 
-impl<P: ProviderReadRuntime> ProviderDynamicFilter<P> {
+impl<P: TypedConnectorReadRuntime> TypedConnectorDynamicFilter<P> {
     fn new(
         adapter: ReadRuntimeAdapter<P>,
         inner: Arc<ConnectorReadDynamicFilter>,
@@ -1487,7 +1480,7 @@ impl<P: ProviderReadRuntime> ProviderDynamicFilter<P> {
             if reverse.insert(mapped.clone(), column.clone()).is_some() {
                 return Err(ConnectorError::new(
                     crate::connector::ConnectorErrorKind::InvalidRequest,
-                    "connector dynamic filter maps multiple columns to one provider column",
+                    "connector dynamic filter maps multiple columns to one connector column",
                 ));
             }
             covered.insert(mapped);
@@ -1520,7 +1513,7 @@ impl<P: ProviderReadRuntime> ProviderDynamicFilter<P> {
     }
 }
 
-impl<P: ProviderReadRuntime> DynamicFilter<P::Column> for ProviderDynamicFilter<P> {
+impl<P: TypedConnectorReadRuntime> DynamicFilter<P::Column> for TypedConnectorDynamicFilter<P> {
     fn columns_covered(&self) -> &BTreeSet<P::Column> {
         &self.covered
     }
@@ -1555,7 +1548,7 @@ impl<P: ProviderReadRuntime> DynamicFilter<P::Column> for ProviderDynamicFilter<
             None => {
                 self.latch(ConnectorError::new(
                     crate::connector::ConnectorErrorKind::InvalidRequest,
-                    "provider dynamic filter queried a column outside its covered set",
+                    "connector dynamic filter queried a column outside its covered set",
                 ));
                 BoundsMatch::Unknown
             }
@@ -1563,15 +1556,15 @@ impl<P: ProviderReadRuntime> DynamicFilter<P::Column> for ProviderDynamicFilter<
     }
 }
 
-/// A provider page stream behind the adapter's dynamic-filter binding checks,
-/// made before and after every provider callback. A failed check ends the
+/// A connector page stream behind the adapter's dynamic-filter binding checks,
+/// made before and after every connector callback. A failed check ends the
 /// stream with its error; the host then closes it.
-struct CheckedPageStream<P: ProviderReadRuntime> {
+struct CheckedPageStream<P: TypedConnectorReadRuntime> {
     stream: OwnedConnectorPageStream,
-    dynamic_filter: Arc<ProviderDynamicFilter<P>>,
+    dynamic_filter: Arc<TypedConnectorDynamicFilter<P>>,
 }
 
-impl<P: ProviderReadRuntime> Stream for CheckedPageStream<P> {
+impl<P: TypedConnectorReadRuntime> Stream for CheckedPageStream<P> {
     type Item = Result<SourcePage, ConnectorError>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -1588,7 +1581,7 @@ impl<P: ProviderReadRuntime> Stream for CheckedPageStream<P> {
     }
 }
 
-impl<P: ProviderReadRuntime> ConnectorPageStream for CheckedPageStream<P> {
+impl<P: TypedConnectorReadRuntime> ConnectorPageStream for CheckedPageStream<P> {
     fn metrics(&self) -> PageSourceMetrics {
         self.stream.metrics()
     }
@@ -1643,7 +1636,7 @@ impl<P: ProviderReadRuntime> ConnectorPageStream for CheckedPageStream<P> {
             stop_successors(&this.stream);
             return Err(ConnectorError::new(
                 crate::connector::ConnectorErrorKind::Internal,
-                "provider successor preparation exceeded its supplied capacity",
+                "connector successor preparation exceeded its supplied capacity",
             ));
         }
         if let Err(error) = this.dynamic_filter.check() {
@@ -1671,19 +1664,19 @@ impl<P: ProviderReadRuntime> ConnectorPageStream for CheckedPageStream<P> {
     }
 }
 
-struct AdapterPageSourceProvider<P: ProviderReadRuntime> {
-    provider: Arc<dyn ProviderReadPageSourceProvider<P>>,
+struct AdapterPageSourceProvider<P: TypedConnectorReadRuntime> {
+    provider: Arc<dyn TypedConnectorPageSourceProvider<P>>,
     adapter: ReadRuntimeAdapter<P>,
 }
 
-struct AdapterPreparedPageSource<P: ProviderReadRuntime> {
-    prepared: Box<dyn ProviderPreparedPageSource<P>>,
+struct AdapterPreparedPageSource<P: TypedConnectorReadRuntime> {
+    prepared: Box<dyn TypedConnectorPreparedPageSource<P>>,
     adapter: ReadRuntimeAdapter<P>,
     binding: ConnectorReadBinding,
-    preparation_filter: Arc<ProviderDynamicFilter<P>>,
+    preparation_filter: Arc<TypedConnectorDynamicFilter<P>>,
 }
 
-impl<P: ProviderReadRuntime> ConnectorPreparedPageSource for AdapterPreparedPageSource<P> {
+impl<P: TypedConnectorReadRuntime> ConnectorPreparedPageSource for AdapterPreparedPageSource<P> {
     fn advance(
         &mut self,
         remaining_input_bytes: u64,
@@ -1713,7 +1706,7 @@ impl<P: ProviderReadRuntime> ConnectorPreparedPageSource for AdapterPreparedPage
             self.prepared.control().request_stop();
             return Err(ConnectorError::new(
                 crate::connector::ConnectorErrorKind::Internal,
-                "provider preparation exceeded the supplied input capacity",
+                "connector preparation exceeded the supplied input capacity",
             ));
         }
         if let Err(error) = self.preparation_filter.check() {
@@ -1745,7 +1738,7 @@ impl<P: ProviderReadRuntime> ConnectorPreparedPageSource for AdapterPreparedPage
             return Err(error);
         }
         let live_filter =
-            match ProviderDynamicFilter::new(self.adapter.clone(), dynamic_filter.clone()) {
+            match TypedConnectorDynamicFilter::new(self.adapter.clone(), dynamic_filter.clone()) {
                 Ok(filter) => Arc::new(filter),
                 Err(error) => {
                     self.prepared.control().request_stop();
@@ -1778,7 +1771,7 @@ impl<P: ProviderReadRuntime> ConnectorPreparedPageSource for AdapterPreparedPage
     }
 }
 
-impl<P: ProviderReadRuntime> ConnectorReadPageSourceProvider for AdapterPageSourceProvider<P> {
+impl<P: TypedConnectorReadRuntime> ConnectorPageSourceProvider for AdapterPageSourceProvider<P> {
     fn create_page_stream(
         &self,
         session: &ConnectorSession,
@@ -1793,7 +1786,7 @@ impl<P: ProviderReadRuntime> ConnectorReadPageSourceProvider for AdapterPageSour
         let execution = self.adapter.read_execution(relation)?;
         let split = self.adapter.split(split)?;
         let columns = self.adapter.typed_assignments(columns)?;
-        let dynamic_filter = Arc::new(ProviderDynamicFilter::new(
+        let dynamic_filter = Arc::new(TypedConnectorDynamicFilter::new(
             self.adapter.clone(),
             dynamic_filter.clone(),
         )?);
@@ -1834,7 +1827,7 @@ impl<P: ProviderReadRuntime> ConnectorReadPageSourceProvider for AdapterPageSour
         let execution = self.adapter.read_execution(relation)?;
         let split = self.adapter.split(split)?;
         let columns = self.adapter.typed_assignments(columns)?;
-        let preparation_filter = Arc::new(ProviderDynamicFilter::new(
+        let preparation_filter = Arc::new(TypedConnectorDynamicFilter::new(
             self.adapter.clone(),
             dynamic_filter.clone(),
         )?);
@@ -1849,11 +1842,11 @@ impl<P: ProviderReadRuntime> ConnectorReadPageSourceProvider for AdapterPageSour
             &columns,
             &typed_filter,
         )? {
-            ProviderPreparationStart::Unsupported => {
+            TypedConnectorPreparationStart::Unsupported => {
                 preparation_filter.check()?;
                 Ok(ConnectorPreparationStart::Unsupported)
             }
-            ProviderPreparationStart::Prepared(prepared) => {
+            TypedConnectorPreparationStart::Prepared(prepared) => {
                 if let Err(error) = preparation_filter.check() {
                     prepared.control().request_stop();
                     return Err(error);
@@ -1871,24 +1864,29 @@ impl<P: ProviderReadRuntime> ConnectorReadPageSourceProvider for AdapterPageSour
     }
 }
 
-/// Combines a provider-owned execution factory with the separately-owned
+/// Combines a connector-owned execution factory with the separately-owned
 /// metadata type adapter. It is constructed by the concrete connector's
 /// exact-key bundle factory and never exposed as a typed accessor to a role.
-pub struct ProviderReadFactoryAdapter<P: ProviderReadRuntime, F: ProviderAdmittedReadFactory<P>> {
+pub struct PageSourceProviderFactoryAdapter<
+    P: TypedConnectorReadRuntime,
+    F: TypedConnectorPageSourceProviderFactory<P>,
+> {
     factory: Arc<F>,
     adapter: ReadRuntimeAdapter<P>,
 }
 
-impl<P: ProviderReadRuntime, F: ProviderAdmittedReadFactory<P>> ProviderReadFactoryAdapter<P, F> {
+impl<P: TypedConnectorReadRuntime, F: TypedConnectorPageSourceProviderFactory<P>>
+    PageSourceProviderFactoryAdapter<P, F>
+{
     pub fn new(adapter: ReadRuntimeAdapter<P>, factory: Arc<F>) -> Self {
         Self { factory, adapter }
     }
 }
 
-impl<P, F> ConnectorAdmittedReadProviderFactory for ProviderReadFactoryAdapter<P, F>
+impl<P, F> ConnectorPageSourceProviderFactory for PageSourceProviderFactoryAdapter<P, F>
 where
-    P: ProviderReadRuntime,
-    F: ProviderAdmittedReadFactory<P>,
+    P: TypedConnectorReadRuntime,
+    F: TypedConnectorPageSourceProviderFactory<P>,
 {
     fn binding(&self) -> &ConnectorReadBinding {
         self.adapter.binding()
@@ -1899,9 +1897,9 @@ where
         request: &ConnectorRequestContext,
         resources: ConnectorExecutionResources,
         options: super::ConnectorPageSourceProviderOptions,
-    ) -> Result<Arc<dyn ConnectorReadPageSourceProvider>, ConnectorError> {
+    ) -> Result<Arc<dyn ConnectorPageSourceProvider>, ConnectorError> {
         Ok(Arc::new(AdapterPageSourceProvider {
-            provider: ProviderAdmittedReadFactory::create_page_source_provider(
+            provider: TypedConnectorPageSourceProviderFactory::create_page_source_provider(
                 self.factory.as_ref(),
                 request,
                 resources,
@@ -1914,6 +1912,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use novarocks_connector_types::CatalogHandle;
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::SystemTime;
@@ -1924,7 +1923,7 @@ mod tests {
         ConnectorReadAttemptAccessSealer, ConnectorReadAttemptAccessSource,
         ConnectorReadAttemptRuntime, ConnectorReadRequestControl, PageSourceMetrics, SourcePage,
     };
-    use crate::connector::{ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderId};
+    use crate::connector::{CatalogName, ConnectorErrorKind, ConnectorName};
 
     #[derive(Clone, Debug)]
     struct Table;
@@ -1958,11 +1957,10 @@ mod tests {
     }
 
     struct Probe {
-        // Representative provider-private request inventory. It must not be
+        // Representative connector-private request inventory. It must not be
         // retained merely because a completed fact receipt has aliases.
         _source_request_inventory: Option<SourceDropWitness>,
-        descriptor: ConnectorInstanceDescriptor,
-        catalog_handle: CatalogHandle,
+        binding: ConnectorReadBinding,
         public_schema_calls: AtomicU64,
         preparation_gate: std::sync::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
         prepared_calls: AtomicU64,
@@ -1975,13 +1973,12 @@ mod tests {
         fn new() -> Self {
             Self {
                 _source_request_inventory: None,
-                descriptor: ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("probe").expect("provider ID"),
-                    instance_id: ConnectorInstanceId::parse("catalog").expect("instance ID"),
-                },
-                catalog_handle: CatalogHandle::new(
-                    ConnectorInstanceId::parse("catalog").expect("instance ID"),
-                    crate::connector::CatalogVersion::from_bytes([3; 32]),
+                binding: ConnectorReadBinding::new(
+                    CatalogHandle::new(
+                        CatalogName::parse("catalog").expect("catalog name"),
+                        crate::connector::CatalogVersion::from_bytes([3; 32]),
+                    ),
+                    ConnectorName::parse("probe").expect("connector name"),
                 ),
                 public_schema_calls: AtomicU64::new(0),
                 preparation_gate: std::sync::Mutex::new(None),
@@ -1993,25 +1990,21 @@ mod tests {
         }
     }
 
-    impl ProviderReadRuntime for Probe {
+    impl TypedConnectorReadRuntime for Probe {
         type Table = Table;
         type Execution = ();
         type Column = Column;
         type Transaction = ();
         type Split = Split;
 
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-            &self.descriptor
-        }
-
-        fn catalog_handle(&self) -> &CatalogHandle {
-            &self.catalog_handle
+        fn binding(&self) -> &ConnectorReadBinding {
+            &self.binding
         }
 
         fn transaction(&self) -> Self::Transaction {}
     }
 
-    impl ProviderReadMetadata for Probe {
+    impl TypedConnectorReadMetadata for Probe {
         type PreparedSourceRead = ProbeSourceFacts;
 
         fn project_prepared_source_read(
@@ -2097,12 +2090,16 @@ mod tests {
             &self,
             prepared: Self::PreparedRelation,
         ) -> Result<
-            Option<crate::connector::read_stack::adapter::ProviderReadOpenedRelation<Self::Table>>,
+            Option<
+                crate::connector::read_stack::adapter::TypedConnectorReadOpenedRelation<
+                    Self::Table,
+                >,
+            >,
             crate::connector::ConnectorError,
         > {
             self.created_calls.fetch_add(1, Ordering::SeqCst);
             Ok(Some(
-                crate::connector::read_stack::adapter::ProviderReadOpenedRelation::new(
+                crate::connector::read_stack::adapter::TypedConnectorReadOpenedRelation::new(
                     prepared.0, prepared.1,
                 ),
             ))
@@ -2131,7 +2128,7 @@ mod tests {
             &self,
             _session: &ConnectorSession,
             _table: &Self::Table,
-        ) -> Result<Vec<ProviderReadColumnBinding<Self::Column>>, ConnectorError> {
+        ) -> Result<Vec<TypedConnectorReadColumnBinding<Self::Column>>, ConnectorError> {
             Ok(Vec::new())
         }
 
@@ -2145,7 +2142,7 @@ mod tests {
             creation: &mut super::super::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorReadPublicSchema,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             self.public_schema_calls.fetch_add(1, Ordering::SeqCst);
             let mut fields = columns
@@ -2175,7 +2172,7 @@ mod tests {
                 .iter()
                 .map(|_| {
                     // Explicit fixture declaration; source annotations do not
-                    // author even this test provider's value identity.
+                    // author even this test connector's value identity.
                     let semantic = novarocks_scalar_types::ValueTypeRef::try_new(
                         novarocks_scalar_types::ValueKind::Scalar(arrow_schema::DataType::Int64),
                         true,
@@ -2213,11 +2210,11 @@ mod tests {
                 storage,
                 |layout| {
                     request(layout)
-                        .map_err(novarocks_connector_types::PureProviderCompileError::Control)
+                        .map_err(novarocks_connector_types::PureConnectorCompileError::Control)
                 },
                 |units| {
                     work(units)
-                        .map_err(novarocks_connector_types::PureProviderCompileError::Control)
+                        .map_err(novarocks_connector_types::PureConnectorCompileError::Control)
                 },
             )
         }
@@ -2227,7 +2224,7 @@ mod tests {
             _session: &ConnectorSession,
             _table: &Self::Table,
             _constraint: &Constraint<Self::Column>,
-        ) -> ProviderReadFilterResult<Self::Table, Self::Column> {
+        ) -> TypedConnectorReadFilterResult<Self::Table, Self::Column> {
             Ok(None)
         }
 
@@ -2245,7 +2242,8 @@ mod tests {
             _session: &ConnectorSession,
             _table: &Self::Table,
             _limit: u64,
-        ) -> Result<Option<ProviderReadLimitApplication<Self::Table>>, ConnectorError> {
+        ) -> Result<Option<TypedConnectorReadLimitApplication<Self::Table>>, ConnectorError>
+        {
             Ok(None)
         }
 
@@ -2253,7 +2251,8 @@ mod tests {
             &self,
             _session: &ConnectorSession,
             _name: &SchemaTableName,
-        ) -> Result<Option<ProviderReadSystemTablePlan<Self::Table>>, ConnectorError> {
+        ) -> Result<Option<TypedConnectorReadSystemTablePlan<Self::Table>>, ConnectorError>
+        {
             Ok(None)
         }
 
@@ -2267,7 +2266,7 @@ mod tests {
         }
     }
 
-    impl ProviderReadSplitManager for Probe {
+    impl TypedConnectorSplitManager for Probe {
         fn get_splits<'a>(
             &'a self,
             _session: &'a ConnectorSession,
@@ -2277,7 +2276,7 @@ mod tests {
             _constraint: &'a Constraint<Self::Column>,
         ) -> futures::future::BoxFuture<
             'a,
-            Result<Box<dyn ProviderReadSplitSource<Self>>, ConnectorError>,
+            Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError>,
         > {
             Box::pin(async move {
                 self.split_calls.fetch_add(1, Ordering::SeqCst);
@@ -2287,7 +2286,7 @@ mod tests {
                 }
                 Err(ConnectorError::new(
                     crate::connector::ConnectorErrorKind::Unsupported,
-                    "attempt-access test provider does not enumerate splits",
+                    "attempt-access test connector does not enumerate splits",
                 ))
             })
         }
@@ -2359,7 +2358,7 @@ mod tests {
         close_called: Arc<AtomicBool>,
     }
 
-    impl ProviderReadPageSourceProvider<Probe> for TestProvider {
+    impl TypedConnectorPageSourceProvider<Probe> for TestProvider {
         fn create_page_stream(
             &self,
             _session: &ConnectorSession,
@@ -2409,7 +2408,12 @@ mod tests {
             ConnectorTableMetadata::try_new_typed(
                 ConnectorTableMetadataHeader {
                     identity: ConnectorTableIdentity {
-                        instance_id: adapter.provider.descriptor.instance_id.clone(),
+                        catalog_name: adapter
+                            .connector
+                            .binding
+                            .catalog_handle()
+                            .catalog_name()
+                            .clone(),
                         namespace: "db".into(),
                         table: "source".into(),
                     },
@@ -2418,7 +2422,12 @@ mod tests {
                     version: None,
                     statistics_data_version: None,
                     table: crate::connector::ConnectorTableHandle::try_new(
-                        adapter.provider.descriptor.instance_id.clone(),
+                        adapter
+                            .connector
+                            .binding
+                            .catalog_handle()
+                            .catalog_name()
+                            .clone(),
                         bytes::Bytes::from_static(b"prepared-source"),
                     )
                     .unwrap(),
@@ -2458,7 +2467,7 @@ mod tests {
         .unwrap();
         let revision = |snapshot| {
             crate::connector::ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                adapter.provider.descriptor.provider_id.clone(),
+                adapter.connector.binding.connector_name().clone(),
                 &object,
                 Some(snapshot),
             )
@@ -2466,9 +2475,14 @@ mod tests {
         };
         let name = SchemaTableName::try_new("db", "source").unwrap();
         let observation = crate::connector::ConnectorProcessLocalPayload::new(
-            crate::connector::ConnectorProviderBindingKey {
-                instance_id: adapter.provider.descriptor.instance_id.clone(),
-                incarnation: crate::connector::ProviderBindingEpoch::from_bytes([1; 16]),
+            crate::connector::LocalConnectorBindingKey {
+                catalog_name: adapter
+                    .connector
+                    .binding
+                    .catalog_handle()
+                    .catalog_name()
+                    .clone(),
+                incarnation: crate::connector::LocalConnectorBindingEpoch::from_bytes([1; 16]),
             },
             Arc::new(41_i64),
         );
@@ -2506,8 +2520,8 @@ mod tests {
     fn prepared_source_projects_only_the_capabilities_of_its_closed_decision() {
         use crate::connector::ConnectorChangeWindowFacts as A;
         use novarocks_connector_types::ConnectorReadSourceProjection as P;
-        let provider = Arc::new(Probe::new());
-        let adapter = ReadRuntimeAdapter::new(Arc::clone(&provider));
+        let connector = Arc::new(Probe::new());
+        let adapter = ReadRuntimeAdapter::new(Arc::clone(&connector));
         use crate::connector::{
             ConnectorChangeWindowNegativeWeight, ConnectorChangeWindowNetZeroBasis,
             ConnectorChangeWindowNotIncrementalReason, ConnectorChangeWindowPartitionImpact,
@@ -2544,7 +2558,7 @@ mod tests {
         ] {
             let source = prepared_source(&adapter, window_facts);
             for projection in [P::To, P::From, P::Delta] {
-                let before = provider.created_calls.load(Ordering::SeqCst);
+                let before = connector.created_calls.load(Ordering::SeqCst);
                 let result = adapter.project_prepared_source_read(&session(), &source, projection);
                 let permitted = match projection {
                     P::To => true,
@@ -2553,7 +2567,7 @@ mod tests {
                 };
                 assert_eq!(result.is_ok(), permitted);
                 assert_eq!(
-                    provider.created_calls.load(Ordering::SeqCst),
+                    connector.created_calls.load(Ordering::SeqCst),
                     before + u64::from(permitted),
                 );
                 if let Err(error) = result {
@@ -2561,7 +2575,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(provider.prepared_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.prepared_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -2575,8 +2589,8 @@ mod tests {
             ConnectorExactSourcePartitionSlice,
         };
 
-        let provider = Arc::new(Probe::new());
-        let adapter = ReadRuntimeAdapter::new(Arc::clone(&provider));
+        let connector = Arc::new(Probe::new());
+        let adapter = ReadRuntimeAdapter::new(Arc::clone(&connector));
         let original = prepared_source(&adapter, None);
         let request = original
             .request()
@@ -2606,23 +2620,26 @@ mod tests {
             },
         );
         assert!(unaligned.exact_partition_slice_volume().is_none());
-        let before = provider.created_calls.load(Ordering::SeqCst);
+        let before = connector.created_calls.load(Ordering::SeqCst);
         let error = adapter
             .project_prepared_source_read(&session(), &unaligned, P::To)
             .unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
-        assert_eq!(provider.created_calls.load(Ordering::SeqCst), before);
+        assert_eq!(connector.created_calls.load(Ordering::SeqCst), before);
     }
 
     #[test]
     fn prepared_source_rejects_foreign_bindings_and_payloads_before_projection() {
         use novarocks_connector_types::ConnectorReadSourceProjection as P;
-        let provider = Arc::new(Probe::new());
-        let adapter = ReadRuntimeAdapter::new(Arc::clone(&provider));
+        let connector = Arc::new(Probe::new());
+        let adapter = ReadRuntimeAdapter::new(Arc::clone(&connector));
         let mut foreign = Probe::new();
-        foreign.catalog_handle = CatalogHandle::new(
-            foreign.descriptor.instance_id.clone(),
-            crate::connector::CatalogVersion::from_bytes([4; 32]),
+        foreign.binding = ConnectorReadBinding::new(
+            CatalogHandle::new(
+                foreign.binding.catalog_handle().catalog_name().clone(),
+                crate::connector::CatalogVersion::from_bytes([4; 32]),
+            ),
+            foreign.binding.connector_name().clone(),
         );
         let foreign = ReadRuntimeAdapter::new(Arc::new(foreign));
         let source = prepared_source(&adapter, None);
@@ -2644,8 +2661,8 @@ mod tests {
                 .project_prepared_source_read(&session(), &wrong_type, P::To)
                 .is_err()
         );
-        assert_eq!(provider.created_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(foreign.provider.created_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.created_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(foreign.connector.created_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -2659,9 +2676,9 @@ mod tests {
         request
             .project_prepared_source_read(&session(), &source, ConnectorReadSourceProjection::To)
             .unwrap();
-        assert_eq!(original.provider.created_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(request.provider.created_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(request.provider.prepared_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(original.connector.created_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(request.connector.created_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(request.connector.prepared_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -2669,12 +2686,12 @@ mod tests {
         use novarocks_connector_types::ConnectorReadSourceProjection;
         let inventory_drops = Arc::new(AtomicU64::new(0));
         let facts_drops = Arc::new(AtomicU64::new(0));
-        let provider = Arc::new(Probe {
+        let connector = Arc::new(Probe {
             _source_request_inventory: Some(SourceDropWitness(inventory_drops.clone())),
             ..Probe::new()
         });
-        let old_request = Arc::downgrade(&provider);
-        let adapter = ReadRuntimeAdapter::new(provider.clone());
+        let old_request = Arc::downgrade(&connector);
+        let adapter = ReadRuntimeAdapter::new(connector.clone());
         let source = prepared_source_with_facts(
             &adapter,
             None,
@@ -2685,19 +2702,19 @@ mod tests {
         );
         let alias = source.clone();
         drop(adapter);
-        drop(provider);
+        drop(connector);
         assert!(old_request.upgrade().is_none());
         assert_eq!(inventory_drops.load(Ordering::SeqCst), 1);
         assert_eq!(facts_drops.load(Ordering::SeqCst), 0);
 
         // A different request of the same exact binding consumes retained
-        // facts after the preparing provider and its inventory actually drop.
+        // facts after the preparing connector and its inventory actually drop.
         let request = ReadRuntimeAdapter::new(Arc::new(Probe::new()));
         request
             .project_prepared_source_read(&session(), &alias, ConnectorReadSourceProjection::To)
             .unwrap();
-        assert_eq!(request.provider.created_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(request.provider.prepared_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(request.connector.created_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(request.connector.prepared_calls.load(Ordering::SeqCst), 0);
         drop(source);
         assert_eq!(facts_drops.load(Ordering::SeqCst), 0);
         drop(alias);
@@ -2705,15 +2722,15 @@ mod tests {
     }
 
     #[test]
-    fn frozen_mv_target_requires_provider_support_without_generic_fallback() {
-        let provider = Arc::new(Probe::new());
+    fn frozen_mv_target_requires_connector_support_without_generic_fallback() {
+        let connector = Arc::new(Probe::new());
         let name = SchemaTableName::try_new("db", "orders").unwrap();
         let object = crate::connector::ConnectorTableObjectId::try_new(bytes::Bytes::from_static(
             b"opaque-target-object",
         ))
         .unwrap();
-        let direct = ProviderReadMetadata::get_mv_target_handle(
-            provider.as_ref(),
+        let direct = TypedConnectorReadMetadata::get_mv_target_handle(
+            connector.as_ref(),
             &session(),
             &name,
             &object,
@@ -2721,7 +2738,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(direct.kind(), ConnectorErrorKind::Unsupported);
-        let adapter = ReadRuntimeAdapter::new(provider);
+        let adapter = ReadRuntimeAdapter::new(connector);
         for snapshot in [Some(41), None] {
             let erased = ConnectorReadMetadata::get_mv_target_handle(
                 &adapter,
@@ -2790,15 +2807,15 @@ mod tests {
         let (release, gate) = futures::channel::oneshot::channel();
         let probe = Probe::new();
         *probe.preparation_gate.lock().unwrap() = Some(gate);
-        let provider = Arc::new(probe);
-        let adapter = ReadRuntimeAdapter::new(Arc::clone(&provider));
+        let connector = Arc::new(probe);
+        let adapter = ReadRuntimeAdapter::new(Arc::clone(&connector));
         let session = test_session();
         let name = SchemaTableName::try_new("db", "t").unwrap();
         let request = current_relation_request(name);
         let mut preparing = adapter.prepare_relation(&session, &request);
         assert!(preparing.as_mut().now_or_never().is_none());
-        assert_eq!(provider.prepared_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.created_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.prepared_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.created_calls.load(Ordering::SeqCst), 0);
         release.send(()).unwrap();
         let prepared = preparing.await.unwrap().unwrap();
         assert_eq!(prepared.binding(), adapter.binding());
@@ -2808,7 +2825,7 @@ mod tests {
             .unwrap()
             .into_parts();
         assert_eq!(table.binding(), adapter.binding());
-        assert_eq!(provider.created_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.created_calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -2844,8 +2861,8 @@ mod tests {
         use crate::connector::read_stack::{
             ConnectorReadRelationPreparationKind as K, ConnectorReadRelationPreparationRequest as R,
         };
-        let provider = Arc::new(Probe::new());
-        let adapter = ReadRuntimeAdapter::new(Arc::clone(&provider));
+        let connector = Arc::new(Probe::new());
+        let adapter = ReadRuntimeAdapter::new(Arc::clone(&connector));
         let other = ReadRuntimeAdapter::new(Arc::new(Probe::new()));
         let session = test_session();
         let request = R::new(
@@ -2862,7 +2879,7 @@ mod tests {
             .unwrap();
         let error = other.create_prepared_relation(prepared).err().unwrap();
         assert_eq!(error.kind(), binding_error().kind());
-        assert_eq!(provider.created_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.created_calls.load(Ordering::SeqCst), 0);
         let prepared = adapter
             .prepare_relation(&session, &request)
             .await
@@ -2875,22 +2892,22 @@ mod tests {
             .into_parts();
         assert_eq!(table.binding(), adapter.binding());
         assert!(hint.is_none());
-        assert_eq!(provider.prepared_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(connector.prepared_calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
     async fn owned_split_future_keeps_the_same_author_after_borrowing_wait_is_cancelled() {
-        use crate::connector::read_stack::ConnectorReadSplitOpenRequest;
+        use crate::connector::read_stack::ConnectorSplitOpenRequest;
         use futures::FutureExt;
         let (release, gate) = futures::channel::oneshot::channel();
-        let provider = Arc::new(Probe::new());
-        *provider.split_gate.lock().unwrap() = Some(gate);
-        let original = Arc::downgrade(&provider);
-        let adapter = ReadRuntimeAdapter::new(Arc::clone(&provider));
+        let connector = Arc::new(Probe::new());
+        *connector.split_gate.lock().unwrap() = Some(gate);
+        let original = Arc::downgrade(&connector);
+        let adapter = ReadRuntimeAdapter::new(Arc::clone(&connector));
         let table = adapter.wrap_table(Table);
         let mut original_owner = None;
         let mut opening = adapter.get_splits(
-            ConnectorReadSplitOpenRequest::new(
+            ConnectorSplitOpenRequest::new(
                 test_session(),
                 table,
                 Vec::new(),
@@ -2900,9 +2917,9 @@ mod tests {
             &mut original_owner,
         );
         assert!(opening.as_mut().now_or_never().is_none());
-        assert_eq!(provider.split_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.split_calls.load(Ordering::SeqCst), 1);
         drop(adapter);
-        drop(provider);
+        drop(connector);
         assert!(original.upgrade().is_some());
         // Dropping the temporary borrowing poll did not drop the stable F.
         release.send(()).unwrap();
@@ -2912,21 +2929,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn occupied_split_owner_refuses_before_provider_and_preserves_original() {
-        let provider = Arc::new(Probe::new());
-        let adapter = ReadRuntimeAdapter::new(provider.clone());
+    async fn occupied_split_owner_refuses_before_connector_and_preserves_original() {
+        let connector = Arc::new(Probe::new());
+        let adapter = ReadRuntimeAdapter::new(connector.clone());
         let retained = Arc::new(41_i64);
         let weak = Arc::downgrade(&retained);
         let mut owner = Some(crate::connector::ConnectorProcessLocalPayload::new(
-            crate::connector::ConnectorProviderBindingKey {
-                instance_id: provider.descriptor.instance_id.clone(),
-                incarnation: crate::connector::ProviderBindingEpoch::from_bytes([1; 16]),
+            crate::connector::LocalConnectorBindingKey {
+                catalog_name: connector.binding.catalog_handle().catalog_name().clone(),
+                incarnation: crate::connector::LocalConnectorBindingEpoch::from_bytes([1; 16]),
             },
             retained,
         ));
         let error = adapter
             .get_splits(
-                super::super::ConnectorReadSplitOpenRequest::new(
+                super::super::ConnectorSplitOpenRequest::new(
                     test_session(),
                     adapter.wrap_table(Table),
                     Vec::new(),
@@ -2942,7 +2959,7 @@ mod tests {
             error.kind(),
             crate::connector::ConnectorErrorKind::InvalidRequest
         );
-        assert_eq!(provider.split_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.split_calls.load(Ordering::SeqCst), 0);
         assert_eq!(
             **owner.as_ref().unwrap().value::<i64>("catalog").unwrap(),
             41
@@ -2958,7 +2975,7 @@ mod tests {
         columns: &[ConnectorReadColumnHandle],
     ) -> Result<
         ConnectorReadPublicSchema,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         let mut request = |_| Ok(());
         let mut work = |_| Ok(());
@@ -3005,7 +3022,7 @@ mod tests {
         let error = probe_public_schema(&adapter, &table, &columns)
             .expect_err("one field too many is refused");
         assert!(
-            matches!(error, novarocks_connector_types::PureProviderCompileError::Provider(error)
+            matches!(error, novarocks_connector_types::PureConnectorCompileError::Connector(error)
             if error.kind() == ConnectorErrorKind::InvalidRequest)
         );
     }
@@ -3014,9 +3031,12 @@ mod tests {
     fn public_read_schema_refuses_a_column_of_another_generation() {
         let adapter = ReadRuntimeAdapter::new(Arc::new(Probe::new()));
         let mut other = Probe::new();
-        other.catalog_handle = CatalogHandle::new(
-            ConnectorInstanceId::parse("catalog").expect("instance ID"),
-            crate::connector::CatalogVersion::from_bytes([4; 32]),
+        other.binding = ConnectorReadBinding::new(
+            CatalogHandle::new(
+                CatalogName::parse("catalog").expect("catalog name"),
+                crate::connector::CatalogVersion::from_bytes([4; 32]),
+            ),
+            other.binding.connector_name().clone(),
         );
         let other = ReadRuntimeAdapter::new(Arc::new(other));
         let table = adapter.wrap_table(Table);
@@ -3024,14 +3044,14 @@ mod tests {
         let error = probe_public_schema(&adapter, &table, &foreign)
             .expect_err("a column of another admitted generation is refused");
         assert!(
-            matches!(error, novarocks_connector_types::PureProviderCompileError::Provider(error)
+            matches!(error, novarocks_connector_types::PureConnectorCompileError::Connector(error)
             if error.kind() == ConnectorErrorKind::InvalidRequest)
         );
     }
 
     #[test]
-    fn public_read_schema_preserves_original_creation_refusal_before_provider_entry() {
-        use novarocks_connector_types::PureProviderCompileError;
+    fn public_read_schema_preserves_original_creation_refusal_before_connector_entry() {
+        use novarocks_connector_types::PureConnectorCompileError;
         use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
         for cause in [
             CompileControlError::Cancelled,
@@ -3070,7 +3090,7 @@ mod tests {
                     &mut creation,
                 );
                 assert!(
-                    matches!(result, Err(PureProviderCompileError::Control(actual)) if actual == cause)
+                    matches!(result, Err(PureConnectorCompileError::Control(actual)) if actual == cause)
                 );
                 assert_eq!(probe.public_schema_calls.load(Ordering::SeqCst), 0);
                 assert_eq!(*steps.borrow(), [1]);
@@ -3087,7 +3107,7 @@ mod tests {
     }
 
     #[test]
-    fn relation_freezes_the_provider_transaction_without_exposing_payloads() {
+    fn relation_freezes_the_connector_transaction_without_exposing_payloads() {
         let adapter = ReadRuntimeAdapter::new(Arc::new(Probe::new()));
         let relation = adapter
             .relation(
@@ -3142,13 +3162,12 @@ mod tests {
 
         let foreign_adapter = ReadRuntimeAdapter::new(Arc::new(Probe {
             public_schema_calls: AtomicU64::new(0),
-            descriptor: ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("probe").expect("provider ID"),
-                instance_id: ConnectorInstanceId::parse("other").expect("instance ID"),
-            },
-            catalog_handle: CatalogHandle::new(
-                ConnectorInstanceId::parse("other").expect("instance ID"),
-                crate::connector::CatalogVersion::from_bytes([4; 32]),
+            binding: ConnectorReadBinding::new(
+                CatalogHandle::new(
+                    CatalogName::parse("other").expect("catalog name"),
+                    crate::connector::CatalogVersion::from_bytes([4; 32]),
+                ),
+                ConnectorName::parse("probe").expect("connector name"),
             ),
 
             ..Probe::new()
@@ -3161,7 +3180,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_attempt_access_rejects_foreign_returned_generation() {
+    fn connector_attempt_access_rejects_foreign_returned_generation() {
         struct ReturnRuntime(ConnectorReadAttemptRuntime);
         impl ConnectorReadAttemptAccessReacquirer for ReturnRuntime {
             fn for_attempt<'a>(
@@ -3187,19 +3206,18 @@ mod tests {
         let adapter = ReadRuntimeAdapter::new(Arc::new(Probe::new()));
         let foreign_adapter = ReadRuntimeAdapter::new(Arc::new(Probe {
             public_schema_calls: AtomicU64::new(0),
-            descriptor: ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("probe").expect("provider ID"),
-                instance_id: ConnectorInstanceId::parse("foreign").expect("instance ID"),
-            },
-            catalog_handle: CatalogHandle::new(
-                ConnectorInstanceId::parse("foreign").expect("instance ID"),
-                crate::connector::CatalogVersion::from_bytes([9; 32]),
+            binding: ConnectorReadBinding::new(
+                CatalogHandle::new(
+                    CatalogName::parse("foreign").expect("catalog name"),
+                    crate::connector::CatalogVersion::from_bytes([9; 32]),
+                ),
+                ConnectorName::parse("probe").expect("connector name"),
             ),
 
             ..Probe::new()
         }));
         let foreign = ConnectorReadAttemptRuntime::new(Arc::new(foreign_adapter.clone()));
-        let control = ConnectorReadRequestControl::provider_reacquire_attempt_access(
+        let control = ConnectorReadRequestControl::connector_reacquire_attempt_access(
             Arc::new(adapter.clone()),
             Arc::new(adapter.clone()),
             Arc::new(SealWith(Arc::new(ReturnRuntime(foreign)))),
@@ -3225,7 +3243,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_sealer_cannot_replay_a_source_from_an_earlier_seal() {
+    fn connector_sealer_cannot_replay_a_source_from_an_earlier_seal() {
         struct ReturnRuntime(ConnectorReadAttemptRuntime);
         impl ConnectorReadAttemptAccessReacquirer for ReturnRuntime {
             fn for_attempt<'a>(
@@ -3259,7 +3277,7 @@ mod tests {
 
         let adapter = ReadRuntimeAdapter::new(Arc::new(Probe::new()));
         let returned = ConnectorReadAttemptRuntime::new(Arc::new(adapter.clone()));
-        let control = ConnectorReadRequestControl::provider_reacquire_attempt_access(
+        let control = ConnectorReadRequestControl::connector_reacquire_attempt_access(
             Arc::new(adapter.clone()),
             Arc::new(adapter.clone()),
             Arc::new(ReplaySource {
@@ -3282,13 +3300,12 @@ mod tests {
         let adapter = ReadRuntimeAdapter::new(Arc::new(Probe::new()));
         let foreign_adapter = ReadRuntimeAdapter::new(Arc::new(Probe {
             public_schema_calls: AtomicU64::new(0),
-            descriptor: ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("probe").expect("provider ID"),
-                instance_id: ConnectorInstanceId::parse("foreign").expect("instance ID"),
-            },
-            catalog_handle: CatalogHandle::new(
-                ConnectorInstanceId::parse("foreign").expect("instance ID"),
-                crate::connector::CatalogVersion::from_bytes([8; 32]),
+            binding: ConnectorReadBinding::new(
+                CatalogHandle::new(
+                    CatalogName::parse("foreign").expect("catalog name"),
+                    crate::connector::CatalogVersion::from_bytes([8; 32]),
+                ),
+                ConnectorName::parse("probe").expect("connector name"),
             ),
 
             ..Probe::new()
@@ -3362,7 +3379,7 @@ mod tests {
                 &filter,
                 &crate::connector::read_stack::testkit::ConnectorTurnTestControl::new().1,
             )
-            .expect("stream is valid before its first provider callback");
+            .expect("stream is valid before its first connector callback");
 
         let error = futures::executor::block_on(stream.next())
             .expect("an item")
@@ -3436,7 +3453,7 @@ mod tests {
         close_called: Arc<AtomicBool>,
     }
 
-    impl ProviderPreparedPageSource<Probe> for TestPrepared {
+    impl TypedConnectorPreparedPageSource<Probe> for TestPrepared {
         fn advance(
             &mut self,
             remaining_input_bytes: u64,
@@ -3477,7 +3494,7 @@ mod tests {
         supports_preparation: bool,
     }
 
-    impl ProviderReadPageSourceProvider<Probe> for TestPreparationProvider {
+    impl TypedConnectorPageSourceProvider<Probe> for TestPreparationProvider {
         fn create_page_stream(
             &self,
             _session: &ConnectorSession,
@@ -3505,15 +3522,17 @@ mod tests {
             _scheduled_split_sequence_id: u64,
             _columns: &[Assignment<Column>],
             dynamic_filter: &Arc<dyn DynamicFilter<Column>>,
-        ) -> Result<ProviderPreparationStart<Probe>, ConnectorError> {
+        ) -> Result<TypedConnectorPreparationStart<Probe>, ConnectorError> {
             if !self.supports_preparation {
-                return Ok(ProviderPreparationStart::Unsupported);
+                return Ok(TypedConnectorPreparationStart::Unsupported);
             }
-            Ok(ProviderPreparationStart::Prepared(Box::new(TestPrepared {
-                control: self.control.clone(),
-                filter: dynamic_filter.clone(),
-                close_called: self.close_called.clone(),
-            })))
+            Ok(TypedConnectorPreparationStart::Prepared(Box::new(
+                TestPrepared {
+                    control: self.control.clone(),
+                    filter: dynamic_filter.clone(),
+                    close_called: self.close_called.clone(),
+                },
+            )))
         }
     }
 
@@ -3575,7 +3594,7 @@ mod tests {
             .prepare_page_source(&session(), &relation, &split, 1, &[], &initial_filter)
             .expect("preparation starts")
         else {
-            panic!("provider supports preparation");
+            panic!("connector supports preparation");
         };
         assert!(!created.load(Ordering::SeqCst));
         assert_eq!(
@@ -3660,8 +3679,9 @@ mod tests {
         let filter: Arc<ConnectorReadDynamicFilter> = Arc::new(
             crate::connector::read_stack::CompleteAllDynamicFilter::new(BTreeSet::new()),
         );
-        let checked_filter =
-            Arc::new(ProviderDynamicFilter::new(adapter, filter).expect("valid filter binding"));
+        let checked_filter = Arc::new(
+            TypedConnectorDynamicFilter::new(adapter, filter).expect("valid filter binding"),
+        );
         let control = Arc::new(TestPreparationControl::default());
         let mut stream = Box::pin(CheckedPageStream::<Probe> {
             stream: Box::pin(TestSuccessorStream {

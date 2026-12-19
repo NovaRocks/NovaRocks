@@ -302,7 +302,7 @@ async fn missing_original_observation_owner_is_a_typed_failure() {
         owner
             .execute(ConsumerEffect::PublishConvergence {
                 activation: activation(1),
-                all_participations_closed: true,
+                all_node_executions_closed: true,
                 remote_tracking_ended: true,
                 local_resources_exited: true
             })

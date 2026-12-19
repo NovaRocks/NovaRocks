@@ -26,10 +26,10 @@ use novarocks_connector_api::connector::read_stack::adapter::ReadRuntimeAdapter;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorTableHandle, SchemaTableName, SplitWeight,
 };
-use novarocks_connector_api::{PureProviderManifestEntry, PureProviderProgramDefinition};
+use novarocks_connector_api::{PureConnectorManifestEntry, PureConnectorProgramDefinition};
 use novarocks_connector_types::{
-    CatalogVersion, ConnectorCodecCategory, ConnectorCodecError, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    CatalogName, CatalogVersion, ConnectorCodecCategory,
+    ConnectorCodecError, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
     ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadInputVersion,
     ConnectorReadProperties, ConnectorReadRelationKind, ConnectorReadRelationPayload,
     ConnectorReadRelationRecipeDraft, ConnectorReadStaticFacts, ConnectorValueType,
@@ -39,14 +39,14 @@ use novarocks_execution::connector::scan_queue::SplitPoll;
 use novarocks_execution::runtime::query_options::InstalledQueryDeadline;
 use novarocks_execution_types::failure::{FailureClass, FailureProjection};
 use novarocks_iceberg::access_binding::IcebergReadBinding;
+use novarocks_iceberg::connector_types::{IcebergReadTypes, IcebergReadView};
 use novarocks_iceberg::delete_semantics::{
     PinnedEndpointFacts, ReadDomain, ReadObservationId, TypedPartition,
 };
 use novarocks_iceberg::iceberg::spec::{
     NestedField, PartitionSpec, PrimitiveType, Schema, Struct, Type,
 };
-use novarocks_iceberg::provider_types::{IcebergReadTypes, IcebergReadView};
-use novarocks_iceberg::typed_provider_factory::IcebergTypedProviderFactory;
+use novarocks_iceberg::page_source_provider_factory::IcebergPageSourceProviderFactory;
 use novarocks_iceberg::typed_read::codec::IcebergReadRecipeCompiler;
 use novarocks_iceberg::typed_read::{
     HiveTransactionHandle, IcebergColumnHandle, IcebergConnectorReadWireAdapter,
@@ -70,14 +70,13 @@ struct Source {
 
 impl Source {
     fn new() -> Self {
-        let instance = ConnectorInstanceId::try_from_canonical("test.typed").unwrap();
+        let selected_catalog_name = CatalogName::try_from_canonical("test.typed").unwrap();
         let transaction = HiveTransactionHandle::new(true, [7; 16]);
         let adapter = ReadRuntimeAdapter::new(Arc::new(IcebergExecutionReadRuntime::new(
-            ConnectorInstanceDescriptor {
-                instance_id: instance.clone(),
-                provider_id: ConnectorProviderId::parse(novarocks_iceberg::PROVIDER_ID).unwrap(),
-            },
-            CatalogHandle::new(instance, CatalogVersion::from_bytes([7; 32])),
+            novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([7; 32])),
+                ConnectorName::parse(novarocks_iceberg::CONNECTOR_NAME).unwrap(),
+            ),
             transaction,
         )));
         let schema = Schema::builder()
@@ -167,7 +166,7 @@ impl Source {
         let payload = |category, bytes| {
             ConnectorEncodedPayload::new(
                 ConnectorEnvelopeHeader::new(
-                    binding.descriptor().provider_id.clone(),
+                    binding.connector_name().clone(),
                     binding.catalog_handle().clone(),
                     category,
                 ),
@@ -241,7 +240,7 @@ impl Source {
             TokioRefreshExecutor::shared(handle.clone()),
             Arc::new(TokioFileIoSpawner::new(handle.clone())),
         );
-        let factory = IcebergTypedProviderFactory::new(binding, Default::default())
+        let factory = IcebergPageSourceProviderFactory::new(binding, Default::default())
             .into_read_runtime_factory(self.adapter.clone());
         ConnectorExecutionReadBinding::new(
             Arc::new(factory),
@@ -301,15 +300,15 @@ fn run_installed(
     let source = Source::new();
     let frozen = source.frozen(large);
     let (package, receiver) = scan_package_for(frozen.clone());
-    let provider = source.adapter.binding().descriptor().provider_id.clone();
-    let providers = PureProviderProgramCatalog::<ConnectorCodecError>::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+    let connector = source.adapter.binding().connector_name().clone();
+    let connectors = PureConnectorProgramCatalog::<ConnectorCodecError>::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             true,
             false,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             Some(Arc::new(IcebergReadRecipeCompiler)),
             None,
         )],
@@ -320,7 +319,7 @@ fn run_installed(
     let limits = PackageDecodeLimits::FROZEN;
     model.preflight(&package, limits.wire, &Unbounded).unwrap();
     let deadline = InstalledQueryDeadline::new(Instant::now() + Duration::from_secs(120));
-    let stub = StubParticipationFacts {
+    let stub = StubNodeExecutionFacts {
         local_memory: Arc::new(
             novarocks_memory::LocalMemoryManager::for_worker(3 << 30, 512 << 20, 2 << 30).unwrap(),
         ),
@@ -328,17 +327,17 @@ fn run_installed(
     };
     {
         let mut options = stub.query_options.lock().unwrap();
-        options.node_query_memory_limit_bytes = Some(limit);
+        options.query_memory_limit_per_node_bytes = Some(limit);
         options.query_deadline = Some(deadline.clone());
     }
-    let facts = Arc::new(ScanParticipationFacts(stub, Some(source.installed())));
+    let facts = Arc::new(ScanNodeExecutionFacts(stub, Some(source.installed())));
     let host = Arc::new(
         scan_host(facts.clone()).with_compiled_package_compiler(Arc::new(
             CompiledPackageInterpreter::new(
                 model,
                 limits,
                 crate::test_catalogue::scan_predicate(),
-                Arc::new(providers),
+                Arc::new(connectors),
             ),
         )),
     );

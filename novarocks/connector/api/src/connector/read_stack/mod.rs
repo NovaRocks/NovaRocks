@@ -22,7 +22,7 @@
 //! page production, dynamic filters, and system relations.
 //!
 //! The RPC codec validates public read envelopes at the FE/BE boundary.
-//! The selected provider's codec interprets the private payload.
+//! The selected connector's codec interprets the private payload.
 // Design: ADR-0123 (docs/adr/ADR-0123-task-update-watermark-retry-delivery.md)
 
 pub mod adapter;
@@ -38,7 +38,7 @@ pub mod runtime;
 mod scan_policy;
 pub mod session;
 pub mod split;
-pub mod split_source;
+pub mod split_enumerator;
 pub mod system_table;
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod testkit;
@@ -71,30 +71,30 @@ pub use projection::{
 };
 pub use public_schema::{ConnectorReadPublicSchema, ConnectorReadSchemaCreation};
 pub use runtime::{
-    ConnectorAdmittedReadProviderFactory, ConnectorDeleteConditionOutcome,
-    ConnectorDeleteTargetFacts, ConnectorPreparedSourceRead, ConnectorPreparedSourceReadFuture,
-    ConnectorReadAttemptAccessMint, ConnectorReadAttemptAccessReacquirer,
-    ConnectorReadAttemptAccessSealer, ConnectorReadAttemptAccessSource,
-    ConnectorReadAttemptRuntime, ConnectorReadColumnBinding, ConnectorReadColumnHandle,
-    ConnectorReadConstraint, ConnectorReadDynamicFilter, ConnectorReadDynamicFilterSnapshot,
-    ConnectorReadFilterApplication, ConnectorReadLimitApplication, ConnectorReadMetadata,
-    ConnectorReadOpenedRelation, ConnectorReadOriginalTableObservation,
-    ConnectorReadPageSourceProvider, ConnectorReadRegistrationPin, ConnectorReadRelation,
+    ConnectorDeleteConditionOutcome, ConnectorDeleteTargetFacts, ConnectorPageSourceProvider,
+    ConnectorPageSourceProviderFactory, ConnectorPreparedSourceRead,
+    ConnectorPreparedSourceReadFuture, ConnectorReadAttemptAccessMint,
+    ConnectorReadAttemptAccessReacquirer, ConnectorReadAttemptAccessSealer,
+    ConnectorReadAttemptAccessSource, ConnectorReadAttemptRuntime, ConnectorReadColumnBinding,
+    ConnectorReadColumnHandle, ConnectorReadConstraint, ConnectorReadDynamicFilter,
+    ConnectorReadDynamicFilterSnapshot, ConnectorReadFilterApplication,
+    ConnectorReadLimitApplication, ConnectorReadMetadata, ConnectorReadOpenedRelation,
+    ConnectorReadOriginalTableObservation, ConnectorReadRegistrationPin, ConnectorReadRelation,
     ConnectorReadRelationPreparation, ConnectorReadRelationPreparationFuture,
     ConnectorReadRelationPreparationKind, ConnectorReadRelationPreparationRequest,
     ConnectorReadRelationPurpose, ConnectorReadRequestControl, ConnectorReadRequestControlFactory,
     ConnectorReadSourcePreparationRequest, ConnectorReadSplit, ConnectorReadSplitFacts,
-    ConnectorReadSplitManager, ConnectorReadSplitOpenFuture, ConnectorReadSplitOpenRequest,
-    ConnectorReadSplitPreparation, ConnectorReadSplitSource, ConnectorReadSystemTablePlan,
-    ConnectorReadTableHandle, ConnectorReadTransactionHandle,
+    ConnectorReadSplitPreparation, ConnectorReadSystemTablePlan, ConnectorReadTableHandle,
+    ConnectorReadTransactionHandle, ConnectorSplitManager, ConnectorSplitOpenFuture,
+    ConnectorSplitOpenRequest, ConnectorSplitSource,
 };
 pub use scan_policy::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 pub use session::{
     ConnectorCatalogSession, ConnectorSession, MAX_SESSION_PROPERTIES, SessionPropertyValue,
 };
 pub use split::{ConnectorSplit, HostAddress, STANDARD_SPLIT_WEIGHT_RAW, SplitWeight};
-pub use split_source::{
-    ConnectorSplitBatch, ConnectorSplitSource, PrunedSplitFiles, SplitEnumeration,
+pub use split_enumerator::{
+    ConnectorSplitBatch, ConnectorSplitEnumerator, PrunedSplitFiles, SplitEnumeration,
     SplitPruningBasis, SplitPruningLedger, SplitSourceProfile,
 };
 pub use system_table::{SystemTableColumn, SystemTableUnitHint};

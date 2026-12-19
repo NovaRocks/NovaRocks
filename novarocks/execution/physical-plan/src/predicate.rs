@@ -18,7 +18,7 @@
 //! Exact search-predicate responsibilities and positive-conjunct sources.
 //!
 //! These facts identify the source of a necessary condition. They do not
-//! authorize relocation, copying, provider pruning or removal of the source.
+//! authorize relocation, copying, connector pruning or removal of the source.
 //! Those actions additionally require relational and accurate owner effects.
 //! Facts are local to the owner's one frozen snapshot. Numeric IDs and a root
 //! field check do not establish snapshot identity. Rebuild these facts while

@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use bytes::Bytes;
 use novarocks_connector_api::connector::{DocumentIdentity, is_aggregate_state_table_name};
 use novarocks_connector_types::{
-    ConnectorMutationOperationId, IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType,
+    ConnectorMutationOperationId, ConnectorSourceType, IcebergSourcePrimitive,
+    IcebergSourceTypeNode,
 };
 use novarocks_functions::AggregateStateFormatIdentity;
 use prost::Message;
@@ -264,7 +265,7 @@ fn decode_field(
             value.logical_type_identity,
             "aggregate_layout.field.logical_type",
         )?),
-        storage_type: ProviderSourceType::from_canonical_bytes(&storage)
+        storage_type: ConnectorSourceType::from_canonical_bytes(&storage)
             .map_err(|cause| PersistenceCodecError::MalformedWire(cause.to_string()))?,
         nullable: required(value.nullable, "aggregate_layout.field.nullable")?,
     })
@@ -358,7 +359,7 @@ fn validate_layout(layout: &AggregateStateLayout) -> Result<(), PersistenceCodec
         }
         for component in &call.components {
             validate_field(&mut fields, &component.field)?;
-            let ProviderSourceType::Iceberg(storage) = &component.field.storage_type;
+            let ConnectorSourceType::Iceberg(storage) = &component.field.storage_type;
             match component.encoding {
                 AggregateStateEncoding::IcebergValueV1 => {}
                 AggregateStateEncoding::WideSumI128V1

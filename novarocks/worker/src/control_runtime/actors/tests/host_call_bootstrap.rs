@@ -36,7 +36,7 @@ fn original_host_reports_retire_independently_before_the_same_task_returns_its_p
     assert_eq!(original.storage, 1);
     assert_eq!(original.unresolved, 0);
     let create = f.send(
-        ParticipationInput::Request(ParticipationCommand::Create {
+        NodeExecutionInput::Request(NodeExecutionCommand::Create {
             task,
             payload: PayloadId(1),
         }),
@@ -48,7 +48,7 @@ fn original_host_reports_retire_independently_before_the_same_task_returns_its_p
     let action = f.runtime.ready_effects(actor(), create, 15).unwrap()[0];
     let ticket = f.runtime.take_effect(actor(), create, action).unwrap();
     assert!(
-        matches!(&ticket.effect, WorkerAction::Participation(ParticipationEffect::LoadInput { task: elected, .. }) if *elected == task)
+        matches!(&ticket.effect, WorkerAction::NodeExecution(NodeExecutionEffect::LoadInput { task: elected, .. }) if *elected == task)
     );
     let request_work = ticket.descriptor.work;
     let elected = f.scope.snapshot().unwrap();
@@ -58,7 +58,7 @@ fn original_host_reports_retire_independently_before_the_same_task_returns_its_p
         &ticket,
         &TaskHostBinding {
             registration: f.registration.clone(),
-            participation: f.identity,
+            node_execution: f.identity,
             task_source: ActorId::new(2).unwrap(),
             protocol_generation: generation(),
             pending: Arc::new(CausalPending),

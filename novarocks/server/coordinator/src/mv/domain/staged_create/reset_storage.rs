@@ -207,7 +207,7 @@ pub(crate) fn preflight_result_storage_layout(
             },
             context,
         )
-        .map_err(provider)
+        .map_err(connector)
 }
 
 pub(crate) fn prepare_result_storage_reset(
@@ -254,7 +254,7 @@ pub(crate) fn prepare_result_storage_reset(
     let mapping = input
         .storage_observation
         .map_reset_storage(&preview, &outputs, input.context.clone())
-        .map_err(provider)?;
+        .map_err(connector)?;
     let mapping = build_storage_mapping(&plan.create_persistence_facts, &outputs, mapping)
         .map_err(|error| invalid(error.to_string()))?;
     let documents = keyed_view_reset_document_set(
@@ -282,6 +282,6 @@ fn invalid(message: impl Into<String>) -> MvApplicationError {
     MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, message)
 }
 
-fn provider(error: novarocks_connector_types::ConnectorError) -> MvApplicationError {
+fn connector(error: novarocks_connector_types::ConnectorError) -> MvApplicationError {
     MvApplicationError::from_connector(MvApplicationErrorKind::Engine, error)
 }

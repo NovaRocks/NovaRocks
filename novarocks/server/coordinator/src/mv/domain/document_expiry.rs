@@ -303,7 +303,7 @@ mod tests {
             .unwrap()
             .is_empty()
         );
-        // Current is the main-chain head even if the provider's metadata has
+        // Current is the main-chain head even if the connector's metadata has
         // no explicit main entry in its optional refs map.
         assert_eq!(
             plan_remove_snapshots(&snapshots, &BTreeMap::new(), Some(4), 2).unwrap(),

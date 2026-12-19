@@ -317,18 +317,16 @@ fn runtime_for_properties(
 #[test]
 fn same_generation_rewrite_and_write_begin_declare_the_same_original_rest_route() {
     use novarocks_connector_api::connector::write_stack::session::ConnectorWriteControl;
-    use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
     use novarocks_resource_api::{NetworkServiceOrigin, SharedDependency};
 
     let (_executor, warehouse, runtime, listener) = admission_runtime("rest");
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-        instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+    let descriptor = CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("iceberg").unwrap(),
+        catalog_name: CatalogName::parse("ice").unwrap(),
     };
-    let incarnation = ProviderBindingEpoch::from_bytes([9; 16]);
-    let provider = Arc::new(IcebergMetadata::new(
+    let incarnation = LocalConnectorBindingEpoch::from_bytes([9; 16]);
+    let connector = Arc::new(IcebergMetadata::new(
         descriptor.clone(),
         incarnation,
         runtime.clone(),
@@ -337,13 +335,15 @@ fn same_generation_rewrite_and_write_begin_declare_the_same_original_rest_route(
         descriptor.clone(),
         incarnation,
         runtime.clone(),
-        provider,
+        connector,
     )
     .unwrap();
     let write = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor.clone(),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(descriptor.catalog_name, CatalogVersion::from_bytes([3; 32])),
+            descriptor.connector_name.clone(),
+        ),
         incarnation,
-        CatalogHandle::new(descriptor.instance_id, CatalogVersion::from_bytes([3; 32])),
         runtime.clone(),
     );
     assert!(Arc::ptr_eq(write.runtime(), &runtime));
@@ -374,9 +374,9 @@ fn admission_context() -> ConnectorRequestContext {
 }
 
 fn admission_table(
-    instance: novarocks_connector_types::ConnectorInstanceId,
+    selected_catalog_name: novarocks_connector_types::CatalogName,
 ) -> ConnectorTableHandle {
-    ConnectorTableHandle::try_new(instance, Bytes::from_static(br#"{"namespace":"db","table":"absent","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).expect("table handle")
+    ConnectorTableHandle::try_new(selected_catalog_name, Bytes::from_static(br#"{"namespace":"db","table":"absent","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).expect("table handle")
 }
 
 fn assert_admission_left_no_io(warehouse: &tempfile::TempDir, listener: &std::net::TcpListener) {
@@ -449,13 +449,13 @@ fn rewrite_preparation_retains_complete_input_declarations() {
     .build()
     .unwrap()
     .metadata;
-    let owner = ConnectorProviderBindingKey {
-        instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap(),
-        incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+    let owner = LocalConnectorBindingKey {
+        catalog_name: novarocks_connector_types::CatalogName::parse("ice").unwrap(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
     };
     for row_lineage in [false, true] {
         let operation = ConnectorDistributedRewriteOperation::OptimizeDataFiles {
-            table: admission_table(owner.instance_id.clone()),
+            table: admission_table(owner.catalog_name.clone()),
             file_size_threshold_bytes: 1024,
         };
         let request = ConnectorDistributedRewritePlanningRequest::try_new(
@@ -610,7 +610,7 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
     use crate::iceberg::spec::{
         FormatVersion, NestedField, PrimitiveType, Schema, Type, VariantType,
     };
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{CatalogName, ConnectorName};
     fn files(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
         fn walk(
             path: &std::path::Path,
@@ -659,20 +659,20 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
         );
         let registered = executor.block_on(warehouse.register_external_table(&ident, &metadata));
         assert_eq!(registered.metadata().uuid(), metadata.uuid());
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("ice").unwrap(),
         };
-        let incarnation = ProviderBindingEpoch::from_bytes([8; 16]);
-        let provider = Arc::new(IcebergMetadata::new(
+        let incarnation = LocalConnectorBindingEpoch::from_bytes([8; 16]);
+        let connector = Arc::new(IcebergMetadata::new(
             descriptor.clone(),
             incarnation,
             runtime.clone(),
         ));
         let adapter =
-            IcebergDistributedRewriteControl::new(descriptor, incarnation, runtime, provider)
+            IcebergDistributedRewriteControl::new(descriptor, incarnation, runtime, connector)
                 .unwrap();
-        let table = ConnectorTableHandle::try_new(adapter.key.instance_id.clone(), Bytes::from_static(br#"{"namespace":"db","table":"t","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).unwrap();
+        let table = ConnectorTableHandle::try_new(adapter.key.catalog_name.clone(), Bytes::from_static(br#"{"namespace":"db","table":"t","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).unwrap();
         let context = admission_context();
         let observed = adapter
             .runtime
@@ -702,8 +702,8 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
                 &mut work,
             );
         let error = adapter.plan_rewrite(request, &mut creation).unwrap_err();
-        let novarocks_connector_types::PureProviderCompileError::Provider(error) = error else {
-            panic!("provider denial")
+        let novarocks_connector_types::PureConnectorCompileError::Connector(error) = error else {
+            panic!("connector denial")
         };
         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
         assert!(error.message().contains("column payload"), "{error}");
@@ -723,23 +723,24 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
 
 #[test]
 fn planning_refuses_hms_before_rewrite_artifacts() {
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{CatalogName, ConnectorName};
     let (_executor, warehouse, runtime, listener) = admission_runtime("hive");
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-        instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
+    let descriptor = CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("iceberg").expect("connector"),
+        catalog_name: CatalogName::parse("ice").expect("instance"),
     };
-    let incarnation = ProviderBindingEpoch::from_bytes([8; 16]);
-    let provider = Arc::new(IcebergMetadata::new(
+    let incarnation = LocalConnectorBindingEpoch::from_bytes([8; 16]);
+    let connector = Arc::new(IcebergMetadata::new(
         descriptor.clone(),
         incarnation,
         runtime.clone(),
     ));
-    let adapter = IcebergDistributedRewriteControl::new(descriptor, incarnation, runtime, provider)
-        .expect("adapter");
+    let adapter =
+        IcebergDistributedRewriteControl::new(descriptor, incarnation, runtime, connector)
+            .expect("adapter");
     {
         let operation = ConnectorDistributedRewriteOperation::OptimizeDataFiles {
-            table: admission_table(adapter.key.instance_id.clone()),
+            table: admission_table(adapter.key.catalog_name.clone()),
             file_size_threshold_bytes: 1024,
         };
         let request = ConnectorDistributedRewritePlanningRequest::try_new(
@@ -760,8 +761,8 @@ fn planning_refuses_hms_before_rewrite_artifacts() {
         let error = adapter
             .plan_rewrite(request, &mut creation)
             .expect_err("catalog admission must refuse planning");
-        let novarocks_connector_types::PureProviderCompileError::Provider(error) = error else {
-            panic!("catalog admission must retain its provider cause");
+        let novarocks_connector_types::PureConnectorCompileError::Connector(error) = error else {
+            panic!("catalog admission must retain its connector cause");
         };
         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
         assert!(error.to_string().contains("read-only compatibility entry"));

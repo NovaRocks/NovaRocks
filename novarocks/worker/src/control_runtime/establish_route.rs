@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One original RPC lends prepaid storage to its actual Participation. The two
-//! neutral input legs retire independently; Participation retirement never waits
+//! One original RPC lends prepaid storage to its actual NodeExecution. The two
+//! neutral input legs retire independently; NodeExecution retirement never waits
 //! for the Root to consume its already accepted backchannel input.
 
 mod comparison;
@@ -29,11 +29,11 @@ use comparison::ComparisonState;
 pub(crate) use comparison::EstablishComparisonJob;
 
 use super::{
-    actors::{ControlMessage, ParticipationMessage, WorkerAction, WorkerActor, WorkerMessage},
+    actors::{ControlMessage, NodeExecutionMessage, WorkerAction, WorkerActor, WorkerMessage},
     control_request::ControlRequestNotice,
     establish_ingress::EstablishIngressOwner,
-    participation_host_jobs::ParticipationHostJobs,
-    participation_ready::ParticipationReadyNotice,
+    node_execution_host_jobs::NodeExecutionHostJobs,
+    node_execution_ready::NodeExecutionReadyNotice,
     reported_work_admission::adopt_reported_work,
 };
 use crate::control_runtime_policy::StorageNeed;
@@ -54,12 +54,12 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
     scope::WorkKind,
 };
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_worker_decisions::{
     control::ControlInput,
-    participation::{
-        HeaderCredentialComparison, HeaderReplayRequest, HeaderReplayResult, ParticipationEffect,
-        ParticipationInput,
+    node_execution::{
+        HeaderCredentialComparison, HeaderReplayRequest, HeaderReplayResult, NodeExecutionEffect,
+        NodeExecutionInput,
     },
 };
 use std::sync::{
@@ -67,10 +67,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-pub(crate) const PARTICIPATION_ROUTE_ESCROW_STORAGE: StorageNeed = StorageNeed {
+pub(crate) const NODE_EXECUTION_ROUTE_ESCROW_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,
     batches: 1,
-    effects: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
+    effects: crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
     work: 1,
     completions: 1,
     captures: 1,
@@ -87,8 +87,8 @@ pub(crate) const ROOT_ROUTE_RETURN_STORAGE: StorageNeed = StorageNeed {
     cuts: 0,
     replies: 0,
 };
-fn participation_consumer() -> ConsumerId {
-    ConsumerId::new(1).expect("one original Participation route observer")
+fn node_execution_consumer() -> ConsumerId {
+    ConsumerId::new(1).expect("one original NodeExecution route observer")
 }
 
 #[derive(Debug)]
@@ -142,7 +142,7 @@ enum ProbePhase {
     Waiting(HeaderReplayResult),
     Finished,
 }
-struct ParticipationLeg {
+struct NodeExecutionLeg {
     scope: Option<ScopeHandle>,
     escrow: Option<ReservationObligation>,
     work: Option<WorkObligation>,
@@ -165,8 +165,8 @@ struct ParticipationLeg {
     partial_report_revoked: bool,
     partial_report_body_exited: bool,
     partial_report_captures_exited: bool,
-    jobs: Option<ParticipationHostJobs>,
-    participation_notice: Option<ParticipationReadyNotice>,
+    jobs: Option<NodeExecutionHostJobs>,
+    node_execution_notice: Option<NodeExecutionReadyNotice>,
     bound: bool,
     comparison: ComparisonState,
     owner_failed_returned: bool,
@@ -188,14 +188,14 @@ pub(crate) struct EstablishRouteCustody {
     ledger: RuntimeLedger,
     root: ActorId,
     root_author: InputAuthor,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     actor: ActorId,
     registration: ActorRegistration,
     request: HeaderReplayRequest,
     notice: ControlRequestNotice,
     ingress: EstablishIngressOwner,
-    participation_leg: Mutex<ParticipationLeg>,
-    participation_retired: AtomicBool,
+    node_execution_leg: Mutex<NodeExecutionLeg>,
+    node_execution_retired: AtomicBool,
     root_leg: Mutex<RootLeg>,
 }
 impl EstablishRouteCustody {
@@ -204,7 +204,7 @@ impl EstablishRouteCustody {
         ledger: RuntimeLedger,
         root: ActorId,
         root_author: InputAuthor,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         registration: ActorRegistration,
         request: HeaderReplayRequest,
         escrow: ReservationObligation,
@@ -223,13 +223,13 @@ impl EstablishRouteCustody {
             ledger,
             root,
             root_author,
-            participation,
+            node_execution,
             actor,
             registration,
             request,
             notice,
             ingress,
-            participation_leg: Mutex::new(ParticipationLeg {
+            node_execution_leg: Mutex::new(NodeExecutionLeg {
                 scope: None,
                 escrow: Some(escrow),
                 work: None,
@@ -253,28 +253,28 @@ impl EstablishRouteCustody {
                 partial_report_body_exited: false,
                 partial_report_captures_exited: false,
                 jobs: None,
-                participation_notice: None,
+                node_execution_notice: None,
                 bound: false,
                 comparison: ComparisonState::Idle,
                 owner_failed_returned: false,
             }),
-            participation_retired: AtomicBool::new(false),
+            node_execution_retired: AtomicBool::new(false),
             root_leg: Mutex::new(RootLeg::default()),
         }))
     }
     /// Qualify the immutable target without taking either original leg lock.
-    /// Equal public IDs cannot replace the admitted Participation registration.
+    /// Equal public IDs cannot replace the admitted NodeExecution registration.
     pub(crate) fn target_matches(
         &self,
         runtime: &ActorRuntime<WorkerActor>,
         registration: &ActorRegistration,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         root: ActorId,
     ) -> bool {
         self.root == root
             && self.runtime.same_runtime(runtime)
             && self.registration.same_registration(registration)
-            && self.participation == participation
+            && self.node_execution == node_execution
     }
     pub(crate) fn request(&self) -> RequestBinding {
         RequestBinding {
@@ -284,8 +284,8 @@ impl EstablishRouteCustody {
             deadline: self.request.request.deadline,
         }
     }
-    pub(crate) fn participation_retired(&self) -> bool {
-        self.participation_retired.load(Ordering::Acquire)
+    pub(crate) fn node_execution_retired(&self) -> bool {
+        self.node_execution_retired.load(Ordering::Acquire)
     }
     /// Address of this original return input, retained after its real close so
     /// the Root owner can remove precisely its progress-index entry.
@@ -296,7 +296,7 @@ impl EstablishRouteCustody {
             .standing_input_id
     }
     /// Root stores this same Arc before initializing its original backchannel.
-    /// This touches only Root's leg and never borrows a Participation owner or scope.
+    /// This touches only Root's leg and never borrows a NodeExecution owner or scope.
     pub(crate) fn initialize_root(
         &self,
         root_author: &WorkObligation,
@@ -306,7 +306,7 @@ impl EstablishRouteCustody {
             || root.permit.is_some()
             || root.input.is_some()
             || root.standing_input_id.is_some()
-            || self.participation_retired.load(Ordering::Acquire)
+            || self.node_execution_retired.load(Ordering::Acquire)
         {
             return Err(EstablishRouteError::WrongPhase);
         }
@@ -326,30 +326,30 @@ impl EstablishRouteCustody {
         });
         root.standing_input_id = Some(root.input.as_ref().expect("original return role").id());
         drop(root);
-        self.initialize_participation_funding(root_author)
+        self.initialize_node_execution_funding(root_author)
     }
     /// The same original R pays its leg from the process parent. Retained
-    /// Participation actors have no execution Scope or lifetime Work to borrow.
-    fn initialize_participation_funding(
+    /// NodeExecution actors have no execution Scope or lifetime Work to borrow.
+    fn initialize_node_execution_funding(
         &self,
         parent: &WorkObligation,
     ) -> Result<(), EstablishRouteError> {
         let mut leg = self
-            .participation_leg
+            .node_execution_leg
             .lock()
-            .expect("original Participation route");
+            .expect("original NodeExecution route");
         if !matches!(leg.phase, ProbePhase::Constructing)
             || leg.scope.is_some()
             || leg.work_id.is_some()
             || leg.cancelled
             || leg.retired
-            || self.participation_retired.load(Ordering::Acquire)
+            || self.node_execution_retired.load(Ordering::Acquire)
         {
             return Err(EstablishRouteError::WrongPhase);
         }
         self.runtime.validate_registration(&self.registration)?;
         {
-            // Keep the existing ParticipationLeg -> RootLeg order whenever both
+            // Keep the existing NodeExecutionLeg -> RootLeg order whenever both
             // original legs are needed. Root initialization takes Root only.
             let root = self.root_leg.lock().expect("original Root route return");
             if root.retired
@@ -361,11 +361,11 @@ impl EstablishRouteCustody {
             }
         }
         let scope = parent.scope().clone();
-        // The Participation now owns all further partial cleanup, even if its next
+        // The NodeExecution now owns all further partial cleanup, even if its next
         // admission refuses. Root may retire only a still-unbound cancelled leg.
         leg.scope = Some(scope.clone());
         let generation = scope.gates()?.generation;
-        // Transfer only the still-unbound parcel to the true Participation parent,
+        // Transfer only the still-unbound parcel to the true NodeExecution parent,
         // then atomically admit its role. The original Work is never reparented.
         let escrow = leg.escrow.as_mut().expect("original RPC route parcel");
         escrow.transfer(parent)?;
@@ -377,7 +377,7 @@ impl EstablishRouteCustody {
                 generation,
                 kind: WorkKind::Settlement,
                 resources,
-                consumers: vec![(participation_consumer(), ConsumerKind::Observer)],
+                consumers: vec![(node_execution_consumer(), ConsumerKind::Observer)],
             },
         )?;
         let (work, capacity, report) = reported.into_parts();
@@ -395,13 +395,13 @@ impl EstablishRouteCustody {
         );
         Ok(())
     }
-    /// Participation stores its alias before binding its exact target input. The
+    /// NodeExecution stores its alias before binding its exact target input. The
     /// financial Work stays with the same Root/R even after hot Scope removal.
-    pub(crate) fn initialize_participation(&self) -> Result<(), EstablishRouteError> {
+    pub(crate) fn initialize_node_execution(&self) -> Result<(), EstablishRouteError> {
         let mut leg = self
-            .participation_leg
+            .node_execution_leg
             .lock()
-            .expect("original Participation route");
+            .expect("original NodeExecution route");
         if !leg.bound
             || !matches!(leg.phase, ProbePhase::Constructing)
             || leg.exit_custody.is_some()
@@ -422,13 +422,13 @@ impl EstablishRouteCustody {
                 InputClass::Control,
                 leg.work
                     .as_ref()
-                    .expect("actual Participation input author"),
+                    .expect("actual NodeExecution input author"),
             )?,
         );
         let permit = leg
             .permit
             .take()
-            .expect("actual Participation input reservation");
+            .expect("actual NodeExecution input reservation");
         leg.input = Some(match permit.into_standing_input() {
             Ok(input) => input,
             Err((error, permit)) => {
@@ -437,11 +437,11 @@ impl EstablishRouteCustody {
             }
         });
         let reported = adopt_reported_work(
-            leg.work.take().expect("original Participation route Work"),
+            leg.work.take().expect("original NodeExecution route Work"),
             leg.escrow.take().expect("transferred original RPC units"),
             leg.report
                 .as_ref()
-                .expect("original Participation report")
+                .expect("original NodeExecution report")
                 .clone(),
         );
         let (role, authority) = ExitCustody::from_admitted(reported);
@@ -455,17 +455,17 @@ impl EstablishRouteCustody {
     }
     fn issue_probe(
         &self,
-        leg: &mut ParticipationLeg,
+        leg: &mut NodeExecutionLeg,
         comparison: Option<HeaderCredentialComparison>,
     ) -> Result<(), EstablishRouteError> {
         if leg.cancelled || leg.retired {
             return Err(EstablishRouteError::WrongPhase);
         }
-        let command = WorkerMessage::Participation(ParticipationMessage::Command {
+        let command = WorkerMessage::NodeExecution(NodeExecutionMessage::Command {
             work: leg.work_id.ok_or(EstablishRouteError::WrongPhase)?,
             request: None,
-            command: ParticipationInput::ProbeHeader {
-                participation: self.participation,
+            command: NodeExecutionInput::ProbeHeader {
+                node_execution: self.node_execution,
                 request: self.request,
                 comparison,
             },
@@ -481,11 +481,11 @@ impl EstablishRouteCustody {
     }
     /// Only local cleanup metadata is runnable. A live probe still awaiting
     /// its original Core decision must park rather than spin a host poller.
-    pub(crate) fn participation_cleanup_ready(&self) -> bool {
+    pub(crate) fn node_execution_cleanup_ready(&self) -> bool {
         let leg = self
-            .participation_leg
+            .node_execution_leg
             .lock()
-            .expect("original Participation route");
+            .expect("original NodeExecution route");
         leg.retired
             || leg.cancelled
             || matches!(leg.phase, ProbePhase::Finished)
@@ -496,9 +496,9 @@ impl EstablishRouteCustody {
             ) && leg
                 .jobs
                 .as_ref()
-                .is_some_and(ParticipationHostJobs::actual_establishment_decided)
+                .is_some_and(NodeExecutionHostJobs::actual_establishment_decided)
     }
-    /// The Participation metadata lane calls this before completing its original
+    /// The NodeExecution metadata lane calls this before completing its original
     /// effect. Successful fill transfers only neutral responsibility to Root;
     /// no Root consumption or physical host exit is inferred.
     pub(crate) fn accept_probe(
@@ -506,8 +506,8 @@ impl EstablishRouteCustody {
         ticket: &EffectTicket<WorkerAction>,
     ) -> Result<(), EstablishRouteError> {
         self.runtime.validate_effect_ticket(ticket)?;
-        let WorkerAction::Participation(ParticipationEffect::HeaderProbed {
-            participation,
+        let WorkerAction::NodeExecution(NodeExecutionEffect::HeaderProbed {
+            node_execution,
             request,
             result,
             decided_at,
@@ -516,12 +516,12 @@ impl EstablishRouteCustody {
             return Err(EstablishRouteError::WrongEffect);
         };
         let mut leg = self
-            .participation_leg
+            .node_execution_leg
             .lock()
-            .expect("original Participation route");
+            .expect("original NodeExecution route");
         let key = (ticket.input, ticket.descriptor.id);
         if ticket.actor != self.actor
-            || *participation != self.participation
+            || *node_execution != self.node_execution
             || *request != self.request.request
             || Some(ticket.descriptor.work) != leg.work_id
             || leg
@@ -552,7 +552,7 @@ impl EstablishRouteCustody {
                         work: self.root_author.work(),
                         request: None,
                         command: ControlInput::RoutedHeaderFinished {
-                            participation: self.participation,
+                            node_execution: self.node_execution,
                             request: self.request.request,
                             result: Ok(outcome.outcome),
                             acknowledgement: Some(outcome.clone()),
@@ -569,15 +569,15 @@ impl EstablishRouteCustody {
         Ok(())
     }
     pub(crate) fn cancel(&self) {
-        self.participation_leg
+        self.node_execution_leg
             .lock()
-            .expect("original Participation route")
+            .expect("original NodeExecution route")
             .cancelled = true;
         self.notify_progress();
     }
-    fn retire_participation_input(
+    fn retire_node_execution_input(
         &self,
-        leg: &mut ParticipationLeg,
+        leg: &mut NodeExecutionLeg,
     ) -> Result<bool, EstablishRouteError> {
         if let Some(input) = &leg.input
             && let Some(input) = input.in_flight()?
@@ -602,19 +602,19 @@ impl EstablishRouteCustody {
         *capacity = None;
         Ok(())
     }
-    /// Only cancelled metadata that never entered a Participation scope can be
-    /// withdrawn by Root. No Participation Work, report or body exit is fabricated.
-    pub(crate) fn try_retire_unbound_participation(&self) -> Result<bool, EstablishRouteError> {
+    /// Only cancelled metadata that never entered a NodeExecution scope can be
+    /// withdrawn by Root. No NodeExecution Work, report or body exit is fabricated.
+    pub(crate) fn try_retire_unbound_node_execution(&self) -> Result<bool, EstablishRouteError> {
         let mut leg = self
-            .participation_leg
+            .node_execution_leg
             .lock()
-            .expect("original Participation route");
+            .expect("original NodeExecution route");
         if leg.bound || !leg.cancelled {
             return Ok(false);
         }
         if leg.scope.is_some() {
             drop(leg);
-            return self.try_retire_participation();
+            return self.try_retire_node_execution();
         }
         if leg.retired {
             return Ok(true);
@@ -622,32 +622,32 @@ impl EstablishRouteCustody {
         Self::release(&mut leg.escrow)?;
         leg.phase = ProbePhase::Finished;
         leg.retired = true;
-        self.participation_retired.store(true, Ordering::Release);
+        self.node_execution_retired.store(true, Ordering::Release);
         drop(leg);
         self.notice.notify();
         Ok(true)
     }
-    pub(crate) fn try_retire_participation(&self) -> Result<bool, EstablishRouteError> {
+    pub(crate) fn try_retire_node_execution(&self) -> Result<bool, EstablishRouteError> {
         let mut leg = self
-            .participation_leg
+            .node_execution_leg
             .lock()
-            .expect("original Participation route");
+            .expect("original NodeExecution route");
         if leg.retired {
             return Ok(true);
         }
         if leg.scope.is_none() {
             drop(leg);
-            return self.try_retire_unbound_participation();
+            return self.try_retire_unbound_node_execution();
         }
         if !leg.cancelled && !matches!(leg.phase, ProbePhase::Finished) {
             return Ok(false);
         }
         // A cancelled input is not the exit of its actual comparison body,
-        // raw Source loan, Participation instance or exclusive route authority.
+        // raw Source loan, NodeExecution instance or exclusive route authority.
         if !matches!(leg.comparison, ComparisonState::Idle) {
             return Ok(false);
         }
-        if !self.retire_participation_input(&mut leg)? {
+        if !self.retire_node_execution_input(&mut leg)? {
             return Ok(false);
         }
         if let Some(input) = leg.input.as_mut() {
@@ -664,8 +664,8 @@ impl EstablishRouteCustody {
             if !leg.consumed {
                 leg.report
                     .as_ref()
-                    .expect("original Participation report")
-                    .consume(participation_consumer())?;
+                    .expect("original NodeExecution report")
+                    .consume(node_execution_consumer())?;
                 leg.consumed = true;
             }
         } else {
@@ -738,15 +738,15 @@ impl EstablishRouteCustody {
         Self::release(&mut leg.escrow)?;
         leg.work = None;
         leg.retired = true;
-        self.participation_retired.store(true, Ordering::Release);
+        self.node_execution_retired.store(true, Ordering::Release);
         self.notice.notify();
         Ok(true)
     }
-    /// This is deliberately not a consumer of the Participation's report. Root's
+    /// This is deliberately not a consumer of the NodeExecution's report. Root's
     /// original RPC keeps these paid input/batch/effect units until actual
-    /// Root consumption and effect retirement, even after Participation removal.
+    /// Root consumption and effect retirement, even after NodeExecution removal.
     pub(crate) fn try_retire_root(&self) -> Result<bool, EstablishRouteError> {
-        if !self.participation_retired.load(Ordering::Acquire) {
+        if !self.node_execution_retired.load(Ordering::Acquire) {
             return Ok(false);
         }
         let mut leg = self.root_leg.lock().expect("original Root route return");

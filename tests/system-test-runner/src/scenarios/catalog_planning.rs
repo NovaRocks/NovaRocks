@@ -15,17 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Short real-provider planning regression check for UEA-4A-4.
+//! Short real-connector planning regression check for UEA-4A-4.
 //!
 //! The same scenario and workload run against B0 and candidate binaries. This
 //! coarse check only rejects large regressions; it is not a formal benchmark.
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
-use super::declarations::{PAIMON_SUSPENDED, PREPARED_DATASET};
-use super::provider_mysql_actors::{
-    ProviderActor, finish_provider_operation, provider_failure_receipt,
+use super::connector_mysql_actors::{
+    ConnectorActor, connector_failure_receipt, finish_connector_operation,
     record_cancelled_proxy_read, unsigned_first, unsigned_pairs, unsigned_rows,
 };
+use super::declarations::{PAIMON_SUSPENDED, PREPARED_DATASET};
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioEnv, ScenarioFixture, ScenarioObservation};
@@ -56,11 +56,11 @@ const PAIMON_FIXTURE_ENV: ScenarioEnv = ScenarioEnv::required_file(
 );
 const SOURCE_ACCESS_KEY: ScenarioEnv = ScenarioEnv::required_value(
     "AWS_S3_ACCESS_KEY_ID",
-    "prepared provider fixture S3 access key",
+    "prepared connector fixture S3 access key",
 );
 const SOURCE_SECRET_KEY: ScenarioEnv = ScenarioEnv::required_value(
     "AWS_S3_SECRET_ACCESS_KEY",
-    "prepared provider fixture S3 secret key",
+    "prepared connector fixture S3 secret key",
 );
 const PLANNING_INPUTS: [ScenarioEnv; 4] = [
     ICEBERG_FIXTURE_ENV,
@@ -72,7 +72,7 @@ const ACCESS_KEY_ENV: &str = "NOVAROCKS_UEA4A4_S3_ACCESS_KEY_ID";
 const SECRET_KEY_ENV: &str = "NOVAROCKS_UEA4A4_S3_SECRET_ACCESS_KEY";
 
 #[derive(Clone, Debug, Deserialize)]
-struct ProviderFixture {
+struct ConnectorFixture {
     schema_version: u32,
     fixture_kind: String,
     warehouse_uri: String,
@@ -93,39 +93,39 @@ struct ProviderFixture {
 
 #[derive(Clone)]
 struct CheckedFixture {
-    provider: &'static str,
-    facts: ProviderFixture,
+    connector: &'static str,
+    facts: ConnectorFixture,
     manifest_sha256: String,
 }
 
 impl CheckedFixture {
-    fn load(input: ScenarioEnv, provider: &'static str, minimum_data_files: u64) -> Result<Self> {
+    fn load(input: ScenarioEnv, connector: &'static str, minimum_data_files: u64) -> Result<Self> {
         let path = PathBuf::from(input.read()?);
         let bytes = fs::read(&path)
-            .with_context(|| format!("read {provider} fixture manifest {}", path.display()))?;
+            .with_context(|| format!("read {connector} fixture manifest {}", path.display()))?;
         let manifest_sha256 = sha256(&bytes);
         let root = path
             .parent()
             .context("fixture manifest has no parent directory")?;
         let ready = fs::read_to_string(root.join("READY"))
-            .with_context(|| format!("read {provider} fixture READY"))?;
+            .with_context(|| format!("read {connector} fixture READY"))?;
         ensure!(
             ready.trim() == format!("sha256:{manifest_sha256}"),
-            "{provider} fixture READY does not bind the exact manifest"
+            "{connector} fixture READY does not bind the exact manifest"
         );
-        let facts: ProviderFixture = serde_json::from_slice(&bytes)
-            .with_context(|| format!("decode {provider} fixture manifest"))?;
+        let facts: ConnectorFixture = serde_json::from_slice(&bytes)
+            .with_context(|| format!("decode {connector} fixture manifest"))?;
         ensure!(
             facts.schema_version == 1,
-            "unsupported {provider} fixture version"
+            "unsupported {connector} fixture version"
         );
         ensure!(
-            facts.fixture_kind == format!("uea4a4-{provider}-performance-v1"),
-            "unexpected {provider} fixture kind"
+            facts.fixture_kind == format!("uea4a4-{connector}-performance-v1"),
+            "unexpected {connector} fixture kind"
         );
         ensure!(
             facts.data_file_count >= minimum_data_files && facts.row_count > 0,
-            "{provider} fixture is too small for short planning regression"
+            "{connector} fixture is too small for short planning regression"
         );
         for identifier in [&facts.database, &facts.table] {
             ensure!(
@@ -133,7 +133,7 @@ impl CheckedFixture {
                     && identifier
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
-                "{provider} fixture contains an invalid database or table identifier"
+                "{connector} fixture contains an invalid database or table identifier"
             );
         }
         for identifier in [&facts.credential_name, &facts.credential_generation] {
@@ -142,7 +142,7 @@ impl CheckedFixture {
                     && identifier
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'),
-                "{provider} fixture contains an invalid identifier"
+                "{connector} fixture contains an invalid identifier"
             );
         }
         ensure!(
@@ -150,25 +150,25 @@ impl CheckedFixture {
                 && !facts.schema_id.is_null()
                 && facts.snapshot_id.as_str().is_none_or(|id| !id.is_empty())
                 && facts.schema_id.as_str().is_none_or(|id| !id.is_empty()),
-            "{provider} fixture omitted snapshot or schema identity"
+            "{connector} fixture omitted snapshot or schema identity"
         );
         ensure!(
             facts.s3_endpoint.starts_with("http://127.0.0.1:")
                 || facts.s3_endpoint.starts_with("http://localhost:"),
-            "{provider} fixture must use a loopback HTTP S3 endpoint"
+            "{connector} fixture must use a loopback HTTP S3 endpoint"
         );
         ensure!(
-            provider != "iceberg" || facts.rest_uri.as_deref().is_some_and(|uri| !uri.is_empty()),
+            connector != "iceberg" || facts.rest_uri.as_deref().is_some_and(|uri| !uri.is_empty()),
             "Iceberg fixture omitted REST Catalog endpoint"
         );
         let objects = fs::read(root.join("objects.json"))
-            .with_context(|| format!("read {provider} fixture object inventory"))?;
+            .with_context(|| format!("read {connector} fixture object inventory"))?;
         ensure!(
             sha256(&objects) == facts.objects_sha256,
-            "{provider} fixture object inventory hash mismatch"
+            "{connector} fixture object inventory hash mismatch"
         );
         Ok(Self {
-            provider,
+            connector,
             facts,
             manifest_sha256,
         })
@@ -177,7 +177,7 @@ impl CheckedFixture {
     fn catalog_name(&self, slow: bool) -> String {
         format!(
             "uea4a4_{}_{}",
-            self.provider,
+            self.connector,
             if slow { "slow" } else { "normal" }
         )
     }
@@ -192,7 +192,7 @@ impl CheckedFixture {
     }
 
     fn catalog(&self, slow: bool, s3_endpoint: &str) -> RoleCatalogFixture {
-        if self.provider == "paimon" {
+        if self.connector == "paimon" {
             return super::paimon::dormant_paimon_catalog(
                 &self.catalog_name(slow),
                 &self.facts.warehouse_uri,
@@ -266,7 +266,7 @@ impl FunctionalPlanningSetup {
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         ensure!(
             profile == LaunchProfile::Performance,
-            "provider functionality requires the clean --launch-profile performance environment"
+            "connector functionality requires the clean --launch-profile performance environment"
         );
         CheckedFixture::load(ICEBERG_FIXTURE_ENV, "iceberg", 16)?;
         CheckedFixture::load(PAIMON_FIXTURE_ENV, "paimon", 16)?;
@@ -286,7 +286,7 @@ impl FunctionalPlanningSetup {
     fn teardown(&self) -> Result<()> {
         self.fixtures
             .lock()
-            .map_err(|_| anyhow::anyhow!("provider fixture lock poisoned"))?
+            .map_err(|_| anyhow::anyhow!("connector fixture lock poisoned"))?
             .take();
         Ok(())
     }
@@ -313,7 +313,7 @@ fn launch_planning_config(
         input
             .read()?
             .into_string()
-            .map_err(|_| anyhow::anyhow!("provider fixture {} must be UTF-8", input.input.name))
+            .map_err(|_| anyhow::anyhow!("connector fixture {} must be UTF-8", input.input.name))
     };
     let access_key = read_credential(SOURCE_ACCESS_KEY)?;
     let secret_key = read_credential(SOURCE_SECRET_KEY)?;
@@ -387,14 +387,14 @@ struct IcebergHeldReadCancellation {
 }
 
 /// Exercises the FE planning and admitted BE read paths with both real
-/// providers. The published small fixture cannot cross the former Paimon
+/// connectors. The published small fixture cannot cross the former Paimon
 /// item/byte limits; that separate boundary is reported as uncovered.
 struct CatalogPlanningNoFeQuota {
     setup: FunctionalPlanningSetup,
 }
 
 /// Verifies that an FE metadata read remains owned after query cancellation:
-/// the next provider query can use the released warehouse slot while the old
+/// the next connector query can use the released warehouse slot while the old
 /// object request remains held, and the old query eventually exits cancelled.
 struct CatalogPlanningResponsibility {
     setup: FunctionalPlanningSetup,
@@ -421,7 +421,7 @@ impl Scenario for CatalogPlanningResponsibility {
             .with_heavy(PREPARED_DATASET)
             .with_environment(&PLANNING_INPUTS)
             .with_observation(ScenarioObservation::DuringExecution(
-                "independent progress during a held provider read",
+                "independent progress during a held connector read",
             ))
     }
 
@@ -474,7 +474,7 @@ impl Scenario for CatalogPlanningResponsibility {
         );
 
         context.action("hold Iceberg SDK manifest, cancel Q1, admit independent Paimon Q2 before releasing Q1 read");
-        run_held_provider_read(
+        run_held_connector_read(
             context,
             &fixtures.iceberg_slow,
             &iceberg_sql,
@@ -486,7 +486,7 @@ impl Scenario for CatalogPlanningResponsibility {
             true,
         )?;
         context.action("hold Paimon snapshot/LATEST metadata, cancel Q1, admit independent Iceberg Q2 before releasing Q1 read");
-        run_held_provider_read(
+        run_held_connector_read(
             context,
             &fixtures.paimon_slow,
             &paimon_sql,
@@ -498,7 +498,7 @@ impl Scenario for CatalogPlanningResponsibility {
             true,
         )?;
         context.action("hold Iceberg data read and verify cancellation at its next checkpoint");
-        run_held_provider_read(
+        run_held_connector_read(
             context,
             &fixtures.iceberg_slow,
             &iceberg_sql,
@@ -525,8 +525,8 @@ impl Scenario for CatalogPlanningResponsibility {
                 .execute(format!("EXPLAIN SELECT COUNT(*) FROM {table}"))
                 .with_context(|| {
                     format!(
-                        "EXPLAIN {} through provider metadata planning",
-                        fixture.provider
+                        "EXPLAIN {} through connector metadata planning",
+                        fixture.connector
                     )
                 })?;
             ensure!(
@@ -545,11 +545,11 @@ impl Scenario for CatalogPlanningResponsibility {
             ensure!(
                 row_count > 0,
                 "{} EXPLAIN returned no plan rows",
-                fixture.provider
+                fixture.connector
             );
             context.action(format!(
                 "{} non-SELECT EXPLAIN returned {row_count} plan rows",
-                fixture.provider
+                fixture.connector
             ));
         }
         let report = serde_json::json!({
@@ -559,7 +559,7 @@ impl Scenario for CatalogPlanningResponsibility {
             "iceberg_fixture_sha256": fixtures.iceberg.manifest_sha256,
             "paimon_fixture_sha256": fixtures.paimon.manifest_sha256,
             "native_topology": "1FE+3BE",
-            "covered": ["Iceberg SDK and FS held reads", "Paimon snapshot/LATEST metadata read held", "KILL QUERY while read held", "Iceberg held SDK statement deadline without KILL", "independent query before old read is released", "held deadline read fully forwarded after release", "both providers EXPLAIN", "independent CREATE EXTERNAL CATALOG"],
+            "covered": ["Iceberg SDK and FS held reads", "Paimon snapshot/LATEST metadata read held", "KILL QUERY while read held", "Iceberg held SDK statement deadline without KILL", "independent query before old read is released", "held deadline read fully forwarded after release", "both connectors EXPLAIN", "independent CREATE EXTERNAL CATALOG"],
             "uncovered": ["DML or maintenance owner in this scenario", "direct execution observation of ReadAccessSink late deposit", "file-layer DeadlineExceeded type (covered by separate FS and SDK unit tests)"],
         });
         fs::write(
@@ -641,15 +641,17 @@ impl Scenario for CatalogPlanningNoFeQuota {
             let count: Option<u64> = connection
                 .execute(format!("SELECT COUNT(*) FROM {table}"))
                 .and_then(unsigned_first)
-                .with_context(|| format!("read {} through admitted execution", fixture.provider))?;
+                .with_context(|| {
+                    format!("read {} through admitted execution", fixture.connector)
+                })?;
             ensure!(
                 count == Some(fixture.facts.row_count),
                 "{} row count differs from its published fixture",
-                fixture.provider
+                fixture.connector
             );
             context.action(format!(
                 "{} FE catalog/planning and BE admitted read returned {} rows from {} published files",
-                fixture.provider, fixture.facts.row_count, fixture.facts.data_file_count
+                fixture.connector, fixture.facts.row_count, fixture.facts.data_file_count
             ));
         }
         let baseline = resource_baseline(context)?;
@@ -727,7 +729,7 @@ impl Scenario for IcebergHeldReadCancellation {
             .with_heavy(PREPARED_DATASET)
             .with_environment(&PLANNING_INPUTS)
             .with_observation(ScenarioObservation::DuringExecution(
-                "held manifest and data reads and provider cancellation",
+                "held manifest and data reads and connector cancellation",
             ))
     }
 
@@ -772,7 +774,7 @@ impl Scenario for IcebergHeldReadCancellation {
             context.action(format!(
                 "hold real Iceberg {owner} GET/HEAD, cancel its query, then release the read"
             ));
-            run_held_provider_read(
+            run_held_connector_read(
                 context,
                 proxy,
                 &read_sql,
@@ -879,7 +881,7 @@ fn run_iceberg_held_deadline(
     let baseline = resource_baseline(context)?;
     let hold = proxy.hold_next_read_with_suffix(".avro")?;
     let query = sql.to_owned();
-    let mut query_actor = ProviderActor::spawn(
+    let mut query_actor = ConnectorActor::spawn(
         context,
         "iceberg-deadline-q1",
         move |connection, statements| {
@@ -923,7 +925,7 @@ fn run_iceberg_held_deadline(
         );
         context.action("Q1 returned a statement-timeout terminal and released admission while its SDK manifest read remained held");
         let query = followup_sql.to_owned();
-        followup_actor = Some(ProviderActor::spawn(
+        followup_actor = Some(ConnectorActor::spawn(
             context,
             "iceberg-deadline-q2",
             move |connection, statements| {
@@ -1021,13 +1023,13 @@ fn run_iceberg_held_deadline(
     finish_held_evidence(context, "iceberg-held-deadline", operation, cleanup)
 }
 
-fn run_held_provider_read(
+fn run_held_connector_read(
     context: &mut ScenarioContext,
     proxy: &DelayedS3Proxy,
     sql: &str,
     followup_sql: &str,
     followup_count: u64,
-    provider: &str,
+    connector: &str,
     owner: &str,
     suffix: Option<&str>,
     expect_independent_followup: bool,
@@ -1039,8 +1041,8 @@ fn run_held_provider_read(
         None => proxy.hold_next_read()?,
     };
     let query = sql.to_owned();
-    let label = format!("{provider}-{owner}");
-    let mut query_actor = ProviderActor::spawn(
+    let label = format!("{connector}-{owner}");
+    let mut query_actor = ConnectorActor::spawn(
         context,
         &format!("{label}-q1"),
         move |connection, statements| {
@@ -1054,22 +1056,22 @@ fn run_held_provider_read(
     // Keep the single moved result outside the fallible business closure.
     let mut early_result = None;
     let operation = (|| -> Result<()> {
-        query_actor.wait_started(context.remaining("receive held provider connection ID")?)?;
+        query_actor.wait_started(context.remaining("receive held connector connection ID")?)?;
         hold.wait_until_entered(
             context
-                .remaining("observe real held provider object read")?
+                .remaining("observe real held connector object read")?
                 .min(Duration::from_secs(30)),
         )?;
         entered = true;
         let held_snapshot = proxy.snapshot();
         let original_query = query_actor.current_query()?;
-        kill_actor = Some(ProviderActor::spawn(
+        kill_actor = Some(ConnectorActor::spawn(
             context,
             &format!("{label}-kill"),
             move |_control, _statements| {
                 original_query
                     .cancel()
-                    .context("cancel held provider query")
+                    .context("cancel held connector query")
             },
         )?);
         kill_actor
@@ -1077,27 +1079,27 @@ fn run_held_provider_read(
             .expect("control actor installed")
             .receive(
                 context
-                    .remaining("await held provider KILL QUERY")?
+                    .remaining("await held connector KILL QUERY")?
                     .min(Duration::from_secs(10)),
             )?;
         early_result = query_actor.try_result()?;
         if expect_independent_followup {
             let query = followup_sql.to_owned();
-            followup_actor = Some(ProviderActor::spawn(
+            followup_actor = Some(ConnectorActor::spawn(
                 context,
                 &format!("{label}-q2"),
                 move |connection, statements| {
                     statements
                         .run(connection, query)?
                         .and_then(unsigned_first)
-                        .context("independent query while provider read held")
+                        .context("independent query while connector read held")
                 },
             )?);
             let actor = followup_actor.as_mut().expect("follow-up actor installed");
-            actor.wait_started(context.remaining("await held provider follow-up connection")?)?;
+            actor.wait_started(context.remaining("await held connector follow-up connection")?)?;
             let observed = actor.receive(
                 context
-                    .remaining("await independent provider query")?
+                    .remaining("await independent connector query")?
                     .min(Duration::from_secs(10)),
             )?;
             ensure!(
@@ -1108,27 +1110,27 @@ fn run_held_provider_read(
         hold.release();
         hold.wait_until_cancelled_read_exited(
             context
-                .remaining("observe cancelled provider request exit")?
+                .remaining("observe cancelled connector request exit")?
                 .min(Duration::from_secs(30)),
         )?;
         let result = match early_result.take() {
             Some(result) => result,
-            None => query_actor.receive(context.remaining("await held provider query exit")?)?,
+            None => query_actor.receive(context.remaining("await held connector query exit")?)?,
         };
         let error = result
             .err()
-            .context("held provider query unexpectedly succeeded after cancellation")?;
+            .context("held connector query unexpectedly succeeded after cancellation")?;
         if !matches!(&error, StatementFailure::Trino(error) if error.error_code == 3 && error.error_name == "USER_CANCELED" && error.error_type == "USER_ERROR")
         {
             return Err(anyhow::Error::new(error).context(format!(
-                "{provider} {owner} query did not report cancellation after S3 release"
+                "{connector} {owner} query did not report cancellation after S3 release"
             )));
         }
         let after = proxy.snapshot();
         ensure!(
             after.gets + after.heads >= held_snapshot.gets + held_snapshot.heads
                 && after.upstream_errors == held_snapshot.upstream_errors,
-            "{provider} {owner} S3 proxy did not preserve the held read"
+            "{connector} {owner} S3 proxy did not preserve the held read"
         );
         Ok(())
     })();
@@ -1217,8 +1219,8 @@ fn finish_held_evidence(
         fs::write(
             context.scenario_root().join(format!("{label}-exit.json")),
             serde_json::to_vec_pretty(&serde_json::json!({
-                "operation_error":operation.as_ref().err().map(provider_failure_receipt),
-                "cleanup_errors":cleanup.iter().map(provider_failure_receipt).collect::<Vec<_>>(),
+                "operation_error":operation.as_ref().err().map(connector_failure_receipt),
+                "cleanup_errors":cleanup.iter().map(connector_failure_receipt).collect::<Vec<_>>(),
                 "actual_actor_joins_completed":true,
                 "causal_priority":"original operation first; post-cancel/Join results remain actual secondary objects",
             }))?,
@@ -1226,9 +1228,9 @@ fn finish_held_evidence(
         Ok(())
     })();
     if let Err(error) = evidence {
-        cleanup.push(error.context("persist original provider exit evidence"));
+        cleanup.push(error.context("persist original connector exit evidence"));
     }
-    finish_provider_operation(operation, cleanup)
+    finish_connector_operation(operation, cleanup)
 }
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
@@ -1239,7 +1241,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(IcebergHeldReadCancellation::new()),
         Box::new(CatalogPlanningNoFeQuota::new()),
         Box::new(CatalogPlanningResponsibility::new()),
-        Box::new(ProviderReadQueuedProgress {
+        Box::new(ConnectorReadQueuedProgress {
             setup: FunctionalPlanningSetup::new(1),
         }),
     ]
@@ -1262,12 +1264,12 @@ impl Scenario for CatalogPlanningSmoke {
             .with_heavy(PREPARED_DATASET)
             .with_environment(&PLANNING_INPUTS)
             .with_observation(ScenarioObservation::DuringExecution(
-                "complete rows through direct and proxied provider catalogs",
+                "complete rows through direct and proxied connector catalogs",
             ))
     }
 
     fn name(&self) -> &'static str {
-        "catalog-planning/direct-and-proxied-provider-rows"
+        "catalog-planning/direct-and-proxied-connector-rows"
     }
     fn is_explicit_stage(&self) -> bool {
         true
@@ -1288,21 +1290,21 @@ impl Scenario for CatalogPlanningSmoke {
             .setup
             .fixtures
             .lock()
-            .map_err(|_| anyhow::anyhow!("provider fixture lock poisoned"))?;
+            .map_err(|_| anyhow::anyhow!("connector fixture lock poisoned"))?;
         let fixtures = slot
             .as_ref()
-            .context("provider fixtures were not prepared")?;
+            .context("connector fixtures were not prepared")?;
         let baseline = resource_baseline(context)?;
         let mut connection =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         for fixture in [&fixtures.iceberg, &fixtures.paimon] {
             for slow in [false, true] {
-                verify_provider_rows(&mut connection, &fixture.table_name(slow), fixture)?;
+                verify_connector_rows(&mut connection, &fixture.table_name(slow), fixture)?;
             }
         }
         drop(connection);
-        await_coordinator_local_exit(context, "provider smoke")?;
-        await_resource_convergence(context, &baseline, "provider smoke")?;
+        await_coordinator_local_exit(context, "connector smoke")?;
+        await_resource_convergence(context, &baseline, "connector smoke")?;
         context.action("verified independent complete Iceberg and Paimon fixture rows through normal and proxy catalogs");
         Ok(())
     }
@@ -1313,20 +1315,20 @@ impl Scenario for CatalogPlanningSmoke {
 
 /// The producer inserts 32 consecutive IDs per commit and stores the commit
 /// ordinal as value. This formula is independent of either query result.
-fn verify_provider_rows(
+fn verify_connector_rows(
     connection: &mut SqlSession,
     table: &str,
     fixture: &CheckedFixture,
 ) -> Result<()> {
-    verify_provider_result(
+    verify_connector_result(
         connection.execute(format!("SELECT id, value FROM {table} ORDER BY id"))?,
         fixture,
     )
 }
-fn verify_provider_result(result: StatementResult, fixture: &CheckedFixture) -> Result<()> {
+fn verify_connector_result(result: StatementResult, fixture: &CheckedFixture) -> Result<()> {
     ensure!(
         fixture.facts.row_count.is_multiple_of(32),
-        "provider fixture does not match its 32-row input batches"
+        "connector fixture does not match its 32-row input batches"
     );
     let actual = unsigned_pairs(result)?;
     let expected = (0..fixture.facts.row_count)
@@ -1334,17 +1336,17 @@ fn verify_provider_result(result: StatementResult, fixture: &CheckedFixture) -> 
         .collect::<Vec<_>>();
     ensure!(
         actual == expected,
-        "{} provider rows differ from their independent fixture formula: {actual:?}",
-        fixture.provider
+        "{} connector rows differ from their independent fixture formula: {actual:?}",
+        fixture.connector
     );
     Ok(())
 }
 
-struct ProviderReadQueuedProgress {
+struct ConnectorReadQueuedProgress {
     setup: FunctionalPlanningSetup,
 }
 
-impl Scenario for ProviderReadQueuedProgress {
+impl Scenario for ConnectorReadQueuedProgress {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("catalog.planning")
     }
@@ -1357,12 +1359,12 @@ impl Scenario for ProviderReadQueuedProgress {
             .with_heavy(PREPARED_DATASET)
             .with_environment(&PLANNING_INPUTS)
             .with_observation(ScenarioObservation::DuringExecution(
-                "queued provider reads and eventual progress",
+                "queued connector reads and eventual progress",
             ))
     }
 
     fn name(&self) -> &'static str {
-        "catalog/provider-read-queued-progress"
+        "catalog/connector-read-queued-progress"
     }
     fn is_explicit_stage(&self) -> bool {
         true
@@ -1383,15 +1385,15 @@ impl Scenario for ProviderReadQueuedProgress {
             .setup
             .fixtures
             .lock()
-            .map_err(|_| anyhow::anyhow!("provider fixture lock poisoned"))?;
+            .map_err(|_| anyhow::anyhow!("connector fixture lock poisoned"))?;
         let fixtures = slot
             .as_ref()
-            .context("provider fixtures were not prepared")?;
+            .context("connector fixtures were not prepared")?;
         for (fixture, proxy) in [
             (&fixtures.iceberg, &fixtures.iceberg_slow),
             (&fixtures.paimon, &fixtures.paimon_slow),
         ] {
-            run_queued_provider(context, fixture, proxy)?;
+            run_queued_connector(context, fixture, proxy)?;
         }
         Ok(())
     }
@@ -1400,7 +1402,7 @@ impl Scenario for ProviderReadQueuedProgress {
     }
 }
 
-fn run_queued_provider(
+fn run_queued_connector(
     context: &mut ScenarioContext,
     fixture: &CheckedFixture,
     proxy: &DelayedS3Proxy,
@@ -1414,11 +1416,11 @@ fn run_queued_provider(
         for index in 0..2 {
             let facts = fixture.clone();
             let table = facts.table_name(index == 0);
-            actors.push(ProviderActor::spawn(
+            actors.push(ConnectorActor::spawn(
                 context,
-                &format!("{}-queued-{index}", fixture.provider),
+                &format!("{}-queued-{index}", fixture.connector),
                 move |connection, statements| {
-                    verify_provider_result(
+                    verify_connector_result(
                         statements.run(
                             connection,
                             format!("SELECT id, value FROM {table} ORDER BY id"),
@@ -1427,11 +1429,11 @@ fn run_queued_provider(
                     )
                 },
             )?);
-            actors[index].wait_started(context.remaining("await queued provider connection")?)?;
+            actors[index].wait_started(context.remaining("await queued connector connection")?)?;
             if index == 0 {
                 hold.wait_until_entered(
                     context
-                        .remaining("observe Q1 provider read hold")?
+                        .remaining("observe Q1 connector read hold")?
                         .min(Duration::from_secs(30)),
                 )?;
                 entered = true;
@@ -1439,7 +1441,7 @@ fn run_queued_provider(
         }
         let deadline = Instant::now()
             + context
-                .remaining("observe provider admission queue")?
+                .remaining("observe connector admission queue")?
                 .min(Duration::from_secs(30));
         loop {
             let state = coordinator_workload_state(context)?;
@@ -1453,7 +1455,7 @@ fn run_queued_provider(
                 fs::write(
                     context
                         .scenario_root()
-                        .join(format!("{}-queued-state.json", fixture.provider)),
+                        .join(format!("{}-queued-state.json", fixture.connector)),
                     serde_json::to_vec_pretty(&state)?,
                 )?;
                 break;
@@ -1461,14 +1463,14 @@ fn run_queued_provider(
             ensure!(
                 Instant::now() < deadline,
                 "{} Q1 hold did not establish admitted=1 and queued Q2: {state}",
-                fixture.provider
+                fixture.connector
             );
             for (index, actor) in actors.iter_mut().enumerate() {
                 match actor.try_result() {
                     Ok(Some(())) => {
                         completed[index] = true;
                         anyhow::bail!(
-                            "provider actor {index} completed before Q1 hold and Q2 queue"
+                            "connector actor {index} completed before Q1 hold and Q2 queue"
                         );
                     }
                     Ok(None) => {}
@@ -1481,13 +1483,13 @@ fn run_queued_provider(
             thread::sleep(Duration::from_millis(25));
         }
         context.action(format!(
-            "{} Q1 provider read held with admitted=1 and Q2 waiting",
-            fixture.provider
+            "{} Q1 connector read held with admitted=1 and Q2 waiting",
+            fixture.connector
         ));
         hold.release();
         hold.wait_until_forwarded(
             context
-                .remaining("forward held provider read")?
+                .remaining("forward held connector read")?
                 .min(Duration::from_secs(30)),
         )?;
         while completed.iter().any(|done| !done) {
@@ -1503,7 +1505,7 @@ fn run_queued_provider(
                     }
                 }
             }
-            context.remaining("await queued provider results")?;
+            context.remaining("await queued connector results")?;
             thread::sleep(Duration::from_millis(10));
         }
         Ok(())
@@ -1535,22 +1537,22 @@ fn run_queued_provider(
     collect_actor_cleanup(
         &mut cleanup,
         "FE exit",
-        await_coordinator_local_exit(context, "queued provider reads"),
+        await_coordinator_local_exit(context, "queued connector reads"),
     );
     collect_actor_cleanup(
         &mut cleanup,
         "BE exit",
-        await_resource_convergence(context, &baseline, "queued provider reads"),
+        await_resource_convergence(context, &baseline, "queued connector reads"),
     );
     finish_held_evidence(
         context,
-        &format!("{}-queued", fixture.provider),
+        &format!("{}-queued", fixture.connector),
         operation,
         cleanup,
     )?;
     context.action(format!(
         "{} queued actors each verified their independent full rows and owners exited",
-        fixture.provider
+        fixture.connector
     ));
     Ok(())
 }

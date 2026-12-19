@@ -42,7 +42,7 @@ use novarocks_control_runtime::{
 use novarocks_control_runtime_core::{identity::ReservationId, scope::WorkKind};
 use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_types::{
-    AbortParticipation, ParticipationState, TaskOperationId, operation::OperationResult,
+    AbortNodeExecution, NodeExecutionState, TaskOperationId, operation::OperationResult,
 };
 use novarocks_workload_control::WorkError;
 use std::{
@@ -56,7 +56,7 @@ use std::{
 use tokio::{runtime::Handle, task::JoinError, time::Instant};
 
 /// A one-operation projection of its actual reply. It keeps the Worker header
-/// and participation state without retaining a second canonical reply owner.
+/// and node execution state without retaining a second canonical reply owner.
 #[allow(
     dead_code,
     reason = "Failure convergence retains the original typed abort verdict with the attempt."
@@ -65,7 +65,7 @@ pub(crate) struct AbortReceipt {
     pub(crate) operation: TaskOperationId,
     pub(crate) dispatch: OperationDispatchResult,
     pub(crate) worker: Option<OperationResult<Infallible>>,
-    pub(crate) participation_state: Option<ParticipationState>,
+    pub(crate) node_execution_state: Option<NodeExecutionState>,
     pub(crate) governance: Option<WorkError>,
 }
 impl AbortReceipt {
@@ -74,8 +74,8 @@ impl AbortReceipt {
             operation: ack.operation_id(),
             dispatch: ack.dispatch_result(),
             worker: ack.worker_header(),
-            participation_state: match ack.payload() {
-                AckPayload::Participation(receipt) => Some(receipt.state()),
+            node_execution_state: match ack.payload() {
+                AckPayload::NodeExecution(receipt) => Some(receipt.state()),
                 _ => None,
             },
             governance: ack.governance_failure().cloned(),
@@ -141,7 +141,7 @@ impl std::fmt::Debug for SingleSendError {
 }
 
 pub(crate) struct FailureAbortAttempt {
-    pub(crate) request: AbortParticipation,
+    pub(crate) request: AbortNodeExecution,
     pub(crate) result: Result<SingleSendResult, SingleSendError>,
 }
 
@@ -184,12 +184,12 @@ impl BackendFailureCleanup {
 impl FailureCleanupPort for BackendFailureCleanup {
     fn abort_once(
         &mut self,
-        request: AbortParticipation,
+        request: AbortNodeExecution,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
             let result = if let Some(context) = self
                 .targets
-                .get(&request.participation().worker_process_id())
+                .get(&request.node_execution().worker_process_id())
             {
                 BackendAbortSender {
                     context,
@@ -230,14 +230,14 @@ struct BackendAbortSender<'a> {
     executor: &'a Handle,
 }
 impl BackendAbortSender<'_> {
-    async fn send(&self, request: AbortParticipation) -> Result<SingleSendResult, SingleSendError> {
+    async fn send(&self, request: AbortNodeExecution) -> Result<SingleSendResult, SingleSendError> {
         let ctx = self.context;
         let gates = ctx.scope.gates().map_err(SingleSendError::Runtime)?;
         if !ctx.registration.matches_scope(&ctx.scope) || !gates.failed {
             return Err(SingleSendError::WrongOwner);
         }
         let deadline = Instant::now() + request.envelope().max_wait().get();
-        let operation = OperationIntent::AbortParticipation(request);
+        let operation = OperationIntent::AbortNodeExecution(request);
         let key = SendKey {
             operation: request.envelope().operation_id(),
             generation: AttemptActionId::new(NonZeroU64::MIN),

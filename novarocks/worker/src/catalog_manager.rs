@@ -17,10 +17,10 @@
 
 //! Worker-owned catalog materialization and retention state.
 //!
-//! This module deliberately has no RPC, provider discovery, or query-lifecycle
+//! This module deliberately has no RPC, connector discovery, or query-lifecycle
 //! ownership.  Its caller supplies the immutable `CatalogProperties` frozen by
 //! the coordinator, and its only liveness input is the set of admitted query
-//! execution ids.  A later integration layer owns converting provider-specific
+//! execution ids.  A later integration layer owns converting connector-specific
 //! materialization failures into protocol responses.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,7 +35,7 @@ use novarocks_connector_api::connector::{
     ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogName, CatalogProperties, CatalogVersion, ConnectorName,
 };
 use novarocks_execution_types::QueryExecutionId;
 
@@ -44,7 +44,7 @@ pub use dev_memory::{DevMemoryCatalogDefinitions, DevMemoryCatalogSetError};
 
 /// Immutable role-local definitions used by both membership and Task admission.
 pub struct StaticCatalogDefinitions<T> {
-    by_name: BTreeMap<ConnectorInstanceId, (CatalogVersion, T)>,
+    by_name: BTreeMap<CatalogName, (CatalogVersion, T)>,
 }
 
 impl<T> StaticCatalogDefinitions<T> {
@@ -92,7 +92,7 @@ impl<T> StaticCatalogDefinitions<T> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StaticCatalogDefinitionError {
     UnavailableMode,
-    DuplicateName(ConnectorInstanceId),
+    DuplicateName(CatalogName),
     Missing(CatalogHandle),
     VersionMismatch {
         required: CatalogHandle,
@@ -138,7 +138,7 @@ impl std::error::Error for StaticCatalogDefinitionError {}
 /// in one local, bounded operation.
 #[derive(Clone)]
 pub struct ConnectorExecutionRoleBindingFactorySet {
-    factories: Arc<BTreeMap<ConnectorProviderId, Arc<dyn ConnectorExecutionRoleBindingFactory>>>,
+    factories: Arc<BTreeMap<ConnectorName, Arc<dyn ConnectorExecutionRoleBindingFactory>>>,
 }
 
 impl ConnectorExecutionRoleBindingFactorySet {
@@ -147,10 +147,10 @@ impl ConnectorExecutionRoleBindingFactorySet {
     ) -> Result<Self, CatalogManagerError> {
         let mut sealed = BTreeMap::new();
         for factory in factories {
-            let provider_id = factory.provider_id();
-            if sealed.insert(provider_id, factory).is_some() {
+            let connector_name = factory.connector_name();
+            if sealed.insert(connector_name, factory).is_some() {
                 return Err(CatalogManagerError::InvalidConfiguration(
-                    "duplicate connector execution role binding factory provider kind",
+                    "duplicate connector execution role binding factory connector kind",
                 ));
             }
         }
@@ -174,11 +174,11 @@ impl ConnectorExecutionRoleBindingFactorySet {
                     detail,
                 )
             })?;
-        let Some(factory) = self.factories.get(normalized.provider_id()) else {
+        let Some(factory) = self.factories.get(normalized.connector_name()) else {
             return Err(ConnectorMaterializationError::new(
                 ConnectorMaterializationErrorClass::InvalidDefinition,
                 ConnectorMaterializationRetryDisposition::UntilDefinitionChanges,
-                "connector execution role provider is not installed",
+                "connector execution role connector is not installed",
             ));
         };
         let binding = factory.bind(&normalized)?;
@@ -194,7 +194,7 @@ impl ConnectorExecutionRoleBindingFactorySet {
     }
 }
 
-/// A stable, provider-neutral failure returned by the materialization owner.
+/// A stable, connector-neutral failure returned by the materialization owner.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CatalogManagerError {
     InvalidConfiguration(&'static str),
@@ -313,11 +313,11 @@ impl CatalogPruneResult {
 pub struct CatalogManager<T> {
     state: Arc<Mutex<CatalogManagerState<T>>>,
     config: CatalogManagerConfig,
-    provider_changed: Arc<Condvar>,
+    connector_changed: Arc<Condvar>,
     static_catalogs: Option<Arc<StaticCatalogDefinitions<Arc<T>>>>,
 }
 
-/// A bounded, provider-neutral view of catalog leases held by admitted
+/// A bounded, connector-neutral view of catalog leases held by admitted
 /// queries. Retained warm runtimes are deliberately excluded: cache retention
 /// is not an execution authority.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -330,11 +330,11 @@ struct CatalogManagerState<T> {
     entries: BTreeMap<CatalogHandle, Arc<CatalogCell<T>>>,
     query_reachability: BTreeMap<QueryExecutionId, BTreeSet<CatalogHandle>>,
     next_registration_token: u64,
-    provider_binds: BTreeMap<ConnectorProviderId, ProviderBindState>,
+    connector_binds: BTreeMap<ConnectorName, ConnectorBindState>,
 }
 
 #[derive(Default)]
-struct ProviderBindState {
+struct ConnectorBindState {
     active: usize,
     last_started: Option<Instant>,
 }
@@ -462,9 +462,9 @@ impl<T> CatalogManager<T> {
                 "catalog manager must retain at least one suppressed failure",
             ));
         }
-        if config.failed_retention.is_zero() || config.provider_max_concurrent_binds == 0 {
+        if config.failed_retention.is_zero() || config.connector_max_concurrent_binds == 0 {
             return Err(CatalogManagerError::InvalidConfiguration(
-                "catalog manager suppression and provider bind limits must be positive",
+                "catalog manager suppression and connector bind limits must be positive",
             ));
         }
         Ok(Self {
@@ -472,10 +472,10 @@ impl<T> CatalogManager<T> {
                 entries: BTreeMap::new(),
                 query_reachability: BTreeMap::new(),
                 next_registration_token: 0,
-                provider_binds: BTreeMap::new(),
+                connector_binds: BTreeMap::new(),
             })),
             config,
-            provider_changed: Arc::new(Condvar::new()),
+            connector_changed: Arc::new(Condvar::new()),
             static_catalogs: None,
         })
     }
@@ -487,7 +487,7 @@ impl<T> CatalogManager<T> {
     }
 
     /// Admit a whole requested set against the installed inventory before
-    /// recording any leases. This path never constructs a provider runtime.
+    /// recording any leases. This path never constructs a connector runtime.
     pub fn acquire_static_catalogs(
         &self,
         query: QueryExecutionId,
@@ -516,7 +516,7 @@ impl<T> CatalogManager<T> {
     /// shared local runtime.  Pending installation and query reachability are
     /// intentionally separate: only a completed Ready binding acquires a
     /// query lease.  A suppressed failure therefore cannot become a decode
-    /// authority while it protects a provider from an Init storm.
+    /// authority while it protects a connector from an Init storm.
     pub fn ensure(
         &self,
         query: QueryExecutionId,
@@ -591,19 +591,19 @@ impl<T> CatalogManager<T> {
             return Ok(runtime);
         }
 
-        let provider = cell.properties.provider_id().clone();
-        let materialized = match self.acquire_provider_bind(provider.clone(), &active) {
+        let connector = cell.properties.connector_name().clone();
+        let materialized = match self.acquire_connector_bind(connector.clone(), &active) {
             Ok(()) => {
                 let result = if active() {
                     materialize(&cell.properties)
                 } else {
                     Err(cancelled_catalog_install_error())
                 };
-                self.release_provider_bind(provider);
+                self.release_connector_bind(connector);
                 result
             }
             // The cell is already visible to other queries. Complete it even
-            // when cancellation wins while waiting for the provider limiter,
+            // when cancellation wins while waiting for the connector limiter,
             // otherwise followers can wait forever on Materializing.
             Err(error) => Err(error),
         };
@@ -694,7 +694,7 @@ impl<T> CatalogManager<T> {
             Instant::now(),
         );
         // The original canonical nodes remain held by this call after map
-        // removal. Their provider destructors may run only outside the shared
+        // removal. Their connector destructors may run only outside the shared
         // metadata lock; no queue or replacement runtime is created here.
         drop(state);
         drop(retired);
@@ -820,9 +820,9 @@ impl<T> CatalogManager<T> {
         Ok(())
     }
 
-    fn acquire_provider_bind(
+    fn acquire_connector_bind(
         &self,
-        provider: ConnectorProviderId,
+        connector: ConnectorName,
         active: &impl Fn() -> bool,
     ) -> Result<(), CatalogManagerError> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -830,31 +830,31 @@ impl<T> CatalogManager<T> {
             if !active() {
                 return Err(cancelled_catalog_install_error());
             }
-            let provider_state = state.provider_binds.entry(provider.clone()).or_default();
-            let rate_ready = provider_state
+            let connector_state = state.connector_binds.entry(connector.clone()).or_default();
+            let rate_ready = connector_state
                 .last_started
-                .is_none_or(|last| last.elapsed() >= self.config.provider_min_bind_interval);
-            if provider_state.active < self.config.provider_max_concurrent_binds && rate_ready {
-                provider_state.active += 1;
-                provider_state.last_started = Some(Instant::now());
+                .is_none_or(|last| last.elapsed() >= self.config.connector_min_bind_interval);
+            if connector_state.active < self.config.connector_max_concurrent_binds && rate_ready {
+                connector_state.active += 1;
+                connector_state.last_started = Some(Instant::now());
                 return Ok(());
             }
             let (next, _) = self
-                .provider_changed
+                .connector_changed
                 .wait_timeout(state, Duration::from_millis(10))
                 .unwrap_or_else(|error| error.into_inner());
             state = next;
         }
     }
 
-    fn release_provider_bind(&self, provider: ConnectorProviderId) {
+    fn release_connector_bind(&self, connector: ConnectorName) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let provider_state = state
-            .provider_binds
-            .get_mut(&provider)
-            .expect("acquired provider bind state must exist");
-        provider_state.active = provider_state.active.saturating_sub(1);
-        self.provider_changed.notify_all();
+        let connector_state = state
+            .connector_binds
+            .get_mut(&connector)
+            .expect("acquired connector bind state must exist");
+        connector_state.active = connector_state.active.saturating_sub(1);
+        self.connector_changed.notify_all();
     }
 
     fn allocate_registration_token(&self) -> CatalogInstallStamp {
@@ -1021,7 +1021,7 @@ mod tests {
         ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
     };
     use novarocks_connector_types::{
-        CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+        CatalogHandle, CatalogName, CatalogProperties, CatalogVersion, ConnectorName,
     };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
@@ -1039,12 +1039,12 @@ mod tests {
 
     fn properties(version: u8) -> CatalogProperties {
         let handle = CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("catalog.analytics").expect("catalog id"),
+            CatalogName::try_from_canonical("catalog.analytics").expect("catalog id"),
             CatalogVersion::from_bytes([version; 32]),
         );
         CatalogProperties::new(
             handle,
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+            ConnectorName::parse("iceberg").expect("static connector name"),
             1,
             vec![],
             vec![],
@@ -1053,12 +1053,12 @@ mod tests {
     }
 
     struct UnsupportedFactory {
-        provider_id: ConnectorProviderId,
+        connector_name: ConnectorName,
     }
 
     impl ConnectorExecutionRoleBindingFactory for UnsupportedFactory {
-        fn provider_id(&self) -> ConnectorProviderId {
-            self.provider_id.clone()
+        fn connector_name(&self) -> ConnectorName {
+            self.connector_name.clone()
         }
 
         fn bind(
@@ -1074,7 +1074,7 @@ mod tests {
     fn static_catalog_definitions_manifest_and_lookup_use_the_same_exact_handles() {
         let handle = |name, byte| {
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical(name).unwrap(),
+                CatalogName::try_from_canonical(name).unwrap(),
                 CatalogVersion::from_bytes([byte; 32]),
             )
         };
@@ -1163,7 +1163,7 @@ mod tests {
         use std::error::Error;
         let connector = ConnectorError::new(
             ConnectorErrorKind::ResourceExhausted,
-            "a provider-owned rejection",
+            "a connector-owned rejection",
         );
         let fact = connector.failure_fact();
         let error = CatalogManagerError::from_materialization(ConnectorMaterializationError::from(
@@ -1190,7 +1190,7 @@ mod tests {
         );
         assert_eq!(host.failure_fact(), fact);
         assert_eq!(host.failure_fact().class(), FailureClass::Resource);
-        assert!(!host.detail().as_str().contains("provider-owned"));
+        assert!(!host.detail().as_str().contains("connector-owned"));
         let failure = host.into_failure();
         let catalog = failure
             .source()
@@ -1215,18 +1215,18 @@ mod tests {
     }
 
     #[test]
-    fn execution_role_factory_set_rejects_duplicate_provider_id_before_admission() {
+    fn execution_role_factory_set_rejects_duplicate_connector_name_before_admission() {
         assert!(matches!(
             ConnectorExecutionRoleBindingFactorySet::try_new([
                 Arc::new(UnsupportedFactory {
-                    provider_id: ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+                    connector_name: ConnectorName::parse("iceberg").expect("static connector name"),
                 }) as Arc<dyn ConnectorExecutionRoleBindingFactory>,
                 Arc::new(UnsupportedFactory {
-                    provider_id: ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+                    connector_name: ConnectorName::parse("iceberg").expect("static connector name"),
                 }) as Arc<dyn ConnectorExecutionRoleBindingFactory>,
             ]),
             Err(CatalogManagerError::InvalidConfiguration(
-                "duplicate connector execution role binding factory provider kind"
+                "duplicate connector execution role binding factory connector kind"
             ))
         ));
     }
@@ -1402,10 +1402,10 @@ mod tests {
     }
 
     #[test]
-    fn provider_limiter_serializes_many_exact_keys() {
+    fn connector_limiter_serializes_many_exact_keys() {
         let manager = Arc::new(
             CatalogManager::<usize>::try_new(CatalogManagerConfig {
-                provider_max_concurrent_binds: 1,
+                connector_max_concurrent_binds: 1,
                 ..CatalogManagerConfig::default()
             })
             .expect("valid manager"),
@@ -1434,10 +1434,10 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_provider_limiter_waiter_completes_cell_for_a_later_retry() {
+    fn cancelled_connector_limiter_waiter_completes_cell_for_a_later_retry() {
         let manager = Arc::new(
             CatalogManager::<usize>::try_new(CatalogManagerConfig {
-                provider_max_concurrent_binds: 1,
+                connector_max_concurrent_binds: 1,
                 transient_retry_cooldown: Duration::ZERO,
                 ..CatalogManagerConfig::default()
             })
@@ -1543,7 +1543,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_install_never_calls_provider_or_leases_pending_handle() {
+    fn cancelled_install_never_calls_connector_or_leases_pending_handle() {
         let manager = CatalogManager::<usize>::default();
         let calls = AtomicUsize::new(0);
         let catalog = properties(1);
@@ -1844,7 +1844,7 @@ mod tests {
         );
         observed_exit.unwrap();
         let snapshot = observed_while_drop_blocked.expect(
-            "another query's metadata access must progress while a provider destructor is stalled",
+            "another query's metadata access must progress while a connector destructor is stalled",
         );
         assert_eq!(snapshot.query_pins, usize::from(!prune));
     }

@@ -30,7 +30,7 @@ use crate::control_runtime::{
 };
 use novarocks_execution_types::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, CredentialUpdate, ParticipationCreationHeader,
+    CredentialEpoch, CredentialUpdate, NodeExecutionCreationHeader,
 };
 use std::sync::{
     Barrier,
@@ -114,7 +114,7 @@ fn fixture() -> Fixture {
         AdmissionStorage {
             loading: Default::default(),
             accepted: Default::default(),
-            participation: Default::default(),
+            node_execution: Default::default(),
         },
         ESTABLISH_REQUEST_STORAGE
             .checked_sub(CONTROL_REQUEST_STORAGE)
@@ -129,7 +129,7 @@ fn request(
     drop_gate: Option<Arc<Gate>>,
     panic_drop: bool,
 ) -> (
-    ParticipationCreationHeader,
+    NodeExecutionCreationHeader,
     Arc<AtomicUsize>,
     Arc<AtomicUsize>,
 ) {
@@ -146,9 +146,9 @@ fn request(
         }) as Arc<dyn CodecOwnedContent>
     };
     (
-        ParticipationCreationHeader::new(
+        NodeExecutionCreationHeader::new(
             operation(),
-            f.participation,
+            f.node_execution,
             content(getter_gate, drop_gate),
             content(None, None),
             content(None, None),
@@ -206,13 +206,13 @@ fn finish_rpc(
         _ => panic!("actual host projection returned"),
     };
     assert_eq!(projection.operation, operation());
-    assert_eq!(projection.participation, f.participation);
+    assert_eq!(projection.node_execution, f.node_execution);
     f.root
         .submit_request(
             input,
             ControlInput::CreationHeader {
                 request: projection.operation,
-                participation: projection.participation,
+                node_execution: projection.node_execution,
                 payload: projection.payload,
                 semantics: projection.semantics,
                 // Let the deadline elapse after the original getter returned its paid projection.
@@ -431,7 +431,7 @@ fn independent_raw_field_panics_never_unwind_through_another_field_or_return_rpc
 
 #[test]
 fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw_disposal() {
-    let participation_storage = StorageNeed {
+    let node_execution_storage = StorageNeed {
         captures: 1,
         work: 1,
         ..StorageNeed::default()
@@ -441,7 +441,7 @@ fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw
         .unwrap()
         .resources()
         .unwrap()
-        .checked_add(&participation_storage.resources().unwrap())
+        .checked_add(&node_execution_storage.resources().unwrap())
         .unwrap();
     let mut f = Fixture::with_control_storage(
         2,
@@ -449,7 +449,7 @@ fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw
         AdmissionStorage {
             loading: Default::default(),
             accepted: Default::default(),
-            participation: participation_storage.resources().unwrap(),
+            node_execution: node_execution_storage.resources().unwrap(),
         },
         additional,
     );
@@ -477,7 +477,7 @@ fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw
             input,
             ControlInput::CreationHeader {
                 request: projection.operation,
-                participation: projection.participation,
+                node_execution: projection.node_execution,
                 payload: projection.payload,
                 semantics: projection.semantics,
                 generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
@@ -494,7 +494,7 @@ fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw
         } => *reservation,
         _ => panic!("the exact header elected the actual materialize effect"),
     };
-    let (mut participation_work, participation_capacity) = f
+    let (mut node_execution_work, node_execution_capacity) = f
         .runtime
         .take_step_reservation(
             &materialize,
@@ -503,9 +503,9 @@ fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw
         .unwrap()
         .bind(WorkKind::Business)
         .unwrap();
-    participation_work.start().unwrap();
+    node_execution_work.start().unwrap();
     // The elected ticket can lend only this original R's raw captures. The
-    // admitted Participation holder above is still separate; borrowing the fields
+    // admitted NodeExecution holder above is still separate; borrowing the fields
     // does not acknowledge that holder's physical body or publish Active.
     let loan = f.root.take_materialization_source(&materialize).unwrap();
     assert!(matches!(
@@ -516,9 +516,12 @@ fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw
     let resume = Arc::new(Barrier::new(2));
     let borrowed_host = borrowed.clone();
     let resume_host = resume.clone();
-    let expected_participation = f.participation;
+    let expected_node_execution = f.node_execution;
     let host_call = thread::spawn(move || {
-        assert_eq!(loan.shared_facts().participation(), expected_participation);
+        assert_eq!(
+            loan.shared_facts().node_execution(),
+            expected_node_execution
+        );
         borrowed_host.wait();
         resume_host.wait();
         // A borrowed host panic returns the source loan on unwind. The
@@ -551,7 +554,7 @@ fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw
     drop(external);
     let retired = f.root.reap_ready_requests(8).unwrap();
     let fee = f.root.request_ready().registered() as u64;
-    let participation_still_owned = !participation_work.actual_exit_ready().unwrap();
+    let node_execution_still_owned = !node_execution_work.actual_exit_ready().unwrap();
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     resume.wait();
     assert!(host_call.join().unwrap());
@@ -560,15 +563,15 @@ fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw
     std::mem::forget((
         f,
         materialize,
-        participation_work,
-        participation_capacity,
+        node_execution_work,
+        node_execution_capacity,
         retained_wrong_disposal,
     ));
     assert!(is_timeout);
     assert!(refused_disposal);
     assert_eq!(retired, 0);
     assert_eq!(fee, 1);
-    assert!(participation_still_owned);
+    assert!(node_execution_still_owned);
     assert_eq!(getters.load(Ordering::SeqCst), 3);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
 }
@@ -597,7 +600,7 @@ fn a_started_getter_can_withdraw_only_after_its_raw_child_really_exits_and_witho
             input,
             ControlInput::CreationHeader {
                 request: projection.operation,
-                participation: projection.participation,
+                node_execution: projection.node_execution,
                 payload: projection.payload,
                 semantics: wrong,
                 generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
@@ -637,9 +640,9 @@ fn an_observed_getter_panic_reports_failure_then_retires_after_the_real_raw_exit
             panic_getter,
         }) as Arc<dyn CodecOwnedContent>
     };
-    let raw = ParticipationCreationHeader::new(
+    let raw = NodeExecutionCreationHeader::new(
         operation(),
-        f.participation,
+        f.node_execution,
         content(true),
         content(false),
         content(false),
@@ -708,7 +711,7 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
 
     // Two paid R positions, one Establish aggregate (3 Work / 2 reports /
     // 2 captures), and a second actual Root's original bootstrap vector.
-    // No ticket or Participation allocation is needed: both operations truly refuse.
+    // No ticket or NodeExecution allocation is needed: both operations truly refuse.
     let additional = ESTABLISH_REQUEST_STORAGE
         .checked_sub(CONTROL_REQUEST_STORAGE)
         .unwrap()
@@ -722,13 +725,13 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
         AdmissionStorage {
             loading: Default::default(),
             accepted: Default::default(),
-            participation: Default::default(),
+            node_execution: Default::default(),
         },
         additional,
     );
     let foreign_actor = ActorId::new(2).unwrap();
     let foreign_core = ControlCore::new(
-        f.participation.worker_process_id(),
+        f.node_execution.worker_process_id(),
         ControlConfig {
             info_max_age: std::time::Duration::from_secs(60),
         },
@@ -755,7 +758,7 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
             admission_storage: AdmissionStorage {
                 loading: Default::default(),
                 accepted: Default::default(),
-                participation: Default::default(),
+                node_execution: Default::default(),
             },
         },
     )
@@ -780,7 +783,7 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
             input,
             ControlInput::CreationHeader {
                 request: projection.operation,
-                participation: projection.participation,
+                node_execution: projection.node_execution,
                 payload: projection.payload,
                 semantics: projection.semantics,
                 generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
@@ -897,7 +900,7 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
 }
 
 #[test]
-fn two_physical_ingress_workers_keep_same_participation_rpcs_serial_and_progress_another_participation()
+fn two_physical_ingress_workers_keep_same_node_execution_rpcs_serial_and_progress_another_node_execution()
  {
     use crate::control_runtime::preparation::{HostFairnessGroup, QueuedPreparation};
     use std::sync::mpsc;
@@ -918,11 +921,11 @@ fn two_physical_ingress_workers_keep_same_participation_rpcs_serial_and_progress
         AdmissionStorage {
             loading: Default::default(),
             accepted: Default::default(),
-            participation: Default::default(),
+            node_execution: Default::default(),
         },
         additional,
     );
-    let original_participation = f.participation;
+    let original_node_execution = f.node_execution;
     let first_gate = Gate::new();
     let second_gate = Gate::new();
     let other_gate = Gate::new();
@@ -930,15 +933,15 @@ fn two_physical_ingress_workers_keep_same_participation_rpcs_serial_and_progress
         request(&f, Some(first_gate.clone()), None, false);
     let (second_raw, second_getters, second_drops) =
         request(&f, Some(second_gate.clone()), None, false);
-    let other_participation = ParticipationRef::new(
+    let other_node_execution = NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(17001, 17002), AttemptId::new(1).unwrap()).unwrap(),
-        original_participation.coordinator_process_id(),
-        original_participation.worker_process_id(),
+        original_node_execution.coordinator_process_id(),
+        original_node_execution.worker_process_id(),
     );
-    f.participation = other_participation;
+    f.node_execution = other_node_execution;
     let (other_raw, other_getters, other_drops) =
         request(&f, Some(other_gate.clone()), None, false);
-    f.participation = original_participation;
+    f.node_execution = original_node_execution;
 
     let (first_input, first_external) = admit(&mut f);
     let (second_input, second_external) = admit(&mut f);
@@ -964,14 +967,14 @@ fn two_physical_ingress_workers_keep_same_participation_rpcs_serial_and_progress
     let metadata_correct = keys[0] != keys[1]
         && keys[0] != keys[2]
         && keys[1] != keys[2]
-        && groups[0] == HostFairnessGroup::Participation(original_participation)
+        && groups[0] == HostFairnessGroup::NodeExecution(original_node_execution)
         && groups[1] == groups[0]
-        && groups[2] == HostFairnessGroup::Participation(other_participation);
+        && groups[2] == HostFairnessGroup::NodeExecution(other_node_execution);
 
     // Observe entry without blocking the test on a Barrier that the correct
     // implementation must not reach yet. Both observation threads are released
     // unconditionally, including when the old scope grouping occupies workers
-    // with the first two same-Participation bodies.
+    // with the first two same-NodeExecution bodies.
     let (release_second_tx, release_second_rx) = mpsc::channel();
     let second_observer = thread::spawn(move || {
         second_gate.entered.wait();
@@ -1007,7 +1010,7 @@ fn two_physical_ingress_workers_keep_same_participation_rpcs_serial_and_progress
         .unwrap_or_else(|_| panic!("paid second original getter"));
     queue
         .try_submit(other)
-        .unwrap_or_else(|_| panic!("paid other-participation getter"));
+        .unwrap_or_else(|_| panic!("paid other-node-execution getter"));
     let other_progressed = entered_other_rx
         .recv_timeout(Duration::from_secs(5))
         .is_ok();

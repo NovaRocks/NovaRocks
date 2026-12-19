@@ -176,7 +176,7 @@ fn memory_park_releases_worker_and_accepts_control_or_owner_wakeup() {
 }
 
 use crate::exec::pipeline::{
-    driver::{BEFORE_MEMORY_UNBIND, PipelineDriver},
+    driver::{BEFORE_MEMORY_UNBIND, Driver},
     driver_step::DriverStep,
     operator::OperatorLifecycle,
     operator_factory::OperatorFactory,
@@ -247,12 +247,12 @@ impl PressureTask {
         ))
     }
 
-    pub(super) fn driver(&self, id: i32, source: PostingSource) -> PipelineDriver {
-        PipelineDriver::new(
+    pub(super) fn driver(&self, id: i32, source: PostingSource) -> Driver {
+        Driver::new(
             id,
             vec![
                 Box::new(Source::new(source)),
-                crate::exec::operators::NoopSinkFactory::new().create(1, 0),
+                crate::exec::operators::NoopSinkOperatorFactory::new().create(1, 0),
             ],
             None,
             Vec::new(),

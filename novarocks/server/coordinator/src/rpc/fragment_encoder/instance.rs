@@ -68,7 +68,7 @@ pub(crate) fn encode_query_options(src: &QueryOptions) -> wire::QueryOptions {
         query_max_run_time_ms: src.query_max_run_time_ms,
         enable_profile: src.enable_profile,
         pipeline_dop: src.pipeline_dop.unwrap_or_default(),
-        node_query_memory_limit_bytes: src.node_query_memory_limit_bytes,
+        query_memory_limit_per_node_bytes: src.query_memory_limit_per_node_bytes,
         runtime_filter_scan_wait_time_ms: src.runtime_filter_scan_wait_time_ms,
         runtime_filter_wait_timeout_ms: src.runtime_filter_wait_timeout_ms,
 

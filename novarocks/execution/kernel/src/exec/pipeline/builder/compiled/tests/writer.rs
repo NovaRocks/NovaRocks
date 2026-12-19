@@ -16,7 +16,7 @@
 // under the License.
 
 //! Exercise compiled writer and finish bindings, pipeline preparation and
-//! the pages delivered to a recording provider through the actual Exchange.
+//! the pages delivered to a recording connector through the actual Exchange.
 
 mod inputs;
 mod router;
@@ -39,18 +39,18 @@ use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteExecution, root_write_result_schema, writer_output_schema,
 };
 use novarocks_connector_api::{
-    ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-    PureProviderProgramDefinition,
+    ConnectorWriteRecipeCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+    PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::{CatalogHandle, ConnectorErrorKind};
 use novarocks_connector_types::{
     ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError,
     ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-    ConnectorWriteRecipeDraft, PureProviderCompileError,
+    ConnectorWriteRecipeDraft, PureConnectorCompileError,
 };
 use novarocks_expression_types::RootScope;
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{
@@ -123,7 +123,7 @@ fn dop() -> PipelineDopDomain {
     }
 }
 
-/// The provider's own input fields: a NOT NULL `c1` and a nullable `c2`.
+/// The connector's own input fields: a NOT NULL `c1` and a nullable `c2`.
 fn target_fields() -> Vec<Field> {
     vec![
         Field::new("c1", DataType::Int64, false),
@@ -131,8 +131,8 @@ fn target_fields() -> Vec<Field> {
     ]
 }
 
-/// The recipe of the test provider's writer handle: its exact binding, a
-/// handle payload under that binding, and the provider's input fields.
+/// The recipe of the test connector's writer handle: its exact binding, a
+/// handle payload under that binding, and the connector's input fields.
 fn draft() -> ConnectorWriteRecipeDraft {
     draft_with_fields(target_fields())
 }
@@ -149,7 +149,7 @@ fn draft_with_storage(
     let binding = adapter().binding().clone();
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             ConnectorCodecCategory::WriteHandle,
         ),
@@ -164,7 +164,7 @@ fn draft_with_storage(
                 .enumerate()
                 .map(|(ordinal, field)| {
                     let execution = ty(field.data_type().clone(), field.is_nullable());
-                    // These are the fixed provider's independent value
+                    // These are the fixed connector's independent value
                     // declarations; the original source Field carries no
                     // semantic authority for the complete typed projection.
                     let binding = ConnectorWriteFieldBinding::try_new_typed(
@@ -580,21 +580,21 @@ impl ConnectorWriteRecipeCompiler for KeepDraft {
         &self,
         draft: &ConnectorWriteRecipeDraft,
         _: &dyn PureCompileControl,
-    ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<ConnectorError>> {
         Ok(draft.clone())
     }
 }
 
 fn compile(package: FragmentPackage, pipeline_dop: usize, root_sink: bool) -> Arc<LocalProgram> {
-    let provider = adapter().binding().descriptor().provider_id.clone();
-    let providers = PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+    let connector = adapter().binding().connector_name().clone();
+    let connectors = PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             false,
             true,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             None,
             Some(Arc::new(KeepDraft)
                 as Arc<
@@ -605,7 +605,7 @@ fn compile(package: FragmentPackage, pipeline_dop: usize, root_sink: bool) -> Ar
     )
     .unwrap();
     let validated =
-        validate_fragment_providers(Arc::new(package), &providers, &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::new(package), &connectors, &FixtureControl).unwrap();
     Arc::new(
         compile_fragment(
             validated,
@@ -625,7 +625,7 @@ fn compile(package: FragmentPackage, pipeline_dop: usize, root_sink: bool) -> Ar
     )
 }
 
-/// Records every page the provider writer accepts and stages one artifact
+/// Records every page the connector writer accepts and stages one artifact
 /// per writer.
 #[derive(Default)]
 struct Recorded {
@@ -653,7 +653,7 @@ impl ConnectorWriteExecution for RecordingExecution {
         assert_eq!(
             request.expected_schema.as_ref(),
             &Schema::new(self.expected_fields.clone()),
-            "the writer opens over the provider's exact input schema"
+            "the writer opens over the connector's exact input schema"
         );
         self.recorded.lock().unwrap().opened += 1;
         Ok(Box::new(RecordingWriter {
@@ -879,16 +879,16 @@ fn compiled_insert_values_writes_pages_and_publishes_the_root_relation() {
     else {
         panic!("the compiled root is a TableWriter");
     };
-    // The provider keeps its independently signed nullable target declaration.
-    let provider_fields = target_fields();
-    let provider_types = [ty(DataType::Int64, false), ty(DataType::Utf8, true)];
+    // The connector keeps its independently signed nullable target declaration.
+    let connector_fields = target_fields();
+    let connector_types = [ty(DataType::Int64, false), ty(DataType::Utf8, true)];
     let recipe = insert.writer.write_recipes().get(&writer).unwrap();
-    assert_eq!(recipe.draft().input().field_count(), provider_fields.len());
+    assert_eq!(recipe.draft().input().field_count(), connector_fields.len());
     for (ordinal, binding) in recipe.draft().input().fields_iter().enumerate() {
-        assert_eq!(binding.field(), &provider_fields[ordinal]);
-        assert_eq!(binding.execution_type(), Some(&provider_types[ordinal]));
+        assert_eq!(binding.field(), &connector_fields[ordinal]);
+        assert_eq!(binding.execution_type(), Some(&connector_types[ordinal]));
     }
-    // The independent projected values carry the complete signed Provider input.
+    // The independent projected values carry the complete signed Connector input.
     let projected_types = [ty(DataType::Int64, false), ty(DataType::Utf8, true)];
     let execution_schema = Schema::new(vec![
         Field::new("c1", DataType::Int64, false),

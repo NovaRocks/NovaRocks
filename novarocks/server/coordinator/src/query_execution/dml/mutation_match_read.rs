@@ -33,11 +33,11 @@ use crate::catalog_application::query_bindings::{
     QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
 };
 use crate::catalog_application::query_materializer::QueryLocalTableOverlay;
-use crate::catalog_application::resolver::TargetBackend;
+use crate::catalog_application::resolver::ResolvedTableTarget;
 
 /// Admit the ordinary row-level target through the statement's existing planning pin.
 pub(super) async fn load_row_mutation_target(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     planning_pin: ConnectorControlPlanningPin,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<
@@ -53,7 +53,7 @@ pub(super) async fn load_row_mutation_target(
         crate::connector::context_for_planning_pin_typed(&planning_pin, connector_context.clone())
             .map_err(project)?;
     let identity = novarocks_connector_types::ConnectorTableIdentity {
-        instance_id: planning_pin.binding().descriptor().instance_id.clone(),
+        catalog_name: planning_pin.binding().descriptor().catalog_name.clone(),
         namespace: target.namespace.as_str().into(),
         table: target.table.as_str().into(),
     };
@@ -68,7 +68,7 @@ pub(super) async fn load_row_mutation_target(
     )
     .await
     .map_err(project)?;
-    if metadata.identity != identity || metadata.table.owner() != &identity.instance_id {
+    if metadata.identity != identity || metadata.table.owner() != &identity.catalog_name {
         return Err(project(ConnectorError::new(
             novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
             "row mutation target differs from its original table observation",
@@ -81,7 +81,7 @@ pub(super) async fn load_row_mutation_target(
 /// Keep the signed target read under the same generation and original table
 /// observation. Only the generated target occurrence is assigned this overlay.
 pub(super) fn bind_mutation_match_read(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     target_factor: &mut ast::Relation,
     isolate_lookup: bool,
     preparation: &ConnectorRowMutationPreparation,
@@ -104,7 +104,7 @@ pub(super) fn bind_mutation_match_read(
 }
 
 pub(super) fn describe_mutation_match_read(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     target_factor: &mut ast::Relation,
     isolate_lookup: bool,
     preparation: &ConnectorRowMutationPreparation,
@@ -129,7 +129,7 @@ enum MutationMatchLookup {
 }
 
 fn mutation_match_overlay(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     target_factor: &mut ast::Relation,
     lookup: MutationMatchLookup,
     preparation: &ConnectorRowMutationPreparation,
@@ -141,19 +141,19 @@ fn mutation_match_overlay(
         MutationMatchLookup::Isolated => true,
         MutationMatchLookup::Description { isolate_lookup } => isolate_lookup,
     };
-    let instance = &planning_pin.binding().descriptor().instance_id;
+    let instance = &planning_pin.binding().descriptor().catalog_name;
     let source = original.source_read_facts().ok_or_else(|| {
-        "mutation match target lost its original provider access provenance".to_string()
+        "mutation match target lost its original connector access provenance".to_string()
     })?;
     if preparation.table() != &original.table
-        || &preparation.owner().instance_id != instance
+        || &preparation.owner().catalog_name != instance
         || preparation.owner().incarnation != planning_pin.binding().incarnation()
         || preparation.match_source().owner() != instance
-        || original.identity.instance_id != *instance
+        || original.identity.catalog_name != *instance
         || original.identity.namespace.as_ref() != target.namespace
         || original.identity.table.as_ref() != target.table
     {
-        return Err("mutation match target differs from its admitted provider observation".into());
+        return Err("mutation match target differs from its admitted connector observation".into());
     }
     source
         .validate_owner(preparation.owner())
@@ -193,7 +193,7 @@ fn mutation_match_overlay(
         )
         .map_err(|error| error.to_string())?;
     }
-    // The Provider's Current selector is relative to its signed match source.
+    // The Connector's Current selector is relative to its signed match source.
     // A named SQL ref would ask the catalog to resolve the ref a second time.
     target_table.query_period = None;
 

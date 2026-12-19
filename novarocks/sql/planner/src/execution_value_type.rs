@@ -18,7 +18,7 @@
 //! Explicit SQL declaration author for recursive execution value semantics.
 //!
 //! The declaration authors logical domains and named Struct children. Arrow
-//! contributes only exact layout parameters and child NULL contracts. Provider
+//! contributes only exact layout parameters and child NULL contracts. Connector
 //! annotations are neither a semantic source nor a fallback in this author.
 
 use std::fmt;

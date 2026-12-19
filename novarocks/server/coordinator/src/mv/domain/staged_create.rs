@@ -107,7 +107,7 @@ impl CurrentBindingCapture {
         self.capture.poll_closed(cx)
     }
 }
-/// One statement owns the original Provider admission and exact send.
+/// One statement owns the original Connector admission and exact send.
 pub(crate) struct AdmittedMvPublication {
     mutation: StatementMutation,
     admission: ConnectorDocumentManagementAdmission,
@@ -150,7 +150,7 @@ impl AdmittedMvPublication {
 
     /// Reobserve the same admitted target and D/L/P, plus the slot for a
     /// publication which changes configuration, through the original
-    /// asynchronous provider authors. The caller retains this publication and
+    /// asynchronous connector authors. The caller retains this publication and
     /// its original future.
     pub(crate) async fn recheck_current_dependencies_async(
         &self,
@@ -281,7 +281,7 @@ impl AdmittedMvPublication {
 
     /// Take responsibility for this publication's commit.
     ///
-    /// Called immediately before the provider call that commits, because that
+    /// Called immediately before the connector call that commits, because that
     /// is the moment after which nobody can say the effect did not happen.
     /// Until then a failed statement leaves the target untouched and still
     /// admitting; afterwards every path must reach an explicit terminal.
@@ -302,7 +302,7 @@ impl AdmittedMvPublication {
             .binding_document
     }
 
-    /// A managed repartition's provider preview supplies the exact opaque
+    /// A managed repartition's connector preview supplies the exact opaque
     /// partition identities L will bind after the same-session target commit.
     /// The prior L remains the entrance dependency until that commit settles.
     pub(crate) fn set_repartition_partitioning(
@@ -438,7 +438,7 @@ impl AdmittedMvPublication {
     ) -> Result<(), String> {
         use novarocks_connector_api::connector::{CommitConclusion, UnknownCommitIdentity};
         if self.admission.operation_id().to_bytes() != publication_id.to_bytes()
-            || self.managed_target.table().instance_id != original.descriptor().instance_id
+            || self.managed_target.table().catalog_name != original.descriptor().catalog_name
             || observation.as_ref().is_some_and(|observed| {
                 observed.publication_id != publication_id
                     || matches!(observed.conclusion, CommitConclusion::Committed(_))
@@ -565,7 +565,7 @@ impl AdmittedMvDataPublication {
     }
 
     /// Take responsibility for this publication's commit, immediately before
-    /// the provider call that performs it.
+    /// the connector call that performs it.
     pub(crate) fn mark_send_possible(
         &mut self,
         publication_id: LakePublicationId,
@@ -864,7 +864,7 @@ pub(crate) fn admit_mv_publication_in(
             .document
             .get()
             .expect("installed MV document admission");
-        // Foreign provider callback and all error projection are outside the
+        // Foreign connector callback and all error projection are outside the
         // receiving lock. On panic the original input, request and lease stay.
         let admission = document
             .documents

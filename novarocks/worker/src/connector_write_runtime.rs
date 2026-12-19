@@ -126,7 +126,7 @@ pub type ConnectorAppendHold = std::pin::Pin<
 pub trait ConnectorWriteObservationPort: Send + Sync {
     fn observe(&self, observation: ConnectorWriteObservation);
 
-    /// Selected-action hold only; Worker retains the provider operation and
+    /// Selected-action hold only; Worker retains the connector operation and
     /// its original cancellation owner. Action/role end merely releases it.
     #[cfg(novarocks_dev_controls)]
     fn hold_append(
@@ -139,8 +139,8 @@ pub trait ConnectorWriteObservationPort: Send + Sync {
 
 /// The Worker-owned decorator around one query-leased write capability.
 ///
-/// It forwards all provider authority unchanged.  The decorator observes facts
-/// only after each corresponding provider call settles, so an observer cannot
+/// It forwards all connector authority unchanged.  The decorator observes facts
+/// only after each corresponding connector call settles, so an observer cannot
 /// manufacture a writer, a row count, or a commit fragment.
 pub struct ObservedConnectorWriteExecution {
     inner: Arc<dyn ConnectorWriteExecution>,
@@ -264,8 +264,8 @@ impl ObservedConnectorBatchWriter {
         #[cfg(novarocks_dev_controls)]
         if let Some(release) = self.observation.hold_append(self.writer)? {
             use novarocks_connector_api::connector::ConnectorOperationControl;
-            // No provider append has started yet. Ending this artificial wait
-            // never drops an in-flight provider future or reborrows its writer.
+            // No connector append has started yet. Ending this artificial wait
+            // never drops an in-flight connector future or reborrows its writer.
             let mut release = std::pin::pin!(release);
             let released = loop {
                 let deadline = self.append_control.deadline();
@@ -412,54 +412,46 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use novarocks_connector_api::connector::write_stack::{
-        ProviderWriteRuntime, WriteRuntimeAdapter,
+        TypedConnectorWriteRuntime, WriteRuntimeAdapter,
     };
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use novarocks_connector_types::WriteTargetOrdinal;
-    use novarocks_connector_types::{
-        CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    };
+    use novarocks_connector_types::{CatalogName, CatalogVersion, ConnectorName};
     use novarocks_execution_types::{AttemptId, QueryId};
 
     use super::*;
 
     fn catalog_handle() -> CatalogHandle {
         CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("write_test").expect("canonical instance id"),
+            CatalogName::try_from_canonical("write_test").expect("canonical catalog name"),
             CatalogVersion::from_bytes([5; 32]),
         )
     }
 
     #[derive(Debug)]
     struct StubWriteRuntime {
-        descriptor: ConnectorInstanceDescriptor,
-        catalog_handle: CatalogHandle,
+        binding: novarocks_connector_types::ConnectorWriteBinding,
     }
 
     impl StubWriteRuntime {
         fn new() -> Self {
             let catalog_handle = catalog_handle();
             Self {
-                descriptor: ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").expect("provider id"),
-                    instance_id: catalog_handle.catalog_name().clone(),
-                },
-                catalog_handle,
+                binding: novarocks_connector_types::ConnectorWriteBinding::new(
+                    catalog_handle,
+                    ConnectorName::parse("iceberg").expect("connector name"),
+                ),
             }
         }
     }
 
-    impl ProviderWriteRuntime for StubWriteRuntime {
+    impl TypedConnectorWriteRuntime for StubWriteRuntime {
         type CommitSession = ();
         type WriterHandle = ();
         type CommitFragment = ();
 
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-            &self.descriptor
-        }
-
-        fn catalog_handle(&self) -> &CatalogHandle {
-            &self.catalog_handle
+        fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+            &self.binding
         }
     }
 

@@ -488,7 +488,7 @@ fn ready_retains_last_original_creator_without_retaining_initializer_or_observab
 fn relaxed_bitmap_read_after_original_join_tail_gate_precedes_thread_join() {
     use super::super::stage_completion::tests::participants;
     use super::super::stage_completion::{PublishResult, StageCompletion, TailStatus};
-    use crate::exec::operators::local_exchanger::LocalExchanger;
+    use crate::exec::operators::local_exchange::LocalExchange;
     let (owner, _) = fixture();
     let bitmap = funded_shared(
         owner.as_ref(),
@@ -496,7 +496,7 @@ fn relaxed_bitmap_read_after_original_join_tail_gate_precedes_thread_join() {
     )
     .unwrap();
     let installed = participants(2, 1, 1);
-    let handoff = LocalExchanger::new_handoff(installed.probes + installed.tails, 1, 4);
+    let handoff = LocalExchange::new_handoff(installed.probes + installed.tails, 1, 4);
     let completion = StageCompletion::new(
         installed,
         Some(installed.probes + installed.tails),

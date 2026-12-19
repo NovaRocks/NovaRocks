@@ -214,7 +214,7 @@ fn absorption_handles_calendar_precision_and_unicode_bound_direction() {
         (PrimitiveType::Timestamp, TemporalPrecision::MICROSECONDS),
         (PrimitiveType::TimestampNs, TemporalPrecision::NANOSECONDS),
     ] {
-        // The provider receives the wider transport declaration, then proves
+        // The connector receives the wider transport declaration, then proves
         // alignment against the actual storage lattice.
         let data_type = TemporalType::Timestamp(TemporalPrecision::PICOSECONDS);
         let at = |picos| ConnectorValue::Temporal {

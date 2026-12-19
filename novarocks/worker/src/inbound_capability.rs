@@ -24,7 +24,7 @@ use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::{
     ExchangeCloseDisposition, ExchangeDeliveryRequirement, ExchangeSource, ExchangeStreamClose,
-    ExchangeStreamIdentity, FragmentNodeId, ParticipationRef, TaskDescriptor, TaskIdentity,
+    ExchangeStreamIdentity, FragmentNodeId, NodeExecutionRef, TaskDescriptor, TaskIdentity,
 };
 
 use crate::{HostRejection, IngressRejection, authorize_inbound_frame};
@@ -45,7 +45,7 @@ enum InboundCapabilityFailure {
     ConflictingCloseFacts {
         task: TaskIdentity,
     },
-    ParticipationClosed {
+    NodeExecutionClosed {
         task: TaskIdentity,
     },
     KeyClosed {
@@ -70,9 +70,9 @@ impl std::fmt::Display for InboundCapabilityFailure {
                 f,
                 "task {task} normal-close facts conflict with its retained original record"
             ),
-            Self::ParticipationClosed { task } => write!(
+            Self::NodeExecutionClosed { task } => write!(
                 f,
-                "task {task} cannot install inbound capability after its participation closed"
+                "task {task} cannot install inbound capability after its node execution closed"
             ),
             Self::KeyClosed { task, key, .. } => write!(
                 f,
@@ -94,8 +94,8 @@ impl novarocks_execution_types::failure::FailureProjection for InboundCapability
             Self::InvalidCloseFacts { .. } | Self::ConflictingCloseFacts { .. } => {
                 FailureFact::new(FailureClass::Invariant, R::InboundCloseContract.reason())
             }
-            Self::ParticipationClosed { .. } => {
-                FailureFact::stop_observation(R::InboundParticipationClosed.reason())
+            Self::NodeExecutionClosed { .. } => {
+                FailureFact::stop_observation(R::InboundNodeExecutionClosed.reason())
             }
             Self::KeyClosed { task, holder, .. } => {
                 if task == holder {
@@ -646,12 +646,12 @@ impl TaskInboundCapabilities {
         self.state.lock().expect(CAPABILITY_LOCK).installed.len()
     }
 
-    pub fn retains_normal_close(&self, participation: ParticipationRef) -> bool {
+    pub fn retains_normal_close(&self, node_execution: NodeExecutionRef) -> bool {
         self.state
             .lock()
             .expect(CAPABILITY_LOCK)
             .normal_closed_executions
-            .contains(&participation.query_execution_id())
+            .contains(&node_execution.query_execution_id())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -666,7 +666,7 @@ impl TaskInboundCapabilities {
             .contains(&descriptor.identity().query_execution_id())
         {
             return Err(capability_rejection(
-                InboundCapabilityFailure::ParticipationClosed {
+                InboundCapabilityFailure::NodeExecutionClosed {
                     task: descriptor.identity(),
                 },
             ));
@@ -696,19 +696,19 @@ impl TaskInboundCapabilities {
     /// Normal closure fences new receiver installation, while an already
     /// installed exact stream keeps its DATA permission until actual retirement.
     /// Only abort revokes that existing data-plane permission.
-    pub fn close_participation(&self, participation: ParticipationRef) {
+    pub fn close_node_execution(&self, node_execution: NodeExecutionRef) {
         self.state
             .lock()
             .expect(CAPABILITY_LOCK)
             .closed_executions
-            .insert(participation.query_execution_id());
+            .insert(node_execution.query_execution_id());
     }
 
-    /// A positive fact from the original Participation abort owner. It fences every
+    /// A positive fact from the original NodeExecution abort owner. It fences every
     /// inbound route of this exact execution, including late installation.
     /// Absence, normal close and receiver destruction provide no such proof.
     /// This is admission revocation, never a decoder or request exit receipt.
-    pub fn participation_admission_aborted(&self, execution: QueryExecutionId) -> bool {
+    pub fn node_execution_admission_aborted(&self, execution: QueryExecutionId) -> bool {
         self.state
             .lock()
             .expect(CAPABILITY_LOCK)
@@ -716,9 +716,9 @@ impl TaskInboundCapabilities {
             .contains(&execution)
     }
 
-    pub fn abort_participation(&self, participation: ParticipationRef) {
+    pub fn abort_node_execution(&self, node_execution: NodeExecutionRef) {
         let mut state = self.state.lock().expect(CAPABILITY_LOCK);
-        let execution = participation.query_execution_id();
+        let execution = node_execution.query_execution_id();
         state.closed_executions.insert(execution);
         state.aborted_executions.insert(execution);
         state.normal_closed_executions.remove(&execution);
@@ -754,9 +754,9 @@ impl TaskInboundCapabilities {
     /// The original Context owner calls this only at its request horizon, or
     /// after process ingress has closed and every installed receiver exited.
     /// Hot execution retirement alone never forgets retained close facts.
-    pub fn forget_participation(&self, participation: ParticipationRef) {
+    pub fn forget_node_execution(&self, node_execution: NodeExecutionRef) {
         let mut state = self.state.lock().expect(CAPABILITY_LOCK);
-        let execution = participation.query_execution_id();
+        let execution = node_execution.query_execution_id();
         assert!(
             state
                 .installed
@@ -1023,7 +1023,7 @@ mod tests {
     use novarocks_cluster_types::UniqueId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{
-        ExchangeInbound, ExchangeSource, ExchangeTopology, FragmentNodeId, ParticipationRef,
+        ExchangeInbound, ExchangeSource, ExchangeTopology, FragmentNodeId, NodeExecutionRef,
         TaskDescriptor, TaskIdentity,
     };
 
@@ -1108,12 +1108,12 @@ mod tests {
             claim(&capabilities, second.task_key(), second_source, 0, 1),
             InboundFrameClaim::Authorized
         );
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             first.identity().query_execution_id(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             first.identity().worker_process_id(),
         );
-        capabilities.forget_participation(participation);
+        capabilities.forget_node_execution(node_execution);
         assert_eq!(capabilities.inbound_retention(), (0, 0));
         assert_eq!(
             claim(&capabilities, first.task_key(), source, 0, 1),
@@ -1177,7 +1177,7 @@ mod tests {
         assert_eq!(retained.close(), original);
         assert_eq!(owner.inbound_retention(), retention);
 
-        owner.forget_participation(ParticipationRef::new(
+        owner.forget_node_execution(NodeExecutionRef::new(
             first.identity().query_execution_id(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             first.identity().worker_process_id(),
@@ -1187,7 +1187,7 @@ mod tests {
     }
 
     #[test]
-    fn normal_close_metadata_grows_with_actual_records_until_each_participation_forgets() {
+    fn normal_close_metadata_grows_with_actual_records_until_each_node_execution_forgets() {
         let (first, first_source) = descriptor(102, UniqueId::new(101, 102));
         let (second, second_source) = descriptor(202, UniqueId::new(201, 202));
         let (third, _) = descriptor(302, UniqueId::new(301, 302));
@@ -1225,7 +1225,7 @@ mod tests {
         ));
         capabilities.remove(&third);
         assert_eq!(capabilities.inbound_retention(), both_retained);
-        capabilities.forget_participation(ParticipationRef::new(
+        capabilities.forget_node_execution(NodeExecutionRef::new(
             first.identity().query_execution_id(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             first.identity().worker_process_id(),
@@ -1247,7 +1247,7 @@ mod tests {
             claim(&capabilities, second.task_key(), second_source, 0, 1),
             InboundFrameClaim::NormallyClosed(_)
         ));
-        capabilities.forget_participation(ParticipationRef::new(
+        capabilities.forget_node_execution(NodeExecutionRef::new(
             second.identity().query_execution_id(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             second.identity().worker_process_id(),
@@ -1309,12 +1309,12 @@ mod tests {
         let kernel = UniqueId::new(8, 9);
         let (descriptor, source) = descriptor(401, kernel);
         capabilities.install(Arc::new(descriptor.clone())).unwrap();
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             descriptor.identity().query_execution_id(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             descriptor.identity().worker_process_id(),
         );
-        capabilities.close_participation(participation);
+        capabilities.close_node_execution(node_execution);
         assert_eq!(
             claim(&capabilities, kernel, source, 0, 1),
             InboundFrameClaim::Authorized,
@@ -1325,10 +1325,10 @@ mod tests {
             .expect("the same installed DATA admission remains valid");
         let later = TaskDescriptor::try_new(
             TaskIdentity::new(
-                participation.query_execution_id(),
+                node_execution.query_execution_id(),
                 descriptor.identity().stage_id(),
                 TaskId::new(2).unwrap(),
-                participation.worker_process_id(),
+                node_execution.worker_process_id(),
             ),
             UniqueId::new(10, 11),
             descriptor.pipeline_dop(),
@@ -1341,7 +1341,7 @@ mod tests {
             "the same normal closure still fences a new destination"
         );
         capabilities.close_normally(&descriptor, || {});
-        capabilities.abort_participation(participation);
+        capabilities.abort_node_execution(node_execution);
         assert_eq!(
             claim(&capabilities, kernel, source, 0, 1),
             InboundFrameClaim::FailureStopped { sender_count: 1 }
@@ -1355,7 +1355,7 @@ mod tests {
             let owner = TaskInboundCapabilities::new();
             let task = descriptor.identity();
             let key = descriptor.task_key();
-            let participation = ParticipationRef::new(
+            let node_execution = NodeExecutionRef::new(
                 task.query_execution_id(),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 task.worker_process_id(),
@@ -1375,7 +1375,7 @@ mod tests {
             assert_eq!(
                 owner.with_claimed_stream(stream, |_| {
                     if abort {
-                        owner.abort_participation(participation);
+                        owner.abort_node_execution(node_execution);
                     } else {
                         owner.stop_failed_task(&descriptor);
                     }
@@ -1416,7 +1416,7 @@ mod tests {
                 claim(&owner, key, source, 0, 2),
                 InboundFrameClaim::Refused(_)
             ));
-            owner.forget_participation(participation);
+            owner.forget_node_execution(node_execution);
             assert_eq!(owner.claim_stream(stream), Err(InboundFrameClaim::NotHeld));
             assert_eq!(owner.inbound_retention(), (0, 0));
         }

@@ -18,8 +18,8 @@
 //! The frozen writer recipes a compiled package carries.
 //!
 //! A package states each written target's writer as one frozen recipe draft:
-//! the exact write binding, the provider's handle payload and the input shape
-//! the provider signed. The write session that sealed the statement's targets
+//! the exact write binding, the connector's handle payload and the input shape
+//! the connector signed. The write session that sealed the statement's targets
 //! holds all three -- each target's plan and the handle encoder the plan's own
 //! handle came from -- so this joins the plan's written targets with that
 //! session and defaults nothing. A written target the session did not seal is
@@ -28,7 +28,7 @@
 //!
 //! What it authors is checked again by owners that do not trust it: the draft
 //! constructor law, the package validator (the payload is the plan's handle,
-//! field by field against the plan's target fields) and the provider's pure
+//! field by field against the plan's target fields) and the connector's pure
 //! compiler.
 
 use std::collections::BTreeMap;

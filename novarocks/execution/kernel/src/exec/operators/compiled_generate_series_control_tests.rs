@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Processor lifecycle probes, independent of compile/source transport tests.
+//! Operator lifecycle probes, independent of compile/source transport tests.
 use super::*;
 use crate::exec::chunk::ChunkSchema;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
@@ -60,7 +60,7 @@ impl KernelEvaluationControl for Control {
         panic!("integer series has no wait")
     }
 }
-fn instance(values: [i64; 3], control: Arc<Control>) -> (CompiledGenerateSeriesProcessor, Chunk) {
+fn instance(values: [i64; 3], control: Arc<Control>) -> (GenerateSeriesOperator, Chunk) {
     let input = Arc::new(Schema::new(
         (0..3)
             .map(|ordinal| Field::new(format!("original-{ordinal}"), DataType::Int64, false))
@@ -114,7 +114,7 @@ fn instance(values: [i64; 3], control: Arc<Control>) -> (CompiledGenerateSeriesP
         input_schema,
     )
     .unwrap();
-    let processor = CompiledGenerateSeriesProcessor {
+    let operator = GenerateSeriesOperator {
         name: "control-fixture".to_owned(),
         input,
         parameters: Arc::from([0, 1, 2]),
@@ -127,7 +127,7 @@ fn instance(values: [i64; 3], control: Arc<Control>) -> (CompiledGenerateSeriesP
         batch_rows: std::num::NonZeroU32::new(4096).unwrap(),
         failed: false,
     };
-    (processor, chunk)
+    (operator, chunk)
 }
 fn control(fail_at: Option<usize>, cause: KernelFailure) -> Arc<Control> {
     Arc::new(Control {
@@ -146,25 +146,25 @@ fn with_context<T>(state: &RuntimeState, action: impl FnOnce(&mut DriverStep<'_>
     ))
 }
 fn apply(
-    processor: &mut CompiledGenerateSeriesProcessor,
+    operator: &mut GenerateSeriesOperator,
     state: &RuntimeState,
     input: Chunk,
 ) -> ExecutionResult<StepResult> {
     with_context(state, |ctx| {
-        processor.apply(ctx, PreparedInput::for_test(input))
+        operator.apply(ctx, PreparedInput::for_test(input))
     })
 }
 fn drive(
-    processor: &mut CompiledGenerateSeriesProcessor,
+    operator: &mut GenerateSeriesOperator,
     state: &RuntimeState,
 ) -> ExecutionResult<StepResult> {
-    with_context(state, |ctx| processor.drive(ctx))
+    with_context(state, |ctx| operator.drive(ctx))
 }
 fn finish(
-    processor: &mut CompiledGenerateSeriesProcessor,
+    operator: &mut GenerateSeriesOperator,
     state: &RuntimeState,
 ) -> ExecutionResult<StepResult> {
-    with_context(state, |ctx| processor.finish(ctx))
+    with_context(state, |ctx| operator.finish(ctx))
 }
 #[test]
 fn compiled_generate_series_control_seven_causes_exact_prefix_no_tail_and_failed_latch() {
@@ -194,25 +194,25 @@ fn compiled_generate_series_control_seven_causes_exact_prefix_no_tail_and_failed
     ] {
         for at in 0..trace.len() {
             let injection = control(Some(at), cause.clone());
-            let (mut processor, chunk) = instance(values, Arc::clone(&injection));
+            let (mut operator, chunk) = instance(values, Arc::clone(&injection));
             let error = if at < bounds_checkpoints {
-                apply(&mut processor, &state, chunk.clone()).unwrap_err()
+                apply(&mut operator, &state, chunk.clone()).unwrap_err()
             } else {
-                apply(&mut processor, &state, chunk.clone()).unwrap();
-                drive(&mut processor, &state).unwrap_err()
+                apply(&mut operator, &state, chunk.clone()).unwrap();
+                drive(&mut operator, &state).unwrap_err()
             };
             assert_eq!(error.cause(), &ExecutionFailureCause::Kernel(cause.clone()));
             assert_eq!(*injection.trace.lock().unwrap(), trace[..=at]);
-            assert!(processor.cursor.is_none());
-            assert!(processor.failed);
+            assert!(operator.cursor.is_none());
+            assert!(operator.failed);
             let before = injection.trace.lock().unwrap().len();
             for result in [
-                apply(&mut processor, &state, chunk),
-                finish(&mut processor, &state),
+                apply(&mut operator, &state, chunk),
+                finish(&mut operator, &state),
             ] {
                 assert_failed_instance(result.unwrap_err());
             }
-            assert_failed_instance(drive(&mut processor, &state).unwrap_err());
+            assert_failed_instance(drive(&mut operator, &state).unwrap_err());
             assert_eq!(injection.trace.lock().unwrap().len(), before);
         }
     }
@@ -221,18 +221,18 @@ fn compiled_generate_series_control_seven_causes_exact_prefix_no_tail_and_failed
 fn compiled_generate_series_control_original_whole_data_has_no_late_footer_or_row_relabel() {
     let state = RuntimeState::default();
     let baseline = control(None, KernelFailure::Cancelled);
-    let (mut processor, chunk) = instance([1, 3, 0], Arc::clone(&baseline));
-    let original = apply(&mut processor, &state, chunk).unwrap_err();
+    let (mut operator, chunk) = instance([1, 3, 0], Arc::clone(&baseline));
+    let original = apply(&mut operator, &state, chunk).unwrap_err();
     assert_zero_step(&original);
     let trace = baseline.trace.lock().unwrap().clone();
     let next = control(Some(trace.len()), KernelFailure::DeadlineExceeded);
-    let (mut processor, chunk) = instance([1, 3, 0], Arc::clone(&next));
-    let next_error = apply(&mut processor, &state, chunk).unwrap_err();
+    let (mut operator, chunk) = instance([1, 3, 0], Arc::clone(&next));
+    let next_error = apply(&mut operator, &state, chunk).unwrap_err();
     assert_zero_step(&next_error);
     assert_eq!(next_error.failure_fact(), original.failure_fact());
     assert!(!next_error.same_occurrence(&original));
     assert_eq!(*next.trace.lock().unwrap(), trace);
-    assert_failed_instance(drive(&mut processor, &state).unwrap_err());
+    assert_failed_instance(drive(&mut operator, &state).unwrap_err());
     assert_eq!(*next.trace.lock().unwrap(), trace);
 }
 #[test]
@@ -244,20 +244,20 @@ fn compiled_generate_series_control_finishing_owes_exact_output_then_latches_fin
     let error = state.error_state();
     let control = control(None, KernelFailure::Cancelled);
     let (kernel, chunk) = instance([1, 9, 2], control);
-    let mut processor = Transform::hydrating(kernel);
+    let mut operator = Transform::hydrating(kernel);
     let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&error, &mut work, &mut value_conversions);
-    assert!(matches!(processor.initial_step(), NextStep::NeedInput));
+    assert!(matches!(operator.initial_step(), NextStep::NeedInput));
     assert!(matches!(
-        processor.try_push(&mut ctx, RawInput::for_test(chunk)),
+        operator.try_push(&mut ctx, RawInput::for_test(chunk)),
         InputResult::Accepted(Ok(_))
     ));
-    processor.finish(&mut ctx).unwrap();
-    let installed = processor.drive(&mut ctx).unwrap();
+    operator.finish(&mut ctx).unwrap();
+    let installed = operator.drive(&mut ctx).unwrap();
     assert!(installed.output.is_none());
     assert!(matches!(installed.next, NextStep::Runnable));
-    let result = processor.drive(&mut ctx).unwrap();
+    let result = operator.drive(&mut ctx).unwrap();
     assert!(matches!(result.next, NextStep::Finished));
     let out = result.output.expect("the bounds port's final output");
     assert_eq!(
@@ -273,7 +273,7 @@ fn compiled_generate_series_control_finishing_owes_exact_output_then_latches_fin
     assert!(!out.schema().field(0).is_nullable());
     assert_eq!(out.schema().field(0).name(), "public-series");
     assert!(matches!(result.next, NextStep::Finished));
-    let ended = processor.drive(&mut ctx).unwrap();
+    let ended = operator.drive(&mut ctx).unwrap();
     assert!(ended.output.is_none());
     assert!(matches!(ended.next, NextStep::Finished));
 }

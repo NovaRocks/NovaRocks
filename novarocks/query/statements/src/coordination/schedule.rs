@@ -28,7 +28,7 @@ use novarocks_coordination_types::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
 use novarocks_execution_types::{
-    CatalogManagementMode, ExchangeEdgeId, ParticipationRef, SafeDetail, TaskIdentity,
+    CatalogManagementMode, ExchangeEdgeId, NodeExecutionRef, SafeDetail, TaskIdentity,
     failure::FailureProjection,
 };
 use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
@@ -81,7 +81,7 @@ impl std::error::Error for AttemptScheduleError {}
 #[derive(Debug)]
 pub struct ScheduledTask {
     identity: TaskIdentity,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     instance_index: usize,
     scan_work: Box<[ScheduledScanWork]>,
 }
@@ -91,8 +91,8 @@ impl ScheduledTask {
         self.identity
     }
 
-    pub const fn participation(&self) -> ParticipationRef {
-        self.participation
+    pub const fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
 
     pub const fn instance_index(&self) -> usize {
@@ -257,7 +257,7 @@ pub struct AttemptSchedule {
     execution: QueryExecutionId,
     fragments: Box<[ScheduledFragment]>,
     edges: Box<[ScheduledEdge]>,
-    participations: Box<[ParticipationRef]>,
+    node_executions: Box<[NodeExecutionRef]>,
     root: TaskIdentity,
 }
 
@@ -274,8 +274,8 @@ impl AttemptSchedule {
         &self.edges
     }
 
-    pub fn participations(&self) -> &[ParticipationRef] {
-        &self.participations
+    pub fn node_executions(&self) -> &[NodeExecutionRef] {
+        &self.node_executions
     }
 
     pub const fn root(&self) -> TaskIdentity {
@@ -525,7 +525,7 @@ pub(crate) fn build_attempt_schedule_with_catalogs(
 
     let mut next_stage = 1_u32;
     let mut next_task = 1_u32;
-    let mut participations = BTreeSet::new();
+    let mut node_executions = BTreeSet::new();
     let mut scheduled = Vec::with_capacity(placements.len());
     for (fragment_id, placement) in placements {
         let stage_id = StageId::new(next_stage)
@@ -541,11 +541,11 @@ pub(crate) fn build_attempt_schedule_with_catalogs(
             next_task = next_task
                 .checked_add(1)
                 .ok_or_else(|| AttemptScheduleError::new("attempt task id space exhausted"))?;
-            let participation = ParticipationRef::new(execution, coordinator_process_id, backend);
-            participations.insert(participation);
+            let node_execution = NodeExecutionRef::new(execution, coordinator_process_id, backend);
+            node_executions.insert(node_execution);
             tasks.push(ScheduledTask {
                 identity: TaskIdentity::new(execution, stage_id, task_id, backend),
-                participation,
+                node_execution,
                 instance_index,
                 scan_work: Box::new([]),
             });
@@ -569,7 +569,7 @@ pub(crate) fn build_attempt_schedule_with_catalogs(
         execution,
         fragments: scheduled.into_boxed_slice(),
         edges: edges.into_boxed_slice(),
-        participations: participations
+        node_executions: node_executions
             .into_iter()
             .collect::<Vec<_>>()
             .into_boxed_slice(),
@@ -635,7 +635,7 @@ pub(crate) fn protocol_fixture_schedule(
         ));
     }
     let mut fragments = Vec::new();
-    let mut participations = BTreeSet::new();
+    let mut node_executions = BTreeSet::new();
     let mut next_task = 1_u32;
     for (stage_index, (&fragment_id, backends)) in placements.iter().enumerate() {
         let stage =
@@ -655,11 +655,11 @@ pub(crate) fn protocol_fixture_schedule(
             next_task = next_task.checked_add(1).ok_or_else(|| {
                 AttemptScheduleError::new("protocol fixture task space exhausted")
             })?;
-            let participation = ParticipationRef::new(execution, coordinator, backend);
-            participations.insert(participation);
+            let node_execution = NodeExecutionRef::new(execution, coordinator, backend);
+            node_executions.insert(node_execution);
             tasks.push(ScheduledTask {
                 identity: TaskIdentity::new(execution, stage, id, backend),
-                participation,
+                node_execution,
                 instance_index,
                 scan_work: Box::new([]),
             });
@@ -682,7 +682,7 @@ pub(crate) fn protocol_fixture_schedule(
         execution,
         fragments: fragments.into_boxed_slice(),
         edges: edges.into_boxed_slice(),
-        participations: participations
+        node_executions: node_executions
             .into_iter()
             .collect::<Vec<_>>()
             .into_boxed_slice(),
@@ -979,10 +979,10 @@ mod tests {
                 .len(),
             1
         );
-        assert_eq!(schedule.participations().len(), 3);
-        assert!(schedule.participations().iter().all(|participation| {
-            participation.query_execution_id() == execution
-                && participation.coordinator_process_id() == coordinator
+        assert_eq!(schedule.node_executions().len(), 3);
+        assert!(schedule.node_executions().iter().all(|node_execution| {
+            node_execution.query_execution_id() == execution
+                && node_execution.coordinator_process_id() == coordinator
         }));
 
         let edge = &schedule.edges()[0];
@@ -1058,7 +1058,7 @@ mod tests {
 
     #[test]
     fn ignoring_single_unit_hint_still_assigns_runtime_splits_to_every_task() {
-        // The provider still enumerates one unit. Choosing wider placement
+        // The connector still enumerates one unit. Choosing wider placement
         // changes only the number of receivers, not the assignment protocol.
         let mut inputs = scan_edge_inputs(BackendScanWork::RuntimeSplits {
             placement: RuntimeSplitPlacement::SingleUnit,
@@ -1155,7 +1155,7 @@ mod tests {
             .fragments
             .iter()
             .find_map(|fragment| fragment.scans.first().map(|scan| scan.scan))
-            .expect("the stream-edge fixture reads one provider");
+            .expect("the stream-edge fixture reads one connector");
         let execution = execution(1);
         let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let backends = backends(3);
@@ -1170,7 +1170,7 @@ mod tests {
                     TaskId::new((index + 1) as u32).unwrap(),
                     backend,
                 ),
-                participation: ParticipationRef::new(execution, coordinator, backend),
+                node_execution: NodeExecutionRef::new(execution, coordinator, backend),
                 instance_index: index,
                 scan_work: Box::new([]),
             })
@@ -1332,13 +1332,13 @@ mod tests {
                 .map(|edge| edge.edge_id().get())
                 .collect::<Vec<_>>()
         );
-        assert_eq!(first.participations(), second.participations());
+        assert_eq!(first.node_executions(), second.node_executions());
         forward.sort_unstable();
         assert_eq!(
-            first.participations(),
+            first.node_executions(),
             forward
                 .into_iter()
-                .map(|backend| ParticipationRef::new(execution, coordinator, backend))
+                .map(|backend| NodeExecutionRef::new(execution, coordinator, backend))
                 .collect::<Vec<_>>()
         );
     }
@@ -1397,9 +1397,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            schedule.participations().len(),
+            schedule.node_executions().len(),
             1,
-            "a placement preference cannot mint service-only participations"
+            "a placement preference cannot mint service-only node executions"
         );
         assert!(
             schedule

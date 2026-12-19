@@ -65,10 +65,10 @@ fn mk_scan_group(memo: &mut Memo, col_names: &[&str]) -> usize {
         .iter()
         .map(|name| (*name, DataType::Int32))
         .collect();
-    mk_typed_scan_group(memo, &columns)
+    mk_connector_scan_group(memo, &columns)
 }
 
-fn mk_typed_scan_group(memo: &mut Memo, columns: &[(&str, DataType)]) -> usize {
+fn mk_connector_scan_group(memo: &mut Memo, columns: &[(&str, DataType)]) -> usize {
     let output_columns: Vec<OutputColumn> = columns
         .iter()
         .map(|(name, data_type)| OutputColumn {
@@ -282,7 +282,7 @@ fn null_safe_join_pair_stays_hash_join_key() {
 #[test]
 fn mixed_integer_eq_pair_preserves_the_selected_conversion_for_distribution() {
     let mut memo = Memo::new();
-    let left_group = mk_typed_scan_group(&mut memo, &[("a_id", DataType::Int64)]);
+    let left_group = mk_connector_scan_group(&mut memo, &[("a_id", DataType::Int64)]);
     let right_group = mk_scan_group(&mut memo, &["b_id"]);
 
     let condition = bin(
@@ -352,8 +352,8 @@ fn structural_array_pair_has_no_hash_join_alternative() {
 fn assert_structural_array_pair_has_no_hash_join_alternative(comparison: BinOp) {
     let mut memo = Memo::new();
     let array_type = list_type(DataType::Int64);
-    let left_group = mk_typed_scan_group(&mut memo, &[("a_arr", array_type.clone())]);
-    let right_group = mk_typed_scan_group(&mut memo, &[("b_arr", array_type.clone())]);
+    let left_group = mk_connector_scan_group(&mut memo, &[("a_arr", array_type.clone())]);
+    let right_group = mk_connector_scan_group(&mut memo, &[("b_arr", array_type.clone())]);
     let condition = bin(
         col_typed("a_arr", array_type.clone()),
         comparison,
@@ -857,11 +857,11 @@ fn subquery_float_equality_keeps_the_original_safe_operand_requirement() {
     let control = crate::optimizer::test_optimizer_control();
     for checked in [false, true] {
         let mut memo = Memo::new();
-        let left = mk_typed_scan_group(
+        let left = mk_connector_scan_group(
             &mut memo,
             &[("a_id", DataType::Float64), ("a_name", DataType::Int32)],
         );
-        let right = mk_typed_scan_group(&mut memo, &[("b_id", DataType::Float64)]);
+        let right = mk_connector_scan_group(&mut memo, &[("b_id", DataType::Float64)]);
         let operand = if checked {
             TypedExpr {
                 kind: ExprKind::Cast {

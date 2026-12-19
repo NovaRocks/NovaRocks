@@ -32,7 +32,7 @@ use crate::rest_protocol::test_server::{
 use novarocks_connector_api::connector::{
     CatalogActivityPhase as P, CatalogActivityReader, CatalogScopeIdentity,
 };
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
+use novarocks_connector_types::{CatalogName, ConnectorName};
 
 #[derive(Clone, Copy, Debug)]
 enum Initializer {
@@ -144,8 +144,8 @@ async fn shared_initializer_case(kind: Initializer, abandon_survivor: bool) {
     // server's Drop attempts to join its connection thread.
     let _release_on_failure = ReleaseOnDrop(wire.clone());
     let root = CatalogActivity::new(CatalogScopeIdentity::new(
-        ConnectorProviderId::parse("iceberg").unwrap(),
-        ConnectorInstanceId::parse("initializer.actual").unwrap(),
+        ConnectorName::parse("iceberg").unwrap(),
+        CatalogName::parse("initializer.actual").unwrap(),
         uuid::Uuid::now_v7(),
     ));
     let properties = Arc::new(HashMap::from([("uri".to_owned(), server.url())]));

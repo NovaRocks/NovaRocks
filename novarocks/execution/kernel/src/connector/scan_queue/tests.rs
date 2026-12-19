@@ -24,8 +24,8 @@ use super::*;
 
 /// A neutral stand-in for one scheduled split.
 ///
-/// The wire type requires a present provider variant, so building it here
-/// would put a provider name into a file that must stay provider-free. The
+/// The wire type requires a present connector variant, so building it here
+/// would put a connector name into a file that must stay connector-free. The
 /// queue only ever sees [`ScheduledSplitFacts`], so exercising it through
 /// this view tests exactly the production code path.
 #[derive(Clone, Debug)]

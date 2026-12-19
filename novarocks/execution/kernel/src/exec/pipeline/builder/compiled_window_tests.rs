@@ -34,7 +34,7 @@ use novarocks_scalar_types::{WindowBound, WindowFrameUnits};
 use super::family_fixture::try_run;
 use super::window_fixture::{Arg, Call, Key, Shape, compile, installed_catalog, package};
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef};
-use crate::exec::operators::compiled_window::CompiledWindowProcessorFactory;
+use crate::exec::operators::compiled_window::WindowOperatorFactory;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 
@@ -590,7 +590,7 @@ fn unprepared_window_operator(
 ) -> Box<dyn crate::exec::pipeline::operator::Operator> {
     let (node, _) = analytic(program);
     let error = state.error_state();
-    let factory = CompiledWindowProcessorFactory::try_new_with_output_batch_rows(
+    let factory = WindowOperatorFactory::try_new_with_output_batch_rows(
         Arc::clone(program),
         node,
         Arc::clone(&error),
@@ -754,7 +754,7 @@ fn empty_input_emits_no_rows() {
 fn aggregate_over_without_a_window_kernel_is_refused_before_running() {
     use novarocks_functions::{FunctionKind, PureKernelAbi};
     use novarocks_local_compiler::{
-        FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
+        FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_connectors,
     };
 
     use super::family_fixture::{FixtureControl, constant_policy};
@@ -785,15 +785,16 @@ fn aggregate_over_without_a_window_kernel_is_refused_before_running() {
         order: vec![key(O, true, false)],
         calls: vec![Call::aggregate("any_value", &[Arg::Column(X)])],
     };
-    let providers = novarocks_connector_api::PureProviderProgramCatalog::<std::io::Error>::try_new(
-        &[],
-        vec![],
-        &FixtureControl,
-    )
-    .unwrap();
-    let validated = validate_fragment_providers(
+    let connectors =
+        novarocks_connector_api::PureConnectorProgramCatalog::<std::io::Error>::try_new(
+            &[],
+            vec![],
+            &FixtureControl,
+        )
+        .unwrap();
+    let validated = validate_fragment_connectors(
         package(&rows(), 3, &shape, &catalog, 1),
-        &providers,
+        &connectors,
         &FixtureControl,
     )
     .unwrap();

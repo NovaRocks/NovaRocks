@@ -16,7 +16,7 @@
 // under the License.
 
 //! Low-frequency directory decisions share the same step/guard
-//! handoff and scheduler as participations. There is no task-capacity mailbox hop.
+//! handoff and scheduler as node executions. There is no task-capacity mailbox hop.
 use super::input_id;
 use super::{RequestMetadata, WorkerAction};
 use crate::control_admission::{AdmissionStorage, ScopeAdmissionPort};
@@ -183,7 +183,7 @@ impl Actor for ControlActor {
         }
         assert!(
             reservations.len() <= 1,
-            "one control command can admit only its original participation materialization"
+            "one control command can admit only its original node execution materialization"
         );
         let mut next = 0u64;
         let projection = if changed {
@@ -249,7 +249,7 @@ impl Actor for ControlActor {
                 match &effect {
                     ControlEffect::RetireReservation(_)
                     | ControlEffect::RemoveHost { .. }
-                    | ControlEffect::AbortParticipation { .. } => EffectKind::Cleanup,
+                    | ControlEffect::AbortNodeExecution { .. } => EffectKind::Cleanup,
                     _ => EffectKind::Publication,
                 }
             };
@@ -309,7 +309,7 @@ impl Actor for ControlActor {
         input: InputEnvelope,
         step: &mut ActorStep<'_, WorkerAction>,
     ) {
-        <super::ParticipationActor as Actor>::owner_failed(scope, generation, input, step);
+        <super::NodeExecutionActor as Actor>::owner_failed(scope, generation, input, step);
     }
 }
 

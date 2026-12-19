@@ -62,7 +62,7 @@ pub trait ConsumerObservationPort: Send + Sync {
     fn convergence(
         &self,
         activation: AttemptActivationIdentity,
-        all_participations_closed: bool,
+        all_node_executions_closed: bool,
         remote_tracking_ended: bool,
         local_resources_exited: bool,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>>;
@@ -1430,7 +1430,7 @@ impl ConsumerExecutor {
                     }
                     ConsumerEffect::PublishConvergence {
                         activation,
-                        all_participations_closed,
+                        all_node_executions_closed,
                         remote_tracking_ended,
                         local_resources_exited,
                     } => {
@@ -1441,7 +1441,7 @@ impl ConsumerExecutor {
                             })?
                             .convergence(
                                 activation,
-                                all_participations_closed,
+                                all_node_executions_closed,
                                 remote_tracking_ended,
                                 local_resources_exited,
                             )

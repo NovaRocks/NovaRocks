@@ -49,25 +49,25 @@ INSERT INTO ${case_db}.ack_loss VALUES ROW(2, 20);
 INSERT INTO ${case_db}.ack_loss VALUES ROW(3, 30);
 
 -- query 5
--- @query_lifecycle_fault=participation-creation-header-ack-drop,1
+-- @query_lifecycle_fault=node-execution-creation-header-ack-drop,1
 -- @result_contains=1	10
 -- @result_contains=2	20
 -- @result_contains=3	30
--- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_APPLIED,3
--- @be_log_be_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_APPLIED,3
--- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_ACK_DROPPED,1
--- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_IDEMPOTENT,1
+-- @be_log_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_APPLIED,3
+-- @be_log_be_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_APPLIED,3
+-- @be_log_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_ACK_DROPPED,1
+-- @be_log_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_IDEMPOTENT,1
 SELECT id, payload
 FROM ${case_db}.ack_loss
 ORDER BY id;
 
 -- query 6
--- @query_lifecycle_fault=participation-creation-header-ack-drop,2
+-- @query_lifecycle_fault=node-execution-creation-header-ack-drop,2
 -- @result_contains=60
--- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_APPLIED,3
--- @be_log_be_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_APPLIED,3
--- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_ACK_DROPPED,1
--- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_IDEMPOTENT,1
+-- @be_log_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_APPLIED,3
+-- @be_log_be_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_APPLIED,3
+-- @be_log_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_ACK_DROPPED,1
+-- @be_log_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_IDEMPOTENT,1
 SELECT SUM(left_side.payload) AS total
 FROM ${case_db}.ack_loss left_side
 JOIN ${case_db}.ack_loss right_side

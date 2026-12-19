@@ -64,7 +64,7 @@ fn operator(
     tracker: Option<Arc<LayoutProbe>>,
 ) -> Box<dyn crate::exec::pipeline::operator::Operator> {
     let (node, _) = analytic(program);
-    let factory = CompiledWindowProcessorFactory::try_new(
+    let factory = WindowOperatorFactory::try_new(
         Arc::clone(program),
         node,
         Arc::new(RuntimeErrorState::default()),

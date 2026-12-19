@@ -75,10 +75,10 @@ async fn prepare_create_inner(
     input.context.original_operation_control().check_active()?;
     let target = input.statement.storage.target.clone();
     let lease = input.planning.clone();
-    if lease.binding().descriptor().instance_id.as_str() != target.catalog {
+    if lease.binding().descriptor().catalog_name.as_str() != target.catalog {
         return Err("CREATE reader planning pin does not match its original target".into());
     }
-    if lease.binding().descriptor().provider_id.as_str() != "iceberg" {
+    if lease.binding().descriptor().connector_name.as_str() != "iceberg" {
         return Err(
             "storage_engine='iceberg' requires current catalog to be an Iceberg catalog".into(),
         );
@@ -161,7 +161,7 @@ async fn prepare_create_inner(
         &input.current_database,
     );
     // Keep the original raw-clause admission before any analysis lookup.
-    crate::mv::domain::analysis::prepare_mv_select_for_catalog_provider(
+    crate::mv::domain::analysis::prepare_mv_select_for_catalog_connector(
         &canonical,
         input.current_catalog.as_deref(),
         &input.current_database,
@@ -320,7 +320,7 @@ impl NamedCreate {
         let namespace: Arc<str> = target.namespace.as_str().into();
         Self {
             view: ConnectorViewIdentity {
-                instance_id: planning.binding().descriptor().instance_id.clone(),
+                catalog_name: planning.binding().descriptor().catalog_name.clone(),
                 namespace: namespace.clone(),
                 view: target.table.as_str().into(),
             },
@@ -522,13 +522,13 @@ mod tests {
         let sql = "SELECT 1 AS id FROM ice.db.orders";
         let planning = ConnectorControlPlanningPin::new(
             Arc::new(novarocks_catalog::test_support::test_control_binding_for(
-                novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap(),
+                novarocks_connector_types::CatalogName::parse("ice").unwrap(),
                 8,
             )),
             || {},
         );
-        let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: planning.binding().descriptor().instance_id.clone(),
+        let owner = novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: planning.binding().descriptor().catalog_name.clone(),
             incarnation: planning.binding().incarnation(),
         };
         let statement = MvCreateStatement {

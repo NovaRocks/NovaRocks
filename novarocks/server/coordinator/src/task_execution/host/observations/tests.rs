@@ -72,7 +72,7 @@ fn actor() -> ActorId {
 }
 fn key() -> StreamKey {
     StreamKey {
-        participation: ParticipationRef::new(
+        node_execution: NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
@@ -185,7 +185,7 @@ impl Merge for TestReadProgress {
     fn merge(&mut self, newer: Self) {
         if let Some(newer) = newer.0 {
             if let Some(old) = self.0 {
-                assert_eq!(old.participation, newer.participation);
+                assert_eq!(old.node_execution, newer.node_execution);
                 if (newer.generation, newer.resume_revision) < (old.generation, old.resume_revision)
                 {
                     return;
@@ -536,7 +536,7 @@ impl ObservationSourcePool for Bank {
         // success and no bool/ref substituted for the publisher's obligation.
         let original = self.progress.lock().unwrap().as_ref().unwrap().clone();
         self.progress_debts.lock().unwrap().insert(StreamKey {
-            participation: progress.participation,
+            node_execution: progress.node_execution,
             generation: progress.generation,
         });
         let published = original
@@ -690,12 +690,12 @@ impl Fixture {
             .unwrap();
         let binding = RootControlBinding::for_registered_source(
             registration.clone(),
-            AttemptActivationIdentity::from_parts(1, key.participation.query_execution_id(), 1),
+            AttemptActivationIdentity::from_parts(1, key.node_execution.query_execution_id(), 1),
             TaskIdentity::new(
-                key.participation.query_execution_id(),
+                key.node_execution.query_execution_id(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                key.participation.worker_process_id(),
+                key.node_execution.worker_process_id(),
             ),
         )
         .unwrap();
@@ -1010,8 +1010,8 @@ fn ready_before_decode_is_incomplete_and_its_failure_keeps_the_original_control_
             original: novarocks_attempt::failure::HostFailureRef(NonZeroU64::new(1).unwrap()),
             kind: novarocks_attempt::failure::HostFailureKind::RpcTransport,
             class: novarocks_coordination_types::AttemptFailureClass::ContractViolation,
-            site: novarocks_attempt::failure::AttemptFailureSite::Participation(
-                f.key.participation,
+            site: novarocks_attempt::failure::AttemptFailureSite::NodeExecution(
+                f.key.node_execution,
             ),
         },
     };
@@ -1296,9 +1296,9 @@ fn one_wc_source_child_survives_generation_exit_until_original_jobs_and_frames_r
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
     let source =
-        SubscriptionSource::from_parent(f.key.participation, &scope, f.input.clone()).unwrap();
+        SubscriptionSource::from_parent(f.key.node_execution, &scope, f.input.clone()).unwrap();
     let request = |generation| SubscriptionRequest {
-        participation: f.key.participation,
+        node_execution: f.key.node_execution,
         generation: NonZeroU64::new(generation).unwrap(),
         resume: 0,
     };
@@ -1430,7 +1430,7 @@ fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts(
                 original: HostFailureRef(NonZeroU64::new(1).unwrap()),
                 kind: HostFailureKind::RpcTransport,
                 class: novarocks_coordination_types::AttemptFailureClass::ContractViolation,
-                site: AttemptFailureSite::Participation(key.participation),
+                site: AttemptFailureSite::NodeExecution(key.node_execution),
             },
         }
     }
@@ -1470,9 +1470,9 @@ fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts(
             .try_acquire(&scope, ResultWindowClass::Client)
             .unwrap();
         let source =
-            SubscriptionSource::from_parent(f.key.participation, &scope, f.input.clone()).unwrap();
+            SubscriptionSource::from_parent(f.key.node_execution, &scope, f.input.clone()).unwrap();
         let request = SubscriptionRequest {
-            participation: f.key.participation,
+            node_execution: f.key.node_execution,
             generation: NonZeroU64::new(2).unwrap(),
             resume: 0,
         };
@@ -1704,9 +1704,9 @@ fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts(
 fn two_streams_decode_out_of_order_but_fill_their_original_ready_order_before_control() {
     let f = Fixture::new(8, 4);
     let second = StreamKey {
-        participation: ParticipationRef::new(
-            f.key.participation.query_execution_id(),
-            f.key.participation.coordinator_process_id(),
+        node_execution: NodeExecutionRef::new(
+            f.key.node_execution.query_execution_id(),
+            f.key.node_execution.coordinator_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
         ),
         generation: f.key.generation,
@@ -1982,7 +1982,7 @@ fn failed_open_ready_keeps_original_fifo_position_before_reentrant_control() {
             original: HostFailureRef(NonZeroU64::new(1).unwrap()),
             kind: HostFailureKind::RpcTransport,
             class: novarocks_coordination_types::AttemptFailureClass::ContractViolation,
-            site: AttemptFailureSite::Participation(f.key.participation),
+            site: AttemptFailureSite::NodeExecution(f.key.node_execution),
         },
     };
     let mut credit = Some(f.bank.credit(false, Some(f.key)).unwrap());
@@ -2162,7 +2162,7 @@ fn live_controller(
         ids::IdSeed, input::SubscriptionPhaseSnapshot, observation::controller::*,
     };
     let mut controller =
-        CoveredSubscription::new(f.key.participation, IdSeed::new(10, 1), error_budget).unwrap();
+        CoveredSubscription::new(f.key.node_execution, IdSeed::new(10, 1), error_budget).unwrap();
     controller.activate();
     assert_eq!(
         controller
@@ -2174,7 +2174,7 @@ fn live_controller(
     );
     controller
         .observe_phase(SubscriptionPhaseSnapshot {
-            participation: f.key.participation,
+            node_execution: f.key.node_execution,
             generation: f.key.generation,
             opening_started_at: MonotonicInstant::ORIGIN,
             opened_at: Some(MonotonicInstant::ORIGIN),
@@ -2417,7 +2417,7 @@ enum OrderedRootControl {
 
 #[derive(Debug, Eq, PartialEq)]
 enum ProtocolObservation {
-    Batch(InputId, Vec<(ParticipationRef, u64)>),
+    Batch(InputId, Vec<(NodeExecutionRef, u64)>),
     FirstRootControlProcessing(InputId),
     SealResult(Result<(), Box<AttemptFailure>>),
     TerminalControlResult(Result<(), Box<AttemptFailure>>),
@@ -2567,7 +2567,7 @@ impl crate::control_runtime::actor::TestActor for ProtocolOrder {
                         }
                         _ => panic!("unexpected ordered fixture observation"),
                     };
-                    (frame.participation, sequence)
+                    (frame.node_execution, sequence)
                 })
                 .collect();
             trace
@@ -2732,14 +2732,14 @@ fn ordered_protocol_fixture(
         TaskId::new(root.task_id().get() + 1).unwrap(),
         backend,
     );
-    let sibling_participation = ParticipationRef::new(
+    let sibling_node_execution = NodeExecutionRef::new(
         root.query_execution_id(),
-        root_task.participation.coordinator_process_id(),
+        root_task.node_execution.coordinator_process_id(),
         backend,
     );
     let mut sibling_task = root_task.clone();
     sibling_task.identity = sibling;
-    sibling_task.participation = sibling_participation;
+    sibling_task.node_execution = sibling_node_execution;
     sibling_task.creation.resource = PayloadRef(NonZeroU64::new(3).unwrap());
     start
         .plan
@@ -2751,9 +2751,9 @@ fn ordered_protocol_fixture(
         .graph
         .stages
         .insert(sibling.stage_id(), Box::new([sibling]));
-    let mut material = start.plan.headers[&root_task.participation];
+    let mut material = start.plan.headers[&root_task.node_execution];
     material.material = PayloadRef(NonZeroU64::new(4).unwrap());
-    start.plan.headers.insert(sibling_participation, material);
+    start.plan.headers.insert(sibling_node_execution, material);
     start.sources = sources;
 
     let activation = start.activation.identity;
@@ -2763,10 +2763,10 @@ fn ordered_protocol_fixture(
         sources,
         MonotonicInstant::ORIGIN,
     );
-    let streams = [root_task.participation, sibling_participation].map(|participation| {
-        let generation = actual[&participation];
+    let streams = [root_task.node_execution, sibling_node_execution].map(|node_execution| {
+        let generation = actual[&node_execution];
         StreamKey {
-            participation,
+            node_execution,
             generation,
         }
     });
@@ -2963,7 +2963,7 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
         .sources
     });
     let mailbox = sources.map_or([3; 4], |sources| sources.mailbox);
-    // The actual two-participation geometry owns two read-progress roles,
+    // The actual two-node-execution geometry owns two read-progress roles,
     // and membership.
     assert_eq!(mailbox[InputClass::Ordinary.index()], 3);
     let config = ActorConfig {
@@ -2990,13 +2990,13 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
         )
     } else {
         let key = key();
-        let query = key.participation.query_execution_id();
+        let query = key.node_execution.query_execution_id();
         let activation = AttemptActivationIdentity::from_parts(1, query, 1);
         let root = TaskIdentity::new(
             query,
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            key.participation.worker_process_id(),
+            key.node_execution.worker_process_id(),
         );
         (
             CoordinatorActor::Test(Box::new(Core(seen.clone()))),
@@ -3084,7 +3084,7 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
         .map(|key| {
             ReadProgressInput::new(
                 &registration,
-                key.participation,
+                key.node_execution,
                 standing(subscription_source, InputClass::Ordinary),
             )
         })
@@ -3106,7 +3106,7 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
         let members = streams
             .zip(endpoints.iter().cloned())
             .map(|(key, endpoint)| FrozenMember {
-                participation: key.participation,
+                node_execution: key.node_execution,
                 endpoint,
                 observation: None,
             })
@@ -3331,7 +3331,7 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
         for (role, key) in progress_roles.iter().zip([key, other]) {
             progress_receipts.push(
                 role.publish(ReadProgressSnapshot {
-                    participation: key.participation,
+                    node_execution: key.node_execution,
                     generation: key.generation,
                     resumed_at: MonotonicInstant::ORIGIN,
                     resume_revision: NonZeroU64::MIN,
@@ -3339,11 +3339,11 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
                 .unwrap(),
             );
         }
-        let target = key.participation.worker_process_id();
+        let target = key.node_execution.worker_process_id();
         let [root_endpoint, sibling_endpoint] = endpoints;
         let membership_processes = CurrentProcesses([
             (target, root_endpoint),
-            (other.participation.worker_process_id(), sibling_endpoint),
+            (other.node_execution.worker_process_id(), sibling_endpoint),
         ]);
         membership_registry.publish_for_test(1, &membership_processes);
         let ordinary_inventory = || {
@@ -3459,7 +3459,7 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
         };
         assert_eq!(
             first.as_slice(),
-            [(key.participation, u64::from(!root_finishes_before_control))]
+            [(key.node_execution, u64::from(!root_finishes_before_control))]
         );
         assert_eq!(batch.len(), 257);
         assert!(
@@ -3470,14 +3470,14 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
         );
         assert_eq!(
             batch[..2],
-            [(key.participation, 2), (other.participation, 3)]
+            [(key.node_execution, 2), (other.node_execution, 3)]
         );
         assert_eq!(
             &batch[256..],
             [if failure_before_control {
-                (other.participation, 0)
+                (other.node_execution, 0)
             } else {
-                (key.participation, 258)
+                (key.node_execution, 258)
             }]
         );
         match scenario {
@@ -3563,9 +3563,9 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
                 assert_eq!(
                     suffix.as_slice(),
                     [if failure_first {
-                        (key.participation, 259)
+                        (key.node_execution, 259)
                     } else {
-                        (other.participation, 0)
+                        (other.node_execution, 0)
                     }]
                 );
                 let failure_input = if failure_first {
@@ -3733,7 +3733,7 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
     let publish_resume = |revision| {
         read_progress
             .publish(ReadProgressSnapshot {
-                participation: key.participation,
+                node_execution: key.node_execution,
                 generation: key.generation,
                 resumed_at: MonotonicInstant::from_origin(Duration::from_millis(revision)),
                 resume_revision: NonZeroU64::new(revision).unwrap(),

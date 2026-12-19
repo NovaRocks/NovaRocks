@@ -139,7 +139,7 @@ impl ConnectorWriteSession {
             || production_error("write registration lost the original writer facts"),
         )?)));
         // Serialize with terminal decisions, but release the production lock
-        // before invoking the Provider. A panic leaves the original attempt
+        // before invoking the Connector. A panic leaves the original attempt
         // unconfirmed so that cleanup cannot infer an empty inventory.
         let terminal = self.receiving_terminal_guard()?;
         {
@@ -170,7 +170,7 @@ impl ConnectorWriteSession {
         })) {
             Ok(result) => result,
             Err(panic) => {
-                // A panic cannot attest that the provider refused this
+                // A panic cannot attest that the connector refused this
                 // registration. Keep the original and leave the FE
                 // terminal guard usable by its actual failure owner.
                 drop(terminal);
@@ -218,7 +218,7 @@ impl ConnectorWriteSession {
         }
     }
 }
-/// Shared with the Provider for membership checks before receiving End.
+/// Shared with the Connector for membership checks before receiving End.
 struct WriterCreationProof(Arc<[u8]>);
 
 impl ConnectorWriteProductionProof for WriterCreationProof {

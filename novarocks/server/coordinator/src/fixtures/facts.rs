@@ -18,8 +18,7 @@
 //! Passive diagnostic samples shared by coordinator tests.
 //! No runtime, round, transport, authorization or exit evidence is constructed.
 
-/// One available runtime-filter contribution, shaped as a backend's release
-/// acknowledgement carries it.
+/// One available runtime-filter contribution from GetFinalNodeExecutionInfo.
 pub(crate) fn fixture_runtime_filter_contribution()
 -> novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry {
     use novarocks_proto::novarocks as wire;

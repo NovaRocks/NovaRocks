@@ -1474,24 +1474,24 @@ fn worker_exit_reports_reach_only_the_original_live_task() {
 }
 
 /// The bootstrap port predates the actual Accepted projection. The fallback
-/// must wake the Participation without submitting a forbidden Task summary.
+/// must wake the NodeExecution without submitting a forbidden Task summary.
 #[test]
 fn loading_exit_failure_does_not_send_an_unaccepted_task_summary() {
     struct Notice {
         task: AtomicUsize,
-        participation: AtomicUsize,
+        node_execution: AtomicUsize,
     }
     impl TaskPendingNotice for Notice {
         fn pending(&self) {
             self.task.fetch_add(1, Ordering::Release);
         }
-        fn participation_failed(&self) {
-            self.participation.fetch_add(1, Ordering::Release);
+        fn node_execution_failed(&self) {
+            self.node_execution.fetch_add(1, Ordering::Release);
         }
     }
     let notice = Arc::new(Notice {
         task: AtomicUsize::new(0),
-        participation: AtomicUsize::new(0),
+        node_execution: AtomicUsize::new(0),
     });
     let f = fixture_with_health(
         Some(notice.clone()),
@@ -1503,7 +1503,7 @@ fn loading_exit_failure_does_not_send_an_unaccepted_task_summary() {
         .report_unresolved(cause.failure_fact(), TaskFailurePhase::Preparation);
     f.port.observe_execution_exit_failure();
     assert_eq!(notice.task.load(Ordering::Acquire), 1);
-    assert_eq!(notice.participation.load(Ordering::Acquire), 1);
+    assert_eq!(notice.node_execution.load(Ordering::Acquire), 1);
     assert_eq!(f.port.ingress().retained_sources(), 0);
     assert!(f.port.ingress().try_take_open_summary().unwrap().is_none());
     f.finish();

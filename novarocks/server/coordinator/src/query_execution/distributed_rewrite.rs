@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral orchestration state for distributed table rewrites.
+//! Connector-neutral orchestration state for distributed table rewrites.
 //!
-//! The provider freezes its groups before this module is entered.  Core turns
+//! The connector freezes its groups before this module is entered.  Core turns
 //! those opaque group plans into one write session whose logical targets stand
 //! one-to-one with them, keeps the exact composite lease alive, and commits the
 //! union of every group's prepared write set once.  It intentionally knows
-//! neither files, manifests, nor provider report formats.
+//! neither files, manifests, nor connector report formats.
 
 use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
@@ -58,7 +58,7 @@ pub(crate) fn admit_pinned_rewrite_scan_binding(
 
 /// Build the minimal physical source for one pinned rewrite cohort read.
 /// Preparation freezes the relation restricted to exactly the files the
-/// provider pinned for this cohort; no normal table lookup may run.
+/// connector pinned for this cohort; no normal table lookup may run.
 pub(crate) fn pinned_rewrite_scan_physical_plan(
     input_schema: &novarocks_connector_types::ConnectorReadExecutionSchema,
     binding: SqlTableBindingId,
@@ -70,16 +70,16 @@ pub(crate) fn pinned_rewrite_scan_physical_plan(
     )
 }
 
-/// State what one rewrite cohort's scan needs from the provider it reads.
+/// State what one rewrite cohort's scan needs from the connector it reads.
 ///
 /// The relation is the query-local synthetic name the cohort is planned
 /// through, because that is what the plan's scan says; which cohort it names
 /// is admitted beside the binding, and only the freeze puts the two together.
-pub(crate) fn rewrite_cohort_provider_read_need(
+pub(crate) fn rewrite_cohort_connector_read_need(
     binding: SqlTableBindingId,
     input_schema: &novarocks_connector_types::ConnectorReadExecutionSchema,
     cohort: &crate::catalog_application::query_bindings::QueryFrozenCohortRead,
-) -> Result<novarocks_sql::compiler::ProviderReadNeed, String> {
+) -> Result<novarocks_sql::compiler::ConnectorReadNeed, String> {
     use crate::catalog_application::query_bindings::QueryFrozenCohortRead;
 
     let identity = frozen_rewrite_identity();
@@ -90,10 +90,10 @@ pub(crate) fn rewrite_cohort_provider_read_need(
     );
     let relation = match cohort {
         QueryFrozenCohortRead::PinnedFileSet(_) => {
-            novarocks_sql::compiler::ProviderReadRelationNeed::PinnedFileSet { relation }
+            novarocks_sql::compiler::ConnectorReadRelationNeed::PinnedFileSet { relation }
         }
     };
-    novarocks_sql::compiler::ProviderReadNeed::for_program(
+    novarocks_sql::compiler::ConnectorReadNeed::for_program(
         REWRITE_COHORT_SCAN_OCCURRENCE,
         binding,
         relation,
@@ -115,12 +115,13 @@ pub(crate) fn rewrite_cohort_provider_read_need(
     .map_err(|error| error.to_string())
 }
 
-/// The provider-read occurrence one rewrite cohort scans.
+/// The connector-read occurrence one rewrite cohort scans.
 ///
 /// A cohort reads exactly one relation, so the occurrence that addresses it
 /// is a constant rather than something an allocator has to hand out.
-pub(crate) const REWRITE_COHORT_SCAN_OCCURRENCE: novarocks_physical_plan::ProviderReadOccurrenceId =
-    novarocks_physical_plan::ProviderReadOccurrenceId::new(0);
+pub(crate) const REWRITE_COHORT_SCAN_OCCURRENCE:
+    novarocks_physical_plan::ConnectorReadOccurrenceId =
+    novarocks_physical_plan::ConnectorReadOccurrenceId::new(0);
 
 fn frozen_rewrite_identity() -> FrozenConnectorScanIdentity {
     FrozenConnectorScanIdentity::new(
@@ -132,7 +133,7 @@ fn frozen_rewrite_identity() -> FrozenConnectorScanIdentity {
 
 /// One frozen rewrite operation.
 ///
-/// The provider freezes its rewrite groups before this module is entered. Core
+/// The connector freezes its rewrite groups before this module is entered. Core
 /// turns them into one write session whose logical targets stand in one-to-one
 /// order with those groups, keeps the exact composite lease alive, and commits
 /// once at the end.
@@ -198,7 +199,7 @@ impl ConnectorDistributedRewriteSession {
     }
 
     /// Exact composite lease retained from frozen planning through terminal
-    /// commit or abort.  Provider-facing execution may use only this lease to
+    /// commit or abort.  Connector-facing execution may use only this lease to
     /// plan the opaque frozen source.
     pub fn rewrite(&self) -> &SharedConnectorDistributedRewrite {
         &self.inner.rewrite
@@ -237,7 +238,7 @@ impl ConnectorDistributedRewriteSession {
             .ok_or_else(|| invalid("distributed rewrite session did not seal this group's target"))
     }
 
-    /// Project a known-committed receipt only through the provider that froze
+    /// Project a known-committed receipt only through the connector that froze
     /// this operation.  Callers must not decode the receipt in core.
     pub fn finalize_committed(
         &self,
@@ -257,7 +258,7 @@ impl ConnectorDistributedRewriteSession {
 }
 
 /// A rewrite republishes exactly the rows its frozen groups read, so its writer
-/// input is the provider-signed shape those groups froze.
+/// input is the connector-signed shape those groups froze.
 ///
 /// It is deliberately not derived from the loaded table's schema. That schema is
 /// the SQL-visible one and also carries the Iceberg metadata columns -- `_file`,
@@ -272,11 +273,11 @@ impl ConnectorDistributedRewriteSession {
 /// groups signing different inputs would seal one session whose targets
 /// disagree about what their writers accept.
 ///
-/// The provider derives one branch per frozen group from the loaded table rather
+/// The connector derives one branch per frozen group from the loaded table rather
 /// than from anything named here. What it cannot derive is which artifacts this
 /// rewrite selected, so the plan's frozen shape travels in the flavor: it is
 /// what decides whether the session seals data branches or delete branches, and
-/// the provider refuses an input that disagrees with it.
+/// the connector refuses an input that disagrees with it.
 /// Validate correspondence before any cohort is dispatched to a writer.
 fn validate_rewrite_target_groups(
     plan: &ConnectorDistributedRewritePlan,
@@ -343,7 +344,7 @@ fn rewrite_begin_request_from_identity(
             ),
             target_ref: preparation.target_ref().clone(),
             intent: preparation.intent(),
-            // A rewrite is arbitrated by the provider's ordinary base-state
+            // A rewrite is arbitrated by the connector's ordinary base-state
             // compare and swap, so it presents as ordinary DML. What makes it
             // a rewrite is the flavor; saying it twice here would let the two
             // disagree.
@@ -427,11 +428,10 @@ mod tests {
         ConnectorWritePreparation,
     };
     use novarocks_connector_types::{
-        CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion,
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBinding,
-        ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableHandle,
-        ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-        ProviderBindingEpoch,
+        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogProperties, CatalogProperty,
+        CatalogVersion, ConnectorName, ConnectorTableHandle, ConnectorWriteFieldBinding,
+        ConnectorWriteFieldToken, ConnectorWriteInputShape, LocalConnectorBinding,
+        LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
 
     use super::*;
@@ -447,10 +447,10 @@ mod tests {
         .unwrap()
     }
 
-    fn catalog_properties(instance: ConnectorInstanceId) -> CatalogProperties {
+    fn catalog_properties(selected_catalog_name: CatalogName) -> CatalogProperties {
         CatalogProperties::new(
-            CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+            CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+            ConnectorName::parse("iceberg").expect("static connector name"),
             1,
             vec![
                 CatalogProperty::new("warehouse", "s3://rewrite-session").expect("valid warehouse"),
@@ -464,7 +464,7 @@ mod tests {
     /// table's own data columns plus the two lineage columns the rewrite must
     /// carry forward, and nothing else.
     fn preparation(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         table: ConnectorTableHandle,
         schema: &arrow::datatypes::SchemaRef,
         execution_schema: &novarocks_connector_types::ConnectorReadExecutionSchema,
@@ -513,14 +513,14 @@ mod tests {
     /// The loaded target metadata a rewrite begins against.
     ///
     /// Its schema is the SQL-visible one, so it also carries the Iceberg
-    /// metadata columns the provider exposes for reads. None of them is a
+    /// metadata columns the connector exposes for reads. None of them is a
     /// writer input.
     fn table_metadata() -> novarocks_connector_api::connector::ConnectorTableMetadata {
-        let instance = ConnectorInstanceId::parse("rewrite-session-instance").unwrap();
+        let selected_catalog_name = CatalogName::parse("rewrite-session-instance").unwrap();
         crate::connector::schema_creation::declared_test_metadata(
             novarocks_connector_api::connector::ConnectorTableMetadataHeader {
                 identity: novarocks_connector_types::ConnectorTableIdentity {
-                    instance_id: instance.clone(),
+                    catalog_name: selected_catalog_name.clone(),
                     namespace: Arc::from("db"),
                     table: Arc::from("orders"),
                 },
@@ -528,8 +528,11 @@ mod tests {
                 definition_facts: novarocks_connector_types::ConnectorTableDefinitionFacts::empty(),
                 version: None,
                 statistics_data_version: None,
-                table: ConnectorTableHandle::try_new(instance, Bytes::from_static(b"table"))
-                    .unwrap(),
+                table: ConnectorTableHandle::try_new(
+                    selected_catalog_name,
+                    Bytes::from_static(b"table"),
+                )
+                .unwrap(),
             },
             Arc::new(Schema::new(vec![
                 Field::new("value", DataType::Int64, true),
@@ -549,16 +552,16 @@ mod tests {
     }
 
     struct TestMetadata {
-        instance: ConnectorInstanceId,
+        selected_catalog_name: CatalogName,
     }
 
     struct TestPlanning {
-        instance: ConnectorInstanceId,
+        selected_catalog_name: CatalogName,
     }
 
     impl ConnectorScanPlanning for TestPlanning {
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            &self.instance
+        fn catalog_name(&self) -> &CatalogName {
+            &self.selected_catalog_name
         }
 
         fn begin_scan(
@@ -580,8 +583,8 @@ mod tests {
     }
 
     impl ConnectorMetadata for TestMetadata {
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            &self.instance
+        fn catalog_name(&self) -> &CatalogName {
+            &self.selected_catalog_name
         }
         fn namespace_exists(
             &self,
@@ -608,22 +611,22 @@ mod tests {
             _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             novarocks_connector_api::connector::ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             unreachable!("rewrite session does not load metadata")
         }
     }
 
     struct TestRewrite {
-        descriptor: ConnectorInstanceDescriptor,
-        key: ConnectorProviderBindingKey,
+        descriptor: CatalogConnectorBinding,
+        key: LocalConnectorBindingKey,
     }
 
     impl ConnectorDistributedRewrite for TestRewrite {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn binding_key(&self) -> &ConnectorProviderBindingKey {
+        fn binding_key(&self) -> &LocalConnectorBindingKey {
             &self.key
         }
         fn plan_rewrite(
@@ -632,7 +635,7 @@ mod tests {
             _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorDistributedRewritePlan,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             unreachable!()
         }
@@ -646,27 +649,27 @@ mod tests {
     }
 
     struct TestWrite {
-        key: ConnectorProviderBindingKey,
+        key: LocalConnectorBindingKey,
     }
     impl ConnectorWriteControl for TestWrite {
-        fn binding_key(&self) -> &ConnectorProviderBindingKey {
+        fn binding_key(&self) -> &LocalConnectorBindingKey {
             &self.key
         }
     }
 
     struct TestDistribution {
-        descriptor: ConnectorInstanceDescriptor,
-        key: ConnectorProviderBindingKey,
+        descriptor: CatalogConnectorBinding,
+        key: LocalConnectorBindingKey,
     }
     impl ConnectorExecutionDistribution for TestDistribution {
         fn declaration(
             &self,
             _context: &ConnectorRequestContext,
-        ) -> Result<ConnectorProviderBinding, ConnectorError> {
-            ConnectorProviderBinding::try_new(
-                novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                    .expect("valid static provider identity"),
-                self.descriptor.instance_id.as_str(),
+        ) -> Result<LocalConnectorBinding, ConnectorError> {
+            LocalConnectorBinding::try_new(
+                novarocks_connector_types::ConnectorName::parse("iceberg")
+                    .expect("valid static connector identity"),
+                self.descriptor.catalog_name.as_str(),
                 self.key.incarnation.to_bytes(),
                 "test",
             )
@@ -706,19 +709,22 @@ mod tests {
         SharedConnectorDistributedRewrite,
     ) {
         let cohorts = group_schemas.len();
-        let provider = ConnectorProviderId::parse("rewrite-session-test").unwrap();
-        let instance = ConnectorInstanceId::parse("rewrite-session-instance").unwrap();
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: provider,
-            instance_id: instance.clone(),
+        let connector = ConnectorName::parse("rewrite-session-test").unwrap();
+        let selected_catalog_name = CatalogName::parse("rewrite-session-instance").unwrap();
+        let descriptor = CatalogConnectorBinding {
+            connector_name: connector,
+            catalog_name: selected_catalog_name.clone(),
         };
-        let key = ConnectorProviderBindingKey {
-            instance_id: instance.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+        let key = LocalConnectorBindingKey {
+            catalog_name: selected_catalog_name.clone(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
         };
         let operation_id = novarocks_connector_types::testkit::connector_write_operation_id();
-        let table =
-            ConnectorTableHandle::try_new(instance.clone(), Bytes::from_static(b"table")).unwrap();
+        let table = ConnectorTableHandle::try_new(
+            selected_catalog_name.clone(),
+            Bytes::from_static(b"table"),
+        )
+        .unwrap();
         let request = ConnectorDistributedRewritePlanningRequest::try_new(
             operation_id,
             key.clone(),
@@ -816,10 +822,10 @@ mod tests {
                         key.incarnation,
                         novarocks_connector_types::testkit::connector_control_runtime_id(),
                         Arc::new(TestMetadata {
-                            instance: key.instance_id.clone(),
+                            selected_catalog_name: key.catalog_name.clone(),
                         }),
                         Arc::new(TestPlanning {
-                            instance: key.instance_id.clone(),
+                            selected_catalog_name: key.catalog_name.clone(),
                         }),
                         Arc::new(TestDistribution {
                             descriptor: descriptor.clone(),
@@ -828,15 +834,17 @@ mod tests {
                         None,
                     )
                     .unwrap()
-                    .with_catalog_properties(catalog_properties(instance.clone()))
+                    .with_catalog_properties(catalog_properties(selected_catalog_name.clone()))
                     .expect("control binding has catalog execution properties"),
                 ),
                 || {},
             ),
             Arc::new(TestMetadata {
-                instance: instance.clone(),
+                selected_catalog_name: selected_catalog_name.clone(),
             }),
-            Arc::new(TestPlanning { instance }),
+            Arc::new(TestPlanning {
+                selected_catalog_name,
+            }),
             rewrite,
             Arc::new(TestWrite { key: key.clone() }),
             Arc::new(TestDistribution { descriptor, key }),

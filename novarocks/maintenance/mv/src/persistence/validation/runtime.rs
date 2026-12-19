@@ -17,13 +17,13 @@
 
 //! Exhaustive pure mapping between application runtime facts and D/L.
 //!
-//! MV owns the durable interpretation, while SQL and providers supply typed
+//! MV owns the durable interpretation, while SQL and connectors supply typed
 //! semantic and physical facts. Every stable fact required by D/L is a
 //! mandatory typed field here, so the adapter cannot fall back to persisting
 //! the old contract, an AST, a plan, an owner, or a registry handle.
 
 use bytes::Bytes;
-use novarocks_connector_types::ProviderSourceType;
+use novarocks_connector_types::ConnectorSourceType;
 
 use crate::persistence::codec::{
     AggregateInterpretation, ApplyKey, ApplyKeyComponent, ApplyKeyKind, BranchInterpretation,
@@ -61,7 +61,7 @@ pub struct RuntimeInterpretationFacts {
 pub struct RuntimeOutputBindingFacts {
     pub output_id: OutputIdentity,
     pub target_field_id: FieldIdentity,
-    pub source_type: ProviderSourceType,
+    pub source_type: ConnectorSourceType,
     pub nullable: bool,
 }
 
@@ -75,7 +75,7 @@ pub struct RuntimeAggregateLayoutFacts {
 pub struct RuntimeStateSlotFacts {
     pub slot_id: StateSlotIdentity,
     pub target_field_id: FieldIdentity,
-    pub source_type: ProviderSourceType,
+    pub source_type: ConnectorSourceType,
     pub nullable: bool,
     pub role: StateRole,
     pub encoding: StateEncoding,
@@ -127,7 +127,7 @@ pub struct RuntimeTargetFacts {
 pub struct RuntimePhysicalFieldFacts {
     pub logical_identity: PhysicalFieldLogicalIdentity,
     pub target_field_id: FieldIdentity,
-    pub source_type: ProviderSourceType,
+    pub source_type: ConnectorSourceType,
     pub nullable: bool,
 }
 

@@ -36,9 +36,11 @@ use novarocks_local_program::SlotId;
 use super::*;
 use crate::exec::chunk::ChunkSchema;
 use crate::exec::node::scan::{ScanChunkStream, ScanOp};
-use crate::exec::operators::local_exchanger::LocalExchanger;
-use crate::exec::operators::{LocalExchangeSinkFactory, LocalExchangeSourceFactory};
-use crate::exec::pipeline::driver::{DriverState, PipelineDriver};
+use crate::exec::operators::local_exchange::LocalExchange;
+use crate::exec::operators::{
+    LocalExchangeSinkOperatorFactory, LocalExchangeSourceOperatorFactory,
+};
+use crate::exec::pipeline::driver::{Driver, DriverState};
 use crate::exec::pipeline::operator::BlockedReason;
 
 fn one_row(value: i32) -> Chunk {
@@ -330,7 +332,7 @@ fn observed_stream_scan_source_in_with_limit(
         source: Arc::clone(&source),
         backpressure: Arc::clone(&backpressure),
     });
-    let mut factory = StreamScanSourceFactory::new_compiled(7, op, None);
+    let mut factory = StreamScanSourceOperatorFactory::new_compiled(7, op, None);
     factory.limit = limit;
     let mut operator = factory.create(1, 0);
     let (mut host, turn) = ConnectorTurnControl::new();
@@ -345,7 +347,7 @@ fn observed_stream_scan_source_in_with_limit(
 
 struct Pipeline {
     state: Arc<RuntimeState>,
-    driver: PipelineDriver,
+    driver: Driver,
     control: Arc<StreamControl>,
     source: Arc<ScriptedSource>,
     values: Arc<Mutex<Vec<i32>>>,
@@ -356,7 +358,7 @@ fn pipeline() -> Pipeline {
     let control = Arc::new(StreamControl::default());
     let (scan, source, _) = observed_stream_scan_source_in(&control, &state);
     let values = Arc::new(Mutex::new(Vec::new()));
-    let driver = PipelineDriver::new(
+    let driver = Driver::new(
         1,
         vec![
             scan,
@@ -384,7 +386,7 @@ fn pipeline() -> Pipeline {
 const TURN: Duration = Duration::from_secs(5);
 
 /// Runs turns while the driver asks to be requeued, as the scheduler does.
-fn run_until_parked(driver: &mut PipelineDriver) -> DriverState {
+fn run_until_parked(driver: &mut Driver) -> DriverState {
     for _ in 0..16 {
         let state = driver.process(TURN);
         if !matches!(state, DriverState::Ready) {
@@ -1034,7 +1036,7 @@ fn close_construction_panic_cannot_publish_driver_stopped_before_the_source_oper
         None,
         None,
     ));
-    let barrier_driver = PipelineDriver::new(2, Vec::new(), None, Vec::new(), barrier_state, None);
+    let barrier_driver = Driver::new(2, Vec::new(), None, Vec::new(), barrier_state, None);
     let barrier_task = DriverRunner::new(
         barrier_driver,
         barrier_completion.clone(),
@@ -1232,7 +1234,7 @@ fn pending_source_close_does_not_prevent_downstream_eos() {
             operation.request_stop();
         })),
     });
-    let mut driver = PipelineDriver::new(1, vec![scan, Box::new(sink)], None, vec![], state, None);
+    let mut driver = Driver::new(1, vec![scan, Box::new(sink)], None, vec![], state, None);
     control.push(one_row(3));
     control.ended.store(true, Ordering::Release);
     assert_eq!(run_until_parked(&mut driver), DriverState::Finished);
@@ -1277,7 +1279,7 @@ fn a_compiled_scan_source_hands_every_chunk_on_as_read() {
         source: Arc::clone(&source),
         backpressure: Arc::new(Mutex::new(Vec::new())),
     });
-    let factory = StreamScanSourceFactory::new_compiled(3, op, None);
+    let factory = StreamScanSourceOperatorFactory::new_compiled(3, op, None);
     assert!(
         factory.name().contains("plan_node_id=3"),
         "{}",
@@ -1288,7 +1290,7 @@ fn a_compiled_scan_source_hands_every_chunk_on_as_read() {
     scan.bind_runtime_state(&RuntimeState::default())
         .expect("bind compiled stream scan");
     let values = Arc::new(Mutex::new(Vec::new()));
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         1,
         vec![
             scan,
@@ -1330,7 +1332,7 @@ fn cancelling_a_stream_scan_starts_its_scan_s_terminal_cleanup() {
 }
 
 #[test]
-fn a_stream_scan_preserves_the_provider_hold_on_handoff() {
+fn a_stream_scan_preserves_the_connector_hold_on_handoff() {
     let fragment = crate::runtime::layout_probe::LayoutProbe::new("fragment_under_test");
     let state = RuntimeState::for_local_execution(None, None, None, None, None, None);
     let control = Arc::new(StreamControl::default());
@@ -1404,7 +1406,7 @@ fn a_refused_chunk_pauses_the_scan_and_its_acceptance_resumes_it() {
     let open = Arc::new(AtomicBool::new(false));
     let sink_observable = Arc::new(Observable::new());
     let values = Arc::new(Mutex::new(Vec::new()));
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         1,
         vec![
             scan,
@@ -1486,14 +1488,15 @@ impl crate::exec::pipeline::shape::SinkKernel for BlockingSink {
 fn the_scan_keeps_producing_while_a_second_worker_runs_the_downstream() {
     let control = Arc::new(StreamControl::default());
     let (scan, _source) = stream_scan_source(&control);
-    let exchanger = LocalExchanger::new_handoff(1, 1, 8);
+    let local_exchange = LocalExchange::new_handoff(1, 1, 8);
     let state = Arc::new(RuntimeState::default());
-    let mut exchange_sink = LocalExchangeSinkFactory::new(-1, Arc::clone(&exchanger)).create(1, 0);
+    let mut exchange_sink =
+        LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&local_exchange)).create(1, 0);
     exchange_sink.set_construction_factory(actual_test_factory());
     exchange_sink
         .bind_runtime_state(&state)
         .expect("bind exchange queue ownership");
-    let mut scan_driver = PipelineDriver::new(
+    let mut scan_driver = Driver::new(
         1,
         vec![scan, exchange_sink],
         None,
@@ -1503,10 +1506,11 @@ fn the_scan_keeps_producing_while_a_second_worker_runs_the_downstream() {
     );
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
-    let mut downstream = PipelineDriver::new(
+    let mut downstream = Driver::new(
         2,
         vec![
-            LocalExchangeSourceFactory::new(-1, 1, Arc::clone(&exchanger)).create(1, 0),
+            LocalExchangeSourceOperatorFactory::new(-1, 1, Arc::clone(&local_exchange))
+                .create(1, 0),
             Box::new(crate::exec::pipeline::shape::Transform::hydrating(
                 BlockingSink {
                     entered: entered_tx,
@@ -1525,13 +1529,13 @@ fn the_scan_keeps_producing_while_a_second_worker_runs_the_downstream() {
         scan_driver.process(TURN),
         DriverState::Blocked(BlockedReason::InputEmpty)
     ));
-    let queued = |exchanger: &Arc<LocalExchanger>| {
-        exchanger
+    let queued = |local_exchange: &Arc<LocalExchange>| {
+        local_exchange
             .partition_buffered_chunks(0)
             .map(|(chunks, _)| chunks)
             .expect("partition")
     };
-    assert_eq!(queued(&exchanger), 1);
+    assert_eq!(queued(&local_exchange), 1);
 
     std::thread::scope(|scope| {
         let worker = scope.spawn(move || downstream.process(TURN));
@@ -1551,7 +1555,7 @@ fn the_scan_keeps_producing_while_a_second_worker_runs_the_downstream() {
             scan_driver.process(TURN),
             DriverState::Blocked(BlockedReason::InputEmpty)
         ));
-        assert_eq!(queued(&exchanger), 2, "the source moved on meanwhile");
+        assert_eq!(queued(&local_exchange), 2, "the source moved on meanwhile");
 
         for _ in 0..3 {
             release_tx.send(()).expect("release");

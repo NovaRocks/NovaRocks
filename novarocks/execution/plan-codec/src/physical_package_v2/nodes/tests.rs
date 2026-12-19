@@ -25,20 +25,20 @@ use crate::{
         encode_function_bindings, materialize_function_bindings, prepare_function_binding_headers,
         prepare_function_bindings_materialization,
     },
+    physical_connector_binding_v2::{
+        ConnectorBindingProjectionLimits, decode_connector_bindings, encode_connector_bindings,
+    },
     physical_connector_payload_v2::{
         ConnectorPayloadProjectionLimits, decode_connector_payloads, encode_connector_payloads,
+    },
+    physical_connector_read_v2::{
+        ConnectorReadProjectionLimits, decode_connector_reads, encode_connector_reads,
     },
     physical_expression_v2::{
         ExpressionProjectionLimits, ExpressionTypeIds, decode_expression_definitions,
         encode_expression_definitions,
     },
     physical_properties_v2::PhysicalPropertyProjectionLimits,
-    physical_provider_binding_v2::{
-        ProviderBindingProjectionLimits, decode_provider_bindings, encode_provider_bindings,
-    },
-    physical_provider_read_v2::{
-        ProviderReadProjectionLimits, decode_provider_reads, encode_provider_reads,
-    },
     physical_relation_v2::{decode_relations, encode_relations},
     physical_type_v2::{TypeProjectionLimits, decode_type_table, encode_type_table_sources},
     physical_value_origin_v2::ValueOriginProjectionLimits,
@@ -384,13 +384,14 @@ impl Fixture {
             expression_limits(),
         )
         .unwrap();
-        let bindings = encode_provider_bindings(&[], 64 << 10, provider_limits(), control).unwrap();
+        let bindings =
+            encode_connector_bindings(&[], 64 << 10, connector_limits(), control).unwrap();
         let read_bindings =
-            decode_provider_bindings(bindings.as_wire(), 64 << 10, provider_limits(), control)
+            decode_connector_bindings(bindings.as_wire(), 64 << 10, connector_limits(), control)
                 .unwrap();
         let reads =
-            encode_provider_reads(&[], &bindings, &payloads, 256 << 10, read_limits()).unwrap();
-        let read_reads = decode_provider_reads(
+            encode_connector_reads(&[], &bindings, &payloads, 256 << 10, read_limits()).unwrap();
+        let read_reads = decode_connector_reads(
             reads.as_wire(),
             &read_bindings,
             &read_payloads,
@@ -636,8 +637,8 @@ fn expected(at: usize) -> wire::PhysicalNode {
     }
 }
 
-fn provider_limits() -> ProviderBindingProjectionLimits {
-    ProviderBindingProjectionLimits {
+fn connector_limits() -> ConnectorBindingProjectionLimits {
+    ConnectorBindingProjectionLimits {
         max_definitions: 0,
         max_allocation_requests: 8,
         max_allocation_request_bytes: 65536,
@@ -645,8 +646,8 @@ fn provider_limits() -> ProviderBindingProjectionLimits {
         max_work: 1 << 20,
     }
 }
-fn read_limits() -> ProviderReadProjectionLimits {
-    ProviderReadProjectionLimits {
+fn read_limits() -> ConnectorReadProjectionLimits {
+    ConnectorReadProjectionLimits {
         max_definitions: 0,
         max_allocation_requests: 8,
         max_allocation_request_bytes: 65536,

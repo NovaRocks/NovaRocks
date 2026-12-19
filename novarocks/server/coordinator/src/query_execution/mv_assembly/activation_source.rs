@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The original MV write retains analysis, Provider access and encoding until
+//! The original MV write retains analysis, Connector access and encoding until
 //! every concrete creator actually exits. It creates no Root or query permit.
 
 use super::{
     activation_cpu::{
         MvWriteActivationOriginal, MvWriteActivationOutput, MvWriteActivationRequest,
-        MvWriteAnalysis, MvWriteFinishInput, MvWriteProviderNeeds,
+        MvWriteAnalysis, MvWriteConnectorNeeds, MvWriteFinishInput,
     },
     activation_preparation::MvWriteAnalysisPreparationInput,
     refresh_preparation::{
@@ -38,10 +38,10 @@ use crate::{
             CompletionFactOwners, CoordinatorCompletionCustody, StatementFactScope,
             install_coordinator_fact_source,
         },
+        connector_read_facts::{ConnectorReadError, FrozenConnectorReadAccess},
         kernels::QueryPreparationKernel,
         mv_write::PreparedMvWriteAssembly,
         planning::statistics::{QueryStatisticsContext, StatisticsSnapshotFailure},
-        provider_read_facts::{FrozenProviderRead, ProviderReadError},
         write_session::ConnectorWriteSession,
     },
 };
@@ -57,7 +57,7 @@ use std::sync::Arc;
 pub(crate) enum MvWritePreparationFailure {
     Domain(MvApplicationError),
     Turn(MvTurnFailure),
-    Provider(ProviderReadError),
+    Connector(ConnectorReadError),
     Statistics(StatisticsSnapshotFailure),
     Health(StatementBackendHealthFailure),
 }
@@ -65,7 +65,7 @@ pub(crate) enum MvWritePreparationFailure {
 pub struct MvWritePreparationCustody {
     turn: MvRefreshTurnCustody,
     io: Arc<MvRefreshPreparationIo>,
-    provider: Arc<CoordinatorCompletionCustody>,
+    connector: Arc<CoordinatorCompletionCustody>,
     owners: CompletionFactOwners,
     capacity: QueryResultCapacityBinding,
     kernel: QueryPreparationKernel,
@@ -78,12 +78,12 @@ pub struct MvWritePreparationCustody {
     phase_response: Option<Result<MvWriteActivationOutput, MvApplicationError>>,
     analyzed: Option<MvWriteAnalysis>,
     finish_failure: Option<MvApplicationError>,
-    provider_needs: Option<MvWriteProviderNeeds>,
+    connector_needs: Option<MvWriteConnectorNeeds>,
     statistics: Option<QueryStatisticsContext>,
-    sink: Option<ReadAccessSink<FrozenProviderRead>>,
-    facts: Option<Vec<novarocks_sql::compiler::ProviderReadFact>>,
-    access: Option<FinalPlanRuntimeAccess<FrozenProviderRead>>,
-    returned_access: Option<Vec<FrozenReadAccess<FrozenProviderRead>>>,
+    sink: Option<ReadAccessSink<FrozenConnectorReadAccess>>,
+    facts: Option<Vec<novarocks_sql::compiler::ConnectorReadFact>>,
+    access: Option<FinalPlanRuntimeAccess<FrozenConnectorReadAccess>>,
+    returned_access: Option<Vec<FrozenReadAccess<FrozenConnectorReadAccess>>>,
     assembly: Option<PreparedMvWriteAssembly>,
     failure: Option<MvWritePreparationFailure>,
     started: bool,
@@ -112,7 +112,7 @@ impl MvWritePreparationCustody {
         Self {
             turn,
             io,
-            provider: CoordinatorCompletionCustody::new(),
+            connector: CoordinatorCompletionCustody::new(),
             owners,
             capacity,
             kernel,
@@ -125,7 +125,7 @@ impl MvWritePreparationCustody {
             phase_response: None,
             analyzed: None,
             finish_failure: None,
-            provider_needs: None,
+            connector_needs: None,
             statistics: None,
             sink: None,
             facts: None,
@@ -248,13 +248,13 @@ impl MvWritePreparationCustody {
             control: control.clone(),
         });
         self.receive_phase().await?;
-        self.provider_needs = Some(
+        self.connector_needs = Some(
             match self
                 .phase_response
                 .take()
                 .expect("same original optimizer receiver")
             {
-                Ok(MvWriteActivationOutput::ProviderNeeds(needs)) => *needs,
+                Ok(MvWriteActivationOutput::ConnectorNeeds(needs)) => *needs,
                 Err(error) => return Err(F::Domain(error)),
                 _ => {
                     return Err(F::Domain(contract_error(
@@ -273,25 +273,25 @@ impl MvWritePreparationCustody {
         )
         .map_err(|error| F::Turn(MvTurnFailure::Admission(error)))?;
         install_coordinator_fact_source(
-            &self.provider,
+            &self.connector,
             self.owners.clone(),
             scope,
-            crate::query_execution::compiler::typed_connector_session(&self.context)
+            crate::query_execution::compiler::connector_session(&self.context)
                 .map_err(|error| F::Domain(contract_error(error)))?,
             Arc::clone(self.execution.session_property_inputs()),
         )
         .map_err(|error| F::Domain(contract_error(error)))?;
         self.sink = Some(ReadAccessSink::new());
         self.facts = Some(
-            self.provider
-                .resolve_provider_reads_typed(
-                    &self.provider_needs.as_ref().unwrap().needs,
+            self.connector
+                .resolve_connector_reads_typed(
+                    &self.connector_needs.as_ref().unwrap().needs,
                     self.sink.as_ref().unwrap(),
                 )
                 .await
-                .map_err(F::Provider)?,
+                .map_err(F::Connector)?,
         );
-        self.provider.close().await.map_err(F::Health)?;
+        self.connector.close().await.map_err(F::Health)?;
         let sink = self.sink.take().expect("same original read access sink");
         self.access = Some(match sink.try_into_access() {
             Ok(access) => access,
@@ -301,7 +301,7 @@ impl MvWritePreparationCustody {
             }
         });
         let needs = self
-            .provider_needs
+            .connector_needs
             .take()
             .expect("same original MV continuation");
         let facts = self.facts.take();
@@ -337,7 +337,7 @@ impl MvWritePreparationCustody {
     /// It does not authorize abort/publication; those belong to the MV Action.
     pub(crate) async fn close(&mut self) -> Result<(), StatementBackendHealthFailure> {
         std::future::poll_fn(|cx| self.turn.poll_closed(cx)).await?;
-        self.provider.close().await?;
+        self.connector.close().await?;
         std::future::poll_fn(|cx| self.io.poll_closed(cx)).await?;
         if let Some(sink) = self.sink.take() {
             assert!(self.returned_access.is_none());

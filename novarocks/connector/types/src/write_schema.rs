@@ -16,7 +16,7 @@
 // under the License.
 
 //! Pure Arrow field contracts shared by writer recipes and write
-//! result relations. Runtime Arrow arrays and provider capabilities stay out.
+//! result relations. Runtime Arrow arrays and connector capabilities stay out.
 use crate::{ConnectorError, ConnectorErrorKind};
 use arrow_schema::{DataType, Field};
 use novarocks_scalar_types::{
@@ -102,7 +102,7 @@ pub fn validate_write_field_schema_events<E: From<ConnectorError>>(
     validate_field_core(field, depth, decoded_bytes, true, &mut observe)
 }
 
-/// Validate original provider attributes and structural/resource laws beside
+/// Validate original connector attributes and structural/resource laws beside
 /// an independently supplied complete typed binding. Source attributes confer
 /// no execution semantics; the caller checks the binding/layout correspondence.
 /// Every original name, metadata byte and child occurrence is still observed.

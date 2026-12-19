@@ -513,7 +513,7 @@ mod tests {
     fn recipe(kind: raw::connector_write_input_shape::Kind) -> raw::FrozenWriterRecipe {
         raw::FrozenWriterRecipe {
             node_id: None,
-            provider_binding_id: None,
+            connector_binding_id: None,
             handle_payload_id: None,
             input: Some(raw::ConnectorWriteInputShape { kind: Some(kind) }),
         }
@@ -1143,7 +1143,7 @@ mod tests {
     fn visitor_ordinary_error_is_preserved_without_an_enumerator_footer_or_second_event() {
         enum VisitorError {
             Type(TypeCodecError),
-            Provider(u32),
+            Connector(u32),
         }
         impl From<TypeCodecError> for VisitorError {
             fn from(error: TypeCodecError) -> Self {
@@ -1159,11 +1159,11 @@ mod tests {
         let result = token.visit::<VisitorError>(
             &mut |_, _| {
                 visits += 1;
-                Err(VisitorError::Provider(711))
+                Err(VisitorError::Connector(711))
             },
             &mut work,
         );
-        assert!(matches!(result, Err(VisitorError::Provider(711))));
+        assert!(matches!(result, Err(VisitorError::Connector(711))));
         assert_eq!(visits, 1);
         assert_eq!(control.trace(), before);
         // A separate caller admits another visit, then performs 255 real

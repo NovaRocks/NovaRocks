@@ -25,12 +25,12 @@
 //! reserved relation slot IDs.
 //!
 //! The writer projection is a compiled expression unit of input reads, one
-//! root per target input value, read from the writer's actual input occurrence. Its layout is the provider recipe's own input fields, so
-//! the provider names and field metadata are kept exactly. Source expression
+//! root per target input value, read from the writer's actual input occurrence. Its layout is the connector recipe's own input fields, so
+//! the connector names and field metadata are kept exactly. Source expression
 //! declarations remain unchanged; the published projection satisfies the
-//! provider's nested requirements, while retaining the source root NULL flag.
+//! connector's nested requirements, while retaining the source root NULL flag.
 //! Required values are checked before constructing that projection or doing
-//! any provider I/O.
+//! any connector I/O.
 //!
 //! Writer statistics are compiled by `writer_statistics`: a writer's partial
 //! calls write its multiplex relation's auxiliary channels, and a finish's
@@ -138,7 +138,7 @@ pub(crate) fn admit_writer_family(
                 }
             }
             let recipe = recipe.ok_or(FragmentCompileError::Invalid(
-                "table writer has no provider write recipe",
+                "table writer has no connector write recipe",
             ))?;
             let fields = recipe.draft().input().field_count();
             work.step()?;
@@ -381,7 +381,7 @@ pub(crate) struct WriterLoweringInput<'a> {
     pub child_layout: &'a StaticLayout,
     /// Fresh slots of the multiplex output relation, in field order.
     pub output_slots: &'a [SlotId],
-    /// Fresh slots of the projected provider input, in recipe field order.
+    /// Fresh slots of the projected connector input, in recipe field order.
     pub projection_slots: &'a [SlotId],
 }
 
@@ -492,7 +492,7 @@ fn lower_writer_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCrea
         let requirement = binding
             .execution_type()
             .ok_or(FragmentCompileError::Invalid(
-                "table writer provider field has no complete value requirement",
+                "table writer connector field has no complete value requirement",
             ))?;
         work.flush()?;
         if novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
@@ -506,7 +506,7 @@ fn lower_writer_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCrea
         .is_none()
         {
             return Err(FragmentCompileError::Invalid(
-                "table writer source and provider requirement differ beyond nullability",
+                "table writer source and connector requirement differ beyond nullability",
             )
             .into());
         }
@@ -520,7 +520,7 @@ fn lower_writer_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCrea
                 .transpose()?,
         );
         work.flush()?;
-        // Provider attributes stay on the write recipe. The value obligation
+        // Connector attributes stay on the write recipe. The value obligation
         // is fulfilled before this target projection is published.
         typed_layout.push_with_creation(
             &output_ty,

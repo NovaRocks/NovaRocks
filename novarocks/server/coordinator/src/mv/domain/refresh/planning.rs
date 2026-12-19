@@ -167,8 +167,8 @@ pub(crate) struct BaselinePredecessors {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefreshStateBaseline {
     SnapshotBacked {
-        /// Ordered P inputs. Provider data versions remain opaque; a
-        /// consumer that needs a typed selector must ask the provider rather
+        /// Ordered P inputs. Connector data versions remain opaque; a
+        /// consumer that needs a typed selector must ask the connector rather
         /// than reconstructing one from these bytes.
         previous_sources: Vec<RefreshStateBaselineSource>,
         target_snapshot_id: Option<i64>,
@@ -251,7 +251,7 @@ mod tests {
     };
     use novarocks_catalog_types::naming::TableIdentity;
     use novarocks_connector_types::{
-        ConnectorExactSemanticRevision, ConnectorProviderId, ConnectorTableObjectId,
+        ConnectorExactSemanticRevision, ConnectorName, ConnectorTableObjectId,
     };
     use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
     use novarocks_sql::planning::mv::SqlMvTarget as MvTarget;
@@ -401,7 +401,7 @@ mod tests {
                 table: base_refs[0].table.clone(),
                 semantic_revision:
                     ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                        ConnectorProviderId::parse("iceberg").unwrap(),
+                        ConnectorName::parse("iceberg").unwrap(),
                         &previous_object,
                         Some(9),
                     )
@@ -414,7 +414,7 @@ mod tests {
 
         let contract = RefreshPlanContract {
             identity: novarocks_sql::compiler::MvIdentity::new(
-                novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap(),
+                novarocks_connector_types::CatalogName::parse("ice").unwrap(),
                 [42; 16],
             ),
             target: target.clone(),

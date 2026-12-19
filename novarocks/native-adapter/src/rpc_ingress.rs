@@ -89,7 +89,7 @@ impl From<Status> for IngressFailure {
 }
 
 /// Listener-local diagnostic identity. It does not authorize the caller,
-/// lane, stream admission, or any Participation operation.
+/// lane, stream admission, or any NodeExecution operation.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ListenerConnectionId(pub u64);
 
@@ -1026,7 +1026,7 @@ mod tests {
             RpcMethod::SubscribeTaskStatus,
             RpcMethod::FetchTaskDynamicFilters,
             RpcMethod::GetFinalTaskInfo,
-            RpcMethod::GetFinalParticipationInfo,
+            RpcMethod::GetFinalNodeExecutionInfo,
         ] {
             let response = data.clone().oneshot(request(method)).await.unwrap();
             assert!(response.headers().get("grpc-status").is_none());

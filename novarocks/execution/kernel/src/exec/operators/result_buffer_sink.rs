@@ -65,12 +65,12 @@ impl ResultBufferSinkShared {
     }
 }
 
-pub struct ResultBufferSinkFactory {
+pub struct ResultBufferSinkOperatorFactory {
     name: String,
     session: Arc<dyn TaskResultSession>,
     shared: Arc<ResultBufferSinkShared>,
 }
-impl ResultBufferSinkFactory {
+impl ResultBufferSinkOperatorFactory {
     pub fn new(session: Arc<dyn TaskResultSession>, plan_node_id: Option<i32>) -> Self {
         let plan_node_id = plan_node_id.filter(|id| *id >= 0).unwrap_or(-1);
         Self {
@@ -80,7 +80,7 @@ impl ResultBufferSinkFactory {
         }
     }
 }
-impl OperatorFactory for ResultBufferSinkFactory {
+impl OperatorFactory for ResultBufferSinkOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
