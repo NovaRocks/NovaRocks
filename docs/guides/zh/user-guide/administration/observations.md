@@ -28,7 +28,7 @@ under the License.
 | 请求或语句 | 由谁提供 | 读数和限制 |
 |---|---|---|
 | `GET /v1/info`、`GET /livez`、`GET /readyz`、`GET /cluster-readyz` | 公开信息，健康探针看 FE | 结合[启停顺序](lifecycle.md#启停顺序)区分可达、排空和已有可用计算节点。探针没有报告期望规模 |
-| `GET /novarocks/v1/workers` | FE 管理，schema 4 | 逐节点读身份、版本、公告年龄 `last_announce_age_ms`、资格和冲突。保留原行和新进程 ID 以区分复用地址 |
+| `GET /novarocks/v1/workers` | FE 管理，schema 5 | 逐节点读身份、版本、公告年龄 `last_announce_age_ms`、资格和冲突。保留原行和新进程 ID 以区分复用地址 |
 | `GET /novarocks/v1/cluster` | FE 管理，schema 7 | `cluster.eligible_worker_count` 是当前可放置数。`workload.governance` 是该 FE 语句的运行、排队与结果存储读数 |
 | `GET /novarocks/v1/catalogs/activity` | FE 管理，schema 2 | 对照 `catalogs`、`phases`、`unsupported_catalogs` 看目录活动。不能证明某表文件可读 |
 | `GET /novarocks/v1/memory/authority` | 本次在 FE 主监听核对，schema 3 | `process_bound_bytes`、`process_resident_bytes` 和分配器字段按字节报告本进程的不同范围。平台缺读数时保留缺项 |
@@ -36,6 +36,8 @@ under the License.
 | `GET /v1/query/{id}` | FE SQL，使用有权查看的身份 | 取 `infoUri`。时间有单位后缀，计数按行或 Driver，资源字段有字节单位。`?pruned=true` 可减少返回内容 |
 | `DELETE` 当前 `nextUri` 或 `DELETE /v1/query/{id}` | FE 客户端或有权终止查询的调用者 | 对照请求结果、详情和原 ID。管理取消与 SQL 排队的关系见[资源组](resources.md#默认资源组与语句排队) |
 | `GET /metrics` | 各进程管理读 | 读取该进程采样值，按 `HELP`、`TYPE` 和标签解释。重启后另建时间序列或正确处理计数复位 |
+
+排查 BE 重启时，先按 `control_endpoint` 找到对应行。`last_announcer_process_id` 表示最近一次发送公告的进程。FE 尚未读取该地址的描述符时，`process_id` 可以为空。等 `identity_verified=true` 后，再用 `process_id` 对照新进程的启动日志，并检查 `eligible`。
 
 `/v1/query/{id}` 在已认证情况下返回 410 时，先查历史保留和是否切换过 FE。旧 FE 的 ID 不会让新 FE 重建原内存记录。记录已裁剪时，保留客户端终页和对应进程日志。
 

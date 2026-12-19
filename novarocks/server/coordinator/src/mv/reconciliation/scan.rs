@@ -27,13 +27,13 @@ use crate::mv::domain::{
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorListNamespacesRequest, ConnectorListingMode,
     ConnectorListingPageSize, ConnectorNamespacePageRequest, ConnectorRequestContext,
-    ConnectorStopView,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorViewIdentity};
 use novarocks_mv::{
     persistence::documents::MvDocumentError,
     rewrite_index::{Candidate, Coverage},
 };
+use novarocks_resource_api::stop::StopToken;
 use std::{
     collections::{BTreeSet, HashSet},
     sync::Arc,
@@ -52,14 +52,14 @@ struct Calls {
 
 struct Reader<'a> {
     pin: &'a ConnectorControlPlanningPin,
-    stop: ConnectorStopView,
+    stop: StopToken,
     metrics: &'a Metrics,
     calls: Calls,
 }
 
 pub(super) async fn scan(
     pin: &ConnectorControlPlanningPin,
-    stop: ConnectorStopView,
+    stop: StopToken,
     metrics: &Metrics,
 ) -> Result<Option<Coverage>, ConnectorError> {
     let start = Instant::now();

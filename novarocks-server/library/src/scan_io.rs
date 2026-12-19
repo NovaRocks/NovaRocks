@@ -36,7 +36,7 @@ use crate::app_config::RuntimeConfig;
 struct FlightState {
     inner: Mutex<FlightInner>,
     changed: Notify,
-    stop: novarocks_connector_api::connector::ConnectorStopOwner,
+    stop: novarocks_resource_api::stop::StopSource,
 }
 
 #[derive(Default)]

@@ -88,7 +88,7 @@ use crate::manifest::DataFileWithStats;
 pub(in crate::commit) fn request_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+        novarocks_resource_api::stop::StopSource::new().view(),
         64 * 1024,
         1024 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
@@ -4057,7 +4057,7 @@ fn prepared_logical_rows_require_exact_adapter_and_live_context_and_exclude_ordi
     )
     .unwrap_err();
     assert_eq!(wrong_generation.kind(), ConnectorErrorKind::InvalidRequest);
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let cancelled = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         stop.view(),
@@ -4312,7 +4312,7 @@ fn async_finish_first_poll_cancellation_is_authoritatively_uncommitted() {
         .unwrap();
     let row_count = lake.output(&session, &[7, 9], "cancel-before-connector-poll");
     let inventory = lake.inventory();
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
@@ -4385,7 +4385,7 @@ fn cancelled_abort_retires_only_the_proven_unstarted_empty_session() {
         )
         .unwrap();
     let inventory = lake.inventory();
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
@@ -4609,7 +4609,7 @@ fn complete_received_abort_deletes_only_the_actual_sealed_writer_output() {
     lake.control
         .confirm_write_received(session.commit_session(), &output.query)
         .unwrap();
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
@@ -4675,7 +4675,7 @@ fn complete_received_first_poll_refusal_cleans_same_output_without_publication()
         .confirm_write_received(session.commit_session(), &output.query)
         .unwrap();
     let paths = output.paths;
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
@@ -4897,7 +4897,7 @@ fn empty_artifact_row_deltas_settle_noop_before_any_catalog_io() {
                     handle.state().unwrap(),
                     IcebergWriteSessionState::Active
                 ));
-                let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+                let stop = novarocks_resource_api::stop::StopSource::new();
                 let context = ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(30),
                     stop.view(),
@@ -5572,7 +5572,7 @@ fn actual_data_stack_append_pages_share_one_file_until_finish() {
 #[test]
 fn cancelled_data_stack_aborts_open_streams_before_deleting_original_objects() {
     let lake = FrozenRewriteLake::new();
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         stop.view(),

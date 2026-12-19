@@ -73,15 +73,18 @@ impl Client {
         self.control_rpc.as_deref()
     }
 }
+#[derive(Debug)]
+pub(crate) struct LocalProbeFailure(pub(crate) String);
+
 pub(crate) struct HeartbeatReply {
-    pub(crate) outcome: HeartbeatOutcome,
+    pub(crate) outcome: Result<HeartbeatOutcome, LocalProbeFailure>,
     pub(crate) channel: Option<CachedRpcChannel>,
 }
 
 impl From<HeartbeatOutcome> for HeartbeatReply {
     fn from(outcome: HeartbeatOutcome) -> Self {
         Self {
-            outcome,
+            outcome: Ok(outcome),
             channel: None,
         }
     }
@@ -115,15 +118,19 @@ pub(crate) async fn heartbeat(
             now_ms,
             channel,
         }) => HeartbeatReply {
-            outcome: HeartbeatOutcome::Ok {
+            outcome: Ok(HeartbeatOutcome::Ok {
                 descriptor,
                 reported_state,
                 num_cores,
                 now_ms,
-            },
+            }),
             channel,
         },
-        Err(err) => HeartbeatOutcome::Failed { err }.into(),
+        Err(calls::HeartbeatError::Failed(err)) => HeartbeatOutcome::Failed { err }.into(),
+        Err(calls::HeartbeatError::LocalInternal(error)) => HeartbeatReply {
+            outcome: Err(LocalProbeFailure(error)),
+            channel: None,
+        },
     }
 }
 #[cfg(test)]

@@ -3079,6 +3079,7 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-fs",
  "novarocks-iceberg",
+ "novarocks-resource-api",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -3255,6 +3256,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-coordination-runtime"
+version = "0.1.0"
+dependencies = [
+ "novarocks-resource-api",
+ "tokio",
+]
+
+[[package]]
 name = "novarocks-coordination-types"
 version = "0.1.0"
 dependencies = [
@@ -3289,6 +3298,7 @@ dependencies = [
  "novarocks-control-runtime",
  "novarocks-control-runtime-core",
  "novarocks-conversion-functions",
+ "novarocks-coordination-runtime",
  "novarocks-coordination-types",
  "novarocks-coordinator-rpc",
  "novarocks-dev-controls",
@@ -3333,6 +3343,7 @@ dependencies = [
  "novarocks-value-functions",
  "novarocks-workload-control",
  "once_cell",
+ "parking_lot",
  "parquet",
  "prometheus",
  "prost 0.13.5",
@@ -3358,6 +3369,7 @@ dependencies = [
  "futures",
  "h2",
  "novarocks-cluster-types",
+ "novarocks-coordination-runtime",
  "novarocks-coordination-types",
  "novarocks-dev-controls",
  "novarocks-execution-types",
@@ -3368,6 +3380,7 @@ dependencies = [
  "novarocks-rpc-transport",
  "novarocks-rpc-trust",
  "novarocks-secret",
+ "parking_lot",
  "prost 0.13.5",
  "tokio",
  "tokio-stream",
@@ -3451,6 +3464,7 @@ dependencies = [
  "novarocks-physical-plan",
  "novarocks-plan-codec",
  "novarocks-query",
+ "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-scalar-types",
  "novarocks-sql",
@@ -3845,6 +3859,7 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-query",
+ "novarocks-resource-api",
  "novarocks-scalar-types",
  "novarocks-sql",
  "novarocks-sql-testkit",
@@ -3925,6 +3940,7 @@ dependencies = [
  "novarocks-config-declaration",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-resource-api",
  "novarocks-scalar-types",
  "prost 0.13.5",
  "prost-build",
@@ -4025,6 +4041,7 @@ dependencies = [
  "novarocks-numeric-functions",
  "novarocks-physical-plan",
  "novarocks-process-stop",
+ "novarocks-resource-api",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-scalar-types",
@@ -4045,6 +4062,7 @@ dependencies = [
 name = "novarocks-resource-api"
 version = "0.1.0"
 dependencies = [
+ "loom",
  "url",
 ]
 
@@ -4188,6 +4206,7 @@ dependencies = [
  "novarocks-config-value",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-coordination-runtime",
  "novarocks-coordinator",
  "novarocks-coordinator-rpc",
  "novarocks-dev-controls",
@@ -4211,6 +4230,7 @@ dependencies = [
  "novarocks-plan-codec",
  "novarocks-proto",
  "novarocks-query",
+ "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-rpc-codec",
  "novarocks-rpc-trust",
@@ -4270,6 +4290,7 @@ dependencies = [
  "novarocks-mv-functions",
  "novarocks-numeric-functions",
  "novarocks-physical-plan",
+ "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-scalar-types",
  "novarocks-sql-parser",
@@ -4358,6 +4379,7 @@ dependencies = [
  "futures",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-resource-api",
  "reqwest",
  "serde",
  "serde_json",
@@ -4671,6 +4693,7 @@ dependencies = [
  "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-process-stop",
+ "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-rpc-codec",
  "novarocks-scalar-types",
@@ -4723,6 +4746,7 @@ dependencies = [
  "novarocks-plan-codec",
  "novarocks-process-stop",
  "novarocks-proto",
+ "novarocks-resource-api",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-rpc-codec",
@@ -4810,6 +4834,7 @@ dependencies = [
  "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-coordination-runtime",
  "novarocks-dev-controls",
  "novarocks-execution",
  "novarocks-execution-testkit",
@@ -4852,6 +4877,7 @@ version = "0.1.0"
 dependencies = [
  "loom",
  "novarocks-failure-types",
+ "novarocks-resource-api",
  "tokio",
 ]
 

@@ -106,7 +106,7 @@ impl novarocks_connector_api::connector::ConnectorIoAdmissionPort for MetadataPr
 
 #[tokio::test]
 async fn governed_list_decoding_releases_bytes_and_never_queues_after_decode() {
-    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_resource_api::stop::StopSource;
     use std::time::{Duration, Instant};
 
     let table = scan_pruning_table(2).await;
@@ -121,7 +121,7 @@ async fn governed_list_decoding_releases_bytes_and_never_queues_after_decode() {
         .size;
     let probe = Arc::new(std::sync::Mutex::new(MetadataBackingProbe::default()));
     let port = Arc::new(MetadataProbePort(Arc::clone(&probe)));
-    let owner = ConnectorStopOwner::new();
+    let owner = StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         owner.view(),
@@ -174,7 +174,7 @@ async fn governed_list_decoding_releases_bytes_and_never_queues_after_decode() {
 
 #[tokio::test]
 async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_backing() {
-    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_resource_api::stop::StopSource;
     use std::time::{Duration, Instant};
 
     let partition = pruning_partition("wanted");
@@ -215,7 +215,7 @@ async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_bac
     }
     let probe = Arc::new(std::sync::Mutex::new(MetadataBackingProbe::default()));
     let port = Arc::new(MetadataProbePort(Arc::clone(&probe)));
-    let owner = ConnectorStopOwner::new();
+    let owner = StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         owner.view(),
@@ -446,7 +446,7 @@ async fn scan_candidates_validate_delete_conflicts_even_without_candidate_data()
 
 #[tokio::test]
 async fn scan_candidates_yield_and_then_observe_the_original_stop() {
-    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_resource_api::stop::StopSource;
     use std::task::Poll;
     use std::time::{Duration, Instant};
 
@@ -456,7 +456,7 @@ async fn scan_candidates_yield_and_then_observe_the_original_stop() {
         .unwrap();
     let domain = read_domain_at(&table, 77).unwrap();
     let predicate = pruning_predicate(&table);
-    let owner = ConnectorStopOwner::new();
+    let owner = StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         owner.view(),

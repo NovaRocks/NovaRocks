@@ -26,6 +26,7 @@ use crate::{
     memory_observation, scan_io::ScanIoRuntime, static_plan::ServerStaticPlan,
 };
 use novarocks_cluster_types::NodeVersion;
+use novarocks_coordination_runtime::{CoordinationExecutor, CoordinationRuntime};
 use novarocks_memory::LocalMemoryManager;
 use novarocks_node_management::role_stop::{RoleStop, role_stop_channel};
 
@@ -55,6 +56,7 @@ fn usage() {
 #[derive(Clone, Copy)]
 struct MemoryThreadRoles {
     data: novarocks_memory::attribution::ThreadRole,
+    coordination: novarocks_memory::attribution::ThreadRole,
     scan: novarocks_memory::attribution::ThreadRole,
 }
 
@@ -64,6 +66,8 @@ fn memory_thread_roles() -> MemoryThreadRoles {
     *ROLES.get_or_init(|| {
         let roles = MemoryThreadRoles {
             data: register_thread_role("data_runtime").expect("process data thread role"),
+            coordination: register_thread_role("coordination_runtime")
+                .expect("role coordination thread role"),
             scan: register_thread_role("scan_io").expect("process scan thread role"),
         };
         for name in [
@@ -93,6 +97,32 @@ fn start_backend_scan_io(
         ),
         Some(memory_thread_roles().scan),
     )
+}
+
+fn start_coordination(role: &launch::RoleConfig) -> anyhow::Result<CoordinationRuntime> {
+    let thread_role = memory_thread_roles().coordination;
+    let threads = role.config.runtime.coordination_runtime_worker_threads;
+    // Tokio can panic on an OS worker-thread creation error. Translate it
+    // here while the other runtimes still have their synchronous owner.
+    let runtime = std::panic::catch_unwind(move || {
+        CoordinationRuntime::new(threads, crate::WORKER_STACK_SIZE_BYTES, move || {
+            novarocks_memory::attribution::set_current_thread_role(thread_role)
+                .expect("coordination thread can install its process memory role");
+        })
+    })
+    .map_err(|_| {
+        anyhow::anyhow!(
+            "build {} coordination runtime panicked",
+            launch::role_name(role.role)
+        )
+    })?
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "start {} coordination runtime: {error}",
+            launch::role_name(role.role)
+        )
+    })?;
+    Ok(runtime)
 }
 
 fn init_process(role: &launch::RoleConfig) -> anyhow::Result<tokio::runtime::Runtime> {
@@ -147,6 +177,7 @@ async fn run_coordinator(
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
     connector_manifest: Arc<ConnectorManifest>,
     runtime: &tokio::runtime::Handle,
+    coordination: CoordinationExecutor,
     shutdown: RoleStop,
     events: &crate::supervisor::RoleEvents,
 ) -> anyhow::Result<()> {
@@ -163,6 +194,7 @@ async fn run_coordinator(
         function_catalog,
         connector_manifest,
         runtime.clone(),
+        coordination,
         filesystem,
         #[cfg(novarocks_dev_controls)]
         role.test_session.clone(),
@@ -185,6 +217,7 @@ async fn run_backend(
     >,
     connector_manifest: Arc<ConnectorManifest>,
     runtime: &tokio::runtime::Handle,
+    coordination: CoordinationExecutor,
     shutdown: RoleStop,
     events: &crate::supervisor::RoleEvents,
 ) -> anyhow::Result<()> {
@@ -211,6 +244,7 @@ async fn run_backend(
         connector_manifest,
         worker,
         runtime.clone(),
+        coordination,
         &scan_io.services(),
         #[cfg(novarocks_dev_controls)]
         role.test_session.clone(),
@@ -265,6 +299,10 @@ async fn finish_backend(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Each normal role receives its own resolved configuration and coordination executor."
+)]
 async fn run_all_in_one(
     build: &crate::build_information::BuildInformation,
     fe: launch::RoleConfig,
@@ -276,6 +314,8 @@ async fn run_all_in_one(
     >,
     connector_manifest: Arc<ConnectorManifest>,
     runtime: tokio::runtime::Handle,
+    fe_coordination: CoordinationExecutor,
+    be_coordination: CoordinationExecutor,
     termination: &crate::supervisor::ProcessTermination,
     events: crate::supervisor::RoleEvents,
 ) -> anyhow::Result<()> {
@@ -298,6 +338,7 @@ async fn run_all_in_one(
         std::sync::Arc::clone(function_set.catalog()),
         Arc::clone(&connector_manifest),
         runtime.clone(),
+        fe_coordination,
         fe_filesystem,
         #[cfg(novarocks_dev_controls)]
         fe.test_session.clone(),
@@ -319,6 +360,7 @@ async fn run_all_in_one(
         connector_manifest,
         worker,
         runtime.clone(),
+        be_coordination,
         &scan_io.services(),
         #[cfg(novarocks_dev_controls)]
         be.test_session.clone(),
@@ -416,14 +458,21 @@ fn run(
         build_identity = build.build_identity,
         "Resolved node version"
     );
+    let handle = runtime.handle().clone();
+    let (mut process, events) = crate::supervisor::ProcessOwner::new(runtime);
+    // No service starts until all role executors are installed. A failed
+    // second construction releases the first here on the synchronous thread.
+    let coordination = process.install_coordination(start_coordination(process_role)?);
+    let other_coordination = other_role
+        .map(start_coordination)
+        .transpose()?
+        .map(|runtime| process.install_coordination(runtime));
     let termination = {
-        let _entered = runtime.enter();
-        crate::supervisor::ProcessTermination::start(runtime.handle(), termination_signal()?)
+        let _entered = handle.enter();
+        crate::supervisor::ProcessTermination::start(&handle, termination_signal()?)
     };
     startup_ready()?;
     let build = *build;
-    let handle = runtime.handle().clone();
-    let (process, events) = crate::supervisor::ProcessOwner::new(runtime);
 
     process.supervise(events.clone(), async move {
         let result = match resolved {
@@ -435,6 +484,7 @@ fn run(
                     functions,
                     connector_manifest,
                     &handle,
+                    coordination,
                     termination.stop(),
                     &events,
                 )
@@ -449,6 +499,7 @@ fn run(
                     function_set,
                     connector_manifest,
                     &handle,
+                    coordination,
                     termination.stop(),
                     &events,
                 )
@@ -464,6 +515,8 @@ fn run(
                     function_set,
                     connector_manifest,
                     handle.clone(),
+                    coordination,
+                    other_coordination.expect("worker coordination runtime was installed"),
                     &termination,
                     events,
                 )

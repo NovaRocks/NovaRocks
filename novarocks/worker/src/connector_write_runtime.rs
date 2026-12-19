@@ -250,7 +250,7 @@ struct ObservedConnectorBatchWriter {
     #[cfg(novarocks_dev_controls)]
     append_control: novarocks_connector_api::connector::ConnectorOperationControlView,
     #[cfg(novarocks_dev_controls)]
-    append_stop: novarocks_connector_api::connector::ConnectorStopView,
+    append_stop: novarocks_resource_api::stop::StopToken,
 }
 
 impl ObservedConnectorBatchWriter {
@@ -411,13 +411,14 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
+    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_api::connector::write_stack::{
         TypedConnectorWriteRuntime, WriteRuntimeAdapter,
     };
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use novarocks_connector_types::WriteTargetOrdinal;
     use novarocks_connector_types::{CatalogName, CatalogVersion, ConnectorName};
     use novarocks_execution_types::{AttemptId, QueryId};
+    use novarocks_resource_api::stop::StopSource;
 
     use super::*;
 
@@ -471,7 +472,7 @@ mod tests {
     fn request_context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::OperationIdentity::Statement(

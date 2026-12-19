@@ -365,10 +365,8 @@ fn author_call(
             "actual scalar control differs from its installed owner",
         ));
     }
-    let body_ordinal = match (abi, shape) {
-        (PureKernelAbi::HigherOrderV1, ControlShape::HigherOrder { body_ordinal, .. }) => {
-            Some(body_ordinal as usize)
-        }
+    let body_layout = match (abi, shape) {
+        (PureKernelAbi::HigherOrderV1, ControlShape::HigherOrder { layout }) => Some(layout),
         (PureKernelAbi::HigherOrderV1, _) | (_, ControlShape::HigherOrder { .. }) => {
             return Err(CallAuthorError::scalar_invalid(
                 "higher-order shape differs from its exact installed ABI",
@@ -406,7 +404,7 @@ fn author_call(
                     "ordered scalar argument use has a different source definition",
                 ));
             }
-            if Some(ordinal) != body_ordinal {
+            if body_layout.is_none_or(|layout| layout.demand(ordinal).is_none()) {
                 let effects = summaries
                     .get(&child_id)
                     .copied()
@@ -458,22 +456,29 @@ fn author_call(
         },
         None => CallArgumentUses::SelectedChannels(&argument_uses),
     };
-    let preparation = if let Some(ordinal) = body_ordinal {
-        let edge = lambda::body_edge(|id| unit.definition(id), flow, invocation, ordinal)
-            .map_err(CallAuthorError::scalar_invalid)?;
-        PureCallPreparation::HigherOrder(
-            lexical_references
-                .preparation(
-                    &edge,
-                    flow,
-                    |id| unit.definition(id),
-                    summaries,
-                    children,
-                    &mut ProgramCreation { creator: None },
-                    work,
-                )
-                .map_err(lexical_error)?,
-        )
+    let preparation = if let Some(layout) = body_layout {
+        let mut bodies = Vec::new();
+        for (ordinal, _) in layout.bodies() {
+            let edge = lambda::body_edge(|id| unit.definition(id), flow, invocation, ordinal)
+                .map_err(CallAuthorError::scalar_invalid)?;
+            bodies.push(
+                lexical_references
+                    .preparation(
+                        &edge,
+                        flow,
+                        |id| unit.definition(id),
+                        summaries,
+                        ordinal,
+                        &mut ProgramCreation { creator: None },
+                        work,
+                    )
+                    .map_err(lexical_error)?,
+            );
+        }
+        PureCallPreparation::HigherOrder(novarocks_functions::HigherOrderPreparationOptions {
+            arguments: children,
+            bodies,
+        })
     } else if matches!(
         abi,
         PureKernelAbi::ScalarV1 | PureKernelAbi::ScalarInvocationV1

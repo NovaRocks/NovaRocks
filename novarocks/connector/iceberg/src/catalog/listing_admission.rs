@@ -155,15 +155,15 @@ fn expired() -> ConnectorError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_failure_types::{FailureEvidence, FailureProjection};
+    use novarocks_resource_api::stop::StopSource;
     use std::pin::Pin;
     use std::sync::Mutex as TestMutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::task::{Context, Poll};
     use std::time::{Duration, Instant};
 
-    fn context(stop: &ConnectorStopOwner, deadline: Instant) -> ConnectorRequestContext {
+    fn context(stop: &StopSource, deadline: Instant) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             deadline,
             stop.view(),
@@ -279,7 +279,7 @@ mod tests {
     #[tokio::test]
     async fn eight_started_sdk_calls_keep_the_ninth_waiting_then_reuse_the_same_gate() {
         let gate = ListingAdmission::default();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let ctx = context(&stop, Instant::now() + Duration::from_secs(5));
         let probe = Arc::new(SdkProbe::default());
         let mut releases = Vec::new();
@@ -326,7 +326,7 @@ mod tests {
     #[tokio::test]
     async fn ready_sdk_results_drop_before_position_return_and_preserve_the_original_error() {
         let gate = ListingAdmission::default();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let ctx = context(&stop, Instant::now() + Duration::from_secs(5));
         let probe = Arc::new(SdkProbe::default());
         gate.run(&ctx, sdk_call(&gate, &probe, SdkCompletion::Ready(None)))
@@ -352,7 +352,7 @@ mod tests {
     #[tokio::test]
     async fn default_deadline_drops_the_polled_sdk_before_its_position_returns() {
         let gate = ListingAdmission::default();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let ctx = context(&stop, Instant::now() + Duration::from_millis(100));
         let probe = Arc::new(SdkProbe::default());
         let mut call = Box::pin(gate.run(&ctx, sdk_call(&gate, &probe, SdkCompletion::Pending)));
@@ -372,7 +372,7 @@ mod tests {
     #[tokio::test]
     async fn default_stop_drops_the_polled_sdk_before_its_position_returns() {
         let gate = ListingAdmission::default();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let ctx = context(&stop, Instant::now() + Duration::from_secs(5));
         let probe = Arc::new(SdkProbe::default());
         let mut call = Box::pin(gate.run(&ctx, sdk_call(&gate, &probe, SdkCompletion::Pending)));
@@ -394,7 +394,7 @@ mod tests {
         use std::panic::AssertUnwindSafe;
 
         let gate = ListingAdmission::default();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let ctx = context(&stop, Instant::now() + Duration::from_secs(5));
         let probe = Arc::new(SdkProbe::default());
         let payload = Arc::new(17_u8);
@@ -417,7 +417,7 @@ mod tests {
     #[tokio::test]
     async fn dropping_the_outer_call_drops_the_actual_sdk_before_returning_its_position() {
         let gate = ListingAdmission::default();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let ctx = context(&stop, Instant::now() + Duration::from_secs(5));
         let probe = Arc::new(SdkProbe::default());
         let mut call = Box::pin(gate.run(&ctx, sdk_call(&gate, &probe, SdkCompletion::Pending)));
@@ -437,7 +437,7 @@ mod tests {
             .acquire_many_owned(LISTING_CONCURRENCY as u32)
             .await
             .unwrap();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let ctx = context(&stop, Instant::now() + Duration::from_millis(100));
         let probe = Arc::new(SdkProbe::default());
         let mut call = Box::pin(gate.run(&ctx, sdk_call(&gate, &probe, SdkCompletion::Pending)));
@@ -481,7 +481,7 @@ mod tests {
         let gate = ListingAdmission {
             positions: Arc::new(Semaphore::new(1)),
         };
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let ctx = context(&stop, Instant::now() + Duration::from_secs(5));
         let polled = Arc::new(AtomicBool::new(false));
         let exited = Arc::new(AtomicBool::new(false));
@@ -523,7 +523,7 @@ mod tests {
         let gate = ListingAdmission {
             positions: Arc::new(Semaphore::new(1)),
         };
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let dropped = Arc::new(AtomicBool::new(false));
         let call = PendingCall {
             gate: gate.positions.clone(),
@@ -546,7 +546,7 @@ mod tests {
         let gate = ListingAdmission {
             positions: Arc::new(Semaphore::new(1)),
         };
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let ctx = context(&stop, Instant::now() + Duration::from_secs(5));
         let dropped = Arc::new(AtomicBool::new(false));
         let call = PendingCall {
@@ -573,7 +573,7 @@ mod tests {
             .acquire_many_owned(LISTING_CONCURRENCY as u32)
             .await
             .unwrap();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let polled = Arc::new(AtomicBool::new(false));
         let marker = polled.clone();
         let call = async move {
@@ -603,7 +603,7 @@ mod tests {
 #[cfg(test)]
 mod original_outcome_tests {
     use super::*;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_resource_api::stop::StopSource;
     use std::{
         sync::{
             Mutex,
@@ -653,7 +653,7 @@ mod original_outcome_tests {
             self.dropped.store(true, Ordering::SeqCst);
         }
     }
-    fn context(stop: &ConnectorStopOwner) -> ConnectorRequestContext {
+    fn context(stop: &StopSource) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
@@ -666,7 +666,7 @@ mod original_outcome_tests {
     #[tokio::test]
     async fn published_original_error_wins_late_stop_before_the_same_future_drop() {
         let admission = ListingAdmission::default();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = context(&stop);
         let original = Arc::new(Original {
             body: Mutex::new(Some(None)),
@@ -699,7 +699,7 @@ mod original_outcome_tests {
     #[tokio::test]
     async fn loaned_body_stop_is_not_replaced_by_error_published_during_future_drop() {
         let admission = ListingAdmission::default();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = context(&stop);
         let original = Arc::new(Original {
             body: Mutex::new(None),

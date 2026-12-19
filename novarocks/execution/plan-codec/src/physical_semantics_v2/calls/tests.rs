@@ -971,12 +971,24 @@ fn every_control_and_proof_variant_projects_exactly_including_higher_order() {
         ArgumentControl::Window,
         ArgumentControl::Table,
         ArgumentControl::HigherOrder {
-            body_ordinal: u32::MAX,
-            body_demand: EvaluationDemand::TruthOnly,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                u32::MAX,
+                EvaluationDemand::TruthOnly,
+            ),
         },
         ArgumentControl::HigherOrder {
-            body_ordinal: 0,
-            body_demand: EvaluationDemand::Value,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                0,
+                EvaluationDemand::Value,
+            ),
+        },
+        ArgumentControl::HigherOrder {
+            layout: novarocks_scalar_types::HigherOrderLayout {
+                strict_inputs: 1,
+                first_body: 2,
+                first_demand: EvaluationDemand::Value,
+                second_demand: Some(EvaluationDemand::TruthOnly),
+            },
         },
     ] {
         assert_eq!(
@@ -1016,8 +1028,10 @@ fn every_control_and_proof_variant_projects_exactly_including_higher_order() {
         decode_argument_control(&wire::ArgumentControl {
             kind: Some(wire::argument_control::Kind::HigherOrder(
                 control_wire::HigherOrderControl {
-                    body_ordinal: 0,
-                    body_demand: 0
+                    strict_inputs: Some(0),
+                    first_body: Some(0),
+                    first_demand: 0,
+                    second_demand: None
                 }
             ))
         })

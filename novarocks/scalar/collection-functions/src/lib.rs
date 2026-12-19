@@ -66,17 +66,7 @@ impl FunctionBundleContributor for CollectionFunctions {
     ) -> Result<(), FunctionCatalogError> {
         projection::register(builder)?;
         builder.register(table_unnest_owner::definition()?)?;
-        {
-            let name = "reduce";
-            let id = novarocks_functions::FunctionOverloadId::try_new(format!(
-                "builtin.scalar/{name}/lambda-v1"
-            ))
-            .expect("valid lambda identity");
-            builder.register_name_diagnostic(
-                name,
-                novarocks_functions::NameDiagnostic::UnavailableLambda(id),
-            )?;
-        }
+        collection_lambda::register_reduce(builder)?;
         collection_projection::register(builder)?;
         generation::register(builder)?;
         access::register(builder)?;

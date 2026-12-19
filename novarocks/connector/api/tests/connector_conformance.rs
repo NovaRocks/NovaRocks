@@ -285,7 +285,7 @@ fn spi5b_context(
 ) -> novarocks_connector_api::connector::ConnectorRequestContext {
     novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+        novarocks_resource_api::stop::StopSource::new().view(),
         max_total_payload_bytes,
         max_total_payload_bytes,
         novarocks_connector_types::testkit::statement_operation_identity(),

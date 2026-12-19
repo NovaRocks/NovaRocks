@@ -532,28 +532,22 @@ impl<'a> TextTyping<'a> {
             .iter()
             .any(|arg| matches!(arg, ast::Expr::Lambda(_)))
         {
-            if self
-                .functions
-                .definition(&name, FunctionKind::Scalar)
-                .is_none()
-                && let Some(novarocks_functions::NameDiagnostic::UnavailableLambda(overload)) =
-                    self.functions.name_diagnostic(&name)
-            {
-                return Err(typing_error(
-                    novarocks_functions::FunctionBindingError::UnavailableImplementation(
-                        overload.clone(),
-                    )
-                    .into(),
-                    span,
-                ));
-            }
-            let [collection @ .., ast::Expr::Lambda(lambda)] = arguments.as_slice() else {
-                return Err(typing_error(
-                    novarocks_functions::FunctionBindingError::NoMatchingOverload.into(),
-                    span,
-                ));
-            };
-            return self.lower_collection_lambda(&name, collection, lambda, span, work, depth);
+            let first = arguments
+                .iter()
+                .position(|expr| matches!(expr, ast::Expr::Lambda(_)))
+                .expect("lambda argument");
+            let (collection, callbacks) = arguments.split_at(first);
+            let lambdas = callbacks
+                .iter()
+                .map(|expr| match expr {
+                    ast::Expr::Lambda(lambda) => Ok(&**lambda),
+                    _ => Err(typing_error(
+                        novarocks_functions::FunctionBindingError::NoMatchingOverload.into(),
+                        span,
+                    )),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            return self.lower_collection_lambda(&name, collection, &lambdas, span, work, depth);
         }
         let children = arguments
             .into_iter()
@@ -574,7 +568,7 @@ impl<'a> TextTyping<'a> {
         &mut self,
         name: &str,
         collection: &[&ast::Expr],
-        lambda: &ast::LambdaExpr,
+        lambdas: &[&ast::LambdaExpr],
         span: Span,
         work: &mut CompileCheckpoints<'_>,
         depth: usize,
@@ -584,61 +578,80 @@ impl<'a> TextTyping<'a> {
             .map(|expr| self.lower(expr, work, depth))
             .collect::<Result<Vec<_>, _>>()?;
         let types = |args: &[TextNode]| args.iter().map(|n| n.typing.clone()).collect::<Vec<_>>();
-        let (candidate, conversion) = crate::typing::begin_collection_lambda(
-            &self.context,
-            name,
-            &types(&collections),
-            lambda.arguments.len(),
+        let arities = lambdas
+            .iter()
+            .map(|l| l.arguments.len())
+            .collect::<Vec<_>>();
+        let children = types(&collections);
+        let mut candidate =
+            crate::typing::begin_collection_lambda(&self.context, name, &children, &arities, work)
+                .map_err(|cause| typing_error(cause, span))?;
+        let bodies = crate::typing::bind_collection_bodies(
+            &mut candidate,
             work,
-        )
-        .map_err(|cause| typing_error(cause, span))?;
+            |index, parameter_types, work| {
+                let lambda = lambdas[index];
+                let mut frame = BTreeMap::new();
+                for (ordinal, (argument, value_type)) in lambda
+                    .arguments
+                    .iter()
+                    .zip(parameter_types.iter())
+                    .enumerate()
+                {
+                    work.step()?;
+                    let ordinal = u32::try_from(ordinal)
+                        .map_err(|_| CompileControlError::ResourceExhausted)?;
+                    if frame
+                        .insert(
+                            argument.name.value.to_lowercase(),
+                            (ordinal, value_type.clone()),
+                        )
+                        .is_some()
+                    {
+                        return Err(typing_error(
+                            TypingError::TypeMismatch(format!(
+                                "Ambiguous lambda parameter: {}",
+                                argument.name.value
+                            )),
+                            argument.span,
+                        ));
+                    }
+                }
+                self.lambda_frames.push(frame);
+                let body = self.lower(&lambda.body, work, depth + 1);
+                self.lambda_frames.pop();
+                let body = body?;
+                let ty = body.typing.value_type.clone();
+                Ok((
+                    TextNode::new(
+                        ty.clone(),
+                        TextKind::Lambda {
+                            parameter_types: parameter_types.clone(),
+                            body: Box::new(body),
+                        },
+                    ),
+                    ty,
+                ))
+            },
+            |cause| typing_error(cause, span),
+        )?;
+        let conversion =
+            crate::typing::collection_conversions(&self.context, &candidate, &children, work)
+                .map_err(|cause| typing_error(cause, span))?;
         let mut converted = collections
             .into_iter()
             .zip(conversion)
             .map(|(n, c)| apply_conversion(n, c))
             .collect::<Vec<_>>();
-        let parameter_types = candidate.parameter_types();
-        if lambda.arguments.len() != parameter_types.len() {
-            return Err(typing_error(
-                TypingError::InvalidShape("higher-order candidate changed the lambda arity"),
-                lambda.span,
-            ));
-        }
-        let mut frame = BTreeMap::new();
-        for (ordinal, (argument, value_type)) in lambda
-            .arguments
+        let results = bodies
             .iter()
-            .zip(parameter_types.iter())
-            .enumerate()
-        {
-            work.step()?;
-            let ordinal =
-                u32::try_from(ordinal).map_err(|_| CompileControlError::ResourceExhausted)?;
-            if frame
-                .insert(
-                    argument.name.value.to_lowercase(),
-                    (ordinal, value_type.clone()),
-                )
-                .is_some()
-            {
-                return Err(typing_error(
-                    TypingError::TypeMismatch(format!(
-                        "Ambiguous lambda parameter: {}",
-                        argument.name.value
-                    )),
-                    argument.span,
-                ));
-            }
-        }
-        self.lambda_frames.push(frame);
-        let body = self.lower(&lambda.body, work, depth + 1);
-        self.lambda_frames.pop();
-        let body = body?;
+            .map(|b| &b.typing.value_type)
+            .collect::<Vec<_>>();
         let binding = crate::typing::finish_collection_lambda(
             &self.context,
             &candidate,
             &types(&converted),
-            &body.typing.value_type,
+            &results,
             work,
         )
         .map_err(|cause| typing_error(cause, span))?;
@@ -651,14 +664,7 @@ impl<'a> TextTyping<'a> {
                 span,
             ));
         }
-        let lambda = TextNode::new(
-            body.typing.value_type.clone(),
-            TextKind::Lambda {
-                parameter_types: candidate.parameter_types().clone(),
-                body: Box::new(body),
-            },
-        );
-        converted.push(lambda);
+        converted.extend(bodies);
         Ok(TextNode::call(binding, None, converted))
     }
 

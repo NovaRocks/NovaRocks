@@ -174,7 +174,6 @@ pub struct DmlEnginePorts {
     unified_statistics: Arc<UnifiedStatisticsResolver>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     mv_index: novarocks_mv::rewrite_index::RewriteIndex,
-    connector_runtime: tokio::runtime::Handle,
     write_runtime: Option<(
         crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
         crate::rpc::data_runtime::CoordinatorDataRuntime,
@@ -196,7 +195,6 @@ impl DmlEnginePorts {
         unified_statistics: Arc<UnifiedStatisticsResolver>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
         mv_index: novarocks_mv::rewrite_index::RewriteIndex,
-        connector_runtime: tokio::runtime::Handle,
         constant_policy: novarocks_functions::ConstantValidation,
         static_plan_carrier: CompiledPackageCarrier,
         view_service: Arc<dyn ViewService>,
@@ -217,7 +215,6 @@ impl DmlEnginePorts {
             unified_statistics,
             mv_storage_observation,
             mv_index,
-            connector_runtime,
             write_runtime: None,
         }
     }
@@ -249,8 +246,7 @@ impl DmlEnginePorts {
             Arc::clone(&self.unified_statistics),
             Arc::clone(&self.mv_storage_observation),
             self.mv_index.clone(),
-        )
-        .with_connector_runtime(self.connector_runtime.clone());
+        );
         match &self.write_runtime {
             Some((blocking, data, dispatch)) => {
                 kernel.with_write_runtime(blocking.clone(), data.clone(), dispatch.clone())

@@ -18,7 +18,8 @@
 //! Original request receiving while the same Source progress Body is borrowed.
 use super::fixtures::original_governor;
 use super::*;
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_resource_api::stop::StopSource;
 use novarocks_workload_control::{CancellationReason, RootWork, WorkloadControl};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Wake, Waker};
@@ -56,7 +57,7 @@ fn route() -> SharedDependency {
 fn context(source: &Arc<MetadataIoAdmission>) -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(10),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
         1024,
         4096,
         novarocks_connector_types::testkit::statement_operation_identity(),

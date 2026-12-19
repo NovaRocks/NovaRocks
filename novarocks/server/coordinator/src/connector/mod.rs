@@ -35,14 +35,12 @@ pub use application::{
     connector_write_default_at, validate_request_context,
 };
 pub(crate) use application::{
-    background_request_context, connector_request_context_for_execution_on_runtime,
-    connector_request_context_for_query_on_runtime, connector_write_column, connector_write_input,
+    background_request_context, connector_write_column, connector_write_input,
     context_for_planning_pin, context_for_planning_pin_typed, metadata_binding_typed,
     metadata_load_connector_table_with_planning_pin_typed, metadata_namespace_exists_async,
-    metadata_read_reference_facts_with_planning_pin_async,
-    query_connector_request_context_on_runtime, require_current_write_authority,
-    sql_column_from_connector_binding, sql_columns_from_connector_metadata,
-    validate_request_context_typed,
+    metadata_read_reference_facts_with_planning_pin_async, query_connector_request_context,
+    require_current_write_authority, sql_column_from_connector_binding,
+    sql_columns_from_connector_metadata, statement_request_context, validate_request_context_typed,
 };
 pub use unified_statistics::UnifiedStatisticsResolver;
 

@@ -422,8 +422,10 @@ fn lexical_unit() -> BoundExprSet {
         .unwrap();
     b.request(root, request).unwrap();
     let shape = ControlShape::HigherOrder {
-        body_ordinal: 0,
-        body_demand: EvaluationDemand::Value,
+        layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+            0,
+            EvaluationDemand::Value,
+        ),
     };
     for call in [inner_call, root] {
         b.definition_control(
@@ -442,8 +444,10 @@ fn lexical_unit() -> BoundExprSet {
     let unit = with_call_claims(
         b.seal(vec![], &mut work).unwrap(),
         ArgumentControl::HigherOrder {
-            body_ordinal: 0,
-            body_demand: EvaluationDemand::Value,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                0,
+                EvaluationDemand::Value,
+            ),
         },
         &mut work,
     )

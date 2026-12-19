@@ -1550,16 +1550,17 @@ pub(crate) mod tests {
 
     use arrow::array::Int32Array;
     use arrow::datatypes::{DataType, Field, Schema};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_api::connector::write_stack::{
         ConnectorBatchWriter, ConnectorCommitFragment, TypedConnectorWriteRuntime,
         WriteRuntimeAdapter, WriterAuxiliaryChannel, WriterMultiplexSchema,
     };
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use novarocks_connector_types::{
         CatalogHandle, CatalogName, CatalogVersion, ConnectorError, ConnectorErrorKind,
         ConnectorName, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
     use novarocks_local_program::SlotId;
+    use novarocks_resource_api::stop::StopSource;
     use tokio::sync::Notify;
 
     use super::*;
@@ -2185,7 +2186,7 @@ pub(crate) mod tests {
     pub(crate) fn request_context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),

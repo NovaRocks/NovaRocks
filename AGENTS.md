@@ -228,6 +228,12 @@ SQL client
   identities and contracts both roles must agree on; `execution` owns the
   runtime that runs under them.
 
+- `novarocks/coordination/runtime/src/**` 提供角色协调运行时和独占的 JobScope。
+  `novarocks/resource/api/src/stop.rs` 传播停止。FE 的 `topology/membership.rs` 单写成员状态，
+  `novarocks/rpc/coordinator/src/transport.rs` 把控制首拨与连接驱动交给协调运行时。
+  BE 的 `worker_announce.rs` 逐目的地监督公告。查询回收的轮询和析构仍在原数据运行时。
+  进程按各角色剩余期限保管两类运行时，见 [ADR-0355](docs/adr/ADR-0355-supervise-role-coordination-separately-from-query-execution.md)。
+
 - `novarocks/coordination/types/src/**`
   仅共享 FE owner 之间的准确身份、时间、最终端口消息与被动失败事实；无 Tokio、领域载荷、
   Session、closure、资源 owner 或恢复算法。单次启动与原轮失败裁决在 `logical-execution`，
@@ -476,6 +482,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `collection_lambda/kernel/paired.rs` 按父行分别读取两侧集合，先探测键再调用原函数体。
   `value-arrays/src/hash_eq/key/probe.rs` 与 `functions/src/trino_hash.rs` 共同处理可观察的槽位和键哈希。
   静态严格 NULL 与逐行需求见 [ADR-0349](docs/adr/ADR-0349-order-collection-inputs-and-map-probes.md)。
+  `collection_lambda/kernel/reduce.rs` 按每个父行的更新结果推进状态，空数组也调用结果体。
+  严格输入与两个回调的原位置见 [ADR-0354](docs/adr/ADR-0354-bind-ordered-lambda-arguments-and-carry-state-between-requests.md)。
   `order.rs` 同时接入自然排序和原高阶比较器，后者保留独立的 lambda 绑定和请求。
   `functions/src/authoring/row/nested/operations.rs` 准备元素比较、排序和文本转换。
   可选常量折叠须核对实际宿主需求。递归共同转换与时间写入位于

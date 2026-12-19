@@ -324,6 +324,31 @@ pub(crate) fn apply_runtime_and_state(
             )*
         };
     }
+    // Resolve zero before recording the preview. The same positive value is
+    // passed to Tokio, regardless of process-wide thread settings.
+    let key = "novarocks.runtime.coordination-runtime-worker-threads";
+    let description = "Coordination threads for this role. Zero selects available parallelism.";
+    if let Some(value) = input.take_sidecar(declared(FilePurpose::Sidecar, key))? {
+        let count: usize = scalar(input, &value, "Invalid coordination thread count")?;
+        if let Some(count) = std::num::NonZeroUsize::new(count) {
+            runtime.coordination_runtime_worker_threads = count;
+        }
+        public_record(
+            input,
+            key,
+            &value,
+            runtime.coordination_runtime_worker_threads,
+            description,
+        );
+    } else {
+        input.record_default(
+            FilePurpose::Sidecar,
+            key,
+            RuntimeState::Effective(runtime.coordination_runtime_worker_threads.to_string()),
+            DefaultSource::DerivedByOwner,
+            description,
+        );
+    }
     settings!("novarocks.runtime.", runtime, Both, {
         "pipeline-exec-thread-pool-thread-num" => pipeline_exec_thread_pool_thread_num: "Count",
         "data-runtime-worker-threads" => data_runtime_worker_threads: "Count",

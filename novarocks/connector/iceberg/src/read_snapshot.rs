@@ -2470,13 +2470,13 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn original_delete_probe_and_matching_read_share_one_manifest_list() {
         use crate::typed_read::table_handle::OriginalDeleteFilter;
-        use novarocks_connector_api::connector::ConnectorStopOwner;
         use novarocks_connector_types::{
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         };
+        use novarocks_resource_api::stop::StopSource;
 
         let (table, _) = descriptor_context_table().await;
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             stop.view(),

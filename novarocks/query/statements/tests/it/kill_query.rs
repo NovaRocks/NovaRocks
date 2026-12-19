@@ -89,3 +89,39 @@ fn kill_query_rejects_incomplete_and_ambiguous_argument_lists() {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn kill_wakes_an_already_waiting_operation_and_preserves_the_original_receipt() {
+    use novarocks_query::{
+        identity::StatementIdentity,
+        query_control::{ClientQueryTime, ManagementCancellationCut},
+        session_control::SessionIdentity,
+    };
+    let (_, service, workload) = super::fixtures::governed_control();
+    let (registration, _lease, statement) =
+        super::fixtures::active_client_statement(&service, &workload).await;
+    let requester = service
+        .register_session(SessionIdentity::client_statement(
+            service.mint_client_query_id(),
+            StatementIdentity::declared("guest").unwrap(),
+        ))
+        .unwrap();
+    let _command = service.begin_statement(requester.token()).unwrap();
+    let mut waiting = statement.query_cancellation().stop_token().stopped();
+    assert!(futures::poll!(&mut waiting).is_pending());
+    let receipt = service
+        .kill_client_query(
+            requester.token(),
+            registration.id().as_str(),
+            Some("stop"),
+            ClientQueryTime::now(),
+        )
+        .unwrap();
+    assert!(futures::poll!(&mut waiting).is_ready());
+    assert_eq!(
+        receipt.cut(),
+        ManagementCancellationCut::Statement(statement.token())
+    );
+    assert_eq!(receipt.message(), Some("stop"));
+    statement.finish();
+}

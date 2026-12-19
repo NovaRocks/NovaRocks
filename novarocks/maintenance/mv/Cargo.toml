@@ -26,6 +26,7 @@ sha2.workspace = true
 uuid = { workspace = true, features = ["serde", "v7"] }
 
 [dev-dependencies]
+novarocks-resource-api.workspace = true
 novarocks-aggregate-functions.workspace = true
 novarocks-sql-testkit.workspace = true
 arrow-schema.workspace = true

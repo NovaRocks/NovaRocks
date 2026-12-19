@@ -206,26 +206,62 @@ fn collection_lambda_rejects_unknown_or_non_boolean_predicate_body() {
 }
 
 #[test]
-fn text_lambda_names_unavailable_overloads_without_typing_the_body() {
-    let functions = installed(&[&Collection]);
+fn text_reduce_keeps_separate_body_scopes_and_original_error_spans() {
+    let functions = installed(&[&Collection, &Numeric, &Value, &Conversion]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
-    let (name, sql) = (
-        "reduce",
-        "reduce(ARRAY[1], 0, (s, x) -> unknown_body, s -> s)",
+    let columns = [column(
+        "items",
+        1,
+        DataType::List(Arc::new(arrow::datatypes::Field::new(
+            "item",
+            DataType::Int32,
+            true,
+        ))),
+        true,
+    )];
+    let valid = type_expression_text(
+        "reduce(items,0,(s,x)->s+x,s->s)",
+        &columns,
+        &context,
+        &HarnessControl,
+    )
+    .unwrap();
+    assert_eq!(
+        valid
+            .unit()
+            .definitions()
+            .iter()
+            .filter(|expr| matches!(expr.kind, ExprKind::Lambda { .. }))
+            .count(),
+        2
     );
-    {
-        let result = type_expression_text(sql, &[], &context, &HarnessControl);
-        assert!(
-            matches!(result, Err(TextError::Typing {
-                cause: TypingError::Binding(
-                    novarocks_functions::FunctionBindingError::UnavailableImplementation(overload)
-                ),
-                ..
-            }) if overload.as_str() == format!("builtin.scalar/{name}/lambda-v1")),
-            "{name}",
-        );
+    for sql in [
+        "reduce(items,0,(s,x)->missing,s->s)",
+        "reduce(items,0,(s,x)->s,s->missing)",
+    ] {
+        let Err(TextError::UnknownColumn { name, span }) =
+            type_expression_text(sql, &columns, &context, &HarnessControl)
+        else {
+            panic!("expected a missing column in {sql}")
+        };
+        assert_eq!(name, "missing");
+        assert_eq!(&sql[span.start()..span.end()], "missing");
     }
+    assert!(matches!(
+        type_expression_text(
+            "reduce(items,0,(s,x)->s,(s,x)->s)",
+            &columns,
+            &context,
+            &HarnessControl
+        ),
+        Err(TextError::Typing {
+            cause: TypingError::Binding(
+                novarocks_functions::FunctionBindingError::NoMatchingOverload
+            ),
+            ..
+        })
+    ));
 }
 
 fn assert_compared(result: &CheckedRows, columns: usize, rows: usize) {

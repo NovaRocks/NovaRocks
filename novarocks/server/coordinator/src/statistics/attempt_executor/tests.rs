@@ -118,7 +118,7 @@ struct EmptyCollectionSession {
     settled: bool,
     prepared: bool,
     published: bool,
-    stop_on_prepare: Option<novarocks_connector_api::connector::ConnectorStopOwner>,
+    stop_on_prepare: Option<novarocks_resource_api::stop::StopSource>,
     close_gate: Option<PublicationCloseGate>,
     phase_gates: Option<PublicationPhaseGates>,
 }
@@ -658,7 +658,7 @@ fn workload_stops_keep_the_original_cause_and_descriptor() {
 async fn cancellation_before_finish_never_dispatches_publication() {
     for during_prepare in [false, true] {
         let finishes = Arc::new(AtomicUsize::new(0));
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let context = crate::connector::connector_request_context(stop.view()).unwrap();
         let slot = Arc::new(tokio::sync::Mutex::new(SessionSlot {
             session: Some(Box::new(EmptyCollectionSession {

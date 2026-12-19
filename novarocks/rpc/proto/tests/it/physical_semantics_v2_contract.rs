@@ -44,8 +44,10 @@ fn effects(scope: v2::proof_scope::Kind) -> v2::CallEffects {
         argument_control: Some(v2::ArgumentControl {
             kind: Some(v2::argument_control::Kind::HigherOrder(
                 control::HigherOrderControl {
-                    body_ordinal: u32::MAX,
-                    body_demand: control::EvaluationDemand::TruthOnly as i32,
+                    strict_inputs: Some(u32::MAX),
+                    first_body: Some(u32::MAX),
+                    first_demand: control::EvaluationDemand::TruthOnly as i32,
+                    second_demand: None,
                 },
             )),
         }),
@@ -208,8 +210,10 @@ fn call_effect_fields_strict_positions_and_proof_scopes_survive() {
     roundtrip(&v2::ArgumentControl {
         kind: Some(v2::argument_control::Kind::HigherOrder(
             control::HigherOrderControl {
-                body_ordinal: 0,
-                body_demand: control::EvaluationDemand::Value as i32,
+                strict_inputs: Some(0),
+                first_body: Some(0),
+                first_demand: control::EvaluationDemand::Value as i32,
+                second_demand: None,
             },
         )),
     });

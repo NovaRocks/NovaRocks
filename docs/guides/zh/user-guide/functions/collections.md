@@ -434,6 +434,26 @@ Lambda 的参数来自输入类型。例如 `ARRAY[1,NULL]` 的 `x` 是可空 IN
 
 `SELECT array_join(transform(ARRAY[1,NULL],x -> coalesce(x,0)+1),',')` 得到 `"2,1"`。
 
+### `reduce`
+
+<!-- doc:function -->
+
+`reduce(array(T), S, function(S,T,S), function(S,R)) → R`
+
+按数组顺序把元素累积成一个结果。第二个参数给出初始状态，第三个参数接收上一次的状态和当前元素，返回下一次使用的状态。最后一个参数只调用一次，把最终状态转换成结果，结果类型可以和状态类型不同。
+
+```sql
+SELECT reduce(ARRAY[1, NULL, 2], 0,
+              (s, x) -> s * 10 + coalesce(x, 0),
+              s -> CAST(s AS VARCHAR));
+```
+
+状态从 0 依次变为 1、10、102，最后得到字符串 `'102'`。NULL 元素也会传给更新函数。去掉 `coalesce` 后，第二次更新得到 NULL，后续乘加和最终转换也得到 NULL。
+
+空数组会直接把初值交给结果函数。例如 `SELECT reduce(CAST(ARRAY[] AS ARRAY(INTEGER)), 7, (s, x) -> s + x, s -> s * 2)` 得到 `14`。数组本身为 NULL 时返回 NULL，连初值也不求值。初值可以是带类型的 NULL。
+
+初值与更新结果共同确定状态类型 S。需要累加大整数时可从 `CAST(0 AS BIGINT)` 开始。更新函数的返回类型必须符合所选状态类型，若只需改变输出类型，在最后一步转换。
+
 ### `all_match`
 
 <!-- doc:function -->

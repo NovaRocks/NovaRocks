@@ -16,7 +16,6 @@
 // under the License.
 
 pub mod binding;
-mod cancellation;
 mod catalog_runtime;
 mod cleanup_maintenance;
 mod codec;
@@ -63,7 +62,6 @@ pub use binding::{
     ConnectorReadAttemptCapabilitiesFuture, ConnectorWriteLayoutExecution, MaterializationContext,
     NormalizedCatalogProperties,
 };
-pub use cancellation::{ConnectorStopOwner, ConnectorStopView};
 pub use catalog_runtime::{CatalogRuntime, CatalogRuntimeMaterializer};
 pub use cleanup_maintenance::{
     ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncObservation, ConnectorCleanupAsyncOutput,

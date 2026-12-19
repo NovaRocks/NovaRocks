@@ -132,8 +132,10 @@ fn effects(kind: FunctionKind, proof_scope: CallProofScope) -> CallEffects {
         null_behavior: FunctionNullBehavior::CalledOnNull,
         argument_control: match kind {
             FunctionKind::Scalar => ArgumentControl::HigherOrder {
-                body_ordinal: 0,
-                body_demand: EvaluationDemand::Value,
+                layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                    0,
+                    EvaluationDemand::Value,
+                ),
             },
             FunctionKind::Aggregate => ArgumentControl::Aggregate,
             FunctionKind::Table => ArgumentControl::Table,
@@ -240,13 +242,7 @@ pub(in crate::physical_package_v2) fn checked_fixture_unit(
             );
             effects.argument_control = match shape {
                 ControlShape::Eager => ArgumentControl::Eager,
-                ControlShape::HigherOrder {
-                    body_ordinal,
-                    body_demand,
-                } => ArgumentControl::HigherOrder {
-                    body_ordinal,
-                    body_demand,
-                },
+                ControlShape::HigherOrder { layout } => ArgumentControl::HigherOrder { layout },
                 ControlShape::TypeOnly => ArgumentControl::TypeOnly,
                 ControlShape::NoArguments => ArgumentControl::NoArguments,
                 ControlShape::JsonPath(_) => ArgumentControl::JsonPath,
@@ -349,8 +345,10 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
             }])),
         )]),
         ControlShape::HigherOrder {
-            body_ordinal: 0,
-            body_demand: EvaluationDemand::Value,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                0,
+                EvaluationDemand::Value,
+            ),
         },
     );
     let source_value = p::ValueId::new(0);

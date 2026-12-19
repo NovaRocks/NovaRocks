@@ -196,6 +196,6 @@ fn workers(context: &mut ScenarioContext, phase: &str) -> Result<Value> {
     )?;
     ensure!(response.status == 200);
     let body: Value = serde_json::from_str(&response.body)?;
-    ensure!(body["schema_version"] == 4);
+    ensure!(body["schema_version"] == 5);
     Ok(body)
 }

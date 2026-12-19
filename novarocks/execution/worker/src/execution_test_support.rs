@@ -92,9 +92,7 @@ pub(crate) fn find_source<'a, T: std::error::Error + 'static>(
 /// Pure decoder fixtures borrow their declared connector stop control. They
 /// do not manufacture a Task just to satisfy an unrelated runtime API.
 #[cfg(test)]
-pub(crate) struct PureConnectorCompileControl(
-    pub(crate) novarocks_connector_api::connector::ConnectorStopView,
-);
+pub(crate) struct PureConnectorCompileControl(pub(crate) novarocks_resource_api::stop::StopToken);
 #[cfg(test)]
 impl novarocks_scalar_types::PureCompileControl for PureConnectorCompileControl {
     fn checkpoint(

@@ -38,7 +38,6 @@ use std::sync::Arc;
 
 use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::ConnectorWriteRecipe;
-use novarocks_connector_api::connector::ConnectorStopView;
 use novarocks_connector_api::connector::write_stack::validate_writer_handle_bytes;
 use novarocks_execution::exec::node::table_finish::TableFinishRuntimeBinding;
 use novarocks_execution::exec::node::table_writer::{
@@ -47,6 +46,7 @@ use novarocks_execution::exec::node::table_writer::{
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution::runtime::task::CompiledWriterBindings;
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
+use novarocks_resource_api::stop::StopToken;
 use novarocks_worker::ConnectorScanRuntime;
 use novarocks_worker::connector_write_runtime::ObservedConnectorWriteExecution;
 
@@ -69,7 +69,7 @@ pub(crate) struct CompiledWriteTaskFacts<'a> {
     pub(crate) task_key: UniqueId,
     pub(crate) query_options: &'a QueryOptions,
     pub(crate) identity: &'a novarocks_connector_types::OperationIdentity,
-    pub(crate) stop: ConnectorStopView,
+    pub(crate) stop: StopToken,
     pub(crate) physical_written_bytes: novarocks_connector_api::connector::ConnectorIoBytes,
 }
 

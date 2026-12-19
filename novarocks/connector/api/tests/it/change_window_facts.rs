@@ -26,16 +26,17 @@ use novarocks_connector_api::connector::{
     ConnectorChangeWindowNotIncrementalReason as Reason,
     ConnectorChangeWindowPartitionImpact as Impact,
     ConnectorChangeWindowPartitionImpactBuilder as ImpactBuilder,
-    ConnectorChangeWindowVolume as Volume, ConnectorRequestContext, ConnectorStopOwner,
+    ConnectorChangeWindowVolume as Volume, ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorErrorKind;
 use novarocks_connector_types::ConnectorReadSourceProjection as Projection;
 use novarocks_connector_types::{ConnectorChangePartitionTransform, ConnectorChangePartitionValue};
+use novarocks_resource_api::stop::StopSource;
 
 fn context(max_bytes: usize) -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
         1,
         max_bytes,
         novarocks_connector_types::testkit::statement_operation_identity(),

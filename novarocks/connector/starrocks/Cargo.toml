@@ -21,6 +21,9 @@ reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
+[dev-dependencies]
+novarocks-resource-api.workspace = true
+
 [package.metadata.novarocks.test]
 runtime-inputs = []
 env-inputs = []

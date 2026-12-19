@@ -20,8 +20,8 @@ use novarocks_catalog::{
     CatalogAdmission, CatalogApplicationError, CatalogApplicationErrorKind, CatalogCreateCommand,
     CatalogDropCommand, CatalogRuntimeObservation,
 };
-use novarocks_connector_api::connector::ConnectorStopOwner;
 use novarocks_connector_types::CatalogName;
+use novarocks_resource_api::stop::StopSource;
 use novarocks_sql::compiler::CatalogLookupTarget;
 use novarocks_workload_control::{CancellationReason, ResultWindowClass};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -255,7 +255,7 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
         )
     };
     let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(10),
         stop.view(),

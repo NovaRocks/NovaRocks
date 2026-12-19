@@ -184,6 +184,7 @@ mod tests {
             ("all_match", FunctionIntrinsicRowError::NoRowError),
             ("none_match", FunctionIntrinsicRowError::NoRowError),
             ("array_first", FunctionIntrinsicRowError::NoRowError),
+            ("reduce", FunctionIntrinsicRowError::NoRowError),
             ("zip_with", FunctionIntrinsicRowError::NoRowError),
             ("map_zip_with", FunctionIntrinsicRowError::MayRaise),
             ("array_sort", FunctionIntrinsicRowError::MayRaise),
@@ -222,12 +223,23 @@ mod tests {
             assert_eq!(
                 installed.effects().argument_control,
                 ArgumentControl::HigherOrder {
-                    body_ordinal: if matches!(name, "zip_with" | "map_zip_with") {
-                        2
+                    layout: if name == "reduce" {
+                        novarocks_scalar_types::HigherOrderLayout {
+                            strict_inputs: 1,
+                            first_body: 2,
+                            first_demand: EvaluationDemand::Value,
+                            second_demand: Some(EvaluationDemand::Value),
+                        }
                     } else {
-                        1
+                        novarocks_scalar_types::HigherOrderLayout::strict_single(
+                            if matches!(name, "zip_with" | "map_zip_with") {
+                                2
+                            } else {
+                                1
+                            },
+                            EvaluationDemand::Value,
+                        )
                     },
-                    body_demand: EvaluationDemand::Value,
                 }
             );
             assert!(seal.catalog.public_function_overloads().any(|entry| {

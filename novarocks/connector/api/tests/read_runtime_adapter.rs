@@ -547,7 +547,7 @@ fn statistics_request(
             .expect("metrics"),
         context: ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(1),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),

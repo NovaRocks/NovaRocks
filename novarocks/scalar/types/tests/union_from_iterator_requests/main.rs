@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Isolate the global allocator that measures UnionFields allocation sizes and counts.
+
 use arrow_schema::{DataType, Field, UnionFields};
 use novarocks_scalar_types::owned_resources::arrow_union::from_iterator_requests;
 use std::{

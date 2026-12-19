@@ -1329,6 +1329,7 @@
 | `novarocks.runtime.catalog-prune-max-inflight` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.catalog-prune-rpc-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
+| `novarocks.runtime.coordination-runtime-worker-threads` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Coordination threads for this role. Zero selects available parallelism. |
 | `novarocks.runtime.coordinator-workload.logical-rows-delivery-capacity` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.data-runtime-max-blocking-threads` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.data-runtime-worker-threads` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Count |

@@ -360,6 +360,7 @@ fn worker_prepares_exchange_and_ingress_limits() {
         "novarocks.properties",
         concat!(
             "novarocks.internal-communication.control-port=19082\n",
+            "novarocks.runtime.coordination-runtime-worker-threads=2\n",
             "novarocks.runtime.exchange-transport-timeout-ms=71\n",
             "novarocks.runtime.operator-buffer-chunks=3\n",
             "novarocks.runtime.internal-communication-ingress.worker-threads=12\n",
@@ -384,6 +385,7 @@ fn worker_prepares_exchange_and_ingress_limits() {
     assert_eq!(ingress.max_blocking_threads, 16);
     assert_eq!(ingress.ordinary_running, 12);
     assert_eq!(ingress.ordinary_waiting, 0);
+    assert_eq!(runtime.coordination_runtime_worker_threads.get(), 2);
     assert_eq!(ingress.control_worker_threads, 6);
     assert_eq!(ingress.control_request_max_bytes, 512 * 1024);
 }
@@ -971,5 +973,40 @@ fn role_deadlines_reject_invalid_local_values_without_assuming_a_peer() {
         }
         be.config("be", "task.client.timeout=2s\ntask.info.max-age=3s\n");
         assert!(be.prepare_launch(preview).is_ok());
+    }
+}
+
+#[test]
+fn role_coordination_threads_resolve_before_runtime_construction() {
+    const KEY: &str = "novarocks.runtime.coordination-runtime-worker-threads";
+    let automatic = std::thread::available_parallelism().unwrap_or(std::num::NonZeroUsize::MIN);
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        let base = fs::read_to_string(fixture.path().join("novarocks.properties")).unwrap();
+        for (input, expected) in [
+            (None, automatic.get()),
+            (Some("0"), automatic.get()),
+            (Some("3"), 3),
+        ] {
+            if let Some(input) = input {
+                fixture.write("novarocks.properties", format!("{base}{KEY}={input}\n"));
+            }
+            let prepared = match fixture.prepare(role).unwrap() {
+                ResolvedServerLaunch::Fe(role) | ResolvedServerLaunch::Be(role) => role,
+                _ => panic!("expected a single role"),
+            };
+            assert_eq!(
+                prepared
+                    .config
+                    .runtime
+                    .coordination_runtime_worker_threads
+                    .get(),
+                expected
+            );
+        }
+        for invalid in ["-1", "1.5", "auto", "18446744073709551616"] {
+            fixture.write("novarocks.properties", format!("{base}{KEY}={invalid}\n"));
+            fixture.refuses(role, DiagnosticKind::InvalidValue, Some(KEY));
+        }
     }
 }

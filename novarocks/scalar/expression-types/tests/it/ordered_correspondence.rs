@@ -50,7 +50,10 @@ fn invalid(parts: UnitParts, message: &str) {
     let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Decode).unwrap();
     let error = BoundExprSet::try_from_parts_in(parts, limits(), &mut work).unwrap_err();
     assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
-    assert!(error.to_string().contains(message), "{error}");
+    assert!(
+        matches!(&error, UnitError::Invalid { message: actual, .. } if actual.contains(message)),
+        "{error:?}"
+    );
 }
 fn ordered_pair(repeated: bool) -> BoundExprSet {
     let mut b = BoundExprSetBuilder::new(limits());
@@ -427,8 +430,10 @@ fn higher_unit(body_ordinal: u32) -> Result<BoundExprSet, UnitError> {
         call,
         DefinitionControl {
             shape: ControlShape::HigherOrder {
-                body_ordinal,
-                body_demand: EvaluationDemand::TruthOnly,
+                layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                    body_ordinal,
+                    EvaluationDemand::TruthOnly,
+                ),
             },
             temporal_sources: None,
         },
@@ -445,8 +450,10 @@ fn higher_unit(body_ordinal: u32) -> Result<BoundExprSet, UnitError> {
     let unit = with_call_claims(
         sealed,
         ArgumentControl::HigherOrder {
-            body_ordinal,
-            body_demand: EvaluationDemand::TruthOnly,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                body_ordinal,
+                EvaluationDemand::TruthOnly,
+            ),
         },
         &mut work,
     )?;
@@ -558,5 +565,89 @@ fn relational_window_binding_cannot_enter_a_scalar_expression_unit() {
             assert!(matches!(invoke(&control), Err(UnitError::Control(actual)) if actual == cause));
             assert_eq!(control.trace(), trace[..=at]);
         }
+    }
+}
+
+#[test]
+fn physical_nary_flow_rejects_eager_relabel_and_changed_order_before_local_publication() {
+    for shape in [ControlShape::Conjunction, ControlShape::Disjunction] {
+        for (swap, diagnostic) in [
+            (false, "intrinsic control differs"),
+            (true, "child names a different definition occurrence"),
+        ] {
+            let mut parts = boolean_connective(shape, boolean(true), boolean(true))
+                .unwrap()
+                .into_parts();
+            let root = parts.root_uses[0];
+            rewrite_flow(&mut parts, |uses| {
+                let invocation = uses.iter_mut().find(|u| u.context.use_id == root).unwrap();
+                if swap {
+                    invocation.arguments.swap(0, 1);
+                } else {
+                    invocation.control = ControlShape::Eager;
+                }
+            });
+            invalid(parts, diagnostic);
+        }
+    }
+}
+
+#[test]
+fn physical_unary_type_and_control_contradictions_cannot_publish_a_local_program() {
+    // The static null predicate matrix covers wrong results for both polarities.
+    for negated in [false, true] {
+        let mut b = BoundExprSetBuilder::new(limits());
+        let id = ValueId::new(0);
+        let expr = b.add(None, boolean(true), ExprKind::input(id)).unwrap();
+        let root = b
+            .add(None, boolean(false), ExprKind::IsNull { expr, negated })
+            .unwrap();
+        let demand = EvaluationDemand::TruthOnly;
+        b.root(root, demand, RootScope::Port(0)).unwrap();
+        let ports = vec![ExprPort {
+            values: Box::new([(id, boolean(true))]),
+        }];
+        let mut parts = no_calls(b, ports, &Control::good()).unwrap().into_parts();
+        let region = EvaluationRegionId::new(u32::MAX);
+        let parent = ExpressionUseId::new(7);
+        let child = ExpressionUseId::new(24);
+        let control = ControlShape::Conjunction;
+        // A structurally valid conjunction propagates TruthOnly to its child.
+        let (child_demand, _) = control_argument_semantics(control, 1, 0, demand).unwrap();
+        parts.root_uses[0] = parent;
+        parts.control = ExpressionControlFlow::try_new(
+            vec![ExpressionEvaluationRegion {
+                id: region,
+                parent: None,
+                guard: None,
+            }],
+            vec![
+                ExpressionInvocation {
+                    context: ExpressionEffectContext {
+                        use_id: child,
+                        region,
+                        demand: child_demand,
+                    },
+                    definition: expr,
+                    control: ControlShape::Eager,
+                    arguments: Box::default(),
+                },
+                ExpressionInvocation {
+                    context: ExpressionEffectContext {
+                        use_id: parent,
+                        region,
+                        demand,
+                    },
+                    definition: root,
+                    control,
+                    arguments: Box::new([child]),
+                },
+            ],
+            &Membership(parts.definitions.len()),
+            CompilePhase::Validate,
+            &Control::good(),
+        )
+        .unwrap();
+        invalid(parts, "intrinsic control differs");
     }
 }

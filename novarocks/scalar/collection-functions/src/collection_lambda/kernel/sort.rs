@@ -235,7 +235,10 @@ impl<'input> HigherOrderCall<'input> for Sort<'input> {
             self.consume(&completed, &mut work)?;
         }
         let step = if self.remaining != 0 {
-            HigherOrderStep::Request(self.request(&mut work)?)
+            HigherOrderStep::Request {
+                ordinal: 1,
+                batch: self.request(&mut work)?,
+            }
         } else {
             HigherOrderStep::Complete(self.finish(&mut work)?)
         };

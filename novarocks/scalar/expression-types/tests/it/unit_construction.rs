@@ -144,8 +144,10 @@ fn lambda_reservation_precedes_body_and_is_not_required_to_be_topological() {
             call,
             DefinitionControl {
                 shape: ControlShape::HigherOrder {
-                    body_ordinal: 0,
-                    body_demand: EvaluationDemand::Value,
+                    layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                        0,
+                        EvaluationDemand::Value,
+                    ),
                 },
                 temporal_sources: None,
             },
@@ -160,8 +162,10 @@ fn lambda_reservation_precedes_body_and_is_not_required_to_be_topological() {
     let unit = with_call_claims(
         sealed,
         ArgumentControl::HigherOrder {
-            body_ordinal: 0,
-            body_demand: EvaluationDemand::Value,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                0,
+                EvaluationDemand::Value,
+            ),
         },
         &mut work,
     )

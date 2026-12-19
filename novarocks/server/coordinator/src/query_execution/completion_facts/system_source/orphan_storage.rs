@@ -269,12 +269,13 @@ pub(super) async fn namespace_candidates(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_api::connector::{ConnectorStopOwner, DocumentIdentity};
+    use novarocks_connector_api::connector::DocumentIdentity;
     use novarocks_connector_types::CatalogName;
     use novarocks_mv::persistence::{
         aggregate_state::{AggregateStateBinding, AggregateStateLayoutReference},
         identity::DocumentRevision,
     };
+    use novarocks_resource_api::stop::StopSource;
     use std::time::{Duration, Instant};
     use uuid::Uuid;
 
@@ -298,7 +299,7 @@ mod tests {
     fn orphan_candidates_distinguish_local_view_absence_and_a_moved_current_root() {
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(10),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             65536,
             262144,
             novarocks_connector_types::testkit::statement_operation_identity(),

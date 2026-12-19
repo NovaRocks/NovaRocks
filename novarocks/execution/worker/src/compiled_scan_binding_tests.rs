@@ -28,7 +28,6 @@ use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, Schema};
 use bytes::Bytes;
-use novarocks_connector_api::connector::ConnectorStopOwner;
 use novarocks_connector_api::{
     ConnectorReadProgramCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
     PureConnectorProgramDefinition,
@@ -42,6 +41,7 @@ use novarocks_connector_types::{
     StaticScanAssignment, StaticScanDynamicFilter, TupleDomain,
 };
 use novarocks_execution::exec::node::scan::BoundScanRanges;
+use novarocks_resource_api::stop::StopSource;
 
 use novarocks_local_program::SlotId;
 use novarocks_scalar_types::{
@@ -428,7 +428,7 @@ fn bind_filtered(
                 runtime.queues().key().task_key(),
             ),
             query_options: &options,
-            stop: ConnectorStopOwner::new().view(),
+            stop: StopSource::new().view(),
             physical_input_bytes: Default::default(),
             runtime_filters: endpoints,
         },

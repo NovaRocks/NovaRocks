@@ -20,14 +20,16 @@
 //! Worker announcements refresh control-address registration. Only a pull
 //! can establish the process, its immutable descriptor, or its health.
 
+use parking_lot::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use futures::future::{AbortHandle, Abortable};
-use futures::stream::{FuturesUnordered, StreamExt};
+use novarocks_coordination_runtime::CoordinationExecutor;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant as Clock;
 
 use novarocks_cluster_types::NodeVersion;
 use novarocks_cluster_types::{ClusterRole, RpcEndpoint, WorkerProcessId};
@@ -35,8 +37,13 @@ use novarocks_execution_types::{
     CatalogManagementMode, RuntimeEndpoint, VerifiedCatalogManifest, WorkerProcessDescriptor,
     WorkerReportedState,
 };
-use tokio::runtime::Handle;
-use tokio::sync::{Notify, watch};
+mod heartbeat;
+mod membership;
+mod supervision;
+
+use catalog_manifest::ManifestSource;
+use heartbeat::Target;
+use membership::{Event, Membership};
 
 mod catalog_manifest;
 mod management;
@@ -119,7 +126,6 @@ pub struct WorkerTopologyRow {
     pub reported_state: Option<String>,
     pub endpoint_owned: bool,
     pub eligible: bool,
-    pub scheduled_fragments: u64,
     pub last_heartbeat_ms: Option<i64>,
     pub last_heartbeat_result: Option<&'static str>,
     pub consecutive_heartbeat_failures: u32,
@@ -168,40 +174,30 @@ pub(crate) trait WorkerClusterSnapshotReader: Send + Sync {
 /// then installs the topology owner exactly once after application open.
 pub struct LateBoundWorkerClusterSnapshotReader {
     starting: WorkerClusterSnapshot,
-    reader: RwLock<Option<Arc<dyn WorkerClusterSnapshotReader>>>,
+    reader: OnceLock<Arc<dyn WorkerClusterSnapshotReader>>,
 }
 
 impl LateBoundWorkerClusterSnapshotReader {
     pub fn new(node_version: NodeVersion) -> Self {
         Self {
             starting: WorkerClusterSnapshot::starting(node_version),
-            reader: RwLock::new(None),
+            reader: OnceLock::new(),
         }
     }
 
     pub fn install(&self, reader: Arc<dyn WorkerClusterSnapshotReader>) -> Result<(), String> {
-        let mut slot = self
-            .reader
-            .write()
-            .expect("coordinator cluster reader lock poisoned");
-        if slot.is_some() {
-            return Err("coordinator cluster snapshot reader is already installed".to_string());
-        }
-        *slot = Some(reader);
-        Ok(())
+        self.reader
+            .set(reader)
+            .map_err(|_| "coordinator cluster snapshot reader is already installed".to_owned())
     }
 }
 
 impl WorkerClusterSnapshotReader for LateBoundWorkerClusterSnapshotReader {
     fn backend_cluster_snapshot(&self) -> WorkerClusterSnapshot {
-        self.reader
-            .read()
-            .expect("coordinator cluster reader lock poisoned")
-            .as_ref()
-            .map_or_else(
-                || self.starting.clone(),
-                |reader| reader.backend_cluster_snapshot(),
-            )
+        self.reader.get().map_or_else(
+            || self.starting.clone(),
+            |reader| reader.backend_cluster_snapshot(),
+        )
     }
 
     fn workers_snapshot(
@@ -209,9 +205,7 @@ impl WorkerClusterSnapshotReader for LateBoundWorkerClusterSnapshotReader {
         coordinator: &CoordinatorNodeIdentity,
     ) -> Result<WorkerManagementSnapshot, String> {
         self.reader
-            .read()
-            .map_err(|_| "coordinator cluster reader lock poisoned".to_string())?
-            .as_ref()
+            .get()
             .ok_or_else(|| "coordinator topology reader is not installed".to_string())?
             .workers_snapshot(coordinator)
     }
@@ -276,6 +270,7 @@ impl NodeVersionStatus {
     }
 }
 
+#[derive(Clone)]
 struct WorkerRegistrationFacts {
     // First heartbeat sequence in this continuous Active/Draining membership.
     memory_joined: Option<u64>,
@@ -287,7 +282,6 @@ struct WorkerRegistrationFacts {
     version_status: NodeVersionStatus,
     endpoint_owned: bool,
     num_cores: u32,
-    scheduled_fragments: u64,
     observation: Arc<ProcessObservation>,
 }
 
@@ -335,11 +329,11 @@ impl ProcessObservation {
     }
 
     fn publish(&self, expires_at: Instant, observation: WorkerProcessObservation) {
-        *self.state.lock().unwrap() = (expires_at, observation);
+        *self.state.lock() = (expires_at, observation);
     }
 
     fn at(&self, now: Instant) -> WorkerProcessObservation {
-        let (expires_at, observation) = *self.state.lock().unwrap();
+        let (expires_at, observation) = *self.state.lock();
         match observation {
             WorkerProcessObservation::Current if now >= expires_at => {
                 WorkerProcessObservation::Unobservable
@@ -355,6 +349,7 @@ impl WorkerProcessObservationBinding for ProcessObservation {
     }
 }
 
+#[derive(Clone)]
 struct Registration {
     id: u64,
     last_announce: Instant,
@@ -362,9 +357,9 @@ struct Registration {
     retired: BTreeSet<WorkerProcessId>,
     last_retired_responder: Option<WorkerProcessId>,
     channel: HeartbeatChannelGeneration,
-    next_pull: Instant,
+    // A loop restart must not reset the continuous memory membership identity.
     sequence: u64,
-    pending: Option<AbortHandle>,
+    completed: Option<(u64, u64)>,
     process: Option<WorkerRegistrationFacts>,
     heartbeat_ms: Option<i64>,
     heartbeat_result: Option<&'static str>,
@@ -391,11 +386,11 @@ impl Registration {
     }
 }
 
+#[derive(Clone)]
 struct TopologyState {
     timeout_retries: u32,
     revision: u64,
     terminal_error: Option<String>,
-    stopping: bool,
     next_registration_id: u64,
     registrations: BTreeMap<RpcEndpoint, Registration>,
     endpoint_owners: BTreeMap<RuntimeEndpoint, RpcEndpoint>,
@@ -403,6 +398,7 @@ struct TopologyState {
 
 #[derive(Clone)]
 struct Probe {
+    instance: u64,
     endpoint: RpcEndpoint,
     registration_id: u64,
     channel: HeartbeatChannelGeneration,
@@ -416,18 +412,20 @@ enum ProbeEffect {
 }
 
 pub(crate) struct CoordinatorNodeManager {
-    state: Mutex<TopologyState>,
+    published: watch::Sender<Arc<TopologyState>>,
+    heartbeat_targets: watch::Sender<Arc<BTreeMap<RpcEndpoint, Target>>>,
+    manifest_targets: watch::Sender<Arc<BTreeMap<RpcEndpoint, ManifestSource>>>,
+    events: OnceLock<mpsc::UnboundedSender<Event>>,
+    stop: watch::Sender<Option<Instant>>,
+    retained:
+        Arc<OnceLock<novarocks_coordination_runtime::OutstandingJobs<supervision::Service, ()>>>,
+    root: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     node_version: NodeVersion,
     deployment_id: String,
     catalog_management_mode: Option<CatalogManagementMode>,
     heartbeat_interval: Duration,
     heartbeat_probe: Arc<HeartbeatProbe>,
     rpc_channels: Option<CoordinatorDataRuntime>,
-    runtime: Option<Handle>,
-    heartbeat_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    heartbeat_wake: Notify,
-    catalog_manifest_wake: Notify,
-    catalog_manifest_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     placement_revision: watch::Sender<u64>,
     process_epoch: watch::Sender<u64>,
     memory_changes: watch::Sender<()>,
@@ -436,7 +434,7 @@ pub(crate) struct CoordinatorNodeManager {
 impl CoordinatorNodeManager {
     pub(crate) async fn open(
         config: ClusterWorkerOpenConfig,
-        runtime: Handle,
+        coordination: &CoordinationExecutor,
         data_runtime: CoordinatorDataRuntime,
     ) -> Result<Arc<Self>, String> {
         if config.role() == ClusterRole::Worker {
@@ -466,26 +464,20 @@ impl CoordinatorNodeManager {
             })
         });
         service.rpc_channels = Some(data_runtime);
-        service.runtime = Some(runtime.clone());
         let service = Arc::new(service);
-        let owner = Arc::clone(&service);
-        *service.catalog_manifest_task.lock().unwrap() = Some(runtime.spawn(async move {
-            owner
-                .run_catalog_manifest_collector(
-                    catalog_limits,
-                    move |endpoint, request, deadline| {
-                        let runtime = manifest_runtime.clone();
-                        async move {
-                            crate::rpc::transport::fetch_catalog_manifest_page(
-                                &runtime, &endpoint, request, deadline,
-                            )
-                            .await
-                        }
-                    },
-                )
-                .await;
-        }));
-        service.publish_observation(false, false);
+        service.start(
+            coordination,
+            catalog_limits,
+            move |endpoint, request, deadline| {
+                let runtime = manifest_runtime.clone();
+                async move {
+                    crate::rpc::transport::fetch_catalog_manifest_page(
+                        &runtime, &endpoint, request, deadline,
+                    )
+                    .await
+                }
+            },
+        );
         Ok(service)
     }
 
@@ -500,26 +492,27 @@ impl CoordinatorNodeManager {
         let (placement_revision, _) = watch::channel(0);
         let (process_epoch, _) = watch::channel(0);
         Self {
-            state: Mutex::new(TopologyState {
+            published: watch::channel(Arc::new(TopologyState {
                 timeout_retries: config.heartbeat_timeout_retries(),
                 revision: 0,
                 terminal_error: None,
-                stopping: false,
                 next_registration_id: 0,
                 registrations: BTreeMap::new(),
                 endpoint_owners: BTreeMap::new(),
-            }),
+            }))
+            .0,
+            heartbeat_targets: watch::channel(Arc::default()).0,
+            manifest_targets: watch::channel(Arc::default()).0,
+            events: OnceLock::new(),
+            stop: watch::channel(None).0,
+            root: tokio::sync::Mutex::new(None),
+            retained: Arc::default(),
             node_version: config.node_version().clone(),
             deployment_id,
             catalog_management_mode: config.catalog_management_mode,
             heartbeat_interval: config.heartbeat_interval(),
             heartbeat_probe: Arc::new(probe),
             rpc_channels: None,
-            runtime: None,
-            heartbeat_task: Mutex::new(None),
-            heartbeat_wake: Notify::new(),
-            catalog_manifest_wake: Notify::new(),
-            catalog_manifest_task: Mutex::new(None),
             placement_revision,
             process_epoch,
             memory_changes: watch::channel(()).0,
@@ -540,271 +533,33 @@ impl CoordinatorNodeManager {
 
     /// Registration authorizes address probing. The announcer is diagnostic
     /// evidence only and does not become the current process.
-    pub(crate) fn register_backend(
+    pub(crate) async fn register_backend(
         &self,
         endpoint: RpcEndpoint,
         announcer: WorkerProcessId,
     ) -> Result<(), String> {
-        let result = self.register(endpoint, announcer, None);
+        let (reply, confirmation) = oneshot::channel();
+        let result = if self.stop.borrow().is_none()
+            && self.events.get().is_some_and(|tx| {
+                tx.send(Event::Register {
+                    endpoint,
+                    announcer,
+                    reply,
+                })
+                .is_ok()
+            }) {
+            confirmation
+                .await
+                .unwrap_or_else(|_| Err("membership stopped before confirmation".into()))
+        } else {
+            Err("coordinator membership is unavailable".into())
+        };
         record_worker_announce(if result.is_ok() {
             "accepted"
         } else {
             "rejected"
         });
         result
-    }
-
-    fn register(
-        &self,
-        endpoint: RpcEndpoint,
-        announcer: WorkerProcessId,
-        clock_sample: Option<Instant>,
-    ) -> Result<(), String> {
-        let new = self.with_state_at(clock_sample, |state, now| {
-            if state.stopping {
-                return Err("coordinator topology is stopping".to_string());
-            }
-            if let Some(message) = &state.terminal_error {
-                return Err(message.clone());
-            }
-            if let Some(row) = state.registrations.get_mut(&endpoint) {
-                row.last_announce = now;
-                row.last_announcer = announcer;
-                row.publish_process_observation();
-                return Ok(false);
-            }
-            let id = state.next_registration_id;
-            state.next_registration_id = id.checked_add(1).ok_or_else(|| {
-                "coordinator registration identity space is exhausted".to_string()
-            })?;
-            let channel = HeartbeatChannelGeneration::new();
-            if let Some(channels) = &self.rpc_channels {
-                channels.register_heartbeat_channel(&endpoint, &channel);
-            }
-            state.registrations.insert(
-                endpoint,
-                Registration {
-                    id,
-                    last_announce: now,
-                    last_announcer: announcer,
-                    retired: BTreeSet::new(),
-                    last_retired_responder: None,
-                    channel,
-                    next_pull: now,
-                    sequence: 0,
-                    pending: None,
-                    process: None,
-                    heartbeat_ms: None,
-                    heartbeat_result: None,
-                    failures: 0,
-                    last_error: None,
-                },
-            );
-            Ok(true)
-        })?;
-        if new {
-            self.publish_observation(false, false);
-            self.heartbeat_wake.notify_one();
-        }
-        Ok(())
-    }
-
-    pub(crate) fn start_heartbeat_manager(self: &Arc<Self>) -> Result<(), String> {
-        let mut task = self
-            .heartbeat_task
-            .lock()
-            .map_err(|_| "lock coordinator topology heartbeat task failed".to_string())?;
-        if task.is_none() {
-            let service = Arc::clone(self);
-            *task = Some(
-                self.runtime
-                    .as_ref()
-                    .ok_or("coordinator topology has no heartbeat runtime")?
-                    .spawn(async move { service.run_heartbeat_manager().await }),
-            );
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn stop_heartbeat_manager_until(
-        &self,
-        deadline: Instant,
-    ) -> Result<(), String> {
-        self.request_heartbeat_stop_for_process_exit()?;
-        loop {
-            let finished = {
-                let mut slot = self
-                    .heartbeat_task
-                    .lock()
-                    .map_err(|_| "lock coordinator topology heartbeat task failed".to_string())?;
-                match slot.as_ref() {
-                    Some(task) if task.is_finished() => Some(slot.take()),
-                    Some(_) => None,
-                    None => Some(None),
-                }
-            };
-            if let Some(finished) = finished {
-                if let Some(task) = finished {
-                    task.await.map_err(|error| {
-                        format!("coordinator heartbeat manager failed: {error}")
-                    })?;
-                }
-                break;
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return Err(
-                    "coordinator heartbeat manager did not stop before the shared shutdown deadline"
-                        .into(),
-                );
-            }
-            tokio::time::sleep(Duration::from_millis(10).min(deadline.duration_since(now))).await;
-        }
-        self.join_catalog_manifest_collector_until(deadline).await
-    }
-
-    pub(crate) fn request_heartbeat_stop_for_process_exit(&self) -> Result<(), String> {
-        self.state
-            .lock()
-            .map_err(|_| "lock coordinator topology failed".to_string())?
-            .stopping = true;
-        self.heartbeat_wake.notify_one();
-        self.catalog_manifest_wake.notify_one();
-        Ok(())
-    }
-
-    fn heartbeat_is_stopping(&self) -> bool {
-        self.state.lock().unwrap().stopping
-    }
-
-    async fn run_heartbeat_manager(&self) {
-        let mut pulls = FuturesUnordered::new();
-        loop {
-            let scheduled = self.with_current_state(|state, now| {
-                if state.stopping {
-                    return None;
-                }
-                let mut ready = Vec::new();
-                let mut wake_at = None;
-                for (endpoint, row) in &mut state.registrations {
-                    if row.pending.is_none() && row.next_pull <= now {
-                        let (abort, registration) = AbortHandle::new_pair();
-                        let probe =
-                            Self::begin_probe(row, endpoint, now, self.heartbeat_interval, abort);
-                        ready.push((probe, registration));
-                    }
-                    let next = if row.pending.is_some() {
-                        row.expires_at()
-                    } else {
-                        row.next_pull.min(row.expires_at())
-                    };
-                    wake_at = Some(wake_at.map_or(next, |current: Instant| current.min(next)));
-                }
-                Some((ready, wake_at))
-            });
-            let Some((ready, wake_at)) = scheduled else {
-                return;
-            };
-            for (probe, registration) in ready {
-                let read = (self.heartbeat_probe)(probe.endpoint.clone(), probe.channel.clone());
-                pulls.push(async move { (probe, Abortable::new(read, registration).await) });
-            }
-            let sleep = async {
-                match wake_at {
-                    Some(when) => tokio::time::sleep_until(when.into()).await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                _ = self.heartbeat_wake.notified() => {},
-                _ = sleep => {},
-                Some((probe, outcome)) = pulls.next(), if !pulls.is_empty() => {
-                    if let Ok(outcome) = outcome {
-                        self.complete_probe(&probe, outcome, None);
-                    }
-                }
-            }
-        }
-    }
-
-    fn begin_probe(
-        row: &mut Registration,
-        endpoint: &RpcEndpoint,
-        now: Instant,
-        interval: Duration,
-        abort: AbortHandle,
-    ) -> Probe {
-        row.next_pull = now + interval;
-        row.sequence = row
-            .sequence
-            .checked_add(1)
-            .expect("registration heartbeat sequence space");
-        row.pending = Some(abort);
-        Probe {
-            endpoint: endpoint.clone(),
-            registration_id: row.id,
-            channel: row.channel.clone(),
-            sequence: row.sequence,
-        }
-    }
-
-    fn complete_probe(
-        &self,
-        probe: &Probe,
-        reply: impl Into<HeartbeatReply>,
-        clock_sample: Option<Instant>,
-    ) {
-        let HeartbeatReply { outcome, channel } = reply.into();
-        let Some((placement_changed, memory_changed, effect)) =
-            self.with_state_at(clock_sample, |state, _| {
-                if state.stopping || state.terminal_error.is_some() {
-                    return None;
-                }
-                let current = state.registrations.get(&probe.endpoint)?;
-                if current.id != probe.registration_id
-                    || current.channel != probe.channel
-                    || current.sequence != probe.sequence
-                    || current.pending.is_none()
-                {
-                    return None;
-                }
-                let before = revision_members(state);
-                let prior_memory = current.memory_member();
-                let mut row = state.registrations.remove(&probe.endpoint).unwrap();
-                row.pending = None;
-                let effect = self.apply_heartbeat(state, probe, &mut row, outcome);
-                if matches!(effect, ProbeEffect::RetiredResponder)
-                    && let (Some(channels), Some(acquired)) = (&self.rpc_channels, &channel)
-                {
-                    channels.discard_heartbeat_response_channel(acquired);
-                }
-                row.publish_process_observation();
-                row.refresh_memory_membership();
-                let memory_changed = prior_memory != row.memory_member();
-                state.registrations.insert(probe.endpoint.clone(), row);
-                Some((
-                    advance_if_membership_changed(state, before).unwrap_or(false),
-                    memory_changed,
-                    effect,
-                ))
-            })
-        else {
-            return;
-        };
-        let replaced = match effect {
-            ProbeEffect::Replaced(old) => {
-                if let Some(channels) = &self.rpc_channels {
-                    channels.invalidate_peer(old);
-                }
-                true
-            }
-            _ => false,
-        };
-        if memory_changed {
-            self.memory_changes.send_replace(());
-        }
-        self.publish_observation(placement_changed, replaced);
-        self.catalog_manifest_wake.notify_one();
     }
 
     fn apply_heartbeat(
@@ -950,7 +705,6 @@ impl CoordinatorNodeManager {
             version_status,
             endpoint_owned: false,
             num_cores,
-            scheduled_fragments: 0,
             observation: Arc::new(ProcessObservation::new(expires_at)),
         });
         process.exact_identity_verified = true;
@@ -984,71 +738,81 @@ impl CoordinatorNodeManager {
         record_worker_heartbeat(result);
     }
 
-    fn with_current_state<T>(&self, visit: impl FnOnce(&mut TopologyState, Instant) -> T) -> T {
-        self.with_state_at(None, visit)
+    fn with_current_state<T>(&self, visit: impl FnOnce(&TopologyState, Instant) -> T) -> T {
+        self.read_at(Clock::now().into_std(), visit)
     }
 
+    // The expiry timer may be late. Filter a private copy in that case. No
+    // reader retires a channel, updates an original binding or wakes a writer.
+    fn read_at<T>(&self, now: Instant, visit: impl FnOnce(&TopologyState, Instant) -> T) -> T {
+        let mut view = self.published.borrow().clone();
+        if view
+            .registrations
+            .values()
+            .any(|row| now >= row.expires_at())
+        {
+            let state = Arc::make_mut(&mut view);
+            state.registrations.retain(|_, row| now < row.expires_at());
+            state
+                .endpoint_owners
+                .retain(|_, endpoint| state.registrations.contains_key(endpoint));
+        }
+        visit(&view, now)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn register_for_test(
+        &self,
+        endpoint: RpcEndpoint,
+        announcer: WorkerProcessId,
+    ) -> Result<(), String> {
+        self.register(endpoint, announcer, None)
+    }
+
+    #[cfg(test)]
+    fn register(
+        &self,
+        endpoint: RpcEndpoint,
+        announcer: WorkerProcessId,
+        at: Option<Instant>,
+    ) -> Result<(), String> {
+        let now = at.unwrap_or_else(Instant::now);
+        let mut writer = Membership::new(self);
+        writer.expire(now);
+        writer.register(endpoint, announcer, now)
+    }
+
+    #[cfg(test)]
     fn with_state_at<T>(
         &self,
-        clock_sample: Option<Instant>,
-        visit: impl FnOnce(&mut TopologyState, Instant) -> T,
+        at: Option<Instant>,
+        visit: impl FnOnce(&TopologyState, Instant) -> T,
     ) -> T {
-        let (result, retired, changed) = {
-            let mut state = self.state.lock().unwrap();
-            let now = clock_sample.unwrap_or_else(Instant::now);
-            let expired = state
-                .registrations
-                .iter()
-                .filter(|(_, row)| now >= row.expires_at())
-                .map(|(endpoint, _)| endpoint.clone())
-                .collect::<Vec<_>>();
-            let before = (!expired.is_empty()).then(|| revision_members(&state));
-            let mut retired = Vec::new();
-            for endpoint in expired {
-                let mut row = state.registrations.remove(&endpoint).unwrap();
-                if let Some(abort) = row.pending.take() {
-                    abort.abort();
-                }
-                if let Some(mut process) = row.process.take() {
-                    release_endpoint(&mut state.endpoint_owners, &endpoint, &mut process);
-                    process
-                        .observation
-                        .publish(row.expires_at(), WorkerProcessObservation::Unobservable);
-                }
-                row.channel.retire();
-                retired.push(row.channel);
-            }
-            let changed = before.is_some_and(|before| {
-                advance_if_membership_changed(&mut state, before).unwrap_or(false)
-            });
-            (visit(&mut state, now), retired, changed)
-        };
-        if !retired.is_empty() {
-            self.memory_changes.send_replace(());
-            if let Some(channels) = &self.rpc_channels {
-                for channel in retired {
-                    channels.invalidate_heartbeat_channel(channel, false);
-                }
-            }
-            self.publish_observation(changed, false);
-            self.heartbeat_wake.notify_one();
-            self.catalog_manifest_wake.notify_one();
-        }
-        result
+        let now = at.unwrap_or_else(Instant::now);
+        let mut writer = Membership::new(self);
+        writer.expire(now);
+        visit(&writer.state, now)
     }
 
     #[cfg(test)]
     fn test_probe(&self, endpoint: &RpcEndpoint, now: Instant) -> Probe {
         self.with_state_at(Some(now), |state, _| {
-            let row = state.registrations.get_mut(endpoint).unwrap();
-            Self::begin_probe(
-                row,
-                endpoint,
-                now,
-                self.heartbeat_interval,
-                AbortHandle::new_pair().0,
-            )
+            let row = &state.registrations[endpoint];
+            Probe {
+                instance: 0,
+                endpoint: endpoint.clone(),
+                registration_id: row.id,
+                channel: row.channel.clone(),
+                sequence: row.sequence + 1,
+            }
         })
+    }
+
+    #[cfg(test)]
+    fn complete_probe(&self, probe: &Probe, reply: impl Into<HeartbeatReply>, at: Option<Instant>) {
+        let mut writer = Membership::new(self);
+        writer.expire(at.unwrap_or_else(Instant::now));
+        writer.complete_probe(probe, reply.into());
     }
 
     #[cfg(test)]
@@ -1062,29 +826,6 @@ impl CoordinatorNodeManager {
             test_heartbeat(descriptor),
             Some(now),
         );
-    }
-
-    fn publish_observation(&self, placement_changed: bool, process_replaced: bool) {
-        let revision = {
-            let state = self.state.lock().unwrap();
-            publish_worker_topology_metrics(metrics_snapshot(&state));
-            state.revision
-        };
-        if placement_changed {
-            self.placement_revision.send_if_modified(|published| {
-                if *published >= revision {
-                    return false;
-                }
-                *published = revision;
-                true
-            });
-        }
-        // An exact replacement is observable before its manifest makes it
-        // eligible. In-flight attempts and future placement have separate inputs.
-        if placement_changed || process_replaced {
-            self.process_epoch
-                .send_modify(|epoch| *epoch = epoch.saturating_add(1));
-        }
     }
 
     fn snapshot_inner(&self) -> Result<WorkerTopologySnapshot, WorkerTopologyError> {
@@ -1143,7 +884,6 @@ impl CoordinatorNodeManager {
                     reported_state: process.map(|facts| format!("{:?}", facts.reported_state)),
                     endpoint_owned: process.is_some_and(|facts| facts.endpoint_owned),
                     eligible: process.is_some_and(WorkerRegistrationFacts::eligible),
-                    scheduled_fragments: process.map_or(0, |facts| facts.scheduled_fragments),
                     last_heartbeat_ms: row.heartbeat_ms,
                     last_heartbeat_result: row.heartbeat_result,
                     consecutive_heartbeat_failures: row.failures,
@@ -1282,34 +1022,6 @@ impl WorkerTopologyPort for CoordinatorNodeManager {
                 revision: current.revision(),
             },
         )
-    }
-
-    fn record_successful_stage(&self, worker_index: usize, fragment_count: usize) {
-        self.with_current_state(|state, _| {
-            let endpoint = state
-                .endpoint_owners
-                .values()
-                .filter(|endpoint| {
-                    state
-                        .registrations
-                        .get(*endpoint)
-                        .and_then(|row| row.process.as_ref())
-                        .is_some_and(WorkerRegistrationFacts::eligible)
-                })
-                .nth(worker_index)
-                .cloned();
-            if let Some(process) = endpoint.and_then(|endpoint| {
-                state
-                    .registrations
-                    .get_mut(&endpoint)
-                    .and_then(|row| row.process.as_mut())
-            }) {
-                process.scheduled_fragments = process
-                    .scheduled_fragments
-                    .saturating_add(fragment_count as u64);
-            }
-        });
-        crate::topology_metrics::record_successful_stage(worker_index, fragment_count);
     }
 }
 

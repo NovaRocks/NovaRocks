@@ -52,7 +52,7 @@ fn nonempty_properties() -> novarocks_connector_types::CatalogProperties {
 }
 
 fn attempt_context(
-    stop: &spi::ConnectorStopOwner,
+    stop: &novarocks_resource_api::stop::StopSource,
 ) -> (
     ConnectorRequestContext,
     Arc<dyn spi::ConnectorVendedCredentialLeaseSink>,
@@ -184,7 +184,7 @@ fn ordinary_and_pending_begin_bind_exact_catalog_to_original_attempt() {
             Arc::clone(&original_session),
             property_inputs(lease.control_runtime_id(), lease.session().binding_key()),
         );
-        let stop = spi::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let (context, sink) = attempt_context(&stop);
         let original = context.clone();
         let properties = nonempty_properties();

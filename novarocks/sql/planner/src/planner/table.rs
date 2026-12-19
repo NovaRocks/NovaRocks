@@ -823,11 +823,12 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use arrow::datatypes::{DataType, Field};
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_types::{
         CatalogName, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity,
         ConnectorTablePlanningFacts, ConnectorTableUniqueConstraint,
     };
+    use novarocks_resource_api::stop::StopSource;
 
     use super::*;
 
@@ -952,7 +953,7 @@ mod tests {
         ]));
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             4_096,
             4_096,
             novarocks_connector_types::testkit::statement_operation_identity(),

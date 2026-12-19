@@ -19,19 +19,25 @@
 //! The worker's HTTP registration client. Placement is decided by the
 //! coordinator's independent pulls.
 
+use std::collections::BTreeMap;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::pin::Pin;
 use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
 };
+use std::task::{Context, Wake, Waker};
 use std::time::Duration;
 
+use novarocks_coordination_runtime::{
+    CoordinationExecutor, JobExecutor, JobScope, OutstandingJobs,
+};
 use novarocks_rpc_trust::{INTERNAL_ANNOUNCE_BEARER_HEADER, RpcTrust};
 use reqwest::{
     Client, StatusCode, Url,
     dns::{Name, Resolve, Resolving},
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
@@ -43,7 +49,9 @@ const DEADLINE: Duration = Duration::from_secs(4);
 const FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(30);
 
 pub struct WorkerAnnounceConfig {
-    destinations: Vec<AnnounceDestination>,
+    destinations: Vec<Arc<AnnounceDestination>>,
+    requests: mpsc::UnboundedReceiver<LookupRequest>,
+    cancel: CancellationToken,
 }
 
 impl WorkerAnnounceConfig {
@@ -71,12 +79,40 @@ impl WorkerAnnounceConfig {
         } else {
             None
         };
+        Self::destinations(
+            urls,
+            tls.as_ref(),
+            Arc::new(|host| (host, 0).to_socket_addrs().map(Iterator::collect)),
+        )
+    }
+
+    fn destinations(
+        urls: &[Url],
+        tls: Option<&rustls::ClientConfig>,
+        lookup: Arc<Lookup>,
+    ) -> Result<Self, String> {
+        let (submit, requests) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
         let destinations = urls
             .iter()
             .filter(|url| url.scheme() == "http" || tls.is_some())
-            .map(|url| AnnounceDestination::new(url.clone(), tls.as_ref()))
+            .enumerate()
+            .map(|(index, url)| {
+                let resolver = Arc::new(TrackedResolver {
+                    index,
+                    active: Arc::default(),
+                    lookup: Arc::clone(&lookup),
+                    submit: submit.clone(),
+                    cancel: cancel.clone(),
+                });
+                AnnounceDestination::new(url.clone(), tls, resolver).map(Arc::new)
+            })
             .collect::<Result<_, _>>()?;
-        Ok(Self { destinations })
+        Ok(Self {
+            destinations,
+            requests,
+            cancel,
+        })
     }
 }
 
@@ -145,47 +181,63 @@ fn announce_tls(roots: rustls::RootCertStore) -> Result<rustls::ClientConfig, St
 type Lookup = dyn Fn(&str) -> std::io::Result<Vec<SocketAddr>> + Send + Sync;
 
 struct TrackedResolver {
-    active: Arc<AtomicUsize>,
+    index: usize,
+    active: Arc<AtomicBool>,
     lookup: Arc<Lookup>,
+    submit: mpsc::UnboundedSender<LookupRequest>,
+    cancel: CancellationToken,
 }
 
 impl TrackedResolver {
-    fn new() -> Self {
-        Self {
-            active: Arc::default(),
-            lookup: Arc::new(|host| (host, 0).to_socket_addrs().map(Iterator::collect)),
-        }
-    }
-
     fn is_busy(&self) -> bool {
-        self.active.load(Ordering::Acquire) != 0
+        self.active.load(Ordering::Acquire)
     }
 }
 
-struct ActiveLookup(Arc<AtomicUsize>);
+struct ActiveLookup(Arc<AtomicBool>);
 
 impl Drop for ActiveLookup {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Release);
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+// A destination has at most one queued or running lookup. The HTTP future
+// only owns the reply receiver, never the blocking job or its slot.
+struct LookupRequest {
+    index: usize,
+    host: String,
+    lookup: Arc<Lookup>,
+    reply: oneshot::Sender<std::io::Result<Vec<SocketAddr>>>,
+    _slot: ActiveLookup,
+}
+
+impl LookupRequest {
+    fn run(self, cancel: CancellationToken) {
+        if !cancel.is_cancelled() && !self.reply.is_closed() {
+            let result = (self.lookup)(&self.host);
+            let _ = self.reply.send(result);
+        }
     }
 }
 
 impl Resolve for TrackedResolver {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "The announcement runtime owns blocking resolver jobs until their actual exit."
-    )]
     fn resolve(&self, name: Name) -> Resolving {
-        let host = name.as_str().to_owned();
-        let lookup = Arc::clone(&self.lookup);
-        self.active.fetch_add(1, Ordering::AcqRel);
-        let guard = ActiveLookup(Arc::clone(&self.active));
-        let job = tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            lookup(&host)
-        });
+        if self.cancel.is_cancelled() || self.active.swap(true, Ordering::AcqRel) {
+            return Box::pin(async { Err("worker announcement DNS unavailable".into()) });
+        }
+        let (reply, response) = oneshot::channel();
+        let request = LookupRequest {
+            index: self.index,
+            host: name.as_str().to_owned(),
+            lookup: Arc::clone(&self.lookup),
+            reply,
+            _slot: ActiveLookup(Arc::clone(&self.active)),
+        };
+        // Rejection drops the request and closes its reply.
+        let _ = self.submit.send(request);
         Box::pin(async move {
-            let addresses = job.await??;
+            let addresses = response.await??;
             Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
         })
     }
@@ -198,8 +250,11 @@ struct AnnounceDestination {
 }
 
 impl AnnounceDestination {
-    fn new(url: Url, tls: Option<&rustls::ClientConfig>) -> Result<Self, String> {
-        let resolver = Arc::new(TrackedResolver::new());
+    fn new(
+        url: Url,
+        tls: Option<&rustls::ClientConfig>,
+        resolver: Arc<TrackedResolver>,
+    ) -> Result<Self, String> {
         let builder = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -222,7 +277,7 @@ impl AnnounceDestination {
     }
 
     async fn run(
-        self,
+        self: Arc<Self>,
         first_tick: Instant,
         trust: Arc<RpcTrust>,
         endpoint: Arc<str>,
@@ -341,21 +396,38 @@ async fn run_ticks<F>(
     }
 }
 
+#[derive(Debug)]
+enum AnnounceJob {
+    Destination { index: usize, first_tick: Instant },
+    Dns(usize),
+}
+
+struct Restart {
+    previous: Instant,
+    reason: &'static str,
+}
+
+// Count full periods from the original phase, including an exact boundary.
+// A loop exiting at the boundary may only restart one period later.
+fn next_tick(origin: Instant, now: Instant) -> Instant {
+    let periods = (now - origin).as_secs() / PERIOD.as_secs();
+    origin + Duration::from_secs(periods * PERIOD.as_secs()) + PERIOD
+}
+
 pub struct WorkerAnnounceSupervisor {
     ready: Arc<Notify>,
     cancel: CancellationToken,
-    join: Option<std::thread::JoinHandle<()>>,
+    join: tokio::task::JoinHandle<()>,
+    retained: Arc<OnceLock<OutstandingJobs<AnnounceJob, ()>>>,
+    deadline: Arc<OnceLock<std::time::Instant>>,
 }
 
 impl WorkerAnnounceSupervisor {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "The worker owns and joins the HTTP announcement runtime; see ADR-0218."
-    )]
     pub(crate) fn start(
         config: WorkerAnnounceConfig,
         endpoint: Arc<str>,
         trust: Arc<RpcTrust>,
+        coordination: CoordinationExecutor,
         #[cfg(novarocks_dev_controls)] scope: Option<SessionScope>,
     ) -> std::io::Result<Self> {
         #[cfg(novarocks_dev_controls)]
@@ -380,347 +452,245 @@ impl WorkerAnnounceSupervisor {
         } else {
             None
         };
-        let ready = Arc::new(Notify::new());
-        let cancel = CancellationToken::new();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let thread_ready = Arc::clone(&ready);
-        let thread_cancel = cancel.clone();
-        let join = std::thread::Builder::new()
-            .name("backend-announce".to_owned())
-            .spawn(move || {
-                novarocks_memory::attribution::roles::enter_registered_thread_role("rpc");
-                runtime.block_on(async move {
-                    tokio::select! {
-                        biased;
-                        _ = thread_cancel.cancelled() => return,
-                        _ = thread_ready.notified() => {}
-                    }
+        Ok(Self::start_with(
+            config,
+            coordination,
+            #[cfg(novarocks_dev_controls)]
+            observe_startup,
+            move |destination, first_tick, cancel| {
+                destination.run(
+                    first_tick,
+                    Arc::clone(&trust),
+                    Arc::clone(&endpoint),
+                    cancel,
                     #[cfg(novarocks_dev_controls)]
-                    if observe_startup {
-                        println!(
-                            "{} pid={}",
-                            novarocks_observation_markers::WORKER_FIRST_RUNNING_ANNOUNCE,
-                            std::process::id(),
-                        );
-                    }
-                    let first_tick = Instant::now();
-                    let mut tasks = tokio::task::JoinSet::new();
-                    for destination in config.destinations {
-                        tasks.spawn(destination.run(
-                            first_tick,
-                            Arc::clone(&trust),
-                            Arc::clone(&endpoint),
-                            thread_cancel.clone(),
-                            #[cfg(novarocks_dev_controls)]
-                            pause.clone(),
-                        ));
-                    }
-                    while let Some(result) = tasks.join_next().await {
-                        if let Err(error) = result {
-                            thread_cancel.cancel();
-                            panic!("worker announcement task failed: {error}");
-                        }
-                    }
-                });
-                // Runtime drop joins the blocking DNS jobs even if their HTTP
-                // requests were cancelled at a deadline or during shutdown.
-            })?;
-        Ok(Self {
+                    pause.clone(),
+                )
+            },
+        ))
+    }
+
+    fn start_with<F>(
+        config: WorkerAnnounceConfig,
+        coordination: CoordinationExecutor,
+        #[cfg(novarocks_dev_controls)] observe_startup: bool,
+        launch: impl Fn(Arc<AnnounceDestination>, Instant, CancellationToken) -> F
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let ready = Arc::new(Notify::new());
+        let published = Arc::clone(&ready);
+        let cancel = config.cancel.clone();
+        let deadline = Arc::new(OnceLock::new());
+        let until = Arc::clone(&deadline);
+        let retained = Arc::new(OnceLock::new());
+        let emergency = Arc::clone(&retained);
+        let executor = coordination.jobs().clone();
+        let join = coordination.spawn_supervisor(async move {
+            let _guard = SupervisorGuard;
+            tokio::select! {
+                biased;
+                _ = config.cancel.cancelled() => return,
+                _ = published.notified() => {}
+            }
+            #[cfg(novarocks_dev_controls)]
+            if observe_startup {
+                println!(
+                    "{} pid={}",
+                    novarocks_observation_markers::WORKER_FIRST_RUNNING_ANNOUNCE,
+                    std::process::id(),
+                );
+            }
+            let mut jobs = JobScope::new(move |originals| {
+                let _ = emergency.set(originals);
+            });
+            supervise(config, &executor, &mut jobs, launch).await;
+
+            // The blocking role owner enforces the deadline. If it runs out
+            // of time, this same root and its original scope stay together.
+            if let Some(at) = until.get() {
+                jobs.close(Instant::from_std(*at));
+            }
+            while let Some((job, result)) = jobs.next().await {
+                if let Err(error) = result {
+                    tracing::warn!(?job, %error, "worker announcement job failed during shutdown");
+                }
+            }
+        });
+        Self {
             ready,
             cancel,
-            join: Some(join),
-        })
+            join,
+            retained,
+            deadline,
+        }
     }
 
     pub fn publish_ready(&self) {
         self.ready.notify_one();
     }
 
-    pub fn stop(&mut self) -> Result<(), String> {
+    pub(crate) fn request_stop(&self) {
         self.cancel.cancel();
-        if let Some(join) = self.join.take() {
-            join.join()
-                .map_err(|_| "worker announcement thread panicked".to_owned())?;
+    }
+
+    /// Called by the blocking role shutdown owner, never by a coordination
+    /// worker. Wait for the actual root exit without entering another runtime.
+    pub(crate) fn shutdown_before(
+        &mut self,
+        deadline: Option<std::time::Instant>,
+    ) -> Option<Result<(), String>> {
+        if let Some(at) = deadline {
+            let _ = self.deadline.set(at);
         }
-        Ok(())
+        self.request_stop();
+        let (signal, wake) = std::sync::mpsc::sync_channel(1);
+        let waker = Waker::from(Arc::new(JoinWake(signal)));
+        let mut context = Context::from_waker(&waker);
+        loop {
+            if let std::task::Poll::Ready(result) = Pin::new(&mut self.join).poll(&mut context) {
+                if let Some(jobs) = self.retained.get() {
+                    tracing::error!(
+                        pending = jobs.len(),
+                        "worker announcement supervisor lost with outstanding jobs"
+                    );
+                    return None;
+                }
+                return Some(
+                    result.map_err(|error| format!("worker announcement supervisor: {error}")),
+                );
+            }
+            if let Some(at) = self.deadline.get() {
+                wake.recv_timeout(at.saturating_duration_since(std::time::Instant::now()))
+                    .ok()?;
+            } else {
+                wake.recv().ok()?;
+            }
+        }
     }
 }
 
 impl Drop for WorkerAnnounceSupervisor {
     fn drop(&mut self) {
-        let _ = self.stop();
+        self.request_stop();
+    }
+}
+
+struct JoinWake(std::sync::mpsc::SyncSender<()>);
+
+impl Wake for JoinWake {
+    fn wake(self: Arc<Self>) {
+        let _ = self.0.try_send(());
+    }
+}
+
+struct SupervisorGuard;
+
+impl Drop for SupervisorGuard {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            novarocks_process_stop::stop(
+                novarocks_process_stop::Category::SharedCorruption,
+                "worker_announcement_supervisor",
+                "worker announcement supervisor panicked",
+            );
+        }
+    }
+}
+
+async fn supervise<F>(
+    config: WorkerAnnounceConfig,
+    executor: &JobExecutor,
+    jobs: &mut JobScope<AnnounceJob, ()>,
+    launch: impl Fn(Arc<AnnounceDestination>, Instant, CancellationToken) -> F + Send + Sync + 'static,
+) where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let WorkerAnnounceConfig {
+        destinations,
+        mut requests,
+        cancel,
+    } = config;
+    let launch = Arc::new(launch);
+    let start = |jobs: &mut JobScope<AnnounceJob, ()>, index: usize, first_tick| {
+        let launch = Arc::clone(&launch);
+        let destination = Arc::clone(&destinations[index]);
+        let stop = cancel.clone();
+        let task = async move {
+            if !stop.is_cancelled() {
+                launch(destination, first_tick, stop).await;
+            }
+        };
+        let key = AnnounceJob::Destination { index, first_tick };
+        assert!(
+            jobs.spawn(executor, key, task).is_ok(),
+            "open announcement scope"
+        );
+    };
+    let origin = Instant::now();
+    for index in 0..destinations.len() {
+        if cancel.is_cancelled() {
+            return;
+        }
+        start(jobs, index, origin);
+    }
+
+    let mut restarts = BTreeMap::<(Instant, usize), Restart>::new();
+    loop {
+        let next = restarts.first_key_value().map(|(&(at, _), _)| at);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            Some((key, result)) = jobs.next(), if !jobs.is_empty() => {
+                let (index, previous) = match key {
+                    AnnounceJob::Destination { index, first_tick } => (index, first_tick),
+                    AnnounceJob::Dns(index) => {
+                        if let Err(error) = result {
+                            tracing::warn!(index, %error, "worker announcement DNS job failed");
+                        }
+                        continue;
+                    }
+                };
+                if cancel.is_cancelled() {
+                    return;
+                }
+                let reason = match result {
+                    Ok(()) => "unexpected return",
+                    Err(error) if error.is_panic() => "panic",
+                    Err(_) => "cancelled",
+                };
+                let at = next_tick(origin, Instant::now());
+                tracing::warn!(index, origin = %destinations[index].url.origin().ascii_serialization(), ?previous, reason, ?at, "worker announcement loop exited");
+                restarts.insert((at, index), Restart { previous, reason });
+            }
+            Some(request) = requests.recv() => {
+                if cancel.is_cancelled() {
+                    return;
+                }
+                let key = AnnounceJob::Dns(request.index);
+                let stop = cancel.clone();
+                assert!(jobs.spawn_blocking(executor, key, move || request.run(stop)).is_ok(), "open announcement scope");
+            }
+            _ = async { tokio::time::sleep_until(next.expect("pending restart")).await }, if next.is_some() => {
+                if cancel.is_cancelled() {
+                    return;
+                }
+                let ((at, index), restart) = restarts.pop_first().expect("pending restart");
+                let now = Instant::now();
+                if now >= at + DEADLINE {
+                    restarts.insert((next_tick(origin, now), index), restart);
+                    continue;
+                }
+                tracing::info!(index, origin = %destinations[index].url.origin().ascii_serialization(), previous = ?restart.previous, reason = restart.reason, ?at, "restarting worker announcement loop");
+                start(jobs, index, at);
+            }
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Mutex;
-    use tokio::sync::{Notify, mpsc, oneshot};
-
-    #[tokio::test(start_paused = true)]
-    async fn tick_cancels_the_request_at_four_seconds_and_keeps_the_five_second_phase() {
-        let origin = Instant::now();
-        let stop = CancellationToken::new();
-        let (sent, mut sends) = mpsc::unbounded_channel();
-        let (reported, mut reports) = mpsc::unbounded_channel();
-        let mut first = true;
-        let worker = tokio::spawn({
-            let stop = stop.clone();
-            async move {
-                run_ticks(
-                    origin,
-                    &stop,
-                    #[cfg(novarocks_dev_controls)]
-                    None,
-                    || false,
-                    || {
-                        sent.send(Instant::now() - origin).unwrap();
-                        let hangs = std::mem::replace(&mut first, false);
-                        async move {
-                            if hangs {
-                                std::future::pending().await
-                            } else {
-                                Ok(StatusCode::NO_CONTENT)
-                            }
-                        }
-                    },
-                    |result| reported.send((Instant::now() - origin, result)).unwrap(),
-                )
-                .await;
-            }
-        });
-        assert_eq!(sends.recv().await, Some(Duration::ZERO));
-        assert_eq!(
-            reports.recv().await,
-            Some((DEADLINE, Err(TickFailure::Deadline)))
-        );
-        assert_eq!(sends.recv().await, Some(PERIOD));
-        assert_eq!(
-            reports.recv().await,
-            Some((PERIOD, Ok(StatusCode::NO_CONTENT)))
-        );
-        assert_eq!(sends.recv().await, Some(PERIOD * 2));
-        stop.cancel();
-        worker.await.unwrap();
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn blocking_dns_owns_its_slot_until_exit_and_does_not_delay_another_destination() {
-        let (release, released) = oneshot::channel();
-        let started = Arc::new(Notify::new());
-        let entered = Arc::clone(&started);
-        let blocked = Mutex::new(Some(released));
-        let resolver = Arc::new(TrackedResolver {
-            active: Arc::default(),
-            lookup: Arc::new(move |_| {
-                entered.notify_one();
-                blocked
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .unwrap()
-                    .blocking_recv()
-                    .unwrap();
-                Ok(vec!["127.0.0.1:0".parse().unwrap()])
-            }),
-        });
-        // Dropping the resolving future models the original request deadline.
-        let lookup = resolver.resolve("held.example".parse().unwrap());
-        started.notified().await;
-        drop(lookup);
-        assert!(resolver.is_busy());
-
-        let origin = Instant::now();
-        let stop = CancellationToken::new();
-        let (stalled, mut stalled_ticks) = mpsc::unbounded_channel();
-        let (healthy, mut healthy_ticks) = mpsc::unbounded_channel();
-        let task = tokio::spawn({
-            let resolver = Arc::clone(&resolver);
-            let stop = stop.clone();
-            async move {
-                tokio::join!(
-                    run_ticks(
-                        origin,
-                        &stop,
-                        #[cfg(novarocks_dev_controls)]
-                        None,
-                        || resolver.is_busy(),
-                        || async { Ok(StatusCode::NO_CONTENT) },
-                        |result| stalled.send((Instant::now() - origin, result)).unwrap(),
-                    ),
-                    run_ticks(
-                        origin,
-                        &stop,
-                        #[cfg(novarocks_dev_controls)]
-                        None,
-                        || false,
-                        || async { Ok(StatusCode::NO_CONTENT) },
-                        |result| healthy.send((Instant::now() - origin, result)).unwrap(),
-                    )
-                );
-            }
-        });
-        for tick in [Duration::ZERO, PERIOD] {
-            // A live spawn_blocking job disables Tokio's automatic clock advance.
-            if tick != Duration::ZERO {
-                tokio::time::advance(PERIOD).await;
-            }
-            assert_eq!(
-                stalled_ticks.recv().await,
-                Some((tick, Err(TickFailure::DnsBusy)))
-            );
-            assert_eq!(
-                healthy_ticks.recv().await,
-                Some((tick, Ok(StatusCode::NO_CONTENT)))
-            );
-        }
-
-        release.send(()).unwrap();
-        // Do not advance the runtime's clock while waiting for the real DNS
-        // thread to relinquish the guard.
-        let wait_started = std::time::Instant::now();
-        while resolver.is_busy() {
-            assert!(wait_started.elapsed() < Duration::from_secs(1));
-            tokio::task::yield_now().await;
-        }
-        tokio::time::advance(PERIOD).await;
-        assert_eq!(
-            stalled_ticks.recv().await,
-            Some((PERIOD * 2, Ok(StatusCode::NO_CONTENT)))
-        );
-        assert_eq!(
-            healthy_ticks.recv().await,
-            Some((PERIOD * 2, Ok(StatusCode::NO_CONTENT)))
-        );
-        stop.cancel();
-        task.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn announcement_uses_the_bare_bound_token_and_never_follows_redirects() {
-        use novarocks_rpc_trust::{
-            DeploymentId, RpcCallerSubject, RpcProcessIdentity, RpcTransportMode,
-            ValidatedSharedSecret,
-        };
-        use novarocks_secret::SecretValue;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        let trust = RpcTrust::new(
-            DeploymentId::parse("announce-client-test").unwrap(),
-            ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
-                .unwrap(),
-            RpcCallerSubject::parse("test-worker").unwrap(),
-            RpcTransportMode::Disabled,
-        );
-        let worker = novarocks_cluster_types::testkit::worker_process_id();
-        trust
-            .bind_process_identity(RpcProcessIdentity::Worker(worker))
-            .unwrap();
-
-        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let target = format!(
-            "http://{}/analytics/novarocks/v1/announce",
-            origin.local_addr().unwrap()
-        );
-        let redirect = format!("http://{}/", other.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = origin.accept().await.unwrap();
-            let mut raw = Vec::new();
-            let expected_body = "[::1]:19081";
-            loop {
-                let mut received = [0u8; 2048];
-                let count = socket.read(&mut received).await.unwrap();
-                assert!(count != 0);
-                raw.extend_from_slice(&received[..count]);
-                if raw.ends_with(expected_body.as_bytes()) {
-                    break;
-                }
-                assert!(raw.len() < 8192);
-            }
-            socket
-                .write_all(format!(
-                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: {redirect}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                ).as_bytes())
-                .await
-                .unwrap();
-            String::from_utf8(raw).unwrap()
-        });
-        let destination = AnnounceDestination::new(target.parse().unwrap(), None).unwrap();
-        let authority =
-            novarocks_cluster_types::RpcEndpoint::from_host_port("0:0:0:0:0:0:0:1", 19081)
-                .unwrap()
-                .to_string();
-        let status = tokio::time::timeout(DEADLINE, destination.send(&trust, &authority))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
-        let request = server.await.unwrap();
-        let (headers, body) = request.split_once("\r\n\r\n").unwrap();
-        assert!(headers.starts_with("POST /analytics/novarocks/v1/announce HTTP/1.1"));
-        assert_eq!(body, "[::1]:19081");
-        let headers: std::collections::HashMap<_, _> = headers
-            .lines()
-            .skip(1)
-            .filter_map(|line| line.split_once(": "))
-            .map(|(key, value)| (key.to_ascii_lowercase(), value))
-            .collect();
-        assert_eq!(headers["content-type"], "text/plain");
-        assert_eq!(
-            trust.verify_worker_announce_token(headers[INTERNAL_ANNOUNCE_BEARER_HEADER]),
-            Ok(worker)
-        );
-        assert!(!headers.contains_key("authorization"));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), other.accept())
-                .await
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn explicit_root_errors_reject_partial_material_and_platform_keeps_valid_roots() {
-        use rustls::pki_types::CertificateDer;
-
-        let ca = rcgen::generate_simple_self_signed(vec!["fixture.example".into()])
-            .unwrap()
-            .cert
-            .der()
-            .clone();
-        let load_error = || rustls_native_certs::Error {
-            context: "test root source could not be loaded",
-            kind: rustls_native_certs::ErrorKind::Io {
-                inner: std::io::ErrorKind::NotFound.into(),
-                path: "missing-roots".into(),
-            },
-        };
-        let mixed = || {
-            let mut loaded = rustls_native_certs::CertificateResult::default();
-            loaded.certs.push(ca.clone());
-            loaded.errors.push(load_error());
-            loaded
-        };
-        let error =
-            announce_tls_from_roots(mixed(), Some("SSL_CERT_FILE and SSL_CERT_DIR")).unwrap_err();
-        assert!(error.contains("SSL_CERT_FILE and SSL_CERT_DIR"), "{error}");
-        assert!(announce_tls_from_roots(mixed(), None).is_ok());
-
-        let wrong_der = || {
-            let mut loaded = rustls_native_certs::CertificateResult::default();
-            loaded.certs.push(ca.clone());
-            loaded.certs.push(CertificateDer::from(vec![0]));
-            loaded
-        };
-        assert!(announce_tls_from_roots(wrong_der(), Some("SSL_CERT_FILE")).is_err());
-        assert!(announce_tls_from_roots(wrong_der(), None).is_ok());
-        assert!(
-            announce_tls_from_roots(rustls_native_certs::CertificateResult::default(), None)
-                .is_err()
-        );
-    }
-}
+mod tests;

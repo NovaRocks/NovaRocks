@@ -530,7 +530,7 @@ pub(crate) fn strict_null_argument(
         ArgumentControl::OrderedRegexp => true,
         // A typed, known NULL decides the call before runtime demand. The
         // lambda is a separate input, never a strict collection position.
-        ArgumentControl::HigherOrder { body_ordinal, .. } => position < body_ordinal as usize,
+        ArgumentControl::HigherOrder { layout } => layout.is_strict(position),
         ArgumentControl::OrderedNull => effects.null_behavior.rejects_null_at(position),
         _ => false,
     }

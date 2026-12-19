@@ -122,7 +122,7 @@ fn runtime_filter_canonical_late_owner_keeps_timezone_without_layout_cache_or_ma
         let wire = domain(&declared);
         let tracker = LayoutProbe::new("RF canonical independent physical backing");
         tracker.reject_above(1024 * 1024);
-        let stop = ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let control = crate::execution_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);
         let mut resources = TypeDecodeResources::try_new(&creation).unwrap();

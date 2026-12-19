@@ -646,7 +646,8 @@ pub trait StatisticsCommandConsumer: Send + Sync + 'static {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_resource_api::stop::StopSource;
     use novarocks_workload_control::{
         ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
@@ -673,7 +674,7 @@ mod tests {
         let expected_scope = root.owner.scope();
         let connector_context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             4_096,
             4_096,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -731,7 +732,7 @@ mod tests {
                 scope,
                 ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(1),
-                    ConnectorStopOwner::new().view(),
+                    StopSource::new().view(),
                     4096,
                     4096,
                     novarocks_connector_types::testkit::statement_operation_identity(),

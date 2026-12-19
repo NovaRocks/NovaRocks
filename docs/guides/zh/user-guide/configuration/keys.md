@@ -161,6 +161,7 @@
 | [`novarocks.runtime.catalog-prune-max-inflight`](runtime-keys.md#novarocksruntimecatalog-prune-max-inflight) | coordinator | supported |
 | [`novarocks.runtime.catalog-prune-rpc-timeout-ms`](runtime-keys.md#novarocksruntimecatalog-prune-rpc-timeout-ms) | coordinator | supported |
 | [`novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms`](runtime-keys.md#novarocksruntimeconnector-split-initial-dynamic-filter-wait-cap-ms) | coordinator | supported |
+| [`novarocks.runtime.coordination-runtime-worker-threads`](runtime-keys.md#novarocksruntimecoordination-runtime-worker-threads) | coordinator, worker | supported |
 | [`novarocks.runtime.coordinator-workload.logical-rows-delivery-capacity`](runtime-keys.md#novarocksruntimecoordinator-workloadlogical-rows-delivery-capacity) | coordinator | supported |
 | [`novarocks.runtime.data-runtime-max-blocking-threads`](runtime-keys.md#novarocksruntimedata-runtime-max-blocking-threads) | coordinator, worker | supported |
 | [`novarocks.runtime.data-runtime-worker-threads`](runtime-keys.md#novarocksruntimedata-runtime-worker-threads) | coordinator, worker | supported |
