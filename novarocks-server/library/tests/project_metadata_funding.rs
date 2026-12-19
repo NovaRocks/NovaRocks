@@ -41,7 +41,7 @@ use novarocks_memory::{
 };
 use novarocks_physical_plan::*;
 use novarocks_plan_codec::{
-    physical_package_v2::{encode_fragment_package, test_support::decode_limits},
+    physical_package_v2::{encode_fragment_package, testkit::decode_limits},
     resource_preflight_v2::FragmentDecodeResourceModel,
 };
 use novarocks_scalar_types::*;

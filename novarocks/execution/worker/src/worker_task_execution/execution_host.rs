@@ -9345,7 +9345,7 @@ pub(crate) mod tests {
             PropertyProofProjectionLimits, extract_fragment_packages,
         };
         use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
-        use novarocks_plan_codec::physical_package_v2::test_support::{
+        use novarocks_plan_codec::physical_package_v2::testkit::{
             decode_limits, types_projection_limits,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;

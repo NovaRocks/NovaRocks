@@ -22,7 +22,7 @@ use crate::physical_package_v2::definition_sources::tests::{
     values_package, values_package_with_pool, writer_constant_package, writer_finish_package,
 };
 use crate::physical_package_v2::encode::{PackageEncodeError, encode_fragment_package};
-use crate::physical_package_v2::test_support::decode_limits;
+use crate::physical_package_v2::testkit::decode_limits;
 use crate::physical_type_v2::PackageTypeMaterializationScope;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,

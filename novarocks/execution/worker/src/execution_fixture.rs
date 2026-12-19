@@ -21,7 +21,7 @@ use crate::worker_task_execution::CompiledPackageInterpreter;
 use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_plan_codec::{
-    physical_package_v2::test_support::decode_limits,
+    physical_package_v2::testkit::decode_limits,
     resource_preflight_v2::FragmentDecodeResourceModel,
 };
 use std::sync::Arc;
