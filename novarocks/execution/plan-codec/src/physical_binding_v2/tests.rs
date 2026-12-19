@@ -15,87 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::testkit::{
+    encode::{Control, SOURCE, check_prefix, limits, scalar},
+    type_limits,
+};
 use super::*;
-use crate::physical_type_v2::{TypeProjectionLimits, encode_type_table_sources};
-use arrow::datatypes::{DataType, Field};
+use crate::physical_type_v2::encode_type_table_sources;
+use arrow::datatypes::DataType;
 use novarocks_scalar_types::{
     FunctionArgumentEvaluation, FunctionArgumentType, FunctionFailureBehavior, FunctionId,
     FunctionIntrinsicRowError, FunctionKind, FunctionOverloadId, FunctionValueType,
     FunctionVolatility, SemanticParameterId, SemanticParameterKey, SemanticParameterRef,
-    ValueLogicalType,
-};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
 };
 
-const SOURCE: usize = 64 * 1024;
-const CAUSES: [CompileControlError; 3] = [
-    CompileControlError::Cancelled,
-    CompileControlError::DeadlineExceeded,
-    CompileControlError::ResourceExhausted,
-];
-#[derive(Default)]
-struct Control {
-    trace: Mutex<Vec<(CompilePhase, u32)>>,
-    stop: Option<(usize, CompileControlError)>,
-}
-impl PureCompileControl for Control {
-    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert_eq!(phase, CompilePhase::Encode);
-        assert!(units <= 256);
-        let mut trace = self.trace.lock().unwrap();
-        let at = trace.len();
-        if let Some((stop, _)) = self.stop {
-            assert!(at <= stop, "callback after primary refusal");
-        }
-        trace.push((phase, units));
-        match self.stop.clone() {
-            Some((stop, cause)) if at == stop => Err(cause),
-            _ => Ok(()),
-        }
-    }
-}
-fn limits() -> BindingProjectionLimits {
-    BindingProjectionLimits {
-        max_definitions: 1024,
-        max_type_references: 4096,
-        max_request_bytes: 1024 * 1024,
-        max_allocation_requests: 4096,
-        max_coexisting_source_and_request_bytes: 2 * 1024 * 1024,
-        max_work: 128 * 1024 * 1024,
-    }
-}
-fn type_limits() -> TypeProjectionLimits {
-    TypeProjectionLimits {
-        max_definitions: 4096,
-        max_expanded_nodes: 16384,
-        max_string_bytes: 65536,
-    }
-}
-fn scalar(
-    kind: FunctionKind,
-    arguments: Vec<FunctionArgumentType>,
-    result: FunctionValueType,
-) -> BoundFunction {
-    BoundFunction {
-        function_id: FunctionId::try_new("builtin/test-signature/v1").unwrap(),
-        overload: FunctionOverloadId::try_new("builtin/test-signature/exact-v1").unwrap(),
-        kind,
-        argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
-            arguments.into_boxed_slice(),
-        ),
-        result_type: result,
-
-        legacy_metadata: Some(novarocks_expression_types::LegacyBindingMetadata {
-            volatility: FunctionVolatility::Immutable,
-            argument_evaluation: FunctionArgumentEvaluation::Eager,
-            failure_behavior: FunctionFailureBehavior::Propagate,
-            intrinsic_row_error: FunctionIntrinsicRowError::NoRowError,
-            semantic_parameters: Box::new([]),
-        }),
-    }
-}
 fn table(
     arguments: Vec<FunctionArgumentType>,
     results: Vec<FunctionValueType>,
@@ -119,24 +51,7 @@ fn table(
         }),
     }
 }
-fn check_prefix<T>(call: impl Fn(&Control) -> Result<T, BindingCodecError>, success: bool) {
-    let good = Control::default();
-    assert_eq!(call(&good).is_ok(), success);
-    let trace = good.trace.lock().unwrap().clone();
-    for at in 0..trace.len() {
-        for cause in CAUSES {
-            let control = Control {
-                trace: Mutex::new(Vec::new()),
-                stop: Some((at, cause.clone())),
-            };
-            assert!(
-                matches!(call(&control), Err(BindingCodecError::Control(actual)) if actual == cause),
-                "refusal {at}: {cause:?}"
-            );
-            assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
-        }
-    }
-}
+
 fn finish<T>(
     control: &Control,
     call: impl FnOnce(&mut CompileCheckpoints<'_>) -> Result<T, BindingCodecError>,
@@ -289,120 +204,6 @@ fn exact_signature_wire_covers_all_kinds_lambda_relation_and_sparse_namespaces()
 }
 
 #[test]
-fn binding_shape_missing_ids_and_full_type_disagreements_refuse() {
-    let int = FunctionValueType::new(DataType::Int64, true);
-    let nested = |value: &str| {
-        FunctionValueType::new(
-            DataType::Struct(
-                vec![Arc::new(
-                    Field::new(value, DataType::Int64, true)
-                        .with_metadata(HashMap::from([("id".into(), value.into())])),
-                )]
-                .into(),
-            ),
-            true,
-        )
-    };
-    let values = [
-        (0, int.clone()),
-        (3, nested("original")),
-        (
-            4,
-            FunctionValueType::new(DataType::FixedSizeBinary(16), true),
-        ),
-    ];
-    let types =
-        encode_type_table_sources(&values, &[], type_limits(), &Control::default()).unwrap();
-    let args = [ArgumentTypeIds::Value(0)];
-    for source_type in [
-        FunctionValueType::new(DataType::Int64, false),
-        FunctionValueType::new(DataType::Int32, true),
-        FunctionValueType::try_with_logical_type(
-            DataType::FixedSizeBinary(16),
-            true,
-            ValueLogicalType::Uuid,
-        )
-        .unwrap(),
-    ] {
-        let source = scalar(
-            FunctionKind::Scalar,
-            vec![FunctionArgumentType::Value(source_type)],
-            int.clone(),
-        );
-        let inputs = [FunctionBindingInput {
-            id: 0,
-            source: BindingSource::Scalar(&source),
-            arguments: &args,
-            result: ResultTypeIds::Scalar(0),
-        }];
-        assert!(
-            encode_function_bindings(&types, &inputs, SOURCE, limits(), &Control::default())
-                .is_err()
-        );
-    }
-    let source = scalar(FunctionKind::Scalar, vec![], nested("different"));
-    for result in [
-        ResultTypeIds::Scalar(3),
-        ResultTypeIds::Scalar(u32::MAX),
-        ResultTypeIds::Relation(&[]),
-    ] {
-        let inputs = [FunctionBindingInput {
-            id: 0,
-            source: BindingSource::Scalar(&source),
-            arguments: &[],
-            result,
-        }];
-        assert!(
-            encode_function_bindings(&types, &inputs, SOURCE, limits(), &Control::default())
-                .is_err()
-        );
-    }
-    let source = scalar(FunctionKind::Table, vec![], int);
-    let inputs = [FunctionBindingInput {
-        id: 0,
-        source: BindingSource::Scalar(&source),
-        arguments: &[],
-        result: ResultTypeIds::Scalar(0),
-    }];
-    assert!(
-        encode_function_bindings(&types, &inputs, SOURCE, limits(), &Control::default()).is_err()
-    );
-    let source = scalar(
-        FunctionKind::Scalar,
-        vec![FunctionArgumentType::Value(
-            FunctionValueType::try_with_logical_type(
-                DataType::FixedSizeBinary(16),
-                true,
-                ValueLogicalType::Uuid,
-            )
-            .unwrap(),
-        )],
-        values[0].1.clone(),
-    );
-    let ids = [ArgumentTypeIds::Value(4)];
-    let inputs = [FunctionBindingInput {
-        id: 0,
-        source: BindingSource::Scalar(&source),
-        arguments: &ids,
-        result: ResultTypeIds::Scalar(0),
-    }];
-    assert!(
-        encode_function_bindings(&types, &inputs, SOURCE, limits(), &Control::default()).is_err()
-    );
-    let wrong_shape = [ArgumentTypeIds::Lambda {
-        parameters: &[],
-        result: 0,
-    }];
-    let inputs = [FunctionBindingInput {
-        arguments: &wrong_shape,
-        ..inputs[0]
-    }];
-    assert!(
-        encode_function_bindings(&types, &inputs, SOURCE, limits(), &Control::default()).is_err()
-    );
-}
-
-#[test]
 fn binding_limits_are_independent_and_exact_boundaries_are_admitted() {
     assert!(matches!(
         encode::add(usize::MAX, 1),
@@ -552,52 +353,6 @@ fn signature_comparison_ignores_five_legacy_fields_but_keeps_full_ordered_contra
             })
         },
         true,
-    );
-}
-
-#[test]
-fn actual_binding_encode_every_boundary_preserves_three_causes_and_ordinary_tail() {
-    let values = [(0, FunctionValueType::new(DataType::Int64, true))];
-    let types =
-        encode_type_table_sources(&values, &[], type_limits(), &Control::default()).unwrap();
-    let source = scalar(FunctionKind::Scalar, vec![], values[0].1.clone());
-    let inputs: Vec<_> = (0..320)
-        .map(|id| FunctionBindingInput {
-            id,
-            source: BindingSource::Scalar(&source),
-            arguments: &[],
-            result: ResultTypeIds::Scalar(0),
-        })
-        .collect();
-    let good = Control::default();
-    let result = encode_function_bindings(&types, &inputs, SOURCE, limits(), &good).unwrap();
-    assert_eq!(result.as_wire().len(), 320);
-    assert!(
-        good.trace
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(_, units)| *units == 256)
-    );
-    check_prefix(
-        |control| {
-            encode_function_bindings(&types, &inputs, SOURCE, limits(), control)
-                .map(|value| value.into_wire())
-        },
-        true,
-    );
-    let bad = [FunctionBindingInput {
-        id: 0,
-        source: BindingSource::Scalar(&source),
-        arguments: &[],
-        result: ResultTypeIds::Scalar(u32::MAX),
-    }];
-    check_prefix(
-        |control| {
-            encode_function_bindings(&types, &bad, SOURCE, limits(), control)
-                .map(|value| value.into_wire())
-        },
-        false,
     );
 }
 

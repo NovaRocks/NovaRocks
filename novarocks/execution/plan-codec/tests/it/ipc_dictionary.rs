@@ -28,16 +28,10 @@ use arrow::datatypes::{DataType, Field, Fields, Int8Type, Int16Type, Schema};
 use arrow::ipc::{reader::StreamReader, writer::StreamWriter};
 use arrow::record_batch::RecordBatch;
 use novarocks_physical_plan::{ConstantPolicy, ConstantPool};
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, arrow_fields_exact,
-};
+use novarocks_scalar_types::{CompilePhase, FunctionValueType, arrow_fields_exact};
 
-struct TestControl;
-impl PureCompileControl for TestControl {
-    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
-        Ok(())
-    }
-}
+use super::fixtures::Uninterrupted as TestControl;
+
 fn policy() -> ConstantPolicy {
     ConstantPolicy {
         max_rows: 16,

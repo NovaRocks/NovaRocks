@@ -15,9 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Common inputs for function and aggregate binding header tests.
+//! Shared inputs for function and aggregate binding tests.
+
+pub mod encode;
+pub mod materialize;
+pub mod owner;
 
 use super::BindingProjectionLimits;
+use crate::physical_type_v2::TypeProjectionLimits;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
 pub const FUNCTION_SOURCE: usize = 256 * 1024;
@@ -42,5 +47,13 @@ pub fn limits() -> BindingProjectionLimits {
         max_allocation_requests: 1,
         max_coexisting_source_and_request_bytes: 2 * 1024 * 1024,
         max_work: 64 * 1024 * 1024,
+    }
+}
+
+pub fn type_limits() -> TypeProjectionLimits {
+    TypeProjectionLimits {
+        max_definitions: 4096,
+        max_expanded_nodes: 16384,
+        max_string_bytes: 65536,
     }
 }

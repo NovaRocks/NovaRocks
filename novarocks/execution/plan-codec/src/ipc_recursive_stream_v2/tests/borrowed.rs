@@ -54,7 +54,7 @@ fn table(
             .unwrap();
     let fields = decode_source_field_table_input_derived_with_creator(
         &source,
-        crate::physical_type_v2::tests::source_fields::source_bytes(&source),
+        crate::physical_type_v2::testkit::source_fields::source_bytes(&source),
         &mut creation,
         &mut work,
     )

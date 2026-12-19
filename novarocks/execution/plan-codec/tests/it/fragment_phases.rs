@@ -83,3 +83,187 @@ fn topn_stages_round_trip_and_require_an_explicit_phase() {
         assert!(decode(&encoded.encode_to_vec()).is_err());
     }
 }
+
+#[test]
+fn limit_phases_roundtrip_actual_packages_and_prove_the_local_cut() {
+    use novarocks_plan_codec::physical_package_v2::testkit::{decode_limits, roundtrip::*};
+    use novarocks_proto::physical_package_v2 as wire;
+    use p::{
+        DeliveryRequirement, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind,
+        EdgePartitioning, EdgeSource, FragmentBuilder, FragmentId, FragmentOutputPort,
+        FragmentSink, LimitPhase, LimitSequenceId, NodeKind, OutputRole, PipelineDopDomain,
+        PlanBuilder, PlanVersionId, RowMultiplicity, StagePlacementPolicy,
+    };
+    let [producer, consumer] = [FragmentId::new(1), FragmentId::new(2)];
+    let gather = EdgeId::new(1);
+    let sequence = LimitSequenceId::new(0);
+    let dop = PipelineDopDomain {
+        min: 1,
+        max: 4,
+        requires_power_of_two: false,
+    };
+    let mut source = FragmentBuilder::new(producer);
+    let values = source.reserve_node_id().unwrap();
+    source
+        .add_values(
+            values,
+            Box::from([Box::<[novarocks_expression_types::RootOrdinal]>::default()]),
+            Box::default(),
+        )
+        .unwrap();
+    let single = source.reserve_node_id().unwrap();
+    source
+        .add_limit(single, values, Some(30), 0, LimitPhase::Single)
+        .unwrap();
+    let partial = source.reserve_node_id().unwrap();
+    source
+        .add_limit(
+            partial,
+            single,
+            Some(15),
+            0,
+            LimitPhase::Partial { sequence },
+        )
+        .unwrap();
+
+    let mut receiver = FragmentBuilder::new(consumer);
+    let exchange = receiver.reserve_node_id().unwrap();
+    receiver
+        .add_exchange_source(
+            exchange,
+            gather,
+            Box::default(),
+            Box::default(),
+            Distribution::Singleton,
+            RowMultiplicity::SingleCopy,
+        )
+        .unwrap();
+    let final_node = receiver.reserve_node_id().unwrap();
+    receiver
+        .add_limit(
+            final_node,
+            exchange,
+            Some(10),
+            5,
+            LimitPhase::Final { sequence },
+        )
+        .unwrap();
+
+    let mut plan = PlanBuilder::new(PlanVersionId::try_new([18; 16]).unwrap());
+    plan.add_fragment(
+        source
+            .finish_definition(
+                partial,
+                FragmentSink::Stream { edge: gather },
+                dop,
+                StagePlacementPolicy::Singleton,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    plan.add_fragment(
+        receiver
+            .finish_definition(
+                final_node,
+                FragmentSink::Noop,
+                dop,
+                StagePlacementPolicy::Singleton,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    plan.add_edge(Edge {
+        id: gather,
+        role: OutputRole::Relational,
+        kind: EdgeKind::Stream,
+        delivery: DeliveryRequirement::DemandDriven,
+        source: EdgeSource {
+            fragment: producer,
+            port: FragmentOutputPort::Root,
+            projection: Box::default(),
+        },
+        destination: EdgeDestination {
+            fragment: consumer,
+            node: exchange,
+            receive_mapping: Box::default(),
+        },
+        partitioning: EdgePartitioning {
+            source: Distribution::Singleton,
+            destination: Distribution::Singleton,
+            source_multiplicity: RowMultiplicity::SingleCopy,
+            destination_multiplicity: RowMultiplicity::SingleCopy,
+            routing_only: Box::default(),
+        },
+    })
+    .unwrap();
+    let packages = plan_packages(&plan.finish().unwrap());
+    for (fragment, nodes) in [
+        (
+            producer,
+            vec![
+                (single, LimitPhase::Single, 30, 0),
+                (partial, LimitPhase::Partial { sequence }, 15, 0),
+            ],
+        ),
+        (
+            consumer,
+            vec![(final_node, LimitPhase::Final { sequence }, 10, 5)],
+        ),
+    ] {
+        let package = &packages[&fragment];
+        let bytes = encode(package).unwrap();
+        let decoded =
+            decode_fragment_package(&bytes, &model(), &decode_limits(), &Control::default())
+                .unwrap();
+        for (node, phase, limit, offset) in nodes {
+            assert_eq!(
+                decoded.fragment().nodes()[&node].kind,
+                NodeKind::Limit {
+                    phase,
+                    limit: Some(limit),
+                    offset
+                }
+            );
+        }
+        assert_eq!(encode(&decoded).unwrap(), bytes);
+
+        let withheld = mutated(package, |dto| {
+            let cuts = dto.cuts.as_mut().unwrap();
+            let must_drain = wire::DeliveryRequirement::MustDrain as i32;
+            if fragment == producer {
+                cuts.outbound[0].delivery = must_drain;
+            } else {
+                cuts.inbound[0].delivery = must_drain;
+            }
+        });
+        assert!(
+            refused(&withheld)
+                .to_string()
+                .contains("demand-driven ordinary gather")
+        );
+        for phase in [None, Some(wire::LimitPhase { kind: None })] {
+            let without_phase = mutated(package, |dto| {
+                let root = dto
+                    .fragment
+                    .as_mut()
+                    .unwrap()
+                    .nodes
+                    .iter_mut()
+                    .find(|node| {
+                        node.id
+                            == if fragment == producer {
+                                partial.get()
+                            } else {
+                                final_node.get()
+                            }
+                    })
+                    .unwrap();
+                let Some(wire::physical_node::Kind::Limit(limit)) = &mut root.kind else {
+                    panic!("limit fixture")
+                };
+                limit.phase = phase;
+            });
+            assert!(refused(&without_phase).to_string().contains("limit phase"));
+        }
+    }
+}

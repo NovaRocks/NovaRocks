@@ -135,3 +135,10 @@ pub(super) fn package_with_input(
     .unwrap();
     fragments.into_values().next().unwrap()
 }
+
+pub(super) struct Uninterrupted;
+impl PureCompileControl for Uninterrupted {
+    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
+        Ok(())
+    }
+}

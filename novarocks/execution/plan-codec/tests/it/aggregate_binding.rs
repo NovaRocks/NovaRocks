@@ -382,3 +382,7 @@ fn single_only_headers_require_an_explicit_tag_and_forbid_merge_fields() {
         assert!(prepare_aggregate_binding_headers(&[bad], &functions, SOURCE, limits()).is_err());
     }
 }
+
+mod encode;
+mod materialize;
+mod owner;

@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Aggregate header inputs and control traces shared by public and private lookups.
+//! Shared inputs for aggregate binding tests.
+
+pub mod encode;
+pub mod materialize;
 
 use crate::physical_binding_v2::{
     BindingCodecError, PreparedFunctionBindingHeaders, prepare_function_binding_headers,

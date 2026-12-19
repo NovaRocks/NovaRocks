@@ -1800,6 +1800,9 @@ fn validate_type_with_scratch_host_observed<'source, H>(
     )
 }
 
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;
+
 #[cfg(test)]
 pub(crate) mod tests;
 

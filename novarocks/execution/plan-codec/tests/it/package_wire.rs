@@ -279,10 +279,10 @@ fn production_wire_projection_counts_legal_occurrences_without_a_second_quota() 
     encode_key(100_000, WireType::Varint, &mut field);
     encode_varint(0, &mut field);
     let raw = field.repeat(OCCURRENCES);
-    let model = FragmentDecodeResourceModel::try_new(&super::fixtures::Control).unwrap();
+    let model = FragmentDecodeResourceModel::try_new(&super::fixtures::Uninterrupted).unwrap();
     let limits = PackageDecodeLimits::FROZEN.wire;
     let projection = model
-        .preflight(&raw, limits, &super::fixtures::Control)
+        .preflight(&raw, limits, &super::fixtures::Uninterrupted)
         .unwrap();
     assert_eq!(projection.status, ResourceCursorStatus::Complete);
     assert_eq!(projection.usage.field_occurrences, OCCURRENCES);
@@ -298,7 +298,7 @@ fn production_wire_projection_counts_legal_occurrences_without_a_second_quota() 
                 max_field_occurrences: OCCURRENCES - 1,
                 ..limits
             },
-            &super::fixtures::Control,
+            &super::fixtures::Uninterrupted,
         ),
         Err(ResourceModelError::Limit(
             "protobuf field occurrences exceed caller limit"

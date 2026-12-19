@@ -27,3 +27,6 @@ mod ipc_dictionary;
 mod package_wire;
 mod resource_preflight_v2;
 mod type_projection;
+
+mod ipc_flat_batch;
+mod ipc_flat_stream;

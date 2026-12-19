@@ -15,11 +15,20 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::super::*;
-use arrow::datatypes::{DataType, Field};
-use novarocks_proto::physical_package_v2 as raw;
-use novarocks_scalar_types::ArrowTypeProfile;
+use novarocks_plan_codec::physical_type_v2::*;
+use arrow::datatypes::DataType;
+use arrow::datatypes::Field;
 use std::sync::Arc;
+use novarocks_scalar_types::CompileCheckpoints;
+use novarocks_scalar_types::CompileControlError;
+use novarocks_scalar_types::CompilePhase;
+use novarocks_scalar_types::FunctionValueType;
+use novarocks_scalar_types::PureCompileControl;
+use novarocks_scalar_types::ValueTypeError;
+use novarocks_scalar_types::ArrowTypeProfile;
+use novarocks_proto::physical_type_v2 as wire;
+use novarocks_proto::physical_package_v2 as raw;
+use wire::carrier_type_definition::Kind;
 
 struct Control;
 impl PureCompileControl for Control {

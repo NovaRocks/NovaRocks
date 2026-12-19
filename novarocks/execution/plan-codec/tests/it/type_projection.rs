@@ -83,7 +83,7 @@ fn sql_dependency_type_host_abort_all_original_control_checkpoints_preserve_firs
 fn all_definition_source_borrowed_type_encoder_keeps_nested_connector_and_nominal_identity() {
     // Connector attributes and dictionary descriptors use SourceFieldTable.
     // Their exact original (-37, ordered=true) source round-trip is covered by
-    // physical_type_v2::tests::source_fields::original_nested_connector_source_attributes_and_dictionary_identity.
+    // type_projection::source_fields::original_nested_connector_source_attributes_and_dictionary_identity.
     let dictionary = Arc::new(Field::new("dictionary", DataType::Utf8, false));
     let nested = Arc::new(Field::new(
         "nested",
@@ -114,7 +114,7 @@ fn all_definition_source_borrowed_type_encoder_keeps_nested_connector_and_nomina
         max_work: 128 * 1024 * 1024,
     };
     let mut work =
-        CompileCheckpoints::try_new(&super::fixtures::Control, CompilePhase::Encode).unwrap();
+        CompileCheckpoints::try_new(&super::fixtures::Uninterrupted, CompilePhase::Encode).unwrap();
     let mut last_admission = None;
     let encoded = encode_borrowed_type_table_writer_sources_in(
         &values,
@@ -144,7 +144,7 @@ fn all_definition_source_borrowed_type_encoder_keeps_nested_connector_and_nomina
             max_expanded_nodes: 4096,
             max_string_bytes: 65536,
         },
-        &super::fixtures::Control,
+        &super::fixtures::Uninterrupted,
     )
     .unwrap();
     assert_eq!(decoded.value_type(5).unwrap(), &physical);
@@ -174,3 +174,11 @@ fn all_definition_source_borrowed_type_encoder_keeps_nested_connector_and_nomina
     assert_eq!(children[1].name(), "nested");
     assert!(children[1].is_nullable());
 }
+
+mod depth_profile;
+mod fields;
+mod receiver;
+mod source_fields;
+mod sources;
+mod table;
+mod typed_binding;

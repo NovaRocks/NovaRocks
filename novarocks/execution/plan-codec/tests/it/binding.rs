@@ -535,3 +535,8 @@ fn receiving_headers_wide_real_index_and_reference_loops_preserve_quantum_prefix
         false,
     );
 }
+
+mod encode;
+pub(crate) mod fixtures;
+mod materialize;
+mod owner;

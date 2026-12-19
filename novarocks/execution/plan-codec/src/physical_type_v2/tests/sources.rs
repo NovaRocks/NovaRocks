@@ -16,41 +16,24 @@
 // under the License.
 
 use super::super::*;
-use std::{collections::HashMap, sync::Mutex};
+use crate::physical_type_v2::testkit::sources::*;
+use arrow::datatypes::DataType;
+use arrow::datatypes::Field;
+use novarocks_scalar_types::CompileCheckpoints;
+use novarocks_scalar_types::CompileControlError;
+use novarocks_scalar_types::CompilePhase;
+use novarocks_scalar_types::FunctionValueType;
+use novarocks_scalar_types::ValueLogicalType;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,
     CompileControlError::DeadlineExceeded,
     CompileControlError::ResourceExhausted,
 ];
-#[derive(Default)]
-struct Control {
-    trace: Mutex<Vec<(CompilePhase, u32)>>,
-    stop: Option<(usize, CompileControlError)>,
-}
-impl PureCompileControl for Control {
-    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert_eq!(phase, CompilePhase::Encode);
-        assert!(units <= 256);
-        let mut trace = self.trace.lock().unwrap();
-        let at = trace.len();
-        if let Some((stop, _)) = self.stop {
-            assert!(at <= stop, "callback after primary refusal");
-        }
-        trace.push((phase, units));
-        match self.stop.clone() {
-            Some((stop, cause)) if at == stop => Err(cause),
-            _ => Ok(()),
-        }
-    }
-}
-fn limits() -> TypeProjectionLimits {
-    TypeProjectionLimits {
-        max_definitions: 4096,
-        max_expanded_nodes: 16384,
-        max_string_bytes: 65536,
-    }
-}
+
 fn finish_lookup<T>(
     control: &Control,
     call: impl FnOnce(&mut CompileCheckpoints<'_>) -> Result<Option<T>, TypeCodecError>,
@@ -60,6 +43,7 @@ fn finish_lookup<T>(
         .and_then(|value| value.ok_or(TypeCodecError::InvalidShape("test root source is absent")));
     finish(work, result)
 }
+
 #[test]
 fn source_token_retains_exact_root_identity_full_facts_and_sparse_namespaces() {
     let child = Arc::new(
@@ -168,40 +152,7 @@ fn source_token_retains_exact_root_identity_full_facts_and_sparse_namespaces() {
                 .any(|entry| entry.key == "provider.id" && entry.value == "original")
     }));
 }
-#[test]
-fn source_token_wrappers_use_exact_same_dto_and_single_phase_work() {
-    let values = [(
-        u32::MAX,
-        FunctionValueType::new(
-            DataType::List(Arc::new(Field::new("item", DataType::Int64, true))),
-            true,
-        ),
-    )];
-    let root = Arc::new(Field::new("original", DataType::Int32, true));
-    let fields = [(0, Arc::clone(&root)), (u32::MAX, root)];
-    let token_control = Control::default();
-    let token = encode_type_table_sources(&values, &fields, limits(), &token_control).unwrap();
-    let original_control = Control::default();
-    let original =
-        encode_type_table_with_fields(&values, &fields, limits(), &original_control).unwrap();
-    assert_eq!(token.as_wire(), &original);
-    assert_eq!(
-        *token_control.trace.lock().unwrap(),
-        *original_control.trace.lock().unwrap()
-    );
-    assert_eq!(token.into_wire(), original);
-    let source_control = Control::default();
-    let source = encode_type_table_sources(&values, &[], limits(), &source_control).unwrap();
-    let old_control = Control::default();
-    assert_eq!(
-        source.into_wire(),
-        encode_type_table(&values, limits(), &old_control).unwrap()
-    );
-    assert_eq!(
-        *source_control.trace.lock().unwrap(),
-        *old_control.trace.lock().unwrap()
-    );
-}
+
 #[test]
 fn source_token_lookup_does_not_author_generated_nested_fields_or_empty_roots() {
     let values = [(
@@ -236,6 +187,7 @@ fn source_token_lookup_does_not_author_generated_nested_fields_or_empty_roots() 
         vec![(CompilePhase::Encode, 0), (CompilePhase::Encode, 0)]
     );
 }
+
 #[test]
 fn source_token_every_actual_lookup_boundary_preserves_three_causes_and_ordinary_tail() {
     let values: Vec<_> = (0..320)
