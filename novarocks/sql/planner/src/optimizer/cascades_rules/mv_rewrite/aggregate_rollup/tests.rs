@@ -408,6 +408,61 @@ fn distinct_agg_rejected() {
 }
 
 #[test]
+fn approx_distinct_maps_directly_but_cannot_roll_up_final_counts() {
+    let mut mv_arena = ScalarArena::new();
+    let key = col(1, "k");
+    let value = col(2, "v");
+    let result = col(3, "n");
+    let mv_names = names(&[(1, "k"), (2, "v")]);
+    let mv_agg = SpjgAggregate {
+        group_by: scalar_exprs(&mut mv_arena, vec![col_ref(&key)]),
+    };
+    let mv_outputs = [
+        dim_out(&col(101, "k"), col_ref(&key), &mut mv_arena),
+        agg_out(
+            &result,
+            agg(
+                result.column_id,
+                "approx_distinct",
+                vec![col_ref(&value)],
+                false,
+            ),
+            &mut mv_arena,
+        ),
+    ];
+    let mut query = ScalarArena::new();
+    let query_names = names(&[(21, "k"), (22, "v")]);
+    let keys = scalar_exprs(&mut query, vec![col_ref(&col(21, "k"))]);
+    let calls = scalar_aggs(
+        &mut query,
+        vec![agg(
+            ColumnId::new_for_test(23),
+            "approx_distinct",
+            vec![col_ref(&col(22, "v"))],
+            false,
+        )],
+    );
+    let plan = |groups: &[ScalarId]| {
+        plan_rollup(
+            groups,
+            &calls,
+            &query,
+            &query_names,
+            &mv_agg,
+            &mv_outputs,
+            &mv_arena,
+            &mv_names,
+        )
+    };
+    let direct = plan(&keys).expect("same-grain approximate count maps to its original output");
+    assert!(matches!(direct.kind, RollupKind::Direct));
+    assert_eq!(direct.items.len(), 1);
+    assert_eq!(direct.items[0].mv_output_index, 1);
+    assert!(!direct.items[0].needs_coalesce);
+    assert!(plan(&[]).is_none());
+}
+
+#[test]
 fn avg_rejected_for_rollup_but_direct_ok() {
     // MV: GROUP BY a, b -> [a, b, avg(v) as m]
     let mv_a = col(1, "a");

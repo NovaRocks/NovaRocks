@@ -23,10 +23,7 @@
 
 use arrow::datatypes::{DataType, Field, TimeUnit};
 use novarocks_catalog_types::schema::SqlType;
-use novarocks_connector_types::{
-    ConnectorTableColumnSemanticKind, ConnectorTableDefinitionFacts,
-    ConnectorTableDefinitionType as D,
-};
+use novarocks_connector_types::{ConnectorTableDefinitionFacts, ConnectorTableDefinitionType as D};
 
 fn invalid() -> String {
     "connector Variant declaration does not match its exact SQL read carrier".to_string()
@@ -36,7 +33,6 @@ pub(super) fn project_column(
     definitions: &ConnectorTableDefinitionFacts,
     ordinal: usize,
     field: &Field,
-    semantic: ConnectorTableColumnSemanticKind,
 ) -> Result<Option<SqlType>, String> {
     let Ok(ordinal) = u32::try_from(ordinal) else {
         return Err(invalid());
@@ -53,9 +49,7 @@ pub(super) fn project_column(
     if !contains_variant(column.data_type()) {
         return Ok(None);
     }
-    if column.nullable() != field.is_nullable()
-        || semantic != ConnectorTableColumnSemanticKind::None
-    {
+    if column.nullable() != field.is_nullable() {
         return Err(invalid());
     }
     project_field(column.data_type(), field).map(Some)
@@ -163,6 +157,8 @@ fn ordinary_carrier_matches(declared: &D, actual: &DataType) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod annotations;
+
     use super::*;
     use arrow::datatypes::Schema;
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
@@ -202,12 +198,7 @@ mod tests {
     }
 
     fn projected(field: &Field, declared: D) -> Result<Option<SqlType>, String> {
-        project_column(
-            &definitions(field, declared),
-            0,
-            field,
-            ConnectorTableColumnSemanticKind::None,
-        )
+        project_column(&definitions(field, declared), 0, field)
     }
 
     fn record_declaration() -> D {
@@ -234,13 +225,7 @@ mod tests {
             None
         );
         assert_eq!(
-            project_column(
-                &ConnectorTableDefinitionFacts::empty(),
-                0,
-                &field,
-                ConnectorTableColumnSemanticKind::None,
-            )
-            .unwrap(),
+            project_column(&ConnectorTableDefinitionFacts::empty(), 0, &field).unwrap(),
             None
         );
         assert!(projected(&Field::new("v", DataType::Binary, true), D::Variant).is_err());
@@ -408,51 +393,6 @@ mod tests {
     }
 
     #[test]
-    fn m07_connector_variant_refuses_nullable_and_semantic_fact_contradictions() {
-        let original = Field::new("v", DataType::LargeBinary, true);
-        let facts = definitions(&original, D::Variant);
-        assert!(
-            project_column(
-                &facts,
-                0,
-                &original.clone().with_nullable(false),
-                ConnectorTableColumnSemanticKind::None
-            )
-            .is_err()
-        );
-        for semantic in [
-            ConnectorTableColumnSemanticKind::Bitmap,
-            ConnectorTableColumnSemanticKind::Hll,
-        ] {
-            assert!(project_column(&facts, 0, &original, semantic).is_err());
-        }
-        for marker in ["unknown", "bitmap", "json"] {
-            let field =
-                original
-                    .clone()
-                    .with_metadata(std::collections::HashMap::<String, String>::from([(
-                        novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_string(),
-                        marker.to_string(),
-                    )]));
-            assert!(
-                project_column(&facts, 0, &field, ConnectorTableColumnSemanticKind::None).is_err()
-            );
-            let child = Field::new("id", DataType::Int32, false).with_metadata(
-                std::collections::HashMap::<String, String>::from([(
-                    novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_string(),
-                    marker.to_string(),
-                )]),
-            );
-            let record = Field::new(
-                "r",
-                DataType::Struct(vec![child, original.clone()].into()),
-                true,
-            );
-            assert!(projected(&record, record_declaration()).is_err());
-        }
-    }
-
-    #[test]
     fn m07_connector_variant_lookup_uses_original_ordinals_after_hidden_fields() {
         let schema = Arc::new(Schema::new(vec![
             Field::new("hidden", DataType::Int64, false),
@@ -470,7 +410,6 @@ mod tests {
                         } else {
                             ConnectorTableColumnVisibility::Sql
                         },
-                        ConnectorTableColumnSemanticKind::None,
                         ConnectorTableColumnRole::Ordinary,
                     )
                 })
@@ -499,24 +438,12 @@ mod tests {
         .unwrap();
         for ordinal in [0, 1] {
             assert_eq!(
-                project_column(
-                    &definitions,
-                    ordinal,
-                    schema.field(ordinal),
-                    ConnectorTableColumnSemanticKind::None
-                )
-                .unwrap(),
+                project_column(&definitions, ordinal, schema.field(ordinal)).unwrap(),
                 None
             );
         }
         assert_eq!(
-            project_column(
-                &definitions,
-                2,
-                schema.field(2),
-                ConnectorTableColumnSemanticKind::None
-            )
-            .unwrap(),
+            project_column(&definitions, 2, schema.field(2)).unwrap(),
             Some(SqlType::Variant)
         );
     }

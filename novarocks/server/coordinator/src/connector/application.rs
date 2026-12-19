@@ -749,25 +749,6 @@ pub(crate) fn sql_column_from_connector_binding(
     planning_facts: &novarocks_connector_types::ConnectorTablePlanningFacts,
     ordinal: usize,
 ) -> Result<novarocks_catalog_types::schema::ColumnDef, String> {
-    use novarocks_connector_types::ConnectorTableColumnSemanticKind;
-    use novarocks_scalar_types::ValueLogicalType;
-    let declared = match planning_facts
-        .column_facts()
-        .get(ordinal)
-        .map(|fact| fact.semantic_kind())
-    {
-        Some(ConnectorTableColumnSemanticKind::Bitmap) => Some(ValueLogicalType::Bitmap),
-        Some(ConnectorTableColumnSemanticKind::Hll) => Some(ValueLogicalType::Hll),
-        None | Some(ConnectorTableColumnSemanticKind::None) => None,
-        Some(_) => return Err("unsupported connector column semantic fact".into()),
-    };
-    if let Some(domain) = declared
-        && binding.logical_type() != domain
-    {
-        return Err(format!(
-            "connector column `{name}` value declaration conflicts with its semantic fact"
-        ));
-    }
     novarocks_catalog_types::schema::ColumnDef::from_value_type(
         name.to_owned(),
         binding.clone(),
@@ -890,7 +871,7 @@ mod source_value_type_tests {
         sql_column_from_connector_binding, sql_columns_from_connector_metadata,
         test_request_context,
     };
-    use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+    use arrow::datatypes::{DataType, Field, Schema};
     use novarocks_catalog_types::schema::{ColumnDefault, SqlType};
     use novarocks_connector_types::{
         CatalogName, ConnectorColumnDefault, ConnectorTableDefinitionFacts, ConnectorTableHandle,
@@ -898,8 +879,7 @@ mod source_value_type_tests {
     };
     use novarocks_connector_types::{
         ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
-        ConnectorTableColumnSemanticKind as K, ConnectorTableColumnVisibility as V,
-        ConnectorTablePlanningFacts,
+        ConnectorTableColumnVisibility as V, ConnectorTablePlanningFacts,
     };
     use novarocks_scalar_types::{
         FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType as L, ValueTypeRef,
@@ -907,29 +887,6 @@ mod source_value_type_tests {
     };
     use novarocks_sql::column_value_type::ColumnValueType;
     use std::sync::Arc;
-
-    fn facts(schema: &SchemaRef, kinds: &[K]) -> ConnectorTablePlanningFacts {
-        ConnectorTablePlanningFacts::try_new(
-            schema,
-            kinds
-                .iter()
-                .enumerate()
-                .map(|(ordinal, kind)| {
-                    ConnectorTableColumnPlanningFact::new(
-                        ordinal as u32,
-                        V::Sql,
-                        *kind,
-                        ConnectorTableColumnRole::Ordinary,
-                    )
-                })
-                .collect(),
-            vec![],
-            vec![],
-            vec![],
-            test_request_context().max_total_payload_bytes(),
-        )
-        .unwrap()
-    }
 
     #[test]
     fn authored_uuid_and_variant_field_roots_reach_exact_catalog_value_types() {
@@ -1029,40 +986,6 @@ mod source_value_type_tests {
     }
 
     #[test]
-    fn independent_bitmap_hll_facts_require_the_complete_declaration_to_agree() {
-        for (kind, logical, other) in [(K::Bitmap, L::Bitmap, L::Hll), (K::Hll, L::Hll, L::Bitmap)]
-        {
-            let source = Arc::new(Schema::new(vec![Field::new(
-                "blob",
-                DataType::Binary,
-                true,
-            )]));
-            let signed = facts(&source, &[kind]);
-            let matching =
-                FunctionValueType::try_with_logical_type(DataType::Binary, true, logical).unwrap();
-            assert_eq!(
-                sql_column_from_connector_binding("blob", &matching, &signed, 0)
-                    .unwrap()
-                    .declared_value_type()
-                    .unwrap(),
-                matching
-            );
-            let mismatch =
-                FunctionValueType::try_with_logical_type(DataType::Binary, true, other).unwrap();
-            assert!(sql_column_from_connector_binding("blob", &mismatch, &signed, 0).is_err());
-            assert!(
-                sql_column_from_connector_binding(
-                    "blob",
-                    &FunctionValueType::new(DataType::Binary, true),
-                    &signed,
-                    0
-                )
-                .is_err()
-            );
-        }
-    }
-
-    #[test]
     fn historical_read_metadata_cannot_supply_write_columns_even_without_partitions() {
         use novarocks_connector_api::connector::*;
         use novarocks_connector_types::{
@@ -1079,7 +1002,6 @@ mod source_value_type_tests {
                 ConnectorTableColumnPlanningFact::new(
                     0,
                     V::Sql,
-                    K::None,
                     ConnectorTableColumnRole::Ordinary,
                 )
                 .with_write_default(Some(ConnectorColumnDefault::Binary(
@@ -1183,7 +1105,6 @@ mod source_value_type_tests {
             ConnectorTableColumnPlanningFact::new(
                 ordinal as u32,
                 visibility,
-                K::None,
                 ConnectorTableColumnRole::Ordinary,
             )
             .with_write_default(Some(default))
@@ -1242,7 +1163,7 @@ mod source_value_type_tests {
     fn column_names_never_author_domains() {
         for (name, carrier) in [
             ("variant", DataType::LargeBinary),
-            ("hll", DataType::Binary),
+            ("json", DataType::Binary),
             ("uuid", DataType::FixedSizeBinary(16)),
         ] {
             let physical = FunctionValueType::new(carrier, true);

@@ -27,13 +27,22 @@ use crate::iceberg::spec::{
     MappedField, NameMapping, PartitionSpec, Schema, Snapshot, TableMetadata, Type,
 };
 use crate::read_snapshot::{PartitionSourceTypeFailure, partition_source_types_checked};
-use crate::schema_mapping::nominal_declaration::{TableNominalDocument, restrict_to_schema};
+use crate::scalar_integer_domain::ScalarIntegerDomains;
+use crate::schema_mapping::nominal_declaration::from_metadata_checked;
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorTableObjectBindingFailure,
 };
 
 const NAME_MAPPING_PROPERTY: &str = "schema.name-mapping.default";
+
+/// Validated separately at the first interpretation check of this split open.
+/// Later endpoints still compare the fields of their own query schema.
+#[derive(Debug)]
+pub(crate) struct PreparedIntegerDomains {
+    pub(crate) frozen: ScalarIntegerDomains,
+    observed: ScalarIntegerDomains,
+}
 
 /// Check only this endpoint. In a Delta the caller completes the From proof
 /// and frozen From discovery before invoking this for To. The domain's query
@@ -46,8 +55,9 @@ pub(crate) fn validate_prepared_endpoint(
     frozen: &TableMetadata,
     observed: &TableMetadata,
     domain: &ReadDomain,
+    domains: Option<PreparedIntegerDomains>,
     control: &dyn ConnectorOperationControl,
-) -> Result<(), ConnectorError> {
+) -> Result<PreparedIntegerDomains, ConnectorError> {
     control.check_active()?;
     validate_uuid(frozen, observed, domain)?;
     let snapshot_id = domain.endpoint().snapshot_id();
@@ -92,7 +102,7 @@ pub(crate) fn validate_prepared_endpoint(
             ));
         }
     }
-    validate_read_interpretation(frozen, observed, &query, control)
+    validate_read_interpretation(frozen, observed, &query, domains, control)
 }
 
 /// Validate only spec IDs supplied by this endpoint's completed original
@@ -234,8 +244,9 @@ fn validate_read_interpretation(
     frozen: &TableMetadata,
     observed: &TableMetadata,
     query: &Schema,
+    domains: Option<PreparedIntegerDomains>,
     control: &dyn ConnectorOperationControl,
-) -> Result<(), ConnectorError> {
+) -> Result<PreparedIntegerDomains, ConnectorError> {
     use crate::document_storage::keyed::aggregate_state::read_storage_owner;
 
     if read_storage_owner(frozen)? != read_storage_owner(observed)? {
@@ -246,12 +257,19 @@ fn validate_read_interpretation(
     // These are the existing declaration authors. Restrict the result to the
     // already-selected query schema; new lawful fields are not equality keys.
     let check = |_: crate::scalar_integer_domain::CheckPoint| control.check_active();
-    let selected = TableNominalDocument::from_metadata_checked(frozen, &check)?;
-    let fresh = TableNominalDocument::from_metadata_checked(observed, &check)?;
+    let domains = match domains {
+        Some(domains) => domains,
+        None => PreparedIntegerDomains {
+            frozen: from_metadata_checked(frozen, &check)?,
+            observed: from_metadata_checked(observed, &check)?,
+        },
+    };
     control.check_active()?;
-    if restrict_to_schema(query, &selected.nominals)? != restrict_to_schema(query, &fresh.nominals)?
-        || crate::scalar_integer_domain::of_schema(query, &selected.integers)?
-            != crate::scalar_integer_domain::of_schema(query, &fresh.integers)?
+    if query
+        .as_struct()
+        .fields()
+        .iter()
+        .any(|field| domains.frozen.get(&field.id) != domains.observed.get(&field.id))
     {
         return Err(corrupt(
             "Iceberg prepared nominal read interpretation changed",
@@ -266,7 +284,7 @@ fn validate_read_interpretation(
     if selected_mapping != fresh_mapping {
         return Err(corrupt("Iceberg prepared name mapping changed"));
     }
-    Ok(())
+    Ok(domains)
 }
 
 fn selected_name_mapping(
@@ -335,15 +353,15 @@ fn not_found(message: &'static str) -> ConnectorError {
 
 #[cfg(test)]
 mod tests {
+    mod interpretation;
+
     use super::*;
     use crate::iceberg::spec::{
         FormatVersion, Literal, NestedField, Operation, PartitionSpec, PrimitiveType, Schema,
         Snapshot, SortOrder, Summary, TableMetadataBuilder, Transform,
     };
-    use crate::scalar_integer_domain::ScalarIntegerDomain;
-    use crate::schema_mapping::nominal_declaration::{PROPERTY, encode_views};
     use serde_json::{Value, json};
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::HashMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -482,7 +500,7 @@ mod tests {
             value["partition-specs"].as_array_mut().unwrap().push(spec);
             value["default-spec-id"] = json!(1);
         });
-        validate_prepared_endpoint(&frozen, &observed, &domain, &Active).unwrap();
+        validate_prepared_endpoint(&frozen, &observed, &domain, None, &Active).unwrap();
         validate_referenced_specs(&frozen, &observed, &domain, &used(), &Active).unwrap();
         validate_window_lineage(&observed, 10, 20, &Active).unwrap();
     }
@@ -503,7 +521,7 @@ mod tests {
             value["schemas"].as_array_mut().unwrap().push(next);
             value["current-schema-id"] = json!(1);
         });
-        validate_prepared_endpoint(&frozen, &observed, &domain, &Active).unwrap();
+        validate_prepared_endpoint(&frozen, &observed, &domain, None, &Active).unwrap();
     }
 
     #[test]
@@ -514,7 +532,7 @@ mod tests {
             value["table-uuid"] = json!(uuid::Uuid::new_v4())
         });
         assert_eq!(
-            validate_prepared_endpoint(&frozen, &replaced, &domain, &Active)
+            validate_prepared_endpoint(&frozen, &replaced, &domain, None, &Active)
                 .unwrap_err()
                 .table_object_binding_failure(),
             Some(ConnectorTableObjectBindingFailure::Replaced)
@@ -528,7 +546,7 @@ mod tests {
             value["refs"]["main"]["snapshot-id"] = json!(10);
         });
         assert_eq!(
-            validate_prepared_endpoint(&frozen, &expired, &domain, &Active)
+            validate_prepared_endpoint(&frozen, &expired, &domain, None, &Active)
                 .unwrap_err()
                 .kind(),
             ConnectorErrorKind::NotFound
@@ -547,7 +565,7 @@ mod tests {
         ] {
             let observed = edit(&frozen, |json| endpoint_mut(json, 20)[key] = value);
             assert_eq!(
-                validate_prepared_endpoint(&frozen, &observed, &domain, &Active)
+                validate_prepared_endpoint(&frozen, &observed, &domain, None, &Active)
                     .unwrap_err()
                     .kind(),
                 ConnectorErrorKind::CorruptData,
@@ -566,84 +584,12 @@ mod tests {
         ] {
             let observed = edit(&frozen, |json| json["schemas"][0]["fields"][1][key] = value);
             assert_eq!(
-                validate_prepared_endpoint(&frozen, &observed, &domain, &Active)
+                validate_prepared_endpoint(&frozen, &observed, &domain, None, &Active)
                     .unwrap_err()
                     .kind(),
                 ConnectorErrorKind::CorruptData
             );
         }
-    }
-
-    #[test]
-    fn nominal_and_default_name_mapping_use_the_existing_policy_authors() {
-        let frozen = frozen();
-        let domain = domain(&frozen, 20);
-        let integers = BTreeMap::from([(1, ScalarIntegerDomain::Int8)]);
-        let declared = frozen
-            .clone()
-            .into_builder(None)
-            .set_properties(HashMap::from([(
-                PROPERTY.to_string(),
-                encode_views(&BTreeMap::new(), &integers).unwrap(),
-            )]))
-            .unwrap()
-            .build()
-            .unwrap()
-            .metadata;
-        assert_eq!(
-            validate_prepared_endpoint(&frozen, &declared, &domain, &Active)
-                .unwrap_err()
-                .kind(),
-            ConnectorErrorKind::CorruptData
-        );
-        let mapping_changed = edit(&frozen, |json| {
-            json["properties"][NAME_MAPPING_PROPERTY] =
-                json!(r#"[{"field-id":1,"names":["different"]},{"field-id":2,"names":["value"]}]"#);
-        });
-        assert_eq!(
-            validate_prepared_endpoint(&frozen, &mapping_changed, &domain, &Active)
-                .unwrap_err()
-                .kind(),
-            ConnectorErrorKind::CorruptData
-        );
-        let reformatted = edit(&frozen, |json| {
-            json["properties"][NAME_MAPPING_PROPERTY] = json!(
-                r#"[ { "names": [ "id" ], "field-id": 1 }, { "names": ["value"], "field-id": 2 } ]"#
-            );
-        });
-        validate_prepared_endpoint(&frozen, &reformatted, &domain, &Active).unwrap();
-    }
-
-    #[test]
-    fn future_field_nominal_mapping_and_default_do_not_change_selected_interpretation() {
-        let frozen = frozen();
-        let domain = domain(&frozen, 20);
-        let declaration = encode_views(
-            &BTreeMap::from([(
-                3,
-                crate::schema_mapping::nominal_declaration::NominalSourceDomain::Hll,
-            )]),
-            &BTreeMap::new(),
-        )
-        .unwrap();
-        let observed = edit(&frozen, |value| {
-            let mut schema = value["schemas"][0].clone();
-            schema["schema-id"] = json!(1);
-            // A future retained field is outside the original To read domain.
-            schema["fields"].as_array_mut().unwrap().push(json!({
-                "id":3, "name":"future_hll", "required":false, "type":"binary"
-            }));
-            schema["fields"][1]["initial-default"] = json!("future default");
-            value["schemas"].as_array_mut().unwrap().push(schema);
-            value["current-schema-id"] = json!(1);
-            value["last-column-id"] = json!(3);
-            value["properties"][PROPERTY] = json!(declaration);
-            value["properties"][NAME_MAPPING_PROPERTY] = json!(
-                r#"[{"field-id":3,"names":["future_hll"]},{"field-id":2,"names":["value"]},{"field-id":1,"names":["id"]}]"#
-            );
-        });
-        validate_prepared_endpoint(&frozen, &observed, &domain, &Active).unwrap();
-        validate_referenced_specs(&frozen, &observed, &domain, &used(), &Active).unwrap();
     }
 
     #[test]
@@ -692,9 +638,9 @@ mod tests {
         let observed = edit(&frozen, |json| {
             endpoint_mut(json, 20)["manifest-list"] = json!("memory:///changed-to.avro");
         });
-        validate_prepared_endpoint(&frozen, &observed, &from, &Active).unwrap();
+        validate_prepared_endpoint(&frozen, &observed, &from, None, &Active).unwrap();
         assert_eq!(
-            validate_prepared_endpoint(&frozen, &observed, &to, &Active)
+            validate_prepared_endpoint(&frozen, &observed, &to, None, &Active)
                 .unwrap_err()
                 .kind(),
             ConnectorErrorKind::CorruptData
@@ -754,7 +700,7 @@ mod tests {
             original: original.clone(),
         };
         assert_eq!(
-            validate_prepared_endpoint(&frozen, &frozen, &domain, &refuse()).unwrap_err(),
+            validate_prepared_endpoint(&frozen, &frozen, &domain, None, &refuse()).unwrap_err(),
             original
         );
         assert_eq!(

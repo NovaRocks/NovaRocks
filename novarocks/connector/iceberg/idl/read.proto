@@ -216,7 +216,8 @@ message IcebergTableHandle {
   map<int32, string> scalar_integer_domains = 16;
   reserved 17;
   reserved "frozen_cow_source";
-  map<int32, string> nominal_declarations = 18;
+  reserved 18;
+  reserved "nominal_declarations";
   optional string mutation_partition_type_json = 19;
   optional string aggregate_state_owner_uuid = 20;
 }
@@ -231,7 +232,8 @@ message TableChangesFunctionHandle {
   reserved "start_snapshot_id", "end_snapshot_id";
   TableChangesReadIdentity read_identity = 7;
   map<int32, string> scalar_integer_domains = 8;
-  map<int32, string> nominal_declarations = 9;
+  reserved 9;
+  reserved "nominal_declarations";
 }
 
 message TableChangesReadIdentity {
@@ -251,7 +253,8 @@ message IcebergChangeWindowHandle {
   map<int32, string> partition_spec_jsons = 7;
   optional IcebergReadDomain from_read_domain = 8;
   optional IcebergReadDomain to_read_domain = 9;
-  map<int32, string> nominal_declarations = 10;
+  reserved 10;
+  reserved "nominal_declarations";
   optional string aggregate_state_owner_uuid = 11;
 }
 

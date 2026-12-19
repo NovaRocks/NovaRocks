@@ -37,12 +37,6 @@ pub(crate) fn builtin_engine_function_catalog() -> &'static EngineFunctionCatalo
     &BUILTIN_ENGINE_FUNCTION_CATALOG
 }
 
-pub(super) fn ndv_invocation_data_test_catalog() -> EngineFunctionCatalog {
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    super::aggregate_hll_owner::register(&mut builder).unwrap();
-    builder.seal().unwrap()
-}
-
 pub(super) fn map_agg_private_catalog_for_test() -> EngineFunctionCatalog {
     let mut builder = EngineFunctionCatalogBuilder::new();
     super::aggregate_map_owner::register(&mut builder).unwrap();

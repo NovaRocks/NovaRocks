@@ -73,8 +73,6 @@ pub(super) fn register(
     };
     for name in [
         "count_state_union",
-        "count_distinct_state_union",
-        "approx_count_distinct_state_union",
         "avg_state_union",
         "sum_state_union",
         "min_state_union",
@@ -89,11 +87,7 @@ pub(super) fn register(
             check_state::<2>,
         )?;
     }
-    for name in [
-        "count_state_visible",
-        "count_distinct_state_visible",
-        "approx_count_distinct_state_visible",
-    ] {
+    for name in ["count_state_visible", "count_distinct_state_visible"] {
         state(
             name,
             vec![Signature::new(vec![Binary], Int64)],

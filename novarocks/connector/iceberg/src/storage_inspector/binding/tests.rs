@@ -304,7 +304,7 @@ fn read_declarations_scope_same_named_leaves_and_subtree_to_their_physical_alias
 
 #[test]
 fn read_declarations_detect_only_observed_read_changes() {
-    let build = |initial, write, integer, nominal, mapping: &str| {
+    let build = |initial, write, integer, other_domain, mapping: &str| {
         let fields = vec![
             Arc::new(
                 NestedField::optional(1, "id", Type::Primitive(PrimitiveType::Int))
@@ -314,7 +314,7 @@ fn read_declarations_detect_only_observed_read_changes() {
             Arc::new(NestedField::optional(
                 2,
                 "payload",
-                Type::Primitive(PrimitiveType::Binary),
+                Type::Primitive(PrimitiveType::Int),
             )),
             Arc::new(NestedField::optional(
                 3,
@@ -324,7 +324,7 @@ fn read_declarations_detect_only_observed_read_changes() {
         ];
         let domains = vec![
             serde_json::json!({"id":1, "domain":integer}),
-            serde_json::json!({"id":2, "domain":nominal}),
+            serde_json::json!({"id":2, "domain":other_domain}),
         ];
         metadata(
             fields,
@@ -346,13 +346,13 @@ fn read_declarations_detect_only_observed_read_changes() {
         path(&[(1, "payload")], false),
         path(&[(2, "raw")], false),
     ];
-    let original = observe(&build(4, 5, "tinyint", "hll", map), &paths).expect("declarations");
+    let original = observe(&build(4, 5, "tinyint", "tinyint", map), &paths).expect("declarations");
     let write_only = observe(
         &build(
             4,
             7,
             "tinyint",
-            "hll",
+            "tinyint",
             r#"[ { "names": ["id"], "field-id": 1 } ]"#,
         ),
         &paths,
@@ -361,14 +361,14 @@ fn read_declarations_detect_only_observed_read_changes() {
     assert_eq!(original, write_only);
 
     for modified in [
-        build(6, 5, "tinyint", "hll", map),
-        build(4, 5, "smallint", "hll", map),
-        build(4, 5, "tinyint", "bitmap", map),
+        build(6, 5, "tinyint", "tinyint", map),
+        build(4, 5, "smallint", "tinyint", map),
+        build(4, 5, "tinyint", "smallint", map),
         build(
             4,
             5,
             "tinyint",
-            "hll",
+            "tinyint",
             r#"[{"field-id":1,"names":["old_id"]}]"#,
         ),
     ] {
@@ -383,10 +383,10 @@ fn read_declarations_detect_only_observed_read_changes() {
     }
 
     let only_id = &paths[..1];
-    let nominal_elsewhere = build(4, 5, "tinyint", "bitmap", map);
+    let other_domain_elsewhere = build(4, 5, "tinyint", "smallint", map);
     assert_eq!(
-        observe(&build(4, 5, "tinyint", "hll", map), only_id).expect("id only"),
-        observe(&nominal_elsewhere, only_id).expect("unconsumed domains"),
+        observe(&build(4, 5, "tinyint", "tinyint", map), only_id).expect("id only"),
+        observe(&other_domain_elsewhere, only_id).expect("unconsumed domains"),
     );
 }
 

@@ -332,7 +332,7 @@ fn data_identity_rejects_public_storage_permission_forgery_before_sdk_adaptation
     let nominal = ConnectorWriteFieldBinding::try_new_typed(
         ConnectorWriteFieldToken::from_bytes([7; 32]),
         Field::new("payload", DataType::Binary, true),
-        FunctionValueType::try_with_logical_type(DataType::Binary, true, ValueLogicalType::Hll)
+        FunctionValueType::try_with_logical_type(DataType::Binary, true, ValueLogicalType::Object)
             .unwrap(),
     )
     .unwrap();

@@ -622,7 +622,7 @@ mod tests {
             name: "payload".into(),
             data_type: ConnectorDataType::Struct(vec![ConnectorStructField {
                 name: "items".into(),
-                data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::Hll)),
+                data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::Binary)),
                 nullable: false,
             }]),
             nullable: true,

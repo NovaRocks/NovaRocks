@@ -18,10 +18,9 @@
 #[cfg(test)]
 use novarocks_connector_types::{
     ConnectorColumnDefault, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
-    ConnectorTableColumnSemanticKind, ConnectorTableDefinitionColumn,
-    ConnectorTableDefinitionStructField, ConnectorTableDefinitionType,
-    ConnectorTableForeignKeyConstraint, ConnectorTableUniqueConstraint,
-    MAX_CONNECTOR_TABLE_OBJECT_ID_BYTES,
+    ConnectorTableDefinitionColumn, ConnectorTableDefinitionStructField,
+    ConnectorTableDefinitionType, ConnectorTableForeignKeyConstraint,
+    ConnectorTableUniqueConstraint, MAX_CONNECTOR_TABLE_OBJECT_ID_BYTES,
     MAX_CONNECTOR_TABLE_PLANNING_FACT_PARTITION_SOURCE_COLUMNS,
 };
 use std::sync::Arc;
@@ -1624,7 +1623,6 @@ mod tests {
         ConnectorTableColumnPlanningFact::new(
             field_ordinal,
             ConnectorTableColumnVisibility::Sql,
-            ConnectorTableColumnSemanticKind::None,
             ConnectorTableColumnRole::Ordinary,
         )
     }
@@ -1833,19 +1831,16 @@ mod tests {
                 ConnectorTableColumnPlanningFact::new(
                     0,
                     ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::None,
                     ConnectorTableColumnRole::Ordinary,
                 ),
                 ConnectorTableColumnPlanningFact::new(
                     1,
                     ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::Hll,
                     ConnectorTableColumnRole::Ordinary,
                 ),
                 ConnectorTableColumnPlanningFact::new(
                     2,
                     ConnectorTableColumnVisibility::Hidden,
-                    ConnectorTableColumnSemanticKind::None,
                     ConnectorTableColumnRole::RowLineageSystem,
                 ),
             ],
@@ -1863,10 +1858,6 @@ mod tests {
         )
         .expect("valid facts");
 
-        assert_eq!(
-            facts.column_facts()[1].semantic_kind(),
-            ConnectorTableColumnSemanticKind::Hll
-        );
         assert_eq!(facts.unique_constraints()[0].column_ordinals(), &[0, 1]);
         let foreign_key = &facts.foreign_key_constraints()[0];
         assert_eq!(foreign_key.local_column_ordinals(), &[0, 1]);
@@ -1887,19 +1878,16 @@ mod tests {
                 ConnectorTableColumnPlanningFact::new(
                     0,
                     ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::None,
                     ConnectorTableColumnRole::Ordinary,
                 ),
                 ConnectorTableColumnPlanningFact::new(
                     0,
                     ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::Bitmap,
                     ConnectorTableColumnRole::Ordinary,
                 ),
                 ConnectorTableColumnPlanningFact::new(
                     2,
                     ConnectorTableColumnVisibility::Hidden,
-                    ConnectorTableColumnSemanticKind::None,
                     ConnectorTableColumnRole::RowLineageSystem,
                 ),
             ],
@@ -2148,19 +2136,16 @@ mod tests {
                 ConnectorTableColumnPlanningFact::new(
                     0,
                     ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::None,
                     ConnectorTableColumnRole::Ordinary,
                 ),
                 ConnectorTableColumnPlanningFact::new(
                     1,
                     ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::Hll,
                     ConnectorTableColumnRole::Ordinary,
                 ),
                 ConnectorTableColumnPlanningFact::new(
                     2,
                     ConnectorTableColumnVisibility::Hidden,
-                    ConnectorTableColumnSemanticKind::None,
                     ConnectorTableColumnRole::RowLineageSystem,
                 ),
             ],

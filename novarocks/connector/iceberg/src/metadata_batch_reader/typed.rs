@@ -166,7 +166,6 @@ pub(super) fn schema(
                     source,
                     column.nullable(),
                     None,
-                    None,
                     creation,
                 )?
                 .binding

@@ -150,8 +150,7 @@ pub(crate) fn bind_table_changes(
             "iceberg table_changes end snapshot {end_id} references absent schema {schema_id}"
         ))
     })?;
-    let document =
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
+    let document = crate::schema_mapping::nominal_declaration::from_metadata(metadata)?;
     check_active()?;
     let identity = TableChangesReadIdentity::try_new(
         metadata.uuid(),
@@ -171,13 +170,9 @@ pub(crate) fn bind_table_changes(
         name_mapping_json,
         read_identity: identity,
     })?
-    .with_scalar_integer_domains(crate::scalar_integer_domain::of_schema(
-        schema,
-        &document.integers,
-    )?)?
-    .with_nominal_declarations(
-        crate::schema_mapping::nominal_declaration::restrict_to_schema(schema, &document.nominals)?,
-    )
+    .with_scalar_integer_domains(crate::scalar_integer_domain::project_domains(
+        schema, &document,
+    ))
 }
 
 #[cfg(test)]

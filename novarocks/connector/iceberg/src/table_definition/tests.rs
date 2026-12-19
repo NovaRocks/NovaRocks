@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 use arrow::datatypes::{DataType, Field as ArrowField, Schema as ArrowSchema};
 use novarocks_connector_types::{
-    ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnSemanticKind,
-    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
 };
 
 use crate::iceberg::spec::{NestedField, StructType};
@@ -130,19 +130,16 @@ fn definition_facts_exclude_hidden_system_columns() {
             ConnectorTableColumnPlanningFact::new(
                 0,
                 ConnectorTableColumnVisibility::Sql,
-                ConnectorTableColumnSemanticKind::None,
                 ConnectorTableColumnRole::Ordinary,
             ),
             ConnectorTableColumnPlanningFact::new(
                 1,
                 ConnectorTableColumnVisibility::Sql,
-                ConnectorTableColumnSemanticKind::None,
                 ConnectorTableColumnRole::Ordinary,
             ),
             ConnectorTableColumnPlanningFact::new(
                 2,
                 ConnectorTableColumnVisibility::Hidden,
-                ConnectorTableColumnSemanticKind::None,
                 ConnectorTableColumnRole::RowLineageSystem,
             ),
         ],

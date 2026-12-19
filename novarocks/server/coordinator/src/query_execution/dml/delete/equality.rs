@@ -951,9 +951,8 @@ pub(in crate::query_execution) mod tests {
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorTableMetadata};
     use novarocks_connector_types::{
         CatalogName, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
-        ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
-        ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity,
-        ConnectorTablePlanningFacts,
+        ConnectorTableColumnVisibility, ConnectorTableDefinitionFacts, ConnectorTableHandle,
+        ConnectorTableIdentity, ConnectorTablePlanningFacts,
     };
 
     use novarocks_sql::semantic::Literal;
@@ -1068,7 +1067,6 @@ pub(in crate::query_execution) mod tests {
                 ConnectorTableColumnPlanningFact::new(
                     u32::try_from(ordinal).expect("ordinal"),
                     ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::None,
                     ConnectorTableColumnRole::Ordinary,
                 )
                 .with_write_input(write_target_type.as_ref().map(|target| {
@@ -1599,7 +1597,6 @@ pub(in crate::query_execution) mod tests {
                     ConnectorTableColumnPlanningFact::new(
                         0,
                         ConnectorTableColumnVisibility::Sql,
-                        ConnectorTableColumnSemanticKind::None,
                         ConnectorTableColumnRole::Ordinary,
                     )
                     .with_write_input(Some(signed)),

@@ -174,7 +174,6 @@ impl AggregateMaintenanceEncoding {
             (4..=16, "no-contribution-v2") => "no-contribution-v2",
             (4..=16, "boolean-set-v2") => "boolean-set-v2",
             (4..=16, "trino-xxhash64-type-recipe-v2") => "trino-xxhash64-type-recipe-v2",
-            (14, "ndv-murmur64a-carrier-v1") => "ndv-murmur64a-carrier-v1",
             _ => return None,
         };
         Some(Self::Sketch {
@@ -200,8 +199,7 @@ enum Operation {
     DecimalAverage { input_scale: i8, output_scale: i8 },
     Boolean { any: bool },
     Extremum { minimum: bool },
-    ApproximateDistinct,
-    LegacyNdv,
+    ApproximateDistinct(AggregateMaintenanceEncoding),
     Recompute,
 }
 
@@ -506,23 +504,9 @@ impl AggregateMaintenanceContract {
                     },
                 )
             }
-            AggregateSemantics::ApproximateDistinct { explicit, .. }
+            AggregateSemantics::ApproximateDistinct { explicit, input }
                 if arity == 1 + usize::from(explicit) =>
             {
-                (
-                    ApproximateDistinct,
-                    Witness,
-                    Supported,
-                    "approx-distinct-sketch-v1",
-                )
-            }
-            AggregateSemantics::LegacyNdv if arity == 1 => {
-                (LegacyNdv, Witness, Supported, "ndv-sketch-v1")
-            }
-            _ => return Err(Unsupported::Overload),
-        };
-        let sketch = match operation {
-            ApproximateDistinct => {
                 if arity == 2
                     && !matches!(
                         (selected.argument_types.get(1), accuracy),
@@ -536,36 +520,23 @@ impl AggregateMaintenanceContract {
                     .ok()
                     .flatten()
                     .ok_or(Unsupported::ApproximateDistinctAccuracy)?;
-                let AggregateSemantics::ApproximateDistinct { input, .. } = family else {
-                    return Err(Unsupported::Overload);
-                };
                 let hash_identity = match (data, input) {
                     (Some(DataType::Null), SketchInput::Unknown) => "no-contribution-v2",
                     (Some(DataType::Boolean), SketchInput::Boolean) => "boolean-set-v2",
                     (Some(_), SketchInput::Hll) => "trino-xxhash64-type-recipe-v2",
                     _ => return Err(Unsupported::Overload),
                 };
-                Some(
+                let encoding =
                     AggregateMaintenanceEncoding::restore_sketch(precision, hash_identity)
-                        .ok_or(Unsupported::Overload)?,
+                        .ok_or(Unsupported::Overload)?;
+                (
+                    ApproximateDistinct(encoding),
+                    Witness,
+                    Supported,
+                    "approx-distinct-sketch-v1",
                 )
             }
-            LegacyNdv => {
-                use crate::aggregate_values::aggregate_hll_core::{
-                    HllHashCarrier, hll_hash_carrier,
-                };
-                if data.is_none_or(|data| {
-                    matches!(hll_hash_carrier(data), HllHashCarrier::Unsupported)
-                }) {
-                    return Err(Unsupported::StateStorageDomain);
-                }
-                AggregateMaintenanceEncoding::restore_sketch(
-                    crate::aggregate_values::aggregate_hll_core::HLL_REGISTERS_COUNT
-                        .trailing_zeros() as u8,
-                    "ndv-murmur64a-carrier-v1",
-                )
-            }
-            _ => None,
+            _ => return Err(Unsupported::Overload),
         };
         Ok(Self(Arc::new(MaintenanceDeclaration {
             semantics: family,
@@ -579,7 +550,7 @@ impl AggregateMaintenanceContract {
             input: input.cloned(),
             arity,
             result: result.clone(),
-            components: components(operation, result, sketch),
+            components: components(operation, result),
             operation,
             kind,
             admission,
@@ -949,7 +920,6 @@ fn observed<T>(
 fn components(
     operation: Operation,
     result: &FunctionValueType,
-    sketch: Option<AggregateMaintenanceEncoding>,
 ) -> Box<[AggregateMaintenanceComponent]> {
     use AggregateMaintenanceEncoding::{IcebergValueV1, WideSumI128V1, WideSumI256V1};
     use AggregateMaintenanceRole::*;
@@ -988,20 +958,11 @@ fn components(
             count(ExtremumCount),
             count(NonNullCount),
         ]),
-        Operation::ApproximateDistinct | Operation::LegacyNdv => {
-            let carrier = if operation == Operation::ApproximateDistinct {
-                // Match the Iceberg read carrier without changing
-                // the persisted Binary domain or the original sketch bytes.
-                DataType::BinaryView
-            } else {
-                DataType::Binary
-            };
-            Box::new([stored(
-                Sketch,
-                FunctionValueType::new(carrier, false),
-                sketch.expect("approximate distinct maintenance has a frozen sketch recipe"),
-            )])
-        }
+        Operation::ApproximateDistinct(encoding) => Box::new([stored(
+            Sketch,
+            FunctionValueType::new(DataType::BinaryView, false),
+            encoding,
+        )]),
         Operation::Recompute => Box::new([stored(PreviousResult, result.clone(), IcebergValueV1)]),
     }
 }
@@ -1090,7 +1051,6 @@ pub enum AggregateSemantics {
     Min,
     Max,
     ApproximateDistinct { input: SketchInput, explicit: bool },
-    LegacyNdv,
     CountIf,
     Array,
     Map,

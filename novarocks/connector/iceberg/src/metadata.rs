@@ -1840,6 +1840,20 @@ pub(crate) fn build_table_metadata(
     ConnectorTableMetadata,
     novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
 > {
+    build_table_metadata_with_domains(input, creation).map(|(metadata, _)| metadata)
+}
+
+/// Keep the declarations available to a prepared source in this same observation.
+pub(crate) fn build_table_metadata_with_domains(
+    input: TableMetadataBuildInput<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+) -> Result<
+    (
+        ConnectorTableMetadata,
+        crate::scalar_integer_domain::ScalarIntegerDomains,
+    ),
+    novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
+> {
     let TableMetadataBuildInput {
         descriptor,
         incarnation,
@@ -1882,11 +1896,10 @@ pub(crate) fn build_table_metadata(
         }
     };
     let table_comment = metadata.properties().get("comment").cloned();
-    let nominal_document =
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
+    let integer_domains = crate::schema_mapping::nominal_declaration::from_metadata(metadata)?;
     let mut base_schema = crate::scalar_integer_domain::sql_schema_from_document(
         definition_schema.as_ref(),
-        &nominal_document,
+        &integer_domains,
     )?;
     // Carry the same frozen field facts a scan output schema carries, so the
     // admitted projection and the scan the connector later returns stay
@@ -1950,7 +1963,7 @@ pub(crate) fn build_table_metadata(
                 base_schema.metadata().clone(),
             ));
             let execution = crate::schema_mapping::catalog_value::table_with_document(
-                &nominal_document,
+                &integer_domains,
                 definition_schema.as_ref(),
                 &payload.metadata_columns,
                 mutation_metadata.as_ref(),
@@ -1972,7 +1985,6 @@ pub(crate) fn build_table_metadata(
             schema: &schema,
             iceberg_schema: Some(definition_schema.as_ref()),
             metadata_columns: &metadata_columns,
-            nominal_declarations: &nominal_document.nominals,
             table_metadata: Some(metadata),
             namespace: &request.table.namespace,
             catalog_name: &descriptor.catalog_name,
@@ -1983,7 +1995,7 @@ pub(crate) fn build_table_metadata(
         } else {
             let declarations =
                 crate::commit::write_shared::canonical_data_write_fields_from_declaration(
-                    &nominal_document,
+                    &integer_domains,
                     metadata.current_schema(),
                     &execution_schema,
                     creation,
@@ -2012,12 +2024,11 @@ pub(crate) fn build_table_metadata(
     let read_projection = if payload.metadata_table_type.is_none()
         && crate::schema_mapping::typed_value::contains_sql_read_projection(
             definition_schema.as_struct().fields(),
-            &nominal_document.nominals,
             data_projection,
             creation,
         )? {
         Some(crate::schema_mapping::catalog_value::table_read_projection(
-            &nominal_document,
+            &integer_domains,
             &definition_schema,
             &payload.metadata_columns,
             mutation_metadata.as_ref(),
@@ -2121,11 +2132,14 @@ pub(crate) fn build_table_metadata(
         },
     )?
     .with_source_read_facts(source_facts);
-    Ok(if let Some(view) = derived_view {
-        observation.with_derived_view(view)
-    } else {
-        observation
-    })
+    Ok((
+        if let Some(view) = derived_view {
+            observation.with_derived_view(view)
+        } else {
+            observation
+        },
+        integer_domains,
+    ))
 }
 
 enum CatalogTemporalLayoutError {

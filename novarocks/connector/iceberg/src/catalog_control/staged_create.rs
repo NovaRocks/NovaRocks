@@ -3151,10 +3151,9 @@ pub(crate) fn prepared_document_field_bindings(
 ) -> Result<Vec<ConnectorPreparedCreateFieldBinding>, ConnectorError> {
     let mut type_bytes = 0;
     let nominal =
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata_checked(
-            metadata,
-            &|_| context.original_operation_control().check_active(),
-        )?;
+        crate::schema_mapping::nominal_declaration::from_metadata_checked(metadata, &|_| {
+            context.original_operation_control().check_active()
+        })?;
     metadata
         .current_schema()
         .as_struct()

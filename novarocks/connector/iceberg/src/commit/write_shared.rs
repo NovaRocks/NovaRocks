@@ -71,8 +71,7 @@ pub(crate) fn exact_requested_write_fields_at_schema(
     creation
         .work(0)
         .map_err(crate::metadata::metadata_creation_error)?;
-    let document =
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
+    let document = crate::schema_mapping::nominal_declaration::from_metadata(metadata)?;
     let execution = crate::schema_mapping::catalog_value::table_with_document(
         &document,
         iceberg_schema,
@@ -93,7 +92,7 @@ pub(crate) fn exact_requested_write_fields_at_schema(
 /// Borrow an already-authored connector declaration at the same frozen schema.
 /// Source fields still come from the original format projection.
 pub(crate) fn exact_requested_write_fields_from_declaration(
-    document: &crate::schema_mapping::nominal_declaration::TableNominalDocument,
+    document: &crate::scalar_integer_domain::ScalarIntegerDomains,
     iceberg_schema: &Schema,
     requested: &[ConnectorWriteFieldRequest],
     execution: &novarocks_connector_types::ConnectorReadExecutionSchema,
@@ -131,7 +130,6 @@ pub(crate) fn exact_requested_write_fields_from_declaration(
                 crate::schema_mapping::typed_value::from_write_field(
                     iceberg_field,
                     value.nullable(),
-                    &document.nominals,
                     None,
                     creation,
                 )
@@ -179,22 +177,38 @@ fn data_write_fields(
     layout: DataWriteLayout,
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
-    let document =
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
+    let document = crate::schema_mapping::nominal_declaration::from_metadata(metadata)?;
+    data_write_fields_with_domains(metadata, &document, layout, creation)
+}
+
+pub(super) fn canonical_data_write_fields_with_domains(
+    metadata: &TableMetadata,
+    domains: &crate::scalar_integer_domain::ScalarIntegerDomains,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
+    data_write_fields_with_domains(metadata, domains, DataWriteLayout::Canonical, creation)
+}
+
+fn data_write_fields_with_domains(
+    metadata: &TableMetadata,
+    document: &crate::scalar_integer_domain::ScalarIntegerDomains,
+    layout: DataWriteLayout,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     let schema = metadata.current_schema();
     let execution = crate::schema_mapping::catalog_value::table_with_document(
-        &document,
+        document,
         schema,
         &[],
         None,
         creation,
     )
     .map_err(crate::metadata::metadata_creation_error)?;
-    data_write_fields_from_declaration(&document, schema, &execution, layout, creation)
+    data_write_fields_from_declaration(document, schema, &execution, layout, creation)
 }
 
 pub(crate) fn canonical_data_write_fields_from_declaration(
-    document: &crate::schema_mapping::nominal_declaration::TableNominalDocument,
+    document: &crate::scalar_integer_domain::ScalarIntegerDomains,
     schema: &Schema,
     execution: &novarocks_connector_types::ConnectorReadExecutionSchema,
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
@@ -209,14 +223,13 @@ pub(crate) fn canonical_data_write_fields_from_declaration(
 }
 
 fn data_write_fields_from_declaration(
-    document: &crate::schema_mapping::nominal_declaration::TableNominalDocument,
+    document: &crate::scalar_integer_domain::ScalarIntegerDomains,
     schema: &Schema,
     execution: &novarocks_connector_types::ConnectorReadExecutionSchema,
     layout: DataWriteLayout,
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     let original = crate::scalar_integer_domain::sql_schema_from_document(schema, document)?;
-    let integers = crate::scalar_integer_domain::of_schema(schema, &document.integers)?;
     // Reuse one fixed cursor for the original clone grammar across all fields.
     let mut scratch = [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
     let mut fields = creation
@@ -232,8 +245,7 @@ fn data_write_fields_from_declaration(
                 crate::schema_mapping::typed_value::from_write_field(
                     field,
                     !field.required,
-                    &document.nominals,
-                    integers.get(&field.id).copied(),
+                    document.get(&field.id).copied(),
                     creation,
                 )
                 .map_err(crate::metadata::metadata_creation_error)?
@@ -629,6 +641,8 @@ pub(crate) fn invalid_write_activation(message: impl Into<String>) -> ConnectorE
 
 #[cfg(test)]
 mod tests {
+    mod declarations;
+
     use super::*;
     #[derive(Clone, Debug, Eq, PartialEq)]
     enum FieldCloneEvent {
@@ -795,7 +809,7 @@ mod tests {
         Type,
     };
     use arrow::datatypes::{DataType, Field};
-    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
+    use novarocks_scalar_types::FunctionValueType;
 
     fn context() -> novarocks_connector_api::connector::ConnectorRequestContext {
         novarocks_connector_api::connector::ConnectorRequestContext::try_new(
@@ -816,8 +830,8 @@ mod tests {
                 "variant",
                 Type::Variant(crate::iceberg::spec::VariantType),
             ),
-            (3, "hll", Type::Primitive(PrimitiveType::Binary)),
-            (4, "bitmap", Type::Primitive(PrimitiveType::Binary)),
+            (3, "tiny", Type::Primitive(PrimitiveType::Int)),
+            (4, "small", Type::Primitive(PrimitiveType::Int)),
             (5, "plain_fixed", Type::Primitive(PrimitiveType::Fixed(16))),
             (6, "plain_binary", Type::Primitive(PrimitiveType::Binary)),
         ]
@@ -870,73 +884,6 @@ mod tests {
             position_mutation_base(&before, Some("old"), "main", None).unwrap(),
             position_mutation_base(&peer, Some("new"), "main", None).unwrap()
         );
-    }
-
-    #[test]
-    fn frozen_write_fields_keep_connector_uuid_variant_and_declared_opaque_domains() {
-        let metadata = metadata(HashMap::from([(
-            crate::schema_mapping::nominal_declaration::PROPERTY.into(),
-            r#"{"version":1,"fields":[{"id":3,"domain":"hll"},{"id":4,"domain":"bitmap"}]}"#.into(),
-        )]));
-        let expected = [
-            (
-                "uuid",
-                DataType::FixedSizeBinary(16),
-                ValueLogicalType::Uuid,
-            ),
-            ("variant", DataType::LargeBinary, ValueLogicalType::Variant),
-            ("hll", DataType::Binary, ValueLogicalType::Hll),
-            ("bitmap", DataType::Binary, ValueLogicalType::Bitmap),
-            (
-                "plain_fixed",
-                DataType::FixedSizeBinary(16),
-                ValueLogicalType::Physical,
-            ),
-            (
-                "plain_binary",
-                DataType::BinaryView,
-                ValueLogicalType::Physical,
-            ),
-        ];
-        // Names select the frozen connector fields. A caller's placeholder
-        // carrier cannot author their target type or logical domain.
-        let requests = expected
-            .iter()
-            .map(|(name, _, _)| {
-                ConnectorWriteFieldRequest::new(Field::new(
-                    name.to_uppercase(),
-                    DataType::Null,
-                    true,
-                ))
-            })
-            .collect::<Vec<_>>();
-        let fields = crate::metadata::with_pure_schema_creation(&context(), |creation| {
-            exact_requested_write_fields(&metadata, &requests, creation)
-        })
-        .expect("exact write fields");
-        let authored =
-            crate::scalar_integer_domain::metadata_sql_schema(&metadata, metadata.current_schema())
-                .expect("connector schema");
-        for (ordinal, (request, (name, carrier, domain))) in fields.iter().zip(expected).enumerate()
-        {
-            assert_eq!(
-                request.field(),
-                &authored
-                    .field(ordinal)
-                    .clone()
-                    .with_data_type(carrier.clone())
-            );
-            assert_eq!(request.field().name(), name);
-            assert!(request.storage_type().is_none());
-            assert_eq!(
-                request
-                    .execution_type()
-                    .expect("connector complete declaration")
-                    .clone(),
-                FunctionValueType::try_with_logical_type(carrier, true, domain)
-                    .expect("expected connector type")
-            );
-        }
     }
 
     #[test]
@@ -1003,64 +950,6 @@ mod tests {
                 (ordinal + 1).to_string()
             );
             assert!(field.storage_type().is_none());
-        }
-    }
-
-    #[test]
-    fn canonical_data_fields_separate_raw_fixed_storage_without_reinterpreting_nominal_domains() {
-        let metadata = metadata(HashMap::from([(
-            crate::schema_mapping::nominal_declaration::PROPERTY.into(),
-            r#"{"version":1,"fields":[{"id":3,"domain":"hll"},{"id":4,"domain":"bitmap"}]}"#.into(),
-        )]));
-        let original =
-            crate::scalar_integer_domain::metadata_sql_schema(&metadata, metadata.current_schema())
-                .unwrap();
-        let fields = crate::metadata::with_pure_schema_creation(&context(), |creation| {
-            canonical_data_write_fields(&metadata, creation)
-        })
-        .unwrap();
-        assert_eq!(fields.len(), 6);
-        for (ordinal, request) in fields.iter().enumerate() {
-            assert_eq!(request.field().name(), original.field(ordinal).name());
-            assert_eq!(
-                request.field().is_nullable(),
-                original.field(ordinal).is_nullable()
-            );
-            assert_eq!(
-                request.field().metadata(),
-                original.field(ordinal).metadata()
-            );
-            let input = request.execution_type().unwrap();
-            if ordinal == 4 {
-                assert_eq!(input.data_type(), &DataType::Binary);
-                assert_eq!(input.logical_type(), ValueLogicalType::Physical);
-                assert_eq!(request.field().data_type(), &DataType::Binary);
-                assert_eq!(
-                    request.storage_type(),
-                    Some(&FunctionValueType::new(DataType::FixedSizeBinary(16), true))
-                );
-            } else if ordinal == 5 {
-                assert_eq!(input.data_type(), &DataType::BinaryView);
-                assert_eq!(request.field().data_type(), &DataType::BinaryView);
-                assert_eq!(
-                    request.storage_type(),
-                    Some(&FunctionValueType::new(DataType::Binary, true))
-                );
-            } else {
-                assert_eq!(request.field(), original.field(ordinal));
-                assert!(request.storage_type().is_none());
-            }
-        }
-        for (ordinal, domain) in [
-            (0, ValueLogicalType::Uuid),
-            (1, ValueLogicalType::Variant),
-            (2, ValueLogicalType::Hll),
-            (3, ValueLogicalType::Bitmap),
-        ] {
-            assert_eq!(
-                fields[ordinal].execution_type().unwrap().logical_type(),
-                domain
-            );
         }
     }
 
@@ -1175,28 +1064,6 @@ mod tests {
         assert!(parts[1].is_nullable());
     }
 
-    #[test]
-    fn frozen_write_fields_reject_conflicting_connector_domain_declarations() {
-        for (name, domain) in [("plain_fixed", "hll"), ("uuid", "bitmap")] {
-            let metadata = metadata(HashMap::from([(
-                crate::schema_mapping::nominal_declaration::PROPERTY.into(),
-                format!(
-                    r#"{{"version":1,"fields":[{{"id":{},"domain":"{domain}"}}]}}"#,
-                    match name {
-                        "plain_fixed" => 5,
-                        "uuid" => 1,
-                        _ => unreachable!(),
-                    }
-                ),
-            )]));
-            let request = ConnectorWriteFieldRequest::new(Field::new(name, DataType::Null, true));
-            let error = crate::metadata::with_pure_schema_creation(&context(), |creation| {
-                exact_requested_write_fields(&metadata, &[request], creation)
-            })
-            .expect_err("a conflicting connector declaration cannot be silently erased");
-            assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
-        }
-    }
     #[test]
     fn cancelled_writer_type_author_refuses_before_the_operation() {
         let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();

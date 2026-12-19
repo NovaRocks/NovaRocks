@@ -156,7 +156,10 @@ impl KernelEvaluationControl for Control {
     }
 }
 
-fn prepare_handle(name: &str, values: &[ArrayRef]) -> novarocks_functions::PreparedAggregateHandle {
+pub(super) fn prepare_handle(
+    name: &str,
+    values: &[ArrayRef],
+) -> novarocks_functions::PreparedAggregateHandle {
     let catalog = builtin_engine_function_catalog();
     let arguments = values
         .iter()
@@ -173,9 +176,17 @@ fn prepare_handle(name: &str, values: &[ArrayRef]) -> novarocks_functions::Prepa
     let bound = catalog
         .resolve_bound_user(name, FunctionKind::Aggregate, request, &Control)
         .unwrap();
+    prepare_bound_handle(bound, request)
+}
+
+pub(super) fn prepare_bound_handle(
+    bound: ResolvedFunctionBinding,
+    request: FunctionBindingRequest<'_>,
+) -> novarocks_functions::PreparedAggregateHandle {
+    let catalog = builtin_engine_function_catalog();
     let selected = Arc::new(bound.selected);
     let context = RelationEffectContext::call(RelationCallId::new(17));
-    let uses = (0..arguments.len())
+    let uses = (0..request.arguments.len())
         .map(|index| Some(ExpressionUseId::new(index as u32 + 1)))
         .collect::<Vec<_>>();
     let parameters = SemanticParameters::try_new([]).unwrap();

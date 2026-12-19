@@ -749,7 +749,6 @@ impl ConnectorMetadata for Fixture {
                                 } else {
                                     novarocks_connector_types::ConnectorTableColumnVisibility::Sql
                                 },
-                                novarocks_connector_types::ConnectorTableColumnSemanticKind::None,
                                 novarocks_connector_types::ConnectorTableColumnRole::Ordinary,
                             )
                         })

@@ -18,4 +18,5 @@
 mod aggregate_values;
 mod approximate_aggregates;
 mod catalogue;
+mod emission;
 mod listagg;

@@ -22,8 +22,6 @@ use novarocks_functions::*;
 use std::sync::Arc;
 const REDUCTIONS: &[&str] = &[
     "count_distinct_state",
-    "count_distinct_state_merge",
-    "approx_count_distinct_state_merge",
     "avg_state_merge",
     "bool_and_state_merge",
     "bool_or_state_merge",
@@ -34,7 +32,6 @@ const REDUCTIONS: &[&str] = &[
 ];
 
 const STATE_ONE_ARG_AGGREGATES: &[&str] = &[
-    "approx_count_distinct_state",
     "avg_state",
     "bool_and_state",
     "bool_or_state",
@@ -45,11 +42,9 @@ const STATE_ONE_ARG_AGGREGATES: &[&str] = &[
 ];
 
 const SIGNED_STATE_ONE_ARG_AGGREGATES: &[&str] = &[
-    "approx_count_distinct_state_signed",
     "avg_state_signed",
     "bool_and_state_signed",
     "bool_or_state_signed",
-    "count_distinct_state_signed",
     "count_state_signed",
     "max_state_signed",
     "min_state_signed",

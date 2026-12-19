@@ -29,12 +29,13 @@ use crate::analyzer::QueryAnalysisPurpose;
 use crate::binding::SqlTableBindingId;
 use crate::column_id::ColumnRefFactory;
 use crate::compiler::RootDistributionRequirement;
+use crate::mv_refresh::VisibleAggregateOutput;
+use crate::mv_refresh::aggregate_shape::StateCombinator;
 use crate::mv_refresh::aggregate_shape::{
     SQL_MV_AGG_RETRACTION_COUNT_STATE_COLUMN, SQL_MV_ROW_ID_COLUMN, SqlAggregateCalls,
     avg_count_state_column_name, avg_sum_state_column_name, rewrite_select_sql_for_state,
     state_column_name,
 };
-use crate::mv_refresh::{AggregateFunctionKind, VisibleAggregateOutput};
 use crate::planner::logical::LogicalPlanNode;
 use crate::planner::vocabulary::BRANCH_ID_COLUMN_NAME;
 use arrow::datatypes::{DataType, Schema, SchemaRef};
@@ -2517,7 +2518,7 @@ impl SqlMvFirstRefreshArtifactBuilder {
                 calls,
                 aggregate_input_types,
             } => {
-                let calls = private_aggregate_calls(calls);
+                let calls = private_aggregate_calls(calls)?;
                 prepare_aggregate_first_refresh_write_sql_with_target_schema_and_input_types(
                     &self.select_query,
                     &calls,
@@ -2532,7 +2533,7 @@ impl SqlMvFirstRefreshArtifactBuilder {
                 calls,
                 aggregate_input_types,
             } => {
-                let calls = private_aggregate_calls(calls);
+                let calls = private_aggregate_calls(calls)?;
                 prepare_fan_in_aggregate_first_refresh_write_sql_with_target_schema_and_input_types(
                     &self.select_query,
                     &calls,
@@ -2547,7 +2548,7 @@ impl SqlMvFirstRefreshArtifactBuilder {
                 branch_count,
                 calls,
             } => {
-                let calls = private_aggregate_calls(calls);
+                let calls = private_aggregate_calls(calls)?;
                 prepare_branch_union_aggregate_first_refresh_write_sql_with_target_schema(
                     &self.select_query,
                     *branch_count,
@@ -2569,13 +2570,15 @@ impl SqlMvFirstRefreshArtifactBuilder {
     }
 }
 
-fn private_aggregate_calls(calls: &crate::planning::mv::SqlMvAggregateCalls) -> SqlAggregateCalls {
+fn private_aggregate_calls(
+    calls: &crate::planning::mv::SqlMvAggregateCalls,
+) -> Result<SqlAggregateCalls, String> {
     use crate::mv_refresh::aggregate_shape::{
         SqlAggregateCall, SqlAggregateGroupKey, SqlAggregateInput,
     };
     use crate::planning::mv::AggregateInput;
 
-    SqlAggregateCalls {
+    Ok(SqlAggregateCalls {
         group_keys: calls
             .group_keys
             .iter()
@@ -2587,17 +2590,19 @@ fn private_aggregate_calls(calls: &crate::planning::mv::SqlMvAggregateCalls) -> 
         aggregates: calls
             .aggregates
             .iter()
-            .map(|aggregate| SqlAggregateCall {
-                output_name: aggregate.output_name.clone(),
-                function: aggregate.function,
-                input: match &aggregate.input {
-                    AggregateInput::Star => SqlAggregateInput::Star,
-                    AggregateInput::Expr(expr) => SqlAggregateInput::Expr(expr.clone()),
-                },
+            .map(|aggregate| {
+                Ok(SqlAggregateCall {
+                    output_name: aggregate.output_name.clone(),
+                    function: aggregate.function.try_into()?,
+                    input: match &aggregate.input {
+                        AggregateInput::Star => SqlAggregateInput::Star,
+                        AggregateInput::Expr(expr) => SqlAggregateInput::Expr(expr.clone()),
+                    },
+                })
             })
-            .collect(),
+            .collect::<Result<Vec<_>, String>>()?,
         visible_outputs: calls.visible_outputs.clone(),
-    }
+    })
 }
 
 pub(crate) fn prepare_projection_first_refresh_write_sql(
@@ -2927,7 +2932,7 @@ fn aggregate_physical_query(
             + calls
                 .aggregates
                 .iter()
-                .filter(|aggregate| aggregate.function == AggregateFunctionKind::Avg)
+                .filter(|aggregate| aggregate.function == StateCombinator::Avg)
                 .count()
             + usize::from(branch_id.is_some()),
     );
@@ -2961,9 +2966,7 @@ fn aggregate_physical_query(
                 })?;
                 let witness = if matches!(
                     aggregate.function,
-                    AggregateFunctionKind::Sum
-                        | AggregateFunctionKind::Min
-                        | AggregateFunctionKind::Max
+                    StateCombinator::Sum | StateCombinator::Min | StateCombinator::Max
                 ) {
                     target_schema
                         .and_then(|schema| {
@@ -2977,7 +2980,7 @@ fn aggregate_physical_query(
                 } else {
                     None
                 };
-                let arguments = if aggregate.function == AggregateFunctionKind::Avg {
+                let arguments = if aggregate.function == StateCombinator::Avg {
                     let mut arguments = vec![
                         qualified_column(
                             "state",
@@ -3037,7 +3040,7 @@ fn aggregate_physical_query(
         }
     }
     for aggregate in &calls.aggregates {
-        let state_names = if aggregate.function == AggregateFunctionKind::Avg {
+        let state_names = if aggregate.function == StateCombinator::Avg {
             vec![
                 avg_sum_state_column_name(&aggregate.output_name),
                 avg_count_state_column_name(&aggregate.output_name),
@@ -3149,17 +3152,16 @@ fn validate_branch_aggregate_contract(
     Ok(())
 }
 
-fn aggregate_visible_function(kind: AggregateFunctionKind) -> &'static str {
+fn aggregate_visible_function(kind: StateCombinator) -> &'static str {
     match kind {
-        AggregateFunctionKind::Count => "count_state_visible",
-        AggregateFunctionKind::Sum => "sum_state_visible",
-        AggregateFunctionKind::Avg => "avg_state_visible",
-        AggregateFunctionKind::Min => "min_state_visible",
-        AggregateFunctionKind::Max => "max_state_visible",
-        AggregateFunctionKind::BoolOr => "bool_or_state_visible",
-        AggregateFunctionKind::BoolAnd => "bool_and_state_visible",
-        AggregateFunctionKind::CountDistinct => "count_distinct_state_visible",
-        AggregateFunctionKind::ApproxCountDistinct => "approx_count_distinct_state_visible",
+        StateCombinator::Count => "count_state_visible",
+        StateCombinator::Sum => "sum_state_visible",
+        StateCombinator::Avg => "avg_state_visible",
+        StateCombinator::Min => "min_state_visible",
+        StateCombinator::Max => "max_state_visible",
+        StateCombinator::BoolOr => "bool_or_state_visible",
+        StateCombinator::BoolAnd => "bool_and_state_visible",
+        StateCombinator::CountDistinct => "count_distinct_state_visible",
     }
 }
 

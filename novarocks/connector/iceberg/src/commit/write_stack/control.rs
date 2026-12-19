@@ -2015,15 +2015,25 @@ pub(crate) fn session_plan_from_targets(
         CommitOpKind::FastAppend | CommitOpKind::FullRefresh
     ) && writes_rows;
     let mut expectations = BTreeMap::new();
+    // Every data target belongs to this one immutable table observation.
+    let mut domains = None;
     let plans = targets
         .into_iter()
         .map(|target| {
             let (ordinal, writer, input, route, rewrite_group_digest, position_materialization) =
                 target.into_parts();
+            if writer.data().is_some()
+                && domains.is_none()
+                && let Some(metadata) = statistics_metadata
+            {
+                domains = Some(crate::scalar_integer_domain::metadata_declarations(
+                    metadata,
+                )?);
+            }
             let statistics = write_statistics_contract(
                 &writer,
                 &input,
-                statistics_metadata,
+                statistics_metadata.zip(domains.as_ref()),
                 statistics_enabled && statistics_eligible,
                 statistics_context,
             )?;
@@ -2149,18 +2159,17 @@ fn collect_on_write_enabled(metadata: &TableMetadata) -> bool {
 fn write_statistics_contract(
     writer: &crate::commit::write_stack::domain::IcebergWriterHandle,
     input: &novarocks_connector_types::ConnectorWriteInputShape,
-    metadata: Option<&TableMetadata>,
+    metadata: Option<(
+        &TableMetadata,
+        &crate::scalar_integer_domain::ScalarIntegerDomains,
+    )>,
     enabled: bool,
     context: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
 ) -> Result<WriteStatisticsContract, ConnectorError> {
     let Some(data_recipe) = writer.data() else {
         return WriteStatisticsContract::try_new(input, Vec::new());
     };
-    if let Some(metadata) = metadata {
-        let declarations = crate::scalar_integer_domain::of_schema(
-            metadata.current_schema(),
-            &crate::scalar_integer_domain::metadata_declarations(metadata)?,
-        )?;
+    if let Some((metadata, declarations)) = metadata {
         for binding in input.fields() {
             let field = binding.field();
             if let Some(storage) = metadata
@@ -2178,12 +2187,14 @@ fn write_statistics_contract(
     if !enabled {
         return WriteStatisticsContract::try_new(input, Vec::new());
     }
-    let metadata = metadata
+    let (metadata, domains) = metadata
         .ok_or_else(|| invalid("Iceberg collect-on-write requires authoritative table metadata"))?;
     let context = context
         .ok_or_else(|| invalid("Iceberg statistics lost its original preparation context"))?;
     let declarations = crate::metadata::with_pure_schema_creation(context, |creation| {
-        crate::commit::write_shared::canonical_data_write_fields(metadata, creation)
+        crate::commit::write_shared::canonical_data_write_fields_with_domains(
+            metadata, domains, creation,
+        )
     })?;
     let iceberg_schema = metadata.current_schema();
     // The complete writer input is independent of storage. Field IDs and
@@ -3801,6 +3812,9 @@ impl novarocks_connector_api::connector::write_stack::session::ConnectorWriteCon
 }
 
 #[cfg(test)]
+mod tests;
+
+#[cfg(test)]
 mod statistics_contract_tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -3880,7 +3894,7 @@ mod statistics_contract_tests {
         assert!(super::source_snapshot_sequence(&metadata, Some(-1)).is_err());
     }
 
-    fn schema(fields: Vec<Arc<NestedField>>) -> Schema {
+    pub(super) fn schema(fields: Vec<Arc<NestedField>>) -> Schema {
         Schema::builder()
             .with_fields(fields)
             .build()
@@ -3889,7 +3903,7 @@ mod statistics_contract_tests {
 
     // Existing source-domain oracles also pass through the production resolver.
     // The frozen declaration is independent of the supplied Field attributes.
-    fn resolve_statistics_field(
+    pub(super) fn resolve_statistics_field(
         iceberg: &Schema,
         arrow: &arrow::datatypes::Schema,
         field: &Field,
@@ -3916,70 +3930,6 @@ mod statistics_contract_tests {
             None,
             &declaration,
         )
-    }
-
-    #[test]
-    fn statistics_canonical_bytes_preserve_storage_identity_and_reject_forged_width() {
-        use novarocks_connector_types::ConnectorWriteFieldRequest;
-        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
-        let iceberg = schema(vec![Arc::new(NestedField::required(
-            31,
-            "payload",
-            Type::Primitive(PrimitiveType::Fixed(4)),
-        ))]);
-        let input = FunctionValueType::new(DataType::Binary, false);
-        let storage = FunctionValueType::new(DataType::FixedSizeBinary(4), false);
-        let field = Field::new("payload", DataType::Binary, false);
-        let declaration = ConnectorWriteFieldRequest::try_new_typed(field.clone(), input.clone())
-            .unwrap()
-            .with_storage_type(storage.clone())
-            .unwrap();
-        let (id, actual) = resolve_statistics_field_with_declaration(
-            &iceberg,
-            &field,
-            false,
-            &input,
-            Some(&storage),
-            &declaration,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(id, 31);
-        assert_eq!(actual, input);
-        assert_eq!(actual.logical_type(), ValueLogicalType::Physical);
-        for forged in [
-            None,
-            Some(FunctionValueType::new(DataType::FixedSizeBinary(8), false)),
-        ] {
-            assert!(
-                resolve_statistics_field_with_declaration(
-                    &iceberg,
-                    &field,
-                    false,
-                    &input,
-                    forged.as_ref(),
-                    &declaration,
-                )
-                .is_err()
-            );
-        }
-        let nominal = FunctionValueType::try_with_logical_type(
-            DataType::Binary,
-            false,
-            ValueLogicalType::Hll,
-        )
-        .unwrap();
-        assert!(
-            resolve_statistics_field_with_declaration(
-                &iceberg,
-                &field,
-                false,
-                &nominal,
-                Some(&storage),
-                &declaration,
-            )
-            .is_err()
-        );
     }
 
     #[test]
@@ -4097,79 +4047,6 @@ mod statistics_contract_tests {
             fixed.logical_type(),
             novarocks_scalar_types::ValueLogicalType::Physical
         );
-    }
-
-    #[test]
-    fn write_statistics_keeps_frozen_domains_independently_of_source_tags() {
-        let iceberg = schema(vec![
-            Arc::new(NestedField::optional(
-                1,
-                "h",
-                Type::Primitive(PrimitiveType::Binary),
-            )),
-            Arc::new(NestedField::optional(
-                2,
-                "b",
-                Type::Primitive(PrimitiveType::Binary),
-            )),
-            Arc::new(NestedField::optional(
-                3,
-                "n",
-                Type::Primitive(PrimitiveType::Fixed(16)),
-            )),
-            Arc::new(NestedField::optional(
-                4,
-                "raw",
-                Type::Primitive(PrimitiveType::Binary),
-            )),
-        ]);
-        let properties = [(
-            crate::schema_mapping::nominal_declaration::PROPERTY.into(),
-            r#"{"version":1,"fields":[{"id":1,"domain":"hll"},{"id":2,"domain":"bitmap"}]}"#.into(),
-        )]
-        .into();
-        let arrow = crate::scalar_integer_domain::sql_schema(&iceberg, &properties).unwrap();
-        use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
-        for (ordinal, logical) in [
-            ValueLogicalType::Hll,
-            ValueLogicalType::Bitmap,
-            ValueLogicalType::Physical,
-            ValueLogicalType::Physical,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let field = arrow.field(ordinal);
-            let frozen = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
-                field.data_type().clone(),
-                true,
-                logical,
-            )
-            .unwrap();
-            let (field_id, actual) =
-                resolve_statistics_field(&iceberg, &arrow, field, false, &frozen)
-                    .unwrap()
-                    .unwrap();
-            assert_eq!(field_id, ordinal as i32 + 1);
-            assert_eq!(actual.logical_type(), logical);
-            let wrong_tag = if logical == ValueLogicalType::Hll {
-                "bitmap"
-            } else {
-                "hll"
-            };
-            let forged =
-                field
-                    .clone()
-                    .with_metadata(std::collections::HashMap::<String, String>::from([(
-                        NR_LOGICAL_TYPE_KEY.into(),
-                        wrong_tag.into(),
-                    )]));
-            let (_, actual) = resolve_statistics_field(&iceberg, &arrow, &forged, false, &frozen)
-                .unwrap()
-                .unwrap();
-            assert_eq!(actual, frozen);
-            assert_eq!(forged.metadata()[NR_LOGICAL_TYPE_KEY], wrong_tag);
-        }
     }
 
     #[test]
