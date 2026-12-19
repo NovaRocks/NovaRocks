@@ -23,8 +23,7 @@ use crate::testkit::trace::causes;
 use arrow_schema::DataType;
 use novarocks_functions::ConstantValidation;
 use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType,
-    ValueSchemaCreationFactory,
+    CompileCheckpoints, CompilePhase, FunctionValueType, ValueSchemaCreationFactory,
 };
 use std::alloc::Layout;
 use std::sync::Arc;
@@ -215,7 +214,6 @@ fn actual_nonempty_original_request_quotes_its_backing_and_survives_factory_exit
         &pools,
         &mut direct_scope,
         &mut direct_work,
-        novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS,
     )
     .unwrap();
     let without_holder: Vec<_> = trace
@@ -318,61 +316,25 @@ fn actual_nonempty_original_request_preserves_each_first_h_and_control_prefix_wi
 #[test]
 fn original_request_header_gates_and_pending_control_precede_lazy_scope_creation() {
     use crate::expressions::{ExpressionCreationFailure as F, ExpressionLoweringError as O};
-    use novarocks_physical_plan::StaticFunctionArgument as A;
     let pools = novarocks_physical_plan::ConstantPools::empty();
-    for axis in 0..3 {
-        let mut source = nonempty_original_request();
-        match axis {
-            0 => source.logical_argument_count = source.arguments.len() + 1,
-            1 => {
-                source.arguments = vec![
-                    source.arguments[0].clone();
-                    novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS + 1
-                ]
-                .into_boxed_slice();
-                source.logical_argument_count = source.arguments.len();
-            }
-            2 => {
-                let A::Lambda {
-                    parameter_types, ..
-                } = &mut source.arguments[1]
-                else {
-                    unreachable!()
-                };
-                *parameter_types = novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
-                    vec![
-                        parameter_types[0].clone();
-                        novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS + 1
-                    ]
-                    .into_boxed_slice(),
-                );
-            }
-            _ => unreachable!(),
-        }
-        let factory = Factory::new();
-        // An independently failing holder must not replace the original gate.
-        *factory.observations.request_stop.lock().unwrap() = Some(1);
-        let error = materialize_created_request(&source, &pools, &factory).unwrap_err();
-        if axis == 0 {
-            assert!(matches!(
-                error,
-                F::Owner(O::Invalid(
-                    "original request logical argument count exceeds channels"
-                ))
-            ));
-        } else {
-            assert!(matches!(
-                error,
-                F::Control(CompileControlError::ResourceExhausted)
-            ));
-        }
-        assert_eq!(factory.observations.next_scope.load(Ordering::SeqCst), 0);
-        assert_eq!(factory.observations.held.load(Ordering::SeqCst), 0);
-        assert!(!factory.observations.events().iter().any(|event| matches!(
-            event,
-            Event::Holder(..) | Event::Exact(..) | Event::Opaque(..)
-        )));
-    }
+    let mut malformed = nonempty_original_request();
+    malformed.logical_argument_count = malformed.arguments.len() + 1;
+    let factory = Factory::new();
+    // An independently failing holder must not replace the original gate.
+    *factory.observations.request_stop.lock().unwrap() = Some(1);
+    let error = materialize_created_request(&malformed, &pools, &factory).unwrap_err();
+    assert!(matches!(
+        error,
+        F::Owner(O::Invalid(
+            "original request logical argument count exceeds channels"
+        ))
+    ));
+    assert_eq!(factory.observations.next_scope.load(Ordering::SeqCst), 0);
+    assert_eq!(factory.observations.held.load(Ordering::SeqCst), 0);
+    assert!(!factory.observations.events().iter().any(|event| matches!(
+        event,
+        Event::Holder(..) | Event::Exact(..) | Event::Opaque(..)
+    )));
     let source = nonempty_original_request();
     for cause in causes() {
         let factory = Factory::new();
@@ -405,4 +367,68 @@ fn original_request_header_gates_and_pending_control_precede_lazy_scope_creation
     assert_eq!(factory.observations.next_scope.load(Ordering::SeqCst), 0);
     drop(empty);
     assert_eq!(factory.observations.held.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn wide_original_request_funds_only_real_backing_and_releases_partial_arguments() {
+    use crate::expressions::ExpressionCreationFailure as F;
+    use novarocks_physical_plan::StaticFunctionArgument as A;
+    let pools = novarocks_physical_plan::ConstantPools::empty();
+    let mut source = nonempty_original_request();
+    let mut arguments = vec![source.arguments[0].clone(); 4097];
+    arguments[1] = source.arguments[1].clone();
+    let A::Lambda {
+        parameter_types, ..
+    } = &mut arguments[1]
+    else {
+        panic!("missing original lambda");
+    };
+    *parameter_types = novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
+        vec![parameter_types[0].clone(); 4097].into(),
+    );
+    source.logical_argument_count = arguments.len();
+    source.arguments = arguments.into();
+    let backing = Layout::array::<novarocks_functions::FunctionArgument>(4097).unwrap();
+    let limited = Factory::with_scope_limit(backing.size() - 1);
+    assert!(matches!(
+        materialize_created_request(&source, &pools, &limited),
+        Err(F::Creator(FirstH(actual))) if Arc::ptr_eq(&actual, &limited.token)
+    ));
+    assert_eq!(limited.observations.held.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        operation_quotes(&limited.observations.events()),
+        [(backing.size(), backing.align())]
+    );
+
+    let run = || {
+        let factory = Factory::with_scope_limit(usize::MAX);
+        let result = materialize_created_request(&source, &pools, &factory).unwrap();
+        assert_materialized_source(&source, &result);
+        drop(result);
+        assert_eq!(factory.observations.held.load(Ordering::SeqCst), 0);
+        factory.observations.events()
+    };
+    let trace = run();
+    let controls: Vec<_> = trace
+        .iter()
+        .enumerate()
+        .filter_map(|(i, event)| matches!(event, Event::Control(..)).then_some(i))
+        .collect();
+    for at in [
+        controls[controls.len() / 2],
+        controls[controls.len() - 2],
+        controls[controls.len() - 1],
+    ] {
+        for cause in causes() {
+            let factory = Factory::with_scope_limit(usize::MAX);
+            *factory.observations.control_stop.lock().unwrap() = Some((at, cause.clone()));
+            assert!(matches!(
+                materialize_created_request(&source, &pools, &factory),
+                Err(F::Control(actual)) if actual == cause
+            ));
+            assert_eq!(factory.observations.events(), trace[..=at]);
+            assert_eq!(factory.observations.held.load(Ordering::SeqCst), 0);
+            assert_eq!(run(), trace);
+        }
+    }
 }

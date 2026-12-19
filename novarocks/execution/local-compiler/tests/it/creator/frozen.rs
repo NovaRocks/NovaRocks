@@ -80,7 +80,6 @@ fn with_actual_call<R>(
         original,
         source.constants(),
         &mut work,
-        novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS,
     )
     .unwrap();
     work.finish().unwrap();
