@@ -219,6 +219,10 @@ fn source_custody_direct_buffer_and_child_aliases_keep_original_owner_until_cros
         drop(result);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
         assert!(host.opaque_bytes() > 0);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Drop the final child buffer on another thread and join it before checking the original host."
+        )]
         std::thread::spawn(move || drop(last)).join().unwrap();
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         host.zero();
