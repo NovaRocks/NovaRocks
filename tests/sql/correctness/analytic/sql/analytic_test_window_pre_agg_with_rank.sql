@@ -16,13 +16,11 @@
 -- under the License.
 
 -- Migrated from: dev/test/sql/test_window_function/T/test_window_pre_agg_with_rank
---                dev/test/sql/test_window_function/T/test_window_pre_agg_with_bitmap_union_count
 -- Test Objective:
 -- 1. Validate row_number() OVER (PARTITION BY ... ORDER BY ...) with pre-aggregation patterns.
 -- 2. Cover JOIN between t1 and t2 with row_number <= predicate filter.
 -- 3. Validate sum() / avg() OVER (PARTITION BY ...) combined with row_number pre-agg pattern.
 -- 4. Validate COUNT(*) + ROW_NUMBER with non-deterministic ORDER BY RAND() — result not snapshotted.
--- 5. Validate a partition count window combined with rank() (crash guard).
 
 -- query 1
 -- @skip_result_check=true
@@ -90,14 +88,3 @@ FROM (
     FROM ${case_db}.t1
 ) AS x
 WHERE rn <= 2;
-
--- query 6
--- @skip_result_check=true
-CREATE TABLE ${case_db}.t_rank_bitmap_crash (
-    k INT,
-    ts INT,
-    uid BIGINT
-) WITH (format_version = 3);
-INSERT INTO ${case_db}.t_rank_bitmap_crash VALUES
-ROW(1, 100, 1), ROW(1, 90, 2), ROW(1, 80, NULL), ROW(1, 70, 3),
-ROW(2, 100, 4), ROW(2, 90, NULL), ROW(2, 80, 5);

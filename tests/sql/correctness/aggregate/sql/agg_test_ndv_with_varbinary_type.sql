@@ -17,7 +17,7 @@
 
 -- Migrated from dev/test/sql/test_agg_function/R/test_ndv_with_varbinary_type
 -- Test Objective:
--- Preserve legacy aggregate coverage in a self-contained SQL test case.
+-- Check approx_distinct on VARBINARY values globally and by category.
 -- query 1
 -- @skip_result_check=true
 USE ${case_db};

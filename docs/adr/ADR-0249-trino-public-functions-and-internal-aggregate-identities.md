@@ -5,6 +5,10 @@ domain: [sql-compiler]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0356
+    scope: "Update rule 3 consumer examples for distinct aggregation. Actual consumers still determine implementation lifetime."
+    link: "ADR-0356-separate-iceberg-column-declarations-from-distinct-state.md"
 date: 2026-11-21
 provenance:
   - "discussion: 2026-11-20 Trino 484 function catalogue and retained compatibility exceptions"

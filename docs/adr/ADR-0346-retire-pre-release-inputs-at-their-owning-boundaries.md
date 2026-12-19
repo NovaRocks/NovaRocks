@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0356
+    scope: "Replace the four-domain document and v1 nominal binding slots. Keep retirement and direct read rules."
+    link: "ADR-0356-separate-iceberg-column-declarations-from-distinct-state.md"
   - id: ADR-0351
     scope: "Iceberg base table column listings validate the whole definition and isolate individual load or column failures. Direct reads and retirement rules remain."
     link: "ADR-0351-isolate-iceberg-base-table-failures-in-column-listings.md"

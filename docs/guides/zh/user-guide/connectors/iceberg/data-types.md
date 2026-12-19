@@ -49,6 +49,12 @@ under the License.
 | `timestamptz_ns` (V3) | — | ❌ | TODO |
 | `unknown` (V3) | — | ❌ | TODO |
 
+### 顶层窄整数
+
+NovaRocks 把顶层 `TINYINT` 和 `SMALLINT` 存为 Iceberg `int`，并在表属性 `novarocks.nominal-types.v1` 中按字段 ID 记录类型。改名保留原声明，删除后新建的同名列按新 ID 解释。没有声明的 `int` 按 `INTEGER` 读取。
+
+声明无效时，直接查看表定义可以得到具体原因。`information_schema.columns` 和 `system.jdbc.columns` 可能省略整张表。请勿手工修改类型属性。
+
 ### uuid 与写出目标类型
 
 uuid 列可从外部 Iceberg 表读取。NovaRocks 不提供 SQL `UUID` 类型关键字；不能把它当成普通 FIXED/BINARY 后写回。目标表任意层级含 uuid 时，INSERT、OVERWRITE、UPDATE、MERGE 与 OPTIMIZE 数据重写拒绝。uuid 等值键的 ADD EQUALITY DELETE 拒绝；普通键的 equality delete、DV/position DELETE、TRUNCATE 与 uuid 表 ADD FILES 不因 uuid 被全表禁止。

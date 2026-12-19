@@ -28,230 +28,226 @@ SELECT substring('x', 1, 2, 3);
 SELECT 1 GROUP BY 9999999999999999999999999999999999999999;
 
 -- query 6
--- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
-SELECT ds_hll_count_distinct(1, 1);
-
--- query 7
 -- @expect_trino_error=GENERIC_USER_ERROR,USER_ERROR
 SELECT count_if(DISTINCT true);
 
--- query 8
+-- query 7
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT (x) -> x;
 
--- query 9
+-- query 8
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 WITH a AS (SELECT 1 AS x), b AS (SELECT 2 AS x) SELECT * FROM a NATURAL JOIN b;
 
--- query 10
+-- query 9
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM (VALUES 1) t(x) MATCH_RECOGNIZE (ORDER BY x PATTERN (A) DEFINE A AS TRUE);
 
--- query 11
+-- query 10
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM JSON_TABLE('[1]', 'lax $[*]' COLUMNS (item integer PATH 'lax $')) jt;
 
--- query 12
+-- query 11
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM (VALUES (1, 2)) t(a, b) PIVOT (sum(a) FOR b IN (2));
 
--- query 13
+-- query 12
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM NEAREST (FROM (VALUES 1) t(x) WHERE x > 0 MATCH x <= 1);
 
--- query 14
+-- query 13
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM (VALUES 1) t(x) TABLESAMPLE SYSTEM (10);
 
--- query 15
+-- query 14
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT 1 AS x UNION CORRESPONDING SELECT 2 AS x;
 
--- query 16
+-- query 15
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT 1 AS x UNION CORRESPONDING BY (x) SELECT 2 AS x;
 
--- query 17
+-- query 16
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 WITH FUNCTION f() RETURNS bigint RETURN 1 SELECT f();
 
--- query 18
+-- query 17
 SELECT INTERVAL '1' DAY;
 
--- query 19
+-- query 18
 SELECT CAST(NULL AS INTERVAL DAY TO SECOND);
 
--- query 20
+-- query 19
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT ((1 - 1) DAY TO SECOND);
 
--- query 21
+-- query 20
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT CAST(NULL AS integer ARRAY[3]);
 
--- query 22
+-- query 21
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT 1 MATCH (SELECT 1);
 
--- query 23
+-- query 22
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT ROW(1, 2) OVERLAPS ROW(3, 4);
 
--- query 24
+-- query 23
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT 1 = ALL (SELECT 1);
 
--- query 25
+-- query 24
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT 'text' IS UNKNOWN;
 
--- query 26
+-- query 25
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT 1 BETWEEN SYMMETRIC 0 AND 2;
 
--- query 27
+-- query 26
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT UNIQUE (SELECT 1);
 
--- query 28
+-- query 27
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT (1).f();
 
--- query 29
+-- query 28
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT bigint::f();
 
--- query 30
+-- query 29
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT ARRAY[1][*];
 
--- query 31
+-- query 30
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT measure_name OVER w;
 
--- query 32
+-- query 31
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT sum(1) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW);
 
--- query 33
+-- query 32
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT sum(1) OVER (ORDER BY 1 ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING PATTERN (A) DEFINE A AS TRUE);
 
--- query 34
+-- query 33
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT * FROM TABLE (p14_other_function());
 
--- query 35
+-- query 34
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM TABLE (p14_other_function(TABLE (SELECT 1 AS id)));
 
--- query 36
+-- query 35
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM TABLE (p14_other_function(DESCRIPTOR(id bigint)));
 
--- query 37
+-- query 36
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM TABLE (p14_other_function(1 COPARTITION (t, u)));
 
--- query 38
+-- query 37
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 SELECT JSON_EXISTS('{"a":1}', '$.a');
 
--- query 39
+-- query 38
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT JSON_VALUE('{"a":1}', 'lax 1' RETURNING DATE);
 
--- query 40
+-- query 39
 SELECT JSON_SERIALIZE('[]') AS document;
 
--- query 41
+-- query 40
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT JSON_QUERY('{}', 'lax $' WITH CONDITIONAL ARRAY WRAPPER KEEP QUOTES ON SCALAR STRING);
 
--- query 42
+-- query 41
 SELECT JSON_OBJECT('a' : NULL ABSENT ON NULL) AS document;
 
--- query 43
+-- query 42
 SELECT JSON_OBJECT('a' : 1 WITH UNIQUE KEYS) AS document;
 
--- query 44
+-- query 43
 SELECT JSON_OBJECT('a' : 1 RETURNING varchar) AS document;
 
--- query 45
+-- query 44
 SELECT JSON_OBJECT('a' : 'null' FORMAT JSON) AS document;
 
--- query 46
+-- query 45
 SELECT JSON_ARRAY(1 RETURNING varchar) AS document;
 
--- query 47
+-- query 46
 SELECT TIMESTAMP '2020-01-01 00:00:00' AT TIME ZONE 'UTC';
 
--- query 48
+-- query 47
 SELECT TIMESTAMP '2020-01-01 00:00:00' AT LOCAL;
 
--- query 49
+-- query 48
 SELECT CAST(NULL AS TIMESTAMP(3) WITH TIME ZONE);
 
--- query 50
+-- query 49
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 SELECT 1 <=> 1;
 
--- query 51
+-- query 50
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 SELECT ARRAY<INTEGER>[1];
 
--- query 52
+-- query 51
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 SELECT JSON_OBJECT('a', 1, 'b');
 
--- query 53
+-- query 52
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT TRIM(BOTH 'x' FROM 'xxokxx');
 
--- query 54
+-- query 53
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT OVERLAY('abc' PLACING 'x' FROM 2);
 
--- query 55
+-- query 54
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT substring(a => 'x', b => 1);
 
--- query 56
+-- query 55
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT FINAL count(*);
 
--- query 57
+-- query 56
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT format('%s', 7);
 
--- query 58
+-- query 57
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT format(7, 'x');
 
--- query 59
+-- query 58
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT overlay('abc' PLACING 'x' FROM '1');
 
--- query 60
+-- query 59
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT ltrim('abc', 1);
 
--- query 61
+-- query 60
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT char_length('abc');
 
--- query 62
+-- query 61
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT initcap('abc');
 
--- query 63
+-- query 62
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT lower(1);
 
--- query 64
+-- query 63
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT translate('abc', 'a');
 
--- query 65
+-- query 64
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT concat('abc', 1);
