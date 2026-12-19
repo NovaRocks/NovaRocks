@@ -275,7 +275,7 @@ fn selected_ldap_templates_are_validated_after_resolution_and_mode_selection() {
         .unwrap();
         fs::write(
             etc.join("a"),
-            format!("{plugin}ldap.user-bind-pattern=${ENV:LDAP_PATTERN}"),
+            format!("{plugin}ldap.user-bind-pattern=${{ENV:LDAP_PATTERN}}"),
         )
         .unwrap();
         fs::write(
@@ -303,7 +303,7 @@ fn selected_ldap_templates_are_validated_after_resolution_and_mode_selection() {
             assert!(message.contains(reason),"{message}");
             assert!(!message.contains("private-"));
         }
-        fs::write(etc.join("c"),format!("{plugin}{service}ldap.group-auth-pattern=(uid=${USER})\nldap.user-bind-pattern=private-fixed")).unwrap();
+        fs::write(etc.join("c"),format!("{plugin}{service}ldap.group-auth-pattern=(uid=${{USER}})\nldap.user-bind-pattern=private-fixed")).unwrap();
         let (_, report) = prepare(root.path(), role, settings);
         assert_eq!(
             fact(&report, INSECURE).runtime,
