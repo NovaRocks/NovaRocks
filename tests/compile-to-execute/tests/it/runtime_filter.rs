@@ -55,7 +55,7 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
     else {
         panic!("actual Project source")
     };
-    let [like] = exprs.as_ref() else {
+    let [like] = &exprs[..] else {
         panic!("one shift expression")
     };
     let original = base.unit(like.unit).unwrap();
