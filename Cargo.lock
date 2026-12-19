@@ -3322,6 +3322,7 @@ dependencies = [
  "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
+ "novarocks-plan-codec-testkit",
  "novarocks-process-stop",
  "novarocks-proto",
  "novarocks-query",
@@ -3982,11 +3983,25 @@ dependencies = [
  "novarocks-functions",
  "novarocks-local-program",
  "novarocks-physical-plan",
+ "novarocks-plan-codec-testkit",
  "novarocks-proto",
  "novarocks-result-types",
  "novarocks-rpc-codec",
  "novarocks-scalar-types",
  "prost 0.13.5",
+]
+
+[[package]]
+name = "novarocks-plan-codec-testkit"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "arrow-buffer",
+ "novarocks-expression-types",
+ "novarocks-functions",
+ "novarocks-physical-plan",
+ "novarocks-plan-codec",
+ "novarocks-scalar-types",
 ]
 
 [[package]]

@@ -15,8 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
+use novarocks_plan_codec::physical_package_v2::{PackageWireError, prepare_package_wire_in};
+use novarocks_plan_codec::resource_preflight_v2::{
+    DecodeResourceUsage, FragmentDecodeResourceModel, ResourceCursorStatus,
+    testkit::{causes, length_delimited, limits},
+};
+use novarocks_proto::physical_package_v2 as wire;
 use novarocks_scalar_types::CompilePhase;
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, PureCompileControl};
+use prost::Message;
 use prost::encoding::{WireType, encode_key, encode_varint};
 use std::sync::Mutex;
 
@@ -44,36 +51,10 @@ impl Control {
         self.trace.lock().unwrap().clone()
     }
 }
-fn limits() -> DecodeProjectionLimits {
-    DecodeProjectionLimits {
-        max_input_bytes: 1 << 20,
-        max_requested_heap_bytes: 64 << 20,
-        max_message_occurrences: 100_000,
-        max_scalar_elements: 100_000,
-        max_field_occurrences: 100_000,
-        max_copied_bytes: 64 << 20,
-        max_initialization_bytes: 64 << 20,
-        max_wire_depth: 100,
-    }
-}
 fn model() -> FragmentDecodeResourceModel {
     // Generated schema construction is a separate host owner, not part of the
     // Decode entry whose exact trace these tests inspect.
     FragmentDecodeResourceModel::try_new(&Control::default()).unwrap()
-}
-fn length_delimited(tag: u32, bytes: &[u8]) -> Vec<u8> {
-    let mut raw = Vec::new();
-    encode_key(tag, WireType::LengthDelimited, &mut raw);
-    encode_varint(bytes.len() as u64, &mut raw);
-    raw.extend_from_slice(bytes);
-    raw
-}
-fn causes() -> [CompileControlError; 3] {
-    [
-        CompileControlError::Cancelled,
-        CompileControlError::DeadlineExceeded,
-        CompileControlError::ResourceExhausted,
-    ]
 }
 fn decode(
     raw: &[u8],

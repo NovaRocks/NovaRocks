@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! This target needs its own global allocator to measure cumulative, peak and live DTO bytes.
 //! Actual requested allocations of fresh Prost DTO decoding. These wire
 //! fixtures exercise resource projection, not valid physical business plans.
 //! Input, model and controls are created outside the measured interval.

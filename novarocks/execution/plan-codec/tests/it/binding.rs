@@ -15,24 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-use crate::physical_type_v2::{TypeProjectionLimits, decode_type_table, encode_type_table};
 use arrow::datatypes::{DataType, Field};
-use novarocks_scalar_types::ValueLogicalType;
+use novarocks_plan_codec::{
+    physical_binding_v2::{
+        BindingCodecError, BindingProjectionLimits, PreparedFunctionBindingHeaders,
+        prepare_function_binding_headers,
+        testkit::{CAUSES, FUNCTION_SOURCE as SOURCE, Setup, limits},
+    },
+    physical_type_v2::{
+        DecodedTypeTable, TypeProjectionLimits, decode_type_table, encode_type_table,
+    },
+};
+use novarocks_proto::physical_package_v2 as wire;
+use novarocks_scalar_types::{
+    CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
+};
 use std::sync::{Arc, Mutex};
 
-const SOURCE: usize = 256 * 1024;
-const CAUSES: [CompileControlError; 3] = [
-    CompileControlError::Cancelled,
-    CompileControlError::DeadlineExceeded,
-    CompileControlError::ResourceExhausted,
-];
-struct Setup;
-impl PureCompileControl for Setup {
-    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
-        Ok(())
-    }
-}
 #[derive(Default)]
 struct Control {
     trace: Mutex<Vec<(CompilePhase, u32)>>,
@@ -54,16 +53,7 @@ impl PureCompileControl for Control {
         }
     }
 }
-fn limits() -> BindingProjectionLimits {
-    BindingProjectionLimits {
-        max_definitions: 1024,
-        max_type_references: 8192,
-        max_request_bytes: 1024 * 1024,
-        max_allocation_requests: 1,
-        max_coexisting_source_and_request_bytes: 2 * 1024 * 1024,
-        max_work: 64 * 1024 * 1024,
-    }
-}
+
 fn types() -> DecodedTypeTable {
     #[allow(deprecated)]
     let child = Field::new_dict(

@@ -37,6 +37,8 @@ pub(crate) use materialize::{
 };
 mod read;
 mod signature_copy;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;
 pub use materialize::{
     MaterializedFunctionBinding, MaterializedFunctionBindings,
     PreparedFunctionBindingsMaterialization, materialize_function_bindings,

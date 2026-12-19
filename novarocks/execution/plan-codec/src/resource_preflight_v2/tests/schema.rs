@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! The internal schema joins generated storage and wire tags and identifies reserved ranges per message.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
@@ -27,7 +29,7 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 
-use super::{FragmentDecodeResourceModel, ResourceModelError, schema};
+use super::super::{FragmentDecodeResourceModel, ResourceModelError, schema};
 
 #[derive(Default)]
 struct OriginalScope {
@@ -304,31 +306,14 @@ fn private_schema_builder_refuses_inconsistent_or_unregistered_root_identity() {
 
 #[test]
 fn retired_ranges_are_rejected_at_their_exact_generated_message_after_prost() {
+    use super::super::testkit::{length_delimited as ld, varint};
+    use super::DecodeControl;
     use crate::physical_package_v2::{
         PackageDecodeLimits, PackageWireError, prepare_package_wire_in,
     };
-    use prost::{
-        Message,
-        encoding::{WireType, encode_key, encode_varint},
-    };
-    struct DecodeControl;
-    impl PureCompileControl for DecodeControl {
-        fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            assert!(units <= 256);
-            Ok(())
-        }
-    }
-    fn ld(tag: u32, payload: &[u8]) -> Vec<u8> {
-        let mut raw = Vec::new();
-        encode_key(tag, WireType::LengthDelimited, &mut raw);
-        encode_varint(payload.len() as u64, &mut raw);
-        raw.extend_from_slice(payload);
-        raw
-    }
+    use prost::Message;
     fn at_path(path: &[u32], tag: u32) -> Vec<u8> {
-        let mut raw = Vec::new();
-        encode_key(tag, WireType::Varint, &mut raw);
-        encode_varint(0, &mut raw);
+        let mut raw = varint(tag, 0);
         for &parent in path.iter().rev() {
             raw = ld(parent, &raw);
         }

@@ -171,7 +171,3 @@ pub fn prepare_package_wire_in<'raw, 'control>(
         control: work.control(),
     })
 }
-
-#[cfg(test)]
-#[path = "physical_package_v2/wire_tests.rs"]
-mod wire_tests;

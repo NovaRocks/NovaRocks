@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! This target needs its own global allocator to track the staging address and its release.
 //! Independent public Metadata allocation/lifetime facts, not a fitted layout model.
 use arrow::datatypes::Metadata;
 use std::alloc::{GlobalAlloc, Layout, System};
