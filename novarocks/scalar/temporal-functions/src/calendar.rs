@@ -91,12 +91,19 @@ pub(super) fn contribute(
         ("hour", Field::Hour),
         ("minute", Field::Minute),
         ("second", Field::Second),
+        ("millisecond", Field::Millisecond),
+        ("year_of_week", Field::YearOfWeek),
+        ("yow", Field::YearOfWeek),
+        ("timezone_hour", Field::TimeZoneHour),
+        ("timezone_minute", Field::TimeZoneMinute),
         ("__extract_year_of_week", Field::YearOfWeek),
         ("__extract_timezone_hour", Field::TimeZoneHour),
         ("__extract_timezone_minute", Field::TimeZoneMinute),
     ] {
         let mut types = match field {
-            Field::Hour | Field::Minute | Field::Second => clocks[1..].to_vec(),
+            Field::Hour | Field::Minute | Field::Second | Field::Millisecond => {
+                clocks[1..].to_vec()
+            }
             Field::TimeZoneHour | Field::TimeZoneMinute => {
                 vec![TimeWithTimeZone("p"), zoned.clone()]
             }
@@ -104,7 +111,7 @@ pub(super) fn contribute(
         };
         match field {
             Field::Year | Field::Month => types.push(Interval(IntervalPattern::YearMonth, "q")),
-            Field::Day | Field::Hour | Field::Minute | Field::Second => {
+            Field::Day | Field::Hour | Field::Minute | Field::Second | Field::Millisecond => {
                 types.push(Interval(IntervalPattern::DayTime, "q"))
             }
             _ => {}
@@ -125,6 +132,20 @@ pub(super) fn contribute(
                 .collect(),
         )?;
     }
+
+    register(
+        builder,
+        "timezone",
+        [TimeWithTimeZone("p"), zoned.clone()]
+            .into_iter()
+            .map(|ty| {
+                (
+                    Signature::new(vec![ty], TypeSpec::Utf8),
+                    RowKernelFactory::new(ZoneName),
+                )
+            })
+            .collect(),
+    )?;
 
     let mut additions = Vec::new();
     let mut differences = Vec::new();
@@ -433,4 +454,29 @@ text_body!(
     Row,
     (Some(value), Some(pattern)),
     |writer, work| date_pattern::format(value, pattern, work, writer).map_err(pattern_failure)
+);
+
+text_body!(
+    ZoneName,
+    Temporal,
+    Text,
+    None,
+    Some(value),
+    |writer, _work| {
+        use novarocks_scalar_types::{TemporalValue, TimeZoneKey};
+        let name = match value {
+            TemporalValue::TimestampWithTimeZone { zone, .. } => zone.name(),
+            // The fixed offset index uses UTC for zero, but TIME always displays an offset.
+            TemporalValue::TimeWithTimeZone {
+                offset_minutes: 0, ..
+            } => "+00:00",
+            TemporalValue::TimeWithTimeZone { offset_minutes, .. } => {
+                TimeZoneKey::from_offset_minutes(offset_minutes)
+                    .ok_or_else(|| invalid("Invalid TIME offset"))?
+                    .name()
+            }
+            _ => return Err(invalid("Expected a zoned time or timestamp").into()),
+        };
+        writer.append(name).map_err(RowFailure::Call)
+    }
 );

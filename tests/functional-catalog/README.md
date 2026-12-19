@@ -1803,6 +1803,7 @@ Date and time functions, formatting, and boundary arithmetic
 
 **SQL secondary**
 
+- `sql-case:function/function_typeof_temporal`
 - `sql-case:join/temporal_zoned_shuffle`
 
 ### `scan.parallelism`

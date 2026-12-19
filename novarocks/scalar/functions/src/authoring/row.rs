@@ -62,6 +62,12 @@ impl RowWork<'_> {
         self.checkpoints.borrow_mut().advance(units)
     }
 
+    /// Read Java DOUBLE syntax using the same lexical work and conversion as CAST.
+    /// A lexical mismatch is distinct from a failure of the evaluation host.
+    pub fn parse_double(&self, text: &str) -> Result<Option<f64>, KernelFailure> {
+        crate::cast::parse_double_text(text, &mut *self.checkpoints.borrow_mut())
+    }
+
     /// Format a variable-length row diagnostic under the original host.
     /// Limit any borrowed input included in the message to the diagnostic budget.
     pub fn diagnostic(&self, reason: DataFailureReason, message: fmt::Arguments<'_>) -> RowFailure {

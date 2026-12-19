@@ -65,3 +65,67 @@ SELECT date_diff('day', TIMESTAMP '2024-01-01 00:00:00', NULL),
 SELECT to_unixtime(NULL), to_unixtime(CAST(NULL AS TIMESTAMP(0) WITH TIME ZONE)),
        date_format(NULL, '%Y'), date_format(CAST(NULL AS TIMESTAMP(0)), '%Y'),
        date_parse(NULL, '%Y'), date_parse(CAST(NULL AS VARCHAR(1)), '%Y');
+
+-- query 9
+SELECT current_timezone(), timezone(TIME '00:00:00+00:00'), timezone(TIMESTAMP '2021-01-01 00:00:00 UTC'),
+       timezone_hour(TIME '12:00:00-03:30'), timezone_minute(TIME '12:00:00-03:30'),
+       year_of_week(DATE '2021-01-01'), yow(DATE '2021-01-01'),
+       year_of_week(TIMESTAMP '2021-01-04 00:30:00'), yow(TIMESTAMP '2021-01-04 00:30:00');
+
+-- query 10
+SELECT millisecond(TIME '23:59:59.123456789123'), millisecond(TIME '23:59:59.123456789123-00:30'),
+       millisecond(TIMESTAMP '1969-12-31 23:59:59.999999999999'),
+       millisecond(INTERVAL '-1.123' SECOND), to_milliseconds(INTERVAL '-1.123' SECOND),
+       millisecond(INTERVAL '-0.000999999999' SECOND(1,12)),
+       to_milliseconds(INTERVAL '-0.000999999999' SECOND(1,12));
+
+-- query 11
+SELECT typeof(parse_duration('42.8ms')), to_milliseconds(parse_duration('1Dms')),
+       TRY(parse_duration('1Dms ')), to_milliseconds(parse_duration('0.49999999999999994ms')),
+       human_readable_seconds(DOUBLE '0.49999999999999994'), human_readable_seconds(-0.5),
+       human_readable_seconds(3661), human_readable_seconds(1e100);
+
+-- query 12
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.event_times (event_epoch BIGINT, region VARCHAR, elapsed VARCHAR) WITH (format_version = 3);
+INSERT INTO ${case_db}.event_times VALUES
+    (-2208988800, 'Africa/Accra', '42.8ms'),
+    (1704067200, 'America/St_Johns', '1e3ms');
+INSERT INTO ${case_db}.event_times VALUES
+    (1719792000, 'America/St_Johns', '0x1.8p1ms'),
+    (1609716600, 'Asia/Tokyo', '7fortnights');
+
+-- query 13
+-- @statement_stats=processedRows>0,internalNetworkInputBytes>0
+SELECT timezone(t) AS region_name, timezone_hour(t) AS hh, timezone_minute(t) AS mm,
+       year_of_week(t) AS week_year, yow(t) AS alias_year,
+       sum(TRY(to_milliseconds(parse_duration(elapsed)))) AS ms
+FROM (SELECT from_unixtime(event_epoch, region) AS t, elapsed FROM ${case_db}.event_times) v
+GROUP BY 1, 2, 3, 4, 5
+ORDER BY 1, 2;
+
+-- query 14
+SELECT millisecond(local_value), millisecond(zoned_value),
+       IF(false, to_milliseconds(parse_duration('bad')), BIGINT '43'),
+       TRY(parse_duration('9223372036855s')), millisecond(NULL), timezone(NULL), year_of_week(NULL)
+FROM ${case_db}.temporal_typeof_input;
+
+-- query 15
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT parse_duration('7fortnights');
+
+-- query 16
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
+SELECT parse_duration('9223372036855s');
+
+-- query 17
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT parse_duration('99999999999999999999999999d');
+
+-- query 18
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT human_readable_seconds(DOUBLE 'NaN');
+
+-- query 19
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT to_milliseconds(INTERVAL '1' MONTH);

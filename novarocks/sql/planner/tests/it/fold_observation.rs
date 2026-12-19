@@ -420,3 +420,38 @@ fn sql_fold_dependency_original_unconstrained_binding_is_not_selected_result_con
     );
     assert!(receipt.result.is_some());
 }
+
+#[test]
+fn sql_fold_preserves_duration_dependencies_and_leaves_bad_units_for_evaluation() {
+    let probe = Arc::new(FoldProbe::default());
+    let owner = compile_table_free(
+        installed![Temporal, Conversion],
+        "SELECT to_milliseconds(parse_duration('42.8ms')), parse_duration('bad')",
+        session(Default::default(), true),
+        &probe.control(),
+    )
+    .unwrap();
+    let receipts = probe.receipts.lock().unwrap();
+    let parse = "builtin.scalar/parse_duration/v1";
+    let total = "builtin.scalar/to_milliseconds/v1";
+    let millis = receipts.iter().find(|r| r.is_call(total)).unwrap();
+    assert_eq!(millis.result.as_ref().unwrap().try_i64().unwrap(), Some(43));
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.is_call(parse) && r.result.is_some())
+    );
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.is_call(parse) && r.result.is_none())
+    );
+    let retained = expression_sources(&owner)
+        .filter_map(|(_, _, node)| match &node.kind {
+            ExprKind::FunctionCall { function, .. } => Some(function.function_id.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(retained.contains(&parse));
+    assert!(!retained.contains(&total));
+}
