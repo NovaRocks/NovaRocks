@@ -900,6 +900,14 @@ impl Scenario for CurrentGateObservation {
     }
 }
 
+fn validate_fault_profile(launch_profile: LaunchProfile, scenario: &str) -> Result<()> {
+    ensure!(
+        launch_profile == LaunchProfile::FaultScenario,
+        "{scenario} requires --launch-profile fault-scenario"
+    );
+    Ok(())
+}
+
 impl Scenario for BlockingSaturationControl {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("rpc.ingress")
@@ -927,11 +935,7 @@ impl Scenario for BlockingSaturationControl {
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
-        ensure!(
-            launch_profile == LaunchProfile::FaultScenario,
-            "blocking saturation requires --launch-profile fault-scenario"
-        );
-        Ok(())
+        validate_fault_profile(launch_profile, self.name())
     }
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
@@ -1519,7 +1523,7 @@ impl Scenario for DisposalControl {
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
-        BlockingSaturationControl::default().validate_runner_inputs(launch_profile)
+        validate_fault_profile(launch_profile, self.name())
     }
 
     fn test_session_plan(
@@ -1749,7 +1753,7 @@ impl Scenario for RegistryContentionControl {
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
-        BlockingSaturationControl::default().validate_runner_inputs(launch_profile)
+        validate_fault_profile(launch_profile, self.name())
     }
 
     fn test_session_plan(

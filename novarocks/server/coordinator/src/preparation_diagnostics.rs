@@ -2145,7 +2145,7 @@ mod session_owner_tests {
 
     #[test]
     fn runtime_filter_rejection_requires_the_selected_token_and_current_execution() {
-        use super::statement_observation_tests::{execution,original_root_fact};
+        use super::statement_observation_tests::{execution, original_root_fact};
         let fixture = ObserverFixture::with_grant(Arc::new(|_| Ok(())), Some("selected"));
         for token in ["unselected", "selected"] {
             let session = fixture.arm_session(token, "SELECT 1");
