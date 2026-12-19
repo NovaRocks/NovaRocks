@@ -19,6 +19,8 @@ under the License.
 
 # 配置文件和 Session 属性
 
+[逐项设置会话属性与检查实际效果](session-usage.md)
+
 [节点与内部通信](node-keys.md) · [监听、身份、日志](http-keys.md) · [语句和内存](query-keys.md) · [运行时配置](runtime-keys.md) · [Catalog 选项](connector-keys.md) · [存储项](../storage/properties.md)
 
 [按文件和键查部署配置](keys.md) · [设置方法与状态](lookup.md)

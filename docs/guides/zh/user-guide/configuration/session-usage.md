@@ -1,0 +1,433 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 按用途设置、检查和撤销 Session 属性
+
+[全部会话属性](session.md) · [部署选项](keys.md) · [会话与客户端](../sql-statements/metadata.md)
+
+每个属性的公开基准来自默认构建。使用 `SHOW SESSION LIKE '属性名'` 对照本连接的 Value 和 Default，随后逐项设置、运行观察语句、重置并再查。下方 SET 和 RESET 是两个操作，两者之间请执行所需查询。主机参数、会话设置和某个计划能否采用优化分别判断。以 `lake.` 开头的项只作用于这个 Iceberg Catalog。
+
+## 修改前后都查一次
+
+在同一连接使用默认部署做对照。第二个连接在第一条 SET 后单独运行 SHOW，仍应看到本连接自己的值。HTTP 调用方要[处理响应头](../clients/http.md)，否则下一句看不到本次设置。
+
+```sql
+SHOW SESSION LIKE 'enable_dynamic_filtering';
+SET SESSION enable_dynamic_filtering = false;
+SHOW SESSION LIKE 'enable_dynamic_filtering';
+SET SESSION enable_dynamic_filtering = true;
+SET SESSION enable_dynamic_filtering = false;
+RESET SESSION enable_dynamic_filtering;
+SHOW SESSION LIKE 'enable_dynamic_filtering';
+SET SESSION task_concurrency = 4;
+SHOW SESSION LIKE 'task_concurrency';
+RESET SESSION task_concurrency;
+```
+
+动态过滤在默认部署中依次为 true、false、true。RESET 删除整项覆盖，若部署默认是 false，重置后回到 false。`task_concurrency` 为兼容属性。4 能被保存和显示，3 会因不符合 2 的正整数幂要求报 INVALID_SESSION_PROPERTY。执行并行度另查 [novarocks_pipeline_dop](#novarocks_pipeline_dop)。
+
+### 怎样验证动态过滤真正进入计划
+
+在已执行 `USE lake.demo_shop` 的独占 REST Schema 中运行。使用新的 sales 和 t 名字。需要控制写入时先检查[建表权限](../sql-statements/create-table-as.md)。
+
+```sql
+CREATE TABLE sales AS SELECT x AS id, mod(x,3) AS k
+FROM (VALUES sequence(1,8000)) t(a) CROSS JOIN UNNEST(a) u(x);
+CREATE TABLE t AS SELECT * FROM (VALUES (BIGINT '1','a'),(BIGINT '2','b')) z(k,title);
+SET SESSION novarocks_explain_detail = 'VERBOSE';
+SET SESSION enable_dynamic_filtering = true;
+EXPLAIN SELECT count(*) FROM sales s JOIN t r ON s.k=r.k WHERE r.title='a';
+SELECT count(*) FROM sales s JOIN t r ON s.k=r.k WHERE r.title='a';
+SET SESSION enable_dynamic_filtering = false;
+EXPLAIN SELECT count(*) FROM sales s JOIN t r ON s.k=r.k WHERE r.title='a';
+SELECT count(*) FROM sales s JOIN t r ON s.k=r.k WHERE r.title='a';
+RESET SESSION enable_dynamic_filtering;
+RESET SESSION novarocks_explain_detail;
+DROP TABLE t;
+DROP TABLE sales;
+```
+
+本例在 1 FE + 3 BE 上，两次计数都是 2667。打开时 VERBOSE 计划出现 `RUNTIME FILTER GRAPH` 与动态过滤通道，关闭后不再出现。计划、数据和版本会改变是否放置。比较实际扫描量还要查 [Profile](../performance/profile.md)，不能只看过滤通道。
+
+## 系统属性
+
+[enable_dynamic_filtering](lookup.md#enable_dynamic_filtering) 控制动态过滤是否可用，部署来源和重置方法见该条目。以下未声明固定基准的属性，先查 SHOW SESSION 的两列。空白可表示没有设置覆盖，不能当成数值零。
+
+## 语句和诊断
+
+### `max_recursion_depth`
+
+<!-- doc:session 系统 -->
+
+`integer`，正整数。公开基准为 `10`，来源为部署 `max-recursion-depth。限制递归展开深度。用同一递归查询比较可达层数，先检查停止条件。
+
+`SET SESSION max_recursion_depth = 6` · `RESET SESSION max_recursion_depth`
+
+### `query_max_run_time`
+
+<!-- doc:session 系统 -->
+
+`varchar`，非负时长文本。公开基准为 `100.00d`，来源为部署 `query.max-run-time。限制整条语句从排队到结束的总时间。0s 可以设置，但不会为下一句留下正常执行时间。
+
+`SET SESSION query_max_run_time = '10m'` · `RESET SESSION query_max_run_time`
+
+### `novarocks_explain_detail`
+
+<!-- doc:session 系统 -->
+
+`varchar`，NORMAL、VERBOSE、COSTS、CONTRACT、LOGICAL、LOGICAL_VERBOSE、LOGICAL_COSTS。公开基准为 `NORMAL`，来源为内置。控制 EXPLAIN 的详细程度，分别用于默认、详细、估价、契约或相应逻辑计划展示。保留同一 SQL 的两次输出比较。
+
+`SET SESSION novarocks_explain_detail = 'VERBOSE'` · `RESET SESSION novarocks_explain_detail`
+
+### `novarocks_sql_mode`
+
+<!-- doc:session 系统 -->
+
+`varchar`，逗号分隔的模式名或十进制位值。公开基准为 `32`，来源为内置。当前处理 ONLY_FULL_GROUP_BY 和 ERROR_IF_OVERFLOW。32 对应前者。再次赋值会整体替换，能保存其他文本不代表开启其他语义。核对分组表达式和定点溢出处理。
+
+`SET SESSION novarocks_sql_mode = 'ONLY_FULL_GROUP_BY'` · `RESET SESSION novarocks_sql_mode`
+
+### `novarocks_pipeline_dop`
+
+<!-- doc:session 系统 -->
+
+`integer`，整数，非正数选择自动并行度。没有固定公开值，来源为内置。影响流水线并行度。检查实际 driver 数及分片数，仅调高上限不保证每段都增加线程。
+
+`SET SESSION novarocks_pipeline_dop = 2` · `RESET SESSION novarocks_pipeline_dop`
+
+## 连接顺序与代价
+
+### `novarocks_cbo_broadcast_backend_count`
+
+<!-- doc:session 系统 -->
+
+`double`，双精度数，估算节点数。没有固定公开值，来源为内置。省略覆盖时使用规划时的集群拓扑。对照广播计划时使用真实正节点数，修改估算不会增减执行节点。
+
+`SET SESSION novarocks_cbo_broadcast_backend_count = 3e0` · `RESET SESSION novarocks_cbo_broadcast_backend_count`
+
+### `novarocks_cbo_broadcast_node_mem_budget_bytes`
+
+<!-- doc:session 系统 -->
+
+`double`，双精度数，字节。没有固定公开值，来源为内置。省略时采用本次资源信息。用合理正值比较广播选择，不能据此改变实际节点内存限制。
+
+`SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 67108864e0` · `RESET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes`
+
+### `novarocks_cbo_enable_dp_join_reorder`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `true`，来源为内置。允许动态规划搜索连接顺序。关闭后其他搜索方式仍可能更改顺序，按同一批关系对照连接树。
+
+`SET SESSION novarocks_cbo_enable_dp_join_reorder = false` · `RESET SESSION novarocks_cbo_enable_dp_join_reorder`
+
+### `novarocks_cbo_enable_greedy_join_reorder`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `true`，来源为内置。允许贪心搜索。结合搜索规模阈值检查多表计划与规划时间。
+
+`SET SESSION novarocks_cbo_enable_greedy_join_reorder = false` · `RESET SESSION novarocks_cbo_enable_greedy_join_reorder`
+
+### `novarocks_cbo_max_reorder_node`
+
+<!-- doc:session 系统 -->
+
+`bigint`，平台可表示的非负计数。公开基准为 `50`，来源为内置。限定考虑重排的连接规模。对照基表次序与物理连接树，单个二表查询通常不足以判断搜索范围。
+
+`SET SESSION novarocks_cbo_max_reorder_node = 20` · `RESET SESSION novarocks_cbo_max_reorder_node`
+
+### `novarocks_cbo_max_reorder_node_use_dp`
+
+<!-- doc:session 系统 -->
+
+`bigint`，平台可表示的非负计数。公开基准为 `10`，来源为内置。动态规划搜索的连接规模上限。还要检查总上限和动态规划开关。
+
+`SET SESSION novarocks_cbo_max_reorder_node_use_dp = 8` · `RESET SESSION novarocks_cbo_max_reorder_node_use_dp`
+
+### `novarocks_cbo_max_reorder_node_use_exhaustive`
+
+<!-- doc:session 系统 -->
+
+`bigint`，平台可表示的非负计数。公开基准为 `4`，来源为内置。穷举搜索的连接规模上限，过大可能显著增加规划开销。比较同一 SQL 的规划耗时。
+
+`SET SESSION novarocks_cbo_max_reorder_node_use_exhaustive = 3` · `RESET SESSION novarocks_cbo_max_reorder_node_use_exhaustive`
+
+### `novarocks_cbo_max_reorder_node_use_greedy`
+
+<!-- doc:session 系统 -->
+
+`bigint`，平台可表示的非负计数。公开基准为 `16`，来源为内置。贪心重排的连接规模上限。配合贪心开关和总上限，查看多表查询的实际树形。
+
+`SET SESSION novarocks_cbo_max_reorder_node_use_greedy = 12` · `RESET SESSION novarocks_cbo_max_reorder_node_use_greedy`
+
+### `novarocks_disable_optimizer_rules`
+
+<!-- doc:session 系统 -->
+
+`varchar`，逗号分隔的规则名，空字符串不禁用。公开基准为 `空字符串`，来源为内置。逐条排除规则以定位计划变化。名称能写入不证明规则实际存在或命中。先留原计划并在实验后立即重置。
+
+`SET SESSION novarocks_disable_optimizer_rules = 'FoldConstant'` · `RESET SESSION novarocks_disable_optimizer_rules`
+
+## 改写和谓词
+
+### `novarocks_enable_cbo_table_prune`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `false`，来源为内置。控制基于代价的表裁剪。只有能证明结果等价的候选才可能省掉输入，检查扫描表和最终行。
+
+`SET SESSION novarocks_enable_cbo_table_prune = true` · `RESET SESSION novarocks_enable_cbo_table_prune`
+
+### `novarocks_enable_common_subexpr_reuse`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `true`，来源为内置。允许复用公共子表达式。用包含重复计算的查询检查投影表达式及实际计算开销。
+
+`SET SESSION novarocks_enable_common_subexpr_reuse = false` · `RESET SESSION novarocks_enable_common_subexpr_reuse`
+
+### `novarocks_enable_connector_static_predicate_pushdown`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `true`，来源为内置。允许向 Connector 提供静态谓词。核对计划里的扫描约束和剩余过滤，部分下推仍需要行级复核。
+
+`SET SESSION novarocks_enable_connector_static_predicate_pushdown = false` · `RESET SESSION novarocks_enable_connector_static_predicate_pushdown`
+
+### `novarocks_enable_eliminate_agg`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `false`，来源为内置。允许消除可证明冗余的聚合。对比聚合节点和重复行结果，不能据此跳过任意 GROUP BY。
+
+`SET SESSION novarocks_enable_eliminate_agg = true` · `RESET SESSION novarocks_enable_eliminate_agg`
+
+### `novarocks_enable_global_runtime_filter_cross_exchange`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `true`，来源为内置。允许在交换两端放置全局运行时过滤。需先启用动态过滤，检查构建端与探测端的通道。
+
+`SET SESSION novarocks_enable_global_runtime_filter_cross_exchange = false` · `RESET SESSION novarocks_enable_global_runtime_filter_cross_exchange`
+
+### `novarocks_enable_materialized_view_rewrite`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `true`，来源为内置。允许透明物化视图改写。检查基表查询的实际计划与源数据状态，不会替代刷新命令。
+
+`SET SESSION novarocks_enable_materialized_view_rewrite = false` · `RESET SESSION novarocks_enable_materialized_view_rewrite`
+
+### `novarocks_enable_query_rewrite_table_prune`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `false`，来源为内置。在查询改写阶段考虑裁剪不需要的表。用相同的投影和关联条件比较输入关系。
+
+`SET SESSION novarocks_enable_query_rewrite_table_prune = true` · `RESET SESSION novarocks_enable_query_rewrite_table_prune`
+
+### `novarocks_enable_table_prune_on_update`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `false`，来源为内置。针对 UPDATE 规划中的表裁剪。先在独占 V3 表上比较计划与更新前后行集。
+
+`SET SESSION novarocks_enable_table_prune_on_update = true` · `RESET SESSION novarocks_enable_table_prune_on_update`
+
+### `novarocks_enable_ukfk_opt`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `false`，来源为内置。允许利用唯一键和外键相关事实做优化。需有可用约束，不能靠开关声明数据唯一。
+
+`SET SESSION novarocks_enable_ukfk_opt = true` · `RESET SESSION novarocks_enable_ukfk_opt`
+
+## 过滤预算与文件缓存
+
+### `novarocks_global_runtime_filter_build_max_size`
+
+<!-- doc:session 系统 -->
+
+`bigint`，非负字节数。公开基准为 `67108864`，来源为内置。过滤器构建输入的最大规模条件。结合估算量和实际计划检查，另查最小规模。
+
+`SET SESSION novarocks_global_runtime_filter_build_max_size = 33554432` · `RESET SESSION novarocks_global_runtime_filter_build_max_size`
+
+### `novarocks_global_runtime_filter_build_min_size`
+
+<!-- doc:session 系统 -->
+
+`bigint`，非负字节数。公开基准为 `131072`，来源为内置。过滤器构建输入的最小规模条件。与上限共同决定候选是否合适。
+
+`SET SESSION novarocks_global_runtime_filter_build_min_size = 65536` · `RESET SESSION novarocks_global_runtime_filter_build_min_size`
+
+### `novarocks_global_runtime_filter_probe_min_selectivity`
+
+<!-- doc:session 系统 -->
+
+`double`，双精度数。公开基准为 `0.5`，来源为内置。探测端的最小选择性条件。实际比较应按比例解释，SET 接受超出 0 到 1 的数值也不证明这种估算有意义。
+
+`SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.4e0` · `RESET SESSION novarocks_global_runtime_filter_probe_min_selectivity`
+
+### `novarocks_global_runtime_filter_probe_min_size`
+
+<!-- doc:session 系统 -->
+
+`bigint`，非负字节数。公开基准为 `102400`，来源为内置。探测端最小规模条件。核对探测侧大小、过滤通道和实际读取。
+
+`SET SESSION novarocks_global_runtime_filter_probe_min_size = 51200` · `RESET SESSION novarocks_global_runtime_filter_probe_min_size`
+
+### `novarocks_global_runtime_filter_wait_timeout`
+
+<!-- doc:session 系统 -->
+
+`integer`，非负毫秒数。没有固定公开值，来源为内置。全局运行时过滤器等待时间。未覆盖时由执行设置决定，检查等待与扫描启动的关系。
+
+`SET SESSION novarocks_global_runtime_filter_wait_timeout = 500` · `RESET SESSION novarocks_global_runtime_filter_wait_timeout`
+
+### `novarocks_runtime_filter_scan_wait_time`
+
+<!-- doc:session 系统 -->
+
+`bigint`，非负毫秒数。没有固定公开值，来源为内置。扫描侧等待运行时过滤器的时间，另核对 worker 部署覆盖。观察延迟与减少的扫描量。
+
+`SET SESSION novarocks_runtime_filter_scan_wait_time = 100` · `RESET SESSION novarocks_runtime_filter_scan_wait_time`
+
+### `novarocks_enable_populate_datacache`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `true`，来源为内置。允许为本次扫描填充 BE 文件缓存。关闭写入仍可能命中已有缓存，检查写入量和已有命中。
+
+`SET SESSION novarocks_enable_populate_datacache = false` · `RESET SESSION novarocks_enable_populate_datacache`
+
+### `novarocks_enable_scan_datacache`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `true`，来源为内置。允许读取已有文件缓存。需要 BE 配置正容量，用同一快照的重复读取比较命中量。
+
+`SET SESSION novarocks_enable_scan_datacache = false` · `RESET SESSION novarocks_enable_scan_datacache`
+
+## Iceberg 目录属性
+
+### `expire_snapshots_min_retention`
+
+<!-- doc:session Iceberg -->
+
+`varchar`，非负时长文本。公开基准为 `7.00d`，来源为部署 `iceberg.expire-snapshots.min-retention。到期快照清理的最低保留期。谨慎提高下限后验证更短的过程参数被拒绝。过程省略参数仍有自己的缺省值。
+
+`SET SESSION lake.expire_snapshots_min_retention = '14d'` · `RESET SESSION lake.expire_snapshots_min_retention`
+
+### `remove_orphan_files_min_retention`
+
+<!-- doc:session Iceberg -->
+
+`varchar`，非负时长文本。公开基准为 `7.00d`，来源为部署 `iceberg.remove-orphan-files.min-retention。孤儿文件清理的最低保留期。不要为了通过检查降低保留期，先核对长写入与共享路径。
+
+`SET SESSION lake.remove_orphan_files_min_retention = '14d'` · `RESET SESSION lake.remove_orphan_files_min_retention`
+
+### `incremental_refresh_enabled`
+
+<!-- doc:session Iceberg -->
+
+`boolean`，true 或 false。公开基准为 `true`，来源为部署 `iceberg.incremental-refresh-enabled。决定刷新时是否允许考虑增量方式。关闭后在同一连接执行 REFRESH 并核对刷新前后行集。打开时能否增量还取决于定义、快照和既有状态。
+
+`SET SESSION lake.incremental_refresh_enabled = false` · `RESET SESSION lake.incremental_refresh_enabled`
+
+### `max_partitions_per_writer`
+
+<!-- doc:session Iceberg -->
+
+`integer`，正整数，不能超过当前目录允许的最大值。公开基准为 `100`，来源为部署 `iceberg.max-partitions-per-writer。限制每个写入器打开的分区数。默认目录允许 1 到 100。跨分区写入遇限时先核对分区基数。
+
+`SET SESSION lake.max_partitions_per_writer = 64` · `RESET SESSION lake.max_partitions_per_writer`
+
+### `parquet_max_read_block_row_count`
+
+<!-- doc:session Iceberg -->
+
+`integer`，128 至 65536 行。公开基准为 `8192`，来源为部署 `parquet.max-read-block-row-count。控制 Parquet 单次读取块的行数。对宽表同时观察读取大小和内存。
+
+`SET SESSION lake.parquet_max_read_block_row_count = 4096` · `RESET SESSION lake.parquet_max_read_block_row_count`
+
+### `parquet_max_read_block_size`
+
+<!-- doc:session Iceberg -->
+
+`varchar`，非负数据量文本。公开基准为 `16MB`，来源为部署 `parquet.max-read-block-size。指定 Parquet 读取块大小。0B 能被记录，正常读数据使用正大小，配合行数限制观察。
+
+`SET SESSION lake.parquet_max_read_block_size = '8MB'` · `RESET SESSION lake.parquet_max_read_block_size`
+
+### `parquet_use_column_index`
+
+<!-- doc:session Iceberg -->
+
+`boolean`，true 或 false。没有固定公开值，来源为执行节点 `parquet.use-column-index。默认由执行节点配置决定。即使 SHOW SESSION 的 Default 为空也不能推定关闭。检查文件有无列索引和可利用的谓词。
+
+`SET SESSION lake.parquet_use_column_index = false` · `RESET SESSION lake.parquet_use_column_index`
+
+## 受限取值
+
+### `resource_overcommit`
+
+<!-- doc:session 系统 -->
+
+`boolean`，只允许 false。公开基准为 `false`，来源为内置。true 返回 NOT_SUPPORTED，不能靠此项要求资源超额分配。改查部署中的查询和节点内存上限。
+
+`SET SESSION resource_overcommit = false` · `RESET SESSION resource_overcommit`
+
+### `spooling_enabled`
+
+<!-- doc:session 系统 -->
+
+`boolean`，只允许 false。公开基准为 `false`，来源为内置。true 返回 NOT_SUPPORTED。客户端继续按 Trino 结果页的 nextUri 消费。
+
+`SET SESSION spooling_enabled = false` · `RESET SESSION spooling_enabled`
+
+### `query_partition_filter_required`
+
+<!-- doc:session Iceberg -->
+
+`boolean`，只允许 false。公开基准为 `false`，来源为内置。true 返回 NOT_SUPPORTED。需在查询中显式给出分区谓词，不能靠此项强制所有查询过滤。
+
+`SET SESSION lake.query_partition_filter_required = false` · `RESET SESSION lake.query_partition_filter_required`
+
+### `query_partition_filter_required_schemas`
+
+<!-- doc:session Iceberg -->
+
+`array(varchar)`，只允许空数组。公开基准为 `[]`，来源为内置。非空范围返回 NOT_SUPPORTED。设置为空不会对任何 Schema 强制分区条件。
+
+`SET SESSION lake.query_partition_filter_required_schemas = ARRAY[]` · `RESET SESSION lake.query_partition_filter_required_schemas`
+
+## 同一个用户的不同连接
+
+```sql
+SHOW SESSION LIKE 'lake.incremental_refresh_enabled';
+SET SESSION lake.incremental_refresh_enabled = false;
+SHOW SESSION LIKE 'lake.incremental_refresh_enabled';
+SELECT count(*) FROM system.runtime.nodes;
+RESET SESSION lake.incremental_refresh_enabled;
+SHOW SESSION LIKE 'lake.incremental_refresh_enabled';
+```
+
+前提是当前连接可见 lake。另开一个连接检查第一项 SHOW，部署默认 true 时，原连接的临时 false 不会传给新连接。节点查询只确认这期间能正常发 SQL。需要判断刷新是否发生时按[物化视图](../connectors/iceberg/materialized-views.md)准备数据，执行 REFRESH 并核对行数和结果。
+
+[完整索引](session.md)保留所有公开的无执行效果与不支持项。前者仍会校验输入，例如 task_concurrency。后者不能用于开启功能，例如 `SET SESSION spill_enabled=true` 会报 NOT_SUPPORTED。迁移时先删去不适用的覆盖，查当前版本明确有效的属性。

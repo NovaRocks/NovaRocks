@@ -20,7 +20,7 @@ import { execFileSync } from 'node:child_process';
 import { posix as path } from 'node:path';
 import { files, keys, render, sections } from './reference.js';
 
-const required = new Set(['function','config']);
+const required = new Set(['function','config','session']);
 const [mode = 'check', source] = process.argv.slice(2);
 if (!['write', 'check', 'report'].includes(mode)) throw Error('Expected check, write or report');
 process.chdir(execFileSync('git', ['rev-parse', '--show-toplevel'], {encoding: 'utf8'}).trim());

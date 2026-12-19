@@ -281,7 +281,7 @@ remove_orphan_files 的最小保留期。与快照过期分别约束，检查未
 
 Parquet 读取块的行数设置。配合块大小核对宽行、峰值内存与读请求。
 
-`catalog/*.properties` · FE · 正整数，行 · 默认值为 `8192`。示例为 `parquet.max-read-block-row-count=8192`。
+`catalog/*.properties` · FE · 128 至 65536 行 · 默认值为 `8192`。示例为 `parquet.max-read-block-row-count=8192`。
 
 ### `parquet.max-read-block-size`
 
@@ -289,7 +289,7 @@ Parquet 读取块的行数设置。配合块大小核对宽行、峰值内存与
 
 Parquet 读取块大小设置。与分区、文件和网络请求大小分别观察。
 
-`catalog/*.properties` · FE · 正数据量 · 默认值为 `16MB`。示例为 `parquet.max-read-block-size=16MB`。
+`catalog/*.properties` · FE · 非负数据量，读取时宜用正值 · 默认值为 `16MB`。示例为 `parquet.max-read-block-size=16MB`。
 
 ### `parquet.use-column-index`
 
