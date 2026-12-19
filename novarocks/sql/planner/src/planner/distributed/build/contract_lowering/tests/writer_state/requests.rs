@@ -59,6 +59,12 @@ fn observe(
                             fragment, node, site, call, &mut work,
                         )
                         .map_err(|e| format!("{e:?}"))?;
+                    let request = entry.captured().request();
+                    assert_eq!(request.logical_argument_count, 1);
+                    assert!(matches!(
+                        request.arguments,
+                        [novarocks_functions::FunctionArgument::Value { .. }]
+                    ));
                     // Request validity and state lineage are independent observations.
                     if let Err(error) = author_physical_writer_request_observed(&entry, &mut work) {
                         if let PhysicalWriterRequestError::Control(cause) = &error {

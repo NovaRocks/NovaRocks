@@ -213,10 +213,10 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
                     argument_types: vec![],
                 });
             }
-            if arg_types.len() > novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
-                return Err(novarocks_scalar_types::CompileControlError::ResourceExhausted.into());
-            }
-            let mut arguments = Vec::with_capacity(arg_types.len());
+            let mut arguments = Vec::new();
+            arguments
+                .try_reserve_exact(arg_types.len())
+                .map_err(|_| novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
             for data_type in arg_types {
                 work.step()?;
                 arguments.push(FunctionArgument::Value {
@@ -769,11 +769,11 @@ pub(crate) fn extend_aggregate_arguments<'a>(
     )?;
     let result = (|| {
         for argument in sources {
-            if arguments.len() >= novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
-                return Err(novarocks_scalar_types::CompileControlError::ResourceExhausted.into());
-            }
             work.step()?;
             work.flush()?;
+            arguments
+                .try_reserve(1)
+                .map_err(|_| novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
             arguments.push(crate::analysis::function_argument(
                 argument,
                 constant_policy,

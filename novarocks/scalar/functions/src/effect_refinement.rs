@@ -26,8 +26,6 @@ use novarocks_scalar_types::{
 };
 use std::{collections::BTreeSet, error::Error, fmt};
 
-pub use novarocks_scalar_types::MAX_CALL_EFFECT_ARGUMENTS;
-
 /// Actual runtime demand is separate from the immutable selected signature.
 /// A merge reads one state occurrence; it never re-evaluates logical inputs.
 #[derive(Clone, Copy, Debug)]

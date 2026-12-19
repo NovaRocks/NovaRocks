@@ -152,9 +152,6 @@ pub struct JsonPathControl {
     error_default: bool,
 }
 
-/// The existing maximum for original call/effect argument positions.
-pub const MAX_CALL_EFFECT_ARGUMENTS: usize = 4096;
-
 impl JsonPathControl {
     pub fn try_new(
         inputs: u32,

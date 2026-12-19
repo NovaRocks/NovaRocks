@@ -23,8 +23,8 @@ use novarocks_functions::{
     AggregateKernelPhase, AggregateOrderKey, AggregatePreparationOptions,
     AggregateWindowPreparationOptions, ConstantValidation, FunctionArgument,
     FunctionBindingRequest, FunctionBindingSelection, FunctionResultType,
-    FunctionSpecializationFailure, KernelFailure, MAX_CALL_EFFECT_ARGUMENTS, PureCallPreparation,
-    ScopedRelationalEffects, WindowCallOptions,
+    FunctionSpecializationFailure, KernelFailure, PureCallPreparation, ScopedRelationalEffects,
+    WindowCallOptions,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionKind,
@@ -55,7 +55,7 @@ pub(crate) enum PhysicalWindowRequestError {
     InvalidSource(&'static str),
     MissingArgument(RootOrdinal),
     NonconstantFrameOffset(ConstantReference),
-    TooManyArguments,
+    ChannelCountOverflow,
 }
 impl From<CompileControlError> for PhysicalWindowRequestError {
     fn from(error: CompileControlError) -> Self {
@@ -190,9 +190,7 @@ pub(crate) fn author_physical_window_request_observed<'a>(
     } = source;
     let count = args.len().checked_add(function_order_by.len());
     work.step()?;
-    let count = count
-        .filter(|&count| count <= MAX_CALL_EFFECT_ARGUMENTS)
-        .ok_or(PhysicalWindowRequestError::TooManyArguments)?;
+    let count = count.ok_or(PhysicalWindowRequestError::ChannelCountOverflow)?;
     let exact_count = count == function.argument_types.len();
     work.step()?;
     if !exact_count {
@@ -294,9 +292,7 @@ fn author_window_request_from_canonical_observed<'source>(
     } = source;
     let count = args.len().checked_add(function_order_by.len());
     work.step()?;
-    let count = count
-        .filter(|&count| count <= MAX_CALL_EFFECT_ARGUMENTS)
-        .ok_or(PhysicalWindowRequestError::TooManyArguments)?;
+    let count = count.ok_or(PhysicalWindowRequestError::ChannelCountOverflow)?;
     let request = canonical.request();
     let selected = canonical.selected();
     let complete_count = request.logical_argument_count == args.len()

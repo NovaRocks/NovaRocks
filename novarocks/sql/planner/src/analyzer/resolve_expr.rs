@@ -5586,10 +5586,11 @@ mod tests {
         };
         for (name, value, suffix) in [
             ("concat", "'x'", ""),
+            ("concat_ws", "'x'", ""),
             ("many_agg", "1", ""),
             ("many_win", "1", " OVER ()"),
         ] {
-            let catalog: &dyn SqlFunctionCatalog = if name == "concat" {
+            let catalog: &dyn SqlFunctionCatalog = if matches!(name, "concat" | "concat_ws") {
                 sql_catalog![Text, Collection, Window, Aggregate]
             } else {
                 &Variadic
@@ -5616,6 +5617,13 @@ mod tests {
                 assert_eq!(error.kind(), UnknownColumn, "{name}: {error}");
             }
         }
+        let greatest = format!("SELECT greatest({}9)", "1,".repeat(4096));
+        let error = analyze_call(&greatest, sql_catalog![Value]).unwrap_err();
+        assert_eq!(error.kind(), TooManyArguments);
+        assert_eq!(
+            error.span(),
+            Some(novarocks_sql_parser::Span::new(7, greatest.len()))
+        );
         let args = vec!["1"; 127].join(",");
         analyze_call(
             &format!("SELECT many_agg({args} ORDER BY 1) FILTER (WHERE TRUE)"),
