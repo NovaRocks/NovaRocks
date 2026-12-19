@@ -37,9 +37,25 @@ pub struct PrimaryHttpConfig {
     pub max_idle: Duration,
 }
 
+impl PrimaryHttpConfig {
+    pub async fn initialize_authentication(
+        &self,
+        stop: &crate::role_stop::RoleStop,
+    ) -> Result<bool, String> {
+        tokio::select! {
+            biased;
+            _ = stop.wait() => Ok(false),
+            result = self.authentication.initialize() => result.map(|()| true),
+        }
+    }
+}
+
 pub struct PrimaryHttpServers {
     listeners: Vec<(&'static str, MetricsHttpServer)>,
     security: Arc<RoleAuthentication>,
+    refresh: tokio::task::JoinSet<Result<(), String>>,
+    stop: tokio_util::sync::CancellationToken,
+    closed: bool,
 }
 
 impl PrimaryHttpServers {
@@ -60,6 +76,9 @@ impl PrimaryHttpServers {
             .start_observed(threads.get(), config.observation.clone())?;
         let mut servers = Self {
             listeners: vec![],
+            refresh: tokio::task::JoinSet::new(),
+            stop: tokio_util::sync::CancellationToken::new(),
+            closed: false,
             security,
         };
         for (scheme, port, tls) in [
@@ -86,6 +105,71 @@ impl PrimaryHttpServers {
         Ok(servers)
     }
 
+    // Design: ADR-0354 (docs/adr/ADR-0354-own-directory-logins-and-verification-keys-per-role.md)
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The role joins this refresh before closing the primary listeners."
+    )]
+    pub fn start_refresh(
+        &mut self,
+        #[cfg(novarocks_dev_controls)] scope: Option<novarocks_dev_controls::scope::SessionScope>,
+    ) {
+        if self.security.next_refresh().is_none() {
+            return;
+        }
+        assert!(self.refresh.is_empty(), "one refresh task per role");
+        let security = self.security.clone();
+        let stop = self.stop.clone();
+        self.refresh.spawn(async move {
+            let rounds = async {
+                #[cfg(novarocks_dev_controls)]
+                let mut wakeups = Box::pin(crate::role_test_control::jwks_wakeups(scope));
+                while let Some(deadline) = security.next_refresh() {
+                    #[cfg(novarocks_dev_controls)]
+                    let triggered = tokio::select! {
+                        _ = tokio::time::sleep_until(deadline) => false,
+                        result = futures::StreamExt::next(&mut wakeups) => {
+                            result.expect("JWKS control remains pending after the last grant")?;
+                            true
+                        },
+                    };
+                    #[cfg(not(novarocks_dev_controls))]
+                    tokio::time::sleep_until(deadline).await;
+                    let _status = security.refresh_keys().await;
+                    #[cfg(novarocks_dev_controls)]
+                    if triggered {
+                        println!(
+                            "{} pid={} attempt={} published={} last_success={}",
+                            novarocks_observation_markers::ROLE_JWKS_REFRESHED,
+                            std::process::id(),
+                            _status.attempt,
+                            _status.failure.is_none(),
+                            _status
+                                .last_success
+                                .and_then(|s| s.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map_or_else(|| "unknown".to_owned(), |d| d.as_nanos().to_string())
+                        );
+                    }
+                }
+                Err("Remote verification key schedule ended unexpectedly".into())
+            };
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => Ok(()),
+                result = rounds => result,
+            }
+        });
+    }
+
+    pub async fn stop_refresh(&mut self) -> Result<(), String> {
+        self.stop.cancel();
+        self.security.stop();
+        if let Some(result) = self.refresh.join_next().await {
+            result.map_err(|e| format!("Join JWKS refresh: {e}"))??;
+        }
+        Ok(())
+    }
+
     pub fn advertised(&self, internal_https: bool) -> (&'static str, u16) {
         let (scheme, server) = self
             .listeners
@@ -104,6 +188,10 @@ impl PrimaryHttpServers {
     }
 
     pub fn poll_failure(&mut self) -> Result<Option<String>, String> {
+        if let Some(exit) = self.refresh.try_join_next() {
+            exit.map_err(|e| format!("JWKS refresh failed: {e}"))??;
+            return Ok(Some("JWKS refresh exited before role shutdown".into()));
+        }
         for (scheme, server) in &mut self.listeners {
             if let Some(error) = server.poll_failure()? {
                 return Ok(Some(format!("{scheme} listener: {error}")));
@@ -119,6 +207,12 @@ impl PrimaryHttpServers {
     }
 
     fn close(&mut self) -> Result<(), String> {
+        if self.closed {
+            return Ok(());
+        }
+        self.closed = true;
+        self.stop.cancel();
+        self.security.stop();
         for (_, server) in &self.listeners {
             server.close();
         }
@@ -144,9 +238,7 @@ impl PrimaryHttpServers {
 
 impl Drop for PrimaryHttpServers {
     fn drop(&mut self) {
-        if !self.listeners.is_empty() {
-            let _ = self.close();
-        }
+        let _ = self.close();
     }
 }
 

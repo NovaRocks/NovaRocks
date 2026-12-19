@@ -329,3 +329,230 @@ async fn insecure_mapping_preserves_original_header_and_rejects_unsupported_patt
         assert!(PreparedAuthentication::prepare(cfg.clone()).is_err());
     }
 }
+
+fn jwt_config(path: &std::path::Path) -> (JwtConfig, HeaderMap) {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as url;
+    use ring::hmac;
+    let bytes = [31; 32];
+    write(path, STANDARD.encode(bytes)).unwrap();
+    let data = format!(
+        "{}.{}",
+        url.encode(br#"{"alg":"HS256"}"#),
+        url.encode(br#"{"sub":"alice@corp"}"#)
+    );
+    let signature = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, &bytes), data.as_bytes());
+    let mut bearer = HeaderMap::new();
+    bearer.insert(
+        "authorization",
+        format!("Bearer {data}.{}", url.encode(signature))
+            .parse()
+            .unwrap(),
+    );
+    (
+        JwtConfig {
+            key: JwtKeySource::Static(path.into()),
+            mapping: Mapping::Pattern("(.*)@corp".into()),
+            required_issuer: None,
+            required_audience: None,
+            principal_field: "sub".into(),
+        },
+        bearer,
+    )
+}
+
+#[tokio::test]
+async fn jwt_is_independently_mapped_and_never_rewrites_the_password_echo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (jwt, mut bearer) = jwt_config(&dir.path().join("key"));
+    let mut cfg = config();
+    cfg.jwt = Some(jwt);
+    cfg.https_methods = vec![Method::Jwt, Method::Insecure];
+    cfg.password_mapping = Mapping::Pattern("(.*)@other".into());
+    let role = PreparedAuthentication::prepare(cfg.clone())
+        .unwrap()
+        .start(0)
+        .unwrap();
+    let id = role.authenticate(&bearer, true, Statement).await.unwrap();
+    assert_eq!(
+        (id.principal.as_str(), id.user.as_str(), id.method),
+        ("alice@corp", "alice", Method::Jwt)
+    );
+    bearer.insert("x-trino-user", "alice@corp".parse().unwrap());
+    assert_eq!(
+        role.authenticate(&bearer, true, Statement).await,
+        Err(Error::PermissionDenied)
+    );
+    bearer.insert("x-trino-user", "alice".parse().unwrap());
+    assert_eq!(
+        role.authenticate(&bearer, true, Statement)
+            .await
+            .unwrap()
+            .method,
+        Method::Jwt
+    );
+    assert_eq!(
+        role.authenticate(&bearer, false, Statement)
+            .await
+            .unwrap()
+            .method,
+        Method::Insecure
+    );
+    role.shutdown().await;
+    cfg.https_methods.reverse();
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .start(0)
+        .unwrap();
+    assert_eq!(
+        role.authenticate(&bearer, true, Statement)
+            .await
+            .unwrap()
+            .method,
+        Method::Insecure
+    );
+    role.shutdown().await;
+}
+
+fn directory(address: std::net::SocketAddr) -> LdapConfig {
+    LdapConfig {
+        url: format!("ldap://{address}").parse().unwrap(),
+        allow_insecure: true,
+        ignore_referrals: true,
+        bind: LdapBind::Direct {
+            patterns: vec!["uid=${USER}".into()],
+            group: None,
+        },
+        connect_timeout: Duration::from_secs(2),
+        read_timeout: Duration::from_secs(2),
+        cache_ttl: Duration::from_secs(60),
+        tls: None,
+    }
+}
+
+// A single short-form BindResponse with the same message ID as the request.
+async fn bind_once(listener: &tokio::net::TcpListener, code: u8) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut header = [0; 2];
+    socket.read_exact(&mut header).await.unwrap();
+    assert_eq!(header[0], 0x30);
+    let mut data = vec![0; header[1] as usize];
+    socket.read_exact(&mut data).await.unwrap();
+    assert_eq!(&data[..2], &[2, 1]);
+    assert_eq!(data[3], 0x60);
+    socket
+        .write_all(&[0x30, 12, 2, 1, data[2], 0x61, 7, 10, 1, code, 4, 0, 4, 0])
+        .await
+        .unwrap();
+    let _ = socket.read(&mut header).await;
+}
+
+#[tokio::test]
+async fn only_explicit_service_account_rejection_advances_to_the_password_file() {
+    use novarocks_http_access::Challenges::*;
+    let dir = tempfile::tempdir().unwrap();
+    let (jwt, bearer) = jwt_config(&dir.path().join("key"));
+    let path = dir.path().join("passwords");
+    write(&path, format!("alice:{PBKDF}\n")).unwrap();
+    for (methods, all, attempted) in [
+        (
+            vec![Method::Jwt, Method::Password],
+            BearerThenBasic,
+            BearerThenBasic,
+        ),
+        (vec![Method::Password, Method::Jwt], BasicThenBearer, Basic),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut ldap = directory(listener.local_addr().unwrap());
+        ldap.bind = LdapBind::Service {
+            dn: "uid=service".into(),
+            password: novarocks_secret::SecretValue::new("wrong"),
+            search: LdapSearch {
+                base: "dc=test".into(),
+                filter: "(uid=${USER})".into(),
+            },
+        };
+        let mut cfg = config();
+        cfg.jwt = Some(jwt.clone());
+        cfg.https_methods = methods;
+        cfg.passwords = vec![
+            PasswordConfig::Ldap(Box::new(ldap)),
+            PasswordFile {
+                path: path.clone(),
+                refresh: Duration::from_secs(30),
+                cache_size: 1,
+            }
+            .into(),
+        ];
+        let prepared = PreparedAuthentication::prepare(cfg).unwrap();
+        assert!(prepared.start(0).is_err());
+        let role = prepared.start(1).unwrap();
+        for headers in [HeaderMap::new(), basic(b"unknown")] {
+            assert_eq!(
+                role.authenticate(&headers, true, Statement).await,
+                Err(Error::Unauthorized(all))
+            );
+        }
+        assert_eq!(
+            role.authenticate(&bearer, true, Statement)
+                .await
+                .unwrap()
+                .method,
+            Method::Jwt
+        );
+        let login = basic(b"alice:password");
+        let ((), id) = tokio::join!(
+            bind_once(&listener, 49),
+            role.authenticate(&login, true, Statement)
+        );
+        assert_eq!(id.unwrap().method, Method::Password);
+        drop(listener);
+        assert_eq!(
+            role.authenticate(&login, true, Statement).await,
+            Err(Error::Unauthorized(attempted))
+        );
+        role.stop();
+        assert_eq!(
+            role.authenticate(&login, true, Statement).await,
+            Err(Error::Unavailable)
+        );
+        role.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn shared_and_cached_directory_logins_authorize_each_header_pair_independently() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = config();
+    cfg.https_methods = vec![Method::Password];
+    cfg.passwords = vec![PasswordConfig::Ldap(Box::new(directory(
+        listener.local_addr().unwrap(),
+    )))];
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .start(0)
+        .unwrap();
+    let login = basic(b"alice:password");
+    let mut other = login.clone();
+    other.insert("x-trino-user", "bob".parse().unwrap());
+    let ((), ok, bad) = tokio::join!(
+        bind_once(&listener, 0),
+        role.authenticate(&login, true, Statement),
+        role.authenticate(&other, true, Statement)
+    );
+    assert_eq!(ok.unwrap().user, "alice");
+    assert_eq!(bad, Err(Error::PermissionDenied));
+    drop(listener);
+    assert_eq!(
+        role.authenticate(&other, true, Statement).await,
+        Err(Error::PermissionDenied)
+    );
+    assert_eq!(
+        role.authenticate(&login, true, Statement)
+            .await
+            .unwrap()
+            .user,
+        "alice"
+    );
+    role.shutdown().await;
+}

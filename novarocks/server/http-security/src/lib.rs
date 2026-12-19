@@ -22,6 +22,7 @@ pub mod compute;
 pub mod config;
 pub mod files;
 mod jwt;
+pub use jwt::RefreshStatus;
 mod ldap;
 mod mapping;
 pub mod outbound;

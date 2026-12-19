@@ -124,6 +124,7 @@ marker_registry! {
     NATIVE_OSS_RESPONSE => ("NOVAROCKS_NATIVE_OSS_RESPONSE", Storage, Unconditional, ["host", "method", "signing", "status", "request_id"]),
     WORKER_FIRST_RUNNING_ANNOUNCE => ("NOVAROCKS_WORKER_FIRST_RUNNING_ANNOUNCE", Process, FaultInjection, ["pid"]),
     MANAGEMENT_HTTP_WRITE_EXPIRED => ("NOVAROCKS_MANAGEMENT_HTTP_WRITE_EXPIRED", Process, Unconditional, ["peer_port", "pid"]),
+    ROLE_JWKS_REFRESHED => ("NOVAROCKS_ROLE_JWKS_REFRESHED", Process, FaultInjection, ["pid", "attempt", "published", "last_success"]),
     ROLE_LIFECYCLE_HELD => ("NOVAROCKS_ROLE_LIFECYCLE_HELD", Process, FaultInjection, ["pid", "point"]),
     ROLE_TERMINATION_OBSERVED => ("NOVAROCKS_ROLE_TERMINATION_OBSERVED", Process, Unconditional, ["pid"]),
     WORKER_DRAIN_ACQUIRE_REFUSED => ("NOVAROCKS_WORKER_DRAIN_ACQUIRE_REFUSED", Process, FaultInjection, ["process_id", "operation_id", "cause"]),

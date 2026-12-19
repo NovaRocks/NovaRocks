@@ -801,6 +801,22 @@ impl WorkerApplicationHost {
         Self::prepare_with_readiness_timeout(config, data_runtime, role_stop, READINESS_TIMEOUT)
     }
 
+    pub fn start_refresh(&mut self) {
+        self.metrics_http_server.start_refresh(
+            #[cfg(novarocks_dev_controls)]
+            self.test_session.as_ref().map(|s| s.scope().clone()),
+        );
+    }
+
+    pub async fn stop_refresh(&mut self) -> Result<(), WorkerApplicationError> {
+        self.metrics_http_server
+            .stop_refresh()
+            .await
+            .map_err(|error| {
+                WorkerApplicationError::new(WorkerApplicationErrorKind::Shutdown, error)
+            })
+    }
+
     pub fn take_memory_notification_pump(&mut self) -> Option<PoolNotificationPump> {
         self.memory_pump.take()
     }

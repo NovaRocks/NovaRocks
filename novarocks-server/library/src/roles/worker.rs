@@ -59,7 +59,15 @@ pub(crate) async fn run_until_shutdown(
             "missing Worker memory pressure layout".to_owned(),
         )
     })?;
-    let host = tokio::task::spawn_blocking(move || {
+    if !config
+        .primary_http
+        .initialize_authentication(shutdown)
+        .await
+        .map_err(|e| WorkerApplicationError::new(WorkerApplicationErrorKind::Start, e))?
+    {
+        return Ok(());
+    }
+    let mut host = tokio::task::spawn_blocking(move || {
         WorkerApplicationHost::prepare(config, data_runtime, Some(management_stop))
     })
     .await
@@ -73,6 +81,7 @@ pub(crate) async fn run_until_shutdown(
     let activity = host.local_activity();
     events.observe_worker(shutdown, activity.clone());
     stop.activity = Some(activity);
+    host.start_refresh();
     let pressure = memory_pressure::install(shutdown, &host, local_memory, pressure);
     supervise(host, pressure, scan_io, shutdown, Duration::from_secs(30)).await
 }
@@ -196,6 +205,7 @@ async fn supervise(
         Ok(()) => primary,
         Err(error) => primary.and(Err(error)),
     };
+    let primary = combine(primary, host.stop_refresh().await);
     let shutdown_host = async {
         tokio::task::spawn_blocking(move || host.shutdown_before(Some(deadline)))
             .await

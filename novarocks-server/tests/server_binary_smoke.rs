@@ -845,3 +845,183 @@ fn published_support_matrix_matches_the_binary_output() {
         path.display()
     );
 }
+
+#[test]
+fn authentication_preflight_rejects_fixed_candidates_before_role_side_effects() {
+    use std::fs::{read_to_string, write};
+    let _lock = lock_server_binary_smoke();
+    let mut pair = ConfigPair::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    pair.release_all();
+    for (role, dir, port) in [
+        ("fe", pair.fe_config.path(), pair.fe_http_port),
+        ("be", pair.be_config.path(), pair.be_http_port),
+    ] {
+        let dir = dir.canonicalize().unwrap();
+        let file = dir.join("config.properties");
+        let original = read_to_string(&file).unwrap();
+        let common = format!("{original}http-server.process-forwarded=ACCEPT\n");
+        let preview = [
+            "run",
+            "--etc-dir",
+            dir.to_str().unwrap(),
+            "--print-config",
+            "--format=json",
+        ];
+        let start = &preview[..3];
+        let source = dir.join("ldap");
+        let plugin = format!(
+            "password-authenticator.name=ldap\nldap.url=ldap://{}\nldap.allow-insecure=true\nldap.user-bind-pattern=uid=${{USER}}:uid=",
+            listener.local_addr().unwrap()
+        );
+        write(&file,format!("{common}http-server.authentication.type=PASSWORD\npassword-authenticator.config-files={},{}\n",source.display(),dir.join("file").display())).unwrap();
+        write(
+            dir.join("file"),
+            format!(
+                "password-authenticator.name=file\nfile.password-file={}\n",
+                dir.join("passwords").display()
+            ),
+        )
+        .unwrap();
+        write(
+            dir.join("passwords"),
+            "alice:$2y$10$BqTb8hScP5DfcpmHo5PeyugxHz5Ky/qf3wrpD7SNm8sWuA3VlGqsa\n",
+        )
+        .unwrap();
+        write(&source, format!("{plugin}private-fixed\n")).unwrap();
+        for args in [&preview[..], start] {
+            let out = run_binary(args);
+            assert!(!out.status.success());
+            let diagnostics = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                diagnostics.contains("ldap.user-bind-pattern")
+                    && diagnostics.contains("candidate 2"),
+                "{diagnostics}"
+            );
+            assert!(!diagnostics.contains("private-fixed") && !diagnostics.contains(READY));
+        }
+        write(&source, format!("{plugin}${{USER}},dc=test\n")).unwrap();
+        let out = run_binary(&preview);
+        assert!(out.status.success(), "{out:?}");
+        let jwt = format!(
+            "{common}http-server.authentication.type=JWT\nhttp-server.authentication.jwt.key-file="
+        );
+        write(&file, format!("{jwt}{}\n", dir.join("invalid").display())).unwrap();
+        write(dir.join("invalid"), "private-invalid").unwrap();
+        for args in [&preview[..], start] {
+            let out = run_binary(args);
+            assert!(!out.status.success());
+            assert!(!String::from_utf8_lossy(&out.stdout).contains(READY));
+            assert!(!String::from_utf8_lossy(&out.stderr).contains("private-invalid"));
+        }
+        write(
+            &file,
+            format!("{jwt}http://{}/keys\n", listener.local_addr().unwrap()),
+        )
+        .unwrap();
+        let out = run_binary(&preview);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        TcpListener::bind(("127.0.0.1", port)).unwrap();
+        assert!(!pair.runtime.path().join("data").join(role).exists());
+    }
+}
+
+#[test]
+fn both_roles_await_one_cancellable_jwks_fetch_before_listening() {
+    use std::fs::{read_to_string, write};
+    let _lock = lock_server_binary_smoke();
+    for hang in [false, true] {
+        let mut pair = ConfigPair::new();
+        pair.release_all();
+        for (role, dir, port) in [
+            ("fe", pair.fe_config.path(), pair.fe_http_port),
+            ("be", pair.be_config.path(), pair.be_http_port),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let file = dir.join("config.properties");
+            let original = read_to_string(&file).unwrap();
+            let address = listener.local_addr().unwrap();
+            write(
+                &file,
+                format!(
+                    "{original}http-server.process-forwarded=ACCEPT\n\
+                     http-server.authentication.type=JWT\n\
+                     http-server.authentication.jwt.key-file=http://{address}/keys\n"
+                ),
+            )
+            .unwrap();
+            let marker = dir.join("fetch");
+            let log = dir.join("process.log");
+            std::thread::scope(|scope| {
+                let server = scope.spawn(|| {
+                    let deadline = Instant::now() + PROCESS_READY_TIMEOUT;
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((socket, _)) => break socket,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                            Err(e) => panic!("missing startup fetch: {e}"),
+                        }
+                    };
+                    // Accepted sockets can inherit O_NONBLOCK from the listener on BSD.
+                    stream.set_nonblocking(false).unwrap();
+                    stream.set_read_timeout(Some(PROCESS_READY_TIMEOUT)).unwrap();
+                    let mut bytes = vec![];
+                    while !bytes.ends_with(b"\r\n\r\n") {
+                        let mut byte = [0];
+                        stream.read_exact(&mut byte).unwrap();
+                        bytes.push(byte[0]);
+                    }
+                    assert!(bytes.starts_with(b"GET /keys "));
+                    TcpListener::bind(("127.0.0.1", port)).unwrap();
+                    if hang {
+                        write(&marker, "connected").unwrap();
+                        assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                    } else {
+                        let error = b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        stream.write_all(error).unwrap();
+                    }
+                });
+                if hang {
+                    let mut command = ManagedCommand::new(env!("CARGO_BIN_EXE_novarocks"));
+                    command.args(["run", "--etc-dir"]).arg(dir);
+                    let mut child = ManagedProcess::spawn(
+                        format!("cancel {role} initial JWKS"),
+                        command,
+                        ReadyMarker::FileContains {
+                            path: marker.clone(),
+                            needle: "connected".into(),
+                        },
+                        PROCESS_READY_TIMEOUT,
+                        log.clone(),
+                    )
+                    .unwrap();
+                    child.interrupt_and_wait(Duration::from_secs(10)).unwrap();
+                    assert!(!read_to_string(&log).unwrap().contains(READY));
+                    child.release_diagnostics().unwrap();
+                } else {
+                    let out = run_binary(&["run", "--etc-dir", dir.to_str().unwrap()]);
+                    assert!(!out.status.success());
+                    assert!(!String::from_utf8_lossy(&out.stdout).contains(READY));
+                }
+                server.join().unwrap();
+            });
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            TcpListener::bind(("127.0.0.1", port)).unwrap();
+        }
+    }
+}
