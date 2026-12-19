@@ -38,6 +38,20 @@ SELECT date_add('day', 1, DATE '2024-02-28');
 返回日期 `2024-02-29`。这里使用日期字面量，按日历加一天。要减一天可把第二个参数改成 `-1`。
 处理带时区的时间戳时，先核对[对应的重载](index.md#d)及列类型。
 
+### 求整月的起止日期
+
+```sql
+SELECT date_trunc('month', DATE '2025-02-18') AS month_start,
+       date_add('month', 1, DATE '2025-02-01') AS next_month,
+       date_diff('day', DATE '2025-02-01', DATE '2025-03-01') AS days_in_month;
+```
+
+| month_start | next_month | days_in_month |
+|---|---|---:|
+| 2025-02-01 | 2025-03-01 | 28 |
+
+`date_trunc` 把日期截到月初。从月初加一个月得到下月月初，`date_diff` 按“结束日期减开始日期”计算天数。按月筛选 DATE 列时，用 `sale_date >= DATE '2025-02-01' AND sale_date < DATE '2025-03-01'`。这样相邻两个月不会同时计入 3 月 1 日的订单。
+
 ## 数组取值
 
 ```sql
@@ -53,4 +67,49 @@ SELECT coalesce(try_cast('bad' AS integer), 0), NULLIF(3, 3);
 ```
 
 结果为 `0, NULL`。`try_cast` 无法把字符串转成整数时产生 NULL，`coalesce` 选择第一个非 NULL 的值，`NULLIF` 在两值相等时返回 NULL。
-如果业务上需要区分脏数据和真实的零，保留原始列和转换结果，到展示时再补零。
+如果原始金额是文本，直接把转换失败的值补成零，会混淆三种情况。下面保留原始值用于判断原因。
+
+```sql
+WITH raw(id, amount_text) AS (
+    VALUES (1, ' 100 '), (2, '0'), (3, 'bad'), (4, NULL)
+),
+parsed AS (
+    SELECT id, amount_text, try_cast(trim(amount_text) AS INTEGER) AS amount
+    FROM raw
+)
+SELECT id, amount,
+       CASE
+           WHEN amount_text IS NULL THEN 'missing'
+           WHEN amount IS NULL THEN 'invalid'
+           ELSE 'ok'
+       END AS status
+FROM parsed
+ORDER BY id;
+```
+
+| id | amount | status |
+|---:|---:|---|
+| 1 | 100 | ok |
+| 2 | 0 | ok |
+| 3 | NULL | invalid |
+| 4 | NULL | missing |
+
+第 2 行是明确填入的零。第 3 行有值却无法转换，第 4 行从源头就没有值。`CASE` 先检查原始列，再检查转换结果，才能分别标记。需要让错误中止查询时，使用 `CAST`。例如 `SELECT CAST('bad' AS INTEGER)` 会返回 `INVALID_CAST_ARGUMENT`。
+
+## 计算百分比并处理零分母
+
+```sql
+SELECT revenue, goal,
+       round(100.0 * CAST(revenue AS DOUBLE) / nullif(goal, 0), 1) AS pct
+FROM (VALUES (400, 500), (200, 0), (100, 300), (0, 250)) AS t(revenue, goal)
+ORDER BY revenue DESC;
+```
+
+| revenue | goal | pct |
+|---:|---:|---:|
+| 400 | 500 | 80.0 |
+| 200 | 0 | NULL |
+| 100 | 300 | 33.3 |
+| 0 | 250 | 0.0 |
+
+`nullif(goal, 0)` 把零目标转成 NULL，此时达成率没有定义。目标为 250、实际为零的那一行才是 0%。如果直接用两个整数相除，`100 / 300` 会得到 0。示例先转为 DOUBLE，再把百分比四舍五入到一位小数。金额本身可按业务精度保留为整数最小单位或 DECIMAL。

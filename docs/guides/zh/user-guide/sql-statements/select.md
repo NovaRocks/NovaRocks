@@ -84,7 +84,7 @@ ORDER BY revenue DESC, region;
 | `GROUP BY region` | 1 笔，合计 300 | 1 笔，合计 200 |
 | `HAVING sum(amount) > 250` | 1 笔，合计 300 | 排除 |
 
-可以临时删掉 `HAVING` 查看每组的笔数和金额，再逐步加回条件。金额里有 NULL 时，先核对[行数和非空值数](../functions/aggregate.md#行数和非空值数)。
+可以临时删掉 `HAVING` 查看每组的笔数和金额，再逐步加回条件。只想筛选其中一个指标时，可以给它加上 [FILTER](../functions/aggregate.md#用-filter-单独筛选一项统计)。金额里有 NULL 时，先核对[行数和非空值数](../functions/aggregate.md#行数和非空值数)。
 
 ## 排序后取前几行
 
@@ -101,7 +101,7 @@ LIMIT 2;
 | 3 | Asia | 300 |
 | 2 | Europe | 200 |
 
-`DESC` 从大到小排列金额。金额相同时，`id ASC` 让编号较小的交易在前。只写 `LIMIT 2` 不能保证选中金额最大的两笔。要在**每个地区**分别取前几笔，请用[窗口函数](../functions/window.md)。
+`DESC` 从大到小排列金额。金额相同时，`id ASC` 让编号较小的交易在前。只写 `LIMIT 2` 不能保证选中金额最大的两笔。要在**每个地区**分别取前几笔，请用[窗口函数分组排名](../functions/window.md#每个地区只取一笔)。
 
 ## 去重与合并
 
