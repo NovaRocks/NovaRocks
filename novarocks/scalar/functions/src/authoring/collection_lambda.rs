@@ -760,7 +760,7 @@ impl CollectionLambdaSignature {
         let body_view = body.typed_binding().borrowed();
         let output_view = output.typed_binding().borrowed();
         match self.result_shape {
-            ResultShape::Reduce => return Ok(false),
+            ResultShape::Reduce => Ok(false),
             ResultShape::Collection => output_view.exactly_equals_observed(source_view, observe),
             ResultShape::Match => {
                 observe()?;

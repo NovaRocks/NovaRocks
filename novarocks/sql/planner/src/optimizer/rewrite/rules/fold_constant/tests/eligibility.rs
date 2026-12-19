@@ -628,14 +628,14 @@ fn reduce_keeps_two_live_bodies_when_their_independent_arithmetic_folds() {
     let finish = fixture.binary(BinOp::Add, result, sum(1, 2));
     let first = fixture.intern(
         ScalarNode::LambdaFunction {
-            params: vec![s, x].into(),
+            params: vec![s, x],
             body: update,
         },
         int.clone(),
     );
     let last = fixture.intern(
         ScalarNode::LambdaFunction {
-            params: vec![r].into(),
+            params: vec![r],
             body: finish,
         },
         int,
