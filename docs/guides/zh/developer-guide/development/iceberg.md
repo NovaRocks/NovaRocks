@@ -23,6 +23,8 @@ under the License.
 
 选择一个新 Schema，按[分区变更](../../user-guide/connectors/iceberg/partitioning.md)保留两次写入的表。把筛选结果 `2, 3`、两个规格各自的记录数 `2, 1` 和当时的快照 ID 记下来。这个例子同时涉及旧文件、新文件和同一个逻辑过滤条件。
 
+[表属性练习](iceberg-practice.md)从一次可撤销的改动追到实际生成的文件。
+
 ## 从声明到文件读取
 
 | 症状 | 核对入口 | 先验证什么 |

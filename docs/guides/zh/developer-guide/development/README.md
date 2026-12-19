@@ -97,6 +97,8 @@ git worktree remove "$LAB/tree"
 
 - [重放内连接的非空推导并保护外连接的保留行](join-rule-practice.md)。
 
+- [验证 Iceberg 表级大小覆盖是否真的影响新文件](iceberg-practice.md)。
+
 - 对照[调试步骤](debugging.md)和[测试用例](../testing/cases.md)把现场现象写成回归。
 
 ## 其他模块
