@@ -76,7 +76,7 @@ HTTPS 监听端口，生效时与 HTTP 使用不同套接字。检查客户端 U
 
 HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名和有效期，切勿记录文件内容。
 
-`config.properties` · FE、BE · 非空文件路径 · 启用 HTTPS 时指定。示例为 `http-server.https.keystore.path=/etc/novarocks/public.pem`。
+`config.properties` · FE、BE · 非空文件路径 · 使用公开 PEM 时指定。仅用[自动证书](../security/cluster-tls.md)时可省略。示例为 `http-server.https.keystore.path=/etc/novarocks/public.pem`。
 
 ### `http-server.https.ssl-context.refresh-time`
 
