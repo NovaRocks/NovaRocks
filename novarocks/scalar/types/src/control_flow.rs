@@ -58,6 +58,7 @@ pub const MAX_CONTROL_USE_REFERENCES: usize = 65_536;
 /// Original zero-based pattern position in every ordered regexp overload.
 pub const ORDERED_REGEXP_PATTERN_ORDINAL: usize = 1;
 
+// Design: ADR-0354 (docs/adr/ADR-0354-bind-ordered-lambda-arguments-and-carry-state-between-requests.md)
 /// An ordered value prefix followed by one or two lambda arguments. A NULL
 /// in the strict prefix stops the row. Remaining values can carry SQL NULL.
 /// Callback positions are contiguous in the selected signature.

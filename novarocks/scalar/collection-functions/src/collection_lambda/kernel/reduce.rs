@@ -17,6 +17,7 @@
 
 //! A state transition consumes the previous result before the next element.
 //! Requests own the live state backing, including a state whose value is NULL.
+// Design: ADR-0354 (docs/adr/ADR-0354-bind-ordered-lambda-arguments-and-carry-state-between-requests.md)
 use super::*;
 use novarocks_functions::EvaluatedArgument;
 
