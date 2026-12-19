@@ -831,8 +831,8 @@ fn launcher_refuses_aliases_between_logs_and_instance_records() {
 fn published_support_matrix_matches_the_binary_output() {
     let generated = run_binary(&["--config-support"]);
     assert!(generated.status.success(), "{:?}", generated);
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/guides/deployment/config-support.md");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../docs/guides/zh/user-guide/configuration/config-support.md");
     let published = std::fs::read(&path).unwrap_or_else(|error| {
         panic!(
             "Read {}: {error}. Regenerate with novarocks --config-support.",

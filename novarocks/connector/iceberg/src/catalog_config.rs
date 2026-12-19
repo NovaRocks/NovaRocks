@@ -885,7 +885,7 @@ fn parse_catalog_configuration_with_binding_facts(
         Some(value) if value.eq_ignore_ascii_case("hive") => {
             parse_hive_configuration(properties, injected_object_store_config, endpoint_binding)
         }
-        _ => Err("Iceberg catalog requires iceberg.catalog.type=rest or hive; see docs/guides/deployment/catalogs.md".into()),
+        _ => Err("Iceberg catalog requires iceberg.catalog.type=rest or hive; see docs/guides/zh/user-guide/configuration/catalogs.md".into()),
     }
 }
 

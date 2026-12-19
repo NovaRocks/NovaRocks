@@ -22,7 +22,7 @@ under the License.
 NovaRocks is an experimental analytical SQL engine written in Rust. A coordinator
 plans queries from Trino clients and workers execute them against shared storage.
 
-**[Documentation · 中文文档](docs/README.md)** · [用户手册](docs/zh/user-guide/README.md) · [开发者手册](docs/zh/developer-guide/README.md)
+**[Documentation · 中文手册](docs/guides/README.md)** · [用户手册](docs/guides/zh/user-guide/README.md) · [开发者手册](docs/guides/zh/developer-guide/README.md) · [全部文档](docs/README.md)
 
 ## Runtime
 
@@ -84,7 +84,7 @@ Known limits:
 
 Application ownership, dependency direction, logical-execution lifecycle and
 the separation between responsibility, output, and resource release are
-described in the [application domains guide](docs/zh/developer-guide/architecture/application-domains.md).
+described in the [application domains guide](docs/guides/zh/developer-guide/architecture/application-domains.md).
 
 ### Coordinator and Worker Roles
 
@@ -160,11 +160,11 @@ upgrading. Both roles reject these keys. Existing SQLite files remain untouched.
 Configure RPC trust with the same
 `node.environment` and a securely provisioned
 `internal-communication.shared-secret` for all roles in a deployment.
-[Catalog deployment](docs/guides/deployment/catalogs.md) · [RPC trust](docs/zh/user-guide/security/internal-communication.md)
+[Catalog deployment](docs/guides/zh/user-guide/configuration/catalogs.md) · [RPC trust](docs/guides/zh/user-guide/security/internal-communication.md)
 
 ## Run
 
-[Run your first query without a data lake](docs/zh/user-guide/getting-started/README.md) using two local role directories and the Trino CLI. The examples below include a lake catalog.
+[Run your first query without a data lake](docs/guides/zh/user-guide/getting-started/README.md) using two local role directories and the Trino CLI. The examples below include a lake catalog.
 
 ### Coordinator and workers
 
@@ -177,7 +177,7 @@ bin/launcher status --etc-dir /etc/trino
 ```
 
 Use `--print-config --format json` with `run` to inspect a directory before launch.
-The [deployment guide](docs/zh/user-guide/deployment/README.md) covers packaging and scaling. See [process management](docs/zh/user-guide/administration/launcher.md) for background operation and both log destinations.
+The [deployment guide](docs/guides/zh/user-guide/deployment/README.md) covers packaging and scaling. See [process management](docs/guides/zh/user-guide/administration/launcher.md) for background operation and both log destinations.
 
 Both example directories include a `lake` catalog. First
 [prepare the local Iceberg services](docker/iceberg-rest/README.md#从新工作树准备共享环境).
@@ -214,7 +214,7 @@ Connect with the Trino CLI:
 trino --server http://127.0.0.1:8081 --user root
 ```
 
-Use the FE primary listener for SQL, health probes and management reads. READY reports the bound `http_port` and/or `https_port`. The example trusts self-reported users. See [HTTPS and authentication](docs/zh/user-guide/security/README.md#客户端身份与主监听) before allowing remote access.
+Use the FE primary listener for SQL, health probes and management reads. READY reports the bound `http_port` and/or `https_port`. The example trusts self-reported users. See [HTTPS and authentication](docs/guides/zh/user-guide/security/README.md#客户端身份与主监听) before allowing remote access.
 `query.max-length` counts UTF-16 code units and defaults to 1,000,000.
 会话上下文使用 `USE <catalog>.<schema>`，已有 catalog 时也可使用 `USE <schema>`。
 可以用 `SET SESSION query_max_run_time = '60s'` 设置查询的最长运行时间。
@@ -256,7 +256,7 @@ See the [suite index](tests/sql/correctness/README.md) for coverage and the
 
 The root workspace builds the FE/BE runtime, the Iceberg Connector, and
 the suspended Paimon Connector contract and binding crate without a StarRocks
-server toolchain. Use the [test workflow](docs/zh/developer-guide/testing/test-governance.md)
+server toolchain. Use the [test workflow](docs/guides/zh/developer-guide/testing/test-governance.md)
 to prepare the workspace and run owner-specific tests.
 
 ```bash
