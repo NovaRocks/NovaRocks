@@ -60,12 +60,11 @@ const MIN_SUBMISSION_NS: u64 = 500_000_000;
 // plus sampling delays can exceed that second if FE sees growth right
 // after the first submission. Use the second half of the first interval
 // to allow for sampling delays and still grow before the second submission.
-pub(super) fn growth_window(cycles: &[Value], sort_finished: bool) -> Result<Option<u64>> {
+pub(super) fn growth_window(cycles: &[Value]) -> Result<Option<u64>> {
     let mut submissions = cycles
         .iter()
         .filter_map(|cycle| cycle["protection"]["submission"]["at_ns"].as_u64());
     let Some(first) = submissions.next() else {
-        ensure!(!sort_finished, "sort finished before process pressure");
         return Ok(None);
     };
     ensure!(

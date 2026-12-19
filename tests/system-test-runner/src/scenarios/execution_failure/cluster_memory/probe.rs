@@ -415,6 +415,9 @@ impl Probe {
                 }
                 if load.name == "rising" && i == 2 {
                     loop {
+                        // The sort client may receive the first failure before
+                        // the Worker cycle is visible in the captured log.
+                        // Only the competing holder must still be running.
                         ensure!(
                             !clients[1].reader.is_finished(),
                             "competing holder exited before the additional allocation"
@@ -422,9 +425,7 @@ impl Probe {
                         let be = context.handle().be_current_log_contents(0)?;
                         let cycles =
                             observations(since(&be, &initial, true)?, WORKER_MEMORY_CYCLE)?;
-                        if let Some(elapsed) =
-                            process_memory::growth_window(&cycles, clients[0].reader.is_finished())?
-                        {
+                        if let Some(elapsed) = process_memory::growth_window(&cycles)? {
                             h.timeline.push(json!({
                                 "event": "rising_pressure",
                                 "since_first_ns": elapsed,
