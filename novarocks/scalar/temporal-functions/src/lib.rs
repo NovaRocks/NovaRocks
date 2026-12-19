@@ -22,6 +22,7 @@ use novarocks_functions::{
 };
 
 mod arithmetic;
+mod duration;
 mod last_day_of_month;
 
 pub struct TemporalFunctions;
@@ -34,7 +35,8 @@ impl FunctionBundleContributor for TemporalFunctions {
         last_day_of_month::contribute(builder)?;
         arithmetic::contribute(builder)?;
         calendar::contribute(builder)?;
-        context::contribute(builder)
+        context::contribute(builder)?;
+        duration::contribute(builder)
     }
 }
 

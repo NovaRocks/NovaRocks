@@ -27,6 +27,8 @@ use novarocks_functions::{
     temporal_zone_rules::{TemporalZoneSource, offset_seconds, utc_to_local},
 };
 
+const PICOS_PER_MILLISECOND: i64 = PICOS_PER_SECOND / 1000;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Field {
     Year,
@@ -40,19 +42,53 @@ pub(super) enum Field {
     Hour,
     Minute,
     Second,
+    Millisecond,
     TimeZoneHour,
     TimeZoneMinute,
 }
 
+fn offset_minutes(value: Value) -> Result<i64, ShiftError> {
+    match value {
+        Value::Temporal(TemporalValue::TimeWithTimeZone { offset_minutes, .. }) => {
+            Ok(i64::from(offset_minutes))
+        }
+        Value::Temporal(TemporalValue::TimestampWithTimeZone { instant, zone }) => {
+            let seconds = offset_seconds(zone, TemporalZoneSource::Joda, instant.floor_millis())
+                .map_err(|_| ShiftError::Arithmetic)?;
+            Ok(i64::from(seconds) / 60)
+        }
+        _ => Err(ShiftError::ForeignValue),
+    }
+}
+
+fn millisecond(value: Value) -> Result<i64, ShiftError> {
+    use TemporalValue as T;
+    let millis = match value {
+        Value::Temporal(T::Time(picos) | T::TimeWithTimeZone { picos, .. }) => {
+            picos / PICOS_PER_MILLISECOND
+        }
+        Value::Temporal(T::Timestamp(instant) | T::TimestampWithTimeZone { instant, .. }) => {
+            instant.floor_millis()
+        }
+        _ => return Err(ShiftError::ForeignValue),
+    };
+    Ok(millis.rem_euclid(1000))
+}
+
 impl Field {
     pub(super) fn evaluate(self, value: Value) -> Result<i64, ShiftError> {
+        // These fields need the instant or the stored offset, never a local date.
+        match self {
+            Self::TimeZoneHour => return Ok(offset_minutes(value)? / 60),
+            Self::TimeZoneMinute => return Ok(offset_minutes(value)? % 60),
+            Self::Millisecond => return millisecond(value),
+            _ => {}
+        }
         let parts = Parts::from_value(value)?;
         match self {
             Self::Hour => return Ok(parts.seconds_of_day / 3600),
             Self::Minute => return Ok(parts.seconds_of_day / 60 % 60),
             Self::Second => return Ok(parts.seconds_of_day % 60),
-            Self::TimeZoneHour => return Ok(parts.offset_seconds / 3600),
-            Self::TimeZoneMinute => return Ok(parts.offset_seconds / 60 % 60),
             _ => {}
         }
         let (year, month, day) = date32_to_gregorian(parts.days);
@@ -95,6 +131,13 @@ impl IntervalExtraction {
                 PICOS_PER_MINUTE,
                 Some(PICOS_PER_HOUR),
             ),
+            // Even an interval led by SECOND has a signed subsecond component.
+            (false, Field::Millisecond) => {
+                return Ok(Self {
+                    divisor: PICOS_PER_MILLISECOND,
+                    modulus: Some(PICOS_PER_SECOND),
+                });
+            }
             (false, Field::Second) => (
                 IntervalField::Second,
                 PICOS_PER_SECOND,
@@ -142,7 +185,6 @@ pub(super) fn iso_week_year(days: i64, gregorian_year: i64) -> (i64, i64) {
 struct Parts {
     days: i32,
     seconds_of_day: i64,
-    offset_seconds: i64,
 }
 
 impl Parts {
@@ -152,17 +194,11 @@ impl Parts {
             Value::Date(days) => Ok(Self {
                 days,
                 seconds_of_day: 0,
-                offset_seconds: 0,
             }),
-            Value::Temporal(T::Time(picos)) => Self::local(i128::from(picos), 0),
-            Value::Temporal(T::TimeWithTimeZone {
-                picos,
-                offset_minutes,
-            }) => {
-                let seconds = i64::from(offset_minutes) * (PICOS_PER_MINUTE / PICOS_PER_SECOND);
-                Self::local(i128::from(picos), seconds)
+            Value::Temporal(T::Time(picos) | T::TimeWithTimeZone { picos, .. }) => {
+                Self::local(i128::from(picos))
             }
-            Value::Temporal(T::Timestamp(stamp)) => Self::local(stamp.as_picos(), 0),
+            Value::Temporal(T::Timestamp(stamp)) => Self::local(stamp.as_picos()),
             Value::Temporal(T::TimestampWithTimeZone { instant, zone }) => {
                 Self::zoned(instant, zone)
             }
@@ -174,20 +210,17 @@ impl Parts {
         instant: novarocks_scalar_types::TemporalMicros,
         zone: TimeZoneKey,
     ) -> Result<Self, ShiftError> {
-        let source = TemporalZoneSource::Joda;
-        let local = utc_to_local(zone, source, instant).map_err(|_| ShiftError::Arithmetic)?;
-        let seconds = offset_seconds(zone, source, instant.floor_millis())
+        let local = utc_to_local(zone, TemporalZoneSource::Joda, instant)
             .map_err(|_| ShiftError::Arithmetic)?;
-        Self::local(local.as_picos(), i64::from(seconds))
+        Self::local(local.as_picos())
     }
 
-    fn local(picos: i128, offset_seconds: i64) -> Result<Self, ShiftError> {
+    fn local(picos: i128) -> Result<Self, ShiftError> {
         let days = picos.div_euclid(i128::from(PICOS_PER_DAY));
         let seconds = picos.rem_euclid(i128::from(PICOS_PER_DAY)) / i128::from(PICOS_PER_SECOND);
         Ok(Self {
             days: i32::try_from(days).map_err(|_| ShiftError::Arithmetic)?,
             seconds_of_day: seconds as i64,
-            offset_seconds,
         })
     }
 }

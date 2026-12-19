@@ -607,3 +607,89 @@ fn unix_epoch_uses_the_selected_zone_and_handles_signed_half_millisecond_ties() 
         &rows,
     ));
 }
+
+#[test]
+fn current_timezone_requires_only_the_original_zone_binding() {
+    let catalog = installed();
+    let name = "current_timezone";
+    let output = FunctionValueType::new(DataType::Utf8View, false);
+    let mut call = CallCase::scalar(name, &catalog, CallBinding::User(name), &[]);
+    let control = CompileRecorder::new(None);
+    let bound = call.bind(&control).unwrap();
+    assert_eq!(
+        bound.selected.result_type,
+        FunctionResultType::Scalar(output.clone())
+    );
+    call.environment = ZONE;
+    assert!(call.prepare_fresh(&bound, &control).is_err());
+    call.parameters = Cow::Owned(parameters());
+    let duplicates = [ZONE[0], ZONE[0]];
+    for wrong in [&[][..], START, CLOCK, &duplicates] {
+        call.environment = wrong;
+        assert!(call.prepare_fresh(&bound, &control).is_err());
+    }
+    for zone in ["Asia/Tokyo", "-03:30"] {
+        let mut call = CallCase::scalar(name, &catalog, CallBinding::User(name), &[]);
+        call.environment = ZONE;
+        let key = TimeZoneKey::parse(zone).unwrap();
+        call.parameters =
+            Cow::Owned(SemanticParameters::try_new([(ZONE[0].id, Param::TimeZone(key))]).unwrap());
+        let expected = strings(&DataType::Utf8View, vec![Some(zone); 2]);
+        verify(ScalarCase::new(
+            call,
+            2,
+            &[],
+            &output,
+            Some(&expected),
+            &[Value, Value],
+        ));
+    }
+}
+
+#[test]
+fn timezone_displays_signed_time_offsets_and_timestamp_keys_without_a_session() {
+    let catalog = installed();
+    let name = "timezone";
+    let time = |offset_minutes| {
+        Some(V::TimeWithTimeZone {
+            picos: 0,
+            offset_minutes,
+        })
+    };
+    for p in [P::DEFAULT, P::PICOSECONDS] {
+        for (ty, values, expected) in [
+            (
+                T::TimeWithTimeZone(p),
+                [time(0), time(-30), time(345), None],
+                [Some("+00:00"), Some("-00:30"), Some("+05:45"), None],
+            ),
+            (
+                T::TimestampWithTimeZone(p),
+                [
+                    Some(zoned(0, TimeZoneKey::UTC)),
+                    Some(zoned(
+                        -2_208_988_800_000_000,
+                        TimeZoneKey::parse("Africa/Accra").unwrap(),
+                    )),
+                    Some(zoned(0, TimeZoneKey::from_offset_minutes(-210).unwrap())),
+                    None,
+                ],
+                [Some("UTC"), Some("Africa/Accra"), Some("-03:30"), None],
+            ),
+        ] {
+            let input = temporal_array(values, ty);
+            let arguments = argument(temporal_type(ty));
+            let output = FunctionValueType::new(DataType::Utf8View, true);
+            let expected = strings(&DataType::Utf8View, expected.to_vec());
+            let call = CallCase::scalar(name, &catalog, CallBinding::User(name), &arguments);
+            verify(ScalarCase::new(
+                call,
+                4,
+                &[EvaluatedArgument::Column(&input)],
+                &output,
+                Some(&expected),
+                &[Value, Value, Value, SqlNull],
+            ));
+        }
+    }
+}
