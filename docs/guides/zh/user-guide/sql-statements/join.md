@@ -1,0 +1,128 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# JOIN 与匹配行数
+
+[语句索引](README.md) · [SELECT 查询](select.md) · [聚合函数](../functions/aggregate.md)
+
+一份报表要列出所有地区，包括没有销售的地区。另一份只统计开通销售渠道的地区。第一份要保留未匹配的行，第二份要防止一笔交易被计算多次。以下查询可以直接在[本地实例](../getting-started/README.md)运行。
+
+## 用 LEFT JOIN 保留没有交易的地区
+
+```sql
+WITH regions(region) AS (
+    VALUES ('Africa'), ('Asia'), ('Europe')
+),
+sales(id, region, amount) AS (
+    VALUES (1, 'Asia', 100), (2, 'Europe', 200), (3, 'Asia', 300)
+)
+SELECT r.region, count(*) AS joined_rows,
+       count(s.id) AS orders, sum(s.amount) AS revenue
+FROM regions AS r
+LEFT JOIN sales AS s ON s.region = r.region
+GROUP BY r.region
+ORDER BY r.region;
+```
+
+| region | joined_rows | orders | revenue |
+|---|---:|---:|---:|
+| Africa | 1 | 0 | NULL |
+| Asia | 2 | 2 | 400 |
+| Europe | 1 | 1 | 200 |
+
+左右两边都叫 `region`，用 `r.region` 和 `s.region` 指定来源。取别名后，在本层查询中用别名限定列。
+
+Africa 没有交易。`LEFT JOIN` 保留这一行，右侧的 `s.id` 和 `s.amount` 都为 NULL。`count(*)` 把这一行也算进去，`count(s.id)` 只数匹配到的非空订单号。这里每笔交易的 `id` 都有值，因此后者才是订单数。没有可加的金额时 `sum` 返回 NULL。
+
+将 `LEFT JOIN` 改成 `INNER JOIN`，只剩 Asia 和 Europe。单写 `JOIN` 也表示内连接。
+
+## 条件放在 ON 还是 WHERE
+
+现在只看金额至少为 250 的交易，同时仍要列出全部地区。把金额条件放进 `ON`。
+
+```sql
+WITH regions(region) AS (
+    VALUES ('Africa'), ('Asia'), ('Europe')
+),
+sales(id, region, amount) AS (
+    VALUES (1, 'Asia', 100), (2, 'Europe', 200), (3, 'Asia', 300)
+)
+SELECT r.region, s.id, s.amount
+FROM regions AS r
+LEFT JOIN sales AS s
+  ON s.region = r.region AND s.amount >= 250
+ORDER BY r.region, s.id;
+```
+
+| region | id | amount |
+|---|---:|---:|
+| Africa | NULL | NULL |
+| Asia | 3 | 300 |
+| Europe | NULL | NULL |
+
+Europe 有一笔 200 的交易，却没有达到 250 的交易。它和 Africa 一样保留一行。
+
+把上面的连接条件改成 `ON s.region = r.region`，再在 `ORDER BY` 前加 `WHERE s.amount >= 250`，结果只剩 `Asia, 3, 300`。此时 Europe 的 200 不满足条件，Africa 的 NULL 比较结果为未知，`WHERE` 只保留结果为真的行。即使再加 `OR s.id IS NULL` 也只能找回 Africa，Europe 已经匹配到一笔有编号的交易。
+
+## 为什么总额从 600 变成了 1000
+
+下例中 Asia 有两个渠道，Europe 有一个。按地区连接会让每笔交易与该地区的每个渠道各匹配一次。
+
+```sql
+WITH sales(id, region, amount) AS (
+    VALUES (1, 'Asia', 100), (2, 'Europe', 200), (3, 'Asia', 300)
+),
+channels(region, channel) AS (
+    VALUES ('Asia', 'shop'), ('Asia', 'web'), ('Europe', 'web')
+)
+SELECT s.id, s.amount, c.channel
+FROM sales AS s
+JOIN channels AS c ON c.region = s.region
+ORDER BY s.id, c.channel;
+```
+
+| id | amount | channel |
+|---:|---:|---|
+| 1 | 100 | shop |
+| 1 | 100 | web |
+| 2 | 200 | web |
+| 3 | 300 | shop |
+| 3 | 300 | web |
+
+现在对 `s.amount` 求和会得到 `100 + 100 + 200 + 300 + 300 = 1000`。排查这类问题时，先去掉聚合，按订单号查看每笔交易匹配了几行。`sum(DISTINCT s.amount)` 会把不同订单的同一金额也合并，不能用来修复这个问题。
+
+如果只需要判断该地区是否有渠道，可以用 `EXISTS`。一笔交易只要找到任一渠道就满足条件。
+
+```sql
+WITH sales(id, region, amount) AS (
+    VALUES (1, 'Asia', 100), (2, 'Europe', 200), (3, 'Asia', 300)
+),
+channels(region, channel) AS (
+    VALUES ('Asia', 'shop'), ('Asia', 'web'), ('Europe', 'web')
+)
+SELECT count(*) AS orders, sum(s.amount) AS revenue
+FROM sales AS s
+WHERE EXISTS (
+    SELECT 1 FROM channels AS c WHERE c.region = s.region
+);
+```
+
+结果回到 3 笔、合计 600。如果要按渠道分摊销售额，还需要每笔订单实际所属的渠道或明确的分摊规则。仅凭地区无法确定订单来自哪个渠道。
+
+试着把两种问题放进同一张报表，见[核对月度销售达成率](monthly-sales.md)。

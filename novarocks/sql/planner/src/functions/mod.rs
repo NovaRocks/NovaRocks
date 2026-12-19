@@ -324,7 +324,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         name: &str,
         ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
-        lambda_arity: usize,
+        lambda_arities: &[usize],
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<HigherOrderBindingCandidate, FunctionBindingError> {
         EngineFunctionCatalog::begin_higher_order_binding(
@@ -332,7 +332,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
             name,
             ordinary,
             lambda_ordinal,
-            lambda_arity,
+            lambda_arities,
             control,
         )
     }

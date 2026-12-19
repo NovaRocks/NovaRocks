@@ -52,7 +52,7 @@ python3 -m aliyun_ci --config "$dev_config" dev-run \
 
 FE 和各 BE 的 REST catalog 使用原生内网端点 `https://oss-<region>-internal.aliyuncs.com`、显式地域、`s3.path-style-access=false` 和 `s3.storage-protocol=oss`。REST 服务、Spark/S3A 和兼容客户端使用同地域的 `AWS_S3_ENDPOINT=https://s3.oss-<region>-internal.aliyuncs.com`。G19 读取已发布的角色配置与 REST、Spark 的有效配置，核对两套端点，并把两类主机名加入代理例外。
 
-开发机部署的 `instance_ram_role` 为 `novarocks-ecs`。FE/BE 产品身份分别需要角色前缀范围内的 `oss:GetObject`、`oss:PutObject`、`oss:DeleteObject`、`oss:AbortMultipartUpload`，以及桶资源上按 `oss:Prefix` 限定的 `oss:ListObjects`。开发机 fixture 清理由同一实例角色按任务前缀保留所需权限，包括列举未结束的分段上传。G16 的 `foundation.ros.json` 管理其自身的角色。[产品角色策略示例](../../../docs/guides/deployment/catalogs.md#原生阿里云-oss)
+开发机部署的 `instance_ram_role` 为 `novarocks-ecs`。FE/BE 产品身份分别需要角色前缀范围内的 `oss:GetObject`、`oss:PutObject`、`oss:DeleteObject`、`oss:AbortMultipartUpload`，以及桶资源上按 `oss:Prefix` 限定的 `oss:ListObjects`。开发机 fixture 清理由同一实例角色按任务前缀保留所需权限，包括列举未结束的分段上传。G16 的 `foundation.ros.json` 管理其自身的角色。[产品角色策略示例](../../../docs/guides/zh/user-guide/storage/README.md#阿里云-oss)
 
 `fixture.json` 记录准备提交、实际安装器提交、候选提交、普通配置目录、
 S3 兼容端点、原生 OSS 端点及各角色存储配置。热机激活使用候选安装器和 profile，

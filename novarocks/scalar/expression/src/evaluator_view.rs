@@ -120,8 +120,12 @@ impl CompiledExprSet {
     pub fn effects(&self) -> &BTreeMap<ExpressionUseId, ScopedExpressionEffects> {
         &self.effects
     }
-    pub fn higher_order_body(&self, id: ExpressionUseId) -> Option<&CompiledLambdaBody> {
-        self.lambdas.bodies.get(&id)
+    pub fn higher_order_body(
+        &self,
+        id: ExpressionUseId,
+        ordinal: usize,
+    ) -> Option<&CompiledLambdaBody> {
+        self.lambdas.bodies.get(&(id, ordinal))
     }
     pub fn reuse_scope(&self, id: ExpressionUseId) -> Option<LambdaReuseScope> {
         self.lambdas.reuse.get(&id).copied()

@@ -613,7 +613,7 @@ impl Core {
                     } else if reply.is_none()
                         || reply
                             .as_ref()
-                            .is_some_and(|r| matches!(r.dispatch_result(), D::IngressRejected(_)))
+                            .is_some_and(|r| matches!(r.dispatch_result(), D::IngressRejected(reason) if reason.is_busy()))
                     {
                         AbortIssueSettlement::DefinitelyUnsent
                     } else {

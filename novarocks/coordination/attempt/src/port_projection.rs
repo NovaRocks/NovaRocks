@@ -219,6 +219,7 @@ fn project_task_failure(
         | E::DispatchRejected {
             result:
                 OperationDispatchResult::NonWorkerRejected
+                | OperationDispatchResult::UnclassifiedRejection
                 | OperationDispatchResult::ApplyReplyContractViolation,
             ..
         } => failure_input(

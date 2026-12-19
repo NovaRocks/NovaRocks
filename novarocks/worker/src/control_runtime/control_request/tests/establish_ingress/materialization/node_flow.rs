@@ -128,9 +128,16 @@ impl NodeExecutionHostInstance for Instance {
     }
     fn advance_shared_domain(
         &self,
-        _: &novarocks_execution_types::task_execution::operation::NodeExecutionDomainUpdate,
+        update: &novarocks_execution_types::task_execution::operation::NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection> {
-        panic!("the cold Node scenario has no shared-domain update");
+        assert!(matches!(
+            update,
+            novarocks_execution_types::NodeExecutionDomainUpdate::SharedDynamicFilter {
+                version: novarocks_execution_types::DomainVersion::FIRST,
+                ..
+            }
+        ));
+        Ok(())
     }
 }
 impl Drop for Instance {

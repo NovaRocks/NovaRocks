@@ -1,0 +1,106 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 子查询、集合运算与多级汇总
+
+[语句索引](README.md) · [SELECT 基础](select.md) · [JOIN](join.md) · [窗口函数](../functions/window.md)
+
+下面的例子使用临时命名的查询和 `VALUES`，无需建表。`WITH` 中的名字只在本条语句内有效。需要反复引用同一份已保存的数据时，可以[写入新表](views.md)。
+
+## 取一个值，或判断一行是否存在
+
+```sql
+WITH t(x) AS (VALUES 1, 3, 5)
+SELECT x FROM t WHERE x > (SELECT avg(x) FROM t);
+```
+
+内层算出平均值 3，只有 5 大于它。把子查询当作标量时，查询只应返回一列、至多一行。下面的反例返回两行，执行时报 `GENERIC_USER_ERROR`。如果要找最大值，明确使用 `max(x)`。没有排序就截取第一行无法保证选中目标值。
+
+```sql
+SELECT (SELECT x FROM (VALUES 1, 2) t(x));
+```
+
+```sql
+WITH orders(id) AS (VALUES 1, 2, 3),
+     blocked(id) AS (VALUES 2, NULL)
+SELECT id
+FROM orders o
+WHERE NOT EXISTS (SELECT 1 FROM blocked b WHERE b.id = o.id)
+ORDER BY id;
+```
+
+名单中的 2 排除了订单 2，NULL 匹配不到任何订单，剩下 1 和 3。这里的子查询引用了外层的 `o.id`。对比 [NOT IN 的空值行为](../sql-language/predicates.md)。如果外层键也可能为空，先决定是否要在外层加 `o.id IS NOT NULL`。
+
+## 求交集与差集
+
+```sql
+VALUES 1, 1, 2, 3 INTERSECT VALUES 1, 1, 4;
+VALUES 1, 1, 2, 3 EXCEPT VALUES 1, 1, 4 ORDER BY 1;
+```
+
+第一条只返回一次 1。第二条返回左侧独有的 2、3，交换两侧会得到 4。按位置对齐两边的列，列数必须一致，类型需要能统一。合并并保留重复行用 [UNION ALL](select.md#去重与合并)。当前 `INTERSECT ALL` 和 `EXCEPT ALL` 返回 `NOT_SUPPORTED`，去掉 ALL 会改变重复行的语义。
+
+## 按商品、地区和全表汇总
+
+```sql
+WITH t(region, item, n) AS (
+  VALUES ('A','x',2), ('A','y',3), ('B','x',4)
+)
+SELECT region, item, sum(n) AS units, grouping(region, item) AS level_id
+FROM t
+GROUP BY ROLLUP(region, item)
+ORDER BY region NULLS LAST, item NULLS LAST;
+```
+
+| region | item | units | level_id |
+|---|---|---:|---:|
+| A | x | 2 | 0 |
+| A | y | 3 | 0 |
+| A | NULL | 5 | 1 |
+| B | x | 4 | 0 |
+| B | NULL | 4 | 1 |
+| NULL | NULL | 9 | 3 |
+
+`grouping` 的最低位对应最后一个参数。省略 item 时该位为 1，再省略 region 时两位都是 1。源数据里有空值时仍可据此识别小计。对这个结果直接再做求和会算三遍，同一笔销量分别进入了明细、小计和总计。
+
+| 需要的汇总层级 | 写法 |
+|---|---|
+| 地区和商品、地区、总计 | `ROLLUP(region, item)` |
+| 上面三层再加跨地区的商品合计 | `CUBE(region, item)` |
+| 只要两个独立的小计和总计 | `GROUPING SETS ((region), (item), ())` |
+
+## 控制递归与分页
+
+```sql
+WITH RECURSIVE t(n) AS (
+  VALUES 1
+  UNION ALL
+  SELECT n + 1 FROM t WHERE n < 3
+)
+SELECT n FROM t ORDER BY n;
+```
+
+起始行是 1，接着产生 2、3，条件不再满足时停止。明确写出列名、起点和终止条件。展开深度受[会话属性](../configuration/session.md) `max_recursion_depth` 限制，避免用不受约束的递归生成序列。
+
+```sql
+SELECT * FROM (VALUES 1, 2, 3) t(x)
+ORDER BY x OFFSET 1 LIMIT 1;
+```
+
+跳过第一行，得到 2。对真实表用唯一键补全排序，并考虑翻页期间的写入。`FETCH FIRST` 和 `TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。`LIMIT` 只能截取指定行数，需要保留边界并列值时用[窗口排名](../functions/window.md)再筛选。

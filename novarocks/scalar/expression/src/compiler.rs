@@ -1520,7 +1520,7 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                             ExprCompileError::Invalid("frozen occurrence context differs").into(),
                         );
                     }
-                    let (type_only, control_intrinsic, body_ordinal) =
+                    let (type_only, control_intrinsic, body_layout) =
                         match (invocation.control, frozen.effects.argument_control) {
                             (ControlShape::Eager, ArgumentControl::Eager)
                             | (ControlShape::OrderedNull, ArgumentControl::OrderedNull) => {
@@ -1547,10 +1547,10 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                             (ControlShape::JsonPath(_), ArgumentControl::JsonPath) => {
                                 (false, true, None)
                             }
-                            (shape @ ControlShape::HigherOrder { body_ordinal, .. }, control)
+                            (shape @ ControlShape::HigherOrder { layout }, control)
                                 if control.matches_scalar_shape(shape) =>
                             {
-                                (false, false, Some(body_ordinal as usize))
+                                (false, false, Some(layout))
                             }
                             _ => return Err(ExprCompileError::UnsupportedCall(site).into()),
                         };
@@ -1614,7 +1614,7 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                                 )
                                 .into());
                             }
-                            if Some(ordinal) != body_ordinal {
+                            if body_layout.is_none_or(|layout| layout.demand(ordinal).is_none()) {
                                 children = children.join_control_argument(
                                     *effects.get(&child_use).ok_or(ExprCompileError::Invalid(
                                         "argument effects were not prepared",
@@ -1689,22 +1689,34 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                         proof_scope: frozen.effects.proof_scope,
                     };
                     work.flush()?;
-                    let body_edge = body_ordinal
-                        .map(|ordinal| {
-                            lambda::body_edge(|id| unit.definition(id), flow, invocation, ordinal)
-                        })
-                        .transpose()
-                        .map_err(ExprCompileError::Invalid)?;
-                    let options = if let Some(edge) = &body_edge {
-                        PureCallPreparation::HigherOrder(lexical_references.preparation(
-                            edge,
-                            flow,
-                            |id| unit.definition(id),
-                            &effects,
-                            children,
-                            &mut retained,
-                            work,
-                        )?)
+                    let mut edges = Vec::new();
+                    let options = if let Some(layout) = body_layout {
+                        let mut bodies = Vec::new();
+                        for (ordinal, _) in layout.bodies() {
+                            let edge = lambda::body_edge(
+                                |id| unit.definition(id),
+                                flow,
+                                invocation,
+                                ordinal,
+                            )
+                            .map_err(ExprCompileError::Invalid)?;
+                            bodies.push(lexical_references.preparation(
+                                &edge,
+                                flow,
+                                |id| unit.definition(id),
+                                &effects,
+                                ordinal,
+                                &mut retained,
+                                work,
+                            )?);
+                            edges.push((ordinal, edge));
+                        }
+                        PureCallPreparation::HigherOrder(
+                            novarocks_functions::HigherOrderPreparationOptions {
+                                arguments: children,
+                                bodies,
+                            },
+                        )
                     } else if control_intrinsic {
                         PureCallPreparation::ControlIntrinsic {
                             arguments: children,
@@ -1725,7 +1737,7 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                     )?;
                     work.flush()?;
                     validate_prepared_call(&token, invocation, function, formal_count, work)?;
-                    if let Some(edge) = body_edge {
+                    for (index, (ordinal, edge)) in edges.into_iter().enumerate() {
                         let novarocks_functions::PreparedPureKernel::HigherOrder(prepared) =
                             token.prepared()
                         else {
@@ -1734,9 +1746,9 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                             )
                             .into());
                         };
-                        let contract = prepared.body_contract();
+                        let contract = &prepared.body_contracts()[index];
                         if contract.context() != edge.root.context
-                            || prepared.contract().body_edge_use() != edge.wrapper_use
+                            || prepared.contract().body_edge_use(ordinal) != Some(edge.wrapper_use)
                         {
                             return Err(ExprCompileError::Invalid(
                                 "prepared lambda lost its original body use",
@@ -1753,11 +1765,11 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                             capture_sources.push(capture);
                             work.step()?;
                         }
-                        retained.before_tree_insert::<ExprCompileError, ExpressionUseId, lambda::CompiledLambdaBody>(
+                        retained.before_tree_insert::<ExprCompileError, (ExpressionUseId,usize), lambda::CompiledLambdaBody>(
                             lambdas.bodies.len(), work,
                         )?;
                         lambdas.bodies.insert(
-                            id,
+                            (id, ordinal),
                             lambda::CompiledLambdaBody {
                                 body_use: edge.root.context.use_id,
                                 lambda_definition: edge.lambda_definition,

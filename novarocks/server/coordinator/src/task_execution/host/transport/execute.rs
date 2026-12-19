@@ -52,10 +52,10 @@ pub(crate) async fn send_operations_in(
 
     let reply = selected
         .submit(request, receipts.len(), expires_at, || {
+            receipts.report_submission(clock);
             if let Some(starts) = lifecycle {
                 receipts.record_lifecycle_starts(starts);
             }
-            receipts.report_submission(clock);
             #[cfg(novarocks_dev_controls)]
             if let Some((scope, waits)) = &cleanup_probe
                 && scope.is_active()

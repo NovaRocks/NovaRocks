@@ -545,8 +545,10 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
             call,
             DefinitionControl {
                 shape: ControlShape::HigherOrder {
-                    body_ordinal: 1,
-                    body_demand: EvaluationDemand::Value,
+                    layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                        1,
+                        EvaluationDemand::Value,
+                    ),
                 },
                 temporal_sources: None,
             },
@@ -647,10 +649,13 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
     {
         let call = only_use(call);
         let body_use = only_use(body);
-        let actual = program.higher_order_body(call).unwrap();
+        let actual = program.higher_order_body(call, 1).unwrap();
         assert_eq!(actual.lambda_definition, wrapper);
         assert_eq!(actual.body_use, body_use);
-        assert_eq!(actual.contract.call().body_edge_use(), only_use(wrapper));
+        assert_eq!(
+            actual.contract.call().body_edge_use(1),
+            Some(only_use(wrapper))
+        );
         assert_eq!(
             actual.contract.context(),
             u.control_flow().uses()[&body_use].context

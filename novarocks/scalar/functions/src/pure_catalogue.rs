@@ -1302,7 +1302,7 @@ impl<O: PureFunctionMetadataOwner + PureHigherOrderImplementation> PureHigherOrd
         &self,
         input: CallEffectInput<'_>,
         contract: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure> {
         self.owner
@@ -1313,7 +1313,7 @@ impl<O: PureFunctionMetadataOwner + PureHigherOrderImplementation> PureHigherOrd
         input: CallEffectInput<'_>,
         checked: &crate::CheckedCallEffectInput<'_>,
         contract: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, crate::CheckedOwnerFailure<KernelFailure>> {
         checked

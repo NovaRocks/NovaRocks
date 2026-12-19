@@ -232,18 +232,20 @@ fn higher_order_guard_and_lambda_body_keep_exact_body_demand_and_parent_context(
     for demand in [Value, TruthOnly] {
         let basic = checked_flow(
             ControlShape::HigherOrder {
-                body_ordinal: 1,
-                body_demand: demand,
+                layout: novarocks_scalar_types::HigherOrderLayout::strict_single(2, demand),
             },
             Value,
             &[
                 (Value, None),
+                (
+                    Value,
+                    Some(GuardKind::OrderedNullAfterArgument { ordinal: 0 }),
+                ),
                 (demand, Some(GuardKind::LambdaInvocation)),
-                (Value, None),
             ],
         );
         let mut uses: Vec<_> = basic.uses().values().cloned().collect();
-        let wrapper = child(&basic, 1);
+        let wrapper = child(&basic, 2);
         let body = context(0, wrapper.region.get(), demand);
         let lambda = uses
             .iter_mut()
@@ -271,7 +273,7 @@ fn higher_order_guard_and_lambda_body_keep_exact_body_demand_and_parent_context(
             .unwrap();
         assert_eq!(wrapper_effects.context(), wrapper);
         let joined = ScopedExpressionEffects::pure_value(owner(&flow))
-            .join_control_argument(wrapper_effects, &flow, 1)
+            .join_control_argument(wrapper_effects, &flow, 2)
             .unwrap();
         assert_eq!(joined.for_use(owner(&flow)).unwrap(), signals());
         assert_eq!(body_effects.context(), body);
@@ -279,7 +281,7 @@ fn higher_order_guard_and_lambda_body_keep_exact_body_demand_and_parent_context(
             ScopedExpressionEffects::pure_value(owner(&flow)),
             body_effects,
             &flow,
-            1,
+            2,
         );
     }
 }

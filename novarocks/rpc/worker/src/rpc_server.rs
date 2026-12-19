@@ -147,6 +147,7 @@ pub struct RpcListener {
     failure_rx: mpsc::Receiver<String>,
     join_handle: Option<JoinHandle<()>>,
     stop_requested: Arc<AtomicBool>,
+    pub(crate) data_jobs: Option<crate::rpc_ingress::DataJobs>,
 }
 
 impl RpcListener {
@@ -351,19 +352,8 @@ impl RpcListener {
                                 })?;
                             // The explicit endpoint domain owns runtime admission
                             // and generated-service limits. Labels are diagnostic.
-                            let (request_limit, response_limit) = match domain {
-                                RpcEndpointDomain::WorkerData => (
-                                    ingress_config.ordinary_request_max_bytes,
-                                    ingress_config.ordinary_response_max_bytes,
-                                ),
-                                RpcEndpointDomain::WorkerControl => (
-                                    ingress_config.control_request_max_bytes,
-                                    ingress_config.control_response_max_bytes,
-                                ),
-                            };
-                            let generated = WorkerServiceServer::new(service)
-                                .max_decoding_message_size(request_limit)
-                                .max_encoding_message_size(response_limit);
+                            let generated = WorkerServiceServer::new(service);
+                            let message_limits = ingress_config.message_limits();
                             let mut router = Router::new();
                             for contract in novarocks_rpc_codec::rpc::RPC_METHODS {
                                 if contract.endpoint != domain {
@@ -378,10 +368,16 @@ impl RpcListener {
                                     router = router
                                         .route_service(contract.path, RootResultRoute { reader });
                                 } else {
-                                    router = router.route_service(
-                                        contract.path,
-                                        AxumGrpcService::new(generated.clone()),
-                                    );
+                                    // Tonic reads the declared length before reserving the
+                                    // protobuf body. Install each method's limits here, not
+                                    // after a full frame has already been assembled.
+                                    let limits = contract.method.limits(message_limits);
+                                    let route = generated
+                                        .clone()
+                                        .max_decoding_message_size(limits.request_max_bytes)
+                                        .max_encoding_message_size(limits.response_max_bytes);
+                                    router = router
+                                        .route_service(contract.path, AxumGrpcService::new(route));
                                 }
                             }
                             let app = tower::ServiceExt::<
@@ -398,6 +394,7 @@ impl RpcListener {
                                 domain,
                             )
                             .with_lane_streams(Some(admission.admission.clone()));
+                            let data_jobs = app.data_jobs();
                             let app = rpc_trust
                                 .server_admission()
                                 .listener_layer()
@@ -407,7 +404,7 @@ impl RpcListener {
                             // thread owns the runtime and joins its blocking operations
                             // even when their original caller has already gone away.
                             started
-                                .send(tokio::runtime::Handle::current())
+                                .send((tokio::runtime::Handle::current(), data_jobs))
                                 .map_err(|_| format!("{role_label} RPC startup was abandoned"))?;
                             serve_rpc_listener(
                                 listener,
@@ -446,7 +443,7 @@ impl RpcListener {
                 let _ = failure_tx.send(error);
             })
             .map_err(|error| format!("spawn {role_label} gRPC server: {error}"))?;
-        let runtime = match startup.recv() {
+        let (runtime, data_jobs) = match startup.recv() {
             Ok(runtime) => runtime,
             Err(_) => {
                 join_handle
@@ -464,6 +461,7 @@ impl RpcListener {
             failure_rx,
             join_handle: Some(join_handle),
             stop_requested,
+            data_jobs,
         })
     }
 
@@ -486,6 +484,9 @@ impl RpcListener {
     /// Multiple independently owned listeners can all begin stopping first.
     pub fn begin_stop(&mut self) {
         self.stop_requested.store(true, Ordering::Release);
+        if let Some(jobs) = &self.data_jobs {
+            jobs.close();
+        }
         if let Some(shutdown_tx) = self.shutdown_tx.take() {
             let _ = shutdown_tx.send(true);
         }

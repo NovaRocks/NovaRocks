@@ -23,10 +23,10 @@ use crate::{
 use arrow_array::{Array, ArrayRef, BooleanArray, Int32Array, Int64Array};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{
-    CallEffects, CallProofScope, CompileControlError, DecimalOverflowPolicy, EvaluationRegionId,
-    ExpressionEffects, FunctionEffectDeclaration, FunctionFailureBehavior, FunctionInstanceState,
-    FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility, ObservableEffects,
-    SemanticParameters,
+    CallEffects, CallProofScope, CompileControlError, DecimalOverflowPolicy, EvaluationDemand,
+    EvaluationRegionId, ExpressionEffects, FunctionEffectDeclaration, FunctionFailureBehavior,
+    FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility,
+    ObservableEffects, SemanticParameters,
 };
 use std::{
     sync::{
@@ -132,8 +132,7 @@ impl Owner {
                 failure_behavior: FunctionFailureBehavior::Propagate,
                 null_behavior: FunctionNullBehavior::ControlDefined,
                 argument_control: ArgumentControl::HigherOrder {
-                    body_ordinal: 1,
-                    body_demand: demand,
+                    layout: novarocks_scalar_types::HigherOrderLayout::strict_single(1, demand),
                 },
                 instance_state: FunctionInstanceState::None,
                 observable_effects: ObservableEffects::NONE,
@@ -234,7 +233,7 @@ fn context(call: &HigherOrderCallContract) -> ExpressionEffectContext {
     ExpressionEffectContext {
         use_id: ExpressionUseId::new(10),
         region: EvaluationRegionId::new(11),
-        demand: call.body_demand(),
+        demand: call.layout().first_demand,
     }
 }
 fn checked_body(call: Arc<HigherOrderCallContract>, may_raise: bool) -> Arc<LambdaBodyContract> {
@@ -252,6 +251,7 @@ fn checked_body(call: Arc<HigherOrderCallContract>, may_raise: bool) -> Arc<Lamb
     Arc::new(
         LambdaBodyContract::try_new(
             call,
+            1,
             context,
             effects,
             Box::from([i32_type(false), i64_type(false)]),
@@ -407,8 +407,8 @@ fn parent_no_row_error_keeps_complete_child_element_errors_and_exact_sparse_para
         call.call().effects().own_row_error,
         FunctionIntrinsicRowError::NoRowError
     );
-    assert_eq!(call.body_ordinal(), 1);
-    assert_eq!(call.body_edge_use(), ExpressionUseId::new(2));
+    assert_eq!(call.layout().first_body, 1);
+    assert_eq!(call.body_edge_use(1).unwrap(), ExpressionUseId::new(2));
     let body = checked_body(call, true);
     assert!(
         body.effects()
@@ -867,6 +867,7 @@ fn body_context_capture_domain_and_compile_observation_are_exact() {
         assert!(matches!(
             LambdaBodyContract::try_new(
                 call.clone(),
+                1,
                 context,
                 effects,
                 Box::new([]),
@@ -891,6 +892,7 @@ fn body_context_capture_domain_and_compile_observation_are_exact() {
     .unwrap();
     let body = LambdaBodyContract::try_new(
         call.clone(),
+        1,
         exact,
         body_effects(exact),
         Box::from([different_domain.clone()]),
@@ -901,6 +903,7 @@ fn body_context_capture_domain_and_compile_observation_are_exact() {
     let capture_count = crate::MAX_CALL_EFFECT_ARGUMENTS + 1;
     let wide_body = LambdaBodyContract::try_new(
         call.clone(),
+        1,
         exact,
         body_effects(exact),
         vec![i64_type(false); capture_count].into_boxed_slice(),
@@ -921,6 +924,7 @@ fn body_context_capture_domain_and_compile_observation_are_exact() {
             };
             let error = LambdaBodyContract::try_new(
                 call.clone(),
+                1,
                 exact,
                 body_effects(exact),
                 vec![i64_type(false); 300].into_boxed_slice(),

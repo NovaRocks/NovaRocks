@@ -116,7 +116,7 @@ impl CoveredFixture {
             .expect("source selection")
             .expect("owed frame");
         let wire = encode_frame(&selected.frame, 7).expect("actual projection");
-        assert!(wire.encoded_len() <= RPC_GRPC_DECODED_MESSAGE_MAX_BYTES);
+        check_exact_frame(&wire);
         let event = decode_revision_status_event(&wire, FieldPath::root("covered_stream"))
             .expect("the RPC stream emits a valid covered frame");
         // Selection alone does not advance the source's delivered prefix.
@@ -125,6 +125,17 @@ impl CoveredFixture {
             .expect("ordered delivery");
         event
     }
+}
+
+fn check_exact_frame(wire: &proto::TaskStatusStreamEvent) {
+    use crate::worker_node_observation::check_status_frame;
+    check_status_frame(wire, wire.encoded_len()).unwrap();
+    assert_eq!(
+        check_status_frame(wire, wire.encoded_len() - 1)
+            .unwrap_err()
+            .code(),
+        tonic::Code::OutOfRange
+    );
 }
 
 fn covered_fixture() -> (CoveredFixture, TaskIdentity, TaskIdentity) {
@@ -221,6 +232,7 @@ fn revision_stream_catches_up_and_reconnects_from_the_applied_bookmark() {
         source_revision: None,
     })
     .expect("RPC bookmark projection");
+    check_exact_frame(&wire);
     let frame = decode_revision_status_event(&wire, FieldPath::root("covered_stream"))
         .expect("valid bookmark wire");
     let CoveredStatusStreamFact::Bookmark(bookmark) = frame.fact else {
@@ -278,6 +290,7 @@ fn revision_final_counters_stay_within_one_frame_at_maximum_width() {
         7,
     )
     .unwrap();
+    check_exact_frame(&wire);
     assert!(wire.encoded_len() <= expected && expected <= RPC_GRPC_DECODED_MESSAGE_MAX_BYTES);
     let decoded = decode_revision_status_event(&wire, FieldPath::root("revision")).unwrap();
     assert!(

@@ -181,9 +181,20 @@ impl Dispatch {
             .into_iter()
             .map(|operation| {
                 let id = operation.operation_id();
+                let remaining = deadline.saturating_duration_since(now);
+                let remaining = match &operation {
+                    OperationIntent::UpdateTask { domains, .. }
+                        if domains.iter().any(|d| {
+                            matches!(d, crate::effect::TaskDomainIntent::SplitAssignment { .. })
+                        }) =>
+                    {
+                        remaining.min(self.retry.rpc_timeout())
+                    }
+                    _ => remaining,
+                };
                 let wait = self
                     .caps
-                    .remaining(operation.kind(), deadline.saturating_duration_since(now))
+                    .remaining(operation.kind(), remaining)
                     .expect("positive remaining budget");
                 let operation = operation.with_max_wait(wait);
                 self.active.insert(

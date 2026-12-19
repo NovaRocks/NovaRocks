@@ -276,16 +276,99 @@ fn full_cleanup_executor_parks_and_retries_the_same_original_disposal() {
         .pending_disposal
         .is_some()
         && jobs[1].2.load(Ordering::SeqCst) == 0;
+    use crate::control_runtime::request_ready::handoff::Source;
+    let blocked = f.root.request_ready().blocked(Source::HeaderCleanup);
     gate.resume.wait();
+    assert!(blocked);
     assert_eq!(second.unwrap().dispatched, 0);
     assert!(held);
     let completed = advance_until(&mut f, handles, |f| f.root.resources().requests.is_empty());
     assert_eq!(completed.dispatched, 1);
     assert_eq!(completed.retired, 2);
+    assert!(!f.root.request_ready().blocked(Source::HeaderCleanup));
     for (_, getters, drops) in jobs {
         assert_eq!(getters.load(Ordering::SeqCst), 0);
         assert_eq!(drops.load(Ordering::SeqCst), 4);
     }
     pools.finish();
+    f.finish();
+}
+
+#[test]
+fn early_capacity_wake_and_sibling_handoffs_keep_each_original_wait() {
+    use crate::control_runtime::request_ready::{PendingJob, handoff::Source};
+    use novarocks_control_runtime_core::fair_queue::FairQueueError;
+    let mut f = fixture();
+    let (input, external) = f
+        .root
+        .admit_request(
+            ActorId::new(2).unwrap(),
+            operation(),
+            MonotonicInstant::from_origin(Duration::from_secs(100)),
+        )
+        .unwrap();
+    let ready = f.root.request_ready().clone();
+    let slot = external.endpoint.external.slot().clone();
+    let before = ready.source_capacity_revision();
+    ready.source_capacity_waker().wake();
+    let full = HostSubmitError::Queue(FairQueueError::Full);
+    ready
+        .park_capacity(
+            &slot,
+            before,
+            PendingJob::Getter,
+            Some(Source::HeaderRead),
+            full,
+        )
+        .unwrap();
+    assert_eq!(ready.next_ready(), Some(input));
+    for job in [PendingJob::Notification, PendingJob::Disposal] {
+        ready
+            .park_capacity(
+                &slot,
+                ready.source_capacity_revision(),
+                job,
+                Some(Source::HeaderCleanup),
+                full,
+            )
+            .unwrap();
+    }
+    ready
+        .clear_capacity_wait(&slot, PendingJob::Notification)
+        .unwrap();
+    assert!(ready.blocked(Source::HeaderCleanup));
+    assert!(ready.blocked(Source::HeaderRead));
+    ready
+        .clear_capacity_wait(&slot, PendingJob::Disposal)
+        .unwrap();
+    assert!(!ready.blocked(Source::HeaderCleanup));
+    for error in [
+        HostSubmitError::Queue(FairQueueError::DuplicateWork),
+        HostSubmitError::Closed,
+        HostSubmitError::WorkerFailed,
+    ] {
+        ready
+            .park_capacity(
+                &slot,
+                ready.source_capacity_revision(),
+                PendingJob::Getter,
+                Some(Source::HeaderRead),
+                error,
+            )
+            .unwrap();
+        assert!(!ready.blocked(Source::HeaderRead));
+    }
+    ready
+        .clear_capacity_wait(&slot, PendingJob::Getter)
+        .unwrap();
+    drop(slot);
+    drop(external);
+    assert!(
+        f.root
+            .begin_unsubmitted_withdrawal(input)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(f.root.reap_ready_requests(16).unwrap(), 1);
     f.finish();
 }

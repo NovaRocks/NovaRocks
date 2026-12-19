@@ -111,6 +111,35 @@ pub fn backend_rpc_transport_observer()
     RPC_TRANSPORT.clone()
 }
 
+static DATA_JOBS: Lazy<IntGaugeVec> = Lazy::new(|| {
+    IntGaugeVec::new(
+        Opts::new(
+            "novarocks_rpc_data_jobs",
+            "Submitted data jobs which still own a blocking position.",
+        ),
+        &["method"],
+    )
+    .expect("data job gauge")
+});
+static DATA_JOB_EVENTS: Lazy<IntCounterVec> = Lazy::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "novarocks_rpc_data_job_events_total",
+            "Data job exits and refusals by method.",
+        ),
+        &["method", "event"],
+    )
+    .expect("data job events")
+});
+
+pub(crate) fn data_job_event(method: &'static str, event: &'static str) {
+    DATA_JOB_EVENTS.with_label_values(&[method, event]).inc();
+}
+
+pub(crate) fn data_job_change(method: &'static str, delta: i64) {
+    DATA_JOBS.with_label_values(&[method]).add(delta);
+}
+
 static BACKEND_RPC_BLOCKING_QUEUE_WAIT: Lazy<HistogramVec> = Lazy::new(|| {
     HistogramVec::new(
         HistogramOpts::new(
@@ -311,7 +340,7 @@ pub fn register(registry: &Registry) -> Result<(), String> {
     for source in ["native_ingress", "exchange_slot", "memory_charge"] {
         let _ = BACKEND_SATURATION_SOURCE_AVAILABLE.get_metric_with_label_values(&[source]);
     }
-    let collectors: [Box<dyn prometheus::core::Collector>; 14] = [
+    let collectors: [Box<dyn prometheus::core::Collector>; 16] = [
         Box::new(Lazy::force(&BACKEND_RPC_AUTHENTICATION_FAILURES).clone()),
         Box::new(Lazy::force(&BACKEND_RPC_TLS_FAILURES).clone()),
         Box::new(Lazy::force(&BACKEND_RPC_INGRESS_SLOTS).clone()),
@@ -322,6 +351,8 @@ pub fn register(registry: &Registry) -> Result<(), String> {
         Box::new(Lazy::force(&BACKEND_RPC_INGRESS_REQUEST_BYTES).clone()),
         Box::new(Lazy::force(&BACKEND_RPC_INGRESS_FRAME_LIMIT_BYTES).clone()),
         Box::new(Lazy::force(&BACKEND_RPC_RESPONSE_BACKINGS).clone()),
+        Box::new(Lazy::force(&DATA_JOBS).clone()),
+        Box::new(Lazy::force(&DATA_JOB_EVENTS).clone()),
         Box::new(Lazy::force(&BACKEND_RPC_BLOCKING_QUEUE_WAIT).clone()),
         Box::new(Lazy::force(&BACKEND_EXCHANGE_GRANT_EVENTS).clone()),
         Box::new(Lazy::force(&BACKEND_RPC_ASYNC_FIRST_POLL_LAG).clone()),

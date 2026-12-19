@@ -57,20 +57,33 @@ impl UnaryEncodingPlan {
 /// RPC protobuf codec used by generated NovaRocks clients and servers.
 #[derive(Debug, Clone)]
 pub struct RpcProstCodec<T, U> {
-    operation_reply_plan: Option<ApplyReply>,
+    reply_plan: Option<ReplyPlan>,
     operation_encoding_plan: Option<UnaryEncodingPlan>,
     marker: PhantomData<(T, U)>,
 }
 
 #[derive(Debug, Clone, Copy)]
-enum ApplyReply {
+enum ReplyPlan {
     Ordinary(resource_preflight::OperationReplyDecodePlan),
     Control { receipts: usize, max_bytes: usize },
+    FinalNode { max_bytes: usize },
 }
+impl
+    RpcProstCodec<proto::GetFinalNodeExecutionInfoRequest, proto::GetFinalNodeExecutionInfoResponse>
+{
+    /// Keep the original caller's response limit through the layout scan.
+    pub fn for_final_node_reply(max_bytes: usize) -> Self {
+        Self {
+            reply_plan: Some(ReplyPlan::FinalNode { max_bytes }),
+            ..Self::default()
+        }
+    }
+}
+
 impl<T, U> Default for RpcProstCodec<T, U> {
     fn default() -> Self {
         Self {
-            operation_reply_plan: None,
+            reply_plan: None,
             operation_encoding_plan: None,
             marker: PhantomData,
         }
@@ -81,7 +94,7 @@ impl<T, U> RpcProstCodec<T, U> {
     /// method length for the wire scanner without a workload claim.
     pub fn for_control_reply(receipts: usize, max_bytes: usize) -> Self {
         Self {
-            operation_reply_plan: Some(ApplyReply::Control {
+            reply_plan: Some(ReplyPlan::Control {
                 receipts,
                 max_bytes,
             }),
@@ -91,7 +104,7 @@ impl<T, U> RpcProstCodec<T, U> {
     /// Caller has already installed this exact plan's original reply custody.
     pub fn with_operation_reply_plan(plan: resource_preflight::OperationReplyDecodePlan) -> Self {
         Self {
-            operation_reply_plan: Some(ApplyReply::Ordinary(plan)),
+            reply_plan: Some(ReplyPlan::Ordinary(plan)),
             operation_encoding_plan: None,
             marker: PhantomData,
         }
@@ -106,7 +119,7 @@ impl<T, U> RpcProstCodec<T, U> {
         encoding: UnaryEncodingPlan,
     ) -> Self {
         Self {
-            operation_reply_plan: Some(ApplyReply::Ordinary(reply)),
+            reply_plan: Some(ReplyPlan::Ordinary(reply)),
             operation_encoding_plan: Some(encoding),
             marker: PhantomData,
         }
@@ -137,7 +150,7 @@ where
 
     fn decoder(&mut self) -> Self::Decoder {
         RpcProstDecoder {
-            operation_reply_plan: self.operation_reply_plan,
+            reply_plan: self.reply_plan,
             ..RpcProstDecoder::default()
         }
     }
@@ -198,7 +211,7 @@ impl<T: Message> Encoder for RpcProstEncoder<T> {
 
 #[derive(Debug, Clone)]
 pub struct RpcProstDecoder<U> {
-    operation_reply_plan: Option<ApplyReply>,
+    reply_plan: Option<ReplyPlan>,
     marker: PhantomData<U>,
     buffer_settings: BufferSettings,
 }
@@ -206,7 +219,7 @@ pub struct RpcProstDecoder<U> {
 impl<U> Default for RpcProstDecoder<U> {
     fn default() -> Self {
         Self {
-            operation_reply_plan: None,
+            reply_plan: None,
             marker: PhantomData,
             buffer_settings: BufferSettings::default(),
         }
@@ -228,21 +241,7 @@ where
         if raw.len() != source.remaining() {
             return Err(Status::internal("RPC codec received a split frame"));
         }
-        if TypeId::of::<U>() == TypeId::of::<proto::ApplyTaskOperationsResponse>() {
-            let plan = self.operation_reply_plan.ok_or_else(|| {
-                Status::internal("RPC operation reply requires its original request layout plan")
-            })?;
-            match plan {
-                ApplyReply::Ordinary(plan) => plan.check(raw),
-                ApplyReply::Control {
-                    receipts,
-                    max_bytes,
-                } => resource_preflight::check_operation_reply(raw, receipts, max_bytes),
-            }
-            .map_err(operation_reply_failure)?;
-        } else {
-            check_resource_shape::<U>(raw)?;
-        }
+        check_resource_shape::<U>(raw, self.reply_plan)?;
         U::decode(source)
             .map(Some)
             .map_err(|error| Status::internal(error.to_string()))
@@ -282,28 +281,44 @@ fn operation_reply_failure(error: resource_preflight::ResourcePreflightError) ->
     status
 }
 
-fn check_resource_shape<U: 'static>(raw: &[u8]) -> Result<(), Status> {
-    if TypeId::of::<U>() == TypeId::of::<proto::SubscribeTaskStatusRequest>() {
-        return resource_preflight::check_status_subscription(raw)
-            .map_err(|error| Status::invalid_argument(format!("RPC codec preflight: {error}")));
+fn check_resource_shape<U: 'static>(raw: &[u8], plan: Option<ReplyPlan>) -> Result<(), Status> {
+    if TypeId::of::<U>() == TypeId::of::<proto::ApplyTaskOperationsResponse>() {
+        return match plan {
+            Some(ReplyPlan::Ordinary(plan)) => plan.check(raw),
+            Some(ReplyPlan::Control {
+                receipts,
+                max_bytes,
+            }) => resource_preflight::check_operation_reply(raw, receipts, max_bytes),
+            _ => {
+                return Err(Status::internal(
+                    "RPC operation reply requires its original request layout plan",
+                ));
+            }
+        }
+        .map_err(operation_reply_failure);
     }
     if TypeId::of::<U>() == TypeId::of::<proto::GetFinalNodeExecutionInfoResponse>() {
-        // The transport enforces the negotiated method limit before this
-        // decoder sees a complete frame. Scan the nested layout before prost.
-        return resource_preflight::check_final_node_execution_reply(
-            raw,
-            novarocks_rpc_codec::operation::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
-        )
-        .map_err(operation_reply_failure);
+        let Some(ReplyPlan::FinalNode { max_bytes }) = plan else {
+            return Err(Status::internal(
+                "RPC final node reply requires the method response limit",
+            ));
+        };
+        return resource_preflight::check_final_node_execution_reply(raw, max_bytes)
+            .map_err(operation_reply_failure);
     }
     let result = if TypeId::of::<U>() == TypeId::of::<proto::ApplyTaskOperationsRequest>() {
         resource_preflight::check_operation_batch(raw)
     } else if TypeId::of::<U>() == TypeId::of::<proto::ApplyTaskControlOperationsRequest>() {
         resource_preflight::check_control_operation_batch(raw)
+    } else if TypeId::of::<U>() == TypeId::of::<proto::SubscribeTaskStatusRequest>() {
+        resource_preflight::check_status_subscription(raw)
     } else {
         Ok(())
     };
-    result.map_err(|error| Status::resource_exhausted(format!("RPC codec preflight: {error}")))
+    result.map_err(|error| {
+        crate::ingress::IngressRejection::RequestPreflight
+            .status(format!("RPC codec preflight: {error}"))
+    })
 }
 
 #[cfg(test)]

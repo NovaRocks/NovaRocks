@@ -103,11 +103,12 @@ fn assert_rejects_management(port: u16, path: &str) {
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("set RPC listener read timeout");
-    write!(
-        stream,
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
-    )
-    .expect("write unauthenticated request");
+    // The HTTP/2 listener can reject the first bytes of an HTTP/1 request
+    // before write_fmt sends the path. Submit the complete probe together.
+    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .expect("write unauthenticated request");
     let mut response = Vec::new();
     match stream.read_to_end(&mut response) {
         Ok(_) => {
@@ -831,8 +832,8 @@ fn launcher_refuses_aliases_between_logs_and_instance_records() {
 fn published_support_matrix_matches_the_binary_output() {
     let generated = run_binary(&["--config-support"]);
     assert!(generated.status.success(), "{:?}", generated);
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/guides/deployment/config-support.md");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../docs/guides/zh/user-guide/configuration/config-support.md");
     let published = std::fs::read(&path).unwrap_or_else(|error| {
         panic!(
             "Read {}: {error}. Regenerate with novarocks --config-support.",

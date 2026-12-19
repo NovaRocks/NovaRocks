@@ -1,0 +1,115 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 标量函数
+
+[函数与运算符](README.md) · [签名索引](index.md)
+
+## 清理字符串
+
+```sql
+SELECT upper(trim('  nova  ')), substr('NovaRocks', 5, 5);
+```
+
+结果为 `NOVA` 和 `Rocks`。`trim` 去掉首尾空格，`upper` 转大写。`substr` 的正起点从 1 数起，第 5 个字符是 R。
+
+## 日期加减
+
+```sql
+SELECT date_add('day', 1, DATE '2024-02-28');
+```
+
+返回日期 `2024-02-29`。这里使用日期字面量，按日历加一天。要减一天可把第二个参数改成 `-1`。
+处理带时区的时间戳时，先核对[对应的重载](index.md#d)及列类型。
+
+### 求整月的起止日期
+
+```sql
+SELECT date_trunc('month', DATE '2025-02-18') AS month_start,
+       date_add('month', 1, DATE '2025-02-01') AS next_month,
+       date_diff('day', DATE '2025-02-01', DATE '2025-03-01') AS days_in_month;
+```
+
+| month_start | next_month | days_in_month |
+|---|---|---:|
+| 2025-02-01 | 2025-03-01 | 28 |
+
+`date_trunc` 把日期截到月初。从月初加一个月得到下月月初，`date_diff` 按“结束日期减开始日期”计算天数。按月筛选 DATE 列时，用 `sale_date >= DATE '2025-02-01' AND sale_date < DATE '2025-03-01'`。这样相邻两个月不会同时计入 3 月 1 日的订单。
+
+## 数组取值
+
+```sql
+SELECT cardinality(ARRAY[10, 20]), element_at(ARRAY[10, 20], -1), element_at(ARRAY[10, 20], 3);
+```
+
+结果为 `2, 20, NULL`。`cardinality` 计算元素个数。`element_at` 的正下标从 1 开始，负数从尾部数起，超出长度时返回 NULL。要让每个元素独占一行，见[展开数组](README.md#展开数组)。
+
+## 区分转换失败和业务默认值
+
+```sql
+SELECT coalesce(try_cast('bad' AS integer), 0), NULLIF(3, 3);
+```
+
+结果为 `0, NULL`。`try_cast` 无法把字符串转成整数时产生 NULL，`coalesce` 选择第一个非 NULL 的值，`NULLIF` 在两值相等时返回 NULL。
+如果原始金额是文本，直接把转换失败的值补成零，会混淆三种情况。下面保留原始值用于判断原因。
+
+```sql
+WITH raw(id, amount_text) AS (
+    VALUES (1, ' 100 '), (2, '0'), (3, 'bad'), (4, NULL)
+),
+parsed AS (
+    SELECT id, amount_text, try_cast(trim(amount_text) AS INTEGER) AS amount
+    FROM raw
+)
+SELECT id, amount,
+       CASE
+           WHEN amount_text IS NULL THEN 'missing'
+           WHEN amount IS NULL THEN 'invalid'
+           ELSE 'ok'
+       END AS status
+FROM parsed
+ORDER BY id;
+```
+
+| id | amount | status |
+|---:|---:|---|
+| 1 | 100 | ok |
+| 2 | 0 | ok |
+| 3 | NULL | invalid |
+| 4 | NULL | missing |
+
+第 2 行是明确填入的零。第 3 行有值却无法转换，第 4 行从源头就没有值。`CASE` 先检查原始列，再检查转换结果，才能分别标记。需要让错误中止查询时，使用 `CAST`。例如 `SELECT CAST('bad' AS INTEGER)` 会返回 `INVALID_CAST_ARGUMENT`。
+
+## 计算百分比并处理零分母
+
+```sql
+SELECT revenue, goal,
+       round(100.0 * CAST(revenue AS DOUBLE) / nullif(goal, 0), 1) AS pct
+FROM (VALUES (400, 500), (200, 0), (100, 300), (0, 250)) AS t(revenue, goal)
+ORDER BY revenue DESC;
+```
+
+| revenue | goal | pct |
+|---:|---:|---:|
+| 400 | 500 | 80.0 |
+| 200 | 0 | NULL |
+| 100 | 300 | 33.3 |
+| 0 | 250 | 0.0 |
+
+`nullif(goal, 0)` 把零目标转成 NULL，此时达成率没有定义。目标为 250、实际为零的那一行才是 0%。如果直接用两个整数相除，`100 / 300` 会得到 0。示例先转为 DOUBLE，再把百分比四舍五入到一位小数。金额本身可按业务精度保留为整数最小单位或 DECIMAL。

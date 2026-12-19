@@ -209,6 +209,13 @@ impl<J: QueuedPreparation> Clone for HostExecutorHandle<J> {
     }
 }
 impl<J: QueuedPreparation> HostExecutorHandle<J> {
+    pub(super) fn accepting(&self) -> bool {
+        self.shared
+            .gate
+            .lock()
+            .expect("host admission gate")
+            .accepting
+    }
     pub(crate) fn usage(&self) -> &Arc<super::node_metrics::PreparationUsage> {
         &self.shared.usage
     }

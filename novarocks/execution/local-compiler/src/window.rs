@@ -906,3 +906,6 @@ fn prepare_call<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     work.flush()?;
     Ok(token)
 }
+
+#[cfg(test)]
+mod tests;

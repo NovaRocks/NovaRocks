@@ -16,6 +16,8 @@
 // under the License.
 //! Trino collection lambdas: contextual parameters and exact overload ownership.
 
+mod reduce;
+pub(crate) use reduce::refine_state;
 use std::sync::Arc;
 
 use arrow_schema::{DataType, FieldRef, Fields};
@@ -37,7 +39,7 @@ use crate::{
     FunctionBindingSelection, FunctionCatalogError, FunctionDefinition, FunctionEffectOwner,
     FunctionEffectOwnerError, FunctionFailureBehavior, FunctionKind, FunctionOverloadDeclaration,
     FunctionResultType, FunctionSemantics, FunctionVisibility, FunctionVolatility,
-    HigherOrderBindingShape, HigherOrderCallContract, KernelFailure, LambdaBodyContract,
+    HigherOrderBindingShape, HigherOrderCallContract, KernelFailure, LambdaBodyContracts,
     PreparedHigherOrderKernel, PureFunctionMetadataOwner, PureHigherOrderImplementation,
     PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
 };
@@ -47,6 +49,7 @@ pub enum ResultShape {
     Collection,
     Match,
     FirstMatch,
+    Reduce,
     Zip,
     MapZip,
     ListOfBody,
@@ -110,6 +113,7 @@ impl CollectionLambdaSignature {
         result_shape: ResultShape,
     ) -> Result<Self, FunctionCatalogError> {
         let valid_inputs = match result_shape {
+            ResultShape::Reduce => !map && arity == 2 && fixed_body.is_none(),
             ResultShape::Zip => !map && arity == 2,
             ResultShape::MapZip => map && arity == 3,
             ResultShape::FirstMatch => !map && arity == 1,
@@ -167,8 +171,19 @@ impl CollectionLambdaSignature {
             failure_behavior: FunctionFailureBehavior::Propagate,
             null_behavior: FunctionNullBehavior::ControlDefined,
             argument_control: ArgumentControl::HigherOrder {
-                body_ordinal: self.input_count() as u32,
-                body_demand: EvaluationDemand::Value,
+                layout: if matches!(self.result_shape, ResultShape::Reduce) {
+                    novarocks_scalar_types::HigherOrderLayout {
+                        strict_inputs: 1,
+                        first_body: 2,
+                        first_demand: EvaluationDemand::Value,
+                        second_demand: Some(EvaluationDemand::Value),
+                    }
+                } else {
+                    novarocks_scalar_types::HigherOrderLayout::strict_single(
+                        self.input_count() as u32,
+                        EvaluationDemand::Value,
+                    )
+                },
             },
             instance_state: FunctionInstanceState::None,
             observable_effects: ObservableEffects::NONE,
@@ -224,7 +239,7 @@ impl CollectionLambdaSignature {
 
 pub type PrepareCollectionLambda = fn(
     Arc<HigherOrderCallContract>,
-    Arc<LambdaBodyContract>,
+    LambdaBodyContracts,
     &dyn PureCompileControl,
 ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure>;
 
@@ -305,7 +320,7 @@ fn nullable(
 impl CollectionLambdaSignature {
     fn input_count(&self) -> usize {
         match self.result_shape {
-            ResultShape::Zip | ResultShape::MapZip => 2,
+            ResultShape::Zip | ResultShape::MapZip | ResultShape::Reduce => 2,
             _ => 1,
         }
     }
@@ -342,20 +357,30 @@ impl CollectionLambdaSignature {
         &self,
         ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
-        lambda_arity: usize,
+        lambda_arities: &[usize],
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingShape, FunctionBindingError> {
         binding_control::scope(control, |work| {
             work.step()?;
             if ordinary.len() != self.input_count()
                 || lambda_ordinal != ordinary.len()
-                || lambda_arity != self.arity
+                || if matches!(self.result_shape, ResultShape::Reduce) {
+                    lambda_arities != [2, 1]
+                } else {
+                    lambda_arities != [self.arity]
+                }
             {
                 return Err(FunctionBindingError::NoMatchingOverload);
             }
             let collection_targets = self.targets(ordinary, work)?;
             let first = child(&collection_targets[0], 0, work)?;
+            let mut result_parameters = None;
             let parameter_types = match self.result_shape {
+                ResultShape::Reduce => {
+                    let state = &collection_targets[1];
+                    result_parameters = Some([state.clone_observed(|| work.step())?].into());
+                    [state.clone_observed(|| work.step())?, first].into()
+                }
                 ResultShape::Zip => [
                     nullable(&first, work)?,
                     nullable(&child(&collection_targets[1], 0, work)?, work)?,
@@ -375,6 +400,7 @@ impl CollectionLambdaSignature {
                 overload: self.overload(),
                 collection_targets,
                 parameter_types,
+                result_parameters,
             })
         })
     }
@@ -384,6 +410,19 @@ impl CollectionLambdaSignature {
         inputs: &[FunctionArgument],
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Box<[FunctionValueType]>, FunctionBindingError> {
+        if matches!(self.result_shape, ResultShape::Reduce) {
+            let [array, seed] = inputs else {
+                return Err(FunctionBindingError::NoMatchingOverload);
+            };
+            let array = value_type(array)?;
+            if !self.accepts_collection(array) {
+                return Err(FunctionBindingError::NoMatchingOverload);
+            }
+            return Ok(Box::new([
+                self.collection_target(array, work)?,
+                value_type(seed)?.clone_observed(|| work.step())?,
+            ]));
+        }
         let mut targets = inputs
             .iter()
             .map(|arg| {
@@ -473,6 +512,9 @@ impl CollectionLambdaSignature {
         control: &dyn PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         binding_control::scope(control, |work| {
+            if matches!(self.result_shape, ResultShape::Reduce) {
+                return self.select_reduce(request, work);
+            }
             let (inputs, parameters, body) = self.argument_facts(request)?;
             let targets = self.targets(inputs, work)?;
             let sources = targets.iter().collect::<Vec<_>>();
@@ -571,6 +613,7 @@ impl CollectionLambdaSignature {
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<FunctionValueType, FunctionBindingError> {
         let output = match self.result_shape {
+            ResultShape::Reduce => return Err(binding_error("reduce requires a result lambda")),
             ResultShape::Collection => source.clone_observed(|| work.step())?,
             ResultShape::Match => {
                 FunctionValueType::new(DataType::Boolean, nullable_inputs || body.nullable())
@@ -628,6 +671,9 @@ impl CollectionLambdaSignature {
                 return Err(FunctionBindingError::UnknownOverload(
                     selected.overload.clone(),
                 ));
+            }
+            if matches!(self.result_shape, ResultShape::Reduce) {
+                return self.validate_reduce(selected, request, work);
             }
             let (inputs, parameters, body) = self.argument_facts(request)?;
             let sources = inputs
@@ -714,6 +760,7 @@ impl CollectionLambdaSignature {
         let body_view = body.typed_binding().borrowed();
         let output_view = output.typed_binding().borrowed();
         match self.result_shape {
+            ResultShape::Reduce => Ok(false),
             ResultShape::Collection => output_view.exactly_equals_observed(source_view, observe),
             ResultShape::Match => {
                 observe()?;
@@ -818,7 +865,7 @@ impl CollectionLambdaSignature {
         prepare: Option<PrepareCollectionLambda>,
         input: CallEffectInput<'_>,
         contract: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         control: &dyn PureCompileControl,
         validate: impl FnOnce() -> Result<(), FunctionBindingError>,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure> {
@@ -835,7 +882,7 @@ impl CollectionLambdaSignature {
             || call.decimal_overflow_policy() != input.decimal_overflow_policy
             || call.effects().argument_control != self.effects().argument_control
             || call.effects().null_behavior != FunctionNullBehavior::ControlDefined
-            || !Arc::ptr_eq(body.call(), &contract)
+            || body.iter().any(|item| !Arc::ptr_eq(item.call(), &contract))
         {
             return Err(invalid(
                 "collection lambda preparation differs from its exact checked call",
@@ -864,11 +911,11 @@ impl FunctionBindingResolver for CollectionLambdaOwner {
         &self,
         ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
-        lambda_arity: usize,
+        lambda_arities: &[usize],
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingShape, FunctionBindingError> {
         self.signature
-            .begin(ordinary, lambda_ordinal, lambda_arity, control)
+            .begin(ordinary, lambda_ordinal, lambda_arities, control)
     }
 
     fn resolve(
@@ -976,7 +1023,7 @@ impl PureHigherOrderImplementation for CollectionLambdaOwner {
         &self,
         input: CallEffectInput<'_>,
         contract: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure> {
         self.signature
@@ -990,7 +1037,7 @@ impl PureHigherOrderImplementation for CollectionLambdaOwner {
         input: CallEffectInput<'_>,
         checked: &CheckedCallEffectInput<'_>,
         contract: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, CheckedOwnerFailure<KernelFailure>> {
         self.signature

@@ -1,0 +1,121 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# Row Lineage（V3 行级身份）
+
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
+> Iceberg v3 引入 `_row_id` / `_last_updated_sequence_number` 两个元数据列，给每一行一个跨 snapshot 稳定的身份。NovaRocks 全链路实现了读 / INSERT / DELETE / UPDATE / MERGE 的 row-lineage 维持。使用 `ALTER TABLE … EXECUTE optimize` 重写时，逐行保留 `_row_id`。
+
+| 能力 | 状态 | 备注 |
+| --- | --- | --- |
+| `_row_id` 元数据列读 | ✅ | |
+| `_last_updated_sequence_number` 元数据列读 | ✅ | |
+| INSERT 实际分配 `first_row_id` 与 snapshot row range | ✅ | 不预测分配量 |
+| DELETE 不分配新 `_row_id`（DV 合并保留语义） | ✅ | |
+| MOR UPDATE 复用 `_row_id`，新行版本继承实际提交 | ✅ | `_last_updated_sequence_number` 写 NULL |
+| OPTIMIZE 重写后保留每行 `_row_id`（物理写到 reserved field id `i32::MAX-107` / `-108`） | ✅ | PR #85 |
+| `_row_id` 跨 snapshot 唯一性 invariant 测试（含 OPTIMIZE 后） | ✅ | PR #85（`iceberg_v3_row_lineage_uniqueness.sql`） |
+
+同一行跨分支或版本比较时，固定表和快照，先按业务键找到目标行，再核对两个元数据列。示例见[分支变更与回查](changes.md)。
+
+---
+
+## 启用方式
+
+row lineage 只由格式版本决定：所有 v3 表都提供这两列，不读取 `write.row-lineage`。
+无属性或属性为 `false` 的 v3 表同样支持；带属性为 `true` 的 v2 表仍不具备 v3 能力。
+建表例子：
+
+```sql
+CREATE TABLE orders (id BIGINT, v INT) WITH (format_version = 3);
+```
+
+v3 表中：
+- INSERT / OVERWRITE 的新逻辑行在实际提交时分配 `_row_id`
+- UPDATE 复用原行的 `_row_id`，仅推进 `_last_updated_sequence_number`
+- DELETE 不分配新 ID；部分覆盖写 DV，完整覆盖逻辑移除数据文件及独占旧位置删除项
+- 写指定 branch / MERGE INTO 等高级 DML 都依赖 row-lineage
+
+## ✅ 元数据列读
+
+```sql
+SELECT id, v, _row_id, _last_updated_sequence_number
+  FROM orders
+ ORDER BY _row_id;
+```
+
+`_row_id` 表达逻辑行身份；行内 NULL 从文件 first-row-id 和位置继承。物理存储的 `_row_id` 优先于
+位置推导，所以保留源 ID 的重写文件不要求行顺序仍与 first-row-id 连续。
+`_last_updated_sequence_number` 表达该行实际逻辑年龄；文件已有 `first_row_id` 时，行内 NULL 继承文件的 data sequence。
+
+v2 升级到 v3、尚未发生 v3 提交的旧文件没有 `first_row_id`，其中两列都返回 SQL NULL。
+首次 v3 提交为保留的历史 manifest 分配范围。UPDATE 与所有 MERGE 形状统一使用 MOR，
+无需设置 write-mode 属性；旧行的匹配与删除仍使用 Connector 签发的物理身份。
+MERGE 按 `_file` 判断匹配，并按物理位置判重，不以可能为空的 `_row_id` 判断是否命中。
+MV 基表另须所选快照带 row range；缺失时先执行一次 v3 提交，例如 OPTIMIZE，再重试。
+
+## INSERT 的行标识分配
+
+新逻辑行的 `_row_id` 和 entry/manifest first_row_id 留空，由 manifest-list writer 按本轮表级
+next-row-id 分配。没有物理行 ID 时，读端从继承的 first_row_id 与文件内位置推导。
+
+- 已赋值的 EXISTING/DELETED 条目显式保留继承来的 first_row_id，data/file sequence 保留源值。
+- v2 升级到 v3 后尚未赋值的历史 EXISTING 文件继续留空，在第一次提交中获得 ID，计入实际分配量。
+- snapshot first-row-id 来自本轮 next-row-id，added-rows 来自 manifest-list 的实际分配结果；
+  row range 属于 snapshot，不是每个 data file 的预测预算。
+- MERGE 的 replacement 输出保留源 ID，另外声明的新插入输出仍未赋值；后续 INSERT 不会复用这些新 ID。
+
+## ✅ DELETE 与 DV 合并
+
+v3 DELETE 将本次与旧删除位置按文件合并；部分覆盖写最终 DV，完整覆盖逻辑移除数据文件及它独占的旧位置删除项（含旧 DV），不新增 DV。DELETE 不写新 data file，保留行的 `_row_id` 不变；scan 应用当前 snapshot 的文件和删除效果。
+它不产生新的逻辑行 ID；若本次提交同时携带尚未赋值的历史文件，这些历史行仍需完成首次 ID 分配。
+
+## ✅ MOR UPDATE
+
+UPDATE 与 MERGE 的更新分支统一使用 MOR，write-mode 属性不影响策略：
+
+- 旧物理行按同一逐文件规则删除：部分覆盖写 DV；完整覆盖移除 data file 及它独占的旧位置删除项，不新增 DV。这不是 COW 整文件重写
+- 新 data file 中改后的行保留物理 `_row_id`
+- 改后行的 `_last_updated_sequence_number` 写 NULL，由新文件 data sequence 继承实际提交版本
+
+例如 main 上开始 UPDATE 时表级 sequence 为 10，另一个 branch 先提交用掉 11，而 main head 未变。
+UPDATE 实际提交为 12，更新行读出的版本也是 12。写入前预测 11 会出错，即使“目标 ref 未变”检查通过。
+MERGE 的新插入行同样按实际提交继承版本。源中未改变行和重写旧数据则保留已解析的实际逻辑年龄。
+
+## ✅ OPTIMIZE 保留 `_row_id`（PR #85）
+
+V3 spec 允许 OPTIMIZE / compact 时**保留**原 `_row_id`（也允许重新分配；NovaRocks 选保留以让 IVM 在 OPTIMIZE 触发后仍能按 row identity 配对）。
+
+实现细节：
+
+- OPTIMIZE 在 V3 row-lineage 表上自动路由到 `write_row_lineage_batches_as_data_files`（与 MOR UPDATE 共用的 writer），把 `_row_id` 与 `_last_updated_sequence_number` 物理写入 parquet 文件，使用 reserved field id `i32::MAX-107` / `i32::MAX-108`
+- 冻结前验证 reserved field 的实际 footer 事实，再为保留 ID 的输出声明明确 first_row_id，不能仅凭
+  输出 `first_row_id=None` 推断无需分配。该输出不消耗新的逻辑行 ID，但携带的未赋值历史文件仍会首次分配。
+- 快照始终使用本次 manifest-list 的实际 row range；即使本轮没有新 ID，也保留实际零分配结果。
+- 读端 `novarocks/connector/iceberg/src/row_lineage_synth.rs` 逐列优先取物理值，NULL 再从文件事实继承。
+
+回归覆盖：
+
+- `iceberg_v3_optimize_compact_data_files.sql`：OPTIMIZE 前后 `_row_id` 不变（按行配对断言）
+- `iceberg_v3_row_lineage_uniqueness.sql`：OPTIMIZE / DELETE / UPDATE / MERGE 任意组合后，`_row_id` 在表内 + 历史 snapshot 中保持唯一
+
+提交字段、历史首次分配和产物生命周期的长期契约见 [提交操作模型 ADR](../../../../../adr/ADR-0171-commit-operation-model.md)。
+
+跨分支、跨引擎写入时，仍需单独核对行 ID 和水位线，不能从一次主分支读取推断其它引擎的行为。

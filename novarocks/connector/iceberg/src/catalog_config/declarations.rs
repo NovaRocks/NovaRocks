@@ -37,7 +37,7 @@ use super::{
 pub const CONNECTOR_NAME: &str = "connector.name";
 pub const CATALOG_TYPE: &str = "iceberg.catalog.type";
 pub const CATALOG_TYPE_GUIDANCE: &str =
-    "requires REST or HIVE_METASTORE; see docs/guides/deployment/catalogs.md";
+    "requires REST or HIVE_METASTORE; see docs/guides/zh/user-guide/configuration/catalogs.md";
 pub const S3_ENABLED: &str = "fs.s3.enabled";
 pub const S3_PATH_STYLE: &str = "s3.path-style-access";
 pub const STORAGE_PROTOCOL: &str = "s3.storage-protocol";

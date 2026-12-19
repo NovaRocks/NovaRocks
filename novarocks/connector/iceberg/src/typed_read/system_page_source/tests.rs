@@ -2618,7 +2618,7 @@ fn assert_manifest_stream_preserves_failure(
             let suffix = &actual.message()[original.message().len()..];
             assert!(suffix.contains("hint: this table has had Variant columns"));
             assert!(suffix.contains("may be related"));
-            assert!(suffix.contains("docs/guides/iceberg-v3/variant.md"));
+            assert!(suffix.contains("docs/guides/zh/user-guide/connectors/iceberg/variant.md"));
         } else {
             assert_eq!(actual, *original, "no Variant history adds no hint");
         }

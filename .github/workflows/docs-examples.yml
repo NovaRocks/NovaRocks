@@ -19,14 +19,14 @@ name: Documentation examples
 on:
   pull_request:
     paths:
-      - 'docs/zh/user-guide/getting-started/README.md'
-      - 'docs/zh/user-guide/deployment/**'
+      - 'docs/guides/zh/user-guide/getting-started/README.md'
+      - 'docs/guides/zh/user-guide/deployment/**'
       - 'tools/package-server.sh'
       - 'tools/ci/docs-examples.py'
       - 'tools/ci/docs-reference.sh'
-      - 'docs/zh/user-guide/configuration/session.md'
-      - 'docs/guides/deployment/config-support.md'
-      - 'docs/zh/user-guide/functions/index.md'
+      - 'docs/guides/zh/user-guide/configuration/session.md'
+      - 'docs/guides/zh/user-guide/configuration/config-support.md'
+      - 'docs/guides/zh/user-guide/functions/index.md'
       - 'novarocks/scalar/**'
       - 'novarocks/connector/iceberg-functions/**'
       - 'novarocks-server/library/src/composition.rs'

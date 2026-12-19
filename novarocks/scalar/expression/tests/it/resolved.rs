@@ -117,8 +117,10 @@ impl Owner {
             HIGHER => (
                 HIGHER_FUNCTION,
                 ArgumentControl::HigherOrder {
-                    body_ordinal: 1,
-                    body_demand: EvaluationDemand::Value,
+                    layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                        1,
+                        EvaluationDemand::Value,
+                    ),
                 },
                 PureKernelAbi::HigherOrderV1,
             ),
@@ -314,7 +316,7 @@ impl PureHigherOrderImplementation for Owner {
         &self,
         _: CallEffectInput<'_>,
         call: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         _: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure> {
         Ok(Arc::new(PreparedLambdaFixture { call, body }))
@@ -324,7 +326,7 @@ impl PureHigherOrderImplementation for Owner {
 #[derive(Debug)]
 struct PreparedLambdaFixture {
     call: Arc<HigherOrderCallContract>,
-    body: Arc<LambdaBodyContract>,
+    body: LambdaBodyContracts,
 }
 
 impl PreparedHigherOrderKernel for PreparedLambdaFixture {
@@ -332,7 +334,7 @@ impl PreparedHigherOrderKernel for PreparedLambdaFixture {
         &self.call
     }
 
-    fn body_contract(&self) -> &Arc<LambdaBodyContract> {
+    fn body_contracts(&self) -> &LambdaBodyContracts {
         &self.body
     }
 

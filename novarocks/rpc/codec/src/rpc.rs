@@ -214,7 +214,40 @@ pub const RPC_METHODS: &[RpcMethodContract] = &[
         Unary
     ),
 ];
+/// Protobuf payload lengths. The gRPC frame prefix is separate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MethodLimits {
+    pub request_max_bytes: usize,
+    pub response_max_bytes: usize,
+}
+
 impl RpcMethod {
+    /// Both ends select limits from their own configuration. Control-sized
+    /// Exchange calls still use the data endpoint.
+    pub fn limits(self, configured: crate::TransportMessageLimits) -> MethodLimits {
+        use crate::resource_preflight::{
+            MAX_STATUS_SUBSCRIPTION_BYTES, ROOT_READ_PROTOBUF_MAX_BYTES,
+            ROOT_REPLY_PROTOBUF_MAX_BYTES,
+        };
+        if self == Self::FetchRootResult {
+            return MethodLimits {
+                request_max_bytes: ROOT_READ_PROTOBUF_MAX_BYTES,
+                response_max_bytes: ROOT_REPLY_PROTOBUF_MAX_BYTES,
+            };
+        }
+        let control = self.contract().endpoint == RpcEndpointDomain::WorkerControl
+            || self.is_exchange_control();
+        let request = configured.request_max_bytes(control);
+        MethodLimits {
+            request_max_bytes: if self == Self::SubscribeTaskStatus {
+                request.min(MAX_STATUS_SUBSCRIPTION_BYTES)
+            } else {
+                request
+            },
+            response_max_bytes: configured.response_max_bytes(control),
+        }
+    }
+
     /// Short unary control and bounded stream establishment share the
     /// Exchange connection's control positions.
     pub const fn is_exchange_control(self) -> bool {

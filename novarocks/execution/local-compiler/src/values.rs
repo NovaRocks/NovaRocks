@@ -557,48 +557,4 @@ pub(crate) fn lower_values(
 }
 
 #[cfg(test)]
-mod failure_projection_tests {
-    use super::*;
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-    use std::error::Error;
-    #[test]
-    fn values_array_operations_preserve_sdk_source_without_text_classification() {
-        for operation in [
-            ValuesArrayOperation::Take,
-            ValuesArrayOperation::Interleave,
-            ValuesArrayOperation::Batch,
-        ] {
-            let memory = values_array_error(
-                operation,
-                arrow_schema::ArrowError::MemoryError("actual Values memory refusal".into()),
-            );
-            assert_eq!(memory.failure_fact().class(), FailureClass::Resource);
-            assert_eq!(memory.failure_fact().resource(), None);
-            assert_eq!(memory.failure_fact().reason().code(), operation as u16);
-            assert!(
-                memory
-                    .source()
-                    .unwrap()
-                    .source()
-                    .unwrap()
-                    .source()
-                    .unwrap()
-                    .is::<arrow_schema::ArrowError>()
-            );
-            let sdk = values_array_error(
-                operation,
-                arrow_schema::ArrowError::ComputeError("resource exhausted 403 overflow".into()),
-            );
-            assert_eq!(sdk.failure_fact().class(), FailureClass::Unexpected);
-            assert!(
-                sdk.source()
-                    .unwrap()
-                    .source()
-                    .unwrap()
-                    .source()
-                    .unwrap()
-                    .is::<arrow_schema::ArrowError>()
-            );
-        }
-    }
-}
+mod tests;

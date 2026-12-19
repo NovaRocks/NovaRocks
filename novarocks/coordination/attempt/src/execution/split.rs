@@ -370,9 +370,7 @@ impl QueryTaskExecution {
             self.finish_split_no_more_input(operation);
         } else if !matches!(
             reply.dispatch_result(),
-            OperationDispatchResult::IngressRejected(
-                crate::operation::IngressRejection::WaitingCapacity
-            )
+            OperationDispatchResult::IngressRejected(reason) if reason.is_busy()
         ) {
             // A busy ingress leaves the original split delivery pending. It
             // cannot publish an unknown outcome or advance the source.

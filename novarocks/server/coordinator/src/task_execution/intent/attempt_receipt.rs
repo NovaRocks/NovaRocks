@@ -71,6 +71,9 @@ impl OperationAcknowledgement {
                     OperationDispatchResult::IngressRejected(rejection) => {
                         LocalDispatchResult::IngressRejected(*rejection)
                     }
+                    OperationDispatchResult::UnclassifiedRejection => {
+                        LocalDispatchResult::UnclassifiedRejection
+                    }
                     OperationDispatchResult::NonWorkerRejected => {
                         LocalDispatchResult::NonWorkerRejected
                     }

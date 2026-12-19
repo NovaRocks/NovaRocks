@@ -128,10 +128,11 @@ pub use control_runtime::node_api::{
     ProcessMemoryAttempt, ProcessMemoryCandidate, ProcessMemoryOutcome, ProcessMemoryProtection,
     ProcessMemorySubmission, ProcessMemoryTarget, WorkerAbortDelivery, WorkerCancelOutcome,
     WorkerControlDelivery, WorkerControlReplyBody, WorkerCreateDelivery, WorkerCreateReply,
-    WorkerIngressBacking, WorkerIngressResponsibility, WorkerMonotonicInstant,
-    WorkerNodeExecutionDelivery, WorkerNodeExecutionReplyBody, WorkerRequestError,
-    WorkerRequestRefusal, WorkerRequestResult, WorkerRootDelivery, WorkerRootRead,
-    WorkerRootReadError, WorkerRootReadErrorKind, WorkerTaskControl, WorkerTaskDelivery,
+    WorkerIngressBacking, WorkerIngressPressure, WorkerIngressResponsibility,
+    WorkerMonotonicInstant, WorkerNodeExecutionDelivery, WorkerNodeExecutionReplyBody,
+    WorkerRequestError, WorkerRequestRefusal, WorkerRequestResult, WorkerRootDelivery,
+    WorkerRootRead, WorkerRootReadError, WorkerRootReadErrorKind, WorkerTaskControl,
+    WorkerTaskDelivery,
 };
 pub use control_runtime::node_bootstrap::{
     NodeControlConfig, NodeExecutionConfig, NodeWorkers, WorkerNodeConfig, WorkerNodeRuntime,

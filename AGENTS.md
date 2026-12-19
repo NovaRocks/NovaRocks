@@ -169,6 +169,16 @@ SQL client
    持久数据和暂时停用能力的契约，保留必要的字段预留，已退役的编号不复用。确有跨版本需求时，先明确消费者、
     版本范围、迁移方式和退出条件，再决定兼容机制。见 Workbench `workflow-contract.md` §2.3、§8.4。
 
+11. **在产生错误的地方修复，发现契约违反就地报错**
+    设计和评审生产检查时先问，上游遵守契约时，下游还需要这项检查决定什么？保留正常执行所需的绑定、类型和
+    权限检查，守住外部输入和协议边界。允许就地检查以防崩溃、越界、溢出或死循环。合法但罕见的输入以及
+    资源不足、取消、并发失败仍按原契约处理。
+
+    不为假想的内部 bug 建立成套拦截，即使拦截后只报错。例如规划器决定是否下推 TopN 时要核对排序键映射。
+    不满足下推条件可以放弃优化。已生成的计划引用了不存在的列，就在绑定时直接报错，无须在执行前沿所有路径
+    重新证明改写正确。发现契约违反时保留原因并沿原错误路径失败，不猜测修补，不伪装成优化未命中、资源不足
+    或空结果。修复产生错误的代码，用针对性的回归验证结果。见 Workbench `workflow-contract.md` §2.1。
+
 ---
 
 ## 4. Key Code Index (Validated Against Current Repository)
@@ -472,6 +482,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `collection_lambda/kernel/paired.rs` 按父行分别读取两侧集合，先探测键再调用原函数体。
   `value-arrays/src/hash_eq/key/probe.rs` 与 `functions/src/trino_hash.rs` 共同处理可观察的槽位和键哈希。
   静态严格 NULL 与逐行需求见 [ADR-0349](docs/adr/ADR-0349-order-collection-inputs-and-map-probes.md)。
+  `collection_lambda/kernel/reduce.rs` 按每个父行的更新结果推进状态，空数组也调用结果体。
+  严格输入与两个回调的原位置见 [ADR-0354](docs/adr/ADR-0354-bind-ordered-lambda-arguments-and-carry-state-between-requests.md)。
   `order.rs` 同时接入自然排序和原高阶比较器，后者保留独立的 lambda 绑定和请求。
   `functions/src/authoring/row/nested/operations.rs` 准备元素比较、排序和文本转换。
   可选常量折叠须核对实际宿主需求。递归共同转换与时间写入位于
@@ -490,7 +502,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   数据量解析越界按行报告，TRY 可捕获。内部 LARGEINT 不参与二元算术。见
   [ADR-0328](docs/adr/ADR-0328-unify-arithmetic-selection-and-retire-internal-wide-operators.md)。SQL 的 `common/negation.rs` 按身份读实参并保持渲染边界。
   取负沿普通调用参与折叠，错误行保留原式。迁移规则见 [ADR-0244](docs/adr/ADR-0244-operators-are-identified-catalogue-functions.md)，
-  遗留面见 [表达式层遗留面](docs/zh/developer-guide/development/expression-layer-legacy.md)。
+  遗留面见 [表达式层遗留面](docs/guides/zh/developer-guide/development/expression-layer-legacy.md)。
 
 - `novarocks/execution/local-compiler/src/**`
   只消费已冻结的 package、pure function/connector facts，产生纯 `LocalProgram`；
@@ -719,7 +731,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   See [ADR-0345](docs/adr/ADR-0345-park-growing-tasks-and-protect-the-worker-process.md).
 - See [ADR-0318](docs/adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md),
   [ADR-0167](docs/adr/ADR-0167-size-banded-allocation-attribution.md) and
-  [memory boundary](docs/zh/developer-guide/development/memory-boundary.md). Use
+  [memory boundary](docs/guides/zh/developer-guide/development/memory-boundary.md). Use
   `tools/ci/memory-model-checks.sh` for bounded Loom interleavings and Miri
   Tree Borrows checks of the actual allocation tail and final free.
 
@@ -977,7 +989,7 @@ The winning `coordinator` property selects the role. The launcher chooses one
 data directory from `--data-dir`, the literal `node.data-dir`, or the installation.
 Configuration preview uses the same preparation.
 Freeze winning source locations and authenticate public references field by field. See [ADR-0282](docs/adr/ADR-0282-role-local-trino-properties-preparation.md)
-and [role deployment](docs/zh/user-guide/getting-started/local-testing.md).
+and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md).
 
 ### 7.2 Common settings
 
@@ -986,10 +998,10 @@ and [role deployment](docs/zh/user-guide/getting-started/local-testing.md).
   and installation ID belong to public HTTP and process launch observations.
   `novarocks.internal-communication.transport` defaults to authenticated h2c. `automatic` and `pem`
   add TLS 1.3/h2 to RPC. See
-  [RPC trust](docs/zh/user-guide/security/internal-communication.md) and ADR-0110.
+  [RPC trust](docs/guides/zh/user-guide/security/internal-communication.md) and ADR-0110.
 - `task.termination-timeout` 在两端的 `config.properties` 中声明，默认 `1m`，最小 `1ms`。
-  各自约束 FE 终止等待与 BE 本地观察，见[配置与关停窗口](docs/zh/user-guide/administration/resources.md#本地终止期限)
-  和[分离工作排查](docs/zh/user-guide/administration/metrics-migration.md#查询停止后仍在运行的工作)。
+  各自约束 FE 终止等待与 BE 本地观察，见[配置与关停窗口](docs/guides/zh/user-guide/administration/resources.md#本地终止期限)
+  和[分离工作排查](docs/guides/zh/user-guide/administration/metrics-migration.md#查询停止后仍在运行的工作)。
 - Primary HTTP and HTTPS listeners serve FE SQL, health and management. Port 0 requests OS allocation. Worker RPC uses fixed ports. See ADR-0334.
 - `novarocks.runtime.*`, `novarocks.cluster.*` and `novarocks.server.*` select
   registered typed settings. `app_config/role_settings.rs` supplies the role,
@@ -1002,15 +1014,15 @@ and [role deployment](docs/zh/user-guide/getting-started/local-testing.md).
   catalog session 属性 `max_partitions_per_writer` 可在 1 到该值间覆盖。
   `iceberg.target-max-file-size` 接受正字节数或带单位的大小，默认 1 GiB，
   表属性 `write.target-file-size-bytes` 优先。表属性 `write.parquet.row-group-size-bytes` 默认 128 MiB。
-  这些属性经 catalog properties 与 FE 写会话冻结。示例见 [角色本地 Catalog 配置](docs/guides/deployment/catalogs.md)。
+  这些属性经 catalog properties 与 FE 写会话冻结。参见 [角色本地 Catalog 配置](docs/guides/zh/user-guide/configuration/catalogs.md)和 [Iceberg 会话属性](docs/guides/zh/user-guide/configuration/session.md#iceberg)。
   `iceberg.add-files-procedure.enabled` 接受字符串 `true` 或 `false`，默认 `false`。
-  [ADD FILES](docs/zh/user-guide/connectors/iceberg/dml.md#登记已有-parquet-文件) 按 catalog 启用，并使用原语句容量。
+  [ADD FILES](docs/guides/zh/user-guide/connectors/iceberg/dml.md#登记已有-parquet-文件) 按 catalog 启用，并使用原语句容量。
 
 - Iceberg catalog 维护属性
   `iceberg.expire-snapshots.min-retention` 与 `iceberg.remove-orphan-files.min-retention` 各默认 7 天。
   同 catalog 的会话属性 `expire_snapshots_min_retention` 与 `remove_orphan_files_min_retention`
   分别覆盖下限，两个 EXECUTE 的缺省 `retention_threshold` 均为 `'7d'`。
-  示例见 [角色本地 Catalog 配置](docs/guides/deployment/catalogs.md)。
+  示例见 [元数据维护的保留期与返回值](docs/guides/zh/user-guide/connectors/iceberg/maintenance.md#元数据维护的保留期与返回值)。
 
 - `query.client.timeout` defaults to 5 minutes and `query.max-length` defaults
   to 1,000,000 UTF-16 code units. The coordinator serves SQL on its enabled
@@ -1141,7 +1153,7 @@ HMS 显式用例消费手工准备结果。System 场景仍拥有私有 REST/Min
 
 ## 8. Development and Testing Standards
 
-Use [test governance](docs/zh/developer-guide/testing/test-governance.md) for new or
+Use [test governance](docs/guides/zh/developer-guide/testing/test-governance.md) for new or
 materially expanded test assets, approval snapshots, attempt materials and the
 boundaries of existing evidence. The common workflow contract owns the rules;
 the guide supplies NovaRocks locations and operational responsibilities.
@@ -1170,7 +1182,7 @@ release 用于必要的产品接线/发布检查，不再维护第二套日常�
 窄 `cargo test -p <owner>` 是允许的快速内循环；它可能改变 feature 统一和重链接集合，不能当完整规范图。
 新 worktree 的首次依赖编译、底层库编辑后多个测试/程序的必要链接、IDE 私有 check 缓存都是实际成本。
 旧 18s/32s 仅是历史观察；当前 opt 取舍须引用本轮原始构建材料，不承诺提速。
-IDE 测试按钮与私有 target 配置、清理责任见 [测试治理](docs/zh/developer-guide/testing/test-governance.md#ide-与缓存维护)。
+IDE 测试按钮与私有 target 配置、清理责任见 [测试治理](docs/guides/zh/developer-guide/testing/test-governance.md#ide-与缓存维护)。
 
 ### 8.3 Code Quality
 
@@ -1189,7 +1201,7 @@ IDE 测试按钮与私有 target 配置、清理责任见 [测试治理](docs/zh
   保留各自额外 API 限制。已核实的 FE 专用 crate 和测试基础设施以自身配置明确豁免；
   任何新增 BE production 消费或共享职责都须重新审查，FE 接入共同监督后逐项收回。
   `allow-invalid` 不证明某第三方方法已被匹配；第三方内部启动的范围和已知限制见 ADR-0218。
-- 改动 crate 依赖时参考 [Connector 与公共编解码](docs/zh/developer-guide/development/spi-boundary.md) 与 [Memory](docs/zh/developer-guide/development/memory-boundary.md) 边界指南；依赖方向由 crate 结构与 review 维持，CI 不做依赖边界检查。
+- 改动 crate 依赖时参考 [Connector 与公共编解码](docs/guides/zh/developer-guide/development/spi-boundary.md) 与 [Memory](docs/guides/zh/developer-guide/development/memory-boundary.md) 边界指南；依赖方向由 crate 结构与 review 维持，CI 不做依赖边界检查。
 - 按影响面执行 nextest；独立 Cargo doctest，局部调试可用 `cargo test -p <owner>`
 
 共享受管启动从 `ManagedCommand::new(payload)` 构造，monitor 持真实 Child 并负责失联回收；
@@ -1318,7 +1330,7 @@ only each PR check's superseded runs. See
 Full verification runs every maintained unit and
 required mode in the current attempt and registers failures. G17 owns the formal
 platform, merge gate and scheduling. Local runs, including an admission rehearsal,
-do not establish formal admission. See [layer rules](docs/zh/developer-guide/testing/test-governance.md#三层验证与证据组合).
+do not establish formal admission. See [layer rules](docs/guides/zh/developer-guide/testing/test-governance.md#三层验证与证据组合).
 
 用 `tools/ci/dev-verify.sh plan --base origin/main --declaration "$decl"` 离线预览成员、入选理由、Workspace 缺口及运行前提。
 `run` 冻结声明和选集，并在启动集群或 fixture 前完成所有选中侧的原生只读预检。每个有活动成员的 SQL/System 侧调用一次 runner，
@@ -1355,7 +1367,7 @@ unless you edited them.
 **SQL/System 成员与容器。** 原生 `--list-declarations` 列出成员、功能和自有输入。专有测试文件变化触发所属存活成员，
 包括删除用例仍依赖的预期 golden。对每个改动的容器写一条说明和理由，成员取 `"all"`、完整 ID 数组或 `[]`。
 空数组只用于该改动确实不产生该容器的成员义务。容器的角色由用途决定。直接诊断仍可使用原跑法，准入与全量按 SQL suite、
-System 场景归组。功能及 suite 表由原生列举生成，见 [测试治理](docs/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口)。
+System 场景归组。功能及 suite 表由原生列举生成，见 [测试治理](docs/guides/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口)。
 
 **统计范围与成本。** 测试目标随 workspace 变化；用 `cargo metadata --locked --no-deps --format-version 1`
 统计当前成员和声明目标，用规范准备的 Cargo artifact 统计实际启用的测试与程序，二者不混为 case 数。
@@ -1377,7 +1389,7 @@ require an exact default SQL case and a supported failure fingerprint, reason,
 owner and expiry; they cannot excuse Rust assertions, timeouts, missing execution
 or cleanup violations. Keep an approved disposition separate from this run's raw
 failures; a same-input failure and pass remain inconsistent, and targeted passes
-must not overwrite a full run's raw result. See [failure and evidence boundaries](docs/zh/developer-guide/testing/test-governance.md#失败与结论边界).
+must not overwrite a full run's raw result. See [failure and evidence boundaries](docs/guides/zh/developer-guide/testing/test-governance.md#失败与结论边界).
 
 For SQL suites, read the first failure rather than the failure count: one
 failing statement can leave the shared server in a state where later cases fail
@@ -1387,12 +1399,12 @@ suspected case against a clean server before attributing it to the change.
 ### 8.6 Rust Test Organization
 
 Where a Rust test lives, what it may depend on and who supplies its input are
-decided by the [Rust test organization guide](docs/zh/developer-guide/testing/rust-test-organization.md).
+decided by the [Rust test organization guide](docs/guides/zh/developer-guide/testing/rust-test-organization.md).
 Existing neighbours predate it and are not examples. Before writing a test,
-choose its layer ([layer selection](docs/zh/developer-guide/testing/rust-test-organization.md#选层)):
+choose its layer ([layer selection](docs/guides/zh/developer-guide/testing/rust-test-organization.md#选层)):
 an end-to-end statement result belongs to the SQL suites and a single
 function's values to Functions. Then answer the
-[placement procedure](docs/zh/developer-guide/testing/rust-test-organization.md#放置判定程序):
+[placement procedure](docs/guides/zh/developer-guide/testing/rust-test-organization.md#放置判定程序):
 
 1. Whose property does the assertion protect? The crate that must change when
    it fails owns the test. Judge each test function by the production entries
@@ -1431,7 +1443,7 @@ allowed set above.
 Existing tests are not migrated in batches. A change that alters the behaviour a
 legacy test protects, retires what it tests, or replaces it with new tests
 migrates that test in the same change, following
-[migrating existing tests](docs/zh/developer-guide/testing/rust-test-organization.md#存量测试的迁移):
+[migrating existing tests](docs/guides/zh/developer-guide/testing/rust-test-organization.md#存量测试的迁移):
 judge it per test function, rewrite it onto the public entry where possible,
 delete the replaced test, and record, in the plan and the PR description,
 which test now asserts each protected property or which retirement ends it.
@@ -1637,7 +1649,7 @@ through `provenance` and `related` only.
 
 ## 12. Project Development Workflow and Knowledge Base
 
-Before execution, follow [test governance](docs/zh/developer-guide/testing/test-governance.md)
+Before execution, follow [test governance](docs/guides/zh/developer-guide/testing/test-governance.md)
 for the project approval Git snapshot, a new attempt location and retention.
 Before cleanup or finish, verify the recorded evidence handoff and recoverability.
 These conventions do not authorize push, PR, upload or automatic deletion.
@@ -1716,11 +1728,11 @@ Plan 与 execute 按 §8.5 确定 Workspace 影响范围与 SQL/System 功能验
 `features: []` 并填写 `workspace_evidence`。执行者把获批块复制为尝试目录中的 JSON 文件，按实际 diff 补
 `inputs` 的容器说明。新增功能只追加并注明 `added_during_execution: true` 和理由，获批条目完整保留。
 发布时将最终块放入 PR，核对获批条目和目标运行的冻结副本。最终组合记录写明实际完成的验证及尚无运行材料的联合全量。
-已获批计划的明确必跑项仍须执行。格式与示例见 [测试治理](docs/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口)。
+已获批计划的明确必跑项仍须执行。格式与示例见 [测试治理](docs/guides/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口)。
 
 A plan task that adds Rust tests also states their placement: which existing
 subject file it extends, or why a new file is needed, following
-[test placement in plans](docs/zh/developer-guide/testing/rust-test-organization.md#plan-中的测试落点).
+[test placement in plans](docs/guides/zh/developer-guide/testing/rust-test-organization.md#plan-中的测试落点).
 When the task changes legacy tests, the plan also lists which tests it migrates
 or deletes and, for each protected property, which test takes it over or which
 retirement ends it.
@@ -1741,7 +1753,7 @@ README 的 SQL 表由原生声明生成。相关 Rust owner/helper/input 改动�
 由领域维护者每周手工运行，相关 owner/fixture 改动必跑。三套 SSB/TPC correctness 保持每周手工完整轮次及显式执行。
 选择、相容批次、证据的改动用 TPC-H `q2` 验证混合批次。若改动触及 READY 解析、publication/ETag、物理 warehouse/fixture 或
 原输入绑定作者，用对应 READY 配置完整执行 SSB、TPC-H、TPC-DS，保留各套原生结果和清理。MV/OPTIMIZE 沿既有 suite。
-周期调度与共享证据服务尚未交付，G7a/G7b 已取消。详见 [测试治理](docs/zh/developer-guide/testing/test-governance.md)。
+周期调度与共享证据服务尚未交付，G7a/G7b 已取消。详见 [测试治理](docs/guides/zh/developer-guide/testing/test-governance.md)。
 
 FE preparation 只保留带独立 secret 鉴权的 `/statement/{arm,peek,drain}` 功能观测；运行级 `/arm`、`/drain` 与专用计时钩子退出。内部 statement 观测由实际开发 cfg 编入，还需本次实际角色会话的独立观察授权；普通产品没有该内部路由。
 
@@ -1759,7 +1771,7 @@ Server CLI 保留 `novarocks-server`，SQL CLI 保留原 manifest/package；Syst
 
 默认功能 CI 使用原生 `--list-default` 场景集。开发与完整验证都从同一个显式 Server 启动
 各角色及其后继。显式和暂停场景由原生声明列举，选择和保留规则见
-[测试治理](docs/zh/developer-guide/testing/test-governance.md#构建选择与控制授权)。
+[测试治理](docs/guides/zh/developer-guide/testing/test-governance.md#构建选择与控制授权)。
 HMS 私有完整矩阵缺输入仍记 `NOT_RUN`，局部单测不替代原输入与真实退出。
 
 RWM-10c 承接 LNP-3A/LNP-3D、MV storage-contract 与 System 中非聚合冷恢复、配置/paused、Unknown、

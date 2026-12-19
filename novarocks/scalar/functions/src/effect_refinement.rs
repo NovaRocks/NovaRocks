@@ -408,33 +408,35 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
             selected_control,
         )
         .map_err(CallEffectRefinementError::Contract)?;
-        // Body demand is an exact owner fact, never inferred from a name or the
-        // function result type. This ABI has one lambda body argument; another
-        // lambda-bearing protocol must add its own closed declaration.
-        if let novarocks_scalar_types::ArgumentControl::HigherOrder {
-            body_ordinal,
-            body_demand,
-        } = declaration.argument_control
+        if let novarocks_scalar_types::ArgumentControl::HigherOrder { layout } =
+            declaration.argument_control
         {
-            let Some(crate::FunctionArgumentType::Lambda { result_type, .. }) =
-                input.selected.argument_types.get(body_ordinal as usize)
-            else {
+            if !layout.matches_arity(input.selected.argument_types.len()) {
                 return Err(CallEffectRefinementError::InvalidInput(
-                    "higher-order body ordinal does not identify the selected lambda argument",
+                    "higher-order layout differs from selected arity",
                 ));
-            };
-            if body_demand == novarocks_scalar_types::EvaluationDemand::TruthOnly
-                && (*result_type.data_type() != arrow_schema::DataType::Boolean
-                    || result_type.logical_type()
-                        != novarocks_scalar_types::ValueLogicalType::Physical)
-            {
-                return Err(CallEffectRefinementError::InvalidInput(
-                    "higher-order TruthOnly body requires an exact Boolean result type",
-                ));
+            }
+            for (body_ordinal, body_demand) in layout.bodies() {
+                let Some(crate::FunctionArgumentType::Lambda { result_type, .. }) =
+                    input.selected.argument_types.get(body_ordinal)
+                else {
+                    return Err(CallEffectRefinementError::InvalidInput(
+                        "higher-order body ordinal does not identify the selected lambda argument",
+                    ));
+                };
+                if body_demand == novarocks_scalar_types::EvaluationDemand::TruthOnly
+                    && (*result_type.data_type() != arrow_schema::DataType::Boolean
+                        || result_type.logical_type()
+                            != novarocks_scalar_types::ValueLogicalType::Physical)
+                {
+                    return Err(CallEffectRefinementError::InvalidInput(
+                        "higher-order TruthOnly body requires an exact Boolean result type",
+                    ));
+                }
             }
             for (ordinal, argument) in input.selected.argument_types.iter().enumerate() {
                 if matches!(argument, crate::FunctionArgumentType::Lambda { .. })
-                    != (ordinal == body_ordinal as usize)
+                    != layout.demand(ordinal).is_some()
                 {
                     return Err(CallEffectRefinementError::InvalidInput(
                         "higher-order body declaration differs from selected lambda channels",

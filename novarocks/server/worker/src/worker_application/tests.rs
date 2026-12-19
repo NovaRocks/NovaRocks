@@ -160,7 +160,15 @@ fn http_get(port: u16, path: &str) -> std::io::Result<String> {
 }
 
 fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
-    let control_grpc_port = unused_port();
+    worker_config_with_ports(grpc_port, advertise_port, unused_port(), unused_port())
+}
+
+fn worker_config_with_ports(
+    grpc_port: u16,
+    advertise_port: u16,
+    control_grpc_port: u16,
+    http_port: u16,
+) -> WorkerServerConfig {
     WorkerServerConfig {
         coordination: novarocks_coordination_runtime::CoordinationExecutor::for_test(
             test_data_runtime().handle().clone(),
@@ -176,7 +184,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         bind_host: "127.0.0.1".to_string(),
         grpc_port,
         control_grpc_port,
-        primary_http: novarocks_node_management::management_http::test_http(unused_port()),
+        primary_http: novarocks_node_management::management_http::test_http(http_port),
         metrics_access: novarocks_http_access::HttpAccess::primary(
             novarocks_http_access::HttpRole::Worker,
             novarocks_http_access::ForwardedPolicy::Reject,

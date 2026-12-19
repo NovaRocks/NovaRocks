@@ -291,3 +291,6 @@ pub(crate) fn lower_grouped_topn_with_creation<H>(
     })();
     crate::creation::finish_attempt(result, work)
 }
+
+#[cfg(test)]
+mod tests;

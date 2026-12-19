@@ -20,6 +20,7 @@
 
 mod closed_admission;
 mod finalize_admission;
+mod handoff;
 
 use super::*;
 use novarocks_execution_types::{
@@ -635,6 +636,10 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
 
 #[test]
 fn cancel_and_close_update_reach_their_original_targets_while_raw_disposal_is_blocked() {
+    exercise_control_progress(false);
+}
+
+fn exercise_control_progress(check_handoffs: bool) {
     use novarocks_execution_types::{CancelTask, ExchangeEdgeId};
     use novarocks_worker_decisions::node_execution::RequestResult;
 
@@ -642,7 +647,14 @@ fn cancel_and_close_update_reach_their_original_targets_while_raw_disposal_is_bl
         1,
         NodeClose::Abort,
         compiled_task_geometry(),
-        |root| start_tasks_with_bundle(root, Some(false)),
+        |root| {
+            start_task_pools(
+                root,
+                Some(false),
+                None,
+                Some(HostExecutorLimits::for_workers(NonZeroUsize::MIN)),
+            )
+        },
         |scene, node_execution, resources| {
             let task = compiled_root_task(node_execution);
             let bundle = resources.host.bundle.as_ref().unwrap();
@@ -671,6 +683,10 @@ fn cancel_and_close_update_reach_their_original_targets_while_raw_disposal_is_bl
             let observed = Arc::new(DisposalObservation::default());
             let gate = Arc::new(PreparationGate::default());
             let _release = ReleasePreparationGate(gate.clone());
+            if check_handoffs {
+                handoff::exercise_handoffs(scene, node_execution, task, missing, resources)?;
+                return Ok(None);
+            }
             let (ordinary, ingress) = original_ingress();
             let update = original_update(
                 missing,
