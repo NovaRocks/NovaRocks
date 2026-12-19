@@ -19,7 +19,12 @@
     clippy::disallowed_methods,
     reason = "Integration tests own and join their threads and runtime tasks; see ADR-0218."
 )]
+#![cfg(not(loom))]
 
+//! Install HookHeapProbe to detect heap calls made on the measured thread
+//! during allocation, remote release and zero-sized requests.
+
+#[path = "../common/mod.rs"]
 mod common;
 use common::*;
 use novarocks_memory::*;
