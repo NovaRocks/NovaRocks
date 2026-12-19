@@ -902,6 +902,7 @@ fn bound_observation_backing_waits_for_actual_strong_weak_and_progress_aliases()
         .bind_observation_source(
             &runtime,
             ObservationSourceBacking {
+                budget,
                 work: &work,
                 positions: &mut positions,
             },

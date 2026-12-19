@@ -137,3 +137,25 @@ fn oversized_received_frame_keeps_its_original_cut_until_failure_retires_and_cre
     assert!(blocked_before_failure && consumed_keeps_credit);
     assert!(before_retirement && failure_before_control && loanable);
 }
+
+#[test]
+fn intake_tracks_larger_status_frames_and_keeps_local_failure_space_for_small_limits() {
+    use novarocks_rpc_codec::TransportMessageLimits as Limits;
+    let original = ObservationBudget::for_limits(Limits::DEFAULT);
+    for bytes in [
+        Limits::DEFAULT.control_response_max_bytes,
+        128 * 1024 * 1024,
+    ] {
+        let limits = Limits {
+            ordinary_response_max_bytes: bytes,
+            ..Limits::DEFAULT
+        }
+        .validate()
+        .unwrap();
+        let budget = ObservationBudget::for_limits(limits);
+        assert!(budget.max_frame_bytes >= bytes);
+        assert!(budget.max_frame_bytes >= original.max_frame_bytes);
+        assert_eq!(budget.total_positions, original.total_positions);
+        budget.validate().unwrap();
+    }
+}

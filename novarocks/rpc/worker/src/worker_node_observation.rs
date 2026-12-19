@@ -27,8 +27,7 @@ use novarocks_proto::novarocks as proto;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::operation::{
     CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
-    RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, decode_revision_status_subscription,
-    encode_revision_status_event,
+    decode_revision_status_subscription, encode_revision_status_event,
 };
 use novarocks_worker::WorkerObservationFrameDelivery;
 use novarocks_worker::{
@@ -61,9 +60,10 @@ pub(crate) fn subscribe_task_status(
     let decoded =
         decode_revision_status_subscription(&request, FieldPath::root("subscribe_task_status"))
             .map_err(|error| Status::invalid_argument(error.to_string()))?;
-    let deadline = ownership
-        .as_ref()
-        .map_or(deadline, |owner| deadline.min(owner.deadline()));
+    let ownership =
+        ownership.ok_or_else(|| Status::internal("missing status subscription ingress"))?;
+    let deadline = deadline.min(ownership.deadline());
+    let response_max_bytes = ownership.response_max_bytes();
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(Status::deadline_exceeded(
@@ -93,11 +93,10 @@ pub(crate) fn subscribe_task_status(
     // The real outer Observation lane stream guard remains with the HTTP
     // response body. Holding the ordinary setup gate here would starve Task
     // operations behind long-lived status streams.
-    let connection_id = ownership
-        .as_ref()
-        .and_then(|owner| owner.listener_connection.map(|connection| connection.0));
+    let connection_id = ownership.listener_connection.map(|connection| connection.0);
     drop(ownership);
     Ok(Box::pin(NodeObservationStream {
+        response_max_bytes,
         connection_id,
         #[cfg(novarocks_dev_controls)]
         held_counters: None,
@@ -119,6 +118,7 @@ pub(crate) fn subscribe_task_status(
 }
 
 struct NodeObservationStream {
+    response_max_bytes: usize,
     connection_id: Option<u64>,
     // Drop a still-selected frame before retiring its stream. Neither drop
     // acknowledges coverage.
@@ -365,7 +365,10 @@ impl Stream for NodeObservationStream {
             // CatchUpComplete is the real source boundary; an intake Accepted
             // is never projected as completed initial coverage.
             if this.catch_up_complete {
-                let bookmark = this.bookmark();
+                let bookmark = this.bookmark().and_then(|wire| {
+                    check_status_frame(&wire, this.response_max_bytes)?;
+                    Ok(wire)
+                });
                 return match bookmark {
                     Ok(wire) => Poll::Ready(Some(Ok(wire))),
                     Err(error) => this.end(error),
@@ -432,11 +435,6 @@ impl NodeObservationStream {
             Ok(wire) => wire,
             Err(error) => return this.end(error),
         };
-        if wire.encoded_len() > RPC_GRPC_DECODED_MESSAGE_MAX_BYTES {
-            return this.end(Status::resource_exhausted(
-                "covered observation frame exceeds the RPC message bound",
-            ));
-        }
         #[cfg(novarocks_dev_controls)]
         let wire = {
             let mut wire = wire;
@@ -450,6 +448,9 @@ impl NodeObservationStream {
             }
             wire
         };
+        if let Err(error) = check_status_frame(&wire, this.response_max_bytes) {
+            return this.end(error);
+        }
         let diagnostic = FrameDiagnostic::from_original(&delivery.selected().frame);
         let delivery_id = delivery.selected().delivery_id;
         // Returning this ordered item is the existing RPC transport
@@ -487,11 +488,24 @@ impl Drop for NodeObservationStream {
     }
 }
 
+pub(crate) fn check_status_frame(
+    wire: &proto::TaskStatusStreamEvent,
+    limit: usize,
+) -> Result<(), Status> {
+    let bytes = wire.encoded_len();
+    if bytes > limit {
+        return Err(Status::out_of_range(format!(
+            "covered observation frame is {bytes} bytes, response limit is {limit}"
+        )));
+    }
+    Ok(())
+}
+
 fn observation_status(error: WorkerObservationError) -> Status {
     use NodeCoveredSubscriptionError as E;
     if let Some(refusal) = error.source_refusal() {
         return match refusal {
-            E::FrameTooLarge { .. } => Status::resource_exhausted(refusal.to_string()),
+            E::FrameTooLarge { .. } => Status::out_of_range(refusal.to_string()),
             E::DuplicateSubscription
             | E::InvalidGeneration
             | E::MismatchedNodeExecution

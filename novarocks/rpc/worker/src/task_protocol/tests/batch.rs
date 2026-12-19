@@ -614,7 +614,8 @@ async fn apply_decoders_enforce_the_listener_limit_for_each_method() {
         } else {
             ordinary_request.encoded_len()
         };
-        for limit in [size - 1, size] {
+        let larger = RpcIngressConfig::default().ordinary_request_max_bytes + 1;
+        for limit in [size - 1, size, larger] {
             let service = tower::service_fn(|request: Request<Body>| async move {
                 let mut response = Response::new(tonic::body::empty_body());
                 let owner = request
@@ -625,7 +626,7 @@ async fn apply_decoders_enforce_the_listener_limit_for_each_method() {
                 Ok::<_, std::convert::Infallible>(response)
             });
             let config = RpcIngressConfig {
-                ordinary_request_max_bytes: if control_lane { size + 1 } else { limit },
+                ordinary_request_max_bytes: if control_lane { larger } else { limit },
                 control_request_max_bytes: if control_lane { limit } else { 1 },
                 ..RpcIngressConfig::default()
             };
@@ -639,7 +640,10 @@ async fn apply_decoders_enforce_the_listener_limit_for_each_method() {
                 .extensions_mut()
                 .remove::<Arc<RpcIngressOwnership>>()
                 .unwrap();
-            let author = RecordingAuthor::new(if limit == size {
+            let effective = method.limits(config.message_limits());
+            assert_eq!(effective.request_max_bytes, limit);
+            assert_eq!(owner.response_max_bytes(), effective.response_max_bytes);
+            let author = RecordingAuthor::new(if limit >= size {
                 vec![Accepted]
             } else {
                 vec![]
@@ -661,7 +665,7 @@ async fn apply_decoders_enforce_the_listener_limit_for_each_method() {
                 )
                 .await
             };
-            if limit == size {
+            if limit >= size {
                 assert_eq!(results(&result.unwrap()), [(op, Accepted)]);
                 assert_eq!(author.called(), [op]);
             } else {

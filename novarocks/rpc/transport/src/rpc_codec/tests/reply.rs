@@ -133,6 +133,7 @@ async fn original_request_bounds_nested_ack_and_final_node_execution_telemetry()
     };
     let error = super::super::check_resource_shape::<wire::GetFinalNodeExecutionInfoResponse>(
         &reply.encode_to_vec(),
+        super::super::RpcProstCodec::for_final_node_reply(reply.encoded_len()).reply_plan,
     )
     .unwrap_err();
     assert_eq!(error.code(), tonic::Code::DataLoss);
@@ -166,4 +167,57 @@ async fn a_default_generated_client_cannot_invent_the_original_reply_plan() {
     assert_eq!(error.code(), tonic::Code::Internal);
     assert!(error.message().contains("original request layout plan"));
     assert!(!is_operation_reply_preflight_failure(&error));
+}
+
+#[test]
+fn final_node_decoder_keeps_the_callers_limit_and_checks_it_before_prost() {
+    use super::super::{ReplyPlan, RpcProstCodec, check_resource_shape};
+    use tonic::codec::Codec;
+    let bytes = wire::GetFinalNodeExecutionInfoResponse {
+        node_execution: Some(wire::NodeExecutionRef {
+            query_execution_id: Some(wire::QueryExecutionId {
+                query_id: Some(novarocks_proto::common::UniqueId { hi: 1, lo: 2 }),
+                attempt_id: 1,
+            }),
+            coordinator_process_id: Some(
+                novarocks_rpc_codec::identity::encode_coordinator_process_id(
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
+                ),
+            ),
+            worker_process_id: Some(wire::WorkerProcessId {
+                value: novarocks_cluster_types::testkit::worker_process_id()
+                    .to_bytes()
+                    .to_vec(),
+            }),
+        }),
+        result: Some(
+            wire::get_final_node_execution_info_response::Result::Unavailable(
+                wire::TaskOperationOutcome::NotReady as i32,
+            ),
+        ),
+    }
+    .encode_to_vec();
+    let above_default =
+        novarocks_rpc_codec::TransportMessageLimits::DEFAULT.ordinary_response_max_bytes + 1;
+    for limit in [bytes.len() - 1, bytes.len(), above_default] {
+        let decoder = RpcProstCodec::for_final_node_reply(limit).decoder();
+        assert!(
+            matches!(decoder.reply_plan, Some(ReplyPlan::FinalNode {max_bytes}) if max_bytes == limit)
+        );
+        let checked = check_resource_shape::<wire::GetFinalNodeExecutionInfoResponse>(
+            &bytes,
+            decoder.reply_plan,
+        );
+        if limit < bytes.len() {
+            assert!(is_operation_reply_preflight_failure(&checked.unwrap_err()));
+        } else {
+            checked.unwrap();
+        }
+    }
+    assert_eq!(
+        check_resource_shape::<wire::GetFinalNodeExecutionInfoResponse>(&bytes, None)
+            .unwrap_err()
+            .code(),
+        tonic::Code::Internal
+    );
 }

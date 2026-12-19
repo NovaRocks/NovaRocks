@@ -251,6 +251,7 @@ impl RpcExchangeDataPlane {
         &self,
         raw: proto::novarocks::SubscribeExchangeGrantsRequest,
         caller: novarocks_cluster_types::WorkerProcessId,
+        response_max_bytes: usize,
     ) -> Result<crate::exchange_grant_subscription::ExchangeGrantStream, tonic::Status> {
         use novarocks_rpc_codec::exchange_unit_codec as codec;
         let subscription = codec::decode_grant_subscription(
@@ -262,7 +263,7 @@ impl RpcExchangeDataPlane {
         let publisher = self
             .initialize_unit_publications()
             .map_err(crate::exchange_grant_subscription::failure_status)?;
-        publisher.subscribe(subscription)
+        publisher.subscribe(subscription, response_max_bytes)
     }
 
     fn check_unit_pair(

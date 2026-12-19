@@ -17,7 +17,7 @@
 
 //! Exact manifest admission before body, handler or gate admission.
 
-use super::*;
+use super::super::*;
 use hyper::http::HeaderValue;
 use novarocks_rpc_codec::rpc::RPC_METHODS;
 use std::future::{Ready, ready};
@@ -277,4 +277,90 @@ async fn heartbeat_uses_control_body_limit_and_never_ordinary_gate() {
     assert_eq!(response.headers()["grpc-status"], "8");
     assert_eq!(observed.calls.load(Ordering::SeqCst), 0);
     assert_eq!(observed.polls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn expired_first_poll_refuses_ready_bodies_before_handlers_in_every_class() {
+    for contract in RPC_METHODS {
+        let observed = Arc::new(Observed::default());
+        let mut ingress = RpcIngressService::new(
+            Handler {
+                observed: observed.clone(),
+                forbidden: false,
+                expected_gate: None,
+                expected_control_response_max_bytes: None,
+            },
+            config(contract.endpoint),
+            "deadline",
+            false,
+            contract.endpoint,
+        );
+        let mut input = request(contract.path, &observed);
+        input
+            .headers_mut()
+            .insert("grpc-timeout", HeaderValue::from_static("1n"));
+        let future = ingress.call(input);
+        tokio::time::sleep(Duration::from_micros(1)).await;
+        let response = future.await.unwrap();
+        assert_eq!(
+            response.headers()["grpc-status"],
+            "4",
+            "{:?}",
+            contract.method
+        );
+        assert_eq!(observed.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(observed.polls.load(Ordering::SeqCst), 0);
+        assert_eq!(observed.exits.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn status_establishment_enforces_both_advertised_and_cumulative_request_length() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    let service = tower::service_fn(move |request: Request<Body>| {
+        observed.fetch_add(1, Ordering::SeqCst);
+        async move {
+            let mut body = Box::pin(request.into_body());
+            let first = std::future::poll_fn(|cx| body.as_mut().poll_frame(cx))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(first.data_ref().unwrap().len(), GRPC_FRAME_HEADER_BYTES);
+            let error = std::future::poll_fn(|cx| body.as_mut().poll_frame(cx))
+                .await
+                .unwrap()
+                .unwrap_err();
+            let error = error.into_inner().downcast::<Status>().unwrap();
+            Ok::<_, Infallible>((*error).into_http())
+        }
+    });
+    let ingress = RpcIngressService::new(
+        service,
+        RpcIngressConfig::default(),
+        "status",
+        false,
+        RpcEndpointDomain::WorkerData,
+    );
+    for advertised in [true, false] {
+        let mut input = Request::builder().uri(RpcMethod::SubscribeTaskStatus.contract().path);
+        if advertised {
+            input = input.header(header::CONTENT_LENGTH, 128 + GRPC_FRAME_HEADER_BYTES + 1);
+        }
+        let chunks = tokio_stream::iter([
+            Ok::<_, Infallible>(Bytes::from_static(&[0, 0, 0, 0, 128])),
+            Ok(Bytes::from(vec![0; 129])),
+        ]);
+        let response = ingress
+            .clone()
+            .oneshot(input.body(Body::from_stream(chunks)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.headers()["grpc-status"], "8");
+        assert_eq!(
+            response.headers()["x-novarocks-ingress-rejection"],
+            "body_limit"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), usize::from(!advertised));
+    }
 }

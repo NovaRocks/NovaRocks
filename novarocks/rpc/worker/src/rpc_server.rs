@@ -351,19 +351,8 @@ impl RpcListener {
                                 })?;
                             // The explicit endpoint domain owns runtime admission
                             // and generated-service limits. Labels are diagnostic.
-                            let (request_limit, response_limit) = match domain {
-                                RpcEndpointDomain::WorkerData => (
-                                    ingress_config.ordinary_request_max_bytes,
-                                    ingress_config.ordinary_response_max_bytes,
-                                ),
-                                RpcEndpointDomain::WorkerControl => (
-                                    ingress_config.control_request_max_bytes,
-                                    ingress_config.control_response_max_bytes,
-                                ),
-                            };
-                            let generated = WorkerServiceServer::new(service)
-                                .max_decoding_message_size(request_limit)
-                                .max_encoding_message_size(response_limit);
+                            let generated = WorkerServiceServer::new(service);
+                            let message_limits = ingress_config.message_limits();
                             let mut router = Router::new();
                             for contract in novarocks_rpc_codec::rpc::RPC_METHODS {
                                 if contract.endpoint != domain {
@@ -378,10 +367,16 @@ impl RpcListener {
                                     router = router
                                         .route_service(contract.path, RootResultRoute { reader });
                                 } else {
-                                    router = router.route_service(
-                                        contract.path,
-                                        AxumGrpcService::new(generated.clone()),
-                                    );
+                                    // Tonic reads the declared length before reserving the
+                                    // protobuf body. Install each method's limits here, not
+                                    // after a full frame has already been assembled.
+                                    let limits = contract.method.limits(message_limits);
+                                    let route = generated
+                                        .clone()
+                                        .max_decoding_message_size(limits.request_max_bytes)
+                                        .max_encoding_message_size(limits.response_max_bytes);
+                                    router = router
+                                        .route_service(contract.path, AxumGrpcService::new(route));
                                 }
                             }
                             let app = tower::ServiceExt::<

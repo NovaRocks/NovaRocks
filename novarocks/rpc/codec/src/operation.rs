@@ -1054,12 +1054,13 @@ fn decode_domain_failure_outcome(
         )),
     }
 }
-/// Decodes one operation's mandatory result. No branch is inferred from its outcome.
-pub fn decode_receipt_header(
+/// Count every readable operation ID before interpreting a damaged batch.
+/// A missing result cannot make a duplicate identity unambiguous.
+pub fn decode_receipt_id(
     src: &novarocks::TaskOperationReceipt,
     path: FieldPath,
-) -> Result<ReceiptHeader, ProtocolError> {
-    let operation_id = decode_task_operation_id(
+) -> Result<TaskOperationId, ProtocolError> {
+    decode_task_operation_id(
         src.operation_id.as_ref().ok_or_else(|| {
             missing(
                 path.clone().field("operation_id"),
@@ -1067,7 +1068,15 @@ pub fn decode_receipt_header(
             )
         })?,
         path.clone().field("operation_id"),
-    )?;
+    )
+}
+
+/// Decodes one operation's mandatory result. No branch is inferred from its outcome.
+pub fn decode_receipt_header(
+    src: &novarocks::TaskOperationReceipt,
+    path: FieldPath,
+) -> Result<ReceiptHeader, ProtocolError> {
+    let operation_id = decode_receipt_id(src, path.clone())?;
     let result = match src.result.as_ref().ok_or_else(|| {
         missing(
             path.clone().field("result"),

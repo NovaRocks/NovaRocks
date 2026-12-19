@@ -55,27 +55,25 @@ fn classify_apply_status(status: &tonic::Status) -> OperationDispatchResult {
         return OperationDispatchResult::TransportUnknown;
     }
     match status.code() {
-        tonic::Code::OutOfRange => OperationDispatchResult::ApplyReplyContractViolation,
         tonic::Code::Unavailable
         | tonic::Code::DeadlineExceeded
         | tonic::Code::Cancelled
         | tonic::Code::Unknown => OperationDispatchResult::TransportUnknown,
         // A gRPC failure is never a Worker receipt. RPC ingress marks its
         // pre-admission category in metadata; an unmarked limit fails closed.
-        tonic::Code::ResourceExhausted => OperationDispatchResult::IngressRejected(
-            match status
-                .metadata()
-                .get("x-novarocks-ingress-rejection")
-                .and_then(|value| value.to_str().ok())
-            {
-                Some("waiting_capacity") => {
-                    novarocks_coordination_types::IngressRejection::WaitingCapacity
-                }
-                Some("body_limit") => novarocks_coordination_types::IngressRejection::BodyLimit,
-                _ => novarocks_coordination_types::IngressRejection::UnclassifiedCapacity,
-            },
-        ),
-        _ => OperationDispatchResult::NonWorkerRejected,
+        tonic::Code::ResourceExhausted => {
+            use novarocks_coordination_types::IngressRejection as Reason;
+            use novarocks_rpc_transport::ingress::IngressRejection as Marker;
+            OperationDispatchResult::IngressRejected(match Marker::from_status(status) {
+                Some(Marker::WaitingCapacity) => Reason::WaitingCapacity,
+                Some(Marker::DataJobsFull) => Reason::DataJobsFull,
+                Some(Marker::HandoffBlocked) => Reason::HandoffBlocked,
+                Some(Marker::BodyLimit) => Reason::BodyLimit,
+                Some(Marker::RequestPreflight) => Reason::RequestPreflight,
+                None => Reason::UnclassifiedCapacity,
+            })
+        }
+        _ => OperationDispatchResult::UnclassifiedRejection,
     }
 }
 
@@ -209,29 +207,36 @@ impl ReadyApply {
             ),
         };
         let limit = client.method_message_limits(method).1;
-        if actual_method != method
+        let bytes = match &request {
+            EncodedMethodRequest::Ordinary(batch) => prost::Message::encoded_len(batch),
+            EncodedMethodRequest::Control(batch) => prost::Message::encoded_len(batch),
+        };
+        if bytes > client.method_message_limits(method).0
+            || actual_method != method
             || original_count != count
             || request.response_max_bytes() != limit as u64
         {
-            return Err(OperationDispatchResult::ApplyReplyContractViolation);
+            return Err(OperationDispatchResult::NonWorkerRejected);
         }
         let reply_plan =
             novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan::for_response(
                 count, limit,
             )
-            .map_err(|_| OperationDispatchResult::ApplyReplyContractViolation)?;
+            .map_err(|_| OperationDispatchResult::NonWorkerRejected)?;
         if Instant::now() >= expires_at {
             return Err(OperationDispatchResult::NonWorkerRejected);
         }
+        let mut handed_off = false;
         let call = async {
             let mut grpc =
-                client.grpc_for_submission(reserved, &acquired, method, expires_at, submitted);
+                client.grpc_for_submission(reserved, &acquired, method, expires_at, || {
+                    handed_off = true;
+                    submitted();
+                });
             match request {
                 EncodedMethodRequest::Ordinary(request) => {
-                    let encoding = UnaryEncodingPlan::for_original_operation(
-                        prost::Message::encoded_len(&request),
-                    )
-                    .expect("the encoded batch passed its method size check");
+                    let encoding = UnaryEncodingPlan::for_original_operation(bytes)
+                        .expect("the encoded batch passed its method size check");
                     let wire = tonic::Request::new(request);
                     let codec = RpcProstCodec::with_original_operation_plans(reply_plan, encoding);
                     grpc.unary(
@@ -259,7 +264,13 @@ impl ReadyApply {
                 }
             }
         };
-        let outcome = match tokio::time::timeout_at(expires_at, call).await {
+        let result = tokio::time::timeout_at(expires_at, call).await;
+        // A retired generation, local deadline or auth failure cannot
+        // evict a connection or turn this unsubmitted send into an unknown.
+        if !handed_off {
+            return Err(OperationDispatchResult::NonWorkerRejected);
+        }
+        let outcome = match result {
             Ok(result) => result.map(tonic::Response::into_inner).map_err(|status| {
                 let outcome = classify_apply_status(&status);
                 tracing::warn!(

@@ -314,7 +314,7 @@ fn ingress_busy(op: &OperationIntent) -> OperationReply {
         kind: op.kind(),
         result: OperationReplyResult::Local {
             result: LocalDispatchResult::IngressRejected(
-                crate::operation::IngressRejection::WaitingCapacity,
+                crate::operation::IngressRejection::HandoffBlocked,
             ),
             failure: None,
             protocol_failure: None,
@@ -515,6 +515,66 @@ fn header_skips_an_oversized_pair_and_carries_a_later_eligible_task() {
         assert!(tail.header().is_none());
         assert!(
             matches!(tail.items(), [OperationIntent::CreateTask { identity, .. }] if *identity == large)
+        );
+    }
+}
+
+#[test]
+fn permanent_failures_stop_replay_and_preserve_only_possible_remote_effects() {
+    use crate::operation::IngressRejection as Reason;
+    use LocalDispatchResult as D;
+    for (result, possible) in [
+        (D::NonWorkerRejected, false),
+        (D::IngressRejected(Reason::BodyLimit), false),
+        (D::IngressRejected(Reason::RequestPreflight), false),
+        (D::IngressRejected(Reason::UnclassifiedCapacity), true),
+        (D::UnclassifiedRejection, true),
+        (D::ApplyReplyContractViolation, true),
+    ] {
+        let (mut core, initial) = boot(start());
+        let (send, batch) = batches(&initial).next().unwrap();
+        let header = batch.header().unwrap();
+        let item = &batch.items()[0];
+        let p = core
+            .execution
+            .graph()
+            .node_execution_on_backend(batch.backend)
+            .unwrap();
+        let OperationIntent::CreateTask { identity, .. } = item else {
+            unreachable!()
+        };
+        for op in [header, item] {
+            let mut failure = lost(op);
+            let OperationReplyResult::Local {
+                result: dispatch, ..
+            } = &mut failure.result
+            else {
+                unreachable!()
+            };
+            *dispatch = result;
+            let step = submit(&mut core, send, failure);
+            assert!(!batches(&step).any(|(_, b)| {
+                b.header().is_some()
+                    || b.items()
+                        .iter()
+                        .any(|op| op.operation_id() == item.operation_id())
+            }));
+        }
+        assert_eq!(
+            core.execution
+                .remote_node_execution(p)
+                .unwrap()
+                .may_have_started(),
+            possible,
+            "{result:?}"
+        );
+        assert_eq!(
+            core.execution
+                .task(identity.task_id())
+                .unwrap()
+                .may_contribute(),
+            possible,
+            "{result:?}"
         );
     }
 }

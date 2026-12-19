@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Observe original stream custody, retry timers and pending stop obligations.
+
 #[cfg(novarocks_dev_controls)]
 use super::super::exchange::ExchangeSendTestHold;
 use super::*;
@@ -974,6 +976,15 @@ fn omitted_snapshot_stream_replays_original_demand_and_retained_item() {
 
 #[test]
 fn byte_credit_sends_the_longest_complete_message_and_replays_only_the_unacknowledged_suffix() {
+    for failure in [
+        ExchangeCallOutcome::Unknown("lost batch reply".into()),
+        ExchangeCallOutcome::NotProcessed("busy".into()),
+    ] {
+        replay_suffix(failure);
+    }
+}
+
+fn replay_suffix(failure: ExchangeCallOutcome) {
     let transport = Arc::new(Scripted::default());
     transport.max_data_message.store(8, Ordering::Relaxed);
     let scheduler = scheduler(1);
@@ -1018,7 +1029,7 @@ fn byte_credit_sends_the_longest_complete_message_and_replays_only_the_unacknowl
             ..Default::default()
         }),
     );
-    (first.done)(ExchangeCallOutcome::Unknown("lost batch reply".into()));
+    (first.done)(failure);
     drop(first.activity);
     assert_eq!(sender.snapshot().retention.payload_bytes, 6);
     transport.retry();
@@ -1071,6 +1082,92 @@ fn demand_driven_probe_releases_a_real_sealed_backlog_in_one_batch() {
     assert_eq!(
         sender.snapshot().status,
         ExchangeStreamSenderStatus::CustodyComplete
+    );
+}
+
+#[test]
+fn contract_failures_keep_prior_custody_and_cannot_prove_a_stop() {
+    for fail_demand in [false, true] {
+        let transport = Scripted::granting();
+        let sender = sender(
+            transport.clone(),
+            scheduler(1),
+            1,
+            ExchangeDeliveryRequirement::DemandDriven,
+        );
+        let failure = contract_failure();
+        transport
+            .stop_replies
+            .lock()
+            .unwrap()
+            .push_back(ExchangeDemandCallOutcome::Refused(failure));
+        if fail_demand {
+            transport
+                .demand_replies
+                .lock()
+                .unwrap()
+                .push_back(ExchangeDemandCallOutcome::Refused(failure));
+            publish(&sender, b"one", false);
+        } else {
+            publish(&sender, b"one", false);
+            transport.take().complete(1);
+            publish(&sender, b"two", false);
+            let call = transport.take();
+            (call.done)(ExchangeCallOutcome::Refused(failure));
+            drop(call.activity);
+        }
+        assert_eq!(sender.failure(), Some(failure));
+        assert_eq!(
+            sender.snapshot().retention.consumed_through,
+            if fail_demand { 0 } else { 1 }
+        );
+        assert_eq!(
+            sender.snapshot().stop_obligation,
+            ExchangeSenderStopState::Refused(failure)
+        );
+        assert!(transport.retries.lock().unwrap().is_empty());
+        assert_eq!(transport.queued(), 0);
+        assert_eq!(
+            transport
+                .demands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|entry| entry.operation == ExchangeDemandOperation::StopSender)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn repeated_busy_on_distinct_granted_ranges_cannot_restart_stopped_data() {
+    let transport = Scripted::granting();
+    let sender = sender(
+        transport.clone(),
+        scheduler(2),
+        1,
+        ExchangeDeliveryRequirement::DemandDriven,
+    );
+    publish(&sender, b"one", false);
+    publish(&sender, b"two", false);
+    assert_eq!(transport.queued(), 2);
+    for _ in 0..2 {
+        let call = transport.take();
+        (call.done)(ExchangeCallOutcome::NotProcessed("busy".into()));
+        drop(call.activity);
+    }
+    assert_eq!(sender.snapshot().retention.consumed_through, 0);
+    assert_eq!(sender.snapshot().retention.payload_bytes, 6);
+    assert_eq!(transport.retries.lock().unwrap().len(), 2);
+    sender.stop();
+    transport.retry();
+    transport.retry();
+    assert_eq!(transport.queued(), 0);
+    assert!(transport.retries.lock().unwrap().is_empty());
+    assert_eq!(
+        sender.snapshot().stop_obligation,
+        ExchangeSenderStopState::Confirmed
     );
 }
 

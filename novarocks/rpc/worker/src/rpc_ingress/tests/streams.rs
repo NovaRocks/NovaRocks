@@ -282,7 +282,13 @@ async fn incoming_subscriptions_do_not_cap_unary_response_holders() {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
-struct LaneProbe;
+struct LaneProbe(Arc<std::sync::atomic::AtomicUsize>);
+
+impl LaneProbe {
+    fn dispatched(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 type TaskStatusEvents = Pin<
     Box<
@@ -313,6 +319,7 @@ impl WorkerService for LaneProbe {
         &self,
         _request: tonic::Request<proto::RegisterExchangeDemandRequest>,
     ) -> Result<tonic::Response<proto::RegisterExchangeDemandResponse>, tonic::Status> {
+        self.dispatched();
         Err(tonic::Status::unimplemented(
             "Exchange demand registration is not installed",
         ))
@@ -322,6 +329,7 @@ impl WorkerService for LaneProbe {
         &self,
         _request: tonic::Request<proto::SubscribeExchangeGrantsRequest>,
     ) -> Result<tonic::Response<Self::SubscribeExchangeGrantsStream>, tonic::Status> {
+        self.dispatched();
         Err(tonic::Status::unimplemented(
             "Exchange grant subscription is not installed",
         ))
@@ -369,6 +377,7 @@ impl WorkerService for LaneProbe {
         &self,
         _request: tonic::Request<proto::ApplyTaskOperationsRequest>,
     ) -> Result<tonic::Response<proto::ApplyTaskOperationsResponse>, tonic::Status> {
+        self.dispatched();
         Ok(tonic::Response::new(
             proto::ApplyTaskOperationsResponse::default(),
         ))
@@ -377,6 +386,7 @@ impl WorkerService for LaneProbe {
         &self,
         _request: tonic::Request<proto::ApplyTaskControlOperationsRequest>,
     ) -> Result<tonic::Response<proto::ApplyTaskOperationsResponse>, tonic::Status> {
+        self.dispatched();
         Ok(tonic::Response::new(
             proto::ApplyTaskOperationsResponse::default(),
         ))
@@ -385,6 +395,7 @@ impl WorkerService for LaneProbe {
         &self,
         _request: tonic::Request<proto::SubscribeTaskStatusRequest>,
     ) -> Result<tonic::Response<Self::SubscribeTaskStatusStream>, tonic::Status> {
+        self.dispatched();
         // One event, then a subscription that stays open.
         let events = tokio_stream::StreamExt::chain(
             tokio_stream::once(Ok(proto::TaskStatusStreamEvent::default())),
@@ -414,6 +425,7 @@ impl WorkerService for LaneProbe {
         &self,
         _request: tonic::Request<proto::FetchRootResultRequest>,
     ) -> Result<tonic::Response<proto::FetchRootResultResponse>, tonic::Status> {
+        self.dispatched();
         Err(tonic::Status::unimplemented("probe"))
     }
 }
@@ -429,24 +441,43 @@ fn coordinator_trust() -> Arc<RpcTrust> {
 }
 
 fn data_listener(admission: &RpcTransportAdmission, trust: &Arc<RpcTrust>) -> RpcListener {
+    listener_with_limits(
+        admission,
+        trust,
+        LaneProbe(Default::default()),
+        RpcEndpointDomain::WorkerData,
+        RpcIngressConfig::default(),
+    )
+}
+
+fn listener_with_limits(
+    admission: &RpcTransportAdmission,
+    trust: &Arc<RpcTrust>,
+    probe: LaneProbe,
+    domain: RpcEndpointDomain,
+    limits: RpcIngressConfig,
+) -> RpcListener {
     RpcListener::start_with_admission(
         "127.0.0.1",
         0,
-        LaneProbe,
+        probe,
         trust.clone(),
         RpcIncomingAdapter::plaintext(),
         "lane-test",
-        RpcEndpointDomain::WorkerData,
+        domain,
         "rpc-lane-test",
         || {},
         || {},
         RpcIngressConfig {
             worker_threads: 1,
             control_worker_threads: 1,
-            ..RpcIngressConfig::default()
+            ..limits
         },
         admission.clone(),
-        TransportClass::Data,
+        match domain {
+            RpcEndpointDomain::WorkerData => TransportClass::Data,
+            RpcEndpointDomain::WorkerControl => TransportClass::Control,
+        },
         None,
     )
     .unwrap()
@@ -473,6 +504,16 @@ impl H2Client {
 
     /// Send one authenticated request with an empty protobuf message.
     async fn send(&mut self, trust: &RpcTrust, method: RpcMethod) -> h2::client::ResponseFuture {
+        let (response, mut body) = self.open(trust, method).await;
+        body.send_data(Bytes::from_static(b"\0\0\0\0\0"), true)
+            .unwrap();
+        response
+    }
+    async fn open(
+        &mut self,
+        trust: &RpcTrust,
+        method: RpcMethod,
+    ) -> (h2::client::ResponseFuture, h2::SendStream<Bytes>) {
         bounded(std::future::poll_fn(|cx| self.sender.poll_ready(cx)))
             .await
             .unwrap();
@@ -491,10 +532,7 @@ impl H2Client {
         request
             .headers_mut()
             .insert("te", hyper::http::HeaderValue::from_static("trailers"));
-        let (response, mut body) = self.sender.send_request(request, false).unwrap();
-        body.send_data(Bytes::from_static(b"\0\0\0\0\0"), true)
-            .unwrap();
-        response
+        self.sender.send_request(request, false).unwrap()
     }
 }
 
@@ -611,6 +649,156 @@ async fn served_subscription_holds_its_position_until_the_client_resets_the_stre
     )
     .await;
     drop((client.sender, unary.sender));
+    bounded(tokio::task::spawn_blocking(move || {
+        listener.stop().unwrap()
+    }))
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn split_length_header_alone_rejects_before_the_method_reads_a_payload() {
+    use RpcMethod::*;
+    use novarocks_rpc_codec::rpc::RpcDirection;
+    let admission = RpcTransportAdmission::new().unwrap();
+    let coordinator = coordinator_trust();
+    let worker = crate::worker_test_support::test_backend_rpc_trust();
+    worker
+        .bind_process_identity(RpcProcessIdentity::Worker(
+            novarocks_cluster_types::testkit::worker_process_id(),
+        ))
+        .unwrap();
+    let above_default = RpcIngressConfig::default().ordinary_request_max_bytes + 1024;
+    let limits = RpcIngressConfig {
+        control_request_max_bytes: 512,
+        ordinary_request_max_bytes: above_default,
+        ..Default::default()
+    };
+    let small = RpcIngressConfig {
+        control_request_max_bytes: 32,
+        ordinary_request_max_bytes: 64,
+        ..Default::default()
+    };
+    for (config, domain, cases) in [
+        (
+            limits,
+            RpcEndpointDomain::WorkerData,
+            &[
+                (RegisterExchangeDemand, 512),
+                (SubscribeExchangeGrants, 512),
+                (SubscribeTaskStatus, 128),
+                (ApplyTaskOperations, above_default),
+                (
+                    FetchRootResult,
+                    novarocks_rpc_codec::resource_preflight::ROOT_READ_PROTOBUF_MAX_BYTES,
+                ),
+            ][..],
+        ),
+        (
+            small,
+            RpcEndpointDomain::WorkerData,
+            &[(SubscribeTaskStatus, 64)][..],
+        ),
+        (
+            limits,
+            RpcEndpointDomain::WorkerControl,
+            &[(ApplyTaskControlOperations, 512)][..],
+        ),
+    ] {
+        let probe = LaneProbe(Default::default());
+        let mut listener =
+            listener_with_limits(&admission, &coordinator, probe.clone(), domain, config);
+        for &(method, maximum) in cases {
+            let caller = match method.contract().direction {
+                RpcDirection::WorkerToWorker => &worker,
+                RpcDirection::CoordinatorToWorker => &coordinator,
+            };
+            let mut client = H2Client::connect(listener.bound_addr()).await;
+            let (response, mut body) = client.open(caller, method).await;
+            let mut header = vec![0];
+            header.extend_from_slice(&u32::try_from(maximum + 1).unwrap().to_be_bytes());
+            body.send_data(Bytes::copy_from_slice(&header[..2]), false)
+                .unwrap();
+            body.send_data(Bytes::copy_from_slice(&header[2..]), false)
+                .unwrap();
+            // No END_STREAM, Content-Length or payload. Only the Tonic
+            // length check can reject this declaration before reserve.
+            let reply = bounded(response).await.unwrap();
+            assert_eq!(reply.headers()["grpc-status"], "11", "{method:?}");
+            assert_eq!(probe.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+            drop((body, reply, client.sender));
+            let _ = bounded(client.connection).await;
+        }
+        bounded(tokio::task::spawn_blocking(move || {
+            listener.stop().unwrap()
+        }))
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subscription_request_exact_wire_size_reaches_the_handler_only_after_preflight() {
+    use novarocks_execution_types::{AttemptId, NodeExecutionRef, QueryExecutionId, QueryId};
+    use novarocks_rpc_codec::operation::{
+        RevisionStatusSubscription, encode_revision_status_subscription,
+    };
+    use prost::Message;
+    let subscription = encode_revision_status_subscription(RevisionStatusSubscription {
+        node_execution: NodeExecutionRef::new(
+            QueryExecutionId::new(QueryId::new(9, 1), AttemptId::new(1).unwrap()).unwrap(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+        ),
+        generation: std::num::NonZeroU64::new(1).unwrap(),
+        resume_revision: 0,
+    });
+    let limits = RpcIngressConfig {
+        ordinary_request_max_bytes: subscription.encoded_len(),
+        control_request_max_bytes: 1,
+        ..Default::default()
+    };
+    let admission = RpcTransportAdmission::new().unwrap();
+    let trust = coordinator_trust();
+    let probe = LaneProbe(Default::default());
+    let mut listener = listener_with_limits(
+        &admission,
+        &trust,
+        probe.clone(),
+        RpcEndpointDomain::WorkerData,
+        limits,
+    );
+    let mut client = H2Client::connect(listener.bound_addr()).await;
+    for valid in [false, true] {
+        let (response, mut body) = client.open(&trust, RpcMethod::SubscribeTaskStatus).await;
+        let raw = if valid {
+            subscription.encode_to_vec()
+        } else {
+            // A repeated generation fails the fixed-layout scan before prost.
+            vec![32, 1, 32, 1]
+        };
+        let mut frame = vec![0];
+        frame.extend_from_slice(&u32::try_from(raw.len()).unwrap().to_be_bytes());
+        frame.extend(raw);
+        body.send_data(Bytes::from(frame), true).unwrap();
+        let reply = bounded(response).await.unwrap();
+        if valid {
+            assert!(!reply.headers().contains_key("grpc-status"));
+            let mut stream = reply.into_body();
+            bounded(stream.data()).await.unwrap().unwrap();
+        } else {
+            assert_eq!(reply.headers()["grpc-status"], "8");
+            assert_eq!(
+                reply.headers()["x-novarocks-ingress-rejection"],
+                "request_preflight"
+            );
+        }
+        assert_eq!(
+            probe.0.load(std::sync::atomic::Ordering::SeqCst),
+            usize::from(valid)
+        );
+    }
+    drop(client.sender);
     bounded(tokio::task::spawn_blocking(move || {
         listener.stop().unwrap()
     }))

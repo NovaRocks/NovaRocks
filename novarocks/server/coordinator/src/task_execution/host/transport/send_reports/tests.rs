@@ -528,3 +528,54 @@ fn backend_report_positions_deliver_exact_progress_and_preserve_refused_ack() {
     ledger.remove_scope(scope.id()).unwrap();
     assert!(ledger.is_empty());
 }
+
+#[test]
+fn dropping_an_apply_settles_only_the_generation_that_reached_the_channel_as_unknown() {
+    use super::super::settlement::{AcceptedReceipts, PendingReceipt};
+    use crate::rpc::task_transport::wire::{AckAddress, SentOperation};
+    use novarocks_coordination_types::MonotonicClock;
+    #[derive(Debug)]
+    struct Clock;
+    impl MonotonicClock for Clock {
+        fn now(&self) -> MonotonicInstant {
+            MonotonicInstant::ORIGIN
+        }
+    }
+
+    for submitted in [false, true] {
+        let key = SendKey {
+            operation: novarocks_execution_types::testkit::task_operation_id(),
+            generation: AttemptActionId::new(NonZeroU64::MIN),
+        };
+        let kind = OperationKind::CancelTask;
+        let reply = Arc::new(SingleSendReply {
+            key,
+            kind,
+            value: Mutex::new(None),
+            outcome: Mutex::new(None),
+        });
+        let sent = SentOperation {
+            operation_id: key.operation,
+            kind,
+            address: AckAddress::None,
+        };
+        let mut receipts = AcceptedReceipts::new(
+            vec![PendingReceipt { key, sent }],
+            SendReports::Single(reply.clone()),
+        );
+        if submitted {
+            receipts.report_submission(&Clock);
+        }
+        drop(receipts);
+        let ack = reply.value.lock().unwrap().take().unwrap();
+        assert_eq!(ack.operation_id(), key.operation);
+        assert_eq!(
+            ack.dispatch_result(),
+            if submitted {
+                OperationDispatchResult::TransportUnknown
+            } else {
+                OperationDispatchResult::NonWorkerRejected
+            }
+        );
+    }
+}

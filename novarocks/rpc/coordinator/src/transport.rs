@@ -259,14 +259,8 @@ pub fn method_message_limits(
     limits: novarocks_rpc_codec::TransportMessageLimits,
     method: RpcMethod,
 ) -> (usize, usize) {
-    let control = method.contract().traffic
-        == RpcTrafficClass::Coordinator(
-            novarocks_rpc_codec::rpc::CoordinatorRpcLane::LifecycleControl,
-        );
-    (
-        limits.request_max_bytes(control),
-        limits.response_max_bytes(control),
-    )
+    let limits = method.limits(limits);
+    (limits.request_max_bytes, limits.response_max_bytes)
 }
 
 pub fn apply_response_limit(

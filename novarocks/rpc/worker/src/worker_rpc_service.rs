@@ -287,9 +287,14 @@ impl WorkerService for WorkerRpcService {
         request: tonic::Request<proto::SubscribeExchangeGrantsRequest>,
     ) -> Result<tonic::Response<Self::SubscribeExchangeGrantsStream>, tonic::Status> {
         let caller = crate::exchange_data_plane::authenticated_unit_sender(&request)?;
-        let stream = self
-            .exchange_data_plane
-            .subscribe_unit_grants(request.into_inner(), caller)?;
+        let response_max_bytes = ingress_ownership(&request)
+            .ok_or_else(|| tonic::Status::internal("missing exchange subscription ingress"))?
+            .response_max_bytes();
+        let stream = self.exchange_data_plane.subscribe_unit_grants(
+            request.into_inner(),
+            caller,
+            response_max_bytes,
+        )?;
         Ok(tonic::Response::new(Box::pin(stream)))
     }
 

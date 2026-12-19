@@ -135,7 +135,7 @@ impl ApplySend {
             Ok(request) => request,
             Err(error) => {
                 tracing::warn!(%error,"original Apply batch encoding failed");
-                receipts.uniform(OperationDispatchResult::ApplyReplyContractViolation);
+                receipts.uniform(OperationDispatchResult::NonWorkerRejected);
                 return BodyOutcome::ReceiptsRecorded;
             }
         };
