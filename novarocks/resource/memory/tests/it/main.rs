@@ -17,7 +17,10 @@
 
 #![cfg(not(loom))]
 
+mod attribution;
 mod availability;
+mod counting;
+mod isolated;
 mod lane_observation;
 mod protection;
 mod query_context;
