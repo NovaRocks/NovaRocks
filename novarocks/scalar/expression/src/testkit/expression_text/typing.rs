@@ -532,21 +532,6 @@ impl<'a> TextTyping<'a> {
             .iter()
             .any(|arg| matches!(arg, ast::Expr::Lambda(_)))
         {
-            if self
-                .functions
-                .definition(&name, FunctionKind::Scalar)
-                .is_none()
-                && let Some(novarocks_functions::NameDiagnostic::UnavailableLambda(overload)) =
-                    self.functions.name_diagnostic(&name)
-            {
-                return Err(typing_error(
-                    novarocks_functions::FunctionBindingError::UnavailableImplementation(
-                        overload.clone(),
-                    )
-                    .into(),
-                    span,
-                ));
-            }
             let first = arguments
                 .iter()
                 .position(|expr| matches!(expr, ast::Expr::Lambda(_)))

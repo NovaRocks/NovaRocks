@@ -2202,16 +2202,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 .map_err(AnalyzeError::function_resolution)?;
             if !known_scalar {
                 let diagnostic = self.function_catalog.name_diagnostic(&name);
-                if let Some(novarocks_functions::NameDiagnostic::UnavailableLambda(overload)) =
-                    diagnostic
-                {
-                    return Err(AnalyzeError::function_binding(
-                        novarocks_functions::FunctionBindingError::UnavailableImplementation(
-                            overload.clone(),
-                        ),
-                    )
-                    .at_type_mismatch(func.span));
-                }
                 if diagnostic.is_none() {
                     // Design: ADR-0348 (docs/adr/ADR-0348-analyze-ordinary-arguments-before-reporting-unknown-functions.md)
                     // Ordinary arguments have a scope now. Direct lambdas need a

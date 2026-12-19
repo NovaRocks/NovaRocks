@@ -2112,6 +2112,7 @@ impl TreeDriver<'_, '_> {
                             #[cfg(test)]
                             super::lambda_observation::record(|| {
                                 super::lambda_observation::Event::Body {
+                                    ordinal: demand.contract().ordinal(),
                                     parents: demand.batch().parent_ordinals().to_vec(),
                                 }
                             });

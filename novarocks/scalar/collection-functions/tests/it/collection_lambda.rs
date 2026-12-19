@@ -145,7 +145,8 @@ fn prepared_types(
 ) -> Arc<dyn PreparedHigherOrderKernel> {
     let catalog = super::catalogue();
     let arity = match name {
-        "array_sort" | "map_filter" | "transform_keys" | "transform_values" | "zip_with" => 2,
+        "reduce" | "array_sort" | "map_filter" | "transform_keys" | "transform_values"
+        | "zip_with" => 2,
         "map_zip_with" => 3,
         _ => 1,
     };
@@ -156,14 +157,25 @@ fn prepared_types(
             constant: None,
         })
         .collect::<Vec<_>>();
+    let arities: &[usize] = if name == "reduce" { &[2, 1] } else { &[arity] };
     let candidate = catalog
         .metadata()
-        .begin_higher_order_binding(name, &arguments, arguments.len(), &[arity], &Control)
+        .begin_higher_order_binding(name, &arguments, arguments.len(), arities, &Control)
         .unwrap();
     arguments.push(FunctionArgument::Lambda {
         parameter_types: candidate.parameter_types().clone(),
-        result_type,
+        result_type: if name == "reduce" {
+            inputs[1].clone()
+        } else {
+            result_type.clone()
+        },
     });
+    if let Some(parameters) = candidate.result_parameters() {
+        arguments.push(FunctionArgument::Lambda {
+            parameter_types: parameters.clone(),
+            result_type,
+        });
+    }
     let uses = (1..=arguments.len())
         .map(|id| Some(ExpressionUseId::new(id as u32)))
         .collect::<Vec<_>>();
@@ -182,11 +194,22 @@ fn prepared_types(
         region: EvaluationRegionId::new(0),
         demand: EvaluationDemand::Value,
     };
-    let inner = ExpressionEffectContext {
-        use_id: ExpressionUseId::new(uses.len() as u32 + 1),
-        region: EvaluationRegionId::new(1),
-        demand: EvaluationDemand::Value,
-    };
+    let bodies = (inputs.len()..arguments.len())
+        .enumerate()
+        .map(|(index, ordinal)| {
+            let inner = ExpressionEffectContext {
+                use_id: ExpressionUseId::new((uses.len() + index + 1) as u32),
+                region: EvaluationRegionId::new((index + 1) as u32),
+                demand: EvaluationDemand::Value,
+            };
+            novarocks_functions::LambdaBodyPreparation {
+                ordinal,
+                body_context: inner,
+                body_effects: ScopedExpressionEffects::primitive(inner, effects),
+                capture_types: Box::default(),
+            }
+        })
+        .collect();
     let parameters = SemanticParameters::default();
     let prepared = catalog
         .prepare_fresh(
@@ -205,12 +228,7 @@ fn prepared_types(
             Arc::clone(&selected),
             novarocks_functions::PureCallPreparation::HigherOrder(HigherOrderPreparationOptions {
                 arguments: ScopedExpressionEffects::primitive(outer, ExpressionEffects::PURE_VALUE),
-                bodies: vec![novarocks_functions::LambdaBodyPreparation {
-                    ordinal: selected.argument_types.len() - 1,
-                    body_context: inner,
-                    body_effects: ScopedExpressionEffects::primitive(inner, effects),
-                    capture_types: Box::default(),
-                }],
+                bodies,
             }),
             &Control,
         )
@@ -277,7 +295,7 @@ fn run_inputs(
     control: &dyn KernelEvaluationControl,
     mut evaluate: impl FnMut(&LambdaBodyBatch) -> Result<(ArrayRef, Vec<RowDataError>), KernelFailure>,
 ) -> Result<Trial, KernelFailure> {
-    let body = Arc::clone(&kernel.body_contracts()[0]);
+    let bodies = Arc::clone(kernel.body_contracts());
     let mut instance = HigherOrderEvaluationInstance::instantiate(kernel, control)?;
     let host: Arc<dyn AggregateStateAllocator> = ledger.clone();
     let mut execution = instance.begin(selection, arguments, &host, control)?;
@@ -286,6 +304,8 @@ fn run_inputs(
         match execution.advance(control)? {
             HigherOrderEvaluationStep::Request(obligation) => {
                 obligation.run_with(control, |demand| {
+                    let body = Arc::clone(demand.contract());
+                    assert!(bodies.iter().any(|original| Arc::ptr_eq(original, &body)));
                     let batch = demand.batch();
                     batches.push(
                         batch
@@ -1539,4 +1559,214 @@ fn map_zip_with_releases_nominal_key_scratch_and_index_on_cancellation() {
         assert!(ledger.peak.load(Ordering::Relaxed) > 0);
         assert_eq!(ledger.live.load(Ordering::Relaxed), 0);
     }
+}
+
+#[test]
+fn reduce_orders_state_requests_and_stops_only_the_failing_parent() {
+    let arrays = list([
+        None,
+        row([]),
+        Some(vec![Some(1), None, Some(2)]),
+        row([0, 9]),
+        row([]),
+        row([2]),
+    ]);
+    let seeds: ArrayRef = Arc::new(Int64Array::from(vec![
+        Some(8),
+        None,
+        None,
+        Some(3),
+        Some(-1),
+        Some(4),
+    ]));
+    let kernel = prepared_inputs(
+        "reduce",
+        &[&arrays, &seeds],
+        FunctionValueType::new(DataType::Int64, true),
+        ExpressionEffects {
+            may_raise_row_error: true,
+            ..ExpressionEffects::PURE_VALUE
+        },
+    );
+    let mut trace = vec![];
+    let mut previous = None::<std::sync::Weak<dyn Array>>;
+    let trial = run_inputs(
+        kernel,
+        &[
+            EvaluatedArgument::Column(&arrays),
+            EvaluatedArgument::Column(&seeds),
+        ],
+        Selection::all(6),
+        Arc::new(Ledger::default()),
+        &Control,
+        |batch| {
+            let parent = batch.parent_ordinals()[0];
+            assert_eq!(batch.parent_ordinals().len(), 1);
+            let state = value(batch, 0, 0);
+            let update = batch.parameter_sources().len() == 2;
+            trace.push((parent, update, state));
+            if let Some(weak) = previous.take() {
+                assert!(weak.upgrade().is_none(), "old state retained");
+            }
+            let mut errors = vec![];
+            let output = if update {
+                let element = value(batch, 1, 0);
+                if element == Some(0) {
+                    errors.push(RowDataError::with_reason(
+                        0,
+                        DataFailureReason::DivisionByZero,
+                        "update failed",
+                    ));
+                    None
+                } else {
+                    element.map(|x| state.unwrap_or(0) * 10 + x)
+                }
+            } else if state == Some(-1) {
+                errors.push(RowDataError::with_reason(
+                    0,
+                    DataFailureReason::DivisionByZero,
+                    "result failed",
+                ));
+                None
+            } else {
+                Some(state.unwrap_or(7))
+            };
+            if update && parent == 2 && state == Some(1) {
+                previous = Some(Arc::downgrade(&batch.parameter_sources()[0]));
+            }
+            Ok((Arc::new(Int64Array::from(vec![output])), errors))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        trace,
+        [
+            (1, false, None),
+            (2, true, None),
+            (2, true, Some(1)),
+            (2, true, None),
+            (2, false, Some(2)),
+            (3, true, Some(3)),
+            (4, false, Some(-1)),
+            (5, true, Some(4)),
+            (5, false, Some(42))
+        ]
+    );
+    assert_eq!(
+        trial
+            .errors
+            .iter()
+            .map(|e| e.selected_ordinal())
+            .collect::<Vec<_>>(),
+        [3, 4]
+    );
+    assert_eq!(
+        trial
+            .output
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        [None, Some(7), Some(2), None, None, Some(42)]
+    );
+    trial.check_release();
+}
+
+#[test]
+fn reduce_releases_live_state_on_cancellation_and_host_refusal() {
+    const BODY_BYTES: usize = 16_777_317;
+    let array = list([row([1, 2, 3])]);
+    let seed: ArrayRef = Arc::new(Int64Array::from(vec![0]));
+    for cancel in [false, true] {
+        let ledger = Arc::new(Ledger {
+            refuse_opaque_bytes: Some(BODY_BYTES),
+            ..Ledger::default()
+        });
+        let control = Stop(AtomicBool::new(false));
+        let host = OpaqueRetainedCharge::try_new(ledger.clone()).unwrap();
+        let kernel = prepared_inputs(
+            "reduce",
+            &[&array, &seed],
+            FunctionValueType::new(DataType::Int64, true),
+            ExpressionEffects::PURE_VALUE,
+        );
+        let mut visited = vec![];
+        let mut live = None;
+        let result = run_inputs(
+            kernel,
+            &[
+                EvaluatedArgument::Column(&array),
+                EvaluatedArgument::Column(&seed),
+            ],
+            Selection::all(1),
+            ledger.clone(),
+            &control,
+            |batch| {
+                let element = value(batch, 1, 0).unwrap();
+                visited.push(element);
+                if element == 2 {
+                    live = Some(Arc::downgrade(&batch.parameter_sources()[0]));
+                    if cancel {
+                        control.0.store(true, Ordering::Relaxed);
+                    } else {
+                        let _reservation = host.reserve_operation(BODY_BYTES)?;
+                    }
+                }
+                Ok((Arc::new(Int64Array::from(vec![element])), vec![]))
+            },
+        );
+        assert_eq!(
+            result.err().unwrap(),
+            if cancel {
+                KernelFailure::Cancelled
+            } else {
+                KernelFailure::ResourceExhausted
+            }
+        );
+        assert_eq!(visited, [1, 2]);
+        assert!(live.unwrap().upgrade().is_none());
+        assert_eq!(
+            ledger.refusals.load(Ordering::Relaxed),
+            usize::from(!cancel)
+        );
+        assert_eq!(ledger.live.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn reduce_feeds_each_completed_state_into_the_next_request() {
+    let array = list([row([1, 2, 3])]);
+    let seed: ArrayRef = Arc::new(Int64Array::from(vec![0]));
+    let kernel = prepared_inputs(
+        "reduce",
+        &[&array, &seed],
+        FunctionValueType::new(DataType::Int64, true),
+        ExpressionEffects::PURE_VALUE,
+    );
+    let mut trace = Vec::new();
+    let trial = run_inputs(
+        kernel,
+        &[
+            EvaluatedArgument::Column(&array),
+            EvaluatedArgument::Column(&seed),
+        ],
+        Selection::all(1),
+        Arc::new(Ledger::default()),
+        &Control,
+        |batch| {
+            let state = value(batch, 0, 0).unwrap();
+            let next = match batch.parameter_sources().len() {
+                2 => state * 10 + value(batch, 1, 0).unwrap(),
+                1 => state + 3,
+                _ => panic!("unexpected callback shape"),
+            };
+            trace.push((batch.parameter_sources().len(), next));
+            Ok((Arc::new(Int64Array::from(vec![next])), vec![]))
+        },
+    )
+    .unwrap();
+    assert_eq!(trace, [(2, 1), (2, 12), (2, 123), (1, 126)]);
+    assert_eq!(trial.output.as_ref(), &Int64Array::from(vec![126]));
+    trial.check_release();
 }
