@@ -1222,9 +1222,21 @@ fn await_partition_point(
 ) -> Result<Stream> {
     let target = await_fresh_task_create(context, before, selected, Some(1))?;
     let stream = Stream::selected(context, target, selected)?;
+    await_exchange_open(
+        context,
+        &stream,
+        Instant::now() + Duration::from_secs(TERMINAL_TIMEOUT_SECONDS),
+    )?;
+    Ok(stream)
+}
+
+fn await_exchange_open(
+    context: &mut ScenarioContext,
+    stream: &Stream,
+    deadline: Instant,
+) -> Result<()> {
     // A caught-up subscription can precede the opening UpdateTask reply.
     // Pausing that reply would test the shorter RPC timeout instead.
-    let started = Instant::now();
     loop {
         let log = context.handle().fe_log_contents()?;
         if log
@@ -1232,14 +1244,14 @@ fn await_partition_point(
             .any(|line| stream.matches(line, novarocks_observation_markers::TASK_EXCHANGE_OPEN_ACK))
         {
             context.action(format!(
-                "observed the exchange opening reply before pausing BE[{target}] for {}",
-                stream.execution
+                "observed the exchange opening reply before pausing BE[{}] for {}",
+                stream.index, stream.execution
             ));
-            return Ok(stream);
+            return Ok(());
         }
         ensure!(
-            started.elapsed() < Duration::from_secs(TERMINAL_TIMEOUT_SECONDS),
-            "no exchange opening receipt before the original SQL deadline: {stream:?}"
+            Instant::now() < deadline,
+            "no exchange opening receipt before the deadline: {stream:?}"
         );
         node_execution::wait(context, "observe original exchange opening reply")?;
     }

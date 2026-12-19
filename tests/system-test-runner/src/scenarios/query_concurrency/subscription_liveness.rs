@@ -83,9 +83,10 @@ impl Scenario for SubscriptionLiveness {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let candidates = (0..CANDIDATES)
-            .map(|_| spec(HELD))
-            .chain([spec(SILENT)])
+        // Only slot zero owns the FE exchange opening probe. Reserve it for
+        // the query whose Data connection will be paused after capacity checks.
+        let candidates = std::iter::once(spec(SILENT))
+            .chain((0..CANDIDATES).map(|_| spec(HELD)))
             .collect();
         Ok(Some(self.intent.freeze_subscription_liveness(
             candidates,
@@ -196,7 +197,7 @@ impl SubscriptionLiveness {
             if !held.is_empty() {
                 originals_live(context, &held)?;
             }
-            let item = Held::open(context, self.intent.take(held.len())?)?;
+            let item = Held::open(context, self.intent.take(1 + held.len())?)?;
             let stream = item.stream.clone();
             held.push(item);
             let group = groups.entry(stream.backend.clone()).or_default();
@@ -311,8 +312,10 @@ impl SubscriptionLiveness {
         context: &mut ScenarioContext,
         baseline: &QueryExecutionResourceSnapshot,
     ) -> Result<()> {
-        let original = Held::open(context, self.intent.take(CANDIDATES)?)?;
+        let opening_deadline = Instant::now() + OPEN;
+        let original = Held::open(context, self.intent.take(0)?)?;
         let stream = original.stream.clone();
+        await_exchange_open(context, &stream, opening_deadline)?;
         let index = stream.index;
         let proxy = context.handle().rpc_data_fault_proxy(index)?;
         let advertised = context.handle().rpc_be_endpoint(index)?;
