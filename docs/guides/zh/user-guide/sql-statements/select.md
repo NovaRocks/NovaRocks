@@ -131,5 +131,6 @@ FROM batches;
 
 ## 接着查
 
+- 用一份[月度销售报表](monthly-sales.md)练习筛选、分组和计算达成率。
 - 连接后金额变大，或没有交易的地区消失了，见 [JOIN 与匹配行数](join.md)。
 - 已经建好 Iceberg 表时，可以把 `FROM` 后的示例输入换成真实表名。用[时间旅行](../connectors/iceberg/time-travel.md)对照不同快照，或用[执行计划](../performance/README.md)核对实际行数。

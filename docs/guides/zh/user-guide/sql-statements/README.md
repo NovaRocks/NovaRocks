@@ -54,6 +54,7 @@ WHERE 先筛行，GROUP BY 按区域汇总，ORDER BY 保证输出顺序。示�
 
 | 想做什么 | 参见 |
 |---|---|
+| 从三笔交易开始，做一份带异常笔数和目标的月报 | [核对月度销售达成率](monthly-sales.md) |
 | 只统计满足条件的订单，或筛掉总额不足的地区 | [WHERE 和 HAVING](select.md#where-筛选明细having-筛选分组) |
 | 取前几笔、合并两批数据或去重 | [排序和 LIMIT](select.md#排序后取前几行) · [DISTINCT 和 UNION](select.md#去重与合并) |
 | 保留没有交易的地区，排查连接后金额翻倍 | [LEFT JOIN 和 EXISTS](join.md) |

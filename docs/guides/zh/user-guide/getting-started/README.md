@@ -148,7 +148,7 @@ ORDER BY region;
 
 Asia 的两笔销售额是 100 和 300。结果正确说明查询及客户端取数路径可用，尚未检查外部存储权限。连接报错时见[客户端排障](../clients/README.md)。
 
-想继续练习 SQL，可以先保持 CLI 打开。用同样三笔交易比较 [WHERE 和 HAVING](../sql-statements/select.md)，再看[连接后总额为什么会变大](../sql-statements/join.md#为什么总额从-600-变成了-1000)。练习结束后按下一节停机。
+想继续练习 SQL，可以先保持 CLI 打开。用同样三笔交易比较 [WHERE 和 HAVING](../sql-statements/select.md)，再看[连接后总额为什么会变大](../sql-statements/join.md#为什么总额从-600-变成了-1000)。还可以直接完成一份[月度销售报表](../sql-statements/monthly-sales.md)。练习结束后按下一节停机。
 
 ## 5. 停止与下一步
 
