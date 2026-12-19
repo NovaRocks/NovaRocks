@@ -124,10 +124,13 @@ export function render(sources, entries, required) {
     counts[kind] = linked + '/' + total;
   }
   const unused = entries.filter(e => !used.has(e));
-  if (unused.length) throw Error('Unknown reference targets:\n' +
-    unused.map(e => e.at + ' ' + e.name + ' ' + e.scope).join('\n'));
   const missing = gaps.filter(g => required.has(g.kind));
-  if (missing.length) throw Error('Missing sections:\n' + missing.map(g => g.id).join('\n'));
+  const problems = [];
+  if (unused.length) problems.push('Unknown reference targets:\n' +
+    unused.map(e => e.at + ' ' + e.name + ' ' + e.scope).join('\n'));
+  if (missing.length) problems.push('Missing sections:\n' + missing.map(g => g.id).join('\n'));
+  if (problems.length) throw Error(problems.join('\n'));
+
   output[keys] = navigation.join('\n') + '\n';
   return { output, gaps, counts };
 }

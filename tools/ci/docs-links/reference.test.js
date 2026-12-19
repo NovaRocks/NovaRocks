@@ -84,3 +84,37 @@ test('ordinary table scopes exclude MV storage, hidden properties and stale clai
   assert.throws(() => sections(tableFile, text('format', 'table 公开 | 受限')), /single status/);
   assert.throws(() => render(catalog, entries().filter(e => e.name !== 'format'), strict), /:1 format 公开/);
 });
+
+test('a renamed property reports both the stale heading and the new declaration', () => {
+  const renamed = { ...catalog, [files.table]: catalog[files.table].replace('`format`', '`file_format`') };
+  assert.throws(() => render(renamed, entries(), strict), error => {
+    assert.match(error.message, /table-properties\.md:1 format 公开/);
+    assert.match(error.message, /table-property-index\.md:1 file_format 公开/);
+    return true;
+  });
+});
+
+test('one spelling in four inventories still needs four independent targets', () => {
+  const raw = {
+    [files.function]: '| `format` | scalar | `varchar(x)` | `varchar` |\n',
+    [files.session]: '## Iceberg\n| `format` | varchar | 生效 | — |\n',
+    [files.config]: '| `format` | `config.properties` | worker | supported |\n',
+    [files.table]: '| `format` | 公开 | VARCHAR | PARQUET |\n',
+  };
+  const claims = [
+    ...sections('f.md', text('format', 'function (varchar(x))')),
+    ...sections('s.md', text('format', 'session Iceberg')),
+    ...sections('c.md', text('format', 'config config.properties')),
+    ...sections(tableFile, text('format', 'table 公开')),
+  ];
+  for (const kind of strict) {
+    const incomplete = claims.filter(e => e.kind !== kind);
+    const { gaps } = render(raw, incomplete, new Set());
+    assert.deepEqual(gaps.map(g => g.kind), [kind]);
+    assert.throws(() => render(raw, incomplete, strict), /Missing sections/);
+  }
+  const changed = { ...raw, [files.config]: raw[files.config].replace('worker', 'coordinator') };
+  const { output } = render(changed, claims, strict);
+  assert.match(output[keys], /c.md#format\) \| coordinator \| supported/);
+  assert.equal(output[files.config], changed[files.config]);
+});

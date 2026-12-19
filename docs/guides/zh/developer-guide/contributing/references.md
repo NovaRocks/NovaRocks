@@ -68,6 +68,63 @@ under the License.
 
 生成器直接调用 `table_property_declarations()`，跳过隐藏声明，另外读取 `UNSUPPORTED_TABLE_PROPERTY_NAMES`。修改名称、可见性或名单后运行 `tools/ci/docs-reference.sh write` 并查看[差异](../../user-guide/connectors/iceberg/table-property-index.md)。出现未知条目时先查声明归属。不要给隐藏键加公开标记，也不要只编辑生成文件。
 
+## 从四份声明找到五个产物
+
+定位时先分对象，再在对象内查名字。`tools/ci/docs-reference.sh` 调同一检出的服务命令和 [documentation 示例](../../../../../novarocks-server/library/examples/documentation.rs)产生四份原始 Markdown。[合成器](../../../../../tools/ci/docs-links/reference.js)读取手写条目，为每行找正文，并额外产出一份按部署键查阅的导航。
+
+| 对象与生成入口 | 需要核对的声明和结果 | 独立检查 |
+| --- | --- | --- |
+| 函数，`documentation functions` | [内建函数](../../../../../novarocks/scalar/builtin-functions/src/lib.rs)参与服务的实际组合。取 `public_function_overloads()`，按名称和参数列表匹配[签名索引](../../user-guide/functions/index.md)。新增返回类型差异也要看生成行 | `SHOW FUNCTIONS LIKE 'reverse'`，分别运行[文本、字节、数组](../development/functions.md)的调用，不能仅以同名为通过 |
+| 部署，`novarocks --config-support` | [支持矩阵的生成](../../../../../novarocks-server/library/src/deployment_config/effective.rs)读取文件、键、声明角色和状态。[矩阵](../../user-guide/configuration/config-support.md)保持原始内容，作用明确的项另见[按键导航](../../user-guide/configuration/keys.md) | `node.id` 在 node.properties 可用，在 config.properties 属于明确拒绝项。角色是每行要保留的事实。检查文件名和实际预检，不能因另一文件已有同名条目就给它补链接 |
+| 会话，`documentation session` | [系统注册](../../../../../novarocks/query/statements/src/sql/session/registry/declarations.rs)和[Catalog 工厂](../../../../../novarocks-server/library/src/connector_manifest.rs)按作用域形成[会话表](../../user-guide/configuration/session.md)。隐藏项跳过，生效和受限项需要解释。无执行效果和不支持的行保留状态 | 对照 `SHOW SESSION LIKE 'enable_dynamic_filtering'` 的当前值与默认值，再做[动态过滤对照](../../user-guide/performance/profile.md)。生成的公开基准不会读取读者集群的覆盖值 |
+| 普通表，`documentation table` | [普通表声明](../../../../../novarocks/connector/iceberg/src/table_properties.rs)的可见项和受限名单生成[表属性索引](../../user-guide/connectors/iceberg/table-property-index.md)。匹配名称和公开或受限状态 | 用[文件大小实验](../development/iceberg-practice.md)分别验 ALTER、原始值和新文件。即使 `SET SESSION lake.target_max_file_size` 被拒绝，也不能据此从普通表索引删除该项 |
+
+返回值、属性默认值、支持状态和角色变更未必改变标题。索引行变化靠同版重建发现，错误的文字承诺还需对照消费方和示例。`function`、`config`、`session`、`table` 四种标记不能互相补缺。
+
+## 让一次改名留下可复查的差异
+
+用[函数副本](../development/scalar-practice.md)练习新增。改名和状态转换可以用下文的输入副本演练，不需要把练习名装到生产目录。以下示例读取本版四份索引和已有正文，通过真实匹配器仅替换一行输入。`practice_file_size` 只存在于这次演示。
+
+```bash
+node --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { files, keys, render, sections } from './tools/ci/docs-links/reference.js';
+const root = 'docs/guides/zh/user-guide/';
+const read = file => readFileSync(root + file, 'utf8');
+const generated = Object.values(files);
+const inputs = Object.fromEntries(generated.map(file => [file, read(file)]));
+const pages = execFileSync('git', ['ls-files', '-z', '--', root], {encoding:'utf8'})
+  .split('\0').filter(name => name.endsWith('.md')).map(name => name.slice(root.length));
+const claims = pages.filter(file => !generated.includes(file) && file !== keys)
+  .flatMap(file => sections(file, read(file)));
+const strict = new Set(Object.keys(files));
+const changed = {...inputs, [files.table]:
+  inputs[files.table].replaceAll('target_max_file_size', 'practice_file_size')};
+assert.throws(() => render(changed, claims, strict), e => {
+  console.log(e.message);
+  return e.message.includes('target_max_file_size 公开') &&
+    e.message.includes('practice_file_size 公开');
+});
+const result = render(inputs, claims, strict);
+assert.equal(result.output[files.table], read(files.table));
+JS
+```
+
+- **新增或拆重载。** 先给新签名一个有输入输出的段落，确认索引实际跳到它。若一族使用未指定参数列表的通用标记，逐项查实语义是否仍能共用。
+- **改名。** `Unknown reference targets` 报告旧标题的位置，`Missing sections` 报告新声明行和作用域。实际改名应同步正文、普通入链及示例。仅改 URL 无法修正名称。
+- **状态转换。** 例如模拟把普通表 `sorted_by` 由受限改为公开，旧受限条目与缺失的公开说明会同时报出。真实库中它仍受限。若 `task_concurrency` 将来产生执行效果，需要新增对应系统会话说明。这些都是模拟变化，当前状态以产品声明和消费路径为准。
+- **隐藏与撤销。** 在独立副本中临时把 `target_max_file_size` 的隐藏位从 false 改为 true，重建时旧段落被报为未知目标。只从索引删一行会被再次生成。练习完成后恢复声明和手写说明，重新 `check`，核对工作树没有多出的索引或练习名。
+
+## 核对工作流会不会选中这次改动
+
+[文档链接工作流](../../../../../.github/workflows/docs-links.yml)在 PR 和合并队列检查已提交的资料。[示例与重建工作流](../../../../../.github/workflows/docs-examples.yml)另按 PR 路径选择。检查声明的来源时，沿用仓库根相对路径核对 `paths`，尤其要检查登记文件以外的来源。
+
+- `SessionExecutionSettings::default` 在 [session.rs](../../../../../novarocks/query/statements/src/sql/session.rs)。语义和优化器默认值分别看 [sql_mode.rs](../../../../../novarocks/sql/planner/src/sql_mode.rs)、[options.rs](../../../../../novarocks/sql/planner/src/optimizer/options.rs) 与 [ReorderOptions](../../../../../novarocks/sql/planner/src/optimizer/cascades_rules/multi_join_reorder/pass.rs)。例如 `novarocks_cbo_max_reorder_node_use_exhaustive` 的 4 是这条路径提供的默认值。
+- [部署登记](../../../../../novarocks-server/library/src/deployment_config/declarations.rs)除自身清单外还组合 Iceberg 与 [Paimon 的声明](../../../../../novarocks/connector/paimon/src/role_binding.rs)。配置有条目不足以证明 Connector 当前能读数据。
+- 普通表除 [table_properties.rs](../../../../../novarocks/connector/iceberg/src/table_properties.rs) 和子目录外，还要查[版本默认值](../../../../../novarocks/connector/iceberg/src/catalog_control/catalog_mutation.rs)与[属性类型](../../../../../novarocks/connector/types/src/property.rs)。改生成器、标记解析器、依赖锁或五个生成页时同样要检查其路径。只改讲解用链接检查和受影响步骤，改行为但没改声明仍要验证实际行为。
+
 ## 验证一次修改
 
 在仓库根使用 Node.js 22，首次安装依赖后按改动选择命令。
