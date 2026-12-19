@@ -33,6 +33,28 @@ under the License.
 | 逐层查找对象、查看系统表、排查会话状态和不支持的命令 | [元数据与会话](metadata.md) |
 | 在视图与结果表之间选择，验证源表变化的影响 | [普通视图、CTAS 和物化视图](views.md) |
 
+## 定义和维护对象
+
+| 语句 | 什么时候使用 |
+|---|---|
+| [CREATE CATALOG](create-catalog.md) | 登记开发目录 |
+| [DROP CATALOG](drop-catalog.md) | 撤销开发目录 |
+| [CREATE SCHEMA](create-schema.md) | 建命名空间 |
+| [DROP SCHEMA](drop-schema.md) | 清理命名空间 |
+| [CREATE TABLE](create-table.md) | 按列或LIKE建空表 |
+| [CREATE TABLE AS](create-table-as.md) | 保存查询结果 |
+| [ALTER TABLE](alter-table.md) | 改列改属性及调用表过程 |
+| [COMMENT ON](comment-on.md) | 维护注释 |
+| [DROP TABLE](drop-table.md) | 删除表 |
+| [CREATE BRANCH](create-branch.md) | 建快照分支 |
+| [DROP BRANCH](drop-branch.md) | 移除分支 |
+| [CREATE VIEW](create-view.md) | 保存查询定义 |
+| [DROP VIEW](drop-view.md) | 删除普通视图 |
+| [CREATE MATERIALIZED VIEW](create-materialized-view.md) | 建结果存储 |
+| [REFRESH MATERIALIZED VIEW](refresh-materialized-view.md) | 更新结果 |
+| [ALTER MATERIALIZED VIEW](alter-materialized-view.md) | 调整物化视图 |
+| [DROP MATERIALIZED VIEW](drop-materialized-view.md) | 删除物化视图 |
+
 ## CREATE SCHEMA、CREATE TABLE 和 INSERT
 
 ```sql
@@ -44,7 +66,7 @@ INSERT INTO lake.demo_shop.sales (region, amount)
 VALUES ('Asia', 100), ('Europe', 200), ('Asia', 300);
 ```
 
-`CREATE TABLE` 声明空表。需要把查询结果写成新表时用 `CREATE TABLE … AS SELECT …`，要求 Catalog 支持暂存创建。复制已有列定义可用 `CREATE TABLE … (LIKE …)`，具体限制看[读写语句](../connectors/iceberg/dml.md)。`IF NOT EXISTS` 不能检查现存表的结构。替换建表 `CREATE OR REPLACE TABLE` 及对应 CTAS 返回 `NOT_SUPPORTED`。
+`CREATE TABLE` 声明空表。需要把查询结果写成新表时用 `CREATE TABLE … AS SELECT …`，要求 Catalog 支持暂存创建。复制已有列定义可用 `CREATE TABLE … (LIKE …)`，具体限制看[建表与复制列](create-table.md#选择定义方式)。`IF NOT EXISTS` 不能检查现存表的结构。替换建表 `CREATE OR REPLACE TABLE` 及对应 CTAS 返回 `NOT_SUPPORTED`。
 
 INSERT 可以接 VALUES 或 SELECT。指定列清单时按位置对应，核对目标类型、必填约束和[列默认值](../connectors/iceberg/default-values.md)。示例写入三行。
 
