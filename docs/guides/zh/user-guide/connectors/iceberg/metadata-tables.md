@@ -17,11 +17,11 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# Metadata Tables
+# Iceberg 元数据表
 
 [Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
 
-> Metadata table 用 `<tbl>$<metatype>` 查询同一份冻结 Iceberg metadata 中的 snapshot、ref、manifest、文件和分区统计。`$partitions` 是 SQL 对 `$files` 的聚合视图；其余已支持的关系由 connector 枚举工作单元，经运行期 split 交给 BE 读取。
+在表名后加 `$` 和元数据表名，用双引号包住整个名称。想知道谁引用了某次提交，可以先从 `"orders$snapshots"` 取快照 ID，再查 `"orders$refs"`。想知道哪些文件仍然有效，可以从 `"orders$files"` 查起。每条语句按它绑定的表元数据读取，并发提交可能改变下一条语句看到的结果。
 
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |
@@ -146,7 +146,7 @@ NovaRocks 与 Trino 使用双引号包住整个 metadata 表名，例如
 
 ---
 
-## ❌ 其他 metadata table
+## 其他元数据表
 
 以下 metadata table 尚未实现：
 
@@ -158,7 +158,7 @@ NovaRocks 与 Trino 使用双引号包住整个 metadata 表名，例如
 
 ---
 
-## 时间旅行 + metadata table
+## 时间旅行的限制
 
 时间旅行用于普通 Iceberg 表。下面的语句能通过解析，但 NovaRocks 分析阶段会拒绝对 metadata table 使用时间旅行。
 

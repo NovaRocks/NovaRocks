@@ -29,9 +29,12 @@ NovaRocks 是用 Rust 编写的分布式 SQL 查询引擎。你可以用 Trino �
 | 部署集群 | [独立启动协调节点和计算节点](zh/user-guide/deployment/README.md)，检查每个节点是否能接收查询。 |
 | 读写真实数据 | [接入第一张 Iceberg 表](zh/user-guide/getting-started/first-iceberg-table.md)，用同一张表比较两个快照。 |
 | 查 Iceberg 支持范围 | [按操作和格式版本查阅](zh/user-guide/connectors/iceberg/README.md)，确认已有表能否读取、变更或维护。 |
-| 排查连接和节点 | [从症状查起](zh/user-guide/administration/README.md#从症状查起)，区分身份、发现、任务和存储问题。 |
+| 编写查询 | 从[按月统计销售额](zh/user-guide/sql-statements/monthly-sales.md)开始，查[语句](zh/user-guide/sql-statements/README.md)、[数据类型](zh/user-guide/sql-language/types.md)和[函数](zh/user-guide/functions/README.md)。 |
+| 接入应用 | 选择[客户端](zh/user-guide/clients/README.md)，用 [HTTP 接口](zh/user-guide/clients/http.md)读取结果、翻页或取消查询。 |
+| 排查连接和节点 | [从症状查起](zh/user-guide/administration/README.md#从症状查起)，再按[一次查询的排查步骤](zh/user-guide/administration/troubleshooting.md)收集证据。 |
 | 查找性能瓶颈 | [读执行计划和统计信息](zh/user-guide/performance/README.md)，再用 SSB 复现 Join 顺序差异。 |
-| 查 SQL 和配置 | [按语句和函数查用法](zh/user-guide/README.md#查-sql-和配置)，或查[配置文件与 Session 属性](zh/user-guide/configuration/README.md)。 |
-| 参与开发 | [从源码到验证](zh/developer-guide/README.md)，定位一次查询涉及的模块，选择适合改动的测试。 |
+| 调整配置 | [定位文件和会话属性](zh/user-guide/configuration/lookup.md)，再查[各角色的配置说明](zh/user-guide/configuration/README.md)。 |
+| 从 Trino 迁移 | [核对查询结果和部署差异](zh/user-guide/migration/README.md)，确认类型、排序和写入条件。 |
+| 参与开发 | [从源码到验证](zh/developer-guide/README.md)，[追踪一次查询](zh/developer-guide/architecture/request.md)，[调试问题](zh/developer-guide/development/debugging.md)并[补回归用例](zh/developer-guide/testing/cases.md)。 |
 
 [全部文档](../README.md) · [返回仓库首页](../../README.md)

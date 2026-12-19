@@ -17,11 +17,11 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# Deletion Vector / Position-delete / Equality-delete / Puffin
+# 删除向量、位置删除、等值删除与 Puffin 文件
 
 [Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
 
-> Iceberg v3 引入 deletion vector（DV）作为行级 delete 的标准物理形态，存在 Puffin 文件中；V2 的 position-delete + equality-delete 仍然兼容。NovaRocks 全链路覆盖三种 delete 模型，但其他 Puffin blob 类型（NDV / partition stats / bloom filter）尚未实现。
+排查删除后的可见行时，先看表版本和[有效文件](metadata-tables.md)。V3 用 Puffin 文件中的删除向量（DV）记录行位置，也能读取已有的位置删除和等值删除文件。Puffin 还可以保存列统计，单看扩展名无法判断其用途。
 
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ under the License.
 | V2 position-delete 写入 | ✅ | |
 | V2 position-delete 读取合并 | ✅ | |
 | Equality delete 读取合并 | ✅ | |
-| Puffin `apache-datasketches-theta-v1`（NDV） | ❌ | |
+| Puffin `apache-datasketches-theta-v1`（NDV） | ✅ | 用于估计列中不同值的数量 |
 | Puffin `partition-stats-blob`（V3） | ❌ | |
 | Puffin `bloom-filter-v1` | ❌ | |
 
@@ -44,11 +44,7 @@ under the License.
 
 ### 编解码
 
-NovaRocks 的 DV blob 严格按 spec 编排：
-
-- big-endian 长度前缀
-- magic 字节 + 分段 Roaring bitmap（每段一个 partition / data file）
-- 末尾 CRC32
+一个 DV 对应一个数据文件。每个行位置的高 32 位决定分段，低 32 位写入该段的 Roaring 位图。因此一个文件可以有多个位图分段。编码依次写入大端长度、魔数、分段数量和各段的键与位图，末尾用 CRC32 校验长度前缀之后的正文。
 
 实现入口：`novarocks/connector/iceberg/src/commit/puffin_dv.rs`。
 
@@ -87,16 +83,13 @@ partition evolution 后，DV 仍能正确指向各 partition 的 data file（按
 
 ## ✅ V2 Position-delete
 
-V2 表（`format-version = 2`）的 DELETE 写出 position-delete 文件而不是 DV。读端在 scan 时把 position-delete 与 data file 按 `(file_path, pos)` 合并。
+V2 表需要逐行删除时，`DELETE` 写出位置删除文件。扫描时通过数据文件路径和行位置 `(file_path, pos)` 排除对应行。主分支上能证明匹配整个文件的删除也可以直接移除文件引用。
 
-V3 表按上述规则写 DV 或移除完整覆盖的数据文件，仍能**读取 V2 时代留下的 position-delete 文件**——这让"老 V2 表升级到 V3"理论上可行（虽然升级 DDL 本身未实现，详见 [format-versions](format-versions.md)）。
+V3 表仍可读取已有的位置删除文件。NovaRocks 当前无法通过 DDL 提升[表格式版本](format-versions.md)。
 
 ## ✅ Equality-delete
 
-Equality-delete 在 spec 中作为 streaming sink（Flink upsert）的 delete 形态：按列值匹配而不是按位置。NovaRocks 目前**只读不写** equality-delete：
-
-- ✅ Spark / Flink 写入的 equality-delete 在 NovaRocks 端能正确合并
-- ❌ NovaRocks 自己的 DELETE 不会产出 equality-delete（v3 按覆盖范围写 DV 或移除数据文件，v2 写 position-delete）
+等值删除按指定列的值匹配行。例如，流式写入程序可以为某个订单号写入一条删除记录。NovaRocks 读取时会将适用的等值删除记录与数据行合并。`DELETE` 不生成等值删除文件。只有启用开发控制的构建才注册 `add_equality_delete` 表过程，正式构建无法调用该过程。
 
 ## Puffin 中的删除向量和统计
 

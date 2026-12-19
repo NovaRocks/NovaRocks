@@ -17,11 +17,11 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# DML（INSERT / DELETE / UPDATE / MERGE / CTAS / TRUNCATE / ADD FILES）
+# 写入、变更与登记已有文件
 
 [Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
 
-> NovaRocks 支持 INSERT、DELETE、UPDATE、MERGE、TRUNCATE 与 ADD FILES。CTAS 使用标准 REST staged create。Catalog 写入准入和 v3 row-lineage 要求见各节。
+向已有表追加行用 `INSERT INTO`，将查询结果存入新表用 `CREATE TABLE … AS SELECT`（CTAS）。修改行前先检查[表版本](format-versions.md)和[行级身份](row-lineage.md)。需要一套从建表到清理的示例，可按[三笔交易](changes.md)逐步操作。
 
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ under the License.
 | `ALTER TABLE … EXECUTE optimize` | ✅ | 见 [maintenance](maintenance.md) |
 | CTAS（`CREATE TABLE AS SELECT`） | ✅ | 标准 REST staged create，格式版本 1–3，缺省 2 |
 | TRUNCATE TABLE | ✅ | 清空目标 ref，保留 schema 和历史 |
-| ADD FILES（登记已有 Parquet） | ✅ | 按 catalog 启用，规划目标为 v1/v2 非分区表，见下文 |
+| `add_files`（登记已有 Parquet） | ✅ | 按 catalog 启用，规划目标为 v1/v2 非分区表，见下文 |
 | CDC sink（Flink-style 持续写入） | ❌ | |
 
 ---
@@ -44,7 +44,7 @@ under the License.
 | 操作 | 提交时验证 |
 |---|---|
 | 普通 INSERT（VALUES / SELECT） | 核对同一目标表及写出所用的默认分区规范，可在新 head 上重新准备 |
-| ADD FILES | 候选路径未在准确 `main` 快照存活。快照变化时复核候选，依赖名称映射时同时保护整版 metadata |
+| `add_files` | 候选路径未在准确 `main` 快照存活。快照变化时复核候选，依赖名称映射时同时保护整版 metadata |
 | 行级 DELETE / UPDATE / MERGE | 按原隔离级别与连续快照窗口核对 |
 | 主分支元数据 DELETE | 每轮核对原字段身份，按当前文件证明整文件匹配 |
 | 显式分支 TRUNCATE | 目标 ref 与源读取基线相同 |
@@ -58,7 +58,7 @@ under the License.
 
 ## 登记已有 Parquet 文件
 
-在目标 Iceberg catalog 的 properties 中设置 `"iceberg.add-files-procedure.enabled" = "true"`。缺省关闭。目标在规划时须为 v1/v2，执行时须用非分区 spec，操作追加到 `main`。HMS 保持只读，MV 存储表保留原守卫。目录或单文件都可作为 `location`，`format` 须显式给出 `PARQUET`。
+在协调节点的目标 Catalog 文件（例如 `catalog/lake.properties`）中设置 `iceberg.add-files-procedure.enabled=true`。缺省关闭。目标在规划时须为 v1/v2，执行时须用非分区 spec，操作追加到 `main`。HMS 保持只读，MV 存储表保留原守卫。目录或单文件都可作为 `location`，`format` 须显式给出 `PARQUET`。
 
 ```sql
 ALTER TABLE lake.sales.orders EXECUTE add_files(

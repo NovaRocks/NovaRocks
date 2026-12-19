@@ -32,7 +32,7 @@ under the License.
 | 操作 | V1 | V2 | V3 | 条件和限制 |
 |---|---|---|---|---|
 | 建表、追加、查询 | 支持 | 支持 | 支持 | CTAS 需要 REST 支持暂存建表。检查[类型](data-types.md)和目标列约束。 |
-| 从已有文件登记数据 | 有条件 | 有条件 | 不支持 | [ADD FILES](dml.md#登记已有-parquet-文件) 要求启用过程、非分区表和带字段 ID 的 Parquet 等条件。 |
+| 从已有文件登记数据 | 有条件 | 有条件 | 不支持 | [`add_files`](dml.md#登记已有-parquet-文件) 要求启用过程、非分区表和带字段 ID 的 Parquet 等条件。 |
 | 删除 | 仅适用的元数据删除 | 可写位置删除 | 可写删除向量 | 主分支上能证明整文件匹配时可移除文件引用。V1 不支持需要逐行删除的条件。 |
 | 更新、合并 | 不支持 | 不支持 | 有条件 | 使用合并读取（MOR）。[UPDATE 和 MERGE](dml.md) 需要可写的目标类型，关联更新用 MERGE。 |
 | 读取已有快照 | 按已有快照 | 按已有快照 | 按已有快照 | [时间旅行](time-travel.md)使用真实快照 ID 或引用名，保留期会影响可读性。 |
@@ -46,6 +46,18 @@ under the License.
 - **读写与诊断**。查看[变更语句](dml.md)、[删除向量](deletion-vectors.md)、[元数据表](metadata-tables.md)。快照查询使用 `"表名$snapshots"`，不能把 `snapshots` 当成下一层 Schema。
 - **维护和发布**。压缩数据文件使用 [`ALTER TABLE … EXECUTE optimize`](maintenance.md#-optimize)。清理快照、孤儿文件和重写 manifest 各有不同的作用范围。遇到提交结果未知，按[发布和冲突处理](lake-publication.md)核对后再决定下一步。
 - **视图**。检查[物化视图刷新](materialized-views.md)和[时间语义变化对旧视图的影响](temporal-view-upgrade.md)。
+
+## 表过程速查
+
+在可写的 Iceberg REST 表上使用 `ALTER TABLE 表名 EXECUTE 过程名`。带参数时，在过程名后加括号，例如 `ALTER TABLE lake.demo_shop.sales EXECUTE create_tag(name => 'before_load')`。这条语句会为当前快照创建标签，执行前请确认表已有快照且标签名可用。
+
+| 要做的事 | 过程 | 执行前核对 |
+|---|---|---|
+| 合并小文件或整理清单 | `optimize`、`optimize_manifests` | 前者重写选中的数据文件，后者整理 manifest。对照[维护指标](maintenance.md)判断实际工作量。 |
+| 清理历史或未引用的对象 | `expire_snapshots`、`remove_orphan_files` | 两者都可能删除文件。先核对[保留规则和并发写入](maintenance.md)，区分仍在引用的历史文件和尚未提交的文件。 |
+| 登记已有数据 | `add_files` | 在 Catalog 中显式开启。核对[版本、分区和 Parquet 字段 ID](dml.md#登记已有-parquet-文件)，登记后文件受表的清理策略约束。 |
+| 修改列或属性 | `move_column`、`set_column_not_null`、`unset_extra_properties` | 分别核对[列位置、已有空值和要移除的属性键](schema-evolution.md)。 |
+| 保留或释放快照引用 | `create_tag`、`drop_tag` | 先查 `"表名$refs"`。删除[标签](branches-and-tags.md)后，该标签不再保护对应的快照。 |
 
 ## 用三行数据核对维护参数
 
