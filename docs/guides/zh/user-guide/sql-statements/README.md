@@ -21,7 +21,9 @@ under the License.
 
 [用户手册](../README.md) · [表达式和类型](../sql-language/README.md) · [迁移限制](../migration/README.md)
 
-以可写的 Iceberg REST Catalog `lake` 为例。下方 `demo_shop` 是示例名称，先换成本次独占的新名称。不要替换或清理已有表。Hive Metastore 只读，其他写入限制见 [Iceberg 版本表](../connectors/iceberg/README.md)。
+只有本地实例时，可以直接运行 [SELECT 查询](select.md)和 [JOIN 与匹配行数](join.md)中的例子。它们用 `VALUES` 提供数据，无需配置 Catalog。
+
+本页的建表和写入示例使用可写的 Iceberg REST Catalog `lake`。下方 `demo_shop` 是示例名称，先换成本次独占的新名称。不要替换或清理已有表。Hive Metastore 只读，其他写入限制见 [Iceberg 版本表](../connectors/iceberg/README.md)。
 
 ## CREATE SCHEMA、CREATE TABLE 和 INSERT
 
@@ -48,7 +50,14 @@ GROUP BY region
 ORDER BY region;
 ```
 
-WHERE 先筛行，GROUP BY 按区域汇总，ORDER BY 保证输出顺序。示例得到 Asia 400、Europe 200。可以用 WITH 命名子查询，JOIN 关联其他来源，HAVING 筛选聚合结果，LIMIT 限定返回行数。历史查询见 [FOR VERSION AS OF](../connectors/iceberg/time-travel.md)。
+WHERE 先筛行，GROUP BY 按区域汇总，ORDER BY 保证输出顺序。示例得到 Asia 400、Europe 200。
+
+| 想做什么 | 参见 |
+|---|---|
+| 只统计满足条件的订单，或筛掉总额不足的地区 | [WHERE 和 HAVING](select.md#where-筛选明细having-筛选分组) |
+| 取前几笔、合并两批数据或去重 | [排序和 LIMIT](select.md#排序后取前几行) · [DISTINCT 和 UNION](select.md#去重与合并) |
+| 保留没有交易的地区，排查连接后金额翻倍 | [LEFT JOIN 和 EXISTS](join.md) |
+| 查询表的历史版本 | [FOR VERSION AS OF](../connectors/iceberg/time-travel.md) |
 
 ## ALTER TABLE
 

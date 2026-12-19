@@ -51,6 +51,7 @@ NovaRocks 使用 Trino SQL 语法。语句是否可执行还取决于引擎、Co
 
 | 要解决的问题 | 参考 |
 |---|---|
+| 怎样筛选和汇总销售额，连接后怎样核对行数？ | [SELECT 查询](sql-statements/select.md) · [JOIN 与匹配行数](sql-statements/join.md) |
 | 怎样写入表或修改数据？ | [Iceberg 写入与变更](connectors/iceberg/dml.md) · [表维护命令](connectors/iceberg/maintenance.md#-optimize) |
 | 怎样查询旧版本或查看数据文件？ | [时间旅行](connectors/iceberg/time-travel.md) · [元数据表](connectors/iceberg/metadata-tables.md) |
 | Catalog 怎么连，凭据放在哪里？ | [角色配置与类型选择](configuration/catalogs.md) · [Iceberg REST](connectors/iceberg/catalog.md#iceberg-rest-和独立凭据服务) · [Hive Metastore](connectors/iceberg/catalog.md#hive-metastore) · [Paimon 当前限制](connectors/paimon.md) |
