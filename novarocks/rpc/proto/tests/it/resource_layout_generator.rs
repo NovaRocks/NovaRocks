@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#[path = "../build/resource_layout.rs"]
+#[path = "../../build/resource_layout.rs"]
 mod generator;
 
 use std::fs;

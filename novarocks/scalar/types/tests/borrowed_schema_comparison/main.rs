@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Isolate the global allocator that counts borrowed schema comparison requests.
 //! Requested-allocation evidence for borrowed schema comparison only. All
 //! fixtures and assertions live outside capture; this is not a MEM grant proof.
 
