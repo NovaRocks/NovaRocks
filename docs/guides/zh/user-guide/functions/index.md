@@ -8,12 +8,12 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `__array_element_at` | scalar | `array(T), bigint` | `T` |
-| `__array_element_at` | scalar | `array(T), integer` | `T` |
-| `__array_literal` | scalar | `T...` | `array(T)` |
-| `__array_struct_subfield` | scalar | `array(row(...)), varchar` | `array(T)` |
-| `__map_element_at` | scalar | `map(K,V), K` | `V` |
-| `__map_element_at` | scalar | `map(unknown,V), any` | `V` |
+| [`__array_element_at`](collections.md#__array_element_at) | scalar | `array(T), bigint` | `T` |
+| [`__array_element_at`](collections.md#__array_element_at) | scalar | `array(T), integer` | `T` |
+| [`__array_literal`](collections.md#__array_literal) | scalar | `T...` | `array(T)` |
+| [`__array_struct_subfield`](collections.md#__array_struct_subfield) | scalar | `array(row(...)), varchar` | `array(T)` |
+| [`__map_element_at`](collections.md#__map_element_at) | scalar | `map(K,V), K` | `V` |
+| [`__map_element_at`](collections.md#__map_element_at) | scalar | `map(unknown,V), any` | `V` |
 
 ## A
 
@@ -27,8 +27,8 @@
 | [`abs`](math.md#abs) | scalar | `smallint` | `smallint` |
 | [`abs`](math.md#abs) | scalar | `tinyint` | `tinyint` |
 | [`acos`](math.md#acos) | scalar | `double` | `double` |
-| `all_match` | scalar | `array(T), function(T,boolean)` | `boolean` |
-| `any_match` | scalar | `array(T), function(T,boolean)` | `boolean` |
+| [`all_match`](collections.md#all_match) | scalar | `array(T), function(T,boolean)` | `boolean` |
+| [`any_match`](collections.md#any_match) | scalar | `array(T), function(T,boolean)` | `boolean` |
 | `any_value` | aggregate | `T` | `T` |
 | `approx_distinct` | aggregate | `T` | `bigint` |
 | `approx_distinct` | aggregate | `T, double` | `bigint` |
@@ -51,23 +51,23 @@
 | `approx_percentile` | aggregate | `real, double, array(double)` | `array(real)` |
 | `approx_percentile` | aggregate | `real, double, double` | `real` |
 | `array_agg` | aggregate | `T` | `array(T)` |
-| `array_distinct` | scalar | `array(T)` | `array(T)` |
-| `array_except` | scalar | `array(E), array(E)` | `array(E)` |
-| `array_first` | scalar | `array(E)` | `E` |
-| `array_first` | scalar | `array(E), function(E,boolean)` | `E` |
-| `array_histogram` | scalar | `array(T)` | `map(T,bigint)` |
-| `array_intersect` | scalar | `array(T), array(T)` | `array(T)` |
-| `array_join` | scalar | `array(T), varchar` | `varchar` |
-| `array_join` | scalar | `array(T), varchar, varchar` | `varchar` |
-| `array_last` | scalar | `array(E)` | `E` |
-| `array_max` | scalar | `array(T)` | `T` |
-| `array_min` | scalar | `array(T)` | `T` |
-| `array_position` | scalar | `array(T), T` | `bigint` |
-| `array_remove` | scalar | `array(T), T` | `array(T)` |
-| `array_sort` | scalar | `array(T)` | `array(T)` |
-| `array_sort` | scalar | `array(T), function(T,T,integer)` | `array(T)` |
-| `array_union` | scalar | `array(E), array(E)` | `array(E)` |
-| `arrays_overlap` | scalar | `array(T), array(T)` | `boolean` |
+| [`array_distinct`](collections.md#array_distinct) | scalar | `array(T)` | `array(T)` |
+| [`array_except`](collections.md#array_except) | scalar | `array(E), array(E)` | `array(E)` |
+| [`array_first`](collections.md#array_first) | scalar | `array(E)` | `E` |
+| [`array_first`](collections.md#array_first) | scalar | `array(E), function(E,boolean)` | `E` |
+| [`array_histogram`](collections.md#array_histogram) | scalar | `array(T)` | `map(T,bigint)` |
+| [`array_intersect`](collections.md#array_intersect) | scalar | `array(T), array(T)` | `array(T)` |
+| [`array_join`](collections.md#array_join) | scalar | `array(T), varchar` | `varchar` |
+| [`array_join`](collections.md#array_join) | scalar | `array(T), varchar, varchar` | `varchar` |
+| [`array_last`](collections.md#array_last) | scalar | `array(E)` | `E` |
+| [`array_max`](collections.md#array_max) | scalar | `array(T)` | `T` |
+| [`array_min`](collections.md#array_min) | scalar | `array(T)` | `T` |
+| [`array_position`](collections.md#array_position) | scalar | `array(T), T` | `bigint` |
+| [`array_remove`](collections.md#array_remove) | scalar | `array(T), T` | `array(T)` |
+| [`array_sort`](collections.md#array_sort) | scalar | `array(T)` | `array(T)` |
+| [`array_sort`](collections.md#array_sort) | scalar | `array(T), function(T,T,integer)` | `array(T)` |
+| [`array_union`](collections.md#array_union) | scalar | `array(E), array(E)` | `array(E)` |
+| [`arrays_overlap`](collections.md#arrays_overlap) | scalar | `array(T), array(T)` | `boolean` |
 | [`asin`](math.md#asin) | scalar | `double` | `double` |
 | [`at_timezone`](datetime.md#at_timezone) | scalar | `timestamp(p) with time zone, interval day(q) to second(r)` | `timestamp(p) with time zone` |
 | [`at_timezone`](datetime.md#at_timezone) | scalar | `timestamp(p) with time zone, varchar(x)` | `timestamp(p) with time zone` |
@@ -108,8 +108,8 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `cardinality` | scalar | `array(T)` | `bigint` |
-| `cardinality` | scalar | `map(K,V)` | `bigint` |
+| [`cardinality`](collections.md#cardinality) | scalar | `array(T)` | `bigint` |
+| [`cardinality`](collections.md#cardinality) | scalar | `map(K,V)` | `bigint` |
 | [`cbrt`](math.md#cbrt) | scalar | `double` | `double` |
 | [`ceil`](math.md#ceil) | scalar | `bigint` | `bigint` |
 | [`ceil`](math.md#ceil) | scalar | `decimal(p,s)` | `decimal(rp,0)` |
@@ -128,22 +128,22 @@
 | [`chr`](strings.md#chr) | scalar | `bigint` | `varchar(1)` |
 | [`coalesce`](../sql-language/predicates.md#coalesce) | scalar | `T...` | `T` |
 | [`codepoint`](strings.md#codepoint) | scalar | `varchar(1)` | `integer` |
-| `combinations` | scalar | `array(T), integer` | `array(array(T))` |
-| `concat` | scalar | `T, array(T)` | `array(T)` |
-| `concat` | scalar | `array(T), T` | `array(T)` |
-| `concat` | scalar | `array(T), array(T)...` | `array(T)` |
+| [`combinations`](collections.md#combinations) | scalar | `array(T), integer` | `array(array(T))` |
+| [`concat`](collections.md#concat-数组) | scalar | `T, array(T)` | `array(T)` |
+| [`concat`](collections.md#concat-数组) | scalar | `array(T), T` | `array(T)` |
+| [`concat`](collections.md#concat-数组) | scalar | `array(T), array(T)...` | `array(T)` |
 | [`concat`](strings.md#concat-文本) | scalar | `char(x), char(y)` | `char(x+y)` |
 | [`concat`](binary.md#concat-字节) | scalar | `varbinary, varbinary, varbinary...` | `varbinary` |
 | [`concat`](strings.md#concat-文本) | scalar | `varchar, varchar, varchar...` | `varchar` |
 | [`concat_ws`](strings.md#concat_ws) | scalar | `varchar, array(varchar)` | `varchar` |
 | [`concat_ws`](strings.md#concat_ws) | scalar | `varchar, varchar, varchar...` | `varchar` |
-| `contains` | scalar | `array(T), T` | `boolean` |
-| `contains_sequence` | scalar | `array(T), array(T)` | `boolean` |
+| [`contains`](collections.md#contains) | scalar | `array(T), T` | `boolean` |
+| [`contains_sequence`](collections.md#contains_sequence) | scalar | `array(T), array(T)` | `boolean` |
 | `corr` | aggregate | `double, double` | `double` |
 | [`cos`](math.md#cos) | scalar | `double` | `double` |
-| `cosine_distance` | scalar | `array(double), array(double)` | `double` |
-| `cosine_distance` | scalar | `map(varchar,double), map(varchar,double)` | `double` |
-| `cosine_similarity` | scalar | `array(double), array(double)` | `double` |
+| [`cosine_distance`](collections.md#cosine_distance) | scalar | `array(double), array(double)` | `double` |
+| [`cosine_distance`](collections.md#cosine_distance) | scalar | `map(varchar,double), map(varchar,double)` | `double` |
+| [`cosine_similarity`](collections.md#cosine_similarity) | scalar | `array(double), array(double)` | `double` |
 | `count` | aggregate | — | `bigint` |
 | `count` | aggregate | `T` | `bigint` |
 | `count_if` | aggregate | `boolean` | `bigint` |
@@ -195,7 +195,7 @@
 | [`day_of_year`](datetime.md#day_of_year) | scalar | `timestamp(p) with time zone` | `bigint` |
 | [`degrees`](math.md#degrees) | scalar | `double` | `double` |
 | `dense_rank` | window | — | `bigint` |
-| `dot_product` | scalar | `array(double), array(double)` | `double` |
+| [`dot_product`](collections.md#dot_product) | scalar | `array(double), array(double)` | `double` |
 | [`dow`](datetime.md#dow) | scalar | `date` | `bigint` |
 | [`dow`](datetime.md#dow) | scalar | `timestamp(p)` | `bigint` |
 | [`dow`](datetime.md#dow) | scalar | `timestamp(p) with time zone` | `bigint` |
@@ -208,20 +208,20 @@
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
 | [`e`](math.md#e) | scalar | — | `double` |
-| `element_at` | scalar | `array(T), bigint` | `T` |
-| `element_at` | scalar | `map(K,V), K` | `V` |
-| `element_at` | scalar | `map(unknown,V), any` | `V` |
+| [`element_at`](collections.md#element_at) | scalar | `array(T), bigint` | `T` |
+| [`element_at`](collections.md#element_at) | scalar | `map(K,V), K` | `V` |
+| [`element_at`](collections.md#element_at) | scalar | `map(unknown,V), any` | `V` |
 | [`ends_with`](strings.md#ends_with) | scalar | `varchar(x), varchar(y)` | `boolean` |
-| `euclidean_distance` | scalar | `array(double), array(double)` | `double` |
+| [`euclidean_distance`](collections.md#euclidean_distance) | scalar | `array(double), array(double)` | `double` |
 | [`exp`](math.md#exp) | scalar | `double` | `double` |
 
 ## F
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `filter` | scalar | `array(T), function(T,boolean)` | `array(T)` |
+| [`filter`](collections.md#filter) | scalar | `array(T), function(T,boolean)` | `array(T)` |
 | `first_value` | window | `T` | `T` |
-| `flatten` | scalar | `array(array(T))` | `array(T)` |
+| [`flatten`](collections.md#flatten) | scalar | `array(array(T))` | `array(T)` |
 | [`floor`](math.md#floor) | scalar | `bigint` | `bigint` |
 | [`floor`](math.md#floor) | scalar | `decimal(p,s)` | `decimal(rp,0)` |
 | [`floor`](math.md#floor) | scalar | `double` | `double` |
@@ -294,25 +294,25 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `json_format` | scalar | `json` | `varchar` |
-| `json_parse` | scalar | `varchar(x)` | `json` |
-| `json_scalar` | scalar | `bigint` | `json` |
-| `json_scalar` | scalar | `boolean` | `json` |
-| `json_scalar` | scalar | `char(x)` | `json` |
-| `json_scalar` | scalar | `date` | `json` |
-| `json_scalar` | scalar | `decimal(p,s)` | `json` |
-| `json_scalar` | scalar | `double` | `json` |
-| `json_scalar` | scalar | `integer` | `json` |
-| `json_scalar` | scalar | `number` | `json` |
-| `json_scalar` | scalar | `real` | `json` |
-| `json_scalar` | scalar | `smallint` | `json` |
-| `json_scalar` | scalar | `time(p)` | `json` |
-| `json_scalar` | scalar | `time(p) with time zone` | `json` |
-| `json_scalar` | scalar | `timestamp(p)` | `json` |
-| `json_scalar` | scalar | `timestamp(p) with time zone` | `json` |
-| `json_scalar` | scalar | `tinyint` | `json` |
-| `json_scalar` | scalar | `unknown` | `json` |
-| `json_scalar` | scalar | `varchar(x)` | `json` |
+| [`json_format`](json.md#json_format) | scalar | `json` | `varchar` |
+| [`json_parse`](json.md#json_parse) | scalar | `varchar(x)` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `bigint` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `boolean` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `char(x)` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `date` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `decimal(p,s)` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `double` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `integer` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `number` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `real` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `smallint` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `time(p)` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `time(p) with time zone` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `timestamp(p)` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `timestamp(p) with time zone` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `tinyint` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `unknown` | `json` |
+| [`json_scalar`](json.md#json_scalar) | scalar | `varchar(x)` | `json` |
 
 ## L
 
@@ -351,16 +351,16 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `map` | scalar | — | `map(unknown,unknown)` |
-| `map` | scalar | `array(K), array(V)` | `map(K,V)` |
+| [`map`](collections.md#map) | scalar | — | `map(unknown,unknown)` |
+| [`map`](collections.md#map) | scalar | `array(K), array(V)` | `map(K,V)` |
 | `map_agg` | aggregate | `K, V` | `map(K,V)` |
-| `map_concat` | scalar | `map(K,V), map(K,V), map(K,V)...` | `map(K,V)` |
-| `map_entries` | scalar | `map(K,V)` | `array(row(K,V))` |
-| `map_filter` | scalar | `map(K,V), function(K,V,boolean)` | `map(K,V)` |
-| `map_from_entries` | scalar | `array(row(K,V))` | `map(K,V)` |
-| `map_keys` | scalar | `map(K,V)` | `array(K)` |
-| `map_values` | scalar | `map(K,V)` | `array(V)` |
-| `map_zip_with` | scalar | `map(K,V1), map(K,V2), function(K,V1,V2,V3)` | `map(K,V3)` |
+| [`map_concat`](collections.md#map_concat) | scalar | `map(K,V), map(K,V), map(K,V)...` | `map(K,V)` |
+| [`map_entries`](collections.md#map_entries) | scalar | `map(K,V)` | `array(row(K,V))` |
+| [`map_filter`](collections.md#map_filter) | scalar | `map(K,V), function(K,V,boolean)` | `map(K,V)` |
+| [`map_from_entries`](collections.md#map_from_entries) | scalar | `array(row(K,V))` | `map(K,V)` |
+| [`map_keys`](collections.md#map_keys) | scalar | `map(K,V)` | `array(K)` |
+| [`map_values`](collections.md#map_values) | scalar | `map(K,V)` | `array(V)` |
+| [`map_zip_with`](collections.md#map_zip_with) | scalar | `map(K,V1), map(K,V2), function(K,V1,V2,V3)` | `map(K,V3)` |
 | `max` | aggregate | `T` | `T` |
 | `max` | aggregate | `T, bigint` | `array(T)` |
 | `max_by` | aggregate | `V, K` | `V` |
@@ -384,7 +384,7 @@
 | [`month`](datetime.md#month) | scalar | `interval year to month` | `bigint` |
 | [`month`](datetime.md#month) | scalar | `timestamp(p)` | `bigint` |
 | [`month`](datetime.md#month) | scalar | `timestamp(p) with time zone` | `bigint` |
-| `multimap_from_entries` | scalar | `array(row(K,V))` | `map(K,array(V))` |
+| [`multimap_from_entries`](collections.md#multimap_from_entries) | scalar | `array(row(K,V))` | `map(K,array(V))` |
 | [`murmur3`](binary.md#murmur3) | scalar | `varbinary` | `varbinary` |
 
 ## N
@@ -392,8 +392,8 @@
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
 | [`nan`](math.md#nan) | scalar | — | `double` |
-| `ngrams` | scalar | `array(T), integer` | `array(array(T))` |
-| `none_match` | scalar | `array(T), function(T,boolean)` | `boolean` |
+| [`ngrams`](collections.md#ngrams) | scalar | `array(T), integer` | `array(array(T))` |
+| [`none_match`](collections.md#none_match) | scalar | `array(T), function(T,boolean)` | `boolean` |
 | [`normal_cdf`](math.md#normal_cdf) | scalar | `double, double, double` | `double` |
 | [`normalize`](strings.md#normalize) | scalar | `varchar(x), varchar(y)` | `varchar` |
 | [`now`](datetime.md#now) | scalar | — | `timestamp(3) with time zone` |
@@ -445,7 +445,7 @@
 | [`regexp_position`](strings.md#regexp_position) | scalar | `varchar(x), varchar(p), integer, integer` | `integer` |
 | [`regexp_replace`](strings.md#regexp_replace) | scalar | `varchar(x), varchar(p)` | `varchar(x)` |
 | [`regexp_replace`](strings.md#regexp_replace) | scalar | `varchar(x), varchar(p), varchar(y)` | `varchar(x+max(x*y/2,y)*(x+1))` |
-| `repeat` | scalar | `T, bigint` | `array(T)` |
+| [`repeat`](collections.md#repeat) | scalar | `T, bigint` | `array(T)` |
 | [`replace`](strings.md#replace) | scalar | `varchar(x), varchar(y)` | `varchar(x)` |
 | [`replace`](strings.md#replace) | scalar | `varchar(x), varchar(y), varchar(z)` | `varchar(x+z*(x+1))` |
 | [`reverse`](collections.md#reverse-数组) | scalar | `array(T)` | `array(T)` |
@@ -480,17 +480,17 @@
 | [`second`](datetime.md#second) | scalar | `time(p) with time zone` | `bigint` |
 | [`second`](datetime.md#second) | scalar | `timestamp(p)` | `bigint` |
 | [`second`](datetime.md#second) | scalar | `timestamp(p) with time zone` | `bigint` |
-| `sequence` | scalar | `bigint, bigint` | `array(bigint)` |
-| `sequence` | scalar | `bigint, bigint, bigint` | `array(bigint)` |
-| `sequence` | scalar | `date, date` | `array(date)` |
-| `sequence` | scalar | `date, date, interval day(q) to second(r)` | `array(date)` |
-| `sequence` | scalar | `date, date, interval year(q) to month` | `array(date)` |
-| `sequence` | scalar | `timestamp(p), timestamp(p), interval day(q) to second(r)` | `array(timestamp(max(p,r)))` |
-| `sequence` | scalar | `timestamp(p), timestamp(p), interval year(q) to month` | `array(timestamp(p))` |
+| [`sequence`](collections.md#sequence) | scalar | `bigint, bigint` | `array(bigint)` |
+| [`sequence`](collections.md#sequence) | scalar | `bigint, bigint, bigint` | `array(bigint)` |
+| [`sequence`](collections.md#sequence) | scalar | `date, date` | `array(date)` |
+| [`sequence`](collections.md#sequence) | scalar | `date, date, interval day(q) to second(r)` | `array(date)` |
+| [`sequence`](collections.md#sequence) | scalar | `date, date, interval year(q) to month` | `array(date)` |
+| [`sequence`](collections.md#sequence) | scalar | `timestamp(p), timestamp(p), interval day(q) to second(r)` | `array(timestamp(max(p,r)))` |
+| [`sequence`](collections.md#sequence) | scalar | `timestamp(p), timestamp(p), interval year(q) to month` | `array(timestamp(p))` |
 | [`sha1`](binary.md#sha1) | scalar | `varbinary` | `varbinary` |
 | [`sha256`](binary.md#sha256) | scalar | `varbinary` | `varbinary` |
 | [`sha512`](binary.md#sha512) | scalar | `varbinary` | `varbinary` |
-| `shuffle` | scalar | `array(E)` | `array(E)` |
+| [`shuffle`](collections.md#shuffle) | scalar | `array(E)` | `array(E)` |
 | [`sign`](math.md#sign) | scalar | `bigint` | `bigint` |
 | [`sign`](math.md#sign) | scalar | `decimal(p,s)` | `decimal(1,0)` |
 | [`sign`](math.md#sign) | scalar | `double` | `double` |
@@ -500,7 +500,7 @@
 | [`sign`](math.md#sign) | scalar | `tinyint` | `tinyint` |
 | [`sin`](math.md#sin) | scalar | `double` | `double` |
 | [`sleep`](scalar.md#sleep) | scalar | `bigint` | `boolean` |
-| `slice` | scalar | `array(T), bigint, bigint` | `array(T)` |
+| [`slice`](collections.md#slice) | scalar | `array(T), bigint, bigint` | `array(T)` |
 | [`soundex`](strings.md#soundex) | scalar | `varchar` | `varchar(4)` |
 | [`split`](strings.md#split) | scalar | `varchar(x), varchar(y)` | `array(varchar(x))` |
 | [`split`](strings.md#split) | scalar | `varchar(x), varchar(y), bigint` | `array(varchar(x))` |
@@ -552,13 +552,13 @@
 | [`to_unixtime`](datetime.md#to_unixtime) | scalar | `timestamp(p) with time zone` | `double` |
 | [`to_utf8`](binary.md#to_utf8) | scalar | `char(x)` | `varbinary` |
 | [`to_utf8`](binary.md#to_utf8) | scalar | `varchar(x)` | `varbinary` |
-| `transform` | scalar | `array(T), function(T,U)` | `array(U)` |
-| `transform_keys` | scalar | `map(K1,V), function(K1,V,K2)` | `map(K2,V)` |
-| `transform_values` | scalar | `map(K,V1), function(K,V1,V2)` | `map(K,V2)` |
+| [`transform`](collections.md#transform) | scalar | `array(T), function(T,U)` | `array(U)` |
+| [`transform_keys`](collections.md#transform_keys) | scalar | `map(K1,V), function(K1,V,K2)` | `map(K2,V)` |
+| [`transform_values`](collections.md#transform_values) | scalar | `map(K,V1), function(K,V1,V2)` | `map(K,V2)` |
 | [`translate`](strings.md#translate) | scalar | `varchar(x), varchar(y), varchar(z)` | `varchar` |
 | [`trim`](strings.md#trim) | scalar | `char(x)` | `varchar(x)` |
 | [`trim`](strings.md#trim) | scalar | `varchar(x)` | `varchar(x)` |
-| `trim_array` | scalar | `array(E), bigint` | `array(E)` |
+| [`trim_array`](collections.md#trim_array) | scalar | `array(E), bigint` | `array(E)` |
 | [`truncate`](math.md#truncate) | scalar | `decimal(p,s)` | `decimal(rp,0)` |
 | [`truncate`](math.md#truncate) | scalar | `decimal(p,s), integer` | `decimal(p,s)` |
 | [`truncate`](math.md#truncate) | scalar | `double` | `double` |
@@ -591,7 +591,7 @@
 | `var_pop` | aggregate | `double` | `double` |
 | `var_samp` | aggregate | `double` | `double` |
 | `variance` | aggregate | `double` | `double` |
-| `variant_is_null` | scalar | `variant` | `boolean` |
+| [`variant_is_null`](json.md#variant_is_null) | scalar | `variant` | `boolean` |
 
 ## W
 
@@ -627,8 +627,8 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `zip` | scalar | `array(T1), array(T2)` | `array(row(T1,T2))` |
-| `zip` | scalar | `array(T1), array(T2), array(T3)` | `array(row(T1,T2,T3))` |
-| `zip` | scalar | `array(T1), array(T2), array(T3), array(T4)` | `array(row(T1,T2,T3,T4))` |
-| `zip` | scalar | `array(T1), array(T2), array(T3), array(T4), array(T5)` | `array(row(T1,T2,T3,T4,T5))` |
-| `zip_with` | scalar | `array(T), array(U), function(T,U,R)` | `array(R)` |
+| [`zip`](collections.md#zip) | scalar | `array(T1), array(T2)` | `array(row(T1,T2))` |
+| [`zip`](collections.md#zip) | scalar | `array(T1), array(T2), array(T3)` | `array(row(T1,T2,T3))` |
+| [`zip`](collections.md#zip) | scalar | `array(T1), array(T2), array(T3), array(T4)` | `array(row(T1,T2,T3,T4))` |
+| [`zip`](collections.md#zip) | scalar | `array(T1), array(T2), array(T3), array(T4), array(T5)` | `array(row(T1,T2,T3,T4,T5))` |
+| [`zip_with`](collections.md#zip_with) | scalar | `array(T), array(U), function(T,U,R)` | `array(R)` |

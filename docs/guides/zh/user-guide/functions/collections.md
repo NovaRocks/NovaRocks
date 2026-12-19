@@ -137,3 +137,565 @@ SELECT dot_product(a,b), euclidean_distance(a,b),
 <!-- doc:function (array(T)) -->
 
 `reverse(array)` 返回元素类型相同的数组，原来的最后一个元素移到第一位。`reverse(ARRAY[1,NULL,3])` 得到 `[3,NULL,1]`。空数组仍为空，整个数组是 NULL 时返回 NULL。嵌套数组只颠倒最外层的次序。
+
+## 数组的生成和连接
+
+T、E 表示输入的元素类型。返回空数组时类型仍存在。可用 `CAST(ARRAY[] AS ARRAY(INTEGER))` 提供已知元素类型的空输入。整个数组为 NULL 与含 NULL 元素的数组不同。
+
+### `sequence`
+
+<!-- doc:function -->
+
+`sequence(bigint, bigint) → array(bigint)`、`sequence(bigint, bigint, bigint) → array(bigint)`、`sequence(date, date) → array(date)`、`sequence(date, date, interval day(q) to second(r)) → array(date)`、`sequence(date, date, interval year(q) to month) → array(date)`、`sequence(timestamp(p), timestamp(p), interval day(q) to second(r)) → array(timestamp(max(p,r)))`、`sequence(timestamp(p), timestamp(p), interval year(q) to month) → array(timestamp(p))`
+
+从起点向终点生成，恰好走到终点时包含它。整数和 DATE 默认按方向走一步或一天。显式步长须非零且方向正确。DATE 用整日或年月间隔，时间戳要给间隔。最多 10000 项。
+
+`SELECT element_at(sequence(1,6,2),-1)` 得到 `5`。
+
+### `repeat`
+
+<!-- doc:function -->
+
+`repeat(T, bigint) → array(T)`
+
+把第一项重复指定次数，0 得空数组，可重复 NULL。次数上限为 100000。
+
+`SELECT cardinality(repeat(CAST(NULL AS INTEGER),3))` 得到 `3`。
+
+### `slice`
+
+<!-- doc:function -->
+
+`slice(array(T), bigint, bigint) → array(T)`
+
+按起点和非负长度取连续片段。位置从 1 起，负位置从尾数，0 无效。尾部不足只取剩余项。
+
+`SELECT array_join(slice(ARRAY[1,2,3],-2,5),',')` 得到 `"2,3"`。
+
+### `trim_array`
+
+<!-- doc:function -->
+
+`trim_array(array(E), bigint) → array(E)`
+
+从尾部去掉给定个数，个数须在零和原长度之间。
+
+`SELECT cardinality(trim_array(ARRAY[1,2,3],2))` 得到 `1`。
+
+### `flatten`
+
+<!-- doc:function -->
+
+`flatten(array(array(T))) → array(T)`
+
+将二维数组按外层次序展开一级，空的子数组不贡献元素。
+
+`SELECT array_join(flatten(ARRAY[ARRAY[1],ARRAY[2,3]]),',')` 得到 `"1,2,3"`。
+
+### `ngrams`
+
+<!-- doc:function -->
+
+`ngrams(array(T), integer) → array(array(T))`
+
+按窗口宽度切连续子数组，宽度要为正，大于原长时返回包含原数组的一项，所有窗口的元素总数不超过 1000000。
+
+`SELECT cardinality(ngrams(ARRAY[1,2,3],2))` 得到 `2`。
+
+### `combinations`
+
+<!-- doc:function -->
+
+`combinations(array(T), integer) → array(array(T))`
+
+按位置取指定大小的组合，宽度为 0 至 5。检查全部组合所含元素总量，上限 100000，不依赖组合的输出次序。
+
+`SELECT cardinality(combinations(ARRAY[1,2,3],2))` 得到 `3`。
+
+### `shuffle`
+
+<!-- doc:function -->
+
+`shuffle(array(E)) → array(E)`
+
+随机打乱位置，元素多重集不变。检查元素个数或排序后的内容。
+
+`SELECT cardinality(shuffle(ARRAY[1,1,3]))` 得到 `3`。
+
+## 按元素类型拼接
+
+文本和二进制形式参阅[字符串](strings.md#concat-文本)与[字节串](binary.md#concat-字节)。
+
+### `concat` 数组
+
+<!-- doc:function (T, array(T)) | (array(T), T) | (array(T), array(T)...) -->
+
+`concat(T, array(T)) → array(T)`、`concat(array(T), T) → array(T)`、`concat(array(T), array(T)...) → array(T)`
+
+把单个元素放到数组左侧、右侧，或按顺序接合两个以上数组。各项要能确定共同元素类型，保留重复值。
+
+`SELECT array_join(concat(0,concat(ARRAY[1],ARRAY[2])),',')` 得到 `"0,1,2"`。
+
+## 元素、位置与集合
+
+数组下标从 1 起。`ARRAY[1][2]` 报 INVALID_FUNCTION_ARGUMENT，`element_at(ARRAY[1],2)` 返回 NULL。查 MAP 时同样要选缺键策略，`m[k]` 要求键存在。集合运算需要有相应相等性语义的元素，结果若需要固定次序可再排序。
+
+### `cardinality`
+
+<!-- doc:function -->
+
+`cardinality(array(T)) → bigint`、`cardinality(map(K,V)) → bigint`
+
+返回数组项数或 MAP 的键数，包括值为空的项。容器本身为空值时返回 NULL。
+
+`SELECT cardinality(ARRAY[1,NULL]),cardinality(map())` 得到 `[2,0]`。
+
+### `element_at`
+
+<!-- doc:function -->
+
+`element_at(array(T), bigint) → T`、`element_at(map(K,V), K) → V`、`element_at(map(unknown,V), any) → V`
+
+数组正下标从头取，负下标从尾数，越界返回 NULL，0 会报错。MAP 按键取值，缺键或空 MAP 返回 NULL。区分缺键与空值时先查 map_keys。
+
+`SELECT element_at(ARRAY[1,2],-1),element_at(ARRAY[1,2],3),element_at(map(),'a')` 得到 `[2,null,null]`。
+
+### `array_first`
+
+<!-- doc:function -->
+
+`array_first(array(E)) → E`、`array_first(array(E), function(E,boolean)) → E`
+
+取首项或首个使谓词为真的元素，空数组或无匹配时为 NULL。
+
+`SELECT array_first(ARRAY[1,2,3],x -> x > 1)` 得到 `2`。
+
+### `array_last`
+
+<!-- doc:function -->
+
+`array_last(array(E)) → E`
+
+取最后一个元素，空数组或末项为 NULL 时得到 NULL。
+
+`SELECT array_last(ARRAY[1,2])` 得到 `2`。
+
+### `array_position`
+
+<!-- doc:function -->
+
+`array_position(array(T), T) → bigint`
+
+取首次相等的位置，未命中为 0。用作下标前先处理 0。
+
+`SELECT array_position(ARRAY[1,NULL],3)` 得到 `0`。
+
+### `contains`
+
+<!-- doc:function -->
+
+`contains(array(T), T) → boolean`
+
+有相等项为 true。没有相等项但存在无法确定的比较时为 NULL。
+
+`SELECT contains(ARRAY[1,NULL],3)` 得到 NULL。
+
+### `contains_sequence`
+
+<!-- doc:function -->
+
+`contains_sequence(array(T), array(T)) → boolean`
+
+检查第二个数组能否按原顺序连续出现，不能跨过中间项。
+
+`SELECT contains_sequence(ARRAY[1,2,3],ARRAY[1,3])` 得到 `false`。
+
+### `array_min`
+
+<!-- doc:function -->
+
+`array_min(array(T)) → T`
+
+取可排序元素的最小值。空数组或有 NULL 元素时结果为 NULL。
+
+`SELECT array_min(ARRAY[3,1,2])` 得到 `1`。
+
+### `array_max`
+
+<!-- doc:function -->
+
+`array_max(array(T)) → T`
+
+取可排序元素的最大值。空数组或有 NULL 元素时结果为 NULL。
+
+`SELECT array_max(ARRAY[1,NULL])` 得到 NULL。
+
+### `array_remove`
+
+<!-- doc:function -->
+
+`array_remove(array(T), T) → array(T)`
+
+移除所有与第二项相等的值，保留剩余元素的顺序。
+
+`SELECT array_join(array_remove(ARRAY[1,2,1],1),',')` 得到 `"2"`。
+
+### `array_join`
+
+<!-- doc:function -->
+
+`array_join(array(T), varchar) → varchar`、`array_join(array(T), varchar, varchar) → varchar`
+
+把元素转为文本后以第二项连接。默认略过 NULL，第三项指定其替代文本。
+
+`SELECT array_join(ARRAY[1,NULL,3],',','?')` 得到 `"1,?,3"`。
+
+### `array_histogram`
+
+<!-- doc:function -->
+
+`array_histogram(array(T)) → map(T,bigint)`
+
+返回元素到出现次数的 MAP，忽略 NULL。不要依赖 MAP 的显示顺序。
+
+`SELECT element_at(array_histogram(ARRAY[2,2,NULL]),2)` 得到 `2`。
+
+### `array_distinct`
+
+<!-- doc:function -->
+
+`array_distinct(array(T)) → array(T)`
+
+去掉重复项，重复的 NULL 只保留一次。
+
+`SELECT cardinality(array_distinct(ARRAY[1,1,NULL,NULL]))` 得到 `2`。
+
+### `array_intersect`
+
+<!-- doc:function -->
+
+`array_intersect(array(T), array(T)) → array(T)`
+
+取两个数组中都有的元素，每种只保留一次。
+
+`SELECT cardinality(array_intersect(ARRAY[1,1,2],ARRAY[1,3]))` 得到 `1`。
+
+### `array_union`
+
+<!-- doc:function -->
+
+`array_union(array(E), array(E)) → array(E)`
+
+合并并去重，若要保留重复项改用 concat。
+
+`SELECT cardinality(array_union(ARRAY[1,2],ARRAY[2,3]))` 得到 `3`。
+
+### `array_except`
+
+<!-- doc:function -->
+
+`array_except(array(E), array(E)) → array(E)`
+
+保留左边有而右边没有的不同元素，参数顺序影响结果。
+
+`SELECT array_join(array_except(ARRAY[1,1,2],ARRAY[2]),',')` 得到 `"1"`。
+
+### `arrays_overlap`
+
+<!-- doc:function -->
+
+`arrays_overlap(array(T), array(T)) → boolean`
+
+有公共非空元素即为 true，没有明确命中但有未知比较时可能为 NULL。
+
+`SELECT arrays_overlap(ARRAY[1,NULL],ARRAY[2])` 得到 NULL。
+
+## Lambda、排序与逐项配对
+
+Lambda 的参数来自输入类型。例如 `ARRAY[1,NULL]` 的 `x` 是可空 INTEGER，`x > 0` 返回 BOOLEAN 或 NULL。filter 只保留 true，transform 保留每个位置。zip_with 的两个形参可来自不同元素类型。
+
+### `filter`
+
+<!-- doc:function -->
+
+`filter(array(T), function(T,boolean)) → array(T)`
+
+把元素传给布尔谓词，false 和 NULL 都不保留。没有命中的结果是同类型空数组。
+
+`SELECT cardinality(filter(ARRAY[1,NULL,2],x -> x > 4))` 得到 `0`。
+
+### `transform`
+
+<!-- doc:function -->
+
+`transform(array(T), function(T,U)) → array(U)`
+
+逐项将 T 映射成 U。空元素也交给 Lambda，可显式替换。
+
+`SELECT array_join(transform(ARRAY[1,NULL],x -> coalesce(x,0)+1),',')` 得到 `"2,1"`。
+
+### `all_match`
+
+<!-- doc:function -->
+
+`all_match(array(T), function(T,boolean)) → boolean`
+
+有 false 即为 false，无 false 但有未知则为 NULL，空数组为 true。
+
+`SELECT all_match(ARRAY[1,NULL],x -> x>0)` 得到 NULL。
+
+### `any_match`
+
+<!-- doc:function -->
+
+`any_match(array(T), function(T,boolean)) → boolean`
+
+有 true 即为 true，无 true 但有未知则为 NULL，空数组为 false。
+
+`SELECT any_match(ARRAY[1,NULL],x -> x>3)` 得到 NULL。
+
+### `none_match`
+
+<!-- doc:function -->
+
+`none_match(array(T), function(T,boolean)) → boolean`
+
+有 true 即为 false，无 true 但有未知则为 NULL，空数组为 true。
+
+`SELECT none_match(ARRAY[1,2],x -> x>2)` 得到 `true`。
+
+### `array_sort`
+
+<!-- doc:function -->
+
+`array_sort(array(T)) → array(T)`、`array_sort(array(T), function(T,T,integer)) → array(T)`
+
+默认升序且 NULL 排在最后。可传比较器，两个参数为元素，按小于、相等、大于返回整数 −1、0、1。自定义排序须考虑 NULL。
+
+`SELECT array_join(array_sort(ARRAY[3,NULL,1]),',','?')` 得到 `"1,3,?"`。
+
+### `zip`
+
+<!-- doc:function -->
+
+`zip(array(T1), array(T2)) → array(row(T1,T2))`、`zip(array(T1), array(T2), array(T3)) → array(row(T1,T2,T3))`、`zip(array(T1), array(T2), array(T3), array(T4)) → array(row(T1,T2,T3,T4))`、`zip(array(T1), array(T2), array(T3), array(T4), array(T5)) → array(row(T1,T2,T3,T4,T5))`
+
+按位置把 2 至 5 个数组组成 ROW 数组。长度取最长，短侧缺项补 NULL。
+
+`SELECT typeof(zip(ARRAY[1,2],ARRAY['a']))` 得到 `"array(row(integer, varchar(1)))"`。
+
+### `zip_with`
+
+<!-- doc:function -->
+
+`zip_with(array(T), array(U), function(T,U,R)) → array(R)`
+
+两数组对齐后交给二元函数，短侧按 NULL 处理，输出元素类型取 Lambda 返回类型。
+
+`SELECT array_join(zip_with(ARRAY[1,2],ARRAY[10],(x,y) -> x+coalesce(y,0)),',')` 得到 `"11,2"`。
+
+## 键值构造和变换
+
+MAP 的键唯一且非空，值可为空。下面的例子按键或按总数检查，避免把顺序当成契约。Lambda 中 k 是键，v 是值。合并时可用 coalesce 指定缺项处理办法。
+
+### `map`
+
+<!-- doc:function -->
+
+`map() → map(unknown,unknown)`、`map(array(K), array(V)) → map(K,V)`
+
+无参构造空映射，键值类型均为 unknown。双参用等长的键、值数组按位置配对。重复键会失败。
+
+`SELECT element_at(map(ARRAY['a'],ARRAY[7]),'a')` 得到 `7`。
+
+### `map_keys`
+
+<!-- doc:function -->
+
+`map_keys(map(K,V)) → array(K)`
+
+返回键数组，适合先判断键是否存在。
+
+`SELECT contains(map_keys(map(ARRAY['a'],ARRAY[7])),'a')` 得到 `true`。
+
+### `map_values`
+
+<!-- doc:function -->
+
+`map_values(map(K,V)) → array(V)`
+
+返回值数组，不会按值去重。
+
+`SELECT cardinality(map_values(map(ARRAY['a','b'],ARRAY[7,7])))` 得到 `2`。
+
+### `map_entries`
+
+<!-- doc:function -->
+
+`map_entries(map(K,V)) → array(row(K,V))`
+
+把每个条目转成一个二字段 ROW，供 UNNEST 展开。
+
+`SELECT cardinality(map_entries(map(ARRAY['a'],ARRAY[7])))` 得到 `1`。
+
+### `map_from_entries`
+
+<!-- doc:function -->
+
+`map_from_entries(array(row(K,V))) → map(K,V)`
+
+从二字段 ROW 数组取第一项为键、第二项为值。重复键不能覆盖。
+
+`SELECT element_at(map_from_entries(ARRAY[ROW('a',7)]),'a')` 得到 `7`。
+
+### `multimap_from_entries`
+
+<!-- doc:function -->
+
+`multimap_from_entries(array(row(K,V))) → map(K,array(V))`
+
+把同键的多个值汇入一个数组，适合保留一对多关系。
+
+`SELECT cardinality(element_at(multimap_from_entries(ARRAY[ROW('a',1),ROW('a',2)]),'a'))` 得到 `2`。
+
+### `map_concat`
+
+<!-- doc:function -->
+
+`map_concat(map(K,V), map(K,V), map(K,V)...) → map(K,V)`
+
+按从左到右合并至少两份映射，重复键取最后一个映射的值。
+
+`SELECT element_at(map_concat(map(ARRAY[1],ARRAY[2]),map(ARRAY[1],ARRAY[3])),1)` 得到 `3`。
+
+### `map_filter`
+
+<!-- doc:function -->
+
+`map_filter(map(K,V), function(K,V,boolean)) → map(K,V)`
+
+保留使二元谓词为 true 的键值对，键、值类型均不变。
+
+`SELECT cardinality(map_filter(map(ARRAY[1,2],ARRAY[3,4]),(k,v) -> v>3))` 得到 `1`。
+
+### `transform_keys`
+
+<!-- doc:function -->
+
+`transform_keys(map(K1,V), function(K1,V,K2)) → map(K2,V)`
+
+把 (k,v) 映射为新键，原值保留。新键不能为 NULL 或相互重复。
+
+`SELECT element_at(transform_keys(map(ARRAY[1],ARRAY[7]),(k,v) -> k+1),2)` 得到 `7`。
+
+### `transform_values`
+
+<!-- doc:function -->
+
+`transform_values(map(K,V1), function(K,V1,V2)) → map(K,V2)`
+
+保留每个键，用 (k,v) 计算新值，允许改变值类型。
+
+`SELECT element_at(transform_values(map(ARRAY[1],ARRAY[7]),(k,v) -> k+v),1)` 得到 `8`。
+
+### `map_zip_with`
+
+<!-- doc:function -->
+
+`map_zip_with(map(K,V1), map(K,V2), function(K,V1,V2,V3)) → map(K,V3)`
+
+遍历两份映射的键并集，依次传键、左值、右值，缺少一边时传入 NULL。
+
+`SELECT element_at(map_zip_with(map(ARRAY[1],ARRAY[7]),map(ARRAY[2],ARRAY[3]),(k,a,b) -> coalesce(a,b)),2)` 得到 `3`。
+
+## 表达式对应的公开名称
+
+下列名字在公开清单中可查到。业务查询可优先使用 ARRAY 构造、下标或具名字段。更多对照见[双下划线名称](#签名索引中的双下划线名称)。
+
+### `__array_literal`
+
+<!-- doc:function -->
+
+`__array_literal(T...) → array(T)`
+
+按共同元素类型和输入次序构造数组，对应 ARRAY 构造式。
+
+`SELECT cardinality(__array_literal(1,2))` 得到 `2`。
+
+### `__array_element_at`
+
+<!-- doc:function -->
+
+`__array_element_at(array(T), bigint) → T`、`__array_element_at(array(T), integer) → T`
+
+按整数位置提取一个数组元素，普通写法是 `a[2]`。要允许越界返回 NULL，选择 element_at。
+
+`SELECT __array_element_at(ARRAY[1,2],2)` 得到 `2`。
+
+### `__map_element_at`
+
+<!-- doc:function -->
+
+`__map_element_at(map(K,V), K) → V`、`__map_element_at(map(unknown,V), any) → V`
+
+按键取映射值，对应 MAP 下标。允许键不存在时改用 element_at。
+
+`SELECT __map_element_at(map(ARRAY['a'],ARRAY[9]),'a')` 得到 `9`。
+
+### `__array_struct_subfield`
+
+<!-- doc:function -->
+
+`__array_struct_subfield(array(row(...)), varchar) → array(T)`
+
+用常量列名从具名 ROW 数组取同一字段。常用写法是 `transform(a,r -> r.id)`。
+
+`SELECT element_at(__array_struct_subfield(ARRAY[CAST(ROW(7) AS ROW(id INTEGER))],'id'),1)` 得到 `7`。
+
+## 度量向量
+
+稠密数组按下标对齐，长度不同会报 INVALID_FUNCTION_ARGUMENT。零向量没有方向，不能用来求余弦。余弦输入含空元素时先处理缺失值。结果为 DOUBLE，比较近似结果时保留容差。
+
+### `dot_product`
+
+<!-- doc:function -->
+
+`dot_product(array(double), array(double)) → double`
+
+把两个等长向量按坐标相乘再求和。
+
+`SELECT dot_product(ARRAY[3e0,0e0],ARRAY[0e0,4e0])` 得到 `0`。
+
+### `euclidean_distance`
+
+<!-- doc:function -->
+
+`euclidean_distance(array(double), array(double)) → double`
+
+对对应坐标差的平方和开平方，相同向量的距离为 0。
+
+`SELECT euclidean_distance(ARRAY[3e0,0e0],ARRAY[0e0,4e0])` 得到 `5`。
+
+### `cosine_similarity`
+
+<!-- doc:function -->
+
+`cosine_similarity(array(double), array(double)) → double`
+
+按点积除以两个向量的模长乘积，正交时为 0，同方向时约为 1。
+
+`SELECT cosine_similarity(ARRAY[3e0,0e0],ARRAY[0e0,4e0])` 得到 `0`。
+
+### `cosine_distance`
+
+<!-- doc:function -->
+
+`cosine_distance(array(double), array(double)) → double`、`cosine_distance(map(varchar,double), map(varchar,double)) → double`
+
+用 1 减去余弦相似度。稀疏向量可用字符串键的 MAP，按特征名对齐，缺少的特征按零处理。
+
+`SELECT cosine_distance(map(ARRAY['a'],ARRAY[1e0]),map(ARRAY['b'],ARRAY[1e0]))` 得到 `1`。
+
+## 展开前保留的三组样本
+
+空整数数组 `CAST(ARRAY[] AS ARRAY(INTEGER))` 产生零个元素。`ARRAY[1,2]` 与 `ARRAY['a']` 配对时第二个位置的文本为空值。`ARRAY[CAST(ROW(7) AS ROW(id INTEGER))]` 则有一个 ROW 元素，展开时先确认返回列结构，再按名字读 id。参照[按位置展开](#按位置展开和保留空订单)选择保留空订单的连接形式。
