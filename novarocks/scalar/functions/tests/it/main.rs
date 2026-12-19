@@ -18,6 +18,7 @@
 mod byte_writer;
 mod cast;
 mod comparison;
+mod hll_interop;
 mod inlist;
 mod kernel_control;
 mod registration;

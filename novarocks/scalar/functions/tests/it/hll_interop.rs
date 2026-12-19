@@ -15,11 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use std::sync::Arc;
+
+use arrow_array::{ArrayRef, Int64Array, StringArray, StructArray};
+use arrow_schema::{DataType, Field};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use datasketches::hll::{HllSketch, HllType};
-
-use super::{HllAccumulator, HllTargetType, hll_estimate};
+use novarocks_failure_types::{FailureClass, FailureProjection};
+use novarocks_functions::datasketches_hll::{HllAccumulator, HllTargetType, hll_estimate};
+use novarocks_functions::hll::{MURMUR_SEED, encode_hll_empty, encode_hll_single, murmur_hash64a};
+use novarocks_functions::sketch_hash::prehash_array_value;
 
 #[test]
 fn known_compact_payload_is_still_readable() {
@@ -39,10 +45,6 @@ fn known_compact_payload_is_still_readable() {
 
 #[test]
 fn legacy_coupon_union_with_typed_sql_string_is_two_and_replay_is_idempotent() {
-    use crate::sketch_hash::prehash_array_value;
-    use arrow_array::{ArrayRef, StringArray};
-    use std::sync::Arc;
-
     // Independent Java 6.2.0 reference: the old coupon is 0x1cf59c3d,
     // while SQL UTF-8 "1" prehashes to 0xd68cfa33ac865d67 and coupon 0x069586f8.
     let values: ArrayRef = Arc::new(StringArray::from(vec![Some("1"), None]));
@@ -163,4 +165,56 @@ fn hll4_roundtrip_merges_without_cpp() {
         (7_000..=9_500).contains(&estimate),
         "merged estimate out of expected range: {estimate}"
     );
+}
+
+#[test]
+fn legacy_ds_hll_semantic_decoder_full_error_before_owner() {
+    let coupon = (1u32 << 26) | 1;
+    let mut payload = vec![3, 1, 7, 8, 5, 8, 0, 9];
+    payload.extend_from_slice(&2u32.to_le_bytes());
+    payload.extend_from_slice(&coupon.to_le_bytes());
+    payload.extend_from_slice(&coupon.to_le_bytes());
+    let error = HllAccumulator::from_payload_unreserved(&payload)
+        .err()
+        .expect("original duplicate SET failure");
+    assert_eq!(
+        (error).to_string(),
+        "ds_hll: failed to deserialize HLL payload: InvalidData => SET mode contains duplicate coupons"
+    );
+}
+
+#[test]
+fn sqlx2_value_codec_hll_empty_and_single_are_stable() {
+    assert_eq!(encode_hll_empty(), vec![0]);
+    assert_eq!(
+        encode_hll_single(0x0102_0304_0506_0708),
+        vec![1, 1, 8, 7, 6, 5, 4, 3, 2, 1]
+    );
+}
+
+#[test]
+fn sqlx2_value_codec_hll_murmur_is_stable() {
+    assert_eq!(
+        murmur_hash64a(b"novarocks", MURMUR_SEED),
+        7_139_930_336_803_328_733
+    );
+}
+
+#[test]
+fn sketch_hash_unsupported_metadata_is_not_row_data_and_does_not_pin_fields() {
+    let field = Arc::new(Field::new(
+        "large field".repeat(100_000),
+        DataType::Int64,
+        false,
+    ));
+    let weak = Arc::downgrade(&field);
+    let input: ArrayRef = Arc::new(StructArray::from(vec![(
+        field,
+        Arc::new(Int64Array::from(vec![1])) as ArrayRef,
+    )]));
+    let failure = prehash_array_value(&input, 0, "hash-contract").unwrap_err();
+    assert_eq!(failure.failure_fact().class(), FailureClass::Invariant);
+    assert!(failure.to_string().len() <= 512);
+    drop(input);
+    assert!(weak.upgrade().is_none());
 }

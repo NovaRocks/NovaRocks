@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+// This binary needs its own global allocator to track peak live bytes and unreserved allocations.
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -22,7 +24,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 
 use datasketches::hll::{Coupon, HllSketch, HllType};
-use novarocks_execution::exec::hll::{HllAccumulator, HllAllocationUpperBounds, HllTargetType};
+use novarocks_functions::datasketches_hll::{
+    HllAccumulator, HllAllocationUpperBounds, HllTargetType,
+};
 
 struct TrackingAllocator;
 
