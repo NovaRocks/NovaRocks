@@ -30,6 +30,7 @@ fn copy_extent_metadata_failure_drops_original_nested_type_and_keeps_control_ide
     let weak = Arc::downgrade(&field);
     let ty = arrow_schema::DataType::FixedSizeList(field, 1);
     let error = fixed_interleave_extent(&ty, 0).unwrap_err();
+    assert!(matches!(&error, CopyError::Unsupported(_)));
     drop(ty);
     assert!(weak.upgrade().is_none());
     assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
