@@ -25,6 +25,12 @@ under the License.
 
 本页的建表和写入示例使用可写的 Iceberg REST Catalog `lake`。下方 `demo_shop` 是示例名称，先换成本次独占的新名称。不要替换或清理已有表。Hive Metastore 只读，其他写入限制见 [Iceberg 版本表](../connectors/iceberg/README.md)。
 
+| 任务 | 入口 |
+|---|---|
+| 合并查询、排除名单、汇总明细和小计、递归或翻页 | [子查询、集合运算与多级汇总](query-forms.md) |
+| 逐层查找对象、查看系统表、排查会话状态和不支持的命令 | [元数据与会话](metadata.md) |
+| 在视图与结果表之间选择，验证源表变化的影响 | [普通视图、CTAS 和物化视图](views.md) |
+
 ## CREATE SCHEMA、CREATE TABLE 和 INSERT
 
 ```sql
