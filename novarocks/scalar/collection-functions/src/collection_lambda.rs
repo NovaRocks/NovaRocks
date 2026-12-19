@@ -23,6 +23,24 @@ use novarocks_functions::{
     authoring::collection_lambda::{self, CollectionLambdaSignature, FixedBody::*, ResultShape::*},
 };
 
+pub(super) fn register_reduce(
+    builder: &mut EngineFunctionCatalogBuilder,
+) -> Result<(), FunctionCatalogError> {
+    collection_lambda::register(
+        builder,
+        CollectionLambdaSignature::new(
+            "reduce",
+            false,
+            2,
+            "(array(T),S,function(S,T,S),function(S,R))",
+            "R",
+            None,
+            Reduce,
+        )?,
+        |call, bodies, control| kernel::prepare_kernel(Operation::Reduce, call, bodies, control),
+    )
+}
+
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {

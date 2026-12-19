@@ -161,7 +161,7 @@ fn two_stage_collection_selection_keeps_all_eight_installed_overloads() {
             constant: None,
         };
         let candidate = catalog
-            .begin_higher_order_binding(name, std::slice::from_ref(&argument), 1, arity, control)
+            .begin_higher_order_binding(name, std::slice::from_ref(&argument), 1, &[arity], control)
             .unwrap();
         assert_eq!(candidate.parameter_types().len(), arity);
         let arguments = [
@@ -741,7 +741,7 @@ fn higher_order_binding_closes_fixed_body_types_and_keeps_exact_overload() {
         ("array_sort", 2, DataType::Int32),
     ] {
         let candidate = catalog
-            .begin_higher_order_binding(name, std::slice::from_ref(&ordinary), 1, arity, control)
+            .begin_higher_order_binding(name, std::slice::from_ref(&ordinary), 1, &[arity], control)
             .unwrap();
         assert_eq!(
             candidate.collection_targets(),
@@ -791,7 +791,7 @@ fn higher_order_binding_closes_fixed_body_types_and_keeps_exact_overload() {
                 name,
                 std::slice::from_ref(&ordinary),
                 0,
-                arity,
+                &[arity],
                 control
             ),
             Err(FunctionBindingError::NoMatchingOverload)
@@ -863,7 +863,7 @@ fn higher_order_binding_rechecks_both_zip_targets_and_the_original_body_position
     ))));
     let inputs = [left.clone(), right.clone()];
     let candidate = catalog
-        .begin_higher_order_binding("zip_with", &inputs, 2, 2, &Control)
+        .begin_higher_order_binding("zip_with", &inputs, 2, &[2], &Control)
         .unwrap();
     assert_eq!(
         candidate.parameter_types()[0].logical_type(),

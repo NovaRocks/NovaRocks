@@ -559,7 +559,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         _name: &str,
         _ordinary: &[novarocks_functions::FunctionArgument],
         _lambda_ordinal: usize,
-        _lambda_arity: usize,
+        _lambda_arities: &[usize],
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::HigherOrderBindingCandidate,

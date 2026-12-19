@@ -158,7 +158,7 @@ fn prepared_types(
         .collect::<Vec<_>>();
     let candidate = catalog
         .metadata()
-        .begin_higher_order_binding(name, &arguments, arguments.len(), arity, &Control)
+        .begin_higher_order_binding(name, &arguments, arguments.len(), &[arity], &Control)
         .unwrap();
     arguments.push(FunctionArgument::Lambda {
         parameter_types: candidate.parameter_types().clone(),
@@ -1101,7 +1101,13 @@ fn higher_order_binding_retains_generic_body_and_collection_members_at_finish() 
     ))));
     let ordinary = value_argument(input.clone());
     let candidate = catalog
-        .begin_higher_order_binding("transform", std::slice::from_ref(&ordinary), 1, 1, control)
+        .begin_higher_order_binding(
+            "transform",
+            std::slice::from_ref(&ordinary),
+            1,
+            &[1],
+            control,
+        )
         .unwrap();
     assert!(!candidate.parameter_types()[0].nullable());
     let body_type = json();
@@ -1164,7 +1170,7 @@ fn higher_order_binding_retains_map_children_and_unknown_transformed_key() {
             "transform_keys",
             std::slice::from_ref(&ordinary),
             1,
-            2,
+            &[2],
             control,
         )
         .unwrap();

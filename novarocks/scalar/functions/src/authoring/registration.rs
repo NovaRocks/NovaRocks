@@ -707,7 +707,7 @@ impl FunctionBindingResolver for AuthoredScalar {
         &self,
         ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
-        lambda_arity: usize,
+        lambda_arities: &[usize],
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingShape, FunctionBindingError> {
         let Some(lambda) = &self.lambda else {
@@ -716,7 +716,7 @@ impl FunctionBindingResolver for AuthoredScalar {
         };
         lambda
             .signature
-            .begin(ordinary, lambda_ordinal, lambda_arity, control)
+            .begin(ordinary, lambda_ordinal, lambda_arities, control)
     }
 
     fn resolve(

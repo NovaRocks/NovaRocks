@@ -53,6 +53,7 @@ use novarocks_functions::{
 };
 
 mod paired;
+mod reduce;
 mod sort;
 
 type Scratch<T> = AllocVec<T, HostAggregateAllocator>;
@@ -65,6 +66,7 @@ const BATCH_ROWS: usize = MAX_UNOBSERVED_KERNEL_WORK as usize;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Operation {
     Transform,
+    Reduce,
     Filter,
     Any,
     NoneMatch,
@@ -226,7 +228,13 @@ impl HigherOrderKernelInstance for Instance {
         let mut work = EvaluationCheckpoints::new(control);
         let shared = Storage::new(allocator)?;
         let invocation: Box<dyn HigherOrderCall<'input> + 'call> =
-            if self.recipe.operation == Operation::Sort {
+            if self.recipe.operation == Operation::Reduce {
+                Box::new(reduce::Reduce::new(
+                    input,
+                    Arc::clone(&self.contract),
+                    shared,
+                )?)
+            } else if self.recipe.operation == Operation::Sort {
                 Box::new(sort::Sort::new(
                     input,
                     Arc::clone(&self.contract),

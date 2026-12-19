@@ -94,7 +94,7 @@ pub trait ScalarBindingCatalog {
         name: &str,
         ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
-        lambda_arity: usize,
+        lambda_arities: &[usize],
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingCandidate, FunctionBindingError>;
 
@@ -153,7 +153,7 @@ impl ScalarBindingCatalog for EngineFunctionCatalog {
         name: &str,
         ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
-        lambda_arity: usize,
+        lambda_arities: &[usize],
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingCandidate, FunctionBindingError> {
         EngineFunctionCatalog::begin_higher_order_binding(
@@ -161,7 +161,7 @@ impl ScalarBindingCatalog for EngineFunctionCatalog {
             name,
             ordinary,
             lambda_ordinal,
-            lambda_arity,
+            lambda_arities,
             control,
         )
     }
@@ -1184,9 +1184,9 @@ pub fn begin_collection_lambda(
     context: &TypingContext<'_>,
     name: &str,
     collections: &[ChildTyping],
-    arity: usize,
+    arities: &[usize],
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(HigherOrderBindingCandidate, Vec<Conversion>), TypingError> {
+) -> Result<HigherOrderBindingCandidate, TypingError> {
     let arguments = collections
         .iter()
         .map(ChildTyping::argument)
@@ -1196,23 +1196,64 @@ pub fn begin_collection_lambda(
         name,
         &arguments,
         arguments.len(),
-        arity,
+        arities,
         work.control(),
     )?;
+    Ok(candidate)
+}
+
+/// Bind callbacks in order. Rebuild the update in a fresh lexical frame
+/// whenever it changes the state variable, then bind the result exactly once.
+pub fn bind_collection_bodies<T, E>(
+    candidate: &mut HigherOrderBindingCandidate,
+    work: &mut CompileCheckpoints<'_>,
+    mut bind: impl FnMut(
+        usize,
+        &novarocks_scalar_types::FunctionParameterTypes,
+        &mut CompileCheckpoints<'_>,
+    ) -> Result<(T, FunctionValueType), E>,
+    error: impl Fn(TypingError) -> E,
+) -> Result<Vec<T>, E> {
+    // Trino 484 SignatureBinder.iterativeSolve uses four constraint rounds.
+    for _ in 0..4 {
+        let (first, ty) = bind(0, candidate.parameter_types(), work)?;
+        if candidate
+            .refine_lambda_state(&ty, work)
+            .map_err(|cause| error(cause.into()))?
+        {
+            continue;
+        }
+        let mut bound = vec![first];
+        if let Some(parameters) = candidate.result_parameters() {
+            bound.push(bind(1, parameters, work)?.0);
+        }
+        return Ok(bound);
+    }
+    Err(error(TypingError::InvalidShape(
+        "lambda state type inference did not converge",
+    )))
+}
+
+pub fn collection_conversions(
+    context: &TypingContext<'_>,
+    candidate: &HigherOrderBindingCandidate,
+    collections: &[ChildTyping],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Vec<Conversion>, TypingError> {
     let conversions = collections
         .iter()
         .zip(candidate.collection_targets())
         .map(|(child, target)| conversion::coerce_argument(context, child, target, work))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok((candidate, conversions))
+    Ok(conversions)
 }
 
-/// Finalize the same overload using its converted inputs and original body type.
+/// Finalize the same overload using its converted inputs and ordered body types.
 pub fn finish_collection_lambda(
     context: &TypingContext<'_>,
     candidate: &HigherOrderBindingCandidate,
     collections: &[ChildTyping],
-    body_type: &FunctionValueType,
+    body_types: &[&FunctionValueType],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ResolvedFunctionBinding, TypingError> {
     work.step()?;
@@ -1221,10 +1262,17 @@ pub fn finish_collection_lambda(
         .iter()
         .map(ChildTyping::argument)
         .collect::<Vec<_>>();
-    arguments.push(FunctionArgument::Lambda {
-        parameter_types: candidate.parameter_types().clone(),
-        result_type: body_type.clone(),
-    });
+    let parameters =
+        std::iter::once(candidate.parameter_types()).chain(candidate.result_parameters());
+    if body_types.len() != parameters.clone().count() {
+        return Err(TypingError::InvalidShape("higher-order body count changed"));
+    }
+    for (params, &result) in parameters.zip(body_types) {
+        arguments.push(FunctionArgument::Lambda {
+            parameter_types: params.clone(),
+            result_type: result.clone_observed(|| work.step())?,
+        });
+    }
     let exact = context.catalog.finish_higher_order_binding(
         candidate,
         request(&arguments, None),
