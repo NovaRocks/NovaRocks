@@ -19,14 +19,14 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `abs` | scalar | `bigint` | `bigint` |
-| `abs` | scalar | `decimal(p,s)` | `decimal(p,s)` |
-| `abs` | scalar | `double` | `double` |
-| `abs` | scalar | `integer` | `integer` |
-| `abs` | scalar | `real` | `real` |
-| `abs` | scalar | `smallint` | `smallint` |
-| `abs` | scalar | `tinyint` | `tinyint` |
-| `acos` | scalar | `double` | `double` |
+| [`abs`](math.md#abs) | scalar | `bigint` | `bigint` |
+| [`abs`](math.md#abs) | scalar | `decimal(p,s)` | `decimal(p,s)` |
+| [`abs`](math.md#abs) | scalar | `double` | `double` |
+| [`abs`](math.md#abs) | scalar | `integer` | `integer` |
+| [`abs`](math.md#abs) | scalar | `real` | `real` |
+| [`abs`](math.md#abs) | scalar | `smallint` | `smallint` |
+| [`abs`](math.md#abs) | scalar | `tinyint` | `tinyint` |
+| [`acos`](math.md#acos) | scalar | `double` | `double` |
 | `all_match` | scalar | `array(T), function(T,boolean)` | `boolean` |
 | `any_match` | scalar | `array(T), function(T,boolean)` | `boolean` |
 | `any_value` | aggregate | `T` | `T` |
@@ -68,11 +68,11 @@
 | `array_sort` | scalar | `array(T), function(T,T,integer)` | `array(T)` |
 | `array_union` | scalar | `array(E), array(E)` | `array(E)` |
 | `arrays_overlap` | scalar | `array(T), array(T)` | `boolean` |
-| `asin` | scalar | `double` | `double` |
+| [`asin`](math.md#asin) | scalar | `double` | `double` |
 | `at_timezone` | scalar | `timestamp(p) with time zone, interval day(q) to second(r)` | `timestamp(p) with time zone` |
 | `at_timezone` | scalar | `timestamp(p) with time zone, varchar(x)` | `timestamp(p) with time zone` |
-| `atan` | scalar | `double` | `double` |
-| `atan2` | scalar | `double, double` | `double` |
+| [`atan`](math.md#atan) | scalar | `double` | `double` |
+| [`atan2`](math.md#atan2) | scalar | `double, double` | `double` |
 | `avg` | aggregate | `bigint` | `double` |
 | `avg` | aggregate | `decimal(p,s)` | `decimal(38,output_scale)` |
 | `avg` | aggregate | `double` | `double` |
@@ -82,25 +82,25 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `bar` | scalar | `double, bigint` | `varchar` |
-| `beta_cdf` | scalar | `double, double, double` | `double` |
-| `bit_count` | scalar | `bigint, bigint` | `bigint` |
-| `bitwise_and` | scalar | `bigint, bigint` | `bigint` |
-| `bitwise_left_shift` | scalar | `bigint, integer` | `bigint` |
-| `bitwise_left_shift` | scalar | `integer, integer` | `integer` |
-| `bitwise_left_shift` | scalar | `smallint, integer` | `smallint` |
-| `bitwise_left_shift` | scalar | `tinyint, integer` | `tinyint` |
-| `bitwise_not` | scalar | `bigint` | `bigint` |
-| `bitwise_or` | scalar | `bigint, bigint` | `bigint` |
-| `bitwise_right_shift` | scalar | `bigint, integer` | `bigint` |
-| `bitwise_right_shift` | scalar | `integer, integer` | `integer` |
-| `bitwise_right_shift` | scalar | `smallint, integer` | `smallint` |
-| `bitwise_right_shift` | scalar | `tinyint, integer` | `tinyint` |
-| `bitwise_right_shift_arithmetic` | scalar | `bigint, integer` | `bigint` |
-| `bitwise_right_shift_arithmetic` | scalar | `integer, integer` | `integer` |
-| `bitwise_right_shift_arithmetic` | scalar | `smallint, integer` | `smallint` |
-| `bitwise_right_shift_arithmetic` | scalar | `tinyint, integer` | `tinyint` |
-| `bitwise_xor` | scalar | `bigint, bigint` | `bigint` |
+| [`bar`](math.md#bar) | scalar | `double, bigint` | `varchar` |
+| [`beta_cdf`](math.md#beta_cdf) | scalar | `double, double, double` | `double` |
+| [`bit_count`](math.md#bit_count) | scalar | `bigint, bigint` | `bigint` |
+| [`bitwise_and`](math.md#bitwise_and) | scalar | `bigint, bigint` | `bigint` |
+| [`bitwise_left_shift`](math.md#bitwise_left_shift) | scalar | `bigint, integer` | `bigint` |
+| [`bitwise_left_shift`](math.md#bitwise_left_shift) | scalar | `integer, integer` | `integer` |
+| [`bitwise_left_shift`](math.md#bitwise_left_shift) | scalar | `smallint, integer` | `smallint` |
+| [`bitwise_left_shift`](math.md#bitwise_left_shift) | scalar | `tinyint, integer` | `tinyint` |
+| [`bitwise_not`](math.md#bitwise_not) | scalar | `bigint` | `bigint` |
+| [`bitwise_or`](math.md#bitwise_or) | scalar | `bigint, bigint` | `bigint` |
+| [`bitwise_right_shift`](math.md#bitwise_right_shift) | scalar | `bigint, integer` | `bigint` |
+| [`bitwise_right_shift`](math.md#bitwise_right_shift) | scalar | `integer, integer` | `integer` |
+| [`bitwise_right_shift`](math.md#bitwise_right_shift) | scalar | `smallint, integer` | `smallint` |
+| [`bitwise_right_shift`](math.md#bitwise_right_shift) | scalar | `tinyint, integer` | `tinyint` |
+| [`bitwise_right_shift_arithmetic`](math.md#bitwise_right_shift_arithmetic) | scalar | `bigint, integer` | `bigint` |
+| [`bitwise_right_shift_arithmetic`](math.md#bitwise_right_shift_arithmetic) | scalar | `integer, integer` | `integer` |
+| [`bitwise_right_shift_arithmetic`](math.md#bitwise_right_shift_arithmetic) | scalar | `smallint, integer` | `smallint` |
+| [`bitwise_right_shift_arithmetic`](math.md#bitwise_right_shift_arithmetic) | scalar | `tinyint, integer` | `tinyint` |
+| [`bitwise_xor`](math.md#bitwise_xor) | scalar | `bigint, bigint` | `bigint` |
 | `bool_and` | aggregate | `boolean` | `boolean` |
 | `bool_or` | aggregate | `boolean` | `boolean` |
 
@@ -110,37 +110,37 @@
 |---|---|---|---|
 | `cardinality` | scalar | `array(T)` | `bigint` |
 | `cardinality` | scalar | `map(K,V)` | `bigint` |
-| `cbrt` | scalar | `double` | `double` |
-| `ceil` | scalar | `bigint` | `bigint` |
-| `ceil` | scalar | `decimal(p,s)` | `decimal(rp,0)` |
-| `ceil` | scalar | `double` | `double` |
-| `ceil` | scalar | `integer` | `integer` |
-| `ceil` | scalar | `real` | `real` |
-| `ceil` | scalar | `smallint` | `smallint` |
-| `ceil` | scalar | `tinyint` | `tinyint` |
-| `ceiling` | scalar | `bigint` | `bigint` |
-| `ceiling` | scalar | `decimal(p,s)` | `decimal(rp,0)` |
-| `ceiling` | scalar | `double` | `double` |
-| `ceiling` | scalar | `integer` | `integer` |
-| `ceiling` | scalar | `real` | `real` |
-| `ceiling` | scalar | `smallint` | `smallint` |
-| `ceiling` | scalar | `tinyint` | `tinyint` |
-| `chr` | scalar | `bigint` | `varchar(1)` |
+| [`cbrt`](math.md#cbrt) | scalar | `double` | `double` |
+| [`ceil`](math.md#ceil) | scalar | `bigint` | `bigint` |
+| [`ceil`](math.md#ceil) | scalar | `decimal(p,s)` | `decimal(rp,0)` |
+| [`ceil`](math.md#ceil) | scalar | `double` | `double` |
+| [`ceil`](math.md#ceil) | scalar | `integer` | `integer` |
+| [`ceil`](math.md#ceil) | scalar | `real` | `real` |
+| [`ceil`](math.md#ceil) | scalar | `smallint` | `smallint` |
+| [`ceil`](math.md#ceil) | scalar | `tinyint` | `tinyint` |
+| [`ceiling`](math.md#ceiling) | scalar | `bigint` | `bigint` |
+| [`ceiling`](math.md#ceiling) | scalar | `decimal(p,s)` | `decimal(rp,0)` |
+| [`ceiling`](math.md#ceiling) | scalar | `double` | `double` |
+| [`ceiling`](math.md#ceiling) | scalar | `integer` | `integer` |
+| [`ceiling`](math.md#ceiling) | scalar | `real` | `real` |
+| [`ceiling`](math.md#ceiling) | scalar | `smallint` | `smallint` |
+| [`ceiling`](math.md#ceiling) | scalar | `tinyint` | `tinyint` |
+| [`chr`](strings.md#chr) | scalar | `bigint` | `varchar(1)` |
 | [`coalesce`](../sql-language/predicates.md#coalesce) | scalar | `T...` | `T` |
-| `codepoint` | scalar | `varchar(1)` | `integer` |
+| [`codepoint`](strings.md#codepoint) | scalar | `varchar(1)` | `integer` |
 | `combinations` | scalar | `array(T), integer` | `array(array(T))` |
 | `concat` | scalar | `T, array(T)` | `array(T)` |
 | `concat` | scalar | `array(T), T` | `array(T)` |
 | `concat` | scalar | `array(T), array(T)...` | `array(T)` |
-| `concat` | scalar | `char(x), char(y)` | `char(x+y)` |
-| `concat` | scalar | `varbinary, varbinary, varbinary...` | `varbinary` |
-| `concat` | scalar | `varchar, varchar, varchar...` | `varchar` |
-| `concat_ws` | scalar | `varchar, array(varchar)` | `varchar` |
-| `concat_ws` | scalar | `varchar, varchar, varchar...` | `varchar` |
+| [`concat`](strings.md#concat-文本) | scalar | `char(x), char(y)` | `char(x+y)` |
+| [`concat`](binary.md#concat-字节) | scalar | `varbinary, varbinary, varbinary...` | `varbinary` |
+| [`concat`](strings.md#concat-文本) | scalar | `varchar, varchar, varchar...` | `varchar` |
+| [`concat_ws`](strings.md#concat_ws) | scalar | `varchar, array(varchar)` | `varchar` |
+| [`concat_ws`](strings.md#concat_ws) | scalar | `varchar, varchar, varchar...` | `varchar` |
 | `contains` | scalar | `array(T), T` | `boolean` |
 | `contains_sequence` | scalar | `array(T), array(T)` | `boolean` |
 | `corr` | aggregate | `double, double` | `double` |
-| `cos` | scalar | `double` | `double` |
+| [`cos`](math.md#cos) | scalar | `double` | `double` |
 | `cosine_distance` | scalar | `array(double), array(double)` | `double` |
 | `cosine_distance` | scalar | `map(varchar,double), map(varchar,double)` | `double` |
 | `cosine_similarity` | scalar | `array(double), array(double)` | `double` |
@@ -149,7 +149,7 @@
 | `count_if` | aggregate | `boolean` | `bigint` |
 | `covar_pop` | aggregate | `double, double` | `double` |
 | `covar_samp` | aggregate | `double, double` | `double` |
-| `crc32` | scalar | `varbinary` | `bigint` |
+| [`crc32`](binary.md#crc32) | scalar | `varbinary` | `bigint` |
 | `cume_dist` | window | — | `double` |
 | `current_date` | scalar | — | `date` |
 | `current_groups` | scalar | — | `array(varchar)` |
@@ -193,7 +193,7 @@
 | `day_of_year` | scalar | `date` | `bigint` |
 | `day_of_year` | scalar | `timestamp(p)` | `bigint` |
 | `day_of_year` | scalar | `timestamp(p) with time zone` | `bigint` |
-| `degrees` | scalar | `double` | `double` |
+| [`degrees`](math.md#degrees) | scalar | `double` | `double` |
 | `dense_rank` | window | — | `bigint` |
 | `dot_product` | scalar | `array(double), array(double)` | `double` |
 | `dow` | scalar | `date` | `bigint` |
@@ -207,13 +207,13 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `e` | scalar | — | `double` |
+| [`e`](math.md#e) | scalar | — | `double` |
 | `element_at` | scalar | `array(T), bigint` | `T` |
 | `element_at` | scalar | `map(K,V), K` | `V` |
 | `element_at` | scalar | `map(unknown,V), any` | `V` |
-| `ends_with` | scalar | `varchar(x), varchar(y)` | `boolean` |
+| [`ends_with`](strings.md#ends_with) | scalar | `varchar(x), varchar(y)` | `boolean` |
 | `euclidean_distance` | scalar | `array(double), array(double)` | `double` |
-| `exp` | scalar | `double` | `double` |
+| [`exp`](math.md#exp) | scalar | `double` | `double` |
 
 ## F
 
@@ -222,34 +222,34 @@
 | `filter` | scalar | `array(T), function(T,boolean)` | `array(T)` |
 | `first_value` | window | `T` | `T` |
 | `flatten` | scalar | `array(array(T))` | `array(T)` |
-| `floor` | scalar | `bigint` | `bigint` |
-| `floor` | scalar | `decimal(p,s)` | `decimal(rp,0)` |
-| `floor` | scalar | `double` | `double` |
-| `floor` | scalar | `integer` | `integer` |
-| `floor` | scalar | `real` | `real` |
-| `floor` | scalar | `smallint` | `smallint` |
-| `floor` | scalar | `tinyint` | `tinyint` |
-| `format_number` | scalar | `bigint` | `varchar` |
-| `format_number` | scalar | `double` | `varchar` |
-| `from_base` | scalar | `varchar(x), bigint` | `bigint` |
-| `from_base32` | scalar | `varbinary` | `varbinary` |
-| `from_base32` | scalar | `varchar(x)` | `varbinary` |
-| `from_base64` | scalar | `varbinary` | `varbinary` |
-| `from_base64` | scalar | `varchar(x)` | `varbinary` |
-| `from_base64url` | scalar | `varbinary` | `varbinary` |
-| `from_base64url` | scalar | `varchar(x)` | `varbinary` |
-| `from_big_endian_32` | scalar | `varbinary` | `integer` |
-| `from_big_endian_64` | scalar | `varbinary` | `bigint` |
-| `from_hex` | scalar | `varbinary` | `varbinary` |
-| `from_hex` | scalar | `varchar(x)` | `varbinary` |
-| `from_ieee754_32` | scalar | `varbinary` | `real` |
-| `from_ieee754_64` | scalar | `varbinary` | `double` |
+| [`floor`](math.md#floor) | scalar | `bigint` | `bigint` |
+| [`floor`](math.md#floor) | scalar | `decimal(p,s)` | `decimal(rp,0)` |
+| [`floor`](math.md#floor) | scalar | `double` | `double` |
+| [`floor`](math.md#floor) | scalar | `integer` | `integer` |
+| [`floor`](math.md#floor) | scalar | `real` | `real` |
+| [`floor`](math.md#floor) | scalar | `smallint` | `smallint` |
+| [`floor`](math.md#floor) | scalar | `tinyint` | `tinyint` |
+| [`format_number`](math.md#format_number) | scalar | `bigint` | `varchar` |
+| [`format_number`](math.md#format_number) | scalar | `double` | `varchar` |
+| [`from_base`](math.md#from_base) | scalar | `varchar(x), bigint` | `bigint` |
+| [`from_base32`](binary.md#from_base32) | scalar | `varbinary` | `varbinary` |
+| [`from_base32`](binary.md#from_base32) | scalar | `varchar(x)` | `varbinary` |
+| [`from_base64`](binary.md#from_base64) | scalar | `varbinary` | `varbinary` |
+| [`from_base64`](binary.md#from_base64) | scalar | `varchar(x)` | `varbinary` |
+| [`from_base64url`](binary.md#from_base64url) | scalar | `varbinary` | `varbinary` |
+| [`from_base64url`](binary.md#from_base64url) | scalar | `varchar(x)` | `varbinary` |
+| [`from_big_endian_32`](binary.md#from_big_endian_32) | scalar | `varbinary` | `integer` |
+| [`from_big_endian_64`](binary.md#from_big_endian_64) | scalar | `varbinary` | `bigint` |
+| [`from_hex`](binary.md#from_hex) | scalar | `varbinary` | `varbinary` |
+| [`from_hex`](binary.md#from_hex) | scalar | `varchar(x)` | `varbinary` |
+| [`from_ieee754_32`](binary.md#from_ieee754_32) | scalar | `varbinary` | `real` |
+| [`from_ieee754_64`](binary.md#from_ieee754_64) | scalar | `varbinary` | `double` |
 | `from_unixtime` | scalar | `double` | `timestamp(3) with time zone` |
 | `from_unixtime` | scalar | `double, bigint, bigint` | `timestamp(3) with time zone` |
 | `from_unixtime` | scalar | `double, varchar(x)` | `timestamp(3) with time zone` |
-| `from_utf8` | scalar | `varbinary` | `varchar` |
-| `from_utf8` | scalar | `varbinary, bigint` | `varchar` |
-| `from_utf8` | scalar | `varbinary, varchar(x)` | `varchar` |
+| [`from_utf8`](binary.md#from_utf8) | scalar | `varbinary` | `varchar` |
+| [`from_utf8`](binary.md#from_utf8) | scalar | `varbinary, bigint` | `varchar` |
+| [`from_utf8`](binary.md#from_utf8) | scalar | `varbinary, varchar(x)` | `varchar` |
 
 ## G
 
@@ -261,11 +261,11 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `hamming_distance` | scalar | `varchar(x), varchar(y)` | `bigint` |
-| `hmac_md5` | scalar | `varbinary, varbinary` | `varbinary` |
-| `hmac_sha1` | scalar | `varbinary, varbinary` | `varbinary` |
-| `hmac_sha256` | scalar | `varbinary, varbinary` | `varbinary` |
-| `hmac_sha512` | scalar | `varbinary, varbinary` | `varbinary` |
+| [`hamming_distance`](strings.md#hamming_distance) | scalar | `varchar(x), varchar(y)` | `bigint` |
+| [`hmac_md5`](binary.md#hmac_md5) | scalar | `varbinary, varbinary` | `varbinary` |
+| [`hmac_sha1`](binary.md#hmac_sha1) | scalar | `varbinary, varbinary` | `varbinary` |
+| [`hmac_sha256`](binary.md#hmac_sha256) | scalar | `varbinary, varbinary` | `varbinary` |
+| [`hmac_sha512`](binary.md#hmac_sha512) | scalar | `varbinary, varbinary` | `varbinary` |
 | `hour` | scalar | `interval day to second` | `bigint` |
 | `hour` | scalar | `time(p)` | `bigint` |
 | `hour` | scalar | `time(p) with time zone` | `bigint` |
@@ -278,17 +278,17 @@
 |---|---|---|---|
 | [`if`](../sql-language/predicates.md#if) | scalar | `boolean, T, T` | `T` |
 | [`ifnull`](../sql-language/predicates.md#ifnull) | scalar | `T, T` | `T` |
-| `infinity` | scalar | — | `double` |
-| `inverse_beta_cdf` | scalar | `double, double, double` | `double` |
-| `inverse_normal_cdf` | scalar | `double, double, double` | `double` |
-| `is_finite` | scalar | `double` | `boolean` |
-| `is_finite` | scalar | `number` | `boolean` |
-| `is_finite` | scalar | `real` | `boolean` |
-| `is_infinite` | scalar | `double` | `boolean` |
-| `is_infinite` | scalar | `number` | `boolean` |
-| `is_nan` | scalar | `double` | `boolean` |
-| `is_nan` | scalar | `number` | `boolean` |
-| `is_nan` | scalar | `real` | `boolean` |
+| [`infinity`](math.md#infinity) | scalar | — | `double` |
+| [`inverse_beta_cdf`](math.md#inverse_beta_cdf) | scalar | `double, double, double` | `double` |
+| [`inverse_normal_cdf`](math.md#inverse_normal_cdf) | scalar | `double, double, double` | `double` |
+| [`is_finite`](math.md#is_finite) | scalar | `double` | `boolean` |
+| [`is_finite`](math.md#is_finite) | scalar | `number` | `boolean` |
+| [`is_finite`](math.md#is_finite) | scalar | `real` | `boolean` |
+| [`is_infinite`](math.md#is_infinite) | scalar | `double` | `boolean` |
+| [`is_infinite`](math.md#is_infinite) | scalar | `number` | `boolean` |
+| [`is_nan`](math.md#is_nan) | scalar | `double` | `boolean` |
+| [`is_nan`](math.md#is_nan) | scalar | `number` | `boolean` |
+| [`is_nan`](math.md#is_nan) | scalar | `real` | `boolean` |
 
 ## J
 
@@ -329,23 +329,23 @@
 | `lead` | window | `T, bigint` | `T` |
 | `lead` | window | `T, bigint, D` | `T` |
 | [`least`](../sql-language/predicates.md#least) | scalar | `T...` | `T` |
-| `length` | scalar | `char(x)` | `bigint` |
-| `length` | scalar | `varbinary` | `bigint` |
-| `length` | scalar | `varchar(x)` | `bigint` |
-| `levenshtein_distance` | scalar | `varchar(x), varchar(y)` | `bigint` |
+| [`length`](strings.md#length-文本) | scalar | `char(x)` | `bigint` |
+| [`length`](binary.md#length-字节) | scalar | `varbinary` | `bigint` |
+| [`length`](strings.md#length-文本) | scalar | `varchar(x)` | `bigint` |
+| [`levenshtein_distance`](strings.md#levenshtein_distance) | scalar | `varchar(x), varchar(y)` | `bigint` |
 | `listagg` | aggregate | `varchar, varchar, boolean, varchar, boolean` | `varchar` |
-| `ln` | scalar | `double` | `double` |
-| `log` | scalar | `double, double` | `double` |
-| `log10` | scalar | `double` | `double` |
-| `log2` | scalar | `double` | `double` |
-| `lower` | scalar | `char(x)` | `char(x)` |
-| `lower` | scalar | `varchar(x)` | `varchar(x)` |
-| `lpad` | scalar | `char(x), bigint, varchar(y)` | `varchar` |
-| `lpad` | scalar | `varbinary, bigint, varbinary` | `varbinary` |
-| `lpad` | scalar | `varchar(x), bigint, varchar(y)` | `varchar` |
-| `ltrim` | scalar | `char(x)` | `varchar(x)` |
-| `ltrim` | scalar | `varchar(x)` | `varchar(x)` |
-| `luhn_check` | scalar | `varchar` | `boolean` |
+| [`ln`](math.md#ln) | scalar | `double` | `double` |
+| [`log`](math.md#log) | scalar | `double, double` | `double` |
+| [`log10`](math.md#log10) | scalar | `double` | `double` |
+| [`log2`](math.md#log2) | scalar | `double` | `double` |
+| [`lower`](strings.md#lower) | scalar | `char(x)` | `char(x)` |
+| [`lower`](strings.md#lower) | scalar | `varchar(x)` | `varchar(x)` |
+| [`lpad`](strings.md#lpad-文本) | scalar | `char(x), bigint, varchar(y)` | `varchar` |
+| [`lpad`](binary.md#lpad-字节) | scalar | `varbinary, bigint, varbinary` | `varbinary` |
+| [`lpad`](strings.md#lpad-文本) | scalar | `varchar(x), bigint, varchar(y)` | `varchar` |
+| [`ltrim`](strings.md#ltrim) | scalar | `char(x)` | `varchar(x)` |
+| [`ltrim`](strings.md#ltrim) | scalar | `varchar(x)` | `varchar(x)` |
+| [`luhn_check`](strings.md#luhn_check) | scalar | `varchar` | `boolean` |
 
 ## M
 
@@ -364,7 +364,7 @@
 | `max` | aggregate | `T` | `T` |
 | `max` | aggregate | `T, bigint` | `array(T)` |
 | `max_by` | aggregate | `V, K` | `V` |
-| `md5` | scalar | `varbinary` | `varbinary` |
+| [`md5`](binary.md#md5) | scalar | `varbinary` | `varbinary` |
 | `min` | aggregate | `T` | `T` |
 | `min` | aggregate | `T, bigint` | `array(T)` |
 | `min_by` | aggregate | `V, K` | `V` |
@@ -373,29 +373,29 @@
 | `minute` | scalar | `time(p) with time zone` | `bigint` |
 | `minute` | scalar | `timestamp(p)` | `bigint` |
 | `minute` | scalar | `timestamp(p) with time zone` | `bigint` |
-| `mod` | scalar | `bigint,bigint` | `bigint` |
-| `mod` | scalar | `decimal(p1,s1),decimal(p2,s2)` | `decimal(result_precision,result_scale)` |
-| `mod` | scalar | `double,double` | `double` |
-| `mod` | scalar | `integer,integer` | `integer` |
-| `mod` | scalar | `real,real` | `real` |
-| `mod` | scalar | `smallint,smallint` | `smallint` |
-| `mod` | scalar | `tinyint,tinyint` | `tinyint` |
+| [`mod`](math.md#mod) | scalar | `bigint,bigint` | `bigint` |
+| [`mod`](math.md#mod) | scalar | `decimal(p1,s1),decimal(p2,s2)` | `decimal(result_precision,result_scale)` |
+| [`mod`](math.md#mod) | scalar | `double,double` | `double` |
+| [`mod`](math.md#mod) | scalar | `integer,integer` | `integer` |
+| [`mod`](math.md#mod) | scalar | `real,real` | `real` |
+| [`mod`](math.md#mod) | scalar | `smallint,smallint` | `smallint` |
+| [`mod`](math.md#mod) | scalar | `tinyint,tinyint` | `tinyint` |
 | `month` | scalar | `date` | `bigint` |
 | `month` | scalar | `interval year to month` | `bigint` |
 | `month` | scalar | `timestamp(p)` | `bigint` |
 | `month` | scalar | `timestamp(p) with time zone` | `bigint` |
 | `multimap_from_entries` | scalar | `array(row(K,V))` | `map(K,array(V))` |
-| `murmur3` | scalar | `varbinary` | `varbinary` |
+| [`murmur3`](binary.md#murmur3) | scalar | `varbinary` | `varbinary` |
 
 ## N
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `nan` | scalar | — | `double` |
+| [`nan`](math.md#nan) | scalar | — | `double` |
 | `ngrams` | scalar | `array(T), integer` | `array(array(T))` |
 | `none_match` | scalar | `array(T), function(T,boolean)` | `boolean` |
-| `normal_cdf` | scalar | `double, double, double` | `double` |
-| `normalize` | scalar | `varchar(x), varchar(y)` | `varchar` |
+| [`normal_cdf`](math.md#normal_cdf) | scalar | `double, double, double` | `double` |
+| [`normalize`](strings.md#normalize) | scalar | `varchar(x), varchar(y)` | `varchar` |
 | `now` | scalar | — | `timestamp(3) with time zone` |
 | `ntile` | window | `bigint` | `bigint` |
 | [`nullif`](../sql-language/predicates.md#nullif) | scalar | `T, T` | `T` |
@@ -407,9 +407,9 @@
 | `parse_data_size` | scalar | `varchar(x)` | `decimal(38,0)` |
 | `parse_presto_data_size` | scalar | `varchar(x)` | `decimal(38,0)` |
 | `percent_rank` | window | — | `double` |
-| `pi` | scalar | — | `double` |
-| `pow` | scalar | `double, double` | `double` |
-| `power` | scalar | `double, double` | `double` |
+| [`pi`](math.md#pi) | scalar | — | `double` |
+| [`pow`](math.md#pow) | scalar | `double, double` | `double` |
+| [`power`](math.md#power) | scalar | `double, double` | `double` |
 
 ## Q
 
@@ -423,53 +423,53 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `radians` | scalar | `double` | `double` |
-| `rand` | scalar | — | `double` |
-| `rand` | scalar | `bigint` | `bigint` |
-| `rand` | scalar | `integer` | `integer` |
-| `rand` | scalar | `smallint` | `smallint` |
-| `rand` | scalar | `tinyint` | `tinyint` |
-| `random` | scalar | — | `double` |
-| `random` | scalar | `bigint` | `bigint` |
-| `random` | scalar | `integer` | `integer` |
-| `random` | scalar | `smallint` | `smallint` |
-| `random` | scalar | `tinyint` | `tinyint` |
+| [`radians`](math.md#radians) | scalar | `double` | `double` |
+| [`rand`](math.md#rand) | scalar | — | `double` |
+| [`rand`](math.md#rand) | scalar | `bigint` | `bigint` |
+| [`rand`](math.md#rand) | scalar | `integer` | `integer` |
+| [`rand`](math.md#rand) | scalar | `smallint` | `smallint` |
+| [`rand`](math.md#rand) | scalar | `tinyint` | `tinyint` |
+| [`random`](math.md#random) | scalar | — | `double` |
+| [`random`](math.md#random) | scalar | `bigint` | `bigint` |
+| [`random`](math.md#random) | scalar | `integer` | `integer` |
+| [`random`](math.md#random) | scalar | `smallint` | `smallint` |
+| [`random`](math.md#random) | scalar | `tinyint` | `tinyint` |
 | `rank` | window | — | `bigint` |
-| `regexp_count` | scalar | `varchar(x), varchar(p)` | `bigint` |
-| `regexp_extract` | scalar | `varchar(x), varchar(p)` | `varchar(x)` |
-| `regexp_extract` | scalar | `varchar(x), varchar(p), bigint` | `varchar(x)` |
-| `regexp_extract_all` | scalar | `varchar(x), varchar(p)` | `array(varchar(x))` |
-| `regexp_extract_all` | scalar | `varchar(x), varchar(p), bigint` | `array(varchar(x))` |
-| `regexp_position` | scalar | `varchar(x), varchar(p)` | `integer` |
-| `regexp_position` | scalar | `varchar(x), varchar(p), integer` | `integer` |
-| `regexp_position` | scalar | `varchar(x), varchar(p), integer, integer` | `integer` |
-| `regexp_replace` | scalar | `varchar(x), varchar(p)` | `varchar(x)` |
-| `regexp_replace` | scalar | `varchar(x), varchar(p), varchar(y)` | `varchar(x+max(x*y/2,y)*(x+1))` |
+| [`regexp_count`](strings.md#regexp_count) | scalar | `varchar(x), varchar(p)` | `bigint` |
+| [`regexp_extract`](strings.md#regexp_extract) | scalar | `varchar(x), varchar(p)` | `varchar(x)` |
+| [`regexp_extract`](strings.md#regexp_extract) | scalar | `varchar(x), varchar(p), bigint` | `varchar(x)` |
+| [`regexp_extract_all`](strings.md#regexp_extract_all) | scalar | `varchar(x), varchar(p)` | `array(varchar(x))` |
+| [`regexp_extract_all`](strings.md#regexp_extract_all) | scalar | `varchar(x), varchar(p), bigint` | `array(varchar(x))` |
+| [`regexp_position`](strings.md#regexp_position) | scalar | `varchar(x), varchar(p)` | `integer` |
+| [`regexp_position`](strings.md#regexp_position) | scalar | `varchar(x), varchar(p), integer` | `integer` |
+| [`regexp_position`](strings.md#regexp_position) | scalar | `varchar(x), varchar(p), integer, integer` | `integer` |
+| [`regexp_replace`](strings.md#regexp_replace) | scalar | `varchar(x), varchar(p)` | `varchar(x)` |
+| [`regexp_replace`](strings.md#regexp_replace) | scalar | `varchar(x), varchar(p), varchar(y)` | `varchar(x+max(x*y/2,y)*(x+1))` |
 | `repeat` | scalar | `T, bigint` | `array(T)` |
-| `replace` | scalar | `varchar(x), varchar(y)` | `varchar(x)` |
-| `replace` | scalar | `varchar(x), varchar(y), varchar(z)` | `varchar(x+z*(x+1))` |
+| [`replace`](strings.md#replace) | scalar | `varchar(x), varchar(y)` | `varchar(x)` |
+| [`replace`](strings.md#replace) | scalar | `varchar(x), varchar(y), varchar(z)` | `varchar(x+z*(x+1))` |
 | [`reverse`](collections.md#reverse-数组) | scalar | `array(T)` | `array(T)` |
 | [`reverse`](binary.md#reverse-字节) | scalar | `varbinary` | `varbinary` |
 | [`reverse`](strings.md#reverse-文本) | scalar | `varchar(x)` | `varchar(x)` |
-| `round` | scalar | `bigint` | `bigint` |
-| `round` | scalar | `bigint, integer` | `bigint` |
-| `round` | scalar | `decimal(p,s)` | `decimal(rp,0)` |
-| `round` | scalar | `decimal(p,s), integer` | `decimal(rp,s)` |
-| `round` | scalar | `double` | `double` |
-| `round` | scalar | `double, integer` | `double` |
-| `round` | scalar | `integer` | `integer` |
-| `round` | scalar | `integer, integer` | `integer` |
-| `round` | scalar | `real` | `real` |
-| `round` | scalar | `real, integer` | `real` |
-| `round` | scalar | `smallint` | `smallint` |
-| `round` | scalar | `smallint, integer` | `smallint` |
-| `round` | scalar | `tinyint` | `tinyint` |
-| `round` | scalar | `tinyint, integer` | `tinyint` |
+| [`round`](math.md#round) | scalar | `bigint` | `bigint` |
+| [`round`](math.md#round) | scalar | `bigint, integer` | `bigint` |
+| [`round`](math.md#round) | scalar | `decimal(p,s)` | `decimal(rp,0)` |
+| [`round`](math.md#round) | scalar | `decimal(p,s), integer` | `decimal(rp,s)` |
+| [`round`](math.md#round) | scalar | `double` | `double` |
+| [`round`](math.md#round) | scalar | `double, integer` | `double` |
+| [`round`](math.md#round) | scalar | `integer` | `integer` |
+| [`round`](math.md#round) | scalar | `integer, integer` | `integer` |
+| [`round`](math.md#round) | scalar | `real` | `real` |
+| [`round`](math.md#round) | scalar | `real, integer` | `real` |
+| [`round`](math.md#round) | scalar | `smallint` | `smallint` |
+| [`round`](math.md#round) | scalar | `smallint, integer` | `smallint` |
+| [`round`](math.md#round) | scalar | `tinyint` | `tinyint` |
+| [`round`](math.md#round) | scalar | `tinyint, integer` | `tinyint` |
 | `row_number` | window | — | `bigint` |
-| `rpad` | scalar | `varbinary, bigint, varbinary` | `varbinary` |
-| `rpad` | scalar | `varchar(x), bigint, varchar(y)` | `varchar` |
-| `rtrim` | scalar | `char(x)` | `varchar(x)` |
-| `rtrim` | scalar | `varchar(x)` | `varchar(x)` |
+| [`rpad`](binary.md#rpad-字节) | scalar | `varbinary, bigint, varbinary` | `varbinary` |
+| [`rpad`](strings.md#rpad-文本) | scalar | `varchar(x), bigint, varchar(y)` | `varchar` |
+| [`rtrim`](strings.md#rtrim) | scalar | `char(x)` | `varchar(x)` |
+| [`rtrim`](strings.md#rtrim) | scalar | `varchar(x)` | `varchar(x)` |
 
 ## S
 
@@ -487,45 +487,45 @@
 | `sequence` | scalar | `date, date, interval year(q) to month` | `array(date)` |
 | `sequence` | scalar | `timestamp(p), timestamp(p), interval day(q) to second(r)` | `array(timestamp(max(p,r)))` |
 | `sequence` | scalar | `timestamp(p), timestamp(p), interval year(q) to month` | `array(timestamp(p))` |
-| `sha1` | scalar | `varbinary` | `varbinary` |
-| `sha256` | scalar | `varbinary` | `varbinary` |
-| `sha512` | scalar | `varbinary` | `varbinary` |
+| [`sha1`](binary.md#sha1) | scalar | `varbinary` | `varbinary` |
+| [`sha256`](binary.md#sha256) | scalar | `varbinary` | `varbinary` |
+| [`sha512`](binary.md#sha512) | scalar | `varbinary` | `varbinary` |
 | `shuffle` | scalar | `array(E)` | `array(E)` |
-| `sign` | scalar | `bigint` | `bigint` |
-| `sign` | scalar | `decimal(p,s)` | `decimal(1,0)` |
-| `sign` | scalar | `double` | `double` |
-| `sign` | scalar | `integer` | `integer` |
-| `sign` | scalar | `real` | `real` |
-| `sign` | scalar | `smallint` | `smallint` |
-| `sign` | scalar | `tinyint` | `tinyint` |
-| `sin` | scalar | `double` | `double` |
+| [`sign`](math.md#sign) | scalar | `bigint` | `bigint` |
+| [`sign`](math.md#sign) | scalar | `decimal(p,s)` | `decimal(1,0)` |
+| [`sign`](math.md#sign) | scalar | `double` | `double` |
+| [`sign`](math.md#sign) | scalar | `integer` | `integer` |
+| [`sign`](math.md#sign) | scalar | `real` | `real` |
+| [`sign`](math.md#sign) | scalar | `smallint` | `smallint` |
+| [`sign`](math.md#sign) | scalar | `tinyint` | `tinyint` |
+| [`sin`](math.md#sin) | scalar | `double` | `double` |
 | `sleep` | scalar | `bigint` | `boolean` |
 | `slice` | scalar | `array(T), bigint, bigint` | `array(T)` |
-| `soundex` | scalar | `varchar` | `varchar(4)` |
-| `split` | scalar | `varchar(x), varchar(y)` | `array(varchar(x))` |
-| `split` | scalar | `varchar(x), varchar(y), bigint` | `array(varchar(x))` |
-| `split_part` | scalar | `varchar(x), varchar(y), bigint` | `varchar(x)` |
-| `split_to_map` | scalar | `varchar, varchar, varchar` | `map(varchar,varchar)` |
-| `split_to_multimap` | scalar | `varchar, varchar, varchar` | `map(varchar,array(varchar))` |
-| `spooky_hash_v2_32` | scalar | `varbinary` | `varbinary` |
-| `spooky_hash_v2_64` | scalar | `varbinary` | `varbinary` |
-| `sqrt` | scalar | `double` | `double` |
-| `starts_with` | scalar | `varchar(x), varchar(y)` | `boolean` |
+| [`soundex`](strings.md#soundex) | scalar | `varchar` | `varchar(4)` |
+| [`split`](strings.md#split) | scalar | `varchar(x), varchar(y)` | `array(varchar(x))` |
+| [`split`](strings.md#split) | scalar | `varchar(x), varchar(y), bigint` | `array(varchar(x))` |
+| [`split_part`](strings.md#split_part) | scalar | `varchar(x), varchar(y), bigint` | `varchar(x)` |
+| [`split_to_map`](strings.md#split_to_map) | scalar | `varchar, varchar, varchar` | `map(varchar,varchar)` |
+| [`split_to_multimap`](strings.md#split_to_multimap) | scalar | `varchar, varchar, varchar` | `map(varchar,array(varchar))` |
+| [`spooky_hash_v2_32`](binary.md#spooky_hash_v2_32) | scalar | `varbinary` | `varbinary` |
+| [`spooky_hash_v2_64`](binary.md#spooky_hash_v2_64) | scalar | `varbinary` | `varbinary` |
+| [`sqrt`](math.md#sqrt) | scalar | `double` | `double` |
+| [`starts_with`](strings.md#starts_with) | scalar | `varchar(x), varchar(y)` | `boolean` |
 | `stddev` | aggregate | `double` | `double` |
 | `stddev_pop` | aggregate | `double` | `double` |
 | `stddev_samp` | aggregate | `double` | `double` |
-| `strpos` | scalar | `varchar(x), varchar(y)` | `bigint` |
-| `strpos` | scalar | `varchar(x), varchar(y), bigint` | `bigint` |
-| `substr` | scalar | `char(x), bigint` | `varchar(x)` |
-| `substr` | scalar | `char(x), bigint, bigint` | `varchar(x)` |
-| `substr` | scalar | `varbinary, bigint` | `varbinary` |
-| `substr` | scalar | `varbinary, bigint, bigint` | `varbinary` |
-| `substr` | scalar | `varchar(x), bigint` | `varchar(x)` |
-| `substr` | scalar | `varchar(x), bigint, bigint` | `varchar(x)` |
-| `substring` | scalar | `char(x), bigint` | `varchar(x)` |
-| `substring` | scalar | `char(x), bigint, bigint` | `varchar(x)` |
-| `substring` | scalar | `varchar(x), bigint` | `varchar(x)` |
-| `substring` | scalar | `varchar(x), bigint, bigint` | `varchar(x)` |
+| [`strpos`](strings.md#strpos) | scalar | `varchar(x), varchar(y)` | `bigint` |
+| [`strpos`](strings.md#strpos) | scalar | `varchar(x), varchar(y), bigint` | `bigint` |
+| [`substr`](strings.md#substr-文本) | scalar | `char(x), bigint` | `varchar(x)` |
+| [`substr`](strings.md#substr-文本) | scalar | `char(x), bigint, bigint` | `varchar(x)` |
+| [`substr`](binary.md#substr-字节) | scalar | `varbinary, bigint` | `varbinary` |
+| [`substr`](binary.md#substr-字节) | scalar | `varbinary, bigint, bigint` | `varbinary` |
+| [`substr`](strings.md#substr-文本) | scalar | `varchar(x), bigint` | `varchar(x)` |
+| [`substr`](strings.md#substr-文本) | scalar | `varchar(x), bigint, bigint` | `varchar(x)` |
+| [`substring`](strings.md#substring) | scalar | `char(x), bigint` | `varchar(x)` |
+| [`substring`](strings.md#substring) | scalar | `char(x), bigint, bigint` | `varchar(x)` |
+| [`substring`](strings.md#substring) | scalar | `varchar(x), bigint` | `varchar(x)` |
+| [`substring`](strings.md#substring) | scalar | `varchar(x), bigint, bigint` | `varchar(x)` |
 | `sum` | aggregate | `bigint` | `bigint` |
 | `sum` | aggregate | `decimal(p,s)` | `decimal(38,s)` |
 | `sum` | aggregate | `double` | `double` |
@@ -535,34 +535,34 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `t_cdf` | scalar | `double, double` | `double` |
-| `t_pdf` | scalar | `double, double` | `double` |
-| `tan` | scalar | `double` | `double` |
-| `title_case` | scalar | `char(x)` | `char(x)` |
-| `title_case` | scalar | `varchar(x)` | `varchar(x)` |
-| `to_base` | scalar | `bigint, bigint` | `varchar(64)` |
-| `to_base32` | scalar | `varbinary` | `varchar` |
-| `to_base64` | scalar | `varbinary` | `varchar` |
-| `to_base64url` | scalar | `varbinary` | `varchar` |
-| `to_big_endian_32` | scalar | `integer` | `varbinary` |
-| `to_big_endian_64` | scalar | `bigint` | `varbinary` |
-| `to_hex` | scalar | `varbinary` | `varchar` |
-| `to_ieee754_32` | scalar | `real` | `varbinary` |
-| `to_ieee754_64` | scalar | `double` | `varbinary` |
+| [`t_cdf`](math.md#t_cdf) | scalar | `double, double` | `double` |
+| [`t_pdf`](math.md#t_pdf) | scalar | `double, double` | `double` |
+| [`tan`](math.md#tan) | scalar | `double` | `double` |
+| [`title_case`](strings.md#title_case) | scalar | `char(x)` | `char(x)` |
+| [`title_case`](strings.md#title_case) | scalar | `varchar(x)` | `varchar(x)` |
+| [`to_base`](math.md#to_base) | scalar | `bigint, bigint` | `varchar(64)` |
+| [`to_base32`](binary.md#to_base32) | scalar | `varbinary` | `varchar` |
+| [`to_base64`](binary.md#to_base64) | scalar | `varbinary` | `varchar` |
+| [`to_base64url`](binary.md#to_base64url) | scalar | `varbinary` | `varchar` |
+| [`to_big_endian_32`](binary.md#to_big_endian_32) | scalar | `integer` | `varbinary` |
+| [`to_big_endian_64`](binary.md#to_big_endian_64) | scalar | `bigint` | `varbinary` |
+| [`to_hex`](binary.md#to_hex) | scalar | `varbinary` | `varchar` |
+| [`to_ieee754_32`](binary.md#to_ieee754_32) | scalar | `real` | `varbinary` |
+| [`to_ieee754_64`](binary.md#to_ieee754_64) | scalar | `double` | `varbinary` |
 | `to_unixtime` | scalar | `timestamp(p) with time zone` | `double` |
-| `to_utf8` | scalar | `char(x)` | `varbinary` |
-| `to_utf8` | scalar | `varchar(x)` | `varbinary` |
+| [`to_utf8`](binary.md#to_utf8) | scalar | `char(x)` | `varbinary` |
+| [`to_utf8`](binary.md#to_utf8) | scalar | `varchar(x)` | `varbinary` |
 | `transform` | scalar | `array(T), function(T,U)` | `array(U)` |
 | `transform_keys` | scalar | `map(K1,V), function(K1,V,K2)` | `map(K2,V)` |
 | `transform_values` | scalar | `map(K,V1), function(K,V1,V2)` | `map(K,V2)` |
-| `translate` | scalar | `varchar(x), varchar(y), varchar(z)` | `varchar` |
-| `trim` | scalar | `char(x)` | `varchar(x)` |
-| `trim` | scalar | `varchar(x)` | `varchar(x)` |
+| [`translate`](strings.md#translate) | scalar | `varchar(x), varchar(y), varchar(z)` | `varchar` |
+| [`trim`](strings.md#trim) | scalar | `char(x)` | `varchar(x)` |
+| [`trim`](strings.md#trim) | scalar | `varchar(x)` | `varchar(x)` |
 | `trim_array` | scalar | `array(E), bigint` | `array(E)` |
-| `truncate` | scalar | `decimal(p,s)` | `decimal(rp,0)` |
-| `truncate` | scalar | `decimal(p,s), integer` | `decimal(p,s)` |
-| `truncate` | scalar | `double` | `double` |
-| `truncate` | scalar | `real` | `real` |
+| [`truncate`](math.md#truncate) | scalar | `decimal(p,s)` | `decimal(rp,0)` |
+| [`truncate`](math.md#truncate) | scalar | `decimal(p,s), integer` | `decimal(p,s)` |
+| [`truncate`](math.md#truncate) | scalar | `double` | `double` |
+| [`truncate`](math.md#truncate) | scalar | `real` | `real` |
 | [`try`](../sql-language/predicates.md#try) | scalar | `T` | `T` |
 | `typeof` | scalar | `any` | `varchar` |
 
@@ -571,17 +571,17 @@
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
 | `unnest` | table | `array(T)...` | `relation(T...)` |
-| `upper` | scalar | `char(x)` | `char(x)` |
-| `upper` | scalar | `varchar(x)` | `varchar(x)` |
-| `url_decode` | scalar | `varchar(x)` | `varchar(x)` |
-| `url_encode` | scalar | `varchar(x)` | `varchar(x*12)` |
-| `url_extract_fragment` | scalar | `varchar(x)` | `varchar(x)` |
-| `url_extract_host` | scalar | `varchar(x)` | `varchar(x)` |
-| `url_extract_parameter` | scalar | `varchar(x), varchar(y)` | `varchar(x)` |
-| `url_extract_path` | scalar | `varchar(x)` | `varchar(x)` |
-| `url_extract_port` | scalar | `varchar(x)` | `bigint` |
-| `url_extract_protocol` | scalar | `varchar(x)` | `varchar(x)` |
-| `url_extract_query` | scalar | `varchar(x)` | `varchar(x)` |
+| [`upper`](strings.md#upper) | scalar | `char(x)` | `char(x)` |
+| [`upper`](strings.md#upper) | scalar | `varchar(x)` | `varchar(x)` |
+| [`url_decode`](strings.md#url_decode) | scalar | `varchar(x)` | `varchar(x)` |
+| [`url_encode`](strings.md#url_encode) | scalar | `varchar(x)` | `varchar(x*12)` |
+| [`url_extract_fragment`](strings.md#url_extract_fragment) | scalar | `varchar(x)` | `varchar(x)` |
+| [`url_extract_host`](strings.md#url_extract_host) | scalar | `varchar(x)` | `varchar(x)` |
+| [`url_extract_parameter`](strings.md#url_extract_parameter) | scalar | `varchar(x), varchar(y)` | `varchar(x)` |
+| [`url_extract_path`](strings.md#url_extract_path) | scalar | `varchar(x)` | `varchar(x)` |
+| [`url_extract_port`](strings.md#url_extract_port) | scalar | `varchar(x)` | `bigint` |
+| [`url_extract_protocol`](strings.md#url_extract_protocol) | scalar | `varchar(x)` | `varchar(x)` |
+| [`url_extract_query`](strings.md#url_extract_query) | scalar | `varchar(x)` | `varchar(x)` |
 | `uuid` | scalar | — | `uuid` |
 
 ## V
@@ -603,16 +603,16 @@
 | `week_of_year` | scalar | `date` | `bigint` |
 | `week_of_year` | scalar | `timestamp(p)` | `bigint` |
 | `week_of_year` | scalar | `timestamp(p) with time zone` | `bigint` |
-| `width_bucket` | scalar | `double, double, double, bigint` | `bigint` |
-| `wilson_interval_lower` | scalar | `bigint, bigint, double` | `double` |
-| `wilson_interval_upper` | scalar | `bigint, bigint, double` | `double` |
+| [`width_bucket`](math.md#width_bucket) | scalar | `double, double, double, bigint` | `bigint` |
+| [`wilson_interval_lower`](math.md#wilson_interval_lower) | scalar | `bigint, bigint, double` | `double` |
+| [`wilson_interval_upper`](math.md#wilson_interval_upper) | scalar | `bigint, bigint, double` | `double` |
 | `with_timezone` | scalar | `timestamp(p), varchar(x)` | `timestamp(p) with time zone` |
 
 ## X
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `xxhash64` | scalar | `varbinary` | `varbinary` |
+| [`xxhash64`](binary.md#xxhash64) | scalar | `varbinary` | `varbinary` |
 
 ## Y
 
