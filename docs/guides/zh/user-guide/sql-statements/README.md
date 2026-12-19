@@ -55,6 +55,16 @@ under the License.
 | [ALTER MATERIALIZED VIEW](alter-materialized-view.md) | 调整物化视图 |
 | [DROP MATERIALIZED VIEW](drop-materialized-view.md) | 删除物化视图 |
 
+## 写入和改变数据
+
+| 语句 | 什么时候使用 |
+|---|---|
+| [INSERT INTO](insert-into.md) | 从这里开始五步演练，按列顺序追加三笔订单 |
+| [UPDATE](update.md) | 修正一笔订单金额 |
+| [MERGE INTO](merge-into.md) | 用第二张表修改已有订单并添加新订单 |
+| [DELETE](delete.md) | 按键删除，核对保留行 |
+| [TRUNCATE TABLE](truncate-table.md) | 清空数据并保留表结构 |
+
 ## CREATE SCHEMA、CREATE TABLE 和 INSERT
 
 ```sql
