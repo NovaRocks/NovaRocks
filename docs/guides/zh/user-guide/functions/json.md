@@ -203,3 +203,5 @@ SELECT json_object('id': 1, 'v': NULL ABSENT ON NULL),
 ```
 
 结果分别是 `{"id":1}` 和 `[1,null,2]`。后一项若删去 NULL ON NULL 就只剩两个元素，原第 3 项的路径下标也随之变化。
+
+将明细转换为数组前先保留错误来源，再看[订单展开行数](collections.md#一张订单应当展开几行)。

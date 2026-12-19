@@ -107,6 +107,105 @@ CROSS JOIN UNNEST(map_entries(m)) AS u(entry);
 
 第一条得到 (1,a) 和 (2,NULL)。第二条订单 1 的两个计数都为 2。订单 2 的空数组在左连接中保留一行，`count(x)` 是 0，`count(*)` 是 1。直接传 MAP 会报错，先用 `map_entries` 转成数组，展开后每个键值对占一列 ROW。当前 `WITH ORDINALITY` 不支持。
 
+## 一张订单应当展开几行
+
+先用[八条 JSON 记录](json.md#订单明细为什么是空的)确认原始状态，再为下游构造数量数组。转换失败产生的 NULL 不能替代原始诊断。
+
+```sql
+WITH orders(id,txt) AS (VALUES
+ (1,'{"items":[2,3]}'), (2,'{}'), (3,'{"items":null}'), (4,NULL),
+ (5,'{"items":[]}'), (6,'{"items":{"qty":2}}'), (7,'bad'), (8,'{"items":0}'))
+SELECT id,TRY(CAST(json_parse(json_query(txt,'lax $.items' NULL ON ERROR)) AS ARRAY(INTEGER))) AS qty
+FROM orders ORDER BY id;
+```
+
+只有订单 1 得到 [2,3]，订单 5 得到 []。其余都是 NULL，原因各异。对象和单个数不能直接当作这份数组。价格也不在原文中。以下保留订单 1、3、5，单独提供整数单价，再增加两笔对照。例中数量和单价必须按位置配对，金额以同一最小货币单位计算。
+
+### 过滤和计算应当分开
+
+```sql
+WITH orders(id,qty,price) AS (VALUES
+ (1,ARRAY[2,3],ARRAY[10,5]),
+ (3,CAST(NULL AS ARRAY(INTEGER)),CAST(NULL AS ARRAY(INTEGER))),
+ (5,ARRAY[],ARRAY[]),
+ (9,ARRAY[1,2,3],ARRAY[10,NULL]),
+ (10,ARRAY[2,1],ARRAY[7,7]))
+SELECT id,cardinality(qty),cardinality(price),
+       filter(price,x->x IS NOT NULL),transform(price,x->x*100),
+       reduce(price,BIGINT '0',(s,x)->s+x,s->s),
+       reduce(price,BIGINT '0',(s,x)->s+coalesce(x,0),s->s)
+FROM orders ORDER BY id;
+```
+
+| 订单 | 价格输入 | 过滤空价 | 放大 100 倍 | 直接累加 | 空价按 0 累加 |
+|---|---|---|---|---:|---:|
+| 1 | [10,5] | [10,5] | [1000,500] | 15 | 15 |
+| 3 | NULL | NULL | NULL | NULL | NULL |
+| 5 | [] | [] | [] | 0 | 0 |
+| 9 | [10,NULL] | [10] | [1000,NULL] | NULL | 10 |
+| 10 | [7,7] | [7,7] | [700,700] | 14 | 14 |
+
+Lambda 中 x 是 INTEGER，过滤条件返回布尔值，transform 的结果是 ARRAY(INTEGER)。reduce 的 s 从 BIGINT 0 起步，遇到空元素时普通加法产生 NULL。最后一列只有在业务允许时才补零。过滤改变长度，先过滤一侧再与另一侧对齐可能把价格配给另一件商品。
+
+### 对齐、补空和乘积
+
+```sql
+WITH orders(id,qty,price) AS (VALUES
+ (1,ARRAY[2,3],ARRAY[10,5]),
+ (3,CAST(NULL AS ARRAY(INTEGER)),CAST(NULL AS ARRAY(INTEGER))),
+ (5,ARRAY[],ARRAY[]),
+ (9,ARRAY[1,2,3],ARRAY[10,NULL]),
+ (10,ARRAY[2,1],ARRAY[7,7]))
+SELECT id,n,p,n*p AS amount FROM orders LEFT JOIN UNNEST(qty,price) u(n,p) ON TRUE
+ORDER BY id,n,p;
+WITH orders(id,qty,price) AS (VALUES
+ (1,ARRAY[2,3],ARRAY[10,5]),
+ (3,CAST(NULL AS ARRAY(INTEGER)),CAST(NULL AS ARRAY(INTEGER))),
+ (5,ARRAY[],ARRAY[]),
+ (9,ARRAY[1,2,3],ARRAY[10,NULL]),
+ (10,ARRAY[2,1],ARRAY[7,7]))
+SELECT id,count(*),count(n),count(p),sum(n*p) FROM orders
+LEFT JOIN UNNEST(qty,price) u(n,p) ON TRUE GROUP BY id ORDER BY id;
+WITH orders(id,qty,price) AS (VALUES
+ (1,ARRAY[2,3],ARRAY[10,5]),
+ (3,CAST(NULL AS ARRAY(INTEGER)),CAST(NULL AS ARRAY(INTEGER))),
+ (5,ARRAY[],ARRAY[]),
+ (9,ARRAY[1,2,3],ARRAY[10,NULL]),
+ (10,ARRAY[2,1],ARRAY[7,7]))
+SELECT id,count(*),sum(n*p) FROM orders CROSS JOIN UNNEST(qty) u(n)
+CROSS JOIN UNNEST(price) v(p) GROUP BY id ORDER BY id;
+WITH orders(id,qty,price) AS (VALUES
+ (1,ARRAY[2,3],ARRAY[10,5]),
+ (3,CAST(NULL AS ARRAY(INTEGER)),CAST(NULL AS ARRAY(INTEGER))),
+ (5,ARRAY[],ARRAY[]),
+ (9,ARRAY[1,2,3],ARRAY[10,NULL]),
+ (10,ARRAY[2,1],ARRAY[7,7]))
+SELECT id,count(*) FROM orders CROSS JOIN UNNEST(qty,price) u(n,p) GROUP BY id ORDER BY id;
+```
+
+| 订单 | 左连接行数 | 有数量 | 有价格 | 已知金额小计 | 分别展开的行数和错误金额 |
+|---|---:|---:|---:|---:|---|
+| 1 | 2 | 2 | 2 | 35 | 4 行，75 |
+| 3 | 1 | 0 | 0 | NULL | 无行 |
+| 5 | 1 | 0 | 0 | NULL | 无行 |
+| 9 | 3 | 3 | 1 | 10 | 6 行，60 |
+| 10 | 2 | 2 | 2 | 21 | 4 行，42 |
+
+五笔订单经 LEFT JOIN … ON TRUE 得到九行，仍有五个订单号。单个多参数 CROSS JOIN 产生七行，分别展开得到十四行，两者都只剩三个订单号。n、p 和乘积在这里都是 INTEGER。9 的第二个价格本来就是 NULL，第三个位置因数组短而补空，不能仅凭返回的 p 区分。保留输入长度，把已知小计 10 与两笔价格待核对分开报告。在 WHERE 里过滤 p 还会把占位行一并去掉。
+
+### 数组位置、映射和结构字段
+
+```sql
+SELECT a[1],element_at(a,-1),element_at(a,8) FROM (VALUES ARRAY[2,3]) t(a);
+SELECT element_at(map(ARRAY['sku'],ARRAY[2]),'bad'),r.qty FROM (SELECT CAST(ROW(3) AS ROW(qty INTEGER)) AS r) t;
+SELECT ARRAY[2,3][0];
+SELECT ARRAY[2,3][-1];
+SELECT element_at(ARRAY[2,3],0);
+SELECT map(ARRAY['a','a'], ARRAY[1,2]);
+```
+
+前两句分别得到 (2,3,NULL) 和 (NULL,3)。普通下标从 1 开始，`element_at` 允许从末尾倒数，可用来查询不一定存在的键。后四条逐条验证，均返回 INVALID_FUNCTION_ARGUMENT。重复键先按业务规则选定一条再构造映射。比较 MAP 要核对键及对应值，不能依赖展开顺序。
+
 ## 签名索引中的双下划线名称
 
 `__array_literal` 构造数组，`__array_element_at` 和 `__map_element_at` 按位置和键取值，`__array_struct_subfield` 按常量字段名投影 ROW 数组。普通 SQL 中优先使用 `ARRAY[...]`、下标和 `transform`，更容易看出每一步的含义。
