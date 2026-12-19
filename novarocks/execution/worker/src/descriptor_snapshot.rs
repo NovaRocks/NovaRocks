@@ -75,7 +75,6 @@ pub enum DescriptorLogicalType {
     Binary,
     Json,
     Variant,
-    Hll,
     Object,
     Percentile,
     Function,

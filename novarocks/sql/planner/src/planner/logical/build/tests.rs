@@ -3579,8 +3579,6 @@ fn assert_m07_planned_domains(
         .iter()
         .map(|logical| match logical {
             Some(S::Json) => D::Json,
-            Some(S::Hll) => D::Hll,
-            Some(S::Bitmap) => D::Bitmap,
             Some(S::Object) => D::Object,
             Some(S::Percentile) => D::Percentile,
             Some(S::Variant) => D::Variant,
@@ -3752,7 +3750,7 @@ fn m07_same_value_transfer_checks_carrier_nullability_and_existing_facts() {
         "source".into(),
         novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true),
     );
-    factory.set_logical_type(source, Some(SqlType::Hll));
+    factory.set_logical_type(source, Some(SqlType::Object));
     let wrong_type = factory.create(
         None,
         "wrong".into(),
@@ -3780,7 +3778,7 @@ fn m07_same_value_transfer_checks_carrier_nullability_and_existing_facts() {
         "conflict".into(),
         novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true),
     );
-    factory.set_logical_type(conflict, Some(SqlType::Bitmap));
+    factory.set_logical_type(conflict, Some(SqlType::Percentile));
     assert!(
         factory
             .transfer_value_provenance(source, conflict)
@@ -3793,7 +3791,7 @@ fn m07_same_value_transfer_checks_carrier_nullability_and_existing_facts() {
         novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true),
     );
     factory.transfer_value_provenance(source, target).unwrap();
-    assert_eq!(factory.logical_type(target), Some(SqlType::Hll));
+    assert_eq!(factory.logical_type(target), Some(SqlType::Object));
 }
 
 #[test]

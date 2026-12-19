@@ -244,6 +244,7 @@ impl ColumnRefFactory {
         self.columns.get(index)?.as_ref()?.logical_type.as_ref()
     }
 
+    #[cfg(test)]
     pub(crate) fn logical_type(
         &self,
         id: ColumnId,
@@ -251,18 +252,7 @@ impl ColumnRefFactory {
         if let Some(logical) = self.borrowed_logical_type(id) {
             return Some(logical.clone());
         }
-        use novarocks_catalog_types::schema::SqlType;
-        use novarocks_scalar_types::ValueLogicalType;
-        match self.value_type(id)?.logical_type() {
-            ValueLogicalType::Json => Some(SqlType::Json),
-            ValueLogicalType::Hll => Some(SqlType::Hll),
-            ValueLogicalType::Bitmap => Some(SqlType::Bitmap),
-            ValueLogicalType::Variant => Some(SqlType::Variant),
-            ValueLogicalType::LargeInt => Some(SqlType::LargeInt),
-            ValueLogicalType::Uuid => Some(SqlType::Uuid),
-            ValueLogicalType::Number => Some(SqlType::Number),
-            _ => None,
-        }
+        crate::analyzer::sql_logical_projection(self.value_type(id)?.logical_type())
     }
 
     /// Transfer already-established facts across a planner-proven same-value

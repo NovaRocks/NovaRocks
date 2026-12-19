@@ -61,11 +61,7 @@ fn opaque_binary_pair(
     use novarocks_scalar_types::ValueLogicalType as D;
     if source == target {
         Some(false)
-    } else if matches!(
-        source,
-        D::Hll | D::Bitmap | D::Object | D::Percentile | D::Variant
-    ) && target == D::Physical
-    {
+    } else if matches!(source, D::Object | D::Percentile | D::Variant) && target == D::Physical {
         Some(true)
     } else {
         None

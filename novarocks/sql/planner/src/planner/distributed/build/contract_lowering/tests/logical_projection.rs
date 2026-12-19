@@ -28,8 +28,6 @@ fn contract_decoration_projection_preserves_all_declared_root_domains() {
     for source in [
         semantic(DataType::LargeBinary, ValueLogicalType::Json),
         semantic(DataType::LargeBinary, ValueLogicalType::Variant),
-        semantic(DataType::Binary, ValueLogicalType::Hll),
-        semantic(DataType::LargeBinary, ValueLogicalType::Bitmap),
         semantic(DataType::Binary, ValueLogicalType::Object),
         semantic(DataType::LargeBinary, ValueLogicalType::Percentile),
         semantic(DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt),

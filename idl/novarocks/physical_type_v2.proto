@@ -58,8 +58,8 @@ enum LogicalType {
   // JSON uses value format v1 in LargeBinary.
   LOGICAL_TYPE_JSON = 2;
   LOGICAL_TYPE_VARIANT = 3;
-  LOGICAL_TYPE_HLL = 4;
-  LOGICAL_TYPE_BITMAP = 5;
+  reserved 4, 5;
+  reserved "LOGICAL_TYPE_HLL", "LOGICAL_TYPE_BITMAP";
   LOGICAL_TYPE_OBJECT = 6;
   LOGICAL_TYPE_PERCENTILE = 7;
   LOGICAL_TYPE_LARGE_INT = 8;

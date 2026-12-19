@@ -368,10 +368,6 @@ impl TypedAggregateFamily for IcebergThetaAggregateFamily {
             // retain the existing storage-byte policy as well.
             ValueLogicalType::Uuid | ValueLogicalType::LargeInt
                 if argument.data_type() == &DataType::FixedSizeBinary(16) => {}
-            // These source-declared opaque domains retain the original raw
-            // serialized-byte statistics policy, without interpreting them.
-            ValueLogicalType::Hll | ValueLogicalType::Bitmap
-                if argument.data_type() == &DataType::Binary => {}
             // Existing Iceberg VARIANT statistics hash the serialized raw
             // bytes. This preserves that source-authored domain without
             // parsing it or deriving identity from a LargeBinary carrier.
@@ -891,24 +887,6 @@ mod tests {
                     )
                     .unwrap(),
                     "iceberg/theta-stat/fixed/v1",
-                ),
-                (
-                    FunctionValueType::try_with_logical_type(
-                        DataType::Binary,
-                        nullable,
-                        ValueLogicalType::Hll,
-                    )
-                    .unwrap(),
-                    "iceberg/theta-stat/binary/v1",
-                ),
-                (
-                    FunctionValueType::try_with_logical_type(
-                        DataType::Binary,
-                        nullable,
-                        ValueLogicalType::Bitmap,
-                    )
-                    .unwrap(),
-                    "iceberg/theta-stat/binary/v1",
                 ),
             ] {
                 let arguments = [theta_value_argument(value_type.clone())];

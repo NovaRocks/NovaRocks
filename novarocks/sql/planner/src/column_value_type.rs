@@ -219,8 +219,12 @@ mod tests {
                 SqlType::Variant,
                 ValueLogicalType::Variant,
             ),
-            (DataType::Binary, SqlType::Hll, ValueLogicalType::Hll),
-            (DataType::Binary, SqlType::Bitmap, ValueLogicalType::Bitmap),
+            (DataType::Binary, SqlType::Object, ValueLogicalType::Object),
+            (
+                DataType::Binary,
+                SqlType::Percentile,
+                ValueLogicalType::Percentile,
+            ),
             (
                 DataType::FixedSizeBinary(16),
                 SqlType::LargeInt,
@@ -247,8 +251,8 @@ mod tests {
             (DataType::Utf8, ValueLogicalType::Physical),
             (DataType::LargeBinary, ValueLogicalType::Json),
             (DataType::LargeBinary, ValueLogicalType::Variant),
-            (DataType::Binary, ValueLogicalType::Hll),
-            (DataType::Binary, ValueLogicalType::Bitmap),
+            (DataType::Binary, ValueLogicalType::Object),
+            (DataType::Binary, ValueLogicalType::Percentile),
             (DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt),
             (DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
         ] {

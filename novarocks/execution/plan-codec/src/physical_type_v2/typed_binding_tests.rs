@@ -62,7 +62,7 @@ fn fixture() -> FunctionValueType {
     let map = value(
         ValueKind::Map {
             key: value(ValueKind::String, false),
-            value: value(ValueKind::Nominal(ValueLogicalType::Hll), true),
+            value: value(ValueKind::Nominal(ValueLogicalType::Object), true),
         },
         false,
     );

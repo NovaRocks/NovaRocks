@@ -123,12 +123,7 @@ fn legacy_text_carriers_cannot_author_json_during_merge() {
 
 #[test]
 fn all_opaque_identities_survive_same_domain_rebuild() {
-    for domain in [
-        LogicalType::Hll,
-        LogicalType::Bitmap,
-        LogicalType::Object,
-        LogicalType::Percentile,
-    ] {
+    for domain in [LogicalType::Object, LogicalType::Percentile] {
         for storage in [DataType::Binary, DataType::LargeBinary] {
             let left = list(logical("item", storage.clone(), false, domain));
             let right = list(logical("item", storage.clone(), true, domain));
@@ -150,7 +145,7 @@ fn physical_null_is_neutral_in_either_operand_order() {
     ));
     for (storage, domain) in [
         (DataType::LargeBinary, LogicalType::Json),
-        (DataType::Binary, LogicalType::Bitmap),
+        (DataType::Binary, LogicalType::Percentile),
     ] {
         let value = list(logical("item", storage.clone(), false, domain));
         for merged in [wider_type(&null, &value), wider_type(&value, &null)] {
@@ -175,10 +170,20 @@ fn json_and_plain_binary_do_not_erase_a_json_domain() {
         assert!(item(&merged).is_nullable());
         assert_eq!(item(&merged).metadata()[NR_LOGICAL_TYPE_KEY], "invalid");
     }
-    let hll = list(logical("item", DataType::Binary, false, LogicalType::Hll));
-    let bitmap = list(logical("item", DataType::Binary, true, LogicalType::Bitmap));
-    assert_domain(item(&wider_type(&hll, &bitmap)), None);
-    assert_domain(item(&wider_type(&bitmap, &hll)), None);
+    let object = list(logical(
+        "item",
+        DataType::Binary,
+        false,
+        LogicalType::Object,
+    ));
+    let percentile = list(logical(
+        "item",
+        DataType::Binary,
+        true,
+        LogicalType::Percentile,
+    ));
+    assert_domain(item(&wider_type(&object, &percentile)), None);
+    assert_domain(item(&wider_type(&percentile, &object)), None);
 }
 
 #[test]
@@ -191,13 +196,23 @@ fn struct_name_alignment_preserves_reordered_domains_and_left_order() {
                 false,
                 LogicalType::Json,
             )),
-            Arc::new(logical("sketch", DataType::Binary, false, LogicalType::Hll)),
+            Arc::new(logical(
+                "sketch",
+                DataType::Binary,
+                false,
+                LogicalType::Object,
+            )),
         ]
         .into(),
     );
     let right = DataType::Struct(
         vec![
-            Arc::new(logical("sketch", DataType::Binary, true, LogicalType::Hll)),
+            Arc::new(logical(
+                "sketch",
+                DataType::Binary,
+                true,
+                LogicalType::Object,
+            )),
             Arc::new(Field::new("document", DataType::Null, true)),
         ]
         .into(),
@@ -207,11 +222,11 @@ fn struct_name_alignment_preserves_reordered_domains_and_left_order() {
     assert_eq!(actual[0].name(), "document");
     assert_eq!(actual[1].name(), "sketch");
     assert_domain(&actual[0], Some(LogicalType::Json));
-    assert_domain(&actual[1], Some(LogicalType::Hll));
+    assert_domain(&actual[1], Some(LogicalType::Object));
     assert!(actual.iter().all(|field| field.is_nullable()));
     let reversed = wider_type(&right, &left);
     assert_eq!(fields(&reversed)[0].name(), "sketch");
-    assert_domain(&fields(&reversed)[0], Some(LogicalType::Hll));
+    assert_domain(&fields(&reversed)[0], Some(LogicalType::Object));
     assert_domain(&fields(&reversed)[1], Some(LogicalType::Json));
 }
 
@@ -284,13 +299,13 @@ fn map_key_and_value_merge_domains_independently_without_changing_flags() {
 fn map_conflicting_value_does_not_clear_the_unrelated_key_domain() {
     let left = map(
         logical("key", DataType::LargeBinary, false, LogicalType::Json),
-        logical("value", DataType::Binary, false, LogicalType::Hll),
+        logical("value", DataType::Binary, false, LogicalType::Object),
         false,
         false,
     );
     let right = map(
         logical("key", DataType::LargeBinary, true, LogicalType::Json),
-        logical("value", DataType::Binary, true, LogicalType::Bitmap),
+        logical("value", DataType::Binary, true, LogicalType::Percentile),
         false,
         true,
     );

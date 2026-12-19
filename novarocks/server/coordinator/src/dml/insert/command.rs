@@ -292,6 +292,7 @@ fn validate_literal_set_operations(body: &ast::SetExpr) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    mod source;
     use super::*;
 
     fn convert(sql: &str) -> Result<InsertCommand, String> {
@@ -325,26 +326,6 @@ mod tests {
             ast::ValuesRowCells::new(&values.rows[1]).get(0).unwrap(),
             ast::Expr::Cast(_)
         ));
-    }
-
-    #[test]
-    fn retains_source_filters_limits_and_union_branches() {
-        for sql in [
-            "INSERT INTO t SELECT 40 + 2 WHERE false",
-            "INSERT INTO t SELECT DISTINCT 1 LIMIT 0",
-            "INSERT INTO t SELECT 1 UNION ALL SELECT 2",
-            "INSERT INTO t SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3",
-            "INSERT INTO t SELECT 1 UNION ALL (SELECT 2 UNION ALL SELECT 3)",
-            "INSERT INTO t SELECT id FROM src ORDER BY id LIMIT 3",
-            "INSERT INTO t VALUES (to_bitmap(11), hll_hash(5))",
-        ] {
-            let ast::TrinoStatement::Insert(insert) =
-                novarocks_sql_parser::parser::parse_statement(sql).unwrap()
-            else {
-                panic!("INSERT");
-            };
-            assert_eq!(*convert(sql).unwrap().source, *insert.query.as_ref());
-        }
     }
 
     #[test]

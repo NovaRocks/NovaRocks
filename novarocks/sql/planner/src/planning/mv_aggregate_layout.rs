@@ -517,8 +517,6 @@ mod tests {
                 ValueLogicalType::Variant,
                 SqlType::Variant,
             ),
-            (DataType::Binary, ValueLogicalType::Hll, SqlType::Hll),
-            (DataType::Binary, ValueLogicalType::Bitmap, SqlType::Bitmap),
             (
                 DataType::FixedSizeBinary(16),
                 ValueLogicalType::LargeInt,

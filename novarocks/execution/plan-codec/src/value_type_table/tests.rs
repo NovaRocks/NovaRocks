@@ -323,8 +323,6 @@ fn all_existing_scalar_parameters_and_nominal_domains_round_trip() {
         [
             ValueLogicalType::Json,
             ValueLogicalType::Variant,
-            ValueLogicalType::Hll,
-            ValueLogicalType::Bitmap,
             ValueLogicalType::Object,
             ValueLogicalType::Percentile,
             ValueLogicalType::LargeInt,

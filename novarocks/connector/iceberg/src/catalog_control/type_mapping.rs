@@ -239,7 +239,6 @@ fn iceberg_type_with_output(
             }
             primitive(PrimitiveType::Binary)
         }
-        ConnectorDataType::Bitmap | ConnectorDataType::Hll => primitive(PrimitiveType::Binary),
         ConnectorDataType::Date => primitive(PrimitiveType::Date),
         ConnectorDataType::DateTime => primitive(PrimitiveType::Timestamp),
         ConnectorDataType::DateTimeNs => primitive(PrimitiveType::TimestampNs),

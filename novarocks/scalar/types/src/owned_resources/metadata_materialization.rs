@@ -603,7 +603,7 @@ mod value_field_author_tests {
 
     #[test]
     fn legacy_value_field_receipt_matches_the_actual_source_author() {
-        for domain in [ValueLogicalType::Json, ValueLogicalType::Hll] {
+        for domain in [ValueLogicalType::Json, ValueLogicalType::Object] {
             let carrier = if domain == ValueLogicalType::Json {
                 DataType::LargeBinary
             } else {

@@ -1249,7 +1249,7 @@ fn root_ipc_source_annotations_cannot_change_frozen_nested_domains() {
             if kind == 3 {
                 None
             } else {
-                Some(LogicalType::Bitmap.metadata_value())
+                Some(LogicalType::Percentile.metadata_value())
             },
         );
         use novarocks_scalar_types::{
@@ -1261,7 +1261,7 @@ fn root_ipc_source_annotations_cannot_change_frozen_nested_domains() {
             if kind == 3 {
                 ValueKind::Binary
             } else {
-                ValueKind::Nominal(ValueLogicalType::Bitmap)
+                ValueKind::Nominal(ValueLogicalType::Percentile)
             },
             true,
             storage.clone(),
@@ -1291,7 +1291,12 @@ fn root_ipc_source_annotations_cannot_change_frozen_nested_domains() {
             ChunkSlotSchema::try_new_typed(SlotId::new(74), field, binding, None, storage.clone())
                 .unwrap();
         let expected = Arc::new(ChunkSchema::try_new_typed(vec![slot], storage).unwrap());
-        for marker in [Some("hll"), Some("unknown-domain"), None, Some("bitmap")] {
+        for marker in [
+            Some("object"),
+            Some("unknown-domain"),
+            None,
+            Some("percentile"),
+        ] {
             let source = nested(kind, marker);
             let batch = RecordBatch::try_new(
                 Arc::new(Schema::new(vec![source.clone()])),

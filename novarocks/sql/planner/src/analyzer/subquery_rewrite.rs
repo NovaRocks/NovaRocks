@@ -3119,13 +3119,8 @@ impl<'a> AnalyzerContext<'a> {
                     ctx.analyze_select_with_outer_scope(s, outer_scope)?;
                 let mut body = QueryBody::Select(sel);
 
-                let mut order_by = ctx.analyze_order_by(
-                    modifiers.order_by.as_ref(),
-                    select,
-                    query.span,
-                    &cols,
-                    &body,
-                )?;
+                let mut order_by =
+                    ctx.analyze_order_by(modifiers.order_by.as_ref(), select, &cols, &body)?;
                 if let QueryBody::Select(select) = &mut body {
                     ctx.rewrite_order_aggregate_subqueries(select, &mut order_by)?;
                     ctx.validate_grouping_calls(&select.group_by)?;
@@ -3147,13 +3142,8 @@ impl<'a> AnalyzerContext<'a> {
             }
             _ => {
                 let (body, cols) = ctx.analyze_set_expr(body)?;
-                let order_by = ctx.analyze_order_by(
-                    modifiers.order_by.as_ref(),
-                    select,
-                    query.span,
-                    &cols,
-                    &body,
-                )?;
+                let order_by =
+                    ctx.analyze_order_by(modifiers.order_by.as_ref(), select, &cols, &body)?;
                 let limit = super::helpers::extract_limit(modifiers, ctx.prepared_parameters)?;
                 let offset = super::helpers::extract_offset(modifiers, ctx.prepared_parameters)?;
 

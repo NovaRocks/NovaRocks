@@ -290,9 +290,7 @@ fn constrain_literal(mut expr: ast::Expr, target: &FunctionValueType) -> Result<
                 target.value_type().kind(),
                 novarocks_scalar_types::ValueKind::Binary
                     | novarocks_scalar_types::ValueKind::Nominal(
-                        novarocks_scalar_types::ValueLogicalType::Bitmap
-                            | novarocks_scalar_types::ValueLogicalType::Hll
-                            | novarocks_scalar_types::ValueLogicalType::Object
+                        novarocks_scalar_types::ValueLogicalType::Object
                             | novarocks_scalar_types::ValueLogicalType::Percentile
                     ),
             ) && matches!(target.data_type(), DataType::Binary | DataType::LargeBinary)

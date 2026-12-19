@@ -78,8 +78,6 @@ fn logical_bucket(logical: ValueLogicalType) -> u8 {
         ValueLogicalType::Physical => 0,
         ValueLogicalType::Json => 1,
         ValueLogicalType::Variant => 2,
-        ValueLogicalType::Hll => 3,
-        ValueLogicalType::Bitmap => 4,
         ValueLogicalType::Object => 5,
         ValueLogicalType::Percentile => 6,
         ValueLogicalType::LargeInt => 7,

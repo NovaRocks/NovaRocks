@@ -184,10 +184,7 @@ fn integer_decimal_precision(data_type: &DataType) -> u8 {
 fn logical_storage_matches(logical: crate::ValueLogicalType, storage: &DataType) -> bool {
     match logical {
         crate::ValueLogicalType::Json => matches!(storage, DataType::LargeBinary),
-        crate::ValueLogicalType::Hll
-        | crate::ValueLogicalType::Bitmap
-        | crate::ValueLogicalType::Object
-        | crate::ValueLogicalType::Percentile => {
+        crate::ValueLogicalType::Object | crate::ValueLogicalType::Percentile => {
             matches!(storage, DataType::Binary | DataType::LargeBinary)
         }
         _ => false,

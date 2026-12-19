@@ -64,7 +64,6 @@ pub mod array_projection;
 pub mod authoring;
 mod binding;
 pub mod binding_control;
-pub mod bitmap_value;
 mod map_key_order;
 mod ordered_regexp;
 mod overload_selection;

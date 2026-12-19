@@ -625,7 +625,7 @@ impl SqlFunctionCatalog for LateSelectionCatalog {
                     novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                         state.intermediate_type.data_type().clone(),
                         state.intermediate_type.nullable(),
-                        novarocks_scalar_types::ValueLogicalType::Bitmap,
+                        novarocks_scalar_types::ValueLogicalType::Percentile,
                     )
                     .unwrap()
             }

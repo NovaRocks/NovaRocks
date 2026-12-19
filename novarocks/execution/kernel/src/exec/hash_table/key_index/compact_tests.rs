@@ -1185,9 +1185,9 @@ fn class_chunk_retirement_and_last_escaped_buffer_keep_separate_old_and_new_crea
     assert_eq!(new_drops.load(Ordering::SeqCst), 1);
 }
 
-// HLL states are created by the original sketch implementation. K treats their
-// serialized bytes as nominal opaque values; it does not parse or recode them.
-fn nominal_hll_values() -> (Vec<u8>, Vec<u8>) {
+// Use two real serialized sketches as opaque Object payloads. The key index
+// must preserve the original bytes without parsing them.
+fn serialized_sketches() -> (Vec<u8>, Vec<u8>) {
     use novarocks_functions::datasketches_hll::{HllAccumulator, HllTargetType};
     let mut sketch = HllAccumulator::new_unreserved(12, HllTargetType::Hll8).unwrap();
     sketch.update_hash_unreserved(17).unwrap();
@@ -1207,14 +1207,14 @@ fn nominal_byte_fixture(
         ValueLogicalType::Json,
     )
     .unwrap();
-    let hll = FunctionValueType::try_with_logical_type(
+    let objects = FunctionValueType::try_with_logical_type(
         if dictionary {
             DataType::LargeBinary
         } else {
             DataType::Binary
         },
         true,
-        ValueLogicalType::Hll,
+        ValueLogicalType::Object,
     )
     .unwrap();
     if dictionary {
@@ -1244,7 +1244,7 @@ fn nominal_byte_fixture(
             ],
             vec![
                 json,
-                hll,
+                objects,
                 FunctionValueType::new(DataType::Utf8View, true),
                 FunctionValueType::new(DataType::BinaryView, true),
             ],
@@ -1264,7 +1264,7 @@ fn nominal_byte_fixture(
             ],
             vec![
                 json,
-                hll,
+                objects,
                 FunctionValueType::new(DataType::Utf8, true),
                 FunctionValueType::new(DataType::Binary, true),
             ],
@@ -1279,7 +1279,7 @@ fn assert_nominal_byte_export(exported: &ExportedKeys, first: &[u8], second: &[u
         Some(documents.value(0)),
         Some(documents.value(0)),
     ];
-    let mut hll = vec![Some(second), Some(first), Some(first)];
+    let mut objects = vec![Some(second), Some(first), Some(first)];
     let mut physical_text = vec![Some("beta"), Some("alpha"), Some("alpha")];
     let mut physical_bytes = vec![
         Some(b"B".as_slice()),
@@ -1288,7 +1288,7 @@ fn assert_nominal_byte_export(exported: &ExportedKeys, first: &[u8], second: &[u
     ];
     if null {
         json.push(None);
-        hll.push(None);
+        objects.push(None);
         physical_text.push(None);
         physical_bytes.push(None);
     }
@@ -1301,7 +1301,7 @@ fn assert_nominal_byte_export(exported: &ExportedKeys, first: &[u8], second: &[u
             .collect::<Vec<_>>(),
         json
     );
-    let actual_hll = match exported.arrays()[1].data_type() {
+    let actual_objects = match exported.arrays()[1].data_type() {
         DataType::Binary => exported.arrays()[1]
             .as_any()
             .downcast_ref::<BinaryArray>()
@@ -1314,9 +1314,9 @@ fn assert_nominal_byte_export(exported: &ExportedKeys, first: &[u8], second: &[u
             .unwrap()
             .iter()
             .collect::<Vec<_>>(),
-        other => panic!("nominal HLL output must retain its signed byte layout: {other:?}"),
+        other => panic!("opaque output must retain its signed byte layout: {other:?}"),
     };
-    assert_eq!(actual_hll, hll);
+    assert_eq!(actual_objects, objects);
     assert_eq!(
         exported.arrays()[2]
             .as_any()
@@ -1340,7 +1340,7 @@ fn assert_nominal_byte_export(exported: &ExportedKeys, first: &[u8], second: &[u
 fn nominal_raw_bytes_preserve_legal_domains_cross_carriers_dictionaries_and_both_null_policies() {
     for null_policy in [NullPolicy::Equal, NullPolicy::Unmatchable] {
         let (owner, tracker) = owner_with_tracker();
-        let (first, second) = nominal_hll_values();
+        let (first, second) = serialized_sketches();
         let (arrays, types, rows) = nominal_byte_fixture(false, &first, &second);
         let spec = KeySpec::new(&types, &[null_policy; 4], owner.as_ref(), &|| Ok(())).unwrap();
         let mut index = KeyIndex::new(
@@ -1444,7 +1444,7 @@ fn nominal_raw_bytes_preserve_legal_domains_cross_carriers_dictionaries_and_both
                         DataType::Binary
                     },
                     true,
-                    novarocks_scalar_types::ValueLogicalType::Hll,
+                    novarocks_scalar_types::ValueLogicalType::Object,
                 )
                 .unwrap();
                 let exported = index
@@ -1481,7 +1481,7 @@ fn nominal_raw_bytes_follow_the_real_bulk_hash_graph_without_reframing() {
     use std::num::NonZeroUsize;
     for null_policy in [NullPolicy::Equal, NullPolicy::Unmatchable] {
         let (owner, tracker) = owner_with_tracker();
-        let (first, second) = nominal_hll_values();
+        let (first, second) = serialized_sketches();
         let (_, types, _) = nominal_byte_fixture(false, &first, &second);
         let spec = KeySpec::new(&types, &[null_policy; 4], owner.as_ref(), &|| Ok(())).unwrap();
         let domain = BulkDomain::new(&spec, owner.as_ref(), &CopyControl).unwrap();

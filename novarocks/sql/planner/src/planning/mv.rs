@@ -305,6 +305,7 @@ mod apply_key_facts_tests {
 
 #[cfg(test)]
 mod refresh_property_facade_tests {
+    mod domains;
     use super::*;
     use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable};
     use crate::planner::table::{
@@ -338,8 +339,6 @@ mod refresh_property_facade_tests {
                             DataType::LargeBinary,
                             Some(SqlType::Variant),
                         ),
-                        ("hll_value", DataType::Binary, Some(SqlType::Hll)),
-                        ("bitmap_value", DataType::Binary, Some(SqlType::Bitmap)),
                         (
                             "large_value",
                             DataType::FixedSizeBinary(16),
@@ -476,110 +475,6 @@ mod refresh_property_facade_tests {
         assert_eq!(input.analysis_facts().output_columns[1].name, "Total");
     }
 
-    struct PersistenceDomainCatalog(ColumnDef);
-
-    impl PlannerTableProvider for PersistenceDomainCatalog {
-        fn resolve_table_for_analysis(
-            &self,
-            catalog: Option<&str>,
-            database: &str,
-            table: &str,
-        ) -> Result<ResolvedAnalyzerTable, String> {
-            let planner = TableDef {
-                name: table.to_string(),
-                columns: vec![self.0.clone()],
-                iceberg_row_lineage_metadata_columns: Vec::new(),
-                source: ScanSource::Sql(SqlScanSource::new(
-                    crate::compiler::mv_rewrite::test_target_binding(),
-                    SqlTableIdentity {
-                        catalog: catalog.unwrap_or("ice").to_string(),
-                        namespace: database.to_string(),
-                        table: table.to_string(),
-                    },
-                    SqlScanKind::Data {
-                        version: SqlTableVersionSelector::Current,
-                    },
-                )),
-            };
-            Ok(ResolvedAnalyzerTable::from_planner(
-                catalog, database, planner,
-            ))
-        }
-    }
-
-    #[test]
-    fn m07_mv_persistence_checks_complete_declared_domain_and_actual_nested_markers() {
-        use arrow::datatypes::Field;
-        use novarocks_catalog_types::schema::SqlType;
-        use novarocks_scalar_types::arrow_logical_type::{LogicalType, field_with_logical_type};
-        use std::sync::Arc;
-
-        let list = |field| DataType::List(Arc::new(field));
-        let cases = [
-            (DataType::Binary, Some(SqlType::Object)),
-            (
-                list(Field::new("item", DataType::Binary, true)),
-                Some(SqlType::Array(Box::new(SqlType::Percentile))),
-            ),
-            (
-                list(field_with_logical_type(
-                    Field::new("item", DataType::Binary, true),
-                    LogicalType::Object,
-                )),
-                Some(SqlType::Array(Box::new(SqlType::Object))),
-            ),
-            (
-                DataType::Struct(
-                    vec![Arc::new(field_with_logical_type(
-                        Field::new("state", DataType::Binary, true),
-                        LogicalType::Percentile,
-                    ))]
-                    .into(),
-                ),
-                Some(SqlType::Struct(vec![("state".into(), SqlType::Percentile)])),
-            ),
-        ];
-        let query = parse_query("SELECT state AS renamed FROM source");
-        for (data_type, logical_type) in cases {
-            let catalog = PersistenceDomainCatalog(ColumnDef {
-                name: "state".into(),
-                data_type,
-                nullable: true,
-                write_default: None,
-                logical_type,
-            });
-            let (resolved, _, factory) =
-                crate::analyzer::analyze(sql_catalog![Identity], &query, &catalog, "sales")
-                    .expect("source declaration must analyze");
-            assert_eq!(
-                validate_persistable_output(&resolved, &factory),
-                Err(
-                    "Object and Percentile result domains are unsupported for persisted schemas"
-                        .into()
-                )
-            );
-        }
-        for logical_type in [
-            None,
-            Some(SqlType::Binary),
-            Some(SqlType::Bitmap),
-            Some(SqlType::Hll),
-        ] {
-            let catalog = PersistenceDomainCatalog(ColumnDef {
-                name: "state".into(),
-                data_type: DataType::Binary,
-                nullable: true,
-                write_default: None,
-                logical_type,
-            });
-            let (resolved, _, factory) =
-                crate::analyzer::analyze(sql_catalog![Identity], &query, &catalog, "sales")
-                    .unwrap();
-            validate_persistable_output(&resolved, &factory)
-                .expect("existing domains retain their existing persistence policy");
-        }
-    }
-
     fn observed_schema() -> SqlMvObservedSchemaFacts {
         SqlMvObservedSchemaFacts::new(vec![
             SqlMvObservedFieldFacts::new(10, "id".to_string(), "long".to_string(), true),
@@ -679,32 +574,6 @@ mod refresh_property_facade_tests {
             })
         );
         assert_eq!(facts.join, Some(SqlImvJoinFacts { join_key_count: 1 }));
-    }
-
-    #[test]
-    fn mv_output_facade_preserves_actual_catalog_root_domains() {
-        use novarocks_scalar_types::ValueLogicalType;
-        let facts = analyzed_refresh_input("SELECT doc, variant_value, hll_value, bitmap_value, large_value, fixed_value FROM logical_domains").analysis_facts();
-        let expected = [
-            ValueLogicalType::Json,
-            ValueLogicalType::Variant,
-            ValueLogicalType::Hll,
-            ValueLogicalType::Bitmap,
-            ValueLogicalType::LargeInt,
-            ValueLogicalType::Physical,
-        ];
-        for (column, logical_type) in facts.output_columns.iter().zip(expected) {
-            assert_eq!(column.value_type.logical_type(), logical_type);
-            assert!(column.value_type.nullable());
-        }
-        assert_eq!(
-            facts.output_columns[4].value_type.data_type(),
-            facts.output_columns[5].value_type.data_type()
-        );
-        assert_ne!(
-            facts.output_columns[4].value_type,
-            facts.output_columns[5].value_type
-        );
     }
 
     #[test]

@@ -116,8 +116,6 @@ pub enum ResultValueDomain {
     Plain,
     Json,
     Variant,
-    Hll,
-    Bitmap,
     Object,
     Percentile,
 }
@@ -130,7 +128,7 @@ impl ResultValueDomain {
             Self::Plain => true,
             Self::Json => matches!(data_type, D::LargeBinary),
             Self::Variant => matches!(data_type, D::LargeBinary),
-            Self::Hll | Self::Bitmap | Self::Object | Self::Percentile => {
+            Self::Object | Self::Percentile => {
                 matches!(data_type, D::Binary | D::LargeBinary)
             }
         }
@@ -143,8 +141,6 @@ impl ResultValueDomain {
             V::Physical | V::LargeInt | V::Uuid | V::Number => Self::Plain,
             V::Json => Self::Json,
             V::Variant => Self::Variant,
-            V::Hll => Self::Hll,
-            V::Bitmap => Self::Bitmap,
             V::Object => Self::Object,
             V::Percentile => Self::Percentile,
         }

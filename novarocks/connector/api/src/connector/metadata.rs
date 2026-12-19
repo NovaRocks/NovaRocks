@@ -1118,7 +1118,7 @@ mod tests {
             Field::new("payload", DataType::Binary, true).with_metadata(
                 std::collections::HashMap::from([(
                     novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.into(),
-                    "hll".into(),
+                    "object".into(),
                 )]),
             ),
         ]));
@@ -1146,7 +1146,7 @@ mod tests {
         );
         assert_eq!(
             metadata.schema().field(0).metadata()[novarocks_scalar_types::NR_LOGICAL_TYPE_KEY],
-            "hll"
+            "object"
         );
         let independent = metadata.execution_schema().binding(0).unwrap().clone();
         drop((metadata, creation, storage));

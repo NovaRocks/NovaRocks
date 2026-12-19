@@ -721,7 +721,7 @@ mod tests {
         let opaque = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
             DataType::Binary,
             true,
-            novarocks_scalar_types::ValueLogicalType::Hll,
+            novarocks_scalar_types::ValueLogicalType::Object,
         )
         .expect("complete original opaque declaration");
         let error = encode_logical_domain(RuntimeFilterLogicalDomainFacts::Membership {

@@ -124,8 +124,8 @@ fn writer_input_schema_keeps_root_logical_identities_and_plain_carriers() {
             true,
             Some(SqlType::LargeInt),
         ),
-        column("h", DataType::Binary, true, Some(SqlType::Hll)),
-        column("b", DataType::Binary, true, Some(SqlType::Bitmap)),
+        column("h", DataType::Binary, true, Some(SqlType::Object)),
+        column("b", DataType::Binary, true, Some(SqlType::Percentile)),
         column(
             "u",
             DataType::FixedSizeBinary(16),
@@ -142,8 +142,8 @@ fn writer_input_schema_keeps_root_logical_identities_and_plain_carriers() {
     assert_eq!(schema.field(0), &Field::new("id", DataType::Int64, false));
     for (ordinal, expected) in [
         (1, ValueLogicalType::LargeInt),
-        (2, ValueLogicalType::Hll),
-        (3, ValueLogicalType::Bitmap),
+        (2, ValueLogicalType::Object),
+        (3, ValueLogicalType::Percentile),
         (4, ValueLogicalType::Uuid),
         (5, ValueLogicalType::Variant),
     ] {

@@ -75,10 +75,13 @@ fn approx_distinct_hash_preserves_offset_recipes_for_view_text_and_binary() {
         }
     }
 
-    let bitmap =
-        FunctionValueType::try_with_logical_type(DataType::Binary, true, ValueLogicalType::Bitmap)
-            .unwrap();
-    assert!(HashProfile::prepare(&bitmap).is_none());
+    let percentile = FunctionValueType::try_with_logical_type(
+        DataType::Binary,
+        true,
+        ValueLogicalType::Percentile,
+    )
+    .unwrap();
+    assert!(HashProfile::prepare(&percentile).is_none());
 }
 
 fn map_rows() -> MapArray {
