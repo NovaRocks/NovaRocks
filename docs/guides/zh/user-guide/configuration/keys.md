@@ -9,12 +9,12 @@
 | 键 | 角色 | 状态 |
 |---|---|---|
 | `connector.name` | coordinator, worker | required |
-| `fs.azure.enabled` | coordinator, worker | supported |
-| `fs.cache.enabled` | coordinator, worker | supported |
-| `fs.gcs.enabled` | coordinator, worker | supported |
-| `fs.hadoop.enabled` | coordinator, worker | supported |
-| `fs.local.enabled` | coordinator, worker | supported |
-| `fs.s3.enabled` | coordinator, worker | supported |
+| [`fs.azure.enabled`](../storage/properties.md#fsazureenabled) | coordinator, worker | supported |
+| [`fs.cache.enabled`](../storage/properties.md#fscacheenabled) | coordinator, worker | supported |
+| [`fs.gcs.enabled`](../storage/properties.md#fsgcsenabled) | coordinator, worker | supported |
+| [`fs.hadoop.enabled`](../storage/properties.md#fshadoopenabled) | coordinator, worker | supported |
+| [`fs.local.enabled`](../storage/properties.md#fslocalenabled) | coordinator, worker | supported |
+| [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
 | `hive.metastore.authentication.type` | coordinator | supported |
 | `hive.metastore.uri` | coordinator | required |
 | `iceberg.add-files-procedure.enabled` | coordinator | supported |
@@ -42,12 +42,12 @@
 | `parquet.max-read-block-row-count` | coordinator | supported |
 | `parquet.max-read-block-size` | coordinator | supported |
 | `parquet.use-column-index` | worker | supported |
-| `s3.aws-access-key` | coordinator, worker | supported |
-| `s3.aws-secret-key` | coordinator, worker | supported |
-| `s3.endpoint` | coordinator, worker | supported |
-| `s3.path-style-access` | coordinator, worker | supported |
-| `s3.region` | coordinator, worker | supported |
-| `s3.security-mapping.enabled` | coordinator, worker | supported |
+| [`s3.aws-access-key`](../storage/properties.md#s3aws-access-key) | coordinator, worker | supported |
+| [`s3.aws-secret-key`](../storage/properties.md#s3aws-secret-key) | coordinator, worker | supported |
+| [`s3.endpoint`](../storage/properties.md#s3endpoint) | coordinator, worker | supported |
+| [`s3.path-style-access`](../storage/properties.md#s3path-style-access) | coordinator, worker | supported |
+| [`s3.region`](../storage/properties.md#s3region) | coordinator, worker | supported |
+| [`s3.security-mapping.enabled`](../storage/properties.md#s3security-mappingenabled) | coordinator, worker | supported |
 
 ## `config.properties`
 
@@ -225,12 +225,12 @@
 | `iceberg.rest.server-routing-headers` | coordinator | supported |
 | `iceberg.rest.view-storage-table.enabled` | coordinator, worker | supported |
 | `novarocks.publication.evidence-timeout-ms` | coordinator | supported |
-| `s3.credential-source` | coordinator, worker | supported |
-| `s3.data.scope-prefixes-file` | coordinator, worker | supported |
-| `s3.metadata.scope-prefixes-file` | coordinator, worker | supported |
-| `s3.role-name` | coordinator, worker | supported |
-| `s3.session-token` | coordinator, worker | supported |
-| `s3.storage-protocol` | coordinator, worker | supported |
+| [`s3.credential-source`](../storage/properties.md#s3credential-source) | coordinator, worker | supported |
+| [`s3.data.scope-prefixes-file`](../storage/properties.md#s3datascope-prefixes-file) | coordinator, worker | supported |
+| [`s3.metadata.scope-prefixes-file`](../storage/properties.md#s3metadatascope-prefixes-file) | coordinator, worker | supported |
+| [`s3.role-name`](../storage/properties.md#s3role-name) | coordinator, worker | supported |
+| [`s3.session-token`](../storage/properties.md#s3session-token) | coordinator, worker | supported |
+| [`s3.storage-protocol`](../storage/properties.md#s3storage-protocol) | coordinator, worker | supported |
 
 ## `novarocks/catalog/*.properties`
 
