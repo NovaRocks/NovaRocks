@@ -93,6 +93,8 @@ git worktree remove "$LAB/tree"
 - 了解[重载选择、行函数和空值](functions.md)，比较同一名字在两个函数包中的实现。
 - 沿[优化器、计划包和算子](plans.md)检查计划变化会影响哪些执行阶段。
 - 从[Iceberg 读取与提交](iceberg.md)追踪分片、字段身份和实际可见结果。
+- [补回 TABLE 查询的输出列并逐层验证](table-practice.md)。
+
 - 对照[调试步骤](debugging.md)和[测试用例](../testing/cases.md)把现场现象写成回归。
 
 ## 其他模块
