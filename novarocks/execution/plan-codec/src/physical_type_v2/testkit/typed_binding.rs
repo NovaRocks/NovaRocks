@@ -16,19 +16,12 @@
 // under the License.
 
 use super::super::*;
-use arrow::datatypes::DataType;
-use arrow::datatypes::Field;
+use arrow::datatypes::{DataType, Field};
 use novarocks_proto::physical_type_v2 as wire;
-use novarocks_scalar_types::CompileControlError;
-use novarocks_scalar_types::CompilePhase;
-use novarocks_scalar_types::FunctionValueType;
-use novarocks_scalar_types::PureCompileControl;
-use novarocks_scalar_types::ValueField;
-use novarocks_scalar_types::ValueKind;
-use novarocks_scalar_types::ValueLayout;
-use novarocks_scalar_types::ValueLogicalType;
-use novarocks_scalar_types::ValueTypeRef;
-use novarocks_scalar_types::ValueTypeStorageLifetime;
+use novarocks_scalar_types::{
+    CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueField,
+    ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
+};
 use std::sync::Arc;
 
 pub struct Control;

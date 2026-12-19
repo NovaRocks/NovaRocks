@@ -15,24 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use arrow::datatypes::DataType;
-use arrow::datatypes::TimeUnit;
-use novarocks_plan_codec::host_projection_v2::ProjectionFailure;
+use arrow::datatypes::{DataType, TimeUnit};
 use novarocks_plan_codec::physical_type_v2::testkit::receiver::*;
 use novarocks_plan_codec::physical_type_v2::*;
-use novarocks_proto::physical_package_v2 as raw;
-use novarocks_proto::physical_type_v2 as wire;
-use novarocks_proto::plan;
-use novarocks_proto::value_type as logical;
-use novarocks_scalar_types::CompileCheckpoints;
-use novarocks_scalar_types::CompileControlError;
-use novarocks_scalar_types::CompilePhase;
-use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
-use novarocks_scalar_types::ValueSchemaCreation;
-use novarocks_scalar_types::ValueTypeError;
-use novarocks_scalar_types::ValueTypeStorageLifetime;
-use std::sync::Arc;
-use std::sync::Mutex;
+use novarocks_proto::{physical_package_v2 as raw, physical_type_v2 as wire, plan};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, NR_LOGICAL_TYPE_KEY, ValueTypeError,
+};
+use std::sync::{Arc, Mutex};
 use wire::carrier_type_definition::Kind;
 
 const CAUSES: [CompileControlError; 3] = [

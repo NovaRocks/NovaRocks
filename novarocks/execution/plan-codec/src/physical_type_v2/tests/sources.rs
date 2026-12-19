@@ -17,16 +17,12 @@
 
 use super::super::*;
 use crate::physical_type_v2::testkit::sources::*;
-use arrow::datatypes::DataType;
-use arrow::datatypes::Field;
-use novarocks_scalar_types::CompileCheckpoints;
-use novarocks_scalar_types::CompileControlError;
-use novarocks_scalar_types::CompilePhase;
-use novarocks_scalar_types::FunctionValueType;
-use novarocks_scalar_types::ValueLogicalType;
+use arrow::datatypes::{DataType, Field};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, ValueLogicalType,
+};
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,

@@ -17,14 +17,11 @@
 
 use super::*;
 use crate::physical_type_v2::testkit::table::*;
-use arrow::datatypes::DataType;
-use arrow::datatypes::Field;
-use novarocks_scalar_types::CompileCheckpoints;
-use novarocks_scalar_types::CompileControlError;
-use novarocks_scalar_types::CompilePhase;
-use novarocks_scalar_types::FunctionValueType;
-use std::sync::Arc;
-use std::sync::Mutex;
+use arrow::datatypes::{DataType, Field};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType,
+};
+use std::sync::{Arc, Mutex};
 
 #[test]
 fn composing_value_clone_shares_the_actual_semantic_and_layout_holders() {

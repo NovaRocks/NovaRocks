@@ -15,8 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use arrow::datatypes::DataType;
-use arrow::datatypes::Field;
+use arrow::datatypes::{DataType, Field};
 use novarocks_plan_codec::physical_type_v2::testkit::sources::*;
 use novarocks_plan_codec::physical_type_v2::*;
 use novarocks_scalar_types::FunctionValueType;

@@ -16,13 +16,10 @@
 // under the License.
 
 use super::super::*;
-use novarocks_proto::physical_package_v2 as raw;
-use novarocks_proto::physical_type_v2 as wire;
-use novarocks_proto::plan;
-use novarocks_scalar_types::CompileCheckpoints;
-use novarocks_scalar_types::CompileControlError;
-use novarocks_scalar_types::CompilePhase;
-use novarocks_scalar_types::PureCompileControl;
+use novarocks_proto::{physical_package_v2 as raw, physical_type_v2 as wire, plan};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+};
 use std::sync::Mutex;
 use wire::carrier_type_definition::Kind;
 
@@ -114,7 +111,7 @@ pub fn data(ids: impl IntoIterator<Item = u32>) -> raw::FrozenWriterRecipe {
 // This receiving fixture tests Source shape/attribute laws, not a compiled
 // writer recipe. Its execution Int64 channel is independently authored; source
 // attributes never become the declaration for that channel.
-pub fn execution_scalar() -> wire::TypeTable {
+fn execution_scalar() -> wire::TypeTable {
     use novarocks_proto::value_type as logical;
     wire::TypeTable {
         carriers: vec![primitive(0, plan::ArrowPrimitiveType::Int64)],

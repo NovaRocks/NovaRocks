@@ -16,13 +16,9 @@
 // under the License.
 
 use super::super::*;
-use arrow::datatypes::DataType;
-use arrow::datatypes::Field;
-use novarocks_scalar_types::CompileControlError;
-use novarocks_scalar_types::CompilePhase;
-use novarocks_scalar_types::PureCompileControl;
-use std::sync::Arc;
-use std::sync::Mutex;
+use arrow::datatypes::{DataType, Field};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
+use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 pub struct Scope {

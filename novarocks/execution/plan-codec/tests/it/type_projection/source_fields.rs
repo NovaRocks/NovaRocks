@@ -15,21 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use arrow::datatypes::DataType;
-use arrow::datatypes::Field;
+use arrow::datatypes::{DataType, Field};
 use novarocks_plan_codec::host_projection_v2::ProjectionFailure;
 use novarocks_plan_codec::physical_type_v2::testkit::source_fields::*;
 use novarocks_plan_codec::physical_type_v2::*;
 use novarocks_proto::physical_type_v2 as wire;
-use novarocks_scalar_types::CompileCheckpoints;
-use novarocks_scalar_types::CompilePhase;
-use novarocks_scalar_types::ValueSchemaCreation;
-use novarocks_scalar_types::ValueTypeStorageLifetime;
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompilePhase, ValueSchemaCreation, ValueTypeStorageLifetime,
+};
 use std::alloc::Layout;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
-use wire::carrier_type_definition::Kind;
 
 #[test]
 fn sparse_zero_source_fields_preserve_attributes_without_semantic_identity() {

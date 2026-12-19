@@ -17,14 +17,11 @@
 
 use super::super::*;
 use crate::physical_type_v2::testkit::typed_binding::*;
-use arrow::datatypes::DataType;
-use arrow::datatypes::Field;
+use arrow::datatypes::{DataType, Field};
 use novarocks_proto::physical_package_v2 as package;
-use novarocks_scalar_types::CompileCheckpoints;
-use novarocks_scalar_types::CompilePhase;
-use novarocks_scalar_types::FunctionValueType;
-use novarocks_scalar_types::ValueLogicalType;
-use novarocks_scalar_types::ValueTypeStorageLifetime;
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompilePhase, FunctionValueType, ValueLogicalType, ValueTypeStorageLifetime,
+};
 use std::collections::HashMap;
 
 #[test]

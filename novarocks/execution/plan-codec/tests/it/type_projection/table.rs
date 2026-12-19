@@ -15,31 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use arrow::datatypes::DataType;
-use arrow::datatypes::Field;
-use arrow::datatypes::IntervalUnit;
-use arrow::datatypes::TimeUnit;
-use arrow::datatypes::UnionFields;
-use arrow::datatypes::UnionMode;
-use novarocks_plan_codec::host_projection_v2::ProjectionFailure;
+use arrow::datatypes::{DataType, Field, IntervalUnit, TimeUnit, UnionFields, UnionMode};
 use novarocks_plan_codec::physical_type_v2::testkit::table::*;
 use novarocks_plan_codec::physical_type_v2::*;
-use novarocks_proto::physical_type_v2 as wire;
-use novarocks_proto::plan;
-use novarocks_proto::value_type as logical;
-use novarocks_scalar_types::CompileCheckpoints;
-use novarocks_scalar_types::CompileControlError;
-use novarocks_scalar_types::CompilePhase;
-use novarocks_scalar_types::FunctionValueType;
-use novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
-use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
-use novarocks_scalar_types::ValueLogicalType;
-use novarocks_scalar_types::ValueSchemaCreation;
-use novarocks_scalar_types::ValueTypeStorageLifetime;
+use novarocks_proto::{physical_type_v2 as wire, plan, value_type as logical};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, MAX_VALUE_TYPE_DEPTH,
+    NR_LOGICAL_TYPE_KEY, ValueLogicalType,
+};
 use prost::Message;
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use wire::carrier_type_definition::Kind;
 
 fn reject(table: &wire::TypeTable) {

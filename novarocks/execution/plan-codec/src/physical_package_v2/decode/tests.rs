@@ -25,9 +25,7 @@ use crate::physical_package_v2::encode::{PackageEncodeError, encode_fragment_pac
 use crate::physical_package_v2::testkit::decode_limits;
 use crate::physical_package_v2::testkit::roundtrip::*;
 use crate::physical_type_v2::PackageTypeMaterializationScope;
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
-};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
 use prost::Message;
 use std::sync::Mutex;
 

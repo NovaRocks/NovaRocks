@@ -15,28 +15,20 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use arrow::datatypes::DataType;
-use arrow::datatypes::Field;
-use novarocks_plan_codec::host_projection_v2::AdmissionRefusal;
-use novarocks_plan_codec::host_projection_v2::ProjectionFailure;
+use arrow::datatypes::{DataType, Field};
+use novarocks_plan_codec::host_projection_v2::{AdmissionRefusal, ProjectionFailure};
 use novarocks_plan_codec::physical_type_v2::testkit::typed_binding::*;
 use novarocks_plan_codec::physical_type_v2::*;
-use novarocks_proto::physical_package_v2 as package;
-use novarocks_proto::physical_type_v2 as wire;
-use novarocks_proto::plan;
-use novarocks_proto::value_type as logical;
-use novarocks_scalar_types::CompileCheckpoints;
-use novarocks_scalar_types::CompileControlError;
-use novarocks_scalar_types::CompilePhase;
-use novarocks_scalar_types::FunctionValueType;
-use novarocks_scalar_types::ValueKind;
-use novarocks_scalar_types::ValueLogicalType;
-use novarocks_scalar_types::ValueTypeStorageHold;
-use novarocks_scalar_types::ValueTypeStorageLifetime;
+use novarocks_proto::{
+    physical_package_v2 as package, physical_type_v2 as wire, plan, value_type as logical,
+};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, ValueKind,
+    ValueLogicalType, ValueTypeStorageHold, ValueTypeStorageLifetime,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
 fn typed_semantic_complete_mixed_row_names_and_nullability_round_trip() {

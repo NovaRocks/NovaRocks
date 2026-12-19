@@ -17,11 +17,8 @@
 
 use super::super::*;
 use crate::physical_type_v2::testkit::source_fields::*;
-use arrow::datatypes::DataType;
-use arrow::datatypes::Field;
-use novarocks_scalar_types::CompileCheckpoints;
-use novarocks_scalar_types::CompilePhase;
-use prost::Message;
+use arrow::datatypes::{DataType, Field};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use std::sync::Arc;
 
 #[test]

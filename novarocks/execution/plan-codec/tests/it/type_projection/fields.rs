@@ -18,8 +18,7 @@
 use arrow::datatypes::DataType;
 use novarocks_plan_codec::physical_type_v2::testkit::fields::*;
 use novarocks_plan_codec::physical_type_v2::*;
-use novarocks_scalar_types::CompileControlError;
-use novarocks_scalar_types::FunctionValueType;
+use novarocks_scalar_types::{CompileControlError, FunctionValueType};
 
 #[test]
 fn duplicate_authored_field_ids_refuse_but_value_and_field_namespaces_remain_independent() {

@@ -16,9 +16,7 @@
 // under the License.
 
 use super::super::*;
-use novarocks_scalar_types::CompileControlError;
-use novarocks_scalar_types::CompilePhase;
-use novarocks_scalar_types::PureCompileControl;
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::Mutex;
 
 #[derive(Default)]

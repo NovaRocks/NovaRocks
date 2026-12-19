@@ -16,11 +16,8 @@
 // under the License.
 
 use super::super::*;
-use novarocks_proto::physical_type_v2 as wire;
-use novarocks_proto::value_type as logical;
-use novarocks_scalar_types::CompileControlError;
-use novarocks_scalar_types::CompilePhase;
-use novarocks_scalar_types::PureCompileControl;
+use novarocks_proto::{physical_type_v2 as wire, value_type as logical};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::Mutex;
 use wire::carrier_type_definition::Kind;
 

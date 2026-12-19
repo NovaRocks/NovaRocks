@@ -17,17 +17,12 @@
 
 use super::super::*;
 use crate::host_projection_v2::ProjectionFailure;
-use arrow::datatypes::DataType;
-use arrow::datatypes::Field;
+use arrow::datatypes::{DataType, Field};
 use novarocks_proto::physical_type_v2 as wire;
-use novarocks_scalar_types::CompileCheckpoints;
-use novarocks_scalar_types::CompileControlError;
-use novarocks_scalar_types::CompilePhase;
-use novarocks_scalar_types::FunctionValueType;
-use novarocks_scalar_types::PureCompileControl;
-use novarocks_scalar_types::ValueLogicalType;
-use novarocks_scalar_types::ValueSchemaCreation;
-use novarocks_scalar_types::ValueTypeStorageLifetime;
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
+    ValueLogicalType, ValueSchemaCreation, ValueTypeStorageLifetime,
+};
 use std::alloc::Layout;
 
 pub struct Control;
