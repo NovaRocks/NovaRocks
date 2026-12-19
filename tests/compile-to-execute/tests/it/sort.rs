@@ -182,25 +182,34 @@ fn run_name_sort(chunks: &[Chunk], construction: Arc<dyn InputConstructionFactor
     .unwrap()
 }
 
+fn assert_sorted_rows(chunks: &[Chunk], nullable_row: bool) {
+    let mut rows = Vec::new();
+    for chunk in chunks {
+        let columns = chunk.columns();
+        let names = columns[0].as_any().downcast_ref::<StringArray>().unwrap();
+        rows.extend(
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| (name, columns[1].is_null(i))),
+        );
+    }
+    assert_eq!(
+        rows,
+        [
+            (Some("state_interval"), nullable_row),
+            (Some("state_manual"), false)
+        ]
+    );
+}
+
 #[test]
 fn system_relation_list_payload_runs_through_filter_project_and_name_sort() {
     for separate_batches in [false, true] {
         for nullable_row in [false, true] {
             let program = list_program(true, separate_batches, nullable_row);
             let chunks = run_funded_program_for_test(program, execution_functions()).unwrap();
-            let names = chunks
-                .iter()
-                .flat_map(|chunk| {
-                    chunk
-                        .record_batch()
-                        .column(0)
-                        .as_any()
-                        .downcast_ref::<StringArray>()
-                        .unwrap()
-                        .iter()
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(names, [Some("state_interval"), Some("state_manual")]);
+            assert_sorted_rows(&chunks, nullable_row);
             for chunk in chunks {
                 assert_eq!(
                     chunk.record_batch().column(1).data_type(),
@@ -265,15 +274,15 @@ fn system_relation_list_project_representation_keeps_declared_binding_through_so
             owner.as_ref(),
         )
         .unwrap();
-        assert_sorted_list_output(std::slice::from_ref(&actual), &declared);
+        assert_sorted_list_output(std::slice::from_ref(&actual), &declared, false);
         // Exercise the production final author, not just the constructor probe.
         let actual = run_name_sort(&chunks, factory.clone());
-        assert_sorted_list_output(&actual, &declared);
+        assert_sorted_list_output(&actual, &declared, false);
     }
 }
 
-fn assert_sorted_list_output(chunks: &[Chunk], declared: &ChunkSchemaRef) {
-    let mut names = Vec::new();
+fn assert_sorted_list_output(chunks: &[Chunk], declared: &ChunkSchemaRef, nullable_row: bool) {
+    assert_sorted_rows(chunks, nullable_row);
     for actual in chunks {
         assert_eq!(
             actual.chunk_schema().slots()[1].typed_binding(),
@@ -283,17 +292,7 @@ fn assert_sorted_list_output(chunks: &[Chunk], declared: &ChunkSchemaRef) {
             actual.record_batch().column(1).data_type(),
             &DataType::List(Arc::new(Field::new("item", DataType::Utf8, true)))
         );
-        names.extend(
-            actual
-                .record_batch()
-                .column(0)
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .unwrap()
-                .iter(),
-        );
     }
-    assert_eq!(names, [Some("state_interval"), Some("state_manual")]);
 }
 
 #[test]
@@ -346,7 +345,7 @@ fn sort_preserves_masked_child_nulls_and_rejects_live_required_nulls() {
             );
             assert_eq!(actual.record_batch().column(1).null_count(), 1);
             let sorted = run_name_sort(std::slice::from_ref(&input), factory.clone());
-            assert_sorted_list_output(&sorted, &declared);
+            assert_sorted_list_output(&sorted, &declared, true);
             assert_eq!(
                 sorted
                     .iter()

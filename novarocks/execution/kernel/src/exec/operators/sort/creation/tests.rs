@@ -82,16 +82,7 @@ fn system_relation_list_payload_keeps_its_exact_field_through_sort_constructors(
                 actual.record_batch().column(1).data_type(),
                 output.slots()[1].data_type()
             );
-            let names = actual
-                .record_batch()
-                .column(0)
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .unwrap();
-            assert_eq!(
-                names.iter().collect::<Vec<_>>(),
-                [Some("state_interval"), Some("state_manual")]
-            );
+            assert_sorted_rows(std::slice::from_ref(&actual), nullable_row);
             let arrays = actual
                 .record_batch()
                 .column(1)
@@ -104,6 +95,27 @@ fn system_relation_list_payload_keeps_its_exact_field_through_sort_constructors(
     }
 }
 
+fn assert_sorted_rows(chunks: &[Chunk], nullable_row: bool) {
+    let mut rows = Vec::new();
+    for chunk in chunks {
+        let columns = chunk.columns();
+        let names = columns[0].as_any().downcast_ref::<StringArray>().unwrap();
+        rows.extend(
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| (name, columns[1].is_null(i))),
+        );
+    }
+    assert_eq!(
+        rows,
+        [
+            (Some("state_interval"), nullable_row),
+            (Some("state_manual"), false)
+        ]
+    );
+}
+
 #[test]
 fn system_relation_list_payload_runs_through_compiled_name_sort() {
     use crate::exec::operators::family_fixture;
@@ -111,19 +123,7 @@ fn system_relation_list_payload_runs_through_compiled_name_sort() {
         for nullable_row in [false, true] {
             let program = list_program(true, false, separate_batches, nullable_row);
             let chunks = family_fixture::run(&program);
-            let names = chunks
-                .iter()
-                .flat_map(|chunk| {
-                    chunk
-                        .record_batch()
-                        .column(0)
-                        .as_any()
-                        .downcast_ref::<StringArray>()
-                        .unwrap()
-                        .iter()
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(names, [Some("state_interval"), Some("state_manual")]);
+            assert_sorted_rows(&chunks, nullable_row);
         }
     }
 }
@@ -135,19 +135,7 @@ fn system_relation_list_payload_runs_through_filter_project_and_name_sort() {
         for nullable_row in [false, true] {
             let program = list_program(true, true, separate_batches, nullable_row);
             let chunks = family_fixture::run(&program);
-            let names = chunks
-                .iter()
-                .flat_map(|chunk| {
-                    chunk
-                        .record_batch()
-                        .column(0)
-                        .as_any()
-                        .downcast_ref::<StringArray>()
-                        .unwrap()
-                        .iter()
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(names, [Some("state_interval"), Some("state_manual")]);
+            assert_sorted_rows(&chunks, nullable_row);
             for chunk in chunks {
                 assert_eq!(
                     chunk.record_batch().column(1).data_type(),
