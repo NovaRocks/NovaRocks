@@ -39,7 +39,7 @@ SHOW CREATE TABLE table_name
 SHOW CREATE TABLE lake.demo_shop.sales;
 ```
 
-第二列含两个字段、格式、版本和位置。复制到新表前去掉旧位置并核实属性，建表语句不包含原数据。
+第二列含两个字段、格式、版本和位置。复制到新表前去掉旧位置并核实属性，建表语句不包含原数据。若表只按 `void(region)` 分区，当前输出会省略该项。需要还原布局时还要核对 [Iceberg 分区定义](../connectors/iceberg/partitioning.md#核对-void-分区)。
 
 ## 相关操作
 

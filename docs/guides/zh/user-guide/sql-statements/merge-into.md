@@ -52,7 +52,7 @@ SELECT id,amount FROM lake.demo_shop.sales ORDER BY id;
 
 MERGE 返回 2。订单 2 从 200 改为 250，新增订单 4。1 和 3 没有源记录，最终为 (1,150)、(2,250)、(3,300)、(4,400)。
 
-若再向来源表加入 (2,10)，用相同 ON 和 UPDATE 分支会让同一目标行匹配两条源记录。本例返回 `MERGE_TARGET_ROW_MULTIPLE_MATCHES`，目标仍为上述四行。不要用任意顺序挑一条记录重试。先排查键、版本和发生时间。
+若再向来源表加入 (2,10)，用相同 ON 和 UPDATE 分支会让同一目标行匹配两条源记录。本例返回 `MERGE_TARGET_ROW_MULTIPLE_MATCHES`，目标仍为上述四行。不要用任意顺序挑一条记录重试。先排查键、版本和发生时间。做这个失败对照时另查 [FE 的最终退出记录](../administration/lifecycle.md#退出码是-0还需要看什么)。
 
 ## 相关操作
 
