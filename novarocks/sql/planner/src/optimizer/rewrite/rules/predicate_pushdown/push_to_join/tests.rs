@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Trace predicates and their column bindings across the internal rewrite.
+
 // Inspect rule-local scalar identities and residual locations before further rewrites.
 
 use std::cell::RefCell;
@@ -338,3 +340,5 @@ fn throwing_decimal_filter_stays_above_join_while_try_cast_can_push() {
         assert_eq!(matches!(result, RewriteResult::Unchanged), may_raise);
     }
 }
+
+mod selected_boolean_factor;
