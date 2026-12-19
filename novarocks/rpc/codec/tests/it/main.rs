@@ -18,6 +18,7 @@
 mod apply_batch;
 mod memory_info;
 mod reply_capacity;
+mod rpc;
 mod split_capacity;
 mod task_status_stream;
 

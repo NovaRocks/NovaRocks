@@ -38,55 +38,12 @@ use tower::{Service, ServiceExt};
 
 use crate::metrics as worker_metrics;
 use crate::rpc_server::RpcIngressConfig;
+use novarocks_rpc_transport::ingress::IngressRejection;
 use novarocks_rpc_transport::rpc_lane::RpcLaneStreamBody;
 use novarocks_rpc_transport::rpc_transport_admission::RpcTransportAdmission;
 
 const LOCAL_ENTRY_CAP: Duration = Duration::from_secs(300);
 const GRPC_FRAME_HEADER_BYTES: usize = 5;
-
-fn ingress_capacity_status(detail: &'static str, reason: &'static str) -> Status {
-    let mut status = Status::new(Code::ResourceExhausted, detail);
-    status.metadata_mut().insert(
-        "x-novarocks-ingress-rejection",
-        tonic::metadata::MetadataValue::from_static(reason),
-    );
-    status
-}
-
-#[derive(Debug)]
-struct IngressFailure {
-    status: Status,
-    reason: Option<&'static str>,
-}
-
-impl IngressFailure {
-    fn capacity(detail: &'static str, reason: &'static str) -> Self {
-        Self {
-            status: Status::new(Code::ResourceExhausted, detail),
-            reason: Some(reason),
-        }
-    }
-
-    fn into_http(self) -> Response<tonic::body::BoxBody> {
-        let mut status = self.status;
-        if let Some(reason) = self.reason {
-            status.metadata_mut().insert(
-                "x-novarocks-ingress-rejection",
-                tonic::metadata::MetadataValue::from_static(reason),
-            );
-        }
-        status.into_http()
-    }
-}
-
-impl From<Status> for IngressFailure {
-    fn from(status: Status) -> Self {
-        Self {
-            status,
-            reason: None,
-        }
-    }
-}
 
 /// Listener-local diagnostic identity. It does not authorize the caller,
 /// lane, stream admission, or any NodeExecution operation.
@@ -165,23 +122,27 @@ impl Gate {
         }
     }
 
-    async fn acquire(&self, deadline: Instant) -> Result<RunningPermit, IngressFailure> {
+    async fn acquire(&self, deadline: Instant) -> Result<RunningPermit, Status> {
         if Instant::now() >= deadline {
             self.reject("waiting_deadline");
-            return Err(Status::new(Code::DeadlineExceeded, "RPC ingress deadline elapsed").into());
+            return Err(Status::new(
+                Code::DeadlineExceeded,
+                "RPC ingress deadline elapsed",
+            ));
         }
         if let Ok(permit) = Arc::clone(&self.running).try_acquire_owned() {
             if Instant::now() >= deadline {
                 self.reject("waiting_deadline");
-                return Err(
-                    Status::new(Code::DeadlineExceeded, "RPC ingress deadline elapsed").into(),
-                );
+                return Err(Status::new(
+                    Code::DeadlineExceeded,
+                    "RPC ingress deadline elapsed",
+                ));
             }
             return Ok(RunningPermit::new(permit, self.class, self.metrics));
         }
         let wait_permit = Arc::clone(&self.waiting).try_acquire_owned().map_err(|_| {
             self.reject("waiting_capacity");
-            IngressFailure::capacity("RPC ingress waiting capacity exhausted", "waiting_capacity")
+            IngressRejection::WaitingCapacity.status("RPC ingress waiting capacity exhausted")
         })?;
         let _wait = WaitingPermit::new(wait_permit, self.clone());
         let permit =
@@ -200,7 +161,10 @@ impl Gate {
                 })?;
         if Instant::now() >= deadline {
             self.reject("waiting_deadline");
-            return Err(Status::new(Code::DeadlineExceeded, "RPC ingress deadline elapsed").into());
+            return Err(Status::new(
+                Code::DeadlineExceeded,
+                "RPC ingress deadline elapsed",
+            ));
         }
         drop(_wait);
         Ok(RunningPermit::new(permit, self.class, self.metrics))
@@ -530,11 +494,9 @@ where
                     .is_some_and(|length| length > total_limit)
                 {
                     reject("body_limit");
-                    return Ok(IngressFailure::capacity(
-                        "RPC request body exceeds method limit",
-                        "body_limit",
-                    )
-                    .into_http());
+                    return Ok(IngressRejection::BodyLimit
+                        .status("RPC request body exceeds method limit")
+                        .into_http());
                 }
                 let (parts, body) = request.into_parts();
                 request = Request::from_parts(
@@ -705,10 +667,8 @@ impl HttpBody for LimitedRequestBody {
                         if self.metrics {
                             worker_metrics::rpc_ingress_rejected(self.class, "body_limit");
                         }
-                        return Poll::Ready(Some(Err(ingress_capacity_status(
-                            "RPC request body exceeds method limit",
-                            "body_limit",
-                        ))));
+                        return Poll::Ready(Some(Err(IngressRejection::BodyLimit
+                            .status("RPC request body exceeds method limit"))));
                     }
                     self.remaining -= data.len();
                     self.observed += data.len();
@@ -1144,7 +1104,7 @@ mod tests {
     async fn expired_deadline_never_takes_an_available_running_slot() {
         let gate = Gate::new(1, 0, "ordinary", false, 1024);
         assert!(
-            matches!(gate.acquire(Instant::now()).await, Err(failure) if failure.status.code() == tonic::Code::DeadlineExceeded)
+            matches!(gate.acquire(Instant::now()).await, Err(failure) if failure.code() == tonic::Code::DeadlineExceeded)
         );
         assert_eq!(gate.running.available_permits(), 1);
     }
