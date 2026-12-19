@@ -16,9 +16,9 @@
 // under the License.
 
 //! Compare the private typed host ledger with shared metadata estimates and actual last release.
+use crate::fixtures::requests::measured;
 use crate::opaque_memory::OpaqueRetainedCharge;
-use crate::source_custody_direct_tests::{Control, Host};
-use crate::source_custody_resources_tests::measured;
+use crate::testkit::custody::{Control, Host};
 use crate::*;
 use arrow_array::{types::*, *};
 use arrow_buffer::{Buffer, NullBuffer, OffsetBuffer, ScalarBuffer};
@@ -195,7 +195,7 @@ fn source_custody_resources_all_builtin_empty_carriers_and_nominal_metadata() {
 fn source_custody_resources_nonempty_offset_nested_view_union_and_validation_carriers() {
     // The actual recursive custody path, including metadata-only children and
     // empty List offsets, must fit the SAME preconstruction request packet.
-    for array in crate::source_custody_direct_tests::nested_custody_cases() {
+    for array in crate::testkit::custody::nested_custody_cases() {
         check(array.clone());
         check(array.slice(1, 1));
         check(array.slice(0, 0));

@@ -390,8 +390,7 @@ fn approx_distinct_hash_static_admission_borrows_the_wide_row_without_allocation
         .collect::<Vec<_>>();
     let row = FunctionValueType::new(DataType::Struct(fields.into()), true);
     let control = AdmissionControl::default();
-    let (result, allocations) =
-        crate::source_custody_resources_tests::measured(|| admit(&row, &control));
+    let (result, allocations) = crate::fixtures::requests::measured(|| admit(&row, &control));
     assert_eq!(result, Ok(true));
     assert_eq!(allocations, (0, 0, 0, 0));
     assert_eq!(control.units.load(Relaxed), 514);

@@ -393,8 +393,8 @@ mod tests;
 #[cfg(test)]
 mod request_layout_tests {
     use super::*;
+    use crate::fixtures::requests::measured;
     use crate::opaque_memory::{OpaqueAllocationHost, OpaqueRetainedCharge};
-    use crate::source_custody_resources_tests::measured;
     use crate::{AggregateStateAllocator, KernelEvaluationControl};
 
     use std::{

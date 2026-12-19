@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn flat_concat_preflight_scratch_covers_original_allocations() {
-        use crate::source_custody_resources_tests::measured;
+        use crate::fixtures::requests::measured;
 
         let packed: ArrayRef = Arc::new(BinaryArray::from(vec![Some(&b"first"[..]), None]));
         let view: ArrayRef = Arc::new(StringViewArray::from(vec![

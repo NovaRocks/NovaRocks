@@ -18,7 +18,7 @@
 //! Inspect the private observation grant separately from typed allocator metadata.
 
 use super::*;
-use crate::source_custody_direct_tests::Host;
+use crate::testkit::custody::Host;
 
 #[test]
 fn aggregate_helper_memory_charges_only_the_three_live_diagnostic_payloads() {

@@ -18,7 +18,7 @@
 //! Observe the private diagnostic transfer before it becomes a public copy error.
 
 use super::*;
-use crate::source_custody_direct_tests::Host;
+use crate::testkit::custody::Host;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

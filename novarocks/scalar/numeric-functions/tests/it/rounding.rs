@@ -19,19 +19,23 @@ use std::{sync::Arc, time::Duration};
 
 use super::support::{
     Control, argument, arguments, bind, catalogue, check, decimal, error, prepare,
+    resolve_exact_scalar, scalar_result,
 };
 use arrow_array::{ArrayRef, Decimal128Array, Float32Array, Float64Array, Int8Array, Int32Array};
 use arrow_schema::DataType;
 use novarocks_functions::{
-    DataFailureReason, EvaluatedArgument, FunctionArgumentType, FunctionBindingError,
+    ConstantPolicy, ConstantValidation, ConstantValue, DataFailureReason, EvaluatedArgument,
+    FunctionArgument, FunctionArgumentType, FunctionBindingError,
     FunctionIntrinsicRowError::{MayRaise, NoRowError},
     FunctionKind, FunctionResultType, FunctionValueType, KernelEvaluationControl, KernelFailure,
     Selection,
     testkit::{
-        CallBinding, CallCase,
+        CallBinding, CallCase, bundle_metadata,
         scalar::ExpectedRow::{SqlNull, Value},
     },
 };
+use novarocks_numeric_functions::NumericFunctions;
+use novarocks_scalar_types::CompilePhase;
 
 #[test]
 fn public_forms_have_distinct_type_declarations() {
@@ -115,6 +119,51 @@ fn conversions_and_refusals_preserve_the_numeric_and_digits_domains() {
             FunctionBindingError::NoMatchingOverload
         );
     }
+}
+
+fn test_i32_constant(value: i32) -> ConstantValue {
+    // Use the SQL literal's validation phase and bounds for the digits argument.
+    let ty = FunctionValueType::new(DataType::Int32, false);
+    ConstantValue::from_i32(
+        Arc::new(ty.try_to_field("literal").unwrap()),
+        ty,
+        value,
+        ConstantValidation::bounded(ConstantPolicy {
+            max_rows: 1 << 20,
+            max_array_nodes: 1 << 20,
+            max_logical_elements: 1 << 24,
+            max_retained_buffer_bytes: 1 << 30,
+            max_type_depth: 64,
+            max_type_nodes: 4096,
+            max_dictionary_depth: 64,
+            max_metadata_bytes: 1 << 20,
+            max_library_validation_work: 1 << 30,
+            max_library_validation_bytes: 1 << 32,
+        }),
+        CompilePhase::Validate,
+        &Control,
+    )
+    .unwrap()
+}
+
+#[test]
+fn literal_dependent_dynamic_scalars_freeze_exact_result_shapes() {
+    let catalog = bundle_metadata(&[&NumericFunctions]);
+    let rounded = resolve_exact_scalar(
+        &catalog,
+        "round",
+        &[
+            argument(FunctionValueType::new(DataType::Decimal128(18, 6), false)),
+            FunctionArgument::Value {
+                value_type: FunctionValueType::new(DataType::Int32, false),
+                constant: Some(test_i32_constant(2)),
+            },
+        ],
+    );
+    assert_eq!(
+        scalar_result(&rounded).data_type().clone(),
+        DataType::Decimal128(19, 6)
+    );
 }
 
 #[test]

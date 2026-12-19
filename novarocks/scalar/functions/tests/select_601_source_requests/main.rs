@@ -16,6 +16,9 @@
 // under the License.
 
 //! Real public filter allocation requests, separate from the caller's policy.
+//! This binary installs its own global allocator to watch only the filter
+//! call on the current thread, independently of the library request recorder.
+
 use arrow_array::{Array, BooleanArray};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

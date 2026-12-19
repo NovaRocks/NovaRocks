@@ -3069,6 +3069,8 @@ pub use window_invocation_data::WindowInvocationScope;
 
 pub mod array_backing_geometry;
 #[cfg(test)]
+mod fixtures;
+#[cfg(test)]
 mod source_custody_direct_tests;
 mod source_custody_resources;
 #[cfg(test)]

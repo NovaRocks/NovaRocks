@@ -23,17 +23,20 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field};
+use novarocks_collection_functions::CollectionFunctions;
 use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, FunctionArgument, FunctionArgumentType,
+    FunctionBindingRequest,
     FunctionIntrinsicRowError::{MayRaise, NoRowError},
-    FunctionValueType, KernelFailure, ScalarEvaluationInstance, Selection,
+    FunctionKind, FunctionValueType, KernelFailure, ScalarEvaluationInstance, Selection,
     authoring::{
         ArgumentControl, FunctionNullBehavior,
         row::kernel_reason::ARRAY_ELEMENT_COMPARISON_INDETERMINATE,
     },
-    json_value,
+    binding_test_control, json_value,
     testkit::{
         CallBinding, CallCase, ControlEvent, CountingAllocator, EvaluationRecorder, Injection,
+        bundle_metadata,
         scalar::{
             ExpectedRow,
             ExpectedRow::{SqlNull, Value},
@@ -48,7 +51,7 @@ use novarocks_scalar_types::{
 use super::{
     catalogue, kernels,
     map::{instance, list, maps},
-    prepare,
+    nullable_argument, prepare, resolve_exact_scalar,
 };
 
 fn ty(array: &ArrayRef) -> FunctionValueType {
@@ -154,6 +157,85 @@ fn check_array_lookup(
         }
     }
 }
+
+#[test]
+fn selected_collection_shapes_preserve_recursive_equality() {
+    let catalog = bundle_metadata(&[&CollectionFunctions]);
+    let list = |ty| DataType::List(Arc::new(Field::new("item", ty, true)));
+    for name in [
+        "contains",
+        "array_position",
+        "array_remove",
+        "array_distinct",
+    ] {
+        let mut arguments = vec![nullable_argument(list(DataType::Decimal256(60, 2)))];
+        if name != "array_distinct" {
+            arguments.push(nullable_argument(DataType::Decimal256(60, 2)));
+        }
+        let bound = resolve_exact_scalar(&catalog, name, &arguments);
+        catalog
+            .validate_bound(
+                &bound,
+                FunctionBindingRequest {
+                    expected_result_type: None,
+                    arguments: &arguments,
+                    logical_argument_count: arguments.len(),
+                },
+                binding_test_control(),
+            )
+            .unwrap();
+    }
+    for name in ["contains", "array_position", "array_remove"] {
+        let item = list(DataType::FixedSizeBinary(16));
+        let arguments = [
+            nullable_argument(list(item.clone())),
+            nullable_argument(item),
+        ];
+        let bound = resolve_exact_scalar(&catalog, name, &arguments);
+        catalog
+            .validate_bound(
+                &bound,
+                FunctionBindingRequest {
+                    expected_result_type: None,
+                    arguments: &arguments,
+                    logical_argument_count: 2,
+                },
+                binding_test_control(),
+            )
+            .unwrap();
+    }
+    for (name, types) in [
+        ("flatten", vec![list(DataType::Int64)]),
+        ("repeat", vec![DataType::Int64]),
+        ("zip", vec![]),
+        ("zip", vec![DataType::Int64]),
+        ("map_entries", vec![DataType::Int64]),
+    ] {
+        let arguments = types.into_iter().map(nullable_argument).collect::<Vec<_>>();
+        assert!(
+            catalog
+                .resolve_bound_user(
+                    name,
+                    FunctionKind::Scalar,
+                    FunctionBindingRequest {
+                        expected_result_type: None,
+                        arguments: &arguments,
+                        logical_argument_count: arguments.len(),
+                    },
+                    binding_test_control(),
+                )
+                .is_err(),
+            "{name}"
+        );
+    }
+    let arguments = [
+        nullable_argument(list(DataType::Date32)),
+        nullable_argument(list(DataType::Date32)),
+    ];
+    let bound = resolve_exact_scalar(&catalog, "arrays_overlap", &arguments);
+    assert_eq!(bound.semantics.intrinsic_row_error, NoRowError);
+}
+
 #[test]
 fn scalar_broadcast_differential_for_contains_and_array_position() {
     let wide: ArrayRef = Arc::new(ListArray::from_iter_primitive::<types::Int64Type, _, _>([
