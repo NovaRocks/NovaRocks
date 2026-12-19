@@ -35,11 +35,11 @@ use crate::query_execution::completion_facts::test_support::FinalPlanCompletionD
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use novarocks_execution_types::ExchangeEdgeId;
+use novarocks_physical_plan::PlanVersionId;
 use novarocks_physical_plan::{
     ConnectorReadOccurrenceId, Distribution, FragmentId, FragmentSink, NodeId, NodeKind,
     PhysicalPlan, WriteTargetOrdinal,
 };
-use novarocks_physical_plan::{FragmentPackage, PlanVersionId};
 use novarocks_query::preparation::CompletedPlanWithAccess;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 
@@ -59,14 +59,14 @@ use crate::query_execution::fragment_scheduling::{
     FragmentSchedulingFacts, SchedulingEdgeFacts, SchedulingFragmentFacts, SchedulingScanFacts,
     SchedulingStreamKind,
 };
-use crate::query_execution::package_freeze::{CompiledPackageCarrier, extract_checked_packages};
+use crate::query_execution::package_freeze::{CompiledPackageCarrier, map_checked_packages};
 use crate::query_execution::package_writes::{WriteRecipeSession, author_frozen_writes};
 use crate::query_execution::post_compile::mint_encoding_provenance;
 use crate::query_execution::preparation::attempt_access::{
     ConnectorAttemptAccessPlan, FrozenReadCapability, attempt_access_for_completed_plan,
 };
 use crate::query_execution::static_fragment::FragmentAttachment;
-use crate::rpc::fragment_encoder::submission::freeze_completed_packages;
+use crate::rpc::fragment_encoder::submission::{finish_frozen_packages, freeze_completed_package};
 
 /// Production encoding checks the original statement scope before freezing.
 /// Pure semantic fixtures have no statement scope.
@@ -200,7 +200,7 @@ pub(crate) fn encode_completed_plan_for_test(
 /// Explicit component input for the two-core scheduling fixture only. An
 /// empty Values -> Exchange program has no SQL calls, Connector reads/writes
 /// or constant values to reconstruct. Production SQL still requires its SAME
-/// immutable source journal through extract_checked_packages.
+/// immutable source journal through map_checked_packages.
 #[cfg(test)]
 pub(crate) fn encode_empty_values_exchange_program_for_test(
     paired: CompletedPlanWithAccess<FrozenConnectorReadAccess>,
@@ -262,73 +262,20 @@ pub(crate) fn encode_empty_values_exchange_program_for_test(
     {
         return Err("empty two-core fixture requires its original zero-expression Values -> CountOnly Exchange program".into());
     }
-    let topology = completed_plan_topology(plan)?;
     let (encodings, capabilities) = split_frozen_reads(reads);
     if !encodings.is_empty() || !capabilities.is_empty() {
         return Err("empty two-core fixture retained unexpected Connector access".into());
     }
-    let mut pruning = BTreeMap::new();
-    for &id in plan.fragments().keys() {
-        let frozen_pruning = p::FrozenFragmentPruning::try_new(id, Vec::new(), control).map_err(
-            |error| match error {
-                p::FrozenPruningError::Control(cause) => {
-                    novarocks_plan_codec::PhysicalEncodeError::Control(cause)
-                }
-                other => format!("empty fixture pruning: {other:?}").into(),
-            },
-        )?;
-        pruning.insert(id, frozen_pruning);
-    }
-    let packages = p::extract_fragment_packages_input_derived(
-        plan,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &pruning,
-        carrier.plan_limits(),
-        control,
-    )
-    .map_err(|error| match error {
-        p::FragmentPackageExtractionError::Control(cause) => {
-            novarocks_plan_codec::PhysicalEncodeError::Control(cause)
-        }
-        other => format!("empty fixture package extraction: {other:?}").into(),
-    })?;
-    // These are the SAME production facts, frozen-carrier/codec and
-    // capability-binding authors. No alternate installer or runtime is built.
-    let submission = compiled_plan_submission_facts(&candidate, &topology)?;
-    let provenance = mint_encoding_provenance();
-    let scheduling = completed_plan_scheduling_facts(
-        plan, &encodings, &packages, &topology, provenance, control,
-    )?;
-    let compiled_fragments = FragmentAttachment::for_completed_plan(
-        freeze_completed_packages(
-            packages,
-            plan,
-            &submission,
-            topology.anchor,
-            carrier,
-            control,
-            EncodingAuthor::SemanticFixture,
-        )?,
-        topology.anchor,
-    )?;
-    let plan_facts = AttemptPlanFacts::from_completed(
-        scheduling,
-        completed_plan_edge_facts(plan)?,
-        completed_plan_scan_facts(plan, &encodings)?,
-        submission,
-        AttemptRuntimeFilterFacts::from_completed(plan, control)?,
-        completed_plan_write_root_facts(plan, false)?,
-    )
-    .with_detail_nodes(statement_detail::project(plan, &encodings));
-    control.checkpoint(CompilePhase::Encode, 0)?;
-    EncodedStaticPlan {
+    let frozen = encode_static_packages(
         candidate,
-        compiled_fragments,
-        topology,
-        plan_facts,
-    }
-    .bind_capabilities(capabilities)
+        &encodings,
+        carrier,
+        None,
+        control,
+        EncodingAuthor::SemanticFixture,
+    )?;
+    control.checkpoint(CompilePhase::Encode, 0)?;
+    frozen.bind_capabilities(capabilities)
 }
 
 fn encode_completed_plan_authored(
@@ -705,28 +652,39 @@ fn encode_static_packages(
         }
         (Some(_), Some(facts)) => author_frozen_writes(plan, facts.session, control)?,
     };
-    let packages = extract_checked_packages(
+    let submission = compiled_plan_submission_facts(&candidate, &topology)?;
+    let provenance = mint_encoding_provenance();
+    let mut catalogs = BTreeMap::new();
+    let artifacts = map_checked_packages(
         &candidate,
         encodings,
         &writes,
         carrier.plan_limits(),
         control,
+        |package| -> Result<_, novarocks_plan_codec::PhysicalEncodeError> {
+            let mut work = CompileCheckpoints::try_new(control, CompilePhase::Encode)?;
+            let required = catalog_requirements::required_catalogs(&package, &mut work)?;
+            work.finish()?;
+            catalogs.insert(package.fragment().id(), required);
+            freeze_completed_package(
+                &package,
+                plan,
+                &submission,
+                topology.anchor,
+                carrier,
+                control,
+                author,
+            )
+        },
     )?;
-    let submission = compiled_plan_submission_facts(&candidate, &topology)?;
-    let provenance = mint_encoding_provenance();
-    let scheduling = completed_plan_scheduling_facts(
-        plan, encodings, &packages, &topology, provenance, control,
-    )?;
+    let scheduling =
+        completed_plan_scheduling_facts(plan, encodings, catalogs, &topology, provenance, control)?;
+    let frozen = artifacts
+        .into_iter()
+        .map(|(id, artifact)| (id.get(), artifact))
+        .collect();
     let compiled_fragments = FragmentAttachment::for_completed_plan(
-        freeze_completed_packages(
-            packages,
-            plan,
-            &submission,
-            topology.anchor,
-            carrier,
-            control,
-            author,
-        )?,
+        finish_frozen_packages(&submission, frozen)?,
         topology.anchor,
     )?;
     // The attempt's scan facts come from the plan and its original freezes.
@@ -938,7 +896,7 @@ pub(crate) fn completed_plan_topology(
 fn completed_plan_scheduling_facts(
     plan: &PhysicalPlan,
     encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
-    packages: &BTreeMap<FragmentId, FragmentPackage>,
+    mut catalogs: BTreeMap<FragmentId, BTreeSet<novarocks_connector_types::CatalogHandle>>,
     topology: &CompletedPlanTopology,
     handoff_id: u64,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -947,15 +905,15 @@ fn completed_plan_scheduling_facts(
     let mut fragments = BTreeMap::new();
     for fragment in plan.fragments().values() {
         work.step()?;
-        let package = packages.get(&fragment.id()).ok_or_else(|| {
+        let required_catalogs = catalogs.remove(&fragment.id()).ok_or_else(|| {
             format!(
                 "completed plan has no checked package for fragment {}",
                 fragment.id().get()
             )
         })?;
-        let required_catalogs = catalog_requirements::required_catalogs(package, &mut work)?;
         let mut scans = Vec::new();
         for node in fragment.nodes().values() {
+            work.step()?;
             let NodeKind::Scan { occurrence, .. } = &node.kind else {
                 continue;
             };
@@ -2702,10 +2660,21 @@ mod tests {
         .unwrap_or_else(|error| panic!("wide INSERT checked package extraction: {error:#?}"));
         assert_eq!(packages.len(), candidate.plan().fragments().len());
         let topology = completed_plan_topology(candidate.plan()).unwrap();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode).unwrap();
+        let catalogs = packages
+            .iter()
+            .map(|(&id, package)| {
+                (
+                    id,
+                    catalog_requirements::required_catalogs(package, &mut work).unwrap(),
+                )
+            })
+            .collect();
+        work.finish().unwrap();
         let scheduling = completed_plan_scheduling_facts(
             candidate.plan(),
             &BTreeMap::new(),
-            &packages,
+            catalogs,
             &topology,
             1,
             &control,

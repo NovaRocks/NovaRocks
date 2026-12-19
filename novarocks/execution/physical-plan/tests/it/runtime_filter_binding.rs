@@ -225,3 +225,51 @@ fn local_cut_law_refuses_every_binding_table_but_the_plan_slice() {
         "{errors}"
     );
 }
+
+#[test]
+fn binding_index_observes_the_first_failure_and_exports_original_global_ids() {
+    use novarocks_scalar_types::{
+        CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Stop(AtomicBool);
+    impl PureCompileControl for Stop {
+        fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            if units == 0 {
+                return Ok(());
+            }
+            assert!(!self.0.swap(true, Ordering::Relaxed));
+            Err(CompileControlError::ResourceExhausted)
+        }
+    }
+    let plan = numbered_plan();
+    let stop = Stop(AtomicBool::new(false));
+    let mut interrupted = CompileCheckpoints::try_new(&stop, CompilePhase::Validate).unwrap();
+    assert!(matches!(
+        FragmentCutDerivation::try_new_observed(&plan, &mut interrupted),
+        Err(CompileControlError::ResourceExhausted)
+    ));
+    let mut work =
+        CompileCheckpoints::try_new(&testkit::package::Control, CompilePhase::Validate).unwrap();
+    let index = FragmentCutDerivation::try_new_observed(&plan, &mut work)
+        .unwrap()
+        .unwrap();
+    let expected = runtime_filter_bindings(&plan).unwrap();
+    for (&id, fragment) in plan.fragments().iter().rev() {
+        let local = index.export(id, &mut work).unwrap().unwrap();
+        assert_eq!(
+            index.runtime_filter_bindings(id),
+            expected
+                .iter()
+                .filter(|b| b.fragment == id)
+                .map(|b| b.cut())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            local.runtime_filter_bindings.as_ref(),
+            index.runtime_filter_bindings(id)
+        );
+        validate_fragment(fragment, &local).unwrap();
+    }
+    work.finish().unwrap();
+}

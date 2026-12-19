@@ -60,8 +60,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::resource::{
     MAX_ANNOTATION_BYTES, MAX_ANNOTATION_KEY_BYTES, MAX_ANNOTATION_VALUE_BYTES, MAX_ANNOTATIONS,
-    MAX_PLAN_DERIVED_CUT_BYTES, MAX_PLAN_DERIVED_CUT_ITEMS, validate_fragment_cut_resources,
-    validate_fragment_resources, validate_plan_resources,
+    validate_fragment_cut_resources, validate_fragment_resources, validate_plan_resources,
 };
 use crate::{
     AnnotationSubject, Fragment, FragmentCuts, FragmentId, NodeId, NodeKind, PhysicalPlan, ValueId,
@@ -306,18 +305,20 @@ pub(crate) fn validate_plan_with_limits_in(
     run_validation_stage!(validate_partition_identities(plan, &mut errors));
 
     if errors.is_empty() {
-        let Some(derivation) = FragmentCutDerivation::new(plan, errors.limits()) else {
+        let Some(derivation) = FragmentCutDerivation::try_new_observed(plan, work)
+            .map_err(crate::ConstantReferenceError::from)?
+        else {
             errors.push(ValidationError::new(
                 "fragments.cuts",
                 "cannot index the complete fragment cut graph",
             ));
             return Err(ValidationErrors::from_collector(errors).into());
         };
-        let mut total_cut_items = 0usize;
-        let mut total_cut_bytes = 0usize;
+        let mut total = CutTotals::default();
         for fragment in plan.fragments().values() {
-            let Some(usage) =
-                preflight_fragment_cut_resources(plan, fragment.id(), &derivation, &mut errors)
+            let Some(usage) = derivation
+                .preflight(fragment.id(), &mut errors, work)
+                .map_err(crate::ConstantReferenceError::from)?
             else {
                 errors.push(ValidationError::new(
                     format!("fragments[{}].cuts", fragment.id().get()),
@@ -325,11 +326,7 @@ pub(crate) fn validate_plan_with_limits_in(
                 ));
                 return Err(ValidationErrors::from_collector(errors).into());
             };
-            total_cut_items = total_cut_items.saturating_add(usage.items);
-            total_cut_bytes = total_cut_bytes.saturating_add(usage.bytes);
-            if total_cut_items > MAX_PLAN_DERIVED_CUT_ITEMS
-                || total_cut_bytes > MAX_PLAN_DERIVED_CUT_BYTES
-            {
+            if !total.accept(usage) {
                 errors.push(ValidationError::resource_limit(
                     "fragments.cuts.resources",
                     "aggregate derived fragment cuts exceed the plan publication budget",
@@ -338,7 +335,10 @@ pub(crate) fn validate_plan_with_limits_in(
             if !errors.is_empty() {
                 return Err(ValidationErrors::from_collector(errors).into());
             }
-            let Some(cuts) = derivation.derive_preflighted(plan, fragment.id()) else {
+            let Some(cuts) = derivation
+                .derive_preflighted(fragment.id(), work)
+                .map_err(crate::ConstantReferenceError::from)?
+            else {
                 errors.push(ValidationError::new(
                     format!("fragments[{}].cuts", fragment.id().get()),
                     "cannot derive complete fragment cuts",

@@ -18,7 +18,7 @@
 //! Coordinator-owned RPC submission mapping.
 //!
 //! A fragment's static plan is a property of the plan alone, so it is frozen
-//! once per completed plan by [`freeze_completed_packages`], before anything is placed:
+//! once per completed plan by [`freeze_completed_package`], before anything is placed:
 //! every placement of every attempt of that plan -- a recovery included -- is
 //! created from those same bytes.
 //!
@@ -48,60 +48,47 @@ use crate::query_execution::assembly;
 use super::frozen::FragmentArtifact;
 use super::instance::select_fragment_pipeline_dop;
 
-/// Freezes every fragment of one completed plan, once, as a compiled package
-/// carrier.
-///
-/// A package states its own sink: a stream sink addresses its consumer by the
-/// plan edge it feeds, so nothing is patched into it. The packages are the
-/// plan's own, keyed by the fragment each was extracted from. Submission
-/// checks their result role and stream ownership before freezing.
-pub(crate) fn freeze_completed_packages(
-    packages: BTreeMap<novarocks_physical_plan::FragmentId, FragmentPackage>,
+/// Validate the local sink against submission facts and freeze this target.
+pub(crate) fn freeze_completed_package(
+    package: &FragmentPackage,
     physical: &PhysicalPlan,
     plan: &SubmissionPlanFacts,
     root_fragment_id: FragmentId,
     carrier: &CompiledPackageCarrier,
     control: &dyn PureCompileControl,
     author: crate::query_execution::physical_encoding::EncodingAuthor<'_>,
+) -> Result<Arc<FragmentArtifact>, PhysicalEncodeError> {
+    let fragment_id = package.fragment().id().get();
+    let facts = plan
+        .fragment(fragment_id)
+        .ok_or_else(|| format!("packaged fragment {fragment_id} is absent from the plan"))?;
+    let is_root = fragment_id == root_fragment_id;
+    let has_stream_edge = plan.has_stream_edge_from(fragment_id);
+    validate_fragment_output_kind(fragment_id, is_root, has_stream_edge, facts.role())?;
+    assembly::ensure_fragment_sink_supported(fragment_id, is_root, has_stream_edge)?;
+    let artifact = match author {
+        crate::query_execution::physical_encoding::EncodingAuthor::Statement(root) => {
+            FragmentArtifact::freeze_statement_package(
+                root,
+                package,
+                physical.edges(),
+                carrier,
+                control,
+            )?
+        }
+        #[cfg(test)]
+        crate::query_execution::physical_encoding::EncodingAuthor::SemanticFixture => {
+            FragmentArtifact::freeze_package(package, physical.edges(), carrier, control)?
+        }
+    };
+    Ok(artifact)
+}
+
+/// Publish metrics only for a complete set of successfully frozen targets.
+pub(crate) fn finish_frozen_packages(
+    plan: &SubmissionPlanFacts,
+    frozen: BTreeMap<FragmentId, Arc<FragmentArtifact>>,
 ) -> Result<BTreeMap<FragmentId, Arc<FragmentArtifact>>, PhysicalEncodeError> {
-    let mut frozen = BTreeMap::new();
-    for (packaged_id, package) in &packages {
-        let fragment_id = packaged_id.get();
-        if package.fragment().id() != *packaged_id {
-            return Err(format!(
-                "package filed under fragment {fragment_id} packages fragment {}",
-                package.fragment().id().get()
-            )
-            .into());
-        }
-        let facts = plan
-            .fragment(fragment_id)
-            .ok_or_else(|| format!("packaged fragment {fragment_id} is absent from the plan"))?;
-        let is_root = fragment_id == root_fragment_id;
-        let has_stream_edge = plan.has_stream_edge_from(fragment_id);
-        validate_fragment_output_kind(fragment_id, is_root, has_stream_edge, facts.role())?;
-        assembly::ensure_fragment_sink_supported(fragment_id, is_root, has_stream_edge)?;
-        let artifact = match author {
-            crate::query_execution::physical_encoding::EncodingAuthor::Statement(root) => {
-                FragmentArtifact::freeze_statement_package(
-                    root,
-                    package,
-                    physical.edges(),
-                    carrier,
-                    control,
-                )?
-            }
-            #[cfg(test)]
-            crate::query_execution::physical_encoding::EncodingAuthor::SemanticFixture => {
-                FragmentArtifact::freeze_package(package, physical.edges(), carrier, control)?
-            }
-        };
-        if frozen.insert(fragment_id, artifact).is_some() {
-            return Err(
-                format!("completed plan packaged duplicate fragment id={fragment_id}").into(),
-            );
-        }
-    }
     let expected = plan.fragment_ids();
     let actual = frozen.keys().copied().collect::<BTreeSet<_>>();
     if actual != expected {
