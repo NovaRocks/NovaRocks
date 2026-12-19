@@ -168,3 +168,51 @@ ALTER TABLE t EXECUTE unset_extra_properties(keys => ARRAY['a', 'b'], if_exists 
 扩展属性的键和值使用字符串。一次操作中不能重复给出同一个键，设置和删除要分开提交。删除不存在的键默认报错，允许缺失时显式写 `if_exists => true`。禁止修改的键会使整条语句被拒绝。
 
 能保存扩展属性只说明元数据接受了键值。实际效果取决于相应读写路径。比如 `commit.retry.num-retries` 只在允许重新准备的提交中起作用，具体条件见[冲突与重新准备](lake-publication.md#冲突与重新准备)。判断压缩方式时还要检查新写出的文件。保留期限、垃圾回收和文件大小请分别核对[维护过程](maintenance.md)的参数和限制。
+
+## 新旧文件同读
+
+在独占的可写 REST Schema 中确认没有 sales。用有建表、改列、写入、读取和清理权限的账户操作。先保留第一行所在的数据文件，再增加优先级和评分。一个字段演示默认值，另一个演示拓宽。两者分开有实际原因，见本节末尾。
+
+```sql
+CREATE TABLE sales (id INTEGER, amount DECIMAL(9,2), detail ROW(qty INTEGER),
+    ts TIMESTAMP(6), tz TIMESTAMP(6) WITH TIME ZONE) WITH (format_version=3);
+INSERT INTO sales VALUES (1,12.30,CAST(ROW(4) AS ROW(qty INTEGER)),
+    TIMESTAMP '2024-02-29 23:15:00.123456',TIMESTAMP '2024-02-29 23:15:00.123456 +08:00');
+SHOW CREATE TABLE sales;
+ALTER TABLE sales ADD COLUMN priority INTEGER DEFAULT 7;
+ALTER TABLE sales ADD COLUMN score INTEGER;
+ALTER TABLE sales RENAME COLUMN score TO rating;
+ALTER TABLE sales ALTER COLUMN rating SET DATA TYPE BIGINT;
+ALTER TABLE sales ALTER COLUMN detail.qty SET DATA TYPE BIGINT;
+```
+
+请有元数据读取权限的管理员比较 LoadTable 的 `metadata.schemas`，按 `current-schema-id` 确认当前定义。本次 priority 的字段 ID 为 7，两个默认值均为 7。score 改名为 rating 后 ID 仍为 8，类型从 int 变为 long。detail 内的 qty 保留 ID 6。实际 ID 可不同，按各版定义逐个匹配，不能用列位置识别。
+
+```sql
+INSERT INTO sales (id, amount) VALUES (2,6.60);
+INSERT INTO sales (id, amount,rating,priority) VALUES (3,0.01,NULL,NULL);
+INSERT INTO sales (id, amount,rating,detail) VALUES (4,1.09,3000000000,CAST(ROW(4000000000) AS ROW(qty BIGINT)));
+SELECT id, amount, detail.qty, priority, rating FROM sales ORDER BY id;
+SELECT typeof(detail.qty), typeof(rating), typeof(amount), CAST(ts AS VARCHAR),CAST(tz AS VARCHAR) FROM sales WHERE id=1;
+SELECT snapshot_id FROM "sales$refs";
+```
+
+| id | amount | detail.qty | priority | rating | 读回的依据 |
+|---|---:|---:|---:|---:|---|
+| 1 | 12.30 | 4 | 7 | NULL | 旧文件没有新列，用初始默认值补 priority。嵌套整数按 BIGINT 读取 |
+| 2 | 6.60 | NULL | 7 | NULL | 新写入省略 priority，采用写入默认值 |
+| 3 | 0.01 | NULL | NULL | NULL | 显式给 NULL，不替换为默认值 |
+| 4 | 1.09 | 4000000000 | 7 | 3000000000 | 两处新值都超过 INTEGER 上限 |
+
+前三个类型结果为 bigint、bigint、decimal(9,2)。第一行的不带时区时间保留 23:15:00.123456，+08:00 对应同日 15:15:00.123456 UTC。保存最后一个查询中的 main 快照号。单独执行下列第一条，预期 `NOT_SUPPORTED`。继续只读核对。
+
+```sql
+ALTER TABLE sales ALTER COLUMN rating SET DATA TYPE INTEGER;
+SHOW CREATE TABLE sales;
+SELECT snapshot_id FROM "sales$refs";
+SELECT count(*),sum(amount),sum(rating) FROM sales;
+```
+
+rating 仍为 BIGINT，快照号不变，合计为 (4,20.00,3000000000)。核对后可执行 `DROP TABLE sales`。后续练习若同样使用 sales，请另开独占 Schema。
+
+**带默认值时的限制。** 在 V3 上把前面的 score 改为 `INTEGER DEFAULT 7`，再同样改名并拓宽，实测 FE 工作线程在序列化初始默认值时报错，客户端收到 `GENERIC_INTERNAL_ERROR`。回读仍为 INTEGER。不要在业务表试探或自动重试。已知将需要宽整数和默认值时，在新增列时直接用 BIGINT。已有表先核查定义、字段 ID 和原值，再考虑用新表显式投影并对账。
