@@ -21,6 +21,8 @@
 )]
 #![cfg(not(loom))]
 mod common;
+#[path = "common/isolated.rs"]
+mod isolated;
 use novarocks_memory::attribution::{
     AttributingAllocator, ThreadRole, ThreadRoleError, binding, freeze_thread_roles,
     readout::AttributionSnapshot,
@@ -75,6 +77,14 @@ fn sample() -> AttributionSnapshot {
 // this platform; no synthetic TLS-unavailable result is claimed here.
 #[test]
 fn registered_roles_route_unbound_and_shadowed_allocations_and_release_to_the_original_role() {
+    crate::isolated::run(
+        module_path!(),
+        "registered_roles_route_unbound_and_shadowed_allocations_and_release_to_the_original_role",
+        check_registered_roles,
+    );
+}
+
+fn check_registered_roles() {
     assert_eq!(thread_role_labels()[0], Some("unknown"));
     assert_eq!(register_thread_role(""), Err(ThreadRoleError::EmptyName));
     assert_eq!(

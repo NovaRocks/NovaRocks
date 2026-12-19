@@ -30,6 +30,9 @@
 pub mod attribution;
 pub mod error;
 pub mod ids;
+#[cfg(all(test, not(loom)))]
+#[path = "../tests/common/isolated.rs"]
+mod isolated;
 pub mod lane;
 pub mod observe;
 pub mod pressure;

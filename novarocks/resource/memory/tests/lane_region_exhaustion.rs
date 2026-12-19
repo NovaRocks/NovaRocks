@@ -24,6 +24,8 @@
 //! every observation record and drives sixteen persistent allocation threads.
 #![cfg(not(loom))]
 mod common;
+#[path = "common/isolated.rs"]
+mod isolated;
 use common::*;
 use novarocks_memory::{
     attribution::{AttributingAllocator, binding},
@@ -67,6 +69,14 @@ struct Command {
 }
 #[test]
 fn full_observation_region_isolates_queries_and_recovers_after_all_retention_kinds_exit() {
+    crate::isolated::run(
+        module_path!(),
+        "full_observation_region_isolates_queries_and_recovers_after_all_retention_kinds_exit",
+        check_observation_exhaustion,
+    );
+}
+
+fn check_observation_exhaustion() {
     let a = LocalMemoryManager::for_worker(1 << 24, 0, 1 << 23).unwrap();
     let store = global_store();
     let initial_query = store.region_snapshot(RecordRegion::Query);
