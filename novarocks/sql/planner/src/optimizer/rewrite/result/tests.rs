@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect internal rule selection, traversal or trace state during rewriting.
+//! Inspect rule identity and diagnostics on rejected rewrites.
 
 use super::*;
 use crate::optimizer::operator::{Operator, ValuesOp};

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect the alternatives emitted by the rule before costing and extraction.
+//! Check the local and global aggregate stages before cost selection.
 
 use super::*;
 use crate::analysis::{ExprKind, OutputColumn, TypedExpr};

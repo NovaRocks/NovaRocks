@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect internal rule selection, traversal or trace state during rewriting.
+//! Inspect phase and rule events recorded during a rewrite.
 
 use super::*;
 use crate::optimizer::rewrite::phase::RewritePhase;

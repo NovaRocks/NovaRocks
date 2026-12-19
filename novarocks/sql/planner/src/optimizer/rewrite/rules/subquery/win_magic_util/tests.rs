@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect correlation and apply nodes before physical planning.
+//! Compare scan identities used to match correlated window inputs.
 
 use std::collections::{HashMap, HashSet};
 

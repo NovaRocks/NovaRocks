@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect intermediate estimates computed from private column statistics.
+//! Observe the row count estimated from private key statistics.
 
 use super::*;
 use crate::analysis::JoinKind;

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Trace predicates and their column bindings across the internal rewrite.
+//! Check how the optimizer separates conjuncts while retaining disjunctions.
 
 use super::*;
 use crate::analysis::{BinOp, ExprKind, LiteralValue, TypedExpr};

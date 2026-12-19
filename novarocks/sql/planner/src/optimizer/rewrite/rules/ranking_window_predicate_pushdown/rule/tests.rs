@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exercise individual rules on optimizer trees without running the complete pipeline.
+//! Check how the ranking rule recognizes window and predicate shapes.
 
 use std::cell::RefCell;
 use std::rc::Rc;

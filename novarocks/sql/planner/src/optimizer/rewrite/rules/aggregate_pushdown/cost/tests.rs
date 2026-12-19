@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect eligible aggregates and internal plan shapes at the pushdown boundary.
+//! Compare cardinalities used to decide whether to push an aggregate down.
 
 use super::*;
 

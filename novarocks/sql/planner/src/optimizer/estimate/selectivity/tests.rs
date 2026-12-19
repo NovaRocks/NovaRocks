@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect intermediate estimates computed from private column statistics.
+//! Inspect the selectivity floor and the confidence assigned to the estimate.
 
 use super::*;
 use crate::analysis::{BinOp, ExprKind, LiteralValue, TypedExpr};

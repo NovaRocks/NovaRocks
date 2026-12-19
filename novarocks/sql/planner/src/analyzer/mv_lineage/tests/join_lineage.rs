@@ -15,7 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
+use super::super::*;
+use super::JoinLineageFixture;
 
 fn lineage_for_on(on_expr: &str) -> Result<SqlMvJoinLineageResult, AnalyzeError> {
     let sql = format!(

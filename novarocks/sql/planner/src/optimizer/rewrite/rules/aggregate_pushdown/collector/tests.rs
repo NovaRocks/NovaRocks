@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect eligible aggregates and internal plan shapes at the pushdown boundary.
+//! Check which grouping keys and calls qualify for aggregate pushdown.
 
 use std::cell::RefCell;
 use std::rc::Rc;

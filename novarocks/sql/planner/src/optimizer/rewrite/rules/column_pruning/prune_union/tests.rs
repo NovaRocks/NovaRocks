@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Check private column requirements and child projections in the pruning rule.
+//! Inspect each UNION input's projection against the required outputs.
 
 use super::*;
 use crate::column_id::ColumnId;

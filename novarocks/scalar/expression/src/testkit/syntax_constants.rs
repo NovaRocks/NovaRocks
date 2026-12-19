@@ -44,6 +44,7 @@ pub struct AdmissionControl {
     trace: Mutex<Vec<(CompilePhase, u32)>>,
     stop: Option<(usize, CompileControlError)>,
 }
+
 impl AdmissionControl {
     pub fn into_trace(self) -> Vec<(CompilePhase, u32)> {
         self.trace.into_inner().unwrap()
@@ -56,6 +57,7 @@ impl AdmissionControl {
         }
     }
 }
+
 impl PureCompileControl for AdmissionControl {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
         let mut trace = self.trace.lock().unwrap();
@@ -103,22 +105,28 @@ pub fn assert_admission_trace(
             .iter()
             .all(|(phase, _)| *phase == CompilePhase::FunctionSpecialization)
     );
-    if wide {
-        assert!(trace.iter().any(|(_, units)| *units == 256));
-    }
+    // For long spellings sample both ends and the first and last full quantum.
+    // Short cases replay every checkpoint, including the final partial quantum.
+    let positions: Vec<_> = if wide {
+        let first = trace.iter().position(|(_, units)| *units == 256).unwrap() + 1;
+        let last = trace.iter().rposition(|(_, units)| *units == 256).unwrap() + 1;
+        let mut positions = vec![1, first, last, trace.len()];
+        positions.dedup();
+        positions
+    } else {
+        (1..=trace.len()).collect()
+    };
     for cause in [
         CompileControlError::Cancelled,
         CompileControlError::DeadlineExceeded,
         CompileControlError::ResourceExhausted,
     ] {
-        let positions: Vec<_> = (1..=trace.len()).filter(|at| !wide || *at == 1 || *at == trace.len() || trace[*at-1].1 == 256 &&
-            // Exercise both the first and last real quantum without quadratic replay of the long spelling.
-            (!trace[..at-1].iter().any(|(_,units)| *units == 256) || !trace[*at..].iter().any(|(_,units)| *units == 256))).collect();
-        for at in positions {
+        for &at in &positions {
             let control = AdmissionControl::new(Some((at, cause.clone())));
-            assert!(
-                matches!(admit_syntax_constant(value,declared,caps,&control),Err(ConstantError::Control(actual)) if actual == cause)
-            );
+            assert!(matches!(
+                admit_syntax_constant(value, declared, caps, &control),
+                Err(ConstantError::Control(actual)) if actual == cause
+            ));
             assert_eq!(control.into_trace(), trace[..at]);
         }
     }

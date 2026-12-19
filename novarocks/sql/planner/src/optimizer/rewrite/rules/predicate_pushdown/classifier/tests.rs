@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Trace predicates and their column bindings across the internal rewrite.
+//! Inspect how join predicates are grouped by the columns they reference.
 
 use super::*;
 use crate::analysis::{BinOp, ExprKind, JoinKind, LiteralValue, TypedExpr};

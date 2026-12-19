@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect intermediate estimates computed from private column statistics.
+//! Check saturation and precision flags before estimates enter the cost model.
 
 use super::*;
 

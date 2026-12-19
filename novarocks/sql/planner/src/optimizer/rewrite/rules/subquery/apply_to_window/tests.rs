@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect correlation and apply nodes before physical planning.
+//! Inspect the correlated Apply patterns that qualify for a window rewrite.
 
 use std::cell::RefCell;
 use std::collections::HashSet;

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Compare required and derived physical properties on optimizer nodes.
+//! Inspect the distribution and ordering inherited by a window operator.
 
 use super::*;
 use crate::analysis::{ExprKind, OutputColumn, SortItem, TypedExpr};

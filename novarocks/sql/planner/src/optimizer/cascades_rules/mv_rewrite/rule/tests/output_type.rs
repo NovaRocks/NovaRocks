@@ -16,7 +16,15 @@
 // under the License.
 
 //! Inspect the selected rollup types before the MV alternative enters costing.
-use super::*;
+use super::super::*;
+use super::{
+    advance_factory, base_scan, col, col_ref, count_star, iceberg_table,
+    logical_plan_to_memo_for_test, selection_facts, spjg_descriptor_for_test, stats_ref_for_test,
+    sum_call, test_memo,
+};
+use crate::planner::logical::{LogicalAggregateNode, LogicalPlanKind, LogicalPlanNode};
+use crate::planner::payload::AggregateCall;
+use arrow::datatypes::DataType;
 
 fn output_type_rollup_fixture(
     count: bool,

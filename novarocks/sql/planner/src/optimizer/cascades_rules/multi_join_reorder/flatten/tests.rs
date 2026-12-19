@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect join groups and candidate order before extraction.
+//! Inspect the atoms and predicates extracted from a join tree.
 
 use super::*;
 use crate::common::{BinOp, LiteralValue, OutputColumn};

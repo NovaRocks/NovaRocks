@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Compare required and derived physical properties on optimizer nodes.
+//! Check which enforcers the optimizer requests for unmet properties.
 
 use super::*;
 use crate::column_id::ColumnId;

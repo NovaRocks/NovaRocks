@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect internal rule selection, traversal or trace state during rewriting.
+//! Observe the plan and phase transitions inside a rewrite pipeline.
 
 use crate::compiler::SqlCompileError;
 use std::sync::Arc;

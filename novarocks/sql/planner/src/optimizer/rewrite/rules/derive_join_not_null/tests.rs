@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exercise individual rules on optimizer trees without running the complete pipeline.
+//! Check which inferred constraints are visible across nested joins.
 
 use std::cell::RefCell;
 use std::rc::Rc;

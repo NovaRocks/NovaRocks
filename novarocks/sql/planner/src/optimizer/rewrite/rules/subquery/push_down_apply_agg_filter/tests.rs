@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect correlation and apply nodes before physical planning.
+//! Check correlation bindings after pushing a filter through an aggregate.
 
 use std::cell::RefCell;
 use std::collections::HashSet;

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Check private column requirements and child projections in the pruning rule.
+//! Verify that pruning preserves the entire EXCEPT key.
 
 use super::*;
 use crate::analysis::OutputColumn;

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect join groups and candidate order before extraction.
+//! Observe which reorder alternatives enter the memo for an eligible join graph.
 
 use super::*;
 use crate::analysis::{BinOp, ExprKind, OutputColumn, TypedExpr};

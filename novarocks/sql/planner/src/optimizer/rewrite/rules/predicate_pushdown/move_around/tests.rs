@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Trace predicates and their column bindings across the internal rewrite.
+//! Inspect filters inferred for the opposite input of a join.
 
 use super::*;
 use crate::analysis::{ExprKind, LiteralValue, OutputColumn, TypedExpr};

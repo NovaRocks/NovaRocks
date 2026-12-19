@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exercise individual rules on optimizer trees without running the complete pipeline.
+//! Inspect private scalar column references used by rewrite rules.
 
 use super::*;
 use crate::analysis::{ExprKind, OutputColumn, ProjectItem, TypedExpr};

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect internal rule selection, traversal or trace state during rewriting.
+//! Inspect the ordered rules registered for each rewrite stage.
 
 use super::{
     default_rewrite_phases, is_known_rewrite_rule_name, mv_rewrite_pipeline, query_rewrite_pipeline,

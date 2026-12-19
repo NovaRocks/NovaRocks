@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect correlation and apply nodes before physical planning.
+//! Check how the internal aggregate layout identifies COUNT results.
 
 use super::*;
 use crate::optimizer::operator::{AggregateOutputLayout, LogicalAggregateOp};

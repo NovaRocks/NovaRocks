@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect the alternatives emitted by the rule before costing and extraction.
+//! Inspect the rule's Sort and Limit pattern and the resulting TopN.
 
 use super::*;
 use crate::optimizer::memo::Memo;

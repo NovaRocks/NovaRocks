@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect internal rule selection, traversal or trace state during rewriting.
+//! Check the required columns recorded on individual plan nodes.
 
 use super::*;
 use crate::analysis::cte::CteId;

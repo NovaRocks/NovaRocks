@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Trace predicates and their column bindings across the internal rewrite.
+//! Inspect where explicit and inferred predicates land on a join.
 
 // Inspect rule-local scalar identities and residual locations before further rewrites.
 

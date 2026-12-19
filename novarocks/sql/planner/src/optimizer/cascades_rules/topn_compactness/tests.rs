@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect the alternatives emitted by the rule before costing and extraction.
+//! Compare nested TopN windows before merging their limits and offsets.
 
 use super::*;
 use crate::analysis::{ExprKind, LiteralValue, ProjectItem, SortItem, TypedExpr};

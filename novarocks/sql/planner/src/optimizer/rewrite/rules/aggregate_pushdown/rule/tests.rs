@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect eligible aggregates and internal plan shapes at the pushdown boundary.
+//! Check the tree shapes admitted by the aggregate pushdown rule.
 
 use super::*;
 use crate::analysis::OutputColumn;

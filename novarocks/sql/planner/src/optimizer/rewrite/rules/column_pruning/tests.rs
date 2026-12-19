@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Check private column requirements and child projections in the pruning rule.
+//! Trace required columns from the root through the pruning pass.
 
 use crate::planner::logical::*;
 use crate::planner::payload::*;

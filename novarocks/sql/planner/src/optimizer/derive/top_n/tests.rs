@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Compare required and derived physical properties on optimizer nodes.
+//! Derive input and output properties from the sort keys on a physical TopN.
 
 use super::*;
 use crate::analysis::{ExprKind, LiteralValue, SortItem, TypedExpr};

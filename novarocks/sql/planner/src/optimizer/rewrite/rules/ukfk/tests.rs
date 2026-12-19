@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exercise individual rules on optimizer trees without running the complete pipeline.
+//! Inspect key constraints and plan shapes required to eliminate a join.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

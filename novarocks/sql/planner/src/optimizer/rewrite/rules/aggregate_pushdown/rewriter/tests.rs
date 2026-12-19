@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect eligible aggregates and internal plan shapes at the pushdown boundary.
+//! Check the types of the original and rewritten aggregate stages.
 
 use super::*;
 use crate::analysis::{BinOp, ExprKind, JoinKind, OutputColumn};

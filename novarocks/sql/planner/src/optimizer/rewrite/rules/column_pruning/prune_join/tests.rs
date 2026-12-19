@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Check private column requirements and child projections in the pruning rule.
+//! Check that pruning leaves the join node unchanged.
 
 use super::*;
 use crate::analysis::JoinKind;

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Compare required and derived physical properties on optimizer nodes.
+//! Inspect distribution requirements at each physical aggregation stage.
 
 use super::*;
 use crate::analysis::{ExprKind, OutputColumn, TypedExpr};

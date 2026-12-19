@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect correlation and apply nodes before physical planning.
+//! Check which predicates remain below Apply after decorrelation.
 
 use crate::planner::payload::*;
 use std::cell::RefCell;

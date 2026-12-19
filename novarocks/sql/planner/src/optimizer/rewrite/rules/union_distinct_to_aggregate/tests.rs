@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exercise individual rules on optimizer trees without running the complete pipeline.
+//! Check the UNION ALL and grouping operators introduced for DISTINCT.
 
 use std::cell::RefCell;
 use std::collections::HashSet;

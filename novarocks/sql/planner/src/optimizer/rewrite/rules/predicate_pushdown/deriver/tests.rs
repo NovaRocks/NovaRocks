@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Trace predicates and their column bindings across the internal rewrite.
+//! Check the domain and type of constraints derived across equalities.
 
 // Inspect rule-local scalar identities and residual locations before further rewrites.
 

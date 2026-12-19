@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect join groups and candidate order before extraction.
+//! Compare candidate costs before join order selection.
 
 use super::*;
 use crate::analysis::{BinOp, ExprKind, TypedExpr};

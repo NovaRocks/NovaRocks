@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect correlation and apply nodes before physical planning.
+//! Check how hidden grouping columns survive the subquery bridge.
 
 use super::*;
 use crate::analysis::OutputColumn;

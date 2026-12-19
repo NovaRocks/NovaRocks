@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect the alternatives emitted by the rule before costing and extraction.
+//! Check how literal constraints propagate through join equivalence classes.
 
 use super::*;
 use crate::common::{BinOp, LiteralValue};

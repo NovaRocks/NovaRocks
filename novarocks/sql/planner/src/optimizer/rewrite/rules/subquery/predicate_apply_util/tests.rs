@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect correlation and apply nodes before physical planning.
+//! Inspect projections and predicates lifted from Apply inputs.
 
 use crate::planner::logical::*;
 

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect internal rule selection, traversal or trace state during rewriting.
+//! Inspect internal pattern matches against rewrite tree nodes.
 
 use std::ptr;
 

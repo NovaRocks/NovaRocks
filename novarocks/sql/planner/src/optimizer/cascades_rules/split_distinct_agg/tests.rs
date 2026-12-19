@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect the alternatives emitted by the rule before costing and extraction.
+//! Inspect the aggregate channels created when the rule splits DISTINCT calls.
 
 use super::*;
 use crate::analysis::{ExprKind, OutputColumn, TypedExpr};

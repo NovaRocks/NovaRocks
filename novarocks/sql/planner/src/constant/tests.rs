@@ -340,10 +340,10 @@ fn first_literal_run_keeps_original_control_and_source_at_every_selected_prefix(
     ] {
         for at in [1, first_quantum, last_quantum, trace.len()] {
             let control = Control::new(Some((at, cause.clone())));
-            assert!(
-                matches!(admit_syntax_constant_run(&refs,&declared,&control),
-                Err(ConstantError::Control(actual)) if actual==cause)
-            );
+            assert!(matches!(
+                admit_syntax_constant_run(&refs, &declared, &control),
+                Err(ConstantError::Control(actual)) if actual == cause
+            ));
             assert_eq!(control.into_trace(), trace[..at]);
         }
     }

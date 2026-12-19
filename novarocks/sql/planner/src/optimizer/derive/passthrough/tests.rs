@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Compare required and derived physical properties on optimizer nodes.
+//! Check which physical properties pass through individual operators.
 
 use super::*;
 use crate::analysis::{ExprKind, LiteralValue, TypedExpr};

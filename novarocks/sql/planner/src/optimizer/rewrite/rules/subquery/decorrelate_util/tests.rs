@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect correlation and apply nodes before physical planning.
+//! Inspect the split between correlated and residual predicates.
 
 use arrow::datatypes::DataType;
 

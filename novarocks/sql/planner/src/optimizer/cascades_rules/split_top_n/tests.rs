@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect the alternatives emitted by the rule before costing and extraction.
+//! Check the partial and final TopN operators emitted by the split rule.
 
 use super::*;
 use crate::optimizer::memo::Memo;

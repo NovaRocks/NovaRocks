@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect the alternatives emitted by the rule before costing and extraction.
+//! Match the local sort keys against the original grouping columns.
 
 use super::*;
 use crate::column_id::ColumnId;

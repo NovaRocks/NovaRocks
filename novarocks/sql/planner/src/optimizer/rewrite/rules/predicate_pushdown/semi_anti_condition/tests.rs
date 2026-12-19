@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Trace predicates and their column bindings across the internal rewrite.
+//! Check which semi and anti join conditions can move into a child.
 
 use super::*;
 use crate::analysis::TypedExpr;

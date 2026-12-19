@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Check private column requirements and child projections in the pruning rule.
+//! Inspect which aggregate calls survive the parent column requirements.
 
 use super::*;
 use crate::analysis::OutputColumn;

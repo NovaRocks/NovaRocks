@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect internal rule selection, traversal or trace state during rewriting.
+//! Check how rewriting a child rebuilds its parent tree.
 
 use crate::compiler::SqlCompileError;
 use arrow::datatypes::DataType;

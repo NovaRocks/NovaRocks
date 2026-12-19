@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect correlation and apply nodes before physical planning.
+//! Check when the rewrite can eliminate a correlated Apply node.
 
 use crate::planner::logical::*;
 

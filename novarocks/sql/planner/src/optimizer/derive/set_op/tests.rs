@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Compare required and derived physical properties on optimizer nodes.
+//! Inspect the positional key mapping used to distribute set operation inputs.
 
 use super::*;
 use crate::analysis::OutputColumn;
