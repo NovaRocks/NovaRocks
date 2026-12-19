@@ -62,6 +62,70 @@ SELECT variant_is_null(CAST(NULL AS VARIANT));
 
 得到对象 `{"id":7,"name":"sh"}` 和数组 `[1,2]`。第二条依次为 true、文本 `null` 和 false。最后一条把 SQL NULL 传给 `variant_is_null`，结果仍为 SQL NULL。判断列本身缺失要用 `IS NULL`，检测 Variant 内的空值再用 `variant_is_null`。
 
+## 订单明细为什么是空的
+
+先区分原文为空和解析失败，再问路径是否存在。若在提取时就把所有异常补成 0，后面将无法区分空订单和数量为零的订单。
+
+```sql
+WITH orders(id,txt) AS (VALUES
+ (1,'{"items":[2,3]}'), (2,'{}'), (3,'{"items":null}'), (4,NULL),
+ (5,'{"items":[]}'), (6,'{"items":{"qty":2}}'), (7,'bad'), (8,'{"items":0}'))
+SELECT id,txt IS NULL,TRY(json_parse(txt)) IS NULL,
+       json_exists(txt,'lax $.items' UNKNOWN ON ERROR),
+       json_query(txt,'lax $.items' NULL ON EMPTY NULL ON ERROR),
+       json_value(txt,'lax $.items' RETURNING INTEGER DEFAULT 0 ON EMPTY DEFAULT 0 ON ERROR)
+FROM orders ORDER BY id;
+```
+
+id 之后前三列是 BOOLEAN，子文档是 VARCHAR，最后才是 INTEGER。表中的 NULL 表示 SQL 空值，带反引号的 `null` 是四个字符。
+
+| id | 原文为空 | 解析后为空 | 成员存在 | 子文档 | 默认补零的整数 |
+|---|---|---|---|---|---:|
+| 1 | false | false | true | `[2,3]` | 0 |
+| 2 | false | false | false | NULL | 0 |
+| 3 | false | false | true | `null` | NULL |
+| 4 | true | true | NULL | NULL | NULL |
+| 5 | false | false | true | `[]` | 0 |
+| 6 | false | false | true | `{"qty":2}` | 0 |
+| 7 | false | true | NULL | NULL | 0 |
+| 8 | false | false | true | `0` | 0 |
+
+先把 7 和原文一并留在异常清单。2 是成员缺失，3 是明确给空，5 有数组却没有元素，6 的结构不同。真正的数值 0 只有 8。即使解析成功，仍要确认生产方约定的是数组还是标量。
+
+### 从文本到路径
+
+```sql
+SELECT typeof(json_parse('{"id":1}')),json_format(json_parse('{"id":1}')),
+       json_format(CAST('{"id":1}' AS JSON));
+SELECT json_query('{"items":[2,3]}','strict $.items[*]' WITH ARRAY WRAPPER),
+       json_value('{"items":[2,3]}','strict $.items[0]' RETURNING INTEGER);
+SELECT json_query('{"items":[2,3]}','lax $.items[*]?(@ > 1)' WITH ARRAY WRAPPER);
+```
+
+`json_parse` 按文档解析，序列化回 `{"id":1}`。把同一 VARCHAR 直接 CAST 为 JSON，得到字符串，序列化后的外层带双引号，内部双引号被转义。第二句返回文本 [2,3] 和整数 2。对象用点号，数组从 0 起算。`[*]` 选多项，过滤条件跟在选取步骤后，第三句保留两项。多项需要数组包装，别用单值提取来收集列表。
+
+### 错误出在哪一步
+
+以下各句分开执行，顺序与下表相同。
+
+```sql
+SELECT json_parse('bad');
+SELECT json_value('bad','lax $.id' ERROR ON ERROR);
+SELECT json_value('{"items":[2,3]}','strict $.items[*]' RETURNING INTEGER ERROR ON ERROR);
+SELECT json_query('{"items":[2,3]}','lax $.items[?(@ > 1)]' WITH ARRAY WRAPPER);
+SELECT json_value('{"id":1}', 'lax $.id' RETURNING ARRAY(INTEGER));
+```
+
+| 诊断 | 该改哪里 |
+|---|---|
+| INVALID_FUNCTION_ARGUMENT | 普通函数解析到坏文本，先保留原文 |
+| JSON_INPUT_CONVERSION_ERROR | SQL/JSON 在处理输入时失败，尚未得到可查的文档 |
+| JSON_VALUE_RESULT_ERROR | 路径选出多个值，无法交付单个整数 |
+| SYNTAX_ERROR | `[?…]` 在路径分析时失败。先取数组元素，再按上例过滤 |
+| TYPE_MISMATCH | JSON_VALUE 的返回类型不能这样指定为数组，改查子文档 |
+
+ON EMPTY 处理没有匹配，ON ERROR 处理适用的求值错误。路径语法、类型检查不通过时，不能靠后加默认值完成查询。
+
 ## 普通函数与 Variant
 
 JSON 值和包含相同字样的 VARCHAR 是两种类型。可用 typeof 检查结果，用 json_format 查看实际引号。以下普通函数没有 SQL/JSON 路径参数。
