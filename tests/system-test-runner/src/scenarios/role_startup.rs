@@ -250,6 +250,9 @@ impl RoleRendezvous {
             );
             match self.listener.accept() {
                 Ok((mut socket, _)) => {
+                    // The accepted socket can inherit nonblocking mode. Wait
+                    // for the token and EOF under the existing read timeout.
+                    socket.set_nonblocking(false)?;
                     socket.set_read_timeout(Some(remaining))?;
                     let mut received = vec![0; self.token.len()];
                     socket.read_exact(&mut received)?;
