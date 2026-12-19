@@ -3092,6 +3092,14 @@ pub trait TestClusterOwner: Send {
     ) -> Result<Option<novarocks_dev_controls::target_binding::StatementTaskBinding>> {
         bail!("selected Task observation is unsupported by this server mode")
     }
+    fn selected_task_observation(
+        &self,
+        _index: usize,
+        _run_token: &str,
+        _kind: novarocks_dev_controls::target_binding::TaskObservationKind,
+    ) -> Result<Option<novarocks_dev_controls::target_binding::TaskObservationRecord>> {
+        bail!("Task protocol observation is unsupported by this server mode")
+    }
     fn selected_execution_observation_binding(
         &self,
         _index: usize,
@@ -5361,6 +5369,18 @@ impl TestClusterOwner for CrossProcessCluster {
             .as_ref()
             .context("Task observation has no role session")?
             .rpc_fault_task_binding(index, kind, run_token)
+    }
+    fn selected_task_observation(
+        &self,
+        index: usize,
+        run_token: &str,
+        kind: novarocks_dev_controls::target_binding::TaskObservationKind,
+    ) -> Result<Option<novarocks_dev_controls::target_binding::TaskObservationRecord>> {
+        self.ensure_be_index(index)?;
+        self.test_sessions
+            .as_ref()
+            .context("Task observation has no role session")?
+            .selected_task_observation(index, run_token, kind)
     }
     fn selected_execution_observation_binding(
         &self,

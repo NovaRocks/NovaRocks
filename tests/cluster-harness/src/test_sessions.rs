@@ -32,6 +32,12 @@ use std::time::{Duration, Instant};
 
 use novarocks_dev_controls::target_binding::{ReplayExit, StatementExecutionBinding};
 
+struct SelectedObservation<'a> {
+    binding: StatementExecutionBinding,
+    path: PathBuf,
+    grant: &'a DomainGrant,
+}
+
 /// Both records are immutable. Readers can see either file first.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct NativeFaultEvidence {
@@ -932,7 +938,7 @@ impl ClusterTestSessionPlan {
     ) -> Result<Option<novarocks_dev_controls::target_binding::StatementExecutionBinding>> {
         Ok(self
             .selected_execution_observation(index, action, token, attempt)?
-            .map(|(binding, _)| binding))
+            .map(|selection| selection.binding))
     }
 
     pub(crate) fn i4_node_execution_records(
@@ -944,7 +950,7 @@ impl ClusterTestSessionPlan {
         use novarocks_dev_controls::target_binding::NodeExecutionObservationRecord;
         use novarocks_observation_markers::ObservationAction;
 
-        let Some((_, path)) = self.selected_execution_observation(
+        let Some(SelectedObservation { path, .. }) = self.selected_execution_observation(
             index,
             ObservationAction::NodeExecutionLifecycle.as_str(),
             token,
@@ -969,18 +975,67 @@ impl ClusterTestSessionPlan {
         Ok([expired, terminated])
     }
 
+    pub(crate) fn selected_task_observation(
+        &self,
+        index: usize,
+        token: &str,
+        kind: novarocks_dev_controls::target_binding::TaskObservationKind,
+    ) -> Result<Option<novarocks_dev_controls::target_binding::TaskObservationRecord>> {
+        use novarocks_dev_controls::target_binding::TaskObservationFact;
+        let action = novarocks_observation_markers::ObservationAction::TaskProtocol.as_str();
+        let Some(SelectedObservation {
+            binding,
+            path,
+            grant,
+        }) = self.selected_execution_observation(index, action, token, None)?
+        else {
+            return Ok(None);
+        };
+        let record = match kind.read_private(&path) {
+            Ok(value) => value,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error).context("read original Task observation"),
+        };
+        let launch = &self.active[&RoleSlot::Backend(index)]
+            .runner
+            .declaration()
+            .launch_id;
+        ensure!(
+            record.binding == binding
+                && record.grant_id == grant.grant_id
+                && record.launch_id == *launch,
+            "Task observation differs from original execution, grant or launch"
+        );
+        match &record.fact {
+            TaskObservationFact::HeaderApplied { coordinator }
+            | TaskObservationFact::HeaderIdempotent { coordinator }
+            | TaskObservationFact::AbortApplied { coordinator }
+            | TaskObservationFact::StreamRecovered { coordinator, .. } => {
+                let fe = self
+                    .active
+                    .get(&RoleSlot::Coordinator)
+                    .context("Task observation lacks its coordinator")?;
+                ensure!(
+                    fe.runner.bound_process()?.as_ref() == Some(coordinator),
+                    "Task observation names another coordinator process"
+                );
+            }
+            TaskObservationFact::TerminalRetained { .. } => {}
+        }
+        ensure!(
+            Instant::now() < self.deadline,
+            "Task observation completed after original deadline"
+        );
+        Ok(Some(record))
+    }
+
     fn selected_execution_observation(
         &self,
         index: usize,
         action: &str,
         token: &str,
         attempt: Option<u64>,
-    ) -> Result<
-        Option<(
-            novarocks_dev_controls::target_binding::StatementExecutionBinding,
-            PathBuf,
-        )>,
-    > {
+    ) -> Result<Option<SelectedObservation<'_>>> {
         ensure!(
             Instant::now() < self.deadline,
             "Execution observation original deadline expired"
@@ -1059,7 +1114,11 @@ impl ClusterTestSessionPlan {
             Instant::now() < self.deadline,
             "Execution observation read completed after original deadline"
         );
-        Ok(Some((binding, path)))
+        Ok(Some(SelectedObservation {
+            binding,
+            path,
+            grant,
+        }))
     }
     fn original_rpc_selection(
         &self,

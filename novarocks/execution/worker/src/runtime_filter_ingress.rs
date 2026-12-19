@@ -178,8 +178,7 @@ impl WorkerRuntimeFilterEnvelopeIngress for CompositeRuntimeFilterEnvelopeIngres
             0 => Err(NO_OWNER_REJECTION.to_string()),
             1 => {
                 let (_, participant) = claimants.pop().expect("one claimant");
-                participant.arm_accepted_contribution_retry_rendezvous(channel_id, route, claim);
-                Ok(())
+                participant.arm_accepted_contribution_retry_rendezvous(channel_id, route, claim)
             }
             _ => Err(CONFLICTING_OWNERS_REJECTION.to_string()),
         }

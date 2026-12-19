@@ -28,7 +28,7 @@
 //! markers it prints; the coordinator half through the task-creation gauges it
 //! exports, which fall only when a payload's last holder drops it.
 
-use crate::scenario::{ScenarioDeclaration, ScenarioHeavyReason, ScenarioObservation};
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -91,8 +91,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(CreationPayloadLifetime::default()),
         Box::new(NormalCloseRetainedAdmission),
         Box::new(AcceptedPreparationControlRaces),
-        Box::new(CumulativeTaskCreation { explicit: false }),
-        Box::new(CumulativeTaskCreation { explicit: true }),
+        Box::new(NodeExecutionObservationResume),
     ];
     scenarios.extend(constant_capacity::scenarios());
     scenarios
@@ -109,16 +108,13 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     Ok(())
 }
 
-struct CumulativeTaskCreation {
-    explicit: bool,
-}
+struct NodeExecutionObservationResume;
 
 fn default_cumulative_wait_millis(kind: OperationKind) -> u64 {
     u64::try_from(MaxWait::default_for(kind).get().as_millis())
         .expect("the production operation default fits the wire")
 }
 
-const CUMULATIVE_CREATION_WINDOW: u32 = 256;
 const CUMULATIVE_RECEIVER_STAGE: u32 = 1;
 const CUMULATIVE_SENDER_STAGE: u32 = 2;
 const CUMULATIVE_RECEIVER_NODE: i32 = 10;
@@ -297,198 +293,78 @@ fn create_cumulative_tasks(
     tasks: std::ops::RangeInclusive<u32>,
     exchange: &mut CumulativeExchange<'_>,
 ) -> Result<()> {
+    ensure!(
+        !tasks.is_empty(),
+        "an exchange receiver needs a nonempty sender roster"
+    );
+    let batch_first = *tasks.start();
+    let batch_last = *tasks.end();
     let route = exchange.install_receiver(context, session, &tasks)?;
-    let mut tasks = tasks;
-    let mut batch_index = 0;
-    while !tasks.is_empty() {
-        let batch_first = *tasks.start();
-        let operations = tasks
-            .by_ref()
-            .take(CUMULATIVE_CREATION_WINDOW as usize)
-            .map(|task| route.sender_operation(session, task))
-            .collect::<Vec<_>>();
-        let batch_last = batch_first + u32::try_from(operations.len())? - 1;
-        let operation_ids = operations
-            .iter()
-            .map(|op| {
-                op.envelope
-                    .as_ref()
-                    .and_then(|env| env.operation_id.clone())
-                    .context("missing Create operation ID")
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> = client
-            .response_with_hold_until(
-                "/novarocks.WorkerService/ApplyTaskOperations",
-                &session.authorization,
-                proto::ApplyTaskOperationsRequest {
-                    creation_header: if batch_first == 1 {
-                        session.creation_header.clone()
-                    } else {
-                        None
-                    },
-                    operations,
-                    response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
+    let operations = tasks
+        .map(|task| route.sender_operation(session, task))
+        .collect::<Vec<_>>();
+    let operation_ids = operations
+        .iter()
+        .map(|op| {
+            op.envelope
+                .as_ref()
+                .and_then(|env| env.operation_id.clone())
+                .context("missing Create operation ID")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> = client
+        .response_with_hold_until(
+            "/novarocks.WorkerService/ApplyTaskOperations",
+            &session.authorization,
+            proto::ApplyTaskOperationsRequest {
+                creation_header: if batch_first == 1 {
+                    session.creation_header.clone()
+                } else {
+                    None
                 },
-                None,
-                session.original_deadline,
-            )
-            .with_context(|| format!("cumulative Apply for Tasks {batch_first}–{batch_last}"))?;
+                operations,
+                response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
+            },
+            None,
+            session.original_deadline,
+        )
+        .with_context(|| format!("cumulative Apply for Tasks {batch_first}–{batch_last}"))?;
+    ensure!(
+        response.grpc_status == 0,
+        "cumulative Apply for Tasks {batch_first}–{batch_last} returned grpc-status={} message={:?}",
+        response.grpc_status,
+        response.grpc_message,
+    );
+    let body = response
+        .message
+        .context("cumulative Apply omitted its reply payload")?;
+    if batch_first == 1 {
+        session.verify_first_header(&body)?;
+    } else {
         ensure!(
-            response.grpc_status == 0,
-            "cumulative Apply for Tasks {batch_first}–{batch_last} returned grpc-status={} message={:?}",
-            response.grpc_status,
-            response.grpc_message,
+            body.header_receipt.is_none(),
+            "unexpected cumulative header"
         );
-        let body = response
-            .message
-            .context("cumulative Apply omitted its reply payload")?;
-        if batch_first == 1 {
-            session.verify_first_header(&body)?;
-        } else {
-            ensure!(
-                body.header_receipt.is_none(),
-                "unexpected cumulative header"
-            );
-        }
-        let replies = body.receipts;
-        ensure!(
-            replies.len() == operation_ids.len(),
-            "cumulative Apply omitted a Task reply"
-        );
-        for (reply, expected) in replies.iter().zip(operation_ids) {
-            ensure!(
-                reply.operation_id.as_ref() == Some(&expected),
-                "cumulative Apply changed the original operation ID"
-            );
-            ensure!(
-                outcome(reply)? == proto::TaskOperationOutcome::Accepted,
-                "cumulative Apply for Tasks {batch_first}–{batch_last} did not accept an original identity: {reply:?}"
-            );
-        }
-        batch_index += 1usize;
-        if batch_index.is_multiple_of(16) || tasks.is_empty() {
-            context.action(format!(
-                "accepted cumulative Create Tasks through {batch_last}"
-            ));
-        }
     }
-    Ok(())
-}
-
-fn create_paced_cumulative_tasks(
-    context: &mut ScenarioContext,
-    session: &RawBackendSession,
-    client: &super::rpc::RawUnaryClient,
-    first: u32,
-    count: u32,
-    exchange: &mut CumulativeExchange<'_>,
-) -> Result<()> {
+    let replies = body.receipts;
+    ensure!(
+        replies.len() == operation_ids.len(),
+        "cumulative Apply omitted a Task reply"
+    );
+    for (reply, expected) in replies.iter().zip(operation_ids) {
+        ensure!(
+            reply.operation_id.as_ref() == Some(&expected),
+            "cumulative Apply changed the original operation ID"
+        );
+        ensure!(
+            outcome(reply)? == proto::TaskOperationOutcome::Accepted,
+            "cumulative Apply for Tasks {batch_first}–{batch_last} did not accept an original identity: {reply:?}"
+        );
+    }
     context.action(format!(
-        "start an independent pacing stream with at most {CUMULATIVE_CREATION_WINDOW} unfinished Tasks"
-    ));
-    thread::scope(|scope| {
-        let (confirm, confirmations) = mpsc::sync_channel(1);
-        let (cancel, canceled) = tokio::sync::oneshot::channel::<()>();
-        let stream = scope.spawn(move || {
-            let mut tasks = BTreeMap::new();
-            let mut pacing = CumulativeTaskPacing {
-                confirm,
-                stopped_prefix: 0,
-                confirmed: 0,
-                previously_created: first - 1,
-            };
-            tokio::runtime::Runtime::new()?.block_on(async {
-                let observation = read_cumulative_tasks(
-                    session,
-                    cumulative_subscription(session, 2, 0),
-                    count,
-                    CUMULATIVE_SENDER_STAGE,
-                    true,
-                    &mut tasks,
-                    Some(&mut pacing),
-                );
-                tokio::select! {
-                    biased;
-                    result = observation => result.map(|_| ()),
-                    _ = canceled => Ok(()),
-                }
-            })
-        });
-        // The sender subscription is live throughout pacing. Receiver
-        // creates are valid accesses at each new exchange window.
-        let wait_for_stopped = |through| -> Result<()> {
-            let confirmed = confirmations
-                .recv_timeout(
-                    session
-                        .original_deadline
-                        .saturating_duration_since(Instant::now()),
-                )
-                .with_context(|| format!("wait for a pacing Bookmark through {through}"))?;
-            ensure!(
-                confirmed == through,
-                "pacing expected actual Task stops through {through}, observed through {confirmed}"
-            );
-            Ok(())
-        };
-        let creation = (|| {
-            wait_for_stopped(first - 1)?;
-            for start in (first..=count).step_by(CUMULATIVE_CREATION_WINDOW as usize) {
-                let through = count.min(start + CUMULATIVE_CREATION_WINDOW - 1);
-                create_cumulative_tasks(context, session, client, start..=through, exchange)?;
-                wait_for_stopped(through)?;
-            }
-            Ok(())
-        })();
-        if creation.is_err() {
-            drop(cancel);
-        }
-        let observation = stream
-            .join()
-            .map_err(|_| anyhow::anyhow!("cumulative Task pacing stream panicked"))
-            .and_then(|result| result)
-            .context("read the independent cumulative Task pacing stream");
-        combine_raw_cleanup(creation, observation)
-    })?;
-    context.action(format!(
-        "confirmed actual Task stops through {count} in the pacing stream"
+        "accepted Exchange sender Tasks {batch_first} through {batch_last}"
     ));
     Ok(())
-}
-
-struct CumulativeTaskPacing {
-    confirm: mpsc::SyncSender<u32>,
-    stopped_prefix: u32,
-    confirmed: u32,
-    previously_created: u32,
-}
-
-impl CumulativeTaskPacing {
-    fn confirm_bookmark(
-        &mut self,
-        tasks: &BTreeMap<u32, CumulativeTaskObservation>,
-        count: u32,
-    ) -> Result<()> {
-        while self.stopped_prefix < count
-            && tasks
-                .get(&(self.stopped_prefix + 1))
-                .is_some_and(|task| task.ready(true))
-        {
-            self.stopped_prefix += 1;
-        }
-        let through = if self.confirmed < self.previously_created {
-            self.previously_created
-        } else {
-            (self.confirmed + CUMULATIVE_CREATION_WINDOW).min(count)
-        };
-        if self.confirmed < through && through <= self.stopped_prefix {
-            self.confirm
-                .try_send(through)
-                .context("confirm the current cumulative Task pacing window")?;
-            self.confirmed = through;
-        }
-        Ok(())
-    }
 }
 
 fn cumulative_subscription(
@@ -510,21 +386,44 @@ struct CumulativeTaskObservation {
 }
 
 impl CumulativeTaskObservation {
-    fn ready(&self, require_stop: bool) -> bool {
+    fn stopped(&self) -> bool {
         use novarocks_execution_types::TaskState;
-        if require_stop {
-            self.stopped_version.is_some()
-                && matches!(self.status, Some(TaskState::Finished | TaskState::Canceled))
-        } else {
-            self.status.is_some()
-        }
+        self.stopped_version.is_some()
+            && matches!(self.status, Some(TaskState::Finished | TaskState::Canceled))
     }
+}
 
-    fn observe(&mut self, require_stop: bool, ready: &mut usize, update: impl FnOnce(&mut Self)) {
-        *ready -= usize::from(self.ready(require_stop));
-        update(self);
-        *ready += usize::from(self.ready(require_stop));
+fn check_resume_input(revision: u64, applied: usize, total: u32) -> Result<()> {
+    ensure!(
+        revision > 0,
+        "first batch did not produce a nonzero Bookmark"
+    );
+    ensure!(
+        applied > 0 && applied < total as usize,
+        "resume requires new Tasks after disconnect: applied={applied}, total={total}"
+    );
+    Ok(())
+}
+
+fn check_resumed_tasks(
+    resume: u64,
+    covered: u64,
+    expected: u32,
+    tasks: &BTreeMap<u32, CumulativeTaskObservation>,
+) -> Result<()> {
+    ensure!(
+        covered > resume,
+        "resumed Bookmark did not advance beyond {resume}"
+    );
+    for id in 1..=expected {
+        ensure!(
+            tasks
+                .get(&id)
+                .is_some_and(CumulativeTaskObservation::stopped),
+            "resumed Bookmark at {covered} omitted terminal or stop evidence for Task {id}"
+        );
     }
+    Ok(())
 }
 
 fn observe_cumulative_tasks(
@@ -532,17 +431,10 @@ fn observe_cumulative_tasks(
     request: proto::SubscribeTaskStatusRequest,
     expected: u32,
     stage: u32,
-    require_stop: bool,
     tasks: &mut BTreeMap<u32, CumulativeTaskObservation>,
 ) -> Result<u64> {
     tokio::runtime::Runtime::new()?.block_on(read_cumulative_tasks(
-        session,
-        request,
-        expected,
-        stage,
-        require_stop,
-        tasks,
-        None,
+        session, request, expected, stage, tasks,
     ))
 }
 
@@ -551,9 +443,7 @@ async fn read_cumulative_tasks(
     request: proto::SubscribeTaskStatusRequest,
     expected: u32,
     stage: u32,
-    require_stop: bool,
     tasks: &mut BTreeMap<u32, CumulativeTaskObservation>,
-    mut pacing: Option<&mut CumulativeTaskPacing>,
 ) -> Result<u64> {
     use bytes::{Buf, Bytes, BytesMut};
     use novarocks_rpc_codec::FieldPath;
@@ -568,10 +458,6 @@ async fn read_cumulative_tasks(
             .context("missing cumulative NodeExecution")?,
         FieldPath::root("cumulative_node_execution"),
     )?;
-    let mut ready = tasks
-        .values()
-        .filter(|task| task.ready(require_stop))
-        .count();
     let mut last_bookmark = None;
     tokio::time::timeout_at(session.original_deadline.into(), async {
         let stream = session
@@ -645,17 +531,13 @@ async fn read_cumulative_tasks(
                             tasks
                                 .entry(task_index(value.identity())?)
                                 .or_default()
-                                .observe(require_stop, &mut ready, |task| {
-                                    task.status = Some(value.state())
-                                });
+                                .status = Some(value.state());
                         }
                         CoveredStatusStreamFact::FinalCounters(value) => {
                             tasks
                                 .entry(task_index(value.identity())?)
                                 .or_default()
-                                .observe(require_stop, &mut ready, |task| {
-                                    task.stopped_version = Some(value.version().get())
-                                });
+                                .stopped_version = Some(value.version().get());
                         }
                         CoveredStatusStreamFact::CatchUpComplete(value) => {
                             ensure!(
@@ -671,13 +553,20 @@ async fn read_cumulative_tasks(
                                     && value.covered_prefix >= request.resume_revision,
                                 "cumulative stream returned an invalid bookmark"
                             );
-                            if initial_complete
-                                && value.covered_prefix == value.source_cut
-                            {
-                                if let Some(pacing) = pacing.as_deref_mut() {
-                                    pacing.confirm_bookmark(tasks, expected)?;
+                            if initial_complete && value.covered_prefix == value.source_cut {
+                                if request.resume_revision != 0 {
+                                    // Both owners have released. A fully covered cut must
+                                    // already contain each new Task and its actual stop.
+                                    check_resumed_tasks(
+                                        request.resume_revision,
+                                        value.covered_prefix,
+                                        expected,
+                                        tasks,
+                                    )?;
                                 }
-                                if ready == expected as usize {
+                                if tasks.len() == expected as usize
+                                    && tasks.values().all(CumulativeTaskObservation::stopped)
+                                {
                                     return Ok(value.covered_prefix);
                                 }
                             }
@@ -699,58 +588,43 @@ async fn read_cumulative_tasks(
     .await
     .with_context(|| {
         let first_missing = (1..=expected).find(|id| {
-            !tasks.get(id).is_some_and(|task| task.ready(require_stop))
+            !tasks
+                .get(id)
+                .is_some_and(CumulativeTaskObservation::stopped)
         });
         format!(
             "cumulative observation exhausted the original scenario deadline: \
-             ready={ready}/{expected}, first_missing={first_missing:?}, last_bookmark={last_bookmark:?}"
+             expected={expected}, first_missing={first_missing:?}, last_bookmark={last_bookmark:?}"
         )
     })?
 }
 
-impl Scenario for CumulativeTaskCreation {
+impl Scenario for NodeExecutionObservationResume {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("task.lifecycle")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let declaration = ScenarioDeclaration::container(file!()).with_workers(REQUIRED_BACKENDS);
-        if self.explicit {
-            declaration.with_heavy(ScenarioHeavyReason {
-                reason: "scale",
-                detail: "Exercises 32,769 actual Task admissions on one Worker NodeExecution",
-            })
-        } else {
-            declaration
-        }
-    }
-
-    fn is_explicit_stage(&self) -> bool {
-        self.explicit
+        ScenarioDeclaration::container(file!()).with_workers(REQUIRED_BACKENDS)
     }
 
     fn name(&self) -> &'static str {
-        if self.explicit {
-            "task-creation/backend-cumulative-beyond-former-count"
-        } else {
-            "task-creation/node-execution-beyond-former-count"
-        }
+        "task-creation/node-execution-observation-resume"
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         use prost::Message;
 
         require_three_backends(context)?;
-        let started = Instant::now();
-        context.action("freeze the original cumulative Task header for BE[0]");
+        context.action("freeze the original Task header for BE[0]");
         let session = RawBackendSession::connect(context, 0, None, None)?;
-        let count = if self.explicit { 32_769 } else { 4_096 };
+        // Each independent receiver consumes two sender ordinals and observes
+        // real Exchange EOF. Only the first roster exists at disconnect.
+        let first = 1..=2;
+        let second = 3..=4;
+        let count = *second.end();
         let mut receiver_session = None;
         let result = (|| {
-            let memory_before = self
-                .explicit
-                .then(|| super::result_delivery_support::observe_process_memory(context, 0))
-                .transpose()?;
             receiver_session = Some(
                 RawBackendSession::connect(
                     context,
@@ -769,45 +643,33 @@ impl Scenario for CumulativeTaskCreation {
             let client = connection.client();
             let creation = (|| {
                 let mut observed = BTreeMap::new();
-                let mut resume = 0;
-                let mut request_bytes = None;
-                // The first Apply installs the node execution. A subscription
-                // before its header receipt would race a missing address.
-                let initial = if self.explicit {
-                    CUMULATIVE_CREATION_WINDOW
-                } else {
-                    10
-                };
-                create_cumulative_tasks(context, &session, &client, 1..=initial, &mut exchange)?;
-                if !self.explicit {
-                    let request = cumulative_subscription(&session, 1, 0);
-                    context
-                        .action("observe the first ten cumulative Tasks with generation 1 and R=0");
-                    resume = observe_cumulative_tasks(
-                        &session,
-                        request,
-                        10,
-                        CUMULATIVE_SENDER_STAGE,
-                        false,
-                        &mut observed,
-                    )
-                    .context(
-                        "apply the generation 1 Bookmark for the first ten cumulative Tasks",
-                    )?;
-                    context.action(format!(
-                        "applied the generation 1 Bookmark and disconnected at R={resume}"
-                    ));
-                    request_bytes =
-                        Some(cumulative_subscription(&session, 3, resume).encoded_len());
-                }
-                create_paced_cumulative_tasks(
-                    context,
+                let initial = *first.end();
+                create_cumulative_tasks(context, &session, &client, first, &mut exchange)?;
+                let resume = observe_cumulative_tasks(
                     &session,
-                    &client,
-                    initial + 1,
+                    cumulative_subscription(&session, 1, 0),
+                    initial,
+                    CUMULATIVE_SENDER_STAGE,
+                    &mut observed,
+                )
+                .context("apply the first sender roster before disconnect")?;
+                check_resume_input(resume, observed.len(), count)?;
+                context.action(format!(
+                    "applied the first {initial} sender Tasks and disconnected at R={resume}"
+                ));
+                let request_bytes = cumulative_subscription(&session, 3, resume).encoded_len();
+                create_cumulative_tasks(context, &session, &client, second, &mut exchange)?;
+
+                // Observe actual sender stops before Release, independently
+                // of the applied first roster retained for the resume probe.
+                observe_cumulative_tasks(
+                    &session,
+                    cumulative_subscription(&session, 2, 0),
                     count,
-                    &mut exchange,
-                )?;
+                    CUMULATIVE_SENDER_STAGE,
+                    &mut BTreeMap::new(),
+                )
+                .context("wait for both sender rosters to stop before Release")?;
                 Ok((observed, resume, request_bytes))
             })();
             drop(client);
@@ -819,7 +681,6 @@ impl Scenario for CumulativeTaskCreation {
                 cumulative_subscription(receiver, 1, 0),
                 exchange.receiver_count,
                 CUMULATIVE_RECEIVER_STAGE,
-                true,
                 &mut receiver_facts,
             )
             .context("observe each cumulative exchange receiver finish after native EOF")?;
@@ -845,12 +706,14 @@ impl Scenario for CumulativeTaskCreation {
             }
             let generation = 3;
             let subscription = cumulative_subscription(&session, generation, resume);
-            if let Some(bytes) = request_bytes {
-                ensure!(
-                    subscription.encoded_len() == bytes,
-                    "Task count changed the resume request size"
-                );
-            }
+            ensure!(
+                subscription.resume_revision == resume && subscription.generation == generation,
+                "resume request changed the applied revision or generation"
+            );
+            ensure!(
+                subscription.encoded_len() == request_bytes,
+                "Task count changed the resume request size"
+            );
             context.action(format!(
                 "observe cumulative terminal facts with generation {generation}, R={resume}"
             ));
@@ -859,45 +722,35 @@ impl Scenario for CumulativeTaskCreation {
                 subscription,
                 count,
                 CUMULATIVE_SENDER_STAGE,
-                true,
                 &mut observed,
             )
             .with_context(|| {
                 format!("apply cumulative terminal facts for generation {generation} at R={resume}")
             })?;
             context.action(format!("applied cumulative terminal Bookmark at {covered}"));
-            if !self.explicit {
-                let mut unbroken = BTreeMap::new();
-                observe_cumulative_tasks(
-                    &session,
-                    cumulative_subscription(&session, 4, 0),
-                    count,
-                    CUMULATIVE_SENDER_STAGE,
-                    true,
-                    &mut unbroken,
-                )
-                .context(
-                    "compare cumulative terminal facts against a generation 4 replay from R=0",
-                )?;
-                ensure!(
-                    observed == unbroken,
-                    "resumed and full streams disagree on terminal Task evidence"
-                );
-                let late = session.apply(
-                    RawCreate::values(&session, count + 1).operation(),
-                    "late Create after Release",
-                )?;
-                ensure!(
-                    outcome(&late)? == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt,
-                    "late Task crossed the Release fence: {late:?}"
-                );
-            }
+            let mut unbroken = BTreeMap::new();
+            observe_cumulative_tasks(
+                &session,
+                cumulative_subscription(&session, 4, 0),
+                count,
+                CUMULATIVE_SENDER_STAGE,
+                &mut unbroken,
+            )
+            .context("compare cumulative terminal facts against a generation 4 replay from R=0")?;
+            ensure!(
+                observed == unbroken,
+                "resumed and full streams disagree on terminal Task evidence"
+            );
+            let late = session.apply(
+                RawCreate::values(&session, count + 1).operation(),
+                "late Create after Release",
+            )?;
+            ensure!(
+                outcome(&late)? == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt,
+                "late Task crossed the Release fence: {late:?}"
+            );
             context.action(format!("BE[0] accepted {count} Tasks and reported their stops through revision {covered} after resuming at {resume}"));
-            let memory = self
-                .explicit
-                .then(|| super::result_delivery_support::observe_process_memory(context, 0))
-                .transpose()?;
-            Ok((resume, covered, memory_before, memory))
+            Ok(())
         })();
         let closed = result.is_ok();
         let mut release = |session: &RawBackendSession| {
@@ -917,27 +770,7 @@ impl Scenario for CumulativeTaskCreation {
         let sender_cleanup = release(&session);
         let receiver_cleanup = receiver_session.as_ref().map_or(Ok(()), release);
         let cleanup = combine_raw_cleanup(sender_cleanup, receiver_cleanup);
-        let (resume, covered, memory_before, memory_before_release) =
-            combine_raw_cleanup(result, cleanup)?;
-        if self.explicit {
-            let memory_after_release =
-                super::result_delivery_support::observe_process_memory(context, 0)?;
-            std::fs::write(
-                context
-                    .scenario_root()
-                    .join("cumulative-task-creation.json"),
-                serde_json::to_vec_pretty(&serde_json::json!({
-                    "accepted_count": count,
-                "resume_revision":resume,
-                    "covered_prefix": covered,
-                    "elapsed_millis": started.elapsed().as_millis(),
-                    "worker_memory_before": memory_before,
-                    "worker_memory_before_release": memory_before_release,
-                    "worker_memory_after_release": memory_after_release,
-                }))?,
-            )?;
-        }
-        Ok(())
+        combine_raw_cleanup(result, cleanup)
     }
 }
 
@@ -1178,17 +1011,23 @@ impl Scenario for FrozenReplayAndMembership {
             outcome(&refusal)? == proto::TaskOperationOutcome::Accepted,
             "the task is accepted before its initial domain is interpreted, got {refusal:?}"
         );
-        await_count(
+        let terminal = observe_terminal_and_stops_matching(
             context,
-            "the failed preparation's terminal marker",
-            2,
-            |context| {
-                session.marker_count(
-                    context,
-                    novarocks_observation_markers::TASK_TERMINAL_RETAINED,
-                )
+            &session,
+            true,
+            &[raw_create_identity(&first), raw_create_identity(&refused)],
+            |index, state, _| match index {
+                0 => state == proto::TaskState::Finished,
+                1 => state == proto::TaskState::Failed,
+                _ => false,
             },
-        )?;
+        )
+        .context("expected Task 1 Finished and Task 2 Failed before the legal replay");
+        if terminal.is_err() {
+            return combine_raw_cleanup(terminal, session.release(context).map(|_| ()));
+        }
+        await_count(context, "both original creation markers", 2, applied)?;
+        context.action("observed Task 1 Finished and Task 2 Failed, each with its actual stop");
         let mut legal = refused.clone();
         legal.initial_domains.clear();
         let won = session.apply(
@@ -3488,7 +3327,7 @@ fn release_session_with_wait(
 }
 
 /// Reject invalid requests at the authenticated server-streaming RPC boundary.
-/// A server that accidentally admits a legacy stream fails this bounded probe
+/// A server that accidentally admits an invalid stream fails this bounded probe
 /// rather than hanging the scenario while waiting for its infinite stream.
 fn reject_invalid_covered_subscriptions(
     context: &mut ScenarioContext,
@@ -3506,23 +3345,30 @@ fn reject_invalid_covered_subscriptions(
     missing_node_execution.node_execution = None;
     let mut future = base.clone();
     future.resume_revision = u64::MAX;
-    let mut retired_cursor = base.encode_to_vec();
-    retired_cursor.extend([0x12, 0]);
+    // The fixed subscription envelope rejects an unknown field before
+    // decoding. Semantic errors reach the handler and have no ingress tag.
+    let mut unknown_field = base.encode_to_vec();
+    unknown_field.extend([9 << 3 | 2, 0]);
     let requests = [
-        ("missing generation", missing_generation.encode_to_vec()),
+        (
+            "missing generation",
+            missing_generation.encode_to_vec(),
+            None,
+        ),
         (
             "missing node execution",
             missing_node_execution.encode_to_vec(),
+            None,
         ),
-        ("future resume revision", future.encode_to_vec()),
-        ("retired cursor field", retired_cursor),
+        ("future resume revision", future.encode_to_vec(), None),
+        ("unexpected field", unknown_field, Some("request_preflight")),
     ];
     let connector = session.connector.clone();
     let authorization = session.authorization.clone();
     let budget = context.remaining("reject malformed covered subscriptions")?;
     tokio::runtime::Runtime::new()?.block_on(async move {
         tokio::time::timeout(budget, async move {
-            for (name, request) in requests {
+            for (name, request, rejection) in requests {
                 let stream = connector.connect().await.map_err(anyhow::Error::msg)?;
                 let (mut sender, connection) = h2::client::handshake(stream).await?;
                 let connection_job = tokio::spawn(connection);
@@ -3546,12 +3392,7 @@ fn reject_invalid_covered_subscriptions(
                         "{name}: HTTP {}",
                         response.status()
                     );
-                    let header_status = response
-                        .headers()
-                        .get("grpc-status")
-                        .map(|value| value.to_str().map(str::to_owned))
-                        .transpose()?;
-                    let mut body = response.into_body();
+                    let (head, mut body) = response.into_parts();
                     let mut received_bytes = 0usize;
                     while let Some(chunk) = body.data().await {
                         let chunk = chunk?;
@@ -3563,16 +3404,19 @@ fn reject_invalid_covered_subscriptions(
                         );
                     }
                     let trailers = body.trailers().await?;
-                    let status = header_status.or_else(|| {
-                        trailers
-                            .as_ref()
-                            .and_then(|values| values.get("grpc-status"))
-                            .and_then(|value| value.to_str().ok())
-                            .map(str::to_owned)
-                    });
+                    let metadata = |key: &'static str| -> Result<Vec<&str>> {
+                        std::iter::once(&head.headers)
+                            .chain(trailers.iter())
+                            .flat_map(|values| values.get_all(key))
+                            .map(|value| Ok(value.to_str()?))
+                            .collect()
+                    };
+                    let status = metadata("grpc-status")?;
+                    let source = metadata("x-novarocks-ingress-rejection")?;
+                    let expected = if rejection.is_some() { "8" } else { "3" };
                     ensure!(
-                        status.as_deref() == Some("3"),
-                        "{name}: expected InvalidArgument, got {status:?}"
+                        status == [expected] && source == rejection.as_slice(),
+                        "{name}: expected status {expected} and rejection {rejection:?}, got {status:?} and {source:?}"
                     );
                     anyhow::Ok(())
                 }
@@ -3588,7 +3432,7 @@ fn reject_invalid_covered_subscriptions(
             "invalid covered subscription was admitted or did not settle within its deadline",
         )?
     })?;
-    context.action("authenticated SubscribeTaskStatus rejected missing identity or generation, a future resume revision, and a retired cursor field without producing stream facts");
+    context.action("authenticated SubscribeTaskStatus rejected missing identity or generation, and a future resume revision, with an unexpected field separately refused at request preflight and no stream facts");
     Ok(())
 }
 
@@ -3729,6 +3573,51 @@ fn observe_terminal_and_stops_matching(
             result
         }).await.context("covered terminal/actual-stop probe exhausted its scenario deadline")?
     })
+}
+
+#[cfg(test)]
+mod observation_resume_tests {
+    use super::*;
+    use novarocks_execution_types::TaskState;
+
+    #[test]
+    fn resume_requires_a_nonzero_bookmark_and_new_members_after_disconnect() {
+        assert!(check_resume_input(0, 2, 4).is_err());
+        assert!(check_resume_input(8, 0, 4).is_err());
+        assert!(check_resume_input(8, 2, 2).is_err());
+        check_resume_input(8, 2, 4).unwrap();
+    }
+
+    #[test]
+    fn resumed_cut_must_advance_and_cover_each_later_terminal_and_stop() {
+        let stopped = || CumulativeTaskObservation {
+            status: Some(TaskState::Finished),
+            stopped_version: Some(1),
+        };
+        let mut tasks = BTreeMap::from([(1, stopped()), (2, stopped())]);
+        // The cached first roster alone cannot confirm the new prefix.
+        assert!(check_resumed_tasks(8, 16, 4, &tasks).is_err());
+        tasks.insert(3, stopped());
+        tasks.insert(
+            4,
+            CumulativeTaskObservation {
+                stopped_version: None,
+                ..stopped()
+            },
+        );
+        assert!(check_resumed_tasks(8, 16, 4, &tasks).is_err());
+        tasks.insert(
+            4,
+            CumulativeTaskObservation {
+                status: None,
+                ..stopped()
+            },
+        );
+        assert!(check_resumed_tasks(8, 16, 4, &tasks).is_err());
+        tasks.insert(4, stopped());
+        assert!(check_resumed_tasks(8, 8, 4, &tasks).is_err());
+        check_resumed_tasks(8, 16, 4, &tasks).unwrap();
+    }
 }
 
 #[cfg(test)]

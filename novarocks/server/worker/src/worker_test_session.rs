@@ -105,6 +105,9 @@ impl BackendTestSessionConfig {
                 .with_writer_fragment_path_digest(self.writer_fragment_path_digest),
             ))
         };
+        if let Some(controls) = &observation {
+            rpc_controls.install_observation(Arc::clone(controls));
+        }
         let node_execution_output = match &observation {
             Some(controls) => NodeExecutionObservationOutput::start(Arc::clone(controls))?,
             None => None,
@@ -209,8 +212,13 @@ impl BackendTestSession {
     /// still fail to publish after that point, including on another BE.
     pub(crate) fn finish_after_worker_exit(&mut self) -> Result<(), String> {
         let output = self.join_node_execution_output();
-        crate::worker_application::combine_shutdown_results(
-            output,
+        let observation = self
+            .observation
+            .as_ref()
+            .map_or(Ok(()), |controls| controls.observation_result());
+        use crate::worker_application::combine_shutdown_results;
+        combine_shutdown_results(
+            combine_shutdown_results(output, observation),
             self.rpc_controls.action_result(),
         )
     }

@@ -21,7 +21,7 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_dev_controls::scope::{
     ActionClaim, ControlCancellation, GrantHandle, ProcessBinding,
 };
-use novarocks_dev_controls::target_binding::ReplayExit;
+use novarocks_dev_controls::target_binding::{ReplayExit, TaskObservationFact};
 #[cfg(test)]
 use novarocks_dev_controls::target_binding::{
     RoleProcessReceipt, StatementInputNomination, StatementWorkNomination,
@@ -149,7 +149,7 @@ impl RpcFaultClaim {
             }
         }
     }
-    fn retain_failure(&self, error: &str) {
+    pub(crate) fn retain_failure(&self, error: &str) {
         self.inner.failure.get_or_init(|| {
             format!(
                 "BE[{}] {} for {:?} on {}: {error}",
@@ -310,6 +310,7 @@ impl Drop for RpcReplayTargetReservation {
 /// into only the RPC domain owners. There is no process-global accessor.
 #[derive(Debug)]
 pub struct RpcTestControls {
+    observation: OnceLock<Arc<crate::test_observation_controls::WorkerObservationControls>>,
     failure: Arc<OnceLock<String>>,
     faults: Vec<FaultGrant>,
     holds: Vec<HoldGrant>,
@@ -330,6 +331,7 @@ impl RpcTestControls {
         let (faults, holds) = RpcBindings::from_grants(handles)?.into_grants();
         Ok(Self {
             failure: Arc::default(),
+            observation: OnceLock::new(),
             faults,
             holds,
             held_once: Mutex::new(HashSet::new()),
@@ -498,6 +500,15 @@ impl RpcTestControls {
         )
     }
 
+    pub fn install_observation(
+        &self,
+        observation: Arc<crate::test_observation_controls::WorkerObservationControls>,
+    ) {
+        self.observation
+            .set(observation)
+            .expect("one observation domain per BE test session");
+    }
+
     /// Record catch-up only for a successor of the stream this role dropped.
     /// Reading an existing claim can never arm or consume a fault.
     pub fn observe_stream_recovery(&self, node_execution: NodeExecutionRef, generation: u64) {
@@ -515,20 +526,37 @@ impl RpcTestControls {
         let Some(&(original, dropped)) = scope.inner.dropped_stream.get() else {
             return;
         };
-        if original == node_execution
-            && generation > dropped
-            && scope.cancellation().is_active()
-            && matches!(scope.action_ended(), Ok(false))
-        {
-            eprintln!(
-                "{} execution_id={}:{}:{} backend_index={} token={} dropped_generation={dropped} generation={generation}",
-                novarocks_observation_markers::TASK_STATUS_SUBSCRIPTION_RECOVERED,
-                execution.query_id().high(),
-                execution.query_id().low(),
-                execution.attempt_id().get(),
-                scope.backend_index,
-                scope.token,
-            );
+        if original != node_execution || generation <= dropped {
+            return;
+        }
+        match Self::active_hit(Some(scope.clone())) {
+            Err(error) => scope.retain_failure(&error),
+            Ok(None) => {}
+            Ok(Some(scope)) => {
+                if let Some(controls) = self.observation.get()
+                    && controls.owns_backend(node_execution.worker_process_id())
+                    && let Some(observer) = controls.task_observer(execution)
+                    && observer.observes_statement(&scope.inner.binding)
+                {
+                    observer.observe_task(
+                        None,
+                        TaskObservationFact::StreamRecovered {
+                            coordinator: node_execution.coordinator_process_id().to_string(),
+                            dropped_generation: dropped,
+                            generation,
+                        },
+                    );
+                }
+                eprintln!(
+                    "{} execution_id={}:{}:{} backend_index={} token={} dropped_generation={dropped} generation={generation}",
+                    novarocks_observation_markers::TASK_STATUS_SUBSCRIPTION_RECOVERED,
+                    execution.query_id().high(),
+                    execution.query_id().low(),
+                    execution.attempt_id().get(),
+                    scope.backend_index,
+                    scope.token,
+                );
+            }
         }
     }
 

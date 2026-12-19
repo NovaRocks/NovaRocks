@@ -26,6 +26,9 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::path::Path;
 
+mod task_observation;
+pub use task_observation::{TaskObservationFact, TaskObservationKind, TaskObservationRecord};
+
 /// The first transition out of a selected replay rendezvous.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
