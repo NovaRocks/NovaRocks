@@ -245,7 +245,7 @@ impl CoordinatorControlRuntime {
         // The service's actual Join is stored directly in this same owner;
         // creating it adds no query Work that could block ledger drain.
         let member_observer =
-            MembershipObserver::start(data, worker_processes.clone(), members.clone());
+            MembershipObserver::start(coordination, worker_processes.clone(), members.clone());
         let attempts = Arc::new(CoordinatorAttemptRuntime {
             reclaimer: Arc::new(crate::query_reaper::QueryReaper::new(
                 data.clone(),

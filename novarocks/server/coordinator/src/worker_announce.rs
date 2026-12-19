@@ -33,14 +33,10 @@ use novarocks_rpc_trust::{
 /// 253 ASCII DNS bytes, the colon separator, and up to five port digits.
 const MAX_ENDPOINT_BYTES: usize = 259;
 
-pub(crate) fn routes(
+pub(crate) fn routes<F: Future<Output = Result<(), String>> + Send + 'static>(
     access: HttpAccess,
     trust: Arc<RpcTrust>,
-    register: impl Fn(RpcEndpoint, WorkerProcessId) -> Result<(), String>
-    + Clone
-    + Send
-    + Sync
-    + 'static,
+    register: impl Fn(RpcEndpoint, WorkerProcessId) -> F + Clone + Send + Sync + 'static,
 ) -> Router {
     access.worker_announce_route(
         Router::new(),
@@ -57,7 +53,7 @@ pub(crate) fn routes(
             let Some(endpoint) = parse_control_endpoint(&body) else {
                 return StatusCode::BAD_REQUEST;
             };
-            match register(endpoint, process_id) {
+            match register(endpoint, process_id).await {
                 Ok(()) => StatusCode::NO_CONTENT,
                 Err(error) => {
                     tracing::warn!(%error, "could not register worker announcement");
@@ -141,8 +137,11 @@ mod tests {
         let register = {
             let membership = Arc::clone(&membership);
             move |endpoint, process| {
-                membership.lock().unwrap().push((endpoint, process));
-                Ok(())
+                let membership = membership.clone();
+                async move {
+                    membership.lock().unwrap().push((endpoint, process));
+                    Ok(())
+                }
             }
         };
         let coordinator = Arc::new(trust("registration-test"));

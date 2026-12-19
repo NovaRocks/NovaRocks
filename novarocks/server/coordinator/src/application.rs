@@ -1491,12 +1491,8 @@ impl CoordinatorApplicationHost {
                     .await);
             }
         }
-        match CoordinatorNodeManager::open(
-            backend,
-            tokio::runtime::Handle::current(),
-            host.data_runtime.clone(),
-        )
-        .await
+        match CoordinatorNodeManager::open(backend, &host.coordination, host.data_runtime.clone())
+            .await
         {
             Ok(topology) => host.topology = Some(topology),
             Err(error) => {
@@ -1524,14 +1520,6 @@ impl CoordinatorApplicationHost {
         }
         host.catalog_role_runtime_mut().prune = Some(catalog_prune);
 
-        if let Err(error) = host.topology().start_heartbeat_manager().map_err(|error| {
-            CoordinatorApplicationError::new(
-                CoordinatorApplicationErrorKind::ClusterWorkerOpen,
-                error,
-            )
-        }) {
-            return Err(host.cleanup_open_error(error).await);
-        }
         let process_observation =
             Arc::clone(host.topology()) as novarocks_query::api::WorkerProcessObservationService;
         let pollers = NonZeroUsize::new(host.data_runtime.handle().metrics().num_workers())
@@ -2059,13 +2047,8 @@ impl CoordinatorApplicationHost {
         if let Some(runtime) = self.control_runtime.take() {
             runtime.retain_until_process_exit();
         }
-        if let Some(topology) = self.topology.as_ref()
-            && let Err(error) = topology.request_heartbeat_stop_for_process_exit()
-        {
-            tracing::error!(
-                %error,
-                "failed to signal coordinator heartbeat manager before process exit"
-            );
+        if let Some(topology) = self.topology.as_ref() {
+            topology.request_stop(Instant::now());
         }
         self.data_runtime
             .request_connector_io_shutdown_for_process_exit();
@@ -2145,7 +2128,7 @@ impl CoordinatorApplicationHost {
         }
         trace_shutdown_stage("heartbeat_join_started");
         let heartbeat_error = match self.topology.as_ref() {
-            Some(topology) => topology.stop_heartbeat_manager_until(deadline).await.err(),
+            Some(topology) => topology.shutdown_until(deadline).await.err(),
             None => None,
         };
         trace_shutdown_stage("heartbeat_join_returned");

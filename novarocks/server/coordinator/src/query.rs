@@ -2106,8 +2106,6 @@ mod tests {
                 })
             }
         }
-
-        fn record_successful_stage(&self, _worker_index: usize, _fragment_count: usize) {}
     }
 
     fn eligible_topology(revision: u64) -> WorkerTopologySnapshot {

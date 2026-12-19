@@ -105,7 +105,7 @@ async fn workers(State(state): State<CoordinatorManagementState>) -> axum::respo
         .observe(
             move || match state.cluster_reader.workers_snapshot(&state.coordinator) {
                 Ok(snapshot) => Json(WorkersManagementSnapshot {
-                    schema_version: 4,
+                    schema_version: 5,
                     workers: snapshot.workers,
                     conflicts: snapshot.conflicts,
                 })
@@ -699,7 +699,7 @@ mod tests {
         let service = Arc::new(crate::topology::CoordinatorNodeManager::new_transient_for_test(1));
         let announcer = novarocks_cluster_types::testkit::worker_process_id();
         service
-            .register_backend("127.0.0.1:9071".parse().unwrap(), announcer)
+            .register_for_test("127.0.0.1:9071".parse().unwrap(), announcer)
             .unwrap();
         let expected =
             serde_json::to_value(service.backend_rows().expect("typed topology rows")).unwrap();
@@ -743,7 +743,7 @@ mod tests {
                 .unwrap();
             serde_json::from_slice(&bytes).unwrap()
         });
-        assert_eq!(json["schema_version"], 4);
+        assert_eq!(json["schema_version"], 5);
         assert_eq!(json["conflicts"], serde_json::json!([]));
         let workers = json["workers"].as_array().expect("worker rows");
         assert_eq!(workers.len(), 1);

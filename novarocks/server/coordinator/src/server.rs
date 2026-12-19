@@ -885,7 +885,10 @@ pub fn start_coordinator_management_server(
             .merge(crate::worker_announce::routes(
                 primary_access,
                 host.rpc_trust(),
-                move |endpoint, announcer| membership.register_backend(endpoint, announcer),
+                move |endpoint, announcer| {
+                    let membership = Arc::clone(&membership);
+                    async move {membership.register_backend(endpoint,announcer).await}
+                },
             ))
             .fallback(move |request: axum::extract::Request| {
                 use axum::response::IntoResponse;
