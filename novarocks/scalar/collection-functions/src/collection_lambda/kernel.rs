@@ -49,7 +49,7 @@ use novarocks_functions::{
     },
 };
 use novarocks_functions::{
-    HigherOrderCallContract, LambdaBodyContract, authoring::PureCompileControl,
+    HigherOrderCallContract, LambdaBodyContracts, authoring::PureCompileControl,
 };
 
 mod paired;
@@ -97,11 +97,13 @@ impl Operation {
 pub(super) fn prepare_kernel(
     operation: Operation,
     contract: Arc<HigherOrderCallContract>,
-    body: Arc<LambdaBodyContract>,
+    body: LambdaBodyContracts,
     control: &dyn PureCompileControl,
 ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
         .map_err(compile_failure)?;
+    let bodies = body;
+    let body = &bodies[0];
     let effects = body
         .effects()
         .for_use(body.context())
@@ -153,7 +155,7 @@ pub(super) fn prepare_kernel(
     work.finish().map_err(compile_failure)?;
     Ok(Arc::new(Prepared {
         contract,
-        body,
+        body: bodies,
         recipe: Recipe {
             operation,
             batch_parents: effects.permits_interleaved_independent_rows(),
@@ -178,7 +180,7 @@ struct Recipe {
 
 struct Prepared {
     contract: Arc<HigherOrderCallContract>,
-    body: Arc<LambdaBodyContract>,
+    body: LambdaBodyContracts,
     recipe: Recipe,
 }
 impl fmt::Debug for Prepared {
@@ -192,7 +194,7 @@ impl PreparedHigherOrderKernel for Prepared {
     fn contract(&self) -> &Arc<HigherOrderCallContract> {
         &self.contract
     }
-    fn body_contract(&self) -> &Arc<LambdaBodyContract> {
+    fn body_contracts(&self) -> &LambdaBodyContracts {
         &self.body
     }
     fn instance_retained_upper_bound(&self) -> usize {
@@ -803,7 +805,10 @@ impl<'input> HigherOrderCall<'input> for Linear<'input> {
             self.consume(&completed, &mut work)?;
         }
         let step = if self.remaining != 0 {
-            HigherOrderStep::Request(self.request(&mut work)?)
+            HigherOrderStep::Request {
+                ordinal: 1,
+                batch: self.request(&mut work)?,
+            }
         } else {
             HigherOrderStep::Complete(self.finish(&mut work)?)
         };

@@ -894,8 +894,13 @@ impl<K> Frame<K> {
             };
             return self.attach_candidate_group(child, prepared, allocator, work);
         }
-        if matches!(shape, ControlShape::HigherOrder { .. }) {
-            return self.attach_ordered_null(child, true, batch_rows, work);
+        if let ControlShape::HigherOrder { layout } = shape {
+            return self.attach_ordered_null(
+                child,
+                layout.is_strict(self.children.len()),
+                batch_rows,
+                work,
+            );
         }
         if shape == ControlShape::OrderedNull {
             let Some(PreparedPureKernel::Scalar(prepared)) = recipes.prepared_call() else {
@@ -1970,12 +1975,6 @@ impl TreeDriver<'_, '_> {
 
         let program = self.program;
         let use_id = frame.occurrence;
-        let body = program
-            .higher_order_body(use_id)
-            .ok_or_else(|| invalid("higher-order call has no original compiled body"))?;
-        if !Arc::ptr_eq(prepared.body_contract(), &body.contract) {
-            return Err(invalid("prepared higher-order call belongs to a different body").into());
-        }
         let allocator = self.allocator.ok_or_else(|| {
             invalid("higher-order evaluation requires its original allocation host")
         })?;
@@ -2098,6 +2097,17 @@ impl TreeDriver<'_, '_> {
                     HigherOrderEvaluationStep::Complete(output) => break output,
                     HigherOrderEvaluationStep::Request(obligation) => {
                         obligation.run_with::<ExprEvaluationFailure<R>>(control, |demand| {
+                            let body = program
+                                .higher_order_body(use_id, demand.contract().ordinal())
+                                .ok_or_else(|| {
+                                    invalid("higher-order call has no original compiled body")
+                                })?;
+                            if !Arc::ptr_eq(demand.contract(), &body.contract) {
+                                return Err(invalid(
+                                    "prepared higher-order call belongs to a different body",
+                                )
+                                .into());
+                            }
                             let rows = demand.row_map();
                             #[cfg(test)]
                             super::lambda_observation::record(|| {
@@ -2297,8 +2307,8 @@ impl TreeDriver<'_, '_> {
                 }
                 _ => false,
             };
-            if let ControlShape::HigherOrder { body_ordinal, .. } = invocation.control
-                && frame.next == body_ordinal as usize
+            while let ControlShape::HigherOrder { layout } = invocation.control
+                && layout.demand(frame.next).is_some()
             {
                 frame.next += 1;
             }

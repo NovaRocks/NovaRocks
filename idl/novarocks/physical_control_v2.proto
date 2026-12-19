@@ -125,8 +125,12 @@ message CaseControl {
   bool has_else = 3;
 }
 message HigherOrderControl {
-  uint32 body_ordinal = 1;
-  EvaluationDemand body_demand = 2;
+  reserved 1, 2;
+  // Contiguous lambda suffix. Each demand belongs to its original position.
+  optional uint32 strict_inputs = 3;
+  optional uint32 first_body = 4;
+  EvaluationDemand first_demand = 5;
+  optional EvaluationDemand second_demand = 6;
 }
 message Empty {}
 

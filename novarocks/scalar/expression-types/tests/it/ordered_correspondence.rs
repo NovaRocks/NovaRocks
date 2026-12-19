@@ -427,8 +427,10 @@ fn higher_unit(body_ordinal: u32) -> Result<BoundExprSet, UnitError> {
         call,
         DefinitionControl {
             shape: ControlShape::HigherOrder {
-                body_ordinal,
-                body_demand: EvaluationDemand::TruthOnly,
+                layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                    body_ordinal,
+                    EvaluationDemand::TruthOnly,
+                ),
             },
             temporal_sources: None,
         },
@@ -445,8 +447,10 @@ fn higher_unit(body_ordinal: u32) -> Result<BoundExprSet, UnitError> {
     let unit = with_call_claims(
         sealed,
         ArgumentControl::HigherOrder {
-            body_ordinal,
-            body_demand: EvaluationDemand::TruthOnly,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                body_ordinal,
+                EvaluationDemand::TruthOnly,
+            ),
         },
         &mut work,
     )?;

@@ -569,12 +569,24 @@ fn every_control_and_guard_variant_roundtrips() {
             has_else: true,
         },
         ControlShape::HigherOrder {
-            body_ordinal: u32::MAX,
-            body_demand: EvaluationDemand::TruthOnly,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                u32::MAX,
+                EvaluationDemand::TruthOnly,
+            ),
         },
         ControlShape::HigherOrder {
-            body_ordinal: 0,
-            body_demand: EvaluationDemand::Value,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                0,
+                EvaluationDemand::Value,
+            ),
+        },
+        ControlShape::HigherOrder {
+            layout: novarocks_scalar_types::HigherOrderLayout {
+                strict_inputs: 1,
+                first_body: 2,
+                first_demand: EvaluationDemand::Value,
+                second_demand: Some(EvaluationDemand::TruthOnly),
+            },
         },
     ] {
         assert_eq!(decode_shape(&encode_shape(shape)).unwrap(), shape);
@@ -685,8 +697,10 @@ fn unspecified_and_unknown_enums_fail_closed() {
         let higher = wire::ControlShape {
             kind: Some(wire::control_shape::Kind::HigherOrder(
                 wire::HigherOrderControl {
-                    body_ordinal: 0,
-                    body_demand: unknown,
+                    strict_inputs: Some(0),
+                    first_body: Some(0),
+                    first_demand: unknown,
+                    second_demand: None,
                 },
             )),
         };
@@ -980,4 +994,34 @@ fn json_path_control_keeps_input_count_and_both_guarded_defaults() {
     };
     path.inputs = 0;
     assert!(decode_shape(&bad).is_err());
+}
+
+#[test]
+fn higher_order_layout_rejects_absent_positions_and_invalid_second_demand() {
+    let original = wire::HigherOrderControl {
+        first_body: Some(2),
+        strict_inputs: Some(1),
+        first_demand: encode_demand(EvaluationDemand::Value),
+        second_demand: Some(encode_demand(EvaluationDemand::Value)),
+    };
+    for input in [
+        wire::HigherOrderControl {
+            strict_inputs: None,
+            ..original
+        },
+        wire::HigherOrderControl {
+            first_body: None,
+            ..original
+        },
+        wire::HigherOrderControl {
+            strict_inputs: Some(3),
+            ..original
+        },
+        wire::HigherOrderControl {
+            second_demand: Some(0),
+            ..original
+        },
+    ] {
+        assert!(decode_higher_order(&input).is_err());
+    }
 }

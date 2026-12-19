@@ -305,8 +305,10 @@ fn fixture_with_parameters(reference: p::ConstantReference, parameter_count: usi
             call,
             DefinitionControl {
                 shape: ControlShape::HigherOrder {
-                    body_ordinal: 2,
-                    body_demand: EvaluationDemand::Value,
+                    layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                        2,
+                        EvaluationDemand::Value,
+                    ),
                 },
                 temporal_sources: None,
             },
@@ -359,8 +361,10 @@ fn fixture_with_parameters(reference: p::ConstantReference, parameter_count: usi
                         failure_behavior: FunctionFailureBehavior::Propagate,
                         null_behavior: FunctionNullBehavior::ControlDefined,
                         argument_control: ArgumentControl::HigherOrder {
-                            body_ordinal: 2,
-                            body_demand: EvaluationDemand::Value,
+                            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                                2,
+                                EvaluationDemand::Value,
+                            ),
                         },
                         instance_state: FunctionInstanceState::None,
                         observable_effects: ObservableEffects::NONE,

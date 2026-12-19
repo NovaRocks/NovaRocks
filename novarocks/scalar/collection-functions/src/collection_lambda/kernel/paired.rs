@@ -423,7 +423,10 @@ impl<'input> HigherOrderCall<'input> for Paired<'input> {
             self.consume(&output, &mut work)?;
         }
         let step = if let Some(batch) = self.request(&mut work)? {
-            HigherOrderStep::Request(batch)
+            HigherOrderStep::Request {
+                ordinal: 2,
+                batch: batch,
+            }
         } else {
             let ty = self.contract.result_type().data_type();
             let result = collection_output(ty, &self.parents, &self.storage, &mut work)?;

@@ -205,9 +205,12 @@ fn prepared_types(
             Arc::clone(&selected),
             novarocks_functions::PureCallPreparation::HigherOrder(HigherOrderPreparationOptions {
                 arguments: ScopedExpressionEffects::primitive(outer, ExpressionEffects::PURE_VALUE),
-                body_context: inner,
-                body_effects: ScopedExpressionEffects::primitive(inner, effects),
-                capture_types: Box::default(),
+                bodies: vec![novarocks_functions::LambdaBodyPreparation {
+                    ordinal: selected.argument_types.len() - 1,
+                    body_context: inner,
+                    body_effects: ScopedExpressionEffects::primitive(inner, effects),
+                    capture_types: Box::default(),
+                }],
             }),
             &Control,
         )
@@ -274,7 +277,7 @@ fn run_inputs(
     control: &dyn KernelEvaluationControl,
     mut evaluate: impl FnMut(&LambdaBodyBatch) -> Result<(ArrayRef, Vec<RowDataError>), KernelFailure>,
 ) -> Result<Trial, KernelFailure> {
-    let body = Arc::clone(kernel.body_contract());
+    let body = Arc::clone(&kernel.body_contracts()[0]);
     let mut instance = HigherOrderEvaluationInstance::instantiate(kernel, control)?;
     let host: Arc<dyn AggregateStateAllocator> = ledger.clone();
     let mut execution = instance.begin(selection, arguments, &host, control)?;

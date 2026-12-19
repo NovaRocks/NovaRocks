@@ -317,8 +317,7 @@ impl PureCompileControl for Control {
 
 fn higher_order(body_ordinal: u32, body_demand: EvaluationDemand) -> ArgumentControl {
     ArgumentControl::HigherOrder {
-        body_ordinal,
-        body_demand,
+        layout: novarocks_scalar_types::HigherOrderLayout::strict_single(body_ordinal, body_demand),
     }
 }
 
@@ -381,13 +380,41 @@ fn numeric_truth_body_and_wrong_body_ordinal_fail_before_refinement() {
         assert_invalid_before_refiner(
             &boolean,
             higher_order(ordinal, EvaluationDemand::Value),
-            "higher-order body ordinal does not identify the selected lambda argument",
+            "higher-order layout differs from selected arity",
         );
     }
 }
 
 #[test]
-fn multiple_lambda_channels_and_eager_lambda_fail_before_refinement() {
+fn both_declared_bodies_are_refined_with_their_own_demands() {
+    let mut layout = novarocks_scalar_types::HigherOrderLayout {
+        strict_inputs: 1,
+        first_body: 2,
+        first_demand: EvaluationDemand::Value,
+        second_demand: Some(EvaluationDemand::TruthOnly),
+    };
+    let fixture = Fixture::new(vec![
+        value(),
+        value(),
+        lambda(FunctionValueType::new(DataType::Int64, true)),
+        lambda(FunctionValueType::new(DataType::Boolean, true)),
+    ]);
+    let owner = Owner::new(&fixture, ArgumentControl::HigherOrder { layout });
+    let receipt = refine_call_effects(&owner, fixture.input(), &Control::default()).unwrap();
+    assert_eq!(
+        receipt.facts().argument_control,
+        ArgumentControl::HigherOrder { layout }
+    );
+    layout.first_demand = EvaluationDemand::TruthOnly;
+    assert_invalid_before_refiner(
+        &fixture,
+        ArgumentControl::HigherOrder { layout },
+        "higher-order TruthOnly body requires an exact Boolean result type",
+    );
+}
+
+#[test]
+fn undeclared_lambda_channels_and_eager_lambda_fail_before_refinement() {
     let multiple = Fixture::new(vec![
         lambda(FunctionValueType::new(DataType::Int64, false)),
         lambda(FunctionValueType::new(DataType::Boolean, true)),

@@ -119,13 +119,9 @@ fn encode_argument_control(value: ArgumentControl) -> wire::ArgumentControl {
     use wire::SimpleArgumentControl as W;
     use wire::argument_control::Kind;
     let kind = match value {
-        ArgumentControl::HigherOrder {
-            body_ordinal,
-            body_demand,
-        } => Kind::HigherOrder(control_wire::HigherOrderControl {
-            body_ordinal,
-            body_demand: encode_demand(body_demand),
-        }),
+        ArgumentControl::HigherOrder { layout } => {
+            Kind::HigherOrder(crate::physical_control_v2::encode_higher_order(layout))
+        }
         ArgumentControl::Eager => Kind::Simple(W::Eager as i32),
         ArgumentControl::TypeOnly => Kind::Simple(W::TypeOnly as i32),
         ArgumentControl::NoArguments => Kind::Simple(W::NoArguments as i32),
@@ -178,8 +174,7 @@ fn decode_argument_control(input: &wire::ArgumentControl) -> Result<ArgumentCont
                 })
             }
             Kind::HigherOrder(value) => ArgumentControl::HigherOrder {
-                body_ordinal: value.body_ordinal,
-                body_demand: decode_demand(value.body_demand)?,
+                layout: crate::physical_control_v2::decode_higher_order(value)?,
             },
             Kind::Simple(value) => match W::try_from(*value) {
                 Ok(W::Eager) => ArgumentControl::Eager,

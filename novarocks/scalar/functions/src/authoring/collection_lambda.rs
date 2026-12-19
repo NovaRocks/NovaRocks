@@ -37,7 +37,7 @@ use crate::{
     FunctionBindingSelection, FunctionCatalogError, FunctionDefinition, FunctionEffectOwner,
     FunctionEffectOwnerError, FunctionFailureBehavior, FunctionKind, FunctionOverloadDeclaration,
     FunctionResultType, FunctionSemantics, FunctionVisibility, FunctionVolatility,
-    HigherOrderBindingShape, HigherOrderCallContract, KernelFailure, LambdaBodyContract,
+    HigherOrderBindingShape, HigherOrderCallContract, KernelFailure, LambdaBodyContracts,
     PreparedHigherOrderKernel, PureFunctionMetadataOwner, PureHigherOrderImplementation,
     PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
 };
@@ -167,8 +167,10 @@ impl CollectionLambdaSignature {
             failure_behavior: FunctionFailureBehavior::Propagate,
             null_behavior: FunctionNullBehavior::ControlDefined,
             argument_control: ArgumentControl::HigherOrder {
-                body_ordinal: self.input_count() as u32,
-                body_demand: EvaluationDemand::Value,
+                layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                    self.input_count() as u32,
+                    EvaluationDemand::Value,
+                ),
             },
             instance_state: FunctionInstanceState::None,
             observable_effects: ObservableEffects::NONE,
@@ -224,7 +226,7 @@ impl CollectionLambdaSignature {
 
 pub type PrepareCollectionLambda = fn(
     Arc<HigherOrderCallContract>,
-    Arc<LambdaBodyContract>,
+    LambdaBodyContracts,
     &dyn PureCompileControl,
 ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure>;
 
@@ -818,7 +820,7 @@ impl CollectionLambdaSignature {
         prepare: Option<PrepareCollectionLambda>,
         input: CallEffectInput<'_>,
         contract: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         control: &dyn PureCompileControl,
         validate: impl FnOnce() -> Result<(), FunctionBindingError>,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure> {
@@ -835,7 +837,7 @@ impl CollectionLambdaSignature {
             || call.decimal_overflow_policy() != input.decimal_overflow_policy
             || call.effects().argument_control != self.effects().argument_control
             || call.effects().null_behavior != FunctionNullBehavior::ControlDefined
-            || !Arc::ptr_eq(body.call(), &contract)
+            || body.iter().any(|item| !Arc::ptr_eq(item.call(), &contract))
         {
             return Err(invalid(
                 "collection lambda preparation differs from its exact checked call",
@@ -976,7 +978,7 @@ impl PureHigherOrderImplementation for CollectionLambdaOwner {
         &self,
         input: CallEffectInput<'_>,
         contract: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure> {
         self.signature
@@ -990,7 +992,7 @@ impl PureHigherOrderImplementation for CollectionLambdaOwner {
         input: CallEffectInput<'_>,
         checked: &CheckedCallEffectInput<'_>,
         contract: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, CheckedOwnerFailure<KernelFailure>> {
         self.signature

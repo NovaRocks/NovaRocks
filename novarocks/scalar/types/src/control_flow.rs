@@ -58,6 +58,48 @@ pub const MAX_CONTROL_USE_REFERENCES: usize = 65_536;
 /// Original zero-based pattern position in every ordered regexp overload.
 pub const ORDERED_REGEXP_PATTERN_ORDINAL: usize = 1;
 
+/// An ordered value prefix followed by one or two lambda arguments. A NULL
+/// in the strict prefix stops the row. Remaining values can carry SQL NULL.
+/// Callback positions are contiguous in the selected signature.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct HigherOrderLayout {
+    pub strict_inputs: u32,
+    pub first_body: u32,
+    pub first_demand: crate::EvaluationDemand,
+    pub second_demand: Option<crate::EvaluationDemand>,
+}
+impl HigherOrderLayout {
+    pub const fn strict_single(inputs: u32, demand: crate::EvaluationDemand) -> Self {
+        Self {
+            strict_inputs: inputs,
+            first_body: inputs,
+            first_demand: demand,
+            second_demand: None,
+        }
+    }
+    pub fn matches_arity(self, count: usize) -> bool {
+        self.strict_inputs <= self.first_body
+            && count.checked_sub(self.first_body as usize)
+                == Some(1 + usize::from(self.second_demand.is_some()))
+    }
+    pub fn is_strict(self, ordinal: usize) -> bool {
+        ordinal < self.strict_inputs as usize
+    }
+    pub fn demand(self, ordinal: usize) -> Option<crate::EvaluationDemand> {
+        match ordinal.checked_sub(self.first_body as usize)? {
+            0 => Some(self.first_demand),
+            1 => self.second_demand,
+            _ => None,
+        }
+    }
+    pub fn bodies(self) -> impl Iterator<Item = (usize, crate::EvaluationDemand)> {
+        std::iter::once(self.first_demand)
+            .chain(self.second_demand)
+            .enumerate()
+            .map(move |(offset, demand)| (self.first_body as usize + offset, demand))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ControlShape {
     Eager,
@@ -98,8 +140,7 @@ pub enum ControlShape {
         has_else: bool,
     },
     HigherOrder {
-        body_ordinal: u32,
-        body_demand: crate::EvaluationDemand,
+        layout: crate::HigherOrderLayout,
     },
 }
 /// Logical SQL input positions and optional value continuations in source order.
@@ -916,7 +957,7 @@ fn validate_arity(shape: ControlShape, count: usize) -> Result<(), ExpressionCon
         ControlShape::JsonPath(shape) => count == shape.argument_count(),
         ControlShape::CandidateGroup => count >= 2,
         ControlShape::TemporalSource(shape) => count == shape.source_count(),
-        ControlShape::HigherOrder { body_ordinal, .. } => (body_ordinal as usize) < count,
+        ControlShape::HigherOrder { layout } => layout.matches_arity(count),
         ControlShape::Case {
             simple,
             arms,
@@ -987,10 +1028,10 @@ fn control_argument_guard(shape: ControlShape, ordinal: usize) -> Option<GuardKi
                 None
             }
         }
-        ControlShape::HigherOrder { body_ordinal, .. } => {
-            if ordinal == body_ordinal as usize {
+        ControlShape::HigherOrder { layout } => {
+            if layout.demand(ordinal).is_some() {
                 Some(GuardKind::LambdaInvocation)
-            } else if ordinal > 0 && ordinal < body_ordinal as usize {
+            } else if ordinal > 0 && ordinal < layout.first_body as usize {
                 Some(GuardKind::OrderedNullAfterArgument {
                     ordinal: (ordinal - 1) as u32,
                 })
@@ -1047,16 +1088,7 @@ fn control_argument_demand(
                 Value
             }
         }
-        ControlShape::HigherOrder {
-            body_ordinal,
-            body_demand,
-        } => {
-            if ordinal == body_ordinal as usize {
-                body_demand
-            } else {
-                Value
-            }
-        }
+        ControlShape::HigherOrder { layout } => layout.demand(ordinal).unwrap_or(Value),
         ControlShape::If | ControlShape::Case { .. } => Value,
     }
 }
@@ -1308,8 +1340,7 @@ mod tests {
         assert_eq!(
             control_argument_semantics(
                 ControlShape::HigherOrder {
-                    body_ordinal: 3,
-                    body_demand: EvaluationDemand::Value
+                    layout: crate::HigherOrderLayout::strict_single(3, EvaluationDemand::Value)
                 },
                 3,
                 0,
@@ -1324,10 +1355,44 @@ mod tests {
     }
 
     #[test]
+    fn nullable_state_and_each_lambda_have_separate_control_edges() {
+        let layout = crate::HigherOrderLayout {
+            strict_inputs: 1,
+            first_body: 2,
+            first_demand: EvaluationDemand::Value,
+            second_demand: Some(EvaluationDemand::TruthOnly),
+        };
+        let shape = ControlShape::HigherOrder { layout };
+        assert!(layout.is_strict(0));
+        assert!(!layout.is_strict(1));
+        assert!(!layout.matches_arity(3));
+        assert!(!layout.matches_arity(5));
+        for (ordinal, expected) in [
+            (EvaluationDemand::Value, None),
+            (
+                EvaluationDemand::Value,
+                Some(GuardKind::OrderedNullAfterArgument { ordinal: 0 }),
+            ),
+            (EvaluationDemand::Value, Some(GuardKind::LambdaInvocation)),
+            (
+                EvaluationDemand::TruthOnly,
+                Some(GuardKind::LambdaInvocation),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                control_argument_semantics(shape, 4, ordinal, EvaluationDemand::Value),
+                Ok(expected)
+            );
+        }
+    }
+
+    #[test]
     fn higher_order_guard_separates_strict_inputs_from_body_demand() {
         let shape = ControlShape::HigherOrder {
-            body_ordinal: 2,
-            body_demand: EvaluationDemand::Value,
+            layout: crate::HigherOrderLayout::strict_single(2, EvaluationDemand::Value),
         };
         for (ordinal, guard) in [
             None,

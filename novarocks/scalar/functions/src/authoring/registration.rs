@@ -51,7 +51,7 @@ use crate::{
 };
 use crate::{
     CheckedHigherOrderPreparation, HigherOrderBindingShape, HigherOrderCallContract,
-    LambdaBodyContract, PreparedHigherOrderKernel, PureHigherOrderImplementation,
+    LambdaBodyContracts, PreparedHigherOrderKernel, PureHigherOrderImplementation,
 };
 
 #[derive(Default)]
@@ -1271,7 +1271,7 @@ impl PureHigherOrderImplementation for AuthoredScalar {
         &self,
         input: CallEffectInput<'_>,
         contract: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure> {
         let part = self
@@ -1288,7 +1288,7 @@ impl PureHigherOrderImplementation for AuthoredScalar {
         input: CallEffectInput<'_>,
         checked: &CheckedCallEffectInput<'_>,
         contract: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, CheckedOwnerFailure<KernelFailure>> {
         let part = self.lambda_at(&input.selected.overload).ok_or_else(|| {

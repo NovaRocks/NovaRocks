@@ -184,16 +184,9 @@ fn encode_shape(shape: ControlShape) -> wire::ControlShape {
             arms,
             has_else,
         }),
-        (
-            None,
-            ControlShape::HigherOrder {
-                body_ordinal,
-                body_demand,
-            },
-        ) => Kind::HigherOrder(wire::HigherOrderControl {
-            body_ordinal,
-            body_demand: encode_demand(body_demand),
-        }),
+        (None, ControlShape::HigherOrder { layout }) => {
+            Kind::HigherOrder(encode_higher_order(layout))
+        }
         (None, ControlShape::NullIf) => Kind::NullIf(wire::NullIfControl {
             equality_function: novarocks_scalar_types::OperatorFunction::Equal
                 .function_id_text()
@@ -262,10 +255,39 @@ fn decode_shape(shape: &wire::ControlShape) -> Result<ControlShape, ControlCodec
             has_else: case.has_else,
         }),
         Kind::HigherOrder(higher) => Ok(ControlShape::HigherOrder {
-            body_ordinal: higher.body_ordinal,
-            body_demand: decode_demand(higher.body_demand)?,
+            layout: decode_higher_order(higher)?,
         }),
     }
+}
+pub(crate) fn encode_higher_order(
+    layout: novarocks_scalar_types::HigherOrderLayout,
+) -> wire::HigherOrderControl {
+    wire::HigherOrderControl {
+        strict_inputs: Some(layout.strict_inputs),
+        first_body: Some(layout.first_body),
+        first_demand: encode_demand(layout.first_demand),
+        second_demand: layout.second_demand.map(encode_demand),
+    }
+}
+pub(crate) fn decode_higher_order(
+    input: &wire::HigherOrderControl,
+) -> Result<novarocks_scalar_types::HigherOrderLayout, ControlCodecError> {
+    let (Some(strict_inputs), Some(first_body)) = (input.strict_inputs, input.first_body) else {
+        return Err(ControlCodecError::InvalidShape(
+            "missing higher-order input positions",
+        ));
+    };
+    if strict_inputs > first_body || (input.second_demand.is_some() && first_body == u32::MAX) {
+        return Err(ControlCodecError::InvalidShape(
+            "invalid higher-order input positions",
+        ));
+    }
+    Ok(novarocks_scalar_types::HigherOrderLayout {
+        strict_inputs,
+        first_body,
+        first_demand: decode_demand(input.first_demand)?,
+        second_demand: input.second_demand.map(decode_demand).transpose()?,
+    })
 }
 fn encode_guard(guard: RegionGuard) -> wire::RegionGuard {
     use wire::region_guard::Kind;

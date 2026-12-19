@@ -1345,8 +1345,8 @@ impl EngineFunctionCatalog {
             let effect = binding.declaration.effect_declaration(&shape.overload)?;
             if !matches!(
                 effect.argument_control,
-                novarocks_scalar_types::ArgumentControl::HigherOrder { body_ordinal, .. }
-                    if u32::try_from(lambda_ordinal) == Ok(body_ordinal)
+                novarocks_scalar_types::ArgumentControl::HigherOrder { layout }
+                    if layout.first_body as usize == lambda_ordinal
             ) || shape.parameter_types.len() != lambda_arity
                 || shape.collection_targets.len() != ordinary.len()
             {

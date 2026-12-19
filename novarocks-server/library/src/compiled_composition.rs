@@ -222,12 +222,14 @@ mod tests {
             assert_eq!(
                 installed.effects().argument_control,
                 ArgumentControl::HigherOrder {
-                    body_ordinal: if matches!(name, "zip_with" | "map_zip_with") {
-                        2
-                    } else {
-                        1
-                    },
-                    body_demand: EvaluationDemand::Value,
+                    layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                        if matches!(name, "zip_with" | "map_zip_with") {
+                            2
+                        } else {
+                            1
+                        },
+                        EvaluationDemand::Value,
+                    ),
                 }
             );
             assert!(seal.catalog.public_function_overloads().any(|entry| {
