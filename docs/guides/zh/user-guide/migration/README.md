@@ -58,6 +58,10 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 | START TRANSACTION 后提交多条语句 | 不支持该事务流程，COMMIT、ROLLBACK 不能建立事务 | 逐条核对提交效果，避免把多条语句当作一次提交。 |
 | 使用 GRANT、REVOKE、CREATE ROLE 等维护权限 | 语句准入不支持这组权限管理命令 | 核实部署的认证和访问控制边界，不假定默认身份具有特定 SQL 角色。 |
 
+### `regexp_like`
+
+本版未安装此名称。沿[模式与错误分类](../functions/strings.md#先分清函数名模式和参数错误)区分查找与整串校验。涉及前后查找或反向引用时先核对被消费的字符，无法证明等价时保留在源端。
+
 ## 如何验收迁移
 
 1. **保留环境。** 记录源端与目标端版本、客户端、身份、时区、Catalog、Schema 和会话覆盖项。按[配置支持矩阵](../configuration/lookup.md)逐键迁移，区分不支持、可以解析但没有执行效果和实际生效。
