@@ -2191,12 +2191,11 @@ impl<'a> ContractLoweringVisitor<'a> {
                         },
                         [input],
                     ) = (&node.kind, node.inputs.as_ref())
+                        && parents.insert((*fragment, *input), node.id).is_some()
                     {
-                        if parents.insert((*fragment, *input), node.id).is_some() {
-                            return Err(ContractLoweringError::UnsupportedTopNShape {
-                                detail: "ambiguous partial TopN parent",
-                            });
-                        }
+                        return Err(ContractLoweringError::UnsupportedTopNShape {
+                            detail: "ambiguous partial TopN parent",
+                        });
                     }
                 }
             }
