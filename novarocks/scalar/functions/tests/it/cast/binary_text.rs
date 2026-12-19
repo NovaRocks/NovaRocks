@@ -15,35 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact Binary-to-Utf8 recipe with independent fixed UTF-8/NULL expectations.
-use arrow::array::{Array, ArrayRef, BinaryArray};
-use arrow::datatypes::DataType;
+//! Binary-to-Utf8 casts with fixed UTF-8 and NULL expectations.
+
+use crate::fixtures::RecipeControl;
+use arrow_array::{Array, ArrayRef, BinaryArray};
+use arrow_schema::DataType;
 use novarocks_functions::{
-    CastOperation, CastRowResult, EvaluatedArgument, KernelEvaluationControl, KernelFailure,
-    PreparedCastRecipe, SelectedValues, Selection,
+    CastOperation, CastRowResult, EvaluatedArgument, PreparedCastRecipe, SelectedValues, Selection,
 };
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionValueType, PureCompileControl,
-};
-use std::{sync::Arc, time::Duration};
-struct Control;
-impl PureCompileControl for Control {
-    fn checkpoint(&self, _: CompilePhase, n: u32) -> Result<(), CompileControlError> {
-        assert!(n <= 256);
-        Ok(())
-    }
-}
-impl KernelEvaluationControl for Control {
-    fn checkpoint(&self, n: u32) -> Result<(), KernelFailure> {
-        assert!(n <= 256);
-        Ok(())
-    }
-    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-        panic!("binary CAST never waits")
-    }
-}
-// Pure sliced data fixture, shared with retained dependents when needed.
-pub(super) fn input() -> ArrayRef {
+use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
+use std::sync::Arc;
+
+fn input() -> ArrayRef {
     Arc::new(
         BinaryArray::from(vec![
             Some(b"pad".as_slice()),
@@ -56,6 +39,7 @@ pub(super) fn input() -> ArrayRef {
         .slice(1, 4),
     )
 }
+
 const EXPECTED: [Option<&str>; 4] = [Some("你好\0🙂"), Some(""), None, None];
 
 #[test]
@@ -74,7 +58,7 @@ fn binary_text_oracle_exact_profile_source_nullability_policies_every_byte_slice
                     policy,
                     allow,
                     None,
-                    &Control,
+                    &RecipeControl,
                 )
                 .unwrap();
                 for (source, expected_rows) in [
@@ -100,7 +84,7 @@ fn binary_text_oracle_exact_profile_source_nullability_policies_every_byte_slice
                                     EvaluatedArgument::Column(&source),
                                     row,
                                     row,
-                                    &Control
+                                    &RecipeControl
                                 )
                                 .unwrap(),
                             expected
@@ -129,7 +113,7 @@ fn binary_text_oracle_exact_profile_source_nullability_policies_every_byte_slice
                                 EvaluatedArgument::Column(&values),
                                 ordinal,
                                 row,
-                                &Control
+                                &RecipeControl
                             )
                             .unwrap(),
                         expected
@@ -140,7 +124,7 @@ fn binary_text_oracle_exact_profile_source_nullability_policies_every_byte_slice
                                 EvaluatedArgument::SelectedColumn(&compact),
                                 ordinal,
                                 row,
-                                &Control
+                                &RecipeControl
                             )
                             .unwrap(),
                         expected

@@ -14,28 +14,17 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Exact prepared TIME profiles with independent duration and Arrow parser values.
-use arrow::array::{Array, ArrayRef, LargeStringArray, StringArray, StringViewArray};
-use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_functions::{
-    CastOperation, CastRowResult, EvaluatedArgument, KernelEvaluationControl, KernelFailure,
-    PreparedCastRecipe, Selection,
-};
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionValueType, PureCompileControl,
-};
-use std::{sync::Arc, time::Duration};
-pub(super) fn modes() -> impl Iterator<Item = (bool, DecimalOverflowPolicy)> {
-    [false, true].into_iter().flat_map(|allow| {
-        [
-            DecimalOverflowPolicy::OutputNull,
-            DecimalOverflowPolicy::ReportError,
-        ]
-        .into_iter()
-        .map(move |policy| (allow, policy))
-    })
-}
-pub(super) fn input(dtype: &DataType, strings: &[Option<&str>]) -> ArrayRef {
+
+//! Exact TIME results for each text carrier, selected row and scalar address.
+
+use crate::fixtures::{RecipeControl, time_modes, time_row};
+use arrow_array::{Array, ArrayRef, LargeStringArray, StringArray, StringViewArray};
+use arrow_schema::{DataType, TimeUnit};
+use novarocks_functions::{CastOperation, EvaluatedArgument, PreparedCastRecipe, Selection};
+use novarocks_scalar_types::FunctionValueType;
+use std::sync::Arc;
+
+fn input(dtype: &DataType, strings: &[Option<&str>]) -> ArrayRef {
     match dtype {
         DataType::Utf8 => Arc::new(StringArray::from(strings.to_vec())),
         DataType::LargeUtf8 => Arc::new(LargeStringArray::from(strings.to_vec())),
@@ -43,7 +32,8 @@ pub(super) fn input(dtype: &DataType, strings: &[Option<&str>]) -> ArrayRef {
         _ => panic!("fixture requires one actual text carrier"),
     }
 }
-pub(super) fn corpus(dtype: &DataType) -> ArrayRef {
+
+fn corpus(dtype: &DataType) -> ArrayRef {
     input(
         dtype,
         &[
@@ -66,8 +56,9 @@ pub(super) fn corpus(dtype: &DataType) -> ArrayRef {
         ],
     )
 }
+
 // UTF8 duration parsing accepts whole unsigned h:m:s (hours may exceed 24).
-// Large/view carriers use the locked Arrow microsecond parser; literal numbers
+// Large/view carriers use the locked Arrow microsecond parser. Literal numbers
 // are microseconds. These tables are independent of any execution evaluator.
 fn expected(dtype: &DataType) -> Vec<Option<i64>> {
     if dtype == &DataType::Utf8 {
@@ -110,43 +101,12 @@ fn expected(dtype: &DataType) -> Vec<Option<i64>> {
         ]
     }
 }
-struct Control;
-impl PureCompileControl for Control {
-    fn checkpoint(&self, _: CompilePhase, n: u32) -> Result<(), CompileControlError> {
-        assert!(n <= 256);
-        Ok(())
-    }
-}
-impl KernelEvaluationControl for Control {
-    fn checkpoint(&self, n: u32) -> Result<(), KernelFailure> {
-        assert!(n <= 256);
-        Ok(())
-    }
-    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-        panic!("TIME cast does not wait")
-    }
-}
-fn row_value(
-    recipe: &PreparedCastRecipe,
-    argument: EvaluatedArgument<'_>,
-    ordinal: usize,
-    row: usize,
-) -> Option<i64> {
-    match recipe
-        .evaluate_row(argument, ordinal, row, &Control)
-        .unwrap()
-    {
-        CastRowResult::Null => None,
-        CastRowResult::Signed(value) => Some(value),
-        other => panic!("TIME recipe returned a different frozen row category: {other:?}"),
-    }
-}
+
 fn compare(dtype: DataType) {
-    for (allow, policy) in modes() {
+    for (allow, policy) in time_modes() {
         for nullable in [true, false] {
             let source = FunctionValueType::new(dtype.clone(), nullable);
             let result = FunctionValueType::new(DataType::Time64(TimeUnit::Microsecond), true);
-            // Same actual SQL effect-author operation; no default operation replacement.
             let recipe = PreparedCastRecipe::try_new(
                 CastOperation::Carrier,
                 &source,
@@ -154,7 +114,7 @@ fn compare(dtype: DataType) {
                 policy,
                 allow,
                 None,
-                &Control,
+                &RecipeControl,
             )
             .unwrap();
             let expected = expected(&dtype);
@@ -168,7 +128,7 @@ fn compare(dtype: DataType) {
                         continue;
                     }
                     assert_eq!(
-                        row_value(&recipe, EvaluatedArgument::Column(&array), ordinal, row),
+                        time_row(&recipe, EvaluatedArgument::Column(&array), ordinal, row),
                         expected[row]
                     );
                 }
@@ -178,7 +138,7 @@ fn compare(dtype: DataType) {
                 let selection = Selection::try_sparse(array.len(), &rows).unwrap();
                 for (ordinal, row) in selection.iter().enumerate() {
                     assert_eq!(
-                        row_value(&recipe, EvaluatedArgument::Column(&array), ordinal, row),
+                        time_row(&recipe, EvaluatedArgument::Column(&array), ordinal, row),
                         expected[row]
                     );
                 }
@@ -187,7 +147,7 @@ fn compare(dtype: DataType) {
             let expected = Some(3_723_000_000); // 1 hour + 2 minutes + 3 seconds.
             for row in 0..17 {
                 assert_eq!(
-                    row_value(&recipe, EvaluatedArgument::Scalar(&scalar), row, row),
+                    time_row(&recipe, EvaluatedArgument::Scalar(&scalar), row, row),
                     expected
                 );
             }
@@ -196,14 +156,17 @@ fn compare(dtype: DataType) {
         }
     }
 }
+
 #[test]
 fn text_time_recipe_differential_utf8_exact_profile() {
     compare(DataType::Utf8);
 }
+
 #[test]
 fn text_time_recipe_differential_large_utf8_exact_profile() {
     compare(DataType::LargeUtf8);
 }
+
 #[test]
 fn text_time_recipe_differential_utf8_view_exact_profile() {
     compare(DataType::Utf8View);

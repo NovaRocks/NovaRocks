@@ -15,42 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Complete Date32 float profiles with independent fixture-authored calendar literals.
-use arrow::array::{Array, ArrayRef, Date32Array};
-use arrow::datatypes::DataType;
+//! Date32 casts with independently specified YYYYMMDD literals.
+
+use crate::cast::fixtures::day;
+use crate::fixtures::RecipeControl;
+use arrow_array::{Array, ArrayRef, Date32Array};
+use arrow_schema::DataType;
 use novarocks_functions::{
-    CastOperation, CastRowResult, EvaluatedArgument, KernelEvaluationControl, KernelFailure,
-    PreparedCastRecipe, Selection,
+    CastOperation, CastRowResult, EvaluatedArgument, PreparedCastRecipe, Selection,
 };
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionValueType, PureCompileControl,
-};
-use std::{sync::Arc, time::Duration};
-struct Control;
-impl PureCompileControl for Control {
-    fn checkpoint(&self, _: CompilePhase, n: u32) -> Result<(), CompileControlError> {
-        assert!(n <= 256);
-        Ok(())
-    }
-}
-impl KernelEvaluationControl for Control {
-    fn checkpoint(&self, n: u32) -> Result<(), KernelFailure> {
-        assert!(n <= 256);
-        Ok(())
-    }
-    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-        panic!("date float does not wait")
-    }
-}
-// Pure date fixture author. Expected YYYYMMDD literals are authored alongside
-// the original calendar inputs below, never by converting a Date32 back.
-pub(super) fn day(year: i32, month: u32, day: u32) -> i32 {
-    use chrono::{Datelike, NaiveDate};
-    NaiveDate::from_ymd_opt(year, month, day)
-        .unwrap()
-        .num_days_from_ce()
-        - 719163
-}
+use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
+use std::sync::Arc;
+
 fn expected_float(target: &DataType, literal: i64) -> CastRowResult {
     match target {
         DataType::Float32 => CastRowResult::Float32(literal as f32),
@@ -74,10 +50,11 @@ fn recipe(
         policy,
         allow,
         None,
-        &Control,
+        &RecipeControl,
     )
     .unwrap()
 }
+
 fn compare(
     input: &ArrayRef,
     expected: &[Option<i64>],
@@ -101,7 +78,7 @@ fn compare(
             expected_float(&target, literal)
         });
         assert_eq!(
-            r.evaluate_row(EvaluatedArgument::Column(input), row, row, &Control)
+            r.evaluate_row(EvaluatedArgument::Column(input), row, row, &RecipeControl)
                 .unwrap(),
             expected
         );
@@ -110,7 +87,6 @@ fn compare(
 
 fn complete_profile(target: DataType) {
     // Sample across the whole valid chrono span, including both arithmetic overflow classes below.
-    // This fixture is evidence, not a narrower admitted source type or runtime filter.
     let mut corpus = vec![
         (0, 19700101_i64),
         (-1, 19691231),
@@ -203,7 +179,7 @@ fn complete_profile(target: DataType) {
                                 EvaluatedArgument::Scalar(&constant),
                                 ordinal,
                                 row,
-                                &Control
+                                &RecipeControl
                             )
                             .unwrap(),
                             expected
@@ -240,22 +216,27 @@ fn complete_profile(target: DataType) {
         DecimalOverflowPolicy::OutputNull,
         false,
     );
-    // Genuine demand skips the outside-calendar rows; selected error uses selected ordinal, not logical row.
+    // Demand skips the out-of-calendar rows. The later failure uses its selected ordinal.
     for (ordinal, row) in Selection::try_sparse(4, &[1, 3])
         .unwrap()
         .iter()
         .enumerate()
     {
         assert!(matches!(
-            r.evaluate_row(EvaluatedArgument::Column(&input), ordinal, row, &Control)
-                .unwrap(),
+            r.evaluate_row(
+                EvaluatedArgument::Column(&input),
+                ordinal,
+                row,
+                &RecipeControl
+            )
+            .unwrap(),
             CastRowResult::Float32(_) | CastRowResult::Float64(_)
         ));
     }
     let expected_bad_message =
         format!("CAST failed: from Date32 to {target:?}: invalid Date32 value -2147483648");
     match r
-        .evaluate_row(EvaluatedArgument::Column(&input), 7, 2, &Control)
+        .evaluate_row(EvaluatedArgument::Column(&input), 7, 2, &RecipeControl)
         .unwrap()
     {
         CastRowResult::RowError(e) => {
@@ -274,14 +255,14 @@ fn complete_profile(target: DataType) {
     ] {
         let input: ArrayRef = Arc::new(Date32Array::from(vec![days]));
         let pure = r
-            .evaluate_row(EvaluatedArgument::Column(&input), 0, 0, &Control)
+            .evaluate_row(EvaluatedArgument::Column(&input), 0, 0, &RecipeControl)
             .unwrap();
         assert_eq!(pure, expected_float(&target, literal));
     }
     let outside: ArrayRef = Arc::new(Date32Array::from(vec![i32::MAX]));
     use novarocks_failure_types::FailureProjection;
     let CastRowResult::RowError(error) = r
-        .evaluate_row(EvaluatedArgument::Column(&outside), 3, 0, &Control)
+        .evaluate_row(EvaluatedArgument::Column(&outside), 3, 0, &RecipeControl)
         .unwrap()
     else {
         panic!("out-of-calendar Date32 must be a row Data error");
@@ -296,10 +277,12 @@ fn complete_profile(target: DataType) {
         format!("CAST failed: from Date32 to {target:?}: invalid Date32 value 2147483647")
     );
 }
+
 #[test]
 fn date_float_oracle_complete_date32_float32_profile() {
     complete_profile(DataType::Float32);
 }
+
 #[test]
 fn date_float_oracle_complete_date32_float64_profile() {
     complete_profile(DataType::Float64);

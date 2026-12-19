@@ -14,40 +14,44 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Actual SQL author, package, installed scalar and original runtime consumers.
-//! Package compilation here is not an RPC wire witness; Server and distributed
-//! acceptance separately exercise the original v2 codec/interpreter.
-use crate::exec::operators::compiled_expression::{RuntimeKernelControl, evaluate_all};
-use crate::runtime::{
-    query_memory::QueryMemoryBinding, runtime_state::RuntimeState,
-    scalar_memory::RuntimeScalarMemoryScope,
-};
+
+//! Follow the SQL argument types and installed bitwise call through evaluation
+//! of the original project, guarded project or ordered predicate.
+
+use std::{collections::BTreeMap, sync::Arc};
+
 use arrow::{
     array::{Array, ArrayRef, BooleanArray, Int8Array, Int16Array, Int32Array, Int64Array},
     datatypes::DataType,
     record_batch::RecordBatch,
 };
-use novarocks_expression::EvaluationInput;
-use novarocks_expression::{CompiledExpressionInstance, CompiledFilterConjunctionInstance};
-use novarocks_expression_types::ExprKind;
-use novarocks_functions::PureKernelAbi;
-use novarocks_functions::{
-    FunctionKind, ScalarInvocationActivation, ScalarInvocationScope, Selection,
+use novarocks_aggregate_functions::AggregateFunctions;
+use novarocks_conversion_functions::ConversionFunctions;
+use novarocks_execution::runtime::scalar_memory::test_support::{
+    RuntimeScalarControlForTest, query_memory_for_test,
 };
-use novarocks_local_program::{ProgramNodeKind, ProgramRootRef, ProgramUnitId};
-
-use novarocks_physical_plan::FunctionArgumentType;
-use novarocks_physical_plan::StaticFunctionArgument;
-use novarocks_test_compile_to_execute::compiler_results::{compiler_results, source_packages};
-
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_expression::{
+    CompiledExpressionInstance, CompiledFilterConjunctionInstance, EvaluationInput,
+};
+use novarocks_expression_types::ExprKind;
+use novarocks_functions::{
+    FunctionKind, PureKernelAbi, ScalarInvocationActivation, ScalarInvocationScope, Selection,
+    testkit::installed_bundles,
+};
+use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef, ProgramUnitId};
+use novarocks_numeric_functions::NumericFunctions;
+use novarocks_physical_plan::{FunctionArgumentType, StaticFunctionArgument};
 use novarocks_scalar_types::ValueLogicalType;
-use std::{collections::BTreeMap, sync::Arc};
+use novarocks_test_compile_to_execute::compiler_results::{compiler_results, source_packages};
+use novarocks_value_functions::ValueFunctions;
 
 const NAMES: [&str; 4] = ["bitwise_and", "bitwise_or", "bitwise_xor", "bitwise_not"];
+
 fn arity(name: &str) -> usize {
     if name == "bitwise_not" { 1 } else { 2 }
 }
+
 fn value(name: &str) -> i64 {
     match name {
         "bitwise_and" => 1,
@@ -57,6 +61,7 @@ fn value(name: &str) -> i64 {
         _ => panic!("exact SQL bitwise fixture"),
     }
 }
+
 fn array(ty: &DataType, values: &[Option<i64>]) -> ArrayRef {
     macro_rules! narrow {
         ($array:ty, $native:ty) => {
@@ -76,37 +81,38 @@ fn array(ty: &DataType, values: &[Option<i64>]) -> ArrayRef {
         _ => panic!("accurate SQL physical column"),
     }
 }
-fn binding() -> QueryMemoryBinding {
-    crate::runtime::query_memory::test_query_memory_binding(
-        QueryExecutionId::new(QueryId::new(37, 306), AttemptId::new(1).unwrap()).unwrap(),
-        crate::runtime::execution_runtime::test_memory_manager(),
-    )
-}
-fn control(binding: Option<&QueryMemoryBinding>) -> RuntimeKernelControl {
-    let state = RuntimeState::default().with_query_memory(binding.cloned());
-    let mut control = RuntimeKernelControl::new(state.error_state());
-    control.bind_runtime_memory(&state);
-    control
+
+#[derive(Clone, Copy)]
+enum Shape {
+    Project,
+    Guarded,
+    Predicate,
 }
 
-fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
+fn compiled_input(
+    name: &str,
+    ty: DataType,
+    shape: Shape,
+) -> (Arc<LocalProgram>, ProgramRootRef, RecordBatch) {
     let invocation = if arity(name) == 1 {
         format!("{name}(a)")
     } else {
         format!("{name}(a,b)")
     };
-    let sql = if filter {
-        format!("SELECT a FROM fixture.ndv_null_contract WHERE f AND {invocation} > a")
-    } else if guarded {
-        format!("SELECT IF(f,{invocation},a) AS r FROM fixture.ndv_null_contract")
-    } else {
-        format!("SELECT {invocation} AS r FROM fixture.ndv_null_contract")
+    let sql = match shape {
+        Shape::Project => format!("SELECT {invocation} AS r FROM fixture.ndv_null_contract"),
+        Shape::Guarded => {
+            format!("SELECT IF(f,{invocation},a) AS r FROM fixture.ndv_null_contract")
+        }
+        Shape::Predicate => {
+            format!("SELECT a FROM fixture.ndv_null_contract WHERE f AND {invocation} > a")
+        }
     };
-    let functions = crate::test_catalogue::installed(&[
-        &crate::test_catalogue::AggregateFunctions,
-        &novarocks_numeric_functions::NumericFunctions,
-        &novarocks_value_functions::ValueFunctions,
-        &novarocks_conversion_functions::ConversionFunctions,
+    let functions = installed_bundles(&[
+        &AggregateFunctions,
+        &NumericFunctions,
+        &ValueFunctions,
+        &ConversionFunctions,
     ]);
     let source = novarocks_sql_testkit::sql_source_with_columns_in(
         functions.clone(),
@@ -258,7 +264,7 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
             .iter()
             .map(|field| {
                 if field.data_type() == &DataType::Boolean {
-                    assert!(filter || guarded);
+                    assert!(matches!(shape, Shape::Guarded | Shape::Predicate));
                     Arc::new(BooleanArray::from(vec![
                         Some(true),
                         Some(true),
@@ -277,8 +283,17 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
             .collect(),
     )
     .unwrap();
-    let binding = binding();
-    let funded = control(Some(&binding));
+    (program, root, input)
+}
+
+fn assert_bitwise(name: &str, ty: DataType, shape: Shape) {
+    let (program, root, input) = compiled_input(name, ty, shape);
+    let filter = matches!(shape, Shape::Predicate);
+    let guarded = matches!(shape, Shape::Guarded);
+    let binding = query_memory_for_test(
+        QueryExecutionId::new(QueryId::new(37, 306), AttemptId::new(1).unwrap()).unwrap(),
+    );
+    let funded = RuntimeScalarControlForTest::new(Some(binding.clone()), None);
     for sparse in [false, true] {
         let selection = if sparse {
             Selection::try_sparse(4, &[0, 3]).unwrap()
@@ -288,7 +303,7 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
         let mut frame = CompiledExpressionInstance::try_new(
             program.unit(root.unit).unwrap().clone(),
             root.root,
-            &funded,
+            funded.control(),
         )
         .unwrap();
 
@@ -300,8 +315,8 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
                 },
                 ScalarInvocationScope::new(selection, selection),
                 ScalarInvocationActivation::Activated,
-                &funded,
-                &mut RuntimeScalarMemoryScope::new(&funded),
+                funded.control(),
+                &mut funded.scope(),
             )
             .unwrap();
         assert!(result.errors().is_empty());
@@ -351,14 +366,14 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
             );
         }
     }
-    let missing = control(None);
+    let missing = RuntimeScalarControlForTest::new(None, None);
     let mut frame = CompiledExpressionInstance::try_new(
         program.unit(root.unit).unwrap().clone(),
         root.root,
-        &missing,
+        missing.control(),
     )
     .unwrap();
-    let actual = evaluate_all(&mut frame, root, &input, &missing).unwrap();
+    let actual = missing.evaluate_all(&mut frame, root, &input).unwrap();
     assert_eq!(actual.len(), input.num_rows());
     if filter {
         let node = program
@@ -385,10 +400,13 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
             .map(|site| (program.unit(site.unit).unwrap().clone(), site.root))
             .collect::<Vec<_>>();
         for has_binding in [false, true] {
-            let control = control(has_binding.then_some(&binding));
-            let mut filter =
-                CompiledFilterConjunctionInstance::try_new_with_allocator(&roots, &control, None)
-                    .unwrap();
+            let host = RuntimeScalarControlForTest::new(has_binding.then(|| binding.clone()), None);
+            let mut filter = CompiledFilterConjunctionInstance::try_new_with_allocator(
+                &roots,
+                host.control(),
+                None,
+            )
+            .unwrap();
 
             let result = filter.evaluate(
                 EvaluationInput::Batch {
@@ -396,8 +414,8 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
                     source: None,
                 },
                 Selection::all(4),
-                &control,
-                &mut RuntimeScalarMemoryScope::new(&control),
+                host.control(),
+                &mut host.scope(),
             );
             assert_eq!(
                 result
@@ -412,6 +430,7 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
         }
     }
 }
+
 #[test]
 fn runtime_scalar_memory_actual_sql_bitwise_all_16_project_and_guarded_sources() {
     for ty in [
@@ -421,12 +440,13 @@ fn runtime_scalar_memory_actual_sql_bitwise_all_16_project_and_guarded_sources()
         DataType::Int64,
     ] {
         for name in NAMES {
-            for guarded in [false, true] {
-                actual(name, ty.clone(), false, guarded);
+            for shape in [Shape::Project, Shape::Guarded] {
+                assert_bitwise(name, ty.clone(), shape);
             }
         }
     }
 }
+
 #[test]
 fn runtime_scalar_memory_actual_sql_bitwise_all_16_ordered_predicate_sources() {
     for ty in [
@@ -436,7 +456,7 @@ fn runtime_scalar_memory_actual_sql_bitwise_all_16_ordered_predicate_sources() {
         DataType::Int64,
     ] {
         for name in NAMES {
-            actual(name, ty.clone(), true, false);
+            assert_bitwise(name, ty.clone(), Shape::Predicate);
         }
     }
 }

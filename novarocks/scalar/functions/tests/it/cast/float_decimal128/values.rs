@@ -14,37 +14,21 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Float64-to-Decimal128 profiles with independent fixed coefficients and dispositions.
-use arrow::array::{Array, ArrayRef, Float64Array};
-use arrow::datatypes::DataType;
+
+//! Fixed coefficients and failure dispositions for Float64-to-Decimal128 casts.
+
+use super::input;
+use crate::fixtures::{CONSTANT_VALIDATION, RecipeControl};
+use arrow_array::{Array, ArrayRef, Float64Array};
+use arrow_schema::DataType;
 use novarocks_functions::{
-    CastOperation, CastRowResult, ConstantPool, EvaluatedArgument, KernelEvaluationControl,
-    KernelFailure, PreparedCastRecipe, SelectedValues, Selection,
+    CastOperation, CastRowResult, ConstantPool, EvaluatedArgument, PreparedCastRecipe,
+    SelectedValues, Selection,
 };
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionValueType, PureCompileControl,
-};
-use std::{sync::Arc, time::Duration};
-struct Control;
-impl PureCompileControl for Control {
-    fn checkpoint(&self, _: CompilePhase, n: u32) -> Result<(), CompileControlError> {
-        assert!(n <= 256);
-        Ok(())
-    }
-}
-impl KernelEvaluationControl for Control {
-    fn checkpoint(&self, n: u32) -> Result<(), KernelFailure> {
-        assert!(n <= 256);
-        Ok(())
-    }
-    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-        panic!("Float Decimal CAST never waits")
-    }
-}
-pub(super) fn input(values: Vec<Option<f64>>) -> ArrayRef {
-    Arc::new(Float64Array::from(values))
-}
-pub(super) fn modes() -> [(DecimalOverflowPolicy, bool); 4] {
+use novarocks_scalar_types::{CompilePhase, DecimalOverflowPolicy, FunctionValueType};
+use std::sync::Arc;
+
+fn modes() -> [(DecimalOverflowPolicy, bool); 4] {
     [
         (DecimalOverflowPolicy::OutputNull, false),
         (DecimalOverflowPolicy::OutputNull, true),
@@ -52,11 +36,12 @@ pub(super) fn modes() -> [(DecimalOverflowPolicy, bool); 4] {
         (DecimalOverflowPolicy::ReportError, true),
     ]
 }
+
 const OVERFLOW: &str =
     "Expr evaluate meet error: The numeric type cast involving decimal overflows";
 // Fixed IEEE binary64 representation of integer 10^scale, then its exact
-// integer coefficient. A +1/-1 input uses this coefficient (not ideal 10^s);
-// adding a half for rounding does not cross an integer at these scales.
+// integer coefficient. For a unit input at these scales adding a half
+// leaves the integer part unchanged.
 const UNIT_COEFFICIENT: [i128; 39] = [
     1,                                      // scale 0
     10,                                     // scale 1
@@ -105,6 +90,7 @@ enum Expected {
     Overflow,
     ScaleError,
 }
+
 fn expected(a: &ArrayRef, row: usize, p: u8, scale: i8) -> Expected {
     if scale < -38 {
         return Expected::ScaleError;
@@ -158,13 +144,14 @@ fn expected(a: &ArrayRef, row: usize, p: u8, scale: i8) -> Expected {
         }
         _ => panic!("fixed float corpus needs an explicit coefficient"),
     };
-    // Independent decimal declaration law; no conversion algorithm here.
+    // Test the coefficient against the declared decimal precision.
     if coefficient.unsigned_abs() < 10_u128.pow(u32::from(p)) {
         Expected::Value(coefficient)
     } else {
         Expected::Overflow
     }
 }
+
 fn recipe(
     p: u8,
     s: i8,
@@ -179,10 +166,11 @@ fn recipe(
         policy,
         allow,
         None,
-        &Control,
+        &RecipeControl,
     )
     .unwrap()
 }
+
 fn compare(
     r: &PreparedCastRecipe,
     a: &ArrayRef,
@@ -191,14 +179,13 @@ fn compare(
     p: u8,
     s: i8,
     policy: DecimalOverflowPolicy,
-    allow: bool,
 ) {
-    let _ = allow;
     let pure = r
-        .evaluate_row(EvaluatedArgument::Column(a), ordinal, row, &Control)
+        .evaluate_row(EvaluatedArgument::Column(a), ordinal, row, &RecipeControl)
         .unwrap();
     assert_expected(pure, expected(a, row, p, s), ordinal, p, s, policy);
 }
+
 fn assert_expected(
     pure: CastRowResult,
     expected: Expected,
@@ -232,9 +219,8 @@ fn assert_expected(
 
 #[test]
 fn float64_decimal128_permanent_full_precision_signed_scale_profile() {
-    // Every legal Arrow/FVT p/s is admitted. Static policy-independent math is
-    // checked over the complete axis; all four original policies are separately
-    // checked on boundary/representative profiles below rather than repeated here.
+    // Prepare every legal precision and scale. The boundary cases below
+    // repeat the value checks across all four policy combinations.
     for p in 1..=38 {
         for s in i8::MIN..=p as i8 {
             for nullable in [false, true] {
@@ -248,21 +234,13 @@ fn float64_decimal128_permanent_full_precision_signed_scale_profile() {
                     vec![Some(1.0), Some(-1.0), Some(0.0), Some(f64::INFINITY)]
                 });
                 for row in 0..a.len() {
-                    compare(
-                        &r,
-                        &a,
-                        row,
-                        row,
-                        p,
-                        s,
-                        DecimalOverflowPolicy::OutputNull,
-                        false,
-                    );
+                    compare(&r, &a, row, row, p, s, DecimalOverflowPolicy::OutputNull);
                 }
             }
         }
     }
 }
+
 #[test]
 fn float64_decimal128_permanent_policy_selected_slice_scalar_constant_and_original_min() {
     for (policy, allow) in modes() {
@@ -281,7 +259,7 @@ fn float64_decimal128_permanent_policy_selected_slice_scalar_constant_and_origin
                 .iter()
                 .enumerate()
             {
-                compare(&r, &a, ordinal, row, p, s, policy, allow);
+                compare(&r, &a, ordinal, row, p, s, policy);
             }
             if s != i8::MIN {
                 let selection = Selection::try_sparse(4, &[0, 1, 3]).unwrap();
@@ -298,14 +276,14 @@ fn float64_decimal128_permanent_policy_selected_slice_scalar_constant_and_origin
                             EvaluatedArgument::SelectedColumn(&compact),
                             ordinal,
                             row,
-                            &Control,
+                            &RecipeControl,
                         )
                         .unwrap();
                     assert_expected(got, expected(&a, row, p, s), ordinal, p, s, policy);
                 }
                 let scalar = a.slice(0, 1);
                 let got = r
-                    .evaluate_row(EvaluatedArgument::Scalar(&scalar), 88, 99, &Control)
+                    .evaluate_row(EvaluatedArgument::Scalar(&scalar), 88, 99, &RecipeControl)
                     .unwrap();
                 assert_expected(got, expected(&a, 0, p, s), 88, p, s, policy);
             }
@@ -319,7 +297,6 @@ fn float64_decimal128_permanent_policy_selected_slice_scalar_constant_and_origin
             38,
             0,
             policy,
-            allow,
         );
         let ty = FunctionValueType::new(DataType::Float64, false);
         let a = input(vec![Some(i128::MIN as f64), Some(1.25)]);
@@ -327,9 +304,9 @@ fn float64_decimal128_permanent_policy_selected_slice_scalar_constant_and_origin
             Arc::new(ty.try_to_field("exact-pool").unwrap()),
             ty.clone(),
             a.to_data(),
-            super::test_support::constant_policy(),
+            CONSTANT_VALIDATION,
             CompilePhase::FunctionSpecialization,
-            &Control,
+            &RecipeControl,
         )
         .unwrap();
         let r = recipe(18, 1, false, policy, allow);
@@ -338,7 +315,7 @@ fn float64_decimal128_permanent_policy_selected_slice_scalar_constant_and_origin
                 EvaluatedArgument::Constant(&pool.value(1).unwrap()),
                 5,
                 100,
-                &Control
+                &RecipeControl
             )
             .unwrap(),
             CastRowResult::Decimal128(13)

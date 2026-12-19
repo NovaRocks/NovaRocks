@@ -14,46 +14,20 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Calendar-to-TIME values follow calendar/time-of-day arithmetic, independently
-//! of the retired arena evaluator.
-use arrow::array::*;
-use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_functions::{
-    CastOperation, CastRowResult, EvaluatedArgument, KernelEvaluationControl, KernelFailure,
-    PreparedCastRecipe, Selection,
+
+//! Calendar and time-of-day conversions for the full timestamp unit and zone matrix.
+
+use crate::fixtures::{RecipeControl, time_modes, time_row};
+use arrow_array::{
+    Array, ArrayRef, Date32Array, TimestampMicrosecondArray, TimestampMillisecondArray,
+    TimestampNanosecondArray, TimestampSecondArray,
 };
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionValueType, PureCompileControl,
-};
+use arrow_schema::{DataType, TimeUnit};
+use novarocks_functions::{CastOperation, EvaluatedArgument, PreparedCastRecipe, Selection};
+use novarocks_scalar_types::FunctionValueType;
 use std::sync::Arc;
-use std::time::Duration;
-pub(super) fn modes() -> impl Iterator<Item = (bool, DecimalOverflowPolicy)> {
-    [false, true].into_iter().flat_map(|allow| {
-        [
-            DecimalOverflowPolicy::OutputNull,
-            DecimalOverflowPolicy::ReportError,
-        ]
-        .into_iter()
-        .map(move |policy| (allow, policy))
-    })
-}
-struct Control;
-impl PureCompileControl for Control {
-    fn checkpoint(&self, _: CompilePhase, n: u32) -> Result<(), CompileControlError> {
-        assert!(n <= 256);
-        Ok(())
-    }
-}
-impl KernelEvaluationControl for Control {
-    fn checkpoint(&self, n: u32) -> Result<(), KernelFailure> {
-        assert!(n <= 256);
-        Ok(())
-    }
-    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-        panic!("calendar TIME cast never waits")
-    }
-}
-pub(super) fn corpus(dtype: &DataType) -> ArrayRef {
+
+fn corpus(dtype: &DataType) -> ArrayRef {
     if dtype == &DataType::Date32 {
         return Arc::new(Date32Array::from(vec![
             Some(i32::MIN),
@@ -98,6 +72,7 @@ pub(super) fn corpus(dtype: &DataType) -> ArrayRef {
         }
     }
 }
+
 fn expected(dtype: &DataType) -> Vec<Option<i64>> {
     match dtype {
         DataType::Date32 => vec![
@@ -143,39 +118,7 @@ fn expected(dtype: &DataType) -> Vec<Option<i64>> {
         _ => unreachable!(),
     }
 }
-fn raw(dtype: DataType) {
-    for (allow, policy) in modes() {
-        for operation in [CastOperation::Time, CastOperation::TimeFromDatetime] {
-            let source = FunctionValueType::new(dtype.clone(), true);
-            let target = FunctionValueType::new(DataType::Time64(TimeUnit::Microsecond), true);
-            let recipe = PreparedCastRecipe::try_new(
-                operation, &source, &target, policy, allow, None, &Control,
-            )
-            .unwrap();
-            let input = corpus(&dtype);
-            let expected = expected(&dtype);
-            for (array, values) in [
-                (input.clone(), expected.clone()),
-                (input.slice(1, 6), expected[1..7].to_vec()),
-                (input.slice(0, 0), vec![]),
-            ] {
-                let actual = (0..array.len())
-                    .map(|row| {
-                        match recipe
-                            .evaluate_row(EvaluatedArgument::Column(&array), row, row, &Control)
-                            .unwrap()
-                        {
-                            CastRowResult::Null => None,
-                            CastRowResult::Signed(value) => Some(value),
-                            other => panic!("calendar TIME row kind: {other:?}"),
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                assert_eq!(actual, values);
-            }
-        }
-    }
-}
+
 fn profiles(unit: TimeUnit) -> impl Iterator<Item = DataType> {
     [
         None,
@@ -187,8 +130,9 @@ fn profiles(unit: TimeUnit) -> impl Iterator<Item = DataType> {
     .into_iter()
     .map(move |z| DataType::Timestamp(unit, z))
 }
+
 fn differential(dtype: DataType) {
-    for (allow, policy) in modes() {
+    for (allow, policy) in time_modes() {
         for nullable in [false, true] {
             for operation in [
                 CastOperation::Carrier,
@@ -198,36 +142,49 @@ fn differential(dtype: DataType) {
                 let source = FunctionValueType::new(dtype.clone(), nullable);
                 let target = FunctionValueType::new(DataType::Time64(TimeUnit::Microsecond), true);
                 let recipe = PreparedCastRecipe::try_new(
-                    operation, &source, &target, policy, allow, None, &Control,
+                    operation,
+                    &source,
+                    &target,
+                    policy,
+                    allow,
+                    None,
+                    &RecipeControl,
                 )
                 .unwrap();
+                let input = corpus(&dtype);
                 let expected = expected(&dtype);
-                for (a, expect) in [
-                    (corpus(&dtype), expected.clone()),
-                    (corpus(&dtype).slice(1, 6), expected[1..7].to_vec()),
-                    (corpus(&dtype).slice(0, 0), vec![]),
+                for (array, values) in [
+                    (input.clone(), expected.as_slice()),
+                    (input.slice(1, 6), &expected[1..7]),
+                    (input.slice(0, 0), &[][..]),
                 ] {
-                    let rows = (0..a.len())
-                        .filter(|r| nullable || !a.is_null(*r))
+                    let rows = (0..array.len())
+                        .filter(|row| nullable || !array.is_null(*row))
                         .collect::<Vec<_>>();
-                    for rows in [
-                        rows.clone(),
-                        rows.into_iter().filter(|r| r % 3 == 0).collect(),
-                    ] {
-                        for (ordinal, row) in Selection::try_sparse(a.len(), &rows)
-                            .unwrap()
+                    let sparse = rows
+                        .iter()
+                        .copied()
+                        .filter(|row| row % 3 == 0)
+                        .collect::<Vec<_>>();
+                    for (full, selected) in [(true, &rows), (false, &sparse)] {
+                        let selection = Selection::try_sparse(array.len(), selected).unwrap();
+                        let actual = selection
                             .iter()
                             .enumerate()
-                        {
-                            let got = match recipe
-                                .evaluate_row(EvaluatedArgument::Column(&a), ordinal, row, &Control)
-                                .unwrap()
-                            {
-                                CastRowResult::Null => None,
-                                CastRowResult::Signed(v) => Some(v),
-                                x => panic!("different exact result: {x:?}"),
-                            };
-                            assert_eq!(got, expect[row]);
+                            .map(|(ordinal, row)| {
+                                let got = time_row(
+                                    &recipe,
+                                    EvaluatedArgument::Column(&array),
+                                    ordinal,
+                                    row,
+                                );
+                                assert_eq!(got, values[row]);
+                                got
+                            })
+                            .collect::<Vec<_>>();
+                        if nullable && full {
+                            // Whole-vector equality also checks the number of rows for empty slices.
+                            assert_eq!(actual, values);
                         }
                     }
                 }
@@ -237,56 +194,33 @@ fn differential(dtype: DataType) {
         }
     }
 }
-#[test]
-fn calendar_time_original_date() {
-    raw(DataType::Date32);
-}
-#[test]
-fn calendar_time_original_second() {
-    for t in profiles(TimeUnit::Second) {
-        raw(t);
-    }
-}
-#[test]
-fn calendar_time_original_millisecond() {
-    for t in profiles(TimeUnit::Millisecond) {
-        raw(t);
-    }
-}
-#[test]
-fn calendar_time_original_microsecond() {
-    for t in profiles(TimeUnit::Microsecond) {
-        raw(t);
-    }
-}
-#[test]
-fn calendar_time_original_nanosecond() {
-    for t in profiles(TimeUnit::Nanosecond) {
-        raw(t);
-    }
-}
+
 #[test]
 fn calendar_time_recipe_differential_date() {
     differential(DataType::Date32);
 }
+
 #[test]
 fn calendar_time_recipe_differential_second() {
     for t in profiles(TimeUnit::Second) {
         differential(t);
     }
 }
+
 #[test]
 fn calendar_time_recipe_differential_millisecond() {
     for t in profiles(TimeUnit::Millisecond) {
         differential(t);
     }
 }
+
 #[test]
 fn calendar_time_recipe_differential_microsecond() {
     for t in profiles(TimeUnit::Microsecond) {
         differential(t);
     }
 }
+
 #[test]
 fn calendar_time_recipe_differential_nanosecond() {
     for t in profiles(TimeUnit::Nanosecond) {
