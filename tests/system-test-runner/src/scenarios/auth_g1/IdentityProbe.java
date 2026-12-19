@@ -28,6 +28,9 @@ class IdentityProbe {
         boolean secure = url.startsWith("https://");
         boolean validate = Boolean.parseBoolean(args[3]);
         int expected = Integer.parseInt(args[5]);
+        String expectedUser = args.length > 6 ? args[6] : user;
+        String outcome = args.length > 7 ? args[7] :
+                (expected > 0 ? "success" : validate ? "validation" : "cleartext");
         Properties options = new Properties();
         options.setProperty("user", user);
         options.setProperty("SSL", Boolean.toString(secure));
@@ -37,33 +40,42 @@ class IdentityProbe {
         if (args[2].equals("password")) {
             options.setProperty("password", Files.readString(Path.of("/probe/password")));
         }
+        if (args[2].equals("token")) {
+            options.setProperty("accessToken", Files.readString(Path.of("/probe/token")));
+        }
         if (validate) {
             options.setProperty("validateConnection", "true");
         }
-        try (var connection = DriverManager.getConnection("jdbc:trino://" + url.split("://", 2)[1], options);
-                var statement = connection.createStatement();
+        boolean connected = false;
+        try (var connection = DriverManager.getConnection("jdbc:trino://" + url.split("://", 2)[1], options)) {
+            connected = true;
+            try (var statement = connection.createStatement();
                 var result = statement.executeQuery(args[4])) {
-            int rows = 0;
-            while (result.next()) {
-                if (!user.equals(result.getString(1)) || result.getLong(2) != ++rows
-                        || !result.getString(3).equals("x".repeat(65536))) {
-                    throw new AssertionError("Unexpected identity or row");
+                int rows = 0;
+                while (result.next()) {
+                    if (!expectedUser.equals(result.getString(1)) || result.getLong(2) != ++rows
+                            || !result.getString(3).equals("x".repeat(65536))) {
+                        throw new AssertionError("Unexpected identity or row");
+                    }
                 }
+                if (!outcome.equals("success") || rows != expected) throw new AssertionError("Unexpected row count");
+                System.out.println("JDBC_OK user=" + expectedUser + " rows=" + rows + " validate=" + validate);
             }
-            if (rows != expected) throw new AssertionError("Unexpected row count");
-            System.out.println("JDBC_OK user=" + user + " rows=" + rows + " validate=" + validate);
         }
         catch (SQLException rejected) {
-            if (expected != 0) throw rejected;
             String error = rejected.getMessage().toLowerCase(java.util.Locale.ROOT);
-            if (validate && (error.contains("unauthorized") || error.contains("401")
+            if (!connected && outcome.equals("validation") && validate && (error.contains("unauthorized") || error.contains("401")
                     || error.contains("authentication") || error.contains("credentials"))) {
                 System.out.println("JDBC_REJECTED validation");
             }
-            else if (!secure && (error.contains("ssl") || error.contains("tls"))) {
+            else if (!connected && outcome.equals("cleartext") && !secure && (error.contains("ssl") || error.contains("tls"))) {
                 System.out.println("JDBC_REJECTED cleartext");
             }
-            else throw rejected;
+            else if (connected && outcome.equals("statement") && validate
+                    && (error.contains("permission") || error.contains("impersonat") || error.contains("access denied"))) {
+                System.out.println("JDBC_REJECTED statement");
+            }
+            else throw new AssertionError("Unexpected JDBC failure during " + (connected ? "statement" : "connection"));
         }
     }
 }

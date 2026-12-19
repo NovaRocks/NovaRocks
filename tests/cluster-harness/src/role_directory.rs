@@ -118,6 +118,15 @@ impl RoleDirectoryInput<'_> {
         index: usize,
         advertised: Option<(u16, u16)>,
     ) -> Result<(PathBuf, Option<PathBuf>)> {
+        let profile = &self.rpc_trust.fixture.primary;
+        if profile.primary_https() {
+            ensure!(
+                !self.overlay.role_overrides.iter().any(|item| {
+                    item.file == RoleFile::Config && item.key == "http-server.https.port"
+                }),
+                "primary HTTPS port is reserved by the harness"
+            );
+        }
         let coordinator = role == ClusterProcessRole::Coordinator;
         let role_base = self.template.join(if coordinator { "fe" } else { "be" });
         let root = role_catalog_directory(self.runtime_dir, role, index);
@@ -152,8 +161,7 @@ impl RoleDirectoryInput<'_> {
             "internal-communication.shared-secret",
             Some(&format!("${{ENV:{SYSTEM_RPC_TRUST_SECRET_ENV}}}")),
         )?;
-        let profile = &self.rpc_trust.fixture.primary;
-        let scheme = if profile.https_only() {
+        let scheme = if profile.primary_https() {
             "https"
         } else {
             "http"
@@ -213,7 +221,7 @@ impl RoleDirectoryInput<'_> {
         set(
             &root,
             &RoleFile::Config,
-            if profile.https_only() {
+            if profile.primary_https() {
                 "http-server.https.port"
             } else {
                 "http-server.http.port"
@@ -221,6 +229,14 @@ impl RoleDirectoryInput<'_> {
             Some(&http.to_string()),
         )?;
 
+        if let crate::PrimaryFixture::BearerHttps { dual, .. } = profile {
+            set(
+                &root,
+                &RoleFile::Config,
+                "http-server.http.port",
+                dual.then_some("0"),
+            )?;
+        }
         let mode = self.rpc_trust.fixture.mode();
         let transport = match mode {
             RpcTrustFixtureMode::Plaintext => "h2c",
@@ -689,6 +705,122 @@ mod tests {
             "2m",
         );
         assert!(validate_overlay(&overlay, 2).is_err());
+    }
+
+    #[test]
+    fn primary_probe_uses_the_discovery_listener_and_reloads_bearer_credentials() {
+        use crate::{PrimaryFixture, primary::management_request};
+        for dual in [None, Some(false), Some(true)] {
+            let work = tempfile::tempdir().unwrap();
+            let template = test_template();
+            let token_file = work.path().join("token");
+            let primary = dual.map_or(PrimaryFixture::Http, |dual| PrimaryFixture::BearerHttps {
+                token_file: token_file.clone(),
+                dual,
+            });
+            let fixture = RpcTrustFixture::automatic_encoded_ip().with_primary(primary);
+            let trust = PreparedRpcTrustFixture::prepare(fixture, work.path()).unwrap();
+            let runtime = CrossProcessRuntime {
+                fe_trino_port: 8001,
+                fe_http_port: 8001,
+                be: vec![BePorts {
+                    http: 8002,
+                    grpc: 8003,
+                    control_grpc: 8004,
+                }],
+            };
+            let mut overlay = CrossProcessConfigOverlay::default();
+            for target in [RoleTarget::Fe, RoleTarget::AllBe] {
+                overlay.set(
+                    target,
+                    RoleFile::Config,
+                    "http-server.https.enabled",
+                    dual.is_some().to_string(),
+                );
+                overlay.set(
+                    target,
+                    RoleFile::Config,
+                    "http-server.http.enabled",
+                    (dual != Some(false)).to_string(),
+                );
+            }
+            let input = RoleDirectoryInput {
+                template: &template,
+                runtime: &runtime,
+                runtime_dir: work.path(),
+                overlay: &overlay,
+                rpc_trust: &trust,
+                profile: LaunchProfile::FaultScenario,
+                discovery_uri: None,
+            };
+            let (fe, _) = input
+                .write(ClusterProcessRole::Coordinator, 0, None)
+                .unwrap();
+            let (be, _) = input.write(ClusterProcessRole::Worker, 0, None).unwrap();
+            let get = |root: &Path, key| read_setting(root, &RoleFile::Config, key).unwrap();
+            let scheme = if dual.is_some() { "https" } else { "http" };
+            let key = format!("http-server.{scheme}.port");
+            assert_eq!(get(&fe, &key).as_deref(), Some("8001"));
+            assert_eq!(get(&be, &key).as_deref(), Some("8002"));
+            assert_eq!(
+                get(&be, "discovery.uri").unwrap(),
+                format!("{scheme}://127.0.0.1:8001")
+            );
+            if let Some(both) = dual {
+                assert_eq!(
+                    get(&fe, "http-server.http.port").as_deref(),
+                    both.then_some("0")
+                );
+            }
+            let ports = match dual {
+                None => "http_port=8001",
+                Some(false) => "https_port=8001",
+                Some(true) => "https_port=8001 http_port=8003",
+            };
+            let fields = format!(
+                "role=coordinator pid=42 process_id={} environment={} node_id=fe {ports}",
+                trust.probe_coordinator, trust.fixture.deployment_id
+            );
+            let ready = crate::parse_ready_fields(&fields, "fe", 42, &fe).unwrap();
+            assert!(trust.fixture.primary.matches(&ready, runtime.fe_trino_port));
+            assert!(!trust.fixture.primary.matches(&ready, 8003));
+            for token in ["before", "after"] {
+                fs::write(&token_file, token).unwrap();
+                let probe = management_request(
+                    Some(&trust),
+                    "127.0.0.1",
+                    8001,
+                    "/metrics",
+                    std::time::Duration::from_secs(1),
+                )
+                .unwrap()
+                .build()
+                .unwrap();
+                assert_eq!(probe.url().scheme(), scheme);
+                if dual.is_some() {
+                    assert_eq!(probe.headers()["authorization"], format!("Bearer {token}"));
+                } else {
+                    assert!(probe.headers().get("authorization").is_none());
+                }
+            }
+            if dual.is_some() {
+                let mut invalid = CrossProcessConfigOverlay::default();
+                invalid.set(
+                    RoleTarget::Fe,
+                    RoleFile::Config,
+                    "http-server.https.port",
+                    "1",
+                );
+                let invalid_input = RoleDirectoryInput {
+                    overlay: &invalid,
+                    ..input
+                };
+                let error = invalid_input
+                    .write(ClusterProcessRole::Coordinator, 0, None)
+                    .unwrap_err();
+                assert!(error.to_string().contains("reserved"));
+            }
+        }
     }
 
     #[test]

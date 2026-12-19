@@ -92,6 +92,20 @@
         }
       }
     },
+    "ldap": {
+      "source": "osixia/openldap",
+      "version": "1.5.0",
+      "variants": {
+        "linux/arm64": {
+          "platform": "linux/arm64",
+          "alias": "novarocks/fixture-ldap:1.5.0"
+        },
+        "linux/amd64": {
+          "platform": "linux/amd64",
+          "alias": "novarocks/fixture-ldap:1.5.0"
+        }
+      }
+    },
     "trino": {
       "source": "trinodb/trino",
       "version": "484",
