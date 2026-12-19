@@ -1186,10 +1186,6 @@ fn project_decode_core<P: ControlPartsProjection>(
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-#[path = "physical_control_v2/owned_tests.rs"]
-mod owned_tests;
-
 pub(crate) fn encode_temporal_shape(shape: novarocks_scalar_types::TemporalSourceShape) -> i32 {
     use novarocks_scalar_types::TemporalSourceShape as S;
     use wire::TemporalSourceShape as W;
@@ -1221,7 +1217,3 @@ pub(crate) fn decode_temporal_shape(
         }
     })
 }
-
-#[cfg(test)]
-#[path = "physical_control_v2/created_parts_tests.rs"]
-mod created_parts_tests;

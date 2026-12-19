@@ -964,8 +964,7 @@ fn region_count_equality_reaches_shape_checks_but_overflow_does_not_project() {
     }
 }
 
-#[path = "failure_tail_tests.rs"]
-mod failure_tail_tests;
+mod failure_tail;
 
 #[test]
 fn json_path_control_keeps_input_count_and_both_guarded_defaults() {
@@ -1025,3 +1024,6 @@ fn higher_order_layout_rejects_absent_positions_and_invalid_second_demand() {
         assert!(decode_higher_order(&input).is_err());
     }
 }
+
+mod created_parts;
+mod owned;

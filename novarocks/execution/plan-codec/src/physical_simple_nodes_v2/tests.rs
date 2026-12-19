@@ -990,8 +990,7 @@ fn simple_nodes_all_original_control_prefixes_and_nested_work_admission_are_obse
     });
 }
 
-#[path = "owned_tests.rs"]
-mod owned_tests;
+mod owned;
 
 #[test]
 fn position_shard_node_preserves_route_order_and_required_columns() {

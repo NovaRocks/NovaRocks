@@ -1723,7 +1723,7 @@ mod application_host_tests;
 
 #[cfg(test)]
 pub(crate) fn test_compiled_static_plan() -> CompiledStaticPlan {
-    let limits = novarocks_plan_codec::physical_package_v2::test_support::decode_limits();
+    let limits = novarocks_plan_codec::physical_package_v2::testkit::decode_limits();
     let model = Arc::new(FragmentDecodeResourceModel::try_new(&CompositionControl).unwrap());
     CompiledStaticPlan {
         compiler: Arc::new(

@@ -533,5 +533,4 @@ pub(crate) fn preflight_profile_core<E: ReaderResourceFailure>(
 }
 
 #[cfg(test)]
-#[path = "tests.rs"]
 mod tests;

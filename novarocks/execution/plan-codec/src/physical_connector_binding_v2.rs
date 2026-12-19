@@ -1093,6 +1093,3 @@ pub fn decode_joint_connector_bindings_in<'wire, 'control>(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod joint_tests;

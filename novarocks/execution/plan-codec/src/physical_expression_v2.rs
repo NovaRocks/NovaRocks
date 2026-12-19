@@ -197,7 +197,7 @@ struct PreparedExpressionIds<'a> {
 }
 
 #[cfg(test)]
-mod error_tests;
+mod tests;
 
 impl From<novarocks_constant_types::ConstantTableError> for ExpressionCodecError {
     fn from(error: novarocks_constant_types::ConstantTableError) -> Self {

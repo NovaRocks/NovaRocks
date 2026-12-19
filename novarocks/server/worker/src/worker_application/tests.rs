@@ -923,7 +923,7 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
 
     // Fixture inputs, not production sizing: the receiver's generous test
     // admission with a small package bound, and a sealed RAND-only subset.
-    let mut limits = novarocks_plan_codec::physical_package_v2::test_support::decode_limits();
+    let mut limits = novarocks_plan_codec::physical_package_v2::testkit::decode_limits();
     limits.wire.max_input_bytes = 64;
     let metadata = novarocks_execution_testkit::execution_function_set();
     let functions = novarocks_execution_testkit::rand_subset();

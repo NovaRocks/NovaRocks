@@ -43,7 +43,7 @@ use novarocks_local_program::{
 use novarocks_physical_plan::{AggregatePhase, NodeKind};
 use novarocks_plan_codec::{
     physical_package_v2::{
-        decode_fragment_package, encode_fragment_package, test_support::decode_limits,
+        decode_fragment_package, encode_fragment_package, testkit::decode_limits,
     },
     resource_preflight_v2::FragmentDecodeResourceModel,
 };

@@ -1402,5 +1402,4 @@ decoding_api!(
 );
 
 #[cfg(test)]
-#[path = "physical_writer_schema_v2/tests.rs"]
 mod tests;

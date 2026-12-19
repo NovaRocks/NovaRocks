@@ -447,7 +447,7 @@ testkit 构造领域输入，也可以承载跨实现共用的行为测试，预
    `prepare_project_factory_for_test`，供 RPC 适配器的测试使用。如果这份支持本身是一份被 owner 白盒测试共用的输入构造，
    直接按第 3 步放进门控 testkit 模块：门控模块在 owner 内，可以使用私有项。本 crate 的 `tests/it/` 不使用薄入口。
 3. 同一份输入也被 owner 的 `src/` 白盒测试使用吗？是，则放在 owner 内开发 cfg 门控的 testkit 模块，保持单份。例如
-   `novarocks/execution/plan-codec/src/physical_package_v2.rs` 的 `test_support` 模块，被 Plan Codec 自己的白盒测试和其他 crate 的测试共用。
+   `novarocks/execution/plan-codec/src/physical_package_v2.rs` 的 `testkit` 模块，被 Plan Codec 自己的白盒测试和其他 crate 的测试共用。
    门控模块只能使用 owner 的生产依赖；需要闭包之外的依赖时转到第 4 步。
 4. 其余情况放 testkit crate；需要 owner 生产闭包之外的依赖时，也只能用 testkit crate。例如 `novarocks/sql/testkit`
    （`novarocks-sql-testkit`）只用 SQL 的公共 API 构造编译输入，SQL 自己的白盒测试不使用它。testkit crate 带入的依赖
@@ -700,7 +700,7 @@ nextest 用 binary ID 标识测试：lib 单元测试是 `<package>`，集成 ta
 
 **J：Plan Codec 的 package 测试输入，被 Plan Codec 自己的白盒测试和其他 crate 的测试共用。**
 测试支持的暴露方式第 3 步：放在 Plan Codec 内的门控 testkit 模块，保持单份。现有的例子是
-`physical_package_v2::test_support`；新建的同类模块叫 `testkit`。
+`physical_package_v2::testkit`。
 
 **K：经 SQL 公共 API 构造的编译输入，供 SQL 与 Query Application 的 `tests/it` 及接缝测试使用；SQL 自己的白盒测试
 走另一条私有流程，不使用它。**

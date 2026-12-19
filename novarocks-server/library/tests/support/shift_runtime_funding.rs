@@ -34,7 +34,7 @@ use novarocks_functions::{
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::*;
 use novarocks_plan_codec::{
-    physical_package_v2::{encode_fragment_package, test_support::decode_limits},
+    physical_package_v2::{encode_fragment_package, testkit::decode_limits},
     resource_preflight_v2::FragmentDecodeResourceModel,
 };
 use novarocks_scalar_types::*;
