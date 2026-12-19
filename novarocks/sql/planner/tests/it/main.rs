@@ -21,6 +21,7 @@ macro_rules! installed {
 }
 
 mod analyze_error;
+mod analyzer_diagnostics;
 mod binding;
 mod call_dependency_loans;
 mod call_sources;
@@ -31,6 +32,8 @@ mod constant_limits;
 mod cte_multicast;
 mod fixtures;
 mod fold_observation;
+mod function_catalogue;
+mod iceberg;
 mod implementation_availability;
 mod json_grouping;
 mod json_join;

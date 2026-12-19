@@ -1,45 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::sync::Arc;
-
 use novarocks_functions::FunctionBundleContributor;
-use novarocks_functions::testkit::{bundle_metadata, install_pure_definitions};
+use novarocks_functions::testkit::bundle_metadata;
 use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind};
-use novarocks_sql::compiler::{
-    SqlAnalyzeOutput, SqlAnalyzeRequest, SqlCompileControl, SqlCompileError, SqlCompileIntent,
-    SqlCompiler, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
-};
-use novarocks_sql::testkit::{NoCatalog, test_constant_policy};
+use novarocks_sql::compiler::{SqlAnalyzeOutput, SqlCompileControl, SqlCompileError};
+use novarocks_sql::testkit::NoCatalog;
 use novarocks_sql_parser::Span;
 use novarocks_sql_parser::ast::{Query, Relation, SetExpr, TableFunctionArgumentValue};
 use novarocks_sql_parser::parser::parse_query;
 use novarocks_user_error::ErrorPhase;
 
+use crate::fixtures::analyze_query;
 use crate::fixtures::authors::{Aggregate, Collection, Conversion, Json, Numeric, Temporal, Value};
 
 fn analyze(
     query: Query,
     bundles: &[&dyn FunctionBundleContributor],
 ) -> Result<SqlAnalyzeOutput, SqlCompileError> {
-    let functions = bundle_metadata(bundles);
-    let installed = Arc::new(install_pure_definitions(&functions));
-    SqlCompiler::analyze(SqlAnalyzeRequest::new(
-        SqlStatementInput::parsed_query(Box::new(query)),
-        SqlCompileIntent::AnalyzeOnly,
-        SqlSessionContext {
-            current_catalog: None,
-            current_database: "default".into(),
-            optimizer_settings: Default::default(),
-            sql_semantics: Default::default(),
-        },
-        SqlPlanningEnvironment::Distributed,
+    analyze_query(
+        query,
         &NoCatalog,
-        &functions,
-        installed,
-        None,
-        test_constant_policy(),
+        &bundle_metadata(bundles),
         SqlCompileControl::unbounded(),
-    ))
+    )
 }
 
 fn assert_unsupported(query: Query, source: &str) -> (AnalyzeError, Span) {

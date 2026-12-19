@@ -19,7 +19,10 @@
 use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable, SqlViewDefinition};
 use crate::compiler::SqlCatalogSnapshot;
 
+mod aggregate;
 pub mod completion;
+pub mod selected_preparation;
+pub use aggregate::test_exact_aggregate_catalog;
 
 /// Use the same limits as the analyzer's internal entry point.
 pub fn test_constant_policy() -> novarocks_constant_types::ConstantValidation {
