@@ -172,8 +172,9 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
                 .as_any()
                 .downcast_ref::<arrow::array::Int64Array>()
                 .unwrap()
-                .value(0),
-            7
+                .iter()
+                .next(),
+            Some(Some(7))
         );
         assert_eq!(claims, 1, "the Scan must claim its source exactly once");
     }
