@@ -33,6 +33,20 @@ Iceberg branch 和 tag 是命名的 snapshot ref。可以在分支内隔离写�
 | 自定义 ref 保留策略、`CREATE BRANCH … FROM …`、`FAST FORWARD` | 暂不支持 | |
 | Cherry-pick 或回滚快照 | 暂不支持 | |
 
+## 标签可能被误写
+
+**只把 BRANCH 交给写入语句。** 先读元数据表 `"sales$refs"` 中的[表引用](changes.md#分开核对三个引用)，同时记录表 UUID、引用名、类型、快照号。类型为 TAG 就停下，不要依赖服务端拒绝。
+
+在两张独占 V3 表上，误把标签名当作 `@` 后的写入目标，INSERT 均成功。一组再执行 UPDATE 也成功。以下为后一组 REST 与 SQL 对照，S、A、U 分别指三个不同的快照。
+
+| 观察时点 | main | dev | before_change 的类型和指向 |
+|---|---|---|---|
+| 初始 | S | S | TAG，S，四行 |
+| 追加订单 5 后 | S | S | TAG，A，五行 |
+| 更新订单 1 后 | S | S | TAG，U |
+
+按原始数值快照号读取 S 仍得到四行。需要保留历史时还要控制写权限、确认快照未过期。发现误写先暂停清理，保存引用和父链，查明下游读到了哪个版本。不要把删除或重建标签当作数据回滚。
+
 ## 创建 branch 或 tag
 
 下列语句分别示范不同选项。将示例中的 snapshot ID 换成表内已有的 ID。省略 `snapshot_id` 时使用当前快照。

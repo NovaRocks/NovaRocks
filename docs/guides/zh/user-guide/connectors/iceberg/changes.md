@@ -95,3 +95,80 @@ ALTER TABLE lake.demo_shop.sales EXECUTE drop_tag(name => 'original');
 DROP TABLE lake.demo_shop.updates;
 DROP TABLE lake.demo_shop.sales;
 ```
+
+## 同一笔删除在三个版本上有什么不同
+
+用新建的独占 REST Schema，先选中它，确认 s、t、sales 均不存在。准备建表、读写、修改分区与引用、清理权限。沿用[字段演进](schema-evolution.md#新旧文件同读)的四个订单号和金额，增加地区列，按地区拆文件。每张表独立建四行，合计 20.00。V1 的第一次删除预期失败，分开执行。
+
+```sql
+CREATE TABLE s (id INTEGER, amount DECIMAL(9,2), region VARCHAR)
+WITH (format_version=1, partitioning=ARRAY['region']);
+INSERT INTO s VALUES (1,12.30,'A'),(2,6.60,'A'),(3,0.01,'B'),(4,1.09,'B');
+SELECT snapshot_id FROM "s$refs";
+DELETE FROM s WHERE id=1;
+SELECT id,amount FROM s ORDER BY id;
+SELECT content,record_count FROM "s$files" ORDER BY 1,2;
+SELECT snapshot_id FROM "s$refs";
+DELETE FROM s WHERE region='B';
+SELECT id,amount FROM s ORDER BY id;
+
+CREATE TABLE t (id INTEGER, amount DECIMAL(9,2), region VARCHAR)
+WITH (format_version=2, partitioning=ARRAY['region']);
+INSERT INTO t VALUES (1,12.30,'A'),(2,6.60,'A'),(3,0.01,'B'),(4,1.09,'B');
+SELECT snapshot_id FROM "t$refs";
+DELETE FROM t WHERE id=1;
+SELECT id,amount FROM t ORDER BY id;
+SELECT content,record_count FROM "t$files" ORDER BY 1,2;
+SELECT snapshot_id FROM "t$refs";
+DELETE FROM t WHERE region='B';
+SELECT id,amount FROM t ORDER BY id;
+```
+
+| 表 | 只删订单 1 后 | 文件证据 | 再删 B 区后 |
+|---|---|---|---|
+| s，V1 | 本版此例返回 `COLUMN_NOT_FOUND`，消息提到内部列 `_spec_id`，四行仍在 | 头不变，两份 content=0 数据各两行 | 删除 2 行，剩下 1、2 |
+| t，V2 | 返回 1，剩下 2、3、4 | 头改变，原数据文件仍在，另有 content=1 的一条位置删除记录 | 删除 2 行，剩下 2 |
+
+条件 id=1 只覆盖 A 的一部分，V1 不能靠移除整份文件完成。不要给业务表补一个同名内部列。地区等值可以由当前分区证明整文件命中。文件记录数之和可能包含已经由删除文件排除的行。V3 的部分删除另看[删除向量](deletion-vectors.md)。
+
+## 分开核对三个引用
+
+独立执行本节即可创建 V3 练习表。保存第一组查询返回的真实快照号，记作 S。保持其它写入方停用。
+
+```sql
+CREATE TABLE sales (id INTEGER, amount DECIMAL(9,2), region VARCHAR)
+WITH (format_version=3, partitioning=ARRAY['region']);
+INSERT INTO sales VALUES (1,12.30,'A'),(2,6.60,'A'),(3,0.01,'B'),(4,1.09,'B');
+ALTER TABLE sales EXECUTE create_tag(name => 'before_change');
+CREATE BRANCH dev IN TABLE sales;
+SELECT name,type,snapshot_id FROM "sales$refs" ORDER BY name;
+```
+
+```sql
+UPDATE sales @dev SET amount=7.60 WHERE id=2;
+SELECT id,amount FROM sales FOR VERSION AS OF 'dev' ORDER BY id;
+SELECT id,amount FROM sales ORDER BY id;
+SELECT name,type,snapshot_id FROM "sales$refs" ORDER BY name;
+DELETE FROM sales WHERE region='B';
+ALTER TABLE sales SET PROPERTIES partitioning=ARRAY['region','id'];
+INSERT INTO sales VALUES (5,2.00,'C');
+SELECT spec_id,content,record_count FROM "sales$files" ORDER BY 1,2,3;
+SELECT id,amount FROM sales ORDER BY id;
+SELECT id,amount FROM sales FOR VERSION AS OF 'before_change' ORDER BY id;
+SELECT id,amount FROM sales FOR VERSION AS OF 'dev' ORDER BY id;
+SELECT name,type,snapshot_id FROM "sales$refs" ORDER BY name;
+SELECT snapshot_id,parent_id,operation FROM "sales$snapshots" ORDER BY committed_at;
+DELETE FROM sales WHERE false;
+```
+
+| 引用 | 初始 | dev 更新后 | main 删除并追加后 |
+|---|---|---|---|
+| before_change | S | S | S，订单 1、2、3、4，合计 20.00 |
+| dev | S | D，订单 2 改为 7.60 | D，四行合计 21.00 |
+| main | S | S，订单 2 仍为 6.60 | S → 删除 → 追加，订单 1、2、5，合计 20.90 |
+
+沿 `parent_id` 看 D 和删除快照都以 S 为父。主分支的文件中，原规范下保留 A 区的两行，新规范下追加 C 区一行。更改分区没有给旧文件加上 id 分区。dev 的行按[行身份](row-lineage.md)核查，不能用 main 的返回数推断。
+
+最后的恒假删除返回 0。命令没有更新计数时，比较对应引用前后的行和快照，不能填成零。连提交结果也丢失时，改走[只读核对](lake-publication.md#不确定提交)。标签只能用来定位，见[误写风险](branches-and-tags.md#标签可能被误写)。
+
+只清理本次创建且结论明确的对象。分别执行 `DROP BRANCH dev IN TABLE sales`、`ALTER TABLE sales EXECUTE drop_tag(name => 'before_change')`、`DROP TABLE sales`。若也完成版本对照，另执行 `DROP TABLE s` 和 `DROP TABLE t`。
