@@ -97,7 +97,7 @@ fn start_backend_scan_io(
 
 fn init_process(role: &launch::RoleConfig) -> anyhow::Result<tokio::runtime::Runtime> {
     logging::init_role(&role.logging)?;
-    novarocks_native_adapter::rpc_fd_capacity::log_process_limits();
+    novarocks_worker_rpc::rpc_fd_capacity::log_process_limits();
     let config = &role.config;
     memory_observation::log_installed();
     memory_observation::log_allocator_configuration();
@@ -223,7 +223,7 @@ async fn run_backend(
             };
         }
     };
-    let data_runtime = novarocks_native_adapter::WorkerDataRuntime::new(
+    let data_runtime = novarocks_worker_rpc::WorkerDataRuntime::new(
         runtime.clone(),
         std::sync::Arc::clone(&backend.native_trust),
         backend.rpc_transport.clone(),
@@ -329,7 +329,7 @@ async fn run_all_in_one(
             return Err(error);
         }
     };
-    let backend_runtime = novarocks_native_adapter::WorkerDataRuntime::new(
+    let backend_runtime = novarocks_worker_rpc::WorkerDataRuntime::new(
         runtime.clone(),
         std::sync::Arc::clone(&backend.native_trust),
         backend.rpc_transport.clone(),

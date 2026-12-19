@@ -1,0 +1,62 @@
+[package]
+name = "novarocks-worker-rpc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+novarocks-worker-execution.workspace = true
+novarocks-rpc-transport.workspace = true
+futures.workspace = true
+novarocks-cluster-types.workspace = true
+novarocks-control-runtime.workspace = true
+novarocks-transport-io.workspace = true
+novarocks-result-types.workspace = true
+novarocks-scalar-types.workspace = true
+novarocks-rpc-trust.workspace = true
+novarocks-execution.workspace = true
+novarocks-execution-types.workspace = true
+novarocks-memory.workspace = true
+novarocks-memory-failure.workspace = true
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-observation-markers.workspace = true
+novarocks-plan-codec.workspace = true
+novarocks-rpc-codec.workspace = true
+novarocks-proto.workspace = true
+novarocks-secret = { workspace = true }
+novarocks-worker.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+bytes.workspace = true
+hyper = { workspace = true, features = ["http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+libc.workspace = true
+prost.workspace = true
+once_cell.workspace = true
+prometheus.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tokio-stream.workspace = true
+tonic = { workspace = true, features = ["transport"] }
+tower = { workspace = true, features = ["util"] }
+tracing.workspace = true
+uuid = { workspace = true, features = ["v7"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+arrow.workspace = true
+novarocks-connector-types.workspace = true
+novarocks-local-program.workspace = true
+novarocks-execution-testkit.workspace = true
+tokio = { workspace = true, features = ["io-util", "test-util"] }
+novarocks-worker-decisions.workspace = true
+tempfile.workspace = true
+h2.workspace = true
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

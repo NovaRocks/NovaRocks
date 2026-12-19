@@ -76,9 +76,6 @@ use novarocks_execution_types::task_execution::operation::{
 use novarocks_execution_types::task_execution::status::{AbortCause, CancelReason};
 use novarocks_execution_types::task_execution::transition::NodeExecutionState;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-use novarocks_native_adapter::root_result_reader::{
-    RpcRootReadResponse, RpcRootResultReader, RpcRootResultReply, rpc_root_send_metadata_bytes,
-};
 use novarocks_result_types::{
     ClientRenderSchema, FrozenRootOutput, RenderColumn, RenderField, RenderPresentation,
     RenderType, RootOutputContract, RootOutputKind, RootProfileId, RootProfileV1,
@@ -90,6 +87,9 @@ use novarocks_worker::{
     SharedFactsRequest, TaskExecutionHost, TaskExecutionMetrics, TaskExecutionPorts,
     TaskProtocolEvent, TaskProtocolObserver, TaskResultLifecycle, TaskStatusReporter,
     WorkerResultRetainedLimits,
+};
+use novarocks_worker_rpc::root_result_reader::{
+    RpcRootReadResponse, RpcRootResultReader, RpcRootResultReply, rpc_root_send_metadata_bytes,
 };
 
 const FIXED: usize = RootProfileV1::SCHEMA_BACKING_BYTES;
@@ -1567,7 +1567,7 @@ async fn fixed_metadata_refusal_does_not_apply_ack_or_keep_admission() {
     #[cfg(novarocks_dev_controls)]
     {
         let response =
-            novarocks_native_adapter::root_result_reader::testkit::read_with_transport_metadata(
+            novarocks_worker_rpc::root_result_reader::testkit::read_with_transport_metadata(
                 &fixture.reader,
                 &request,
                 usize::MAX,
@@ -1904,8 +1904,8 @@ use novarocks_memory::attribution::{
     binding::flush_current, future::AttributedFuture,
 };
 use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-use novarocks_native_adapter::root_result_unary::{RpcRootUnaryBody, root_result_unary};
 use novarocks_proto::novarocks as wire;
+use novarocks_worker_rpc::root_result_unary::{RpcRootUnaryBody, root_result_unary};
 use prost::Message;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -2407,15 +2407,19 @@ async fn unary_extra_metadata_is_pregranted_before_ack_or_projection() {
     let mut body = response.into_body();
     let data = unary_data(&mut body).await;
     let response = unary_decoded_response(&data, &read, 1);
-    assert_eq!(response, RootReadResponse::Deferred(
-        novarocks_execution_types::root_result::RootReadDeferred::for_request(
-            &read,
-            send_metadata_busy(
-                reader_metadata + novarocks_native_adapter::root_result_unary::rpc_root_unary_metadata_bytes(),
-                committed,
+    assert_eq!(
+        response,
+        RootReadResponse::Deferred(
+            novarocks_execution_types::root_result::RootReadDeferred::for_request(
+                &read,
+                send_metadata_busy(
+                    reader_metadata
+                        + novarocks_worker_rpc::root_result_unary::rpc_root_unary_metadata_bytes(),
+                    committed,
+                ),
             ),
-        ),
-    ));
+        )
+    );
     assert_eq!(fixture.root.snapshot().consumed_through, 0);
     drop(data);
     drop(body);

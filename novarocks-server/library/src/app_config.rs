@@ -403,8 +403,8 @@ impl RpcIngressRuntimeConfig {
         }
     }
 
-    pub fn to_adapter_config(&self) -> novarocks_native_adapter::rpc_server::RpcIngressConfig {
-        novarocks_native_adapter::rpc_server::RpcIngressConfig {
+    pub fn to_adapter_config(&self) -> novarocks_worker_rpc::rpc_server::RpcIngressConfig {
+        novarocks_worker_rpc::rpc_server::RpcIngressConfig {
             worker_threads: self.worker_threads,
             max_blocking_threads: self.max_blocking_threads,
             ordinary_running: self.ordinary_running,

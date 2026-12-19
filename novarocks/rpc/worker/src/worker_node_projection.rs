@@ -31,7 +31,7 @@ use novarocks_worker::{
 use prost::Message;
 use std::num::NonZeroUsize;
 
-pub(crate) fn observation_projection() -> ObservationProjection {
+pub fn observation_projection() -> ObservationProjection {
     ObservationProjection {
         fact_bytes,
         max_frame_bytes: NonZeroUsize::new(RPC_GRPC_DECODED_MESSAGE_MAX_BYTES)

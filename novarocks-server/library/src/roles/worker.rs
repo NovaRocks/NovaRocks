@@ -19,10 +19,10 @@
 
 use std::time::{Duration, Instant};
 
-use novarocks_native_adapter::WorkerDataRuntime;
 use novarocks_native_adapter::worker_application::{
     WorkerApplicationError, WorkerApplicationErrorKind, WorkerApplicationHost, WorkerServerConfig,
 };
+use novarocks_worker_rpc::WorkerDataRuntime;
 
 use novarocks_node_management::role_stop::{RoleStop, role_stop_channel};
 

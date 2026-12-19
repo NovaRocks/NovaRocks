@@ -26,16 +26,16 @@ use super::{
     WorkerApplicationHost, WorkerServerConfig, combine_primary_and_shutdown,
     compose_worker_application_services,
 };
+use novarocks_cluster_types::AdvertiseEndpoint;
 use novarocks_cluster_types::NodeVersion;
-use novarocks_cluster_types::{AdvertiseEndpoint, RpcEndpoint};
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
-use novarocks_native_adapter::worker_test_support::test_backend_rpc_trust;
-use novarocks_native_adapter::{WorkerDataRuntime, WorkerRpcTransport};
 use novarocks_proto::novarocks as protocol;
 use novarocks_proto::novarocks::{HeartbeatRequest, HeartbeatResponse};
 use novarocks_rpc_transport::generated::worker_service_client::WorkerServiceClient;
 use novarocks_worker::{CatalogManagerConfig, WorkerResultRetainedLimits};
 use novarocks_worker_execution::runtime_filter_envelope::WorkerRuntimeFilterEnvelopeIngress;
+use novarocks_worker_rpc::worker_test_support::test_backend_rpc_trust;
+use novarocks_worker_rpc::{WorkerDataRuntime, WorkerRpcTransport};
 
 static LIVE_HOST_TEST: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
@@ -68,7 +68,7 @@ fn execution_runtime_config() -> ExecutionRuntimeConfig {
 }
 
 fn test_data_runtime() -> WorkerDataRuntime {
-    novarocks_native_adapter::worker_test_support::test_worker_data_runtime()
+    novarocks_worker_rpc::worker_test_support::test_worker_data_runtime()
 }
 
 /// The production timer, without another protocol request or a sweep,
@@ -90,7 +90,7 @@ fn the_production_timer_expires_the_original_early_abort() {
         Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
         1,
         None,
-        crate::worker_node_projection::observation_projection(),
+        novarocks_worker_rpc::worker_node_projection::observation_projection(),
     );
     let node_execution = NodeExecutionRef::new(
         QueryExecutionId::new(
@@ -181,7 +181,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         installation_id: novarocks_cluster_types::InstallationNodeId::try_new("backend_test")
             .unwrap(),
         environment: "test".into(),
-        rpc_ingress: crate::rpc_server::RpcIngressConfig::default(),
+        rpc_ingress: novarocks_worker_rpc::rpc_server::RpcIngressConfig::default(),
         advertise_endpoint: AdvertiseEndpoint {
             host: "127.0.0.1".to_string(),
             port: advertise_port,
@@ -190,7 +190,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
             host: "127.0.0.1".to_string(),
             port: control_grpc_port,
         },
-        native_trust: novarocks_native_adapter::worker_test_support::test_backend_rpc_trust(),
+        native_trust: novarocks_worker_rpc::worker_test_support::test_backend_rpc_trust(),
         node_version: NodeVersion::try_new("novarocks-test").unwrap(),
         function_set: novarocks_execution_testkit::execution_function_set(),
         rpc_transport: WorkerRpcTransport::Plaintext,
@@ -222,32 +222,8 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         catalog_deployment: None,
         execution_role_binding_factories: Vec::new(),
         static_plan_interpreter: super::test_compiled_static_plan(),
-        process_memory: novarocks_native_adapter::worker_test_support::test_process_memory(),
+        process_memory: crate::worker_test_support::test_process_memory(),
     }
-}
-
-#[test]
-fn installing_transport_admission_creates_a_new_channel_cache_generation() {
-    let original = test_data_runtime();
-    let admission =
-        novarocks_rpc_transport::rpc_transport_admission::RpcTransportAdmission::new().unwrap();
-    let admitted = original.with_transport_admission(admission).unwrap();
-    assert!(original.transport_admission().is_none());
-    assert!(admitted.transport_admission().is_some());
-    assert!(!original.channels().same_cache(admitted.channels()));
-    let endpoint = RpcEndpoint::from_host_port("127.0.0.1", unused_port()).unwrap();
-    let key = novarocks_rpc_transport::rpc_channel_identity::InlineRpcChannelIdentity::from_parts(
-        Some(novarocks_cluster_types::testkit::worker_process_id()),
-        &endpoint,
-        novarocks_rpc_codec::rpc::RpcMethod::DeliverExchangeUnit,
-    )
-    .unwrap();
-    admitted.block_on(async {
-        assert!(matches!(
-            admitted.channels().acquire(key).await,
-            Ok(novarocks_rpc_transport::rpc_channel_cache::Election::Leader(_))
-        ));
-    });
 }
 
 async fn connect_live_channel(grpc_port: u16) -> tonic::transport::Channel {
@@ -336,7 +312,7 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         Some(super::BackendCatalogDeployment::Static(Vec::new())),
         &[],
         super::test_compiled_static_plan(),
-        crate::rpc_server::RpcIngressConfig::default(),
+        novarocks_worker_rpc::rpc_server::RpcIngressConfig::default(),
         #[cfg(novarocks_dev_controls)]
         None,
     )
@@ -422,7 +398,7 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
     let _released = instance.release();
     drop(ingress);
     drop(instance);
-    test_data_runtime().block_on(work_owner.finish());
+    test_data_runtime().handle().block_on(work_owner.finish());
     let reason = reason
         .expect("establishing a node execution with a participant is legal")
         .expect("a channel-less participant refuses this delivery itself");
@@ -966,7 +942,7 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         None,
         &[],
         plan,
-        crate::rpc_server::RpcIngressConfig::default(),
+        novarocks_worker_rpc::rpc_server::RpcIngressConfig::default(),
         #[cfg(novarocks_dev_controls)]
         None,
     )
@@ -1037,10 +1013,10 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         async move {
             let ownership = request
                 .extensions()
-                .get::<Arc<crate::rpc_ingress::RpcIngressOwnership>>()
+                .get::<Arc<novarocks_worker_rpc::rpc_ingress::RpcIngressOwnership>>()
                 .expect("the original RPC gate supplied ownership")
                 .clone();
-            let timing = crate::task_protocol::TaskIngressTiming::new(
+            let timing = novarocks_worker_rpc::task_protocol::TaskIngressTiming::new(
                 ownership.arrival(),
                 ownership.deadline(),
             );
@@ -1051,9 +1027,9 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
             Ok::<_, std::convert::Infallible>(axum::http::Response::new(tonic::body::empty_body()))
         }
     });
-    let ingress = crate::rpc_ingress::RpcIngressService::new(
+    let ingress = novarocks_worker_rpc::rpc_ingress::RpcIngressService::new(
         dispatch,
-        crate::rpc_server::RpcIngressConfig::default(),
+        novarocks_worker_rpc::rpc_server::RpcIngressConfig::default(),
         "compiled-package-test",
         false,
         novarocks_rpc_codec::rpc::RpcEndpointDomain::WorkerData,

@@ -8,6 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+novarocks-worker-rpc.workspace = true
 novarocks-worker-execution.workspace = true
 novarocks-coordinator-rpc.workspace = true
 novarocks-rpc-codec.workspace = true

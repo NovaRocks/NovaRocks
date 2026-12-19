@@ -22,14 +22,14 @@ use novarocks_dev_controls::QueryLifecycleFaultKind;
 use crate::{RpcClient, WorkerDataRuntime};
 
 #[cfg(novarocks_dev_controls)]
-pub(crate) struct ExchangeTestHooks {
-    pub(crate) observations: Option<
+pub struct ExchangeTestHooks {
+    pub observations: Option<
         Arc<novarocks_worker_execution::test_observation_controls::WorkerObservationControls>,
     >,
-    pub(crate) faults: Arc<novarocks_worker_execution::test_controls::RpcTestControls>,
+    pub faults: Arc<novarocks_worker_execution::test_controls::RpcTestControls>,
 }
 
-pub(crate) fn grpc_exchange_transmitter(
+pub fn grpc_exchange_transmitter(
     runtime: WorkerDataRuntime,
     send_timeout: Duration,
     capabilities: Arc<novarocks_worker::TaskInboundCapabilities>,

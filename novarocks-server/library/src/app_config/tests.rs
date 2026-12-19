@@ -459,7 +459,7 @@ fn rpc_ingress_capacity_defaults_match_the_adapter() {
     let defaults = RpcIngressRuntimeConfig::default();
     assert_eq!(
         defaults.to_adapter_config(),
-        novarocks_native_adapter::rpc_server::RpcIngressConfig::default()
+        novarocks_worker_rpc::rpc_server::RpcIngressConfig::default()
     );
     defaults.validate().expect("default RPC ingress capacity");
 }

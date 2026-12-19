@@ -36,8 +36,8 @@ use tonic::codegen::Body as HttpBody;
 use tonic::{Code, Status};
 use tower::{Service, ServiceExt};
 
+use crate::metrics as worker_metrics;
 use crate::rpc_server::RpcIngressConfig;
-use crate::worker_metrics;
 use novarocks_rpc_transport::rpc_lane::RpcLaneStreamBody;
 use novarocks_rpc_transport::rpc_transport_admission::RpcTransportAdmission;
 
@@ -1258,7 +1258,8 @@ mod tests {
     async fn current_gate_observation_tracks_holder_without_a_rejection() {
         let class = "test_current_holder";
         let gate = Gate::new(1, 0, class, true, 1024);
-        let registry = worker_metrics::WorkerMetricsRegistry::new().unwrap();
+        let registry = prometheus::Registry::new();
+        worker_metrics::register(&registry).unwrap();
         let has_used = |rendered: &str, value: i64| {
             rendered.lines().any(|line| {
                 line.starts_with("novarocks_rpc_ingress_slots{")

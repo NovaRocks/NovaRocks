@@ -924,14 +924,14 @@ fn compose_task_execution_budgets(
 
 fn backend_rpc_transport(
     transport: &RpcTrustTransport,
-) -> novarocks_native_adapter::WorkerRpcTransport {
+) -> novarocks_worker_rpc::WorkerRpcTransport {
     match transport {
-        RpcTrustTransport::Plaintext => novarocks_native_adapter::WorkerRpcTransport::Plaintext,
+        RpcTrustTransport::Plaintext => novarocks_worker_rpc::WorkerRpcTransport::Plaintext,
         RpcTrustTransport::Automatic(material) => {
-            novarocks_native_adapter::WorkerRpcTransport::Automatic(material.clone())
+            novarocks_worker_rpc::WorkerRpcTransport::Automatic(material.clone())
         }
         RpcTrustTransport::Pem(material) => {
-            novarocks_native_adapter::WorkerRpcTransport::Pem(material.clone())
+            novarocks_worker_rpc::WorkerRpcTransport::Pem(material.clone())
         }
     }
 }

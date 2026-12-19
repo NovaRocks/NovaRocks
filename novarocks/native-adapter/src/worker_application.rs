@@ -32,16 +32,10 @@ use novarocks_worker::{
 
 // backend application composition and lifecycle owner.
 
-use crate::static_package_admission::StaticPackageAdmission;
 use crate::worker_metrics::WorkerMetricsRegistry;
-use crate::worker_node_ingress::WorkerNodeTaskIngress;
-use crate::worker_rpc_service::WorkerRpcService;
 use crate::{
-    RpcListener, WorkerDataRuntime, WorkerRpcTransport,
-    task_protocol::TaskExecutionIngress,
     worker_announce::{WorkerAnnounceConfig, WorkerAnnounceSupervisor},
-    worker_heartbeat::WorkerHeartbeatResponder,
-    worker_readiness::wait_for_backend_rpc_endpoint_ready,
+    worker_readiness::check_worker_endpoints,
 };
 use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
 use novarocks_execution::runtime::task::io::{
@@ -81,6 +75,9 @@ use novarocks_worker_execution::task_result_writer::rpc_result_writer;
 use novarocks_worker_execution::worker_task_execution::{
     CompiledPackageCompiler, CompiledPackageInterpreter,
 };
+use novarocks_worker_rpc::static_package_admission::StaticPackageAdmission;
+use novarocks_worker_rpc::worker_node_ingress::WorkerNodeTaskIngress;
+use novarocks_worker_rpc::worker_rpc_service::WorkerRpcService;
 
 const READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct WorkerServerConfig {
@@ -96,7 +93,7 @@ pub struct WorkerServerConfig {
     pub metrics_access: novarocks_http_access::HttpAccess,
     pub installation_id: novarocks_cluster_types::InstallationNodeId,
     pub environment: String,
-    pub rpc_ingress: crate::rpc_server::RpcIngressConfig,
+    pub rpc_ingress: novarocks_worker_rpc::rpc_server::RpcIngressConfig,
     pub advertise_endpoint: AdvertiseEndpoint,
     pub advertise_control_endpoint: AdvertiseEndpoint,
     /// Server-resolved RPC caller authentication and transport material.
@@ -483,7 +480,7 @@ fn compose_worker_application_services(
     catalog_deployment: Option<BackendCatalogDeployment>,
     execution_role_binding_factories: &[Arc<dyn ConnectorExecutionRoleBindingFactory>],
     static_plan_interpreter: CompiledStaticPlan,
-    rpc_ingress: crate::rpc_server::RpcIngressConfig,
+    rpc_ingress: novarocks_worker_rpc::rpc_server::RpcIngressConfig,
     #[cfg(novarocks_dev_controls)] test_session: Option<
         &crate::worker_test_session::BackendTestSession,
     >,
@@ -672,14 +669,16 @@ fn compose_worker_application_services(
                     dyn novarocks_worker_execution::worker_task_execution::TaskNodeExecutionFacts,
                 >,
             Arc::clone(&inbound_capabilities),
-            novarocks_native_adapter::exchange_transmitter::grpc_exchange_transmitter(
+            novarocks_worker_rpc::exchange_transmitter::grpc_exchange_transmitter(
                 data_runtime.clone(),
                 execution_runtime.exchange_flow_limits().transport_timeout(),
                 Arc::clone(&inbound_capabilities),
                 #[cfg(novarocks_dev_controls)]
-                test_session.map(|session| crate::exchange_transmitter::ExchangeTestHooks {
-                    observations: session.observation.clone(),
-                    faults: Arc::clone(&session.rpc_controls),
+                test_session.map(|session| {
+                    novarocks_worker_rpc::exchange_transmitter::ExchangeTestHooks {
+                        observations: session.observation.clone(),
+                        faults: Arc::clone(&session.rpc_controls),
+                    }
                 }),
             ),
             rpc_result_writer(
@@ -732,7 +731,7 @@ fn compose_worker_application_services(
     #[cfg(novarocks_dev_controls)]
     let test_update_host: Arc<dyn novarocks_worker::TaskExecutionHost> = execution_host.clone();
     let worker_node = WorkerNodeRuntime::start_prepared(novarocks_worker::WorkerNodeConfig {
-        observation: crate::worker_node_projection::observation_projection(),
+        observation: novarocks_worker_rpc::worker_node_projection::observation_projection(),
         backend: worker_process_id,
         clock: Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
         node_execution_factory: rpc_node_execution_host.clone(),
@@ -851,8 +850,10 @@ impl WorkerApplicationHost {
         &self,
         decided_at: std::time::Instant,
     ) -> Result<(), WorkerApplicationError> {
-        self.metrics_http_server
-            .begin_drain_at(decided_at, crate::rpc_server::SHUTDOWN_DRAIN_TIMEOUT);
+        self.metrics_http_server.begin_drain_at(
+            decided_at,
+            novarocks_worker_rpc::rpc_server::SHUTDOWN_DRAIN_TIMEOUT,
+        );
         self.worker_node.begin_drain().map_err(|error| {
             WorkerApplicationError::new(WorkerApplicationErrorKind::Shutdown, error)
         })?;
@@ -1137,7 +1138,7 @@ impl WorkerApplicationHost {
         let result_retained_budget =
             novarocks_worker::result_buffer::ResultRetainedBudget::new(root_process_limit);
         let transport_admission = RpcTransportAdmission::backend(Some(
-            crate::worker_metrics::backend_rpc_transport_observer(),
+            novarocks_worker_rpc::metrics::backend_rpc_transport_observer(),
         ))
         .map_err(|error| {
             WorkerApplicationError::new(
@@ -1307,7 +1308,7 @@ impl WorkerApplicationHost {
                     let work = ManagementWork::default();
                     let work = match role_stop.clone() {
                         Some(stop) => {
-                            work.with_role_stop(stop, || crate::rpc_server::SHUTDOWN_DRAIN_TIMEOUT)
+                            work.with_role_stop(stop, || novarocks_worker_rpc::rpc_server::SHUTDOWN_DRAIN_TIMEOUT)
                         }
                         None => work,
                     };
@@ -1386,10 +1387,9 @@ impl WorkerApplicationHost {
                 Some(session) => service.with_test_controls(session.rpc_controls.clone()),
                 None => service,
             };
-            let root_reader =
-                novarocks_native_adapter::root_result_reader::RpcRootResultReader::new(
-                    services.task_control.clone(),
-                );
+            let root_reader = novarocks_worker_rpc::root_result_reader::RpcRootResultReader::new(
+                services.task_control.clone(),
+            );
             #[cfg(novarocks_dev_controls)]
             let root_reader = root_reader
                 .with_test_controls(
@@ -1413,8 +1413,8 @@ impl WorkerApplicationHost {
                 "worker-control",
                 novarocks_rpc_codec::rpc::RpcEndpointDomain::WorkerControl,
                 "rpc-backend-control-grpc",
-                novarocks_native_adapter::worker_metrics::record_backend_rpc_authentication_failure,
-                novarocks_native_adapter::worker_metrics::record_backend_rpc_tls_handshake_failure,
+                novarocks_worker_rpc::metrics::record_backend_rpc_authentication_failure,
+                novarocks_worker_rpc::metrics::record_backend_rpc_tls_handshake_failure,
                 rpc_ingress,
                 transport_admission.clone(),
                 TransportClass::Control,
@@ -1432,48 +1432,49 @@ None,
             let service = service.with_exchange_demand_runtime(control.runtime_handle());
             // Register Control for cleanup before the fallible Data bind.
             control_grpc_server = Some(control);
-            grpc_server = Some(RpcListener::start_backend_observed(
-                &bind_host,
-                grpc_port,
-                service,
-                Arc::clone(&native_trust),
-                rpc_transport.incoming_adapter(),
-                "worker",
-                novarocks_rpc_codec::rpc::RpcEndpointDomain::WorkerData,
-                "rpc-backend-grpc",
-                novarocks_native_adapter::worker_metrics::record_backend_rpc_authentication_failure,
-                novarocks_native_adapter::worker_metrics::record_backend_rpc_tls_handshake_failure,
-                rpc_ingress,
-                transport_admission,
-                TransportClass::Data,
-                Some(Arc::new(root_reader)),
-                readiness_runtime.transport_memory_observation().cloned(),
-#[cfg(novarocks_dev_controls)]
-test_session.as_ref().and_then(|s|s.probe.as_ref()).map(|c|c.cancellation()),
-            ).map_err(|error| {
-                WorkerApplicationError::new(
-                    WorkerApplicationErrorKind::Start,
-                    format!("start backend gRPC server on {bind_host}:{grpc_port}: {error}"),
-                )
-            })?);
-
-            for (endpoint, class) in [
-                (readiness_endpoint, TransportClass::Data),
-                (control_readiness_endpoint, TransportClass::Control),
-            ] {
-                wait_for_backend_rpc_endpoint_ready(
-                    &readiness_runtime,
-                    endpoint,
-                    class,
-                    readiness_timeout,
+            grpc_server = Some(
+                RpcListener::start_backend_observed(
+                    &bind_host,
+                    grpc_port,
+                    service,
+                    Arc::clone(&native_trust),
+                    rpc_transport.incoming_adapter(),
+                    "worker",
+                    novarocks_rpc_codec::rpc::RpcEndpointDomain::WorkerData,
+                    "rpc-backend-grpc",
+                    novarocks_worker_rpc::metrics::record_backend_rpc_authentication_failure,
+                    novarocks_worker_rpc::metrics::record_backend_rpc_tls_handshake_failure,
+                    rpc_ingress,
+                    transport_admission,
+                    TransportClass::Data,
+                    Some(Arc::new(root_reader)),
+                    readiness_runtime.transport_memory_observation().cloned(),
+                    #[cfg(novarocks_dev_controls)]
+                    test_session
+                        .as_ref()
+                        .and_then(|s| s.probe.as_ref())
+                        .map(|c| c.cancellation()),
                 )
                 .map_err(|error| {
                     WorkerApplicationError::new(
-                        WorkerApplicationErrorKind::Readiness,
-                        format!("advertised endpoint readiness failed: {error}"),
+                        WorkerApplicationErrorKind::Start,
+                        format!("start backend gRPC server on {bind_host}:{grpc_port}: {error}"),
                     )
-                })?;
-            }
+                })?,
+            );
+
+            check_worker_endpoints(
+                &readiness_runtime,
+                readiness_endpoint,
+                control_readiness_endpoint,
+                readiness_timeout,
+            )
+            .map_err(|error| {
+                WorkerApplicationError::new(
+                    WorkerApplicationErrorKind::Readiness,
+                    format!("advertised endpoint readiness failed: {error}"),
+                )
+            })?;
 
             let control_endpoint: Arc<str> = process_descriptor
                 .control_endpoint()
@@ -1502,7 +1503,7 @@ test_session.as_ref().and_then(|s|s.probe.as_ref()).map(|c|c.cancellation()),
                 if let Some(http) = &metrics_http_server {
                     http.begin_drain_at(
                         std::time::Instant::now(),
-                        crate::rpc_server::SHUTDOWN_DRAIN_TIMEOUT,
+                        novarocks_worker_rpc::rpc_server::SHUTDOWN_DRAIN_TIMEOUT,
                     );
                 }
                 let admission = services.worker_node.begin_drain();
@@ -1722,3 +1723,8 @@ pub(crate) fn test_compiled_static_plan() -> CompiledStaticPlan {
 
 #[cfg(test)]
 mod tests;
+
+use novarocks_worker_rpc::{
+    RpcListener, WorkerDataRuntime, WorkerRpcTransport, task_protocol::TaskExecutionIngress,
+    worker_heartbeat::WorkerHeartbeatResponder,
+};

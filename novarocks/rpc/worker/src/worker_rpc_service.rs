@@ -80,7 +80,7 @@ impl WorkerRpcService {
         )
     }
 
-    pub(crate) fn new_observed(
+    pub fn new_observed(
         task_execution_ingress: Arc<dyn TaskExecutionIngress>,
         catalog_reachability: Arc<dyn CatalogReachabilityAuthority>,
         runtime_filter_ingress: Arc<dyn WorkerRuntimeFilterEnvelopeIngress>,
@@ -109,17 +109,14 @@ impl WorkerRpcService {
             test_controls: None,
         }
     }
-    pub(crate) fn with_local_memory(
-        mut self,
-        manager: Arc<novarocks_memory::LocalMemoryManager>,
-    ) -> Self {
+    pub fn with_local_memory(mut self, manager: Arc<novarocks_memory::LocalMemoryManager>) -> Self {
         self.local_memory = Some(manager);
         self
     }
 
     /// Data receives demand registrations over the same authenticated Exchange
     /// connection as units. Only their blocking work runs on Control.
-    pub(crate) fn with_exchange_demand_runtime(mut self, runtime: tokio::runtime::Handle) -> Self {
+    pub fn with_exchange_demand_runtime(mut self, runtime: tokio::runtime::Handle) -> Self {
         self.exchange_demand_runtime = Some(runtime);
         self
     }
@@ -235,7 +232,7 @@ impl WorkerService for WorkerRpcService {
         let queued_at = Instant::now();
         let response = serve_blocking(self.observation.clone(), move || {
             let queue_wait = queued_at.elapsed();
-            crate::worker_metrics::rpc_blocking_queue_wait("exchange_unit", queue_wait);
+            crate::metrics::rpc_blocking_queue_wait("exchange_unit", queue_wait);
             let _ownership = ownership;
             #[cfg(novarocks_dev_controls)]
             if tracing::enabled!(target: "novarocks::exchange_delivery", tracing::Level::TRACE) {
@@ -278,7 +275,7 @@ impl WorkerService for WorkerRpcService {
             tonic::Status::internal("Exchange demand dispatch has no control runtime")
         })?;
         let response = serve_blocking_on(control, self.observation.clone(), move || {
-            crate::worker_metrics::rpc_blocking_queue_wait("exchange_demand", queued_at.elapsed());
+            crate::metrics::rpc_blocking_queue_wait("exchange_demand", queued_at.elapsed());
             let _ownership = ownership;
             kernel.register_unit_demands(raw, caller)
         })
@@ -309,7 +306,7 @@ impl WorkerService for WorkerRpcService {
         let raw = request.into_inner();
         let queued_at = Instant::now();
         let response = serve_blocking(self.observation.clone(), move || {
-            crate::worker_metrics::rpc_blocking_queue_wait("runtime_filter", queued_at.elapsed());
+            crate::metrics::rpc_blocking_queue_wait("runtime_filter", queued_at.elapsed());
             let _ownership = ownership;
             handle_runtime_filter_envelope(ingress, raw)
         })
@@ -331,7 +328,7 @@ impl WorkerService for WorkerRpcService {
         let raw = request.into_inner();
         let queued_at = Instant::now();
         let response = serve_blocking(self.observation.clone(), move || {
-            crate::worker_metrics::rpc_blocking_queue_wait("prune_catalogs", queued_at.elapsed());
+            crate::metrics::rpc_blocking_queue_wait("prune_catalogs", queued_at.elapsed());
             let _ownership = ownership;
             handle_prune_catalogs(authority.as_ref(), raw)
         })
@@ -351,7 +348,7 @@ impl WorkerService for WorkerRpcService {
         let raw = request.into_inner();
         let queued_at = Instant::now();
         let response = serve_blocking(self.observation.clone(), move || {
-            crate::worker_metrics::rpc_blocking_queue_wait("heartbeat", queued_at.elapsed());
+            crate::metrics::rpc_blocking_queue_wait("heartbeat", queued_at.elapsed());
             let _ownership = ownership;
             heartbeat.respond(raw)
         })
@@ -394,7 +391,7 @@ impl WorkerService for WorkerRpcService {
         let raw = request.into_inner();
         let queued_at = Instant::now();
         let response = serve_blocking(self.observation.clone(), move || {
-            crate::worker_metrics::rpc_blocking_queue_wait(
+            crate::metrics::rpc_blocking_queue_wait(
                 "fetch_catalog_manifest_page",
                 queued_at.elapsed(),
             );

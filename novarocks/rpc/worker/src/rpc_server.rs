@@ -63,7 +63,7 @@ use novarocks_rpc_transport::rpc_transport_admission::{
 /// a bidirectional data pipe that GOAWAY does not end, and cutting it is what
 /// cancelling it means. Anything still open when this expires is cancelled,
 /// so the bound is what keeps one open stream from holding a stopping process.
-pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+pub const SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
 // Deep SQL planning and fragment building need more than the platform default stack.
 const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;
@@ -200,7 +200,7 @@ impl RpcListener {
         clippy::too_many_arguments,
         reason = "role identity and its authentication metric remain explicit composition inputs"
     )]
-    pub(crate) fn start_backend_observed<S, F, H>(
+    pub fn start_backend_observed<S, F, H>(
         host: &str,
         port: u16,
         service: S,
@@ -466,7 +466,7 @@ impl RpcListener {
         })
     }
 
-    pub(crate) fn runtime_handle(&self) -> tokio::runtime::Handle {
+    pub fn runtime_handle(&self) -> tokio::runtime::Handle {
         self.runtime.clone()
     }
 

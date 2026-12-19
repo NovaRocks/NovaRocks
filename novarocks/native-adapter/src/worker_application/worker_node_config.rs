@@ -18,12 +18,12 @@
 //! Resolve the role's real admission geometry for the sole Worker
 //! Node. This leaf constructs no clock, host, executor or completion owner.
 
-use crate::rpc_server::RpcIngressConfig;
 use novarocks_worker::{
     METRIC_PUBLISH_MIN_INTERVAL, NodeControlConfig, NodeExecutionConfig, NodeGeometry,
     NodeGeometryError, NodeGeometryInputs, NodeWorkers, TaskPreparationLimits,
     control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits, PolicyError},
 };
+use novarocks_worker_rpc::rpc_server::RpcIngressConfig;
 use std::{fmt, num::NonZeroUsize};
 
 #[derive(Debug)]

@@ -247,7 +247,7 @@ fn preparation_owner()
         Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
         1,
         None,
-        crate::worker_node_projection::observation_projection(),
+        novarocks_worker_rpc::worker_node_projection::observation_projection(),
     )
 }
 
@@ -1163,8 +1163,14 @@ fn a_reading_that_disappears_is_removed_not_left_stale() {
 
 #[test]
 fn async_and_blocking_queue_samples_are_rendered() {
-    rpc_async_first_poll_lag("ordinary", std::time::Duration::from_millis(2));
-    rpc_blocking_queue_wait("apply_task_operations", std::time::Duration::from_millis(3));
+    novarocks_worker_rpc::metrics::rpc_async_first_poll_lag(
+        "ordinary",
+        std::time::Duration::from_millis(2),
+    );
+    novarocks_worker_rpc::metrics::rpc_blocking_queue_wait(
+        "apply_task_operations",
+        std::time::Duration::from_millis(3),
+    );
     let backend = WorkerMetricsRegistry::new().expect("construct Backend registry");
     let rendered = render_metrics(&backend).expect("render Backend metrics");
     assert!(

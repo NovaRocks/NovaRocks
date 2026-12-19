@@ -288,7 +288,7 @@ impl ExchangeGrantPublisher {
             ));
         }
         drop(peers);
-        crate::worker_metrics::exchange_grant_event("opened");
+        crate::metrics::exchange_grant_event("opened");
         Ok(ExchangeGrantStream {
             publisher: Arc::clone(self),
             subscription,
@@ -325,7 +325,7 @@ impl ExchangeGrantStream {
             self.finished = true;
             return Err(status);
         }
-        crate::worker_metrics::exchange_grant_event(if snapshot { "snapshot" } else { "delta" });
+        crate::metrics::exchange_grant_event(if snapshot { "snapshot" } else { "delta" });
         let result = codec::encode_grant_batch(
             &codec::DecodedExchangeGrantBatch {
                 generation: self.feed.generation,
@@ -728,7 +728,7 @@ async fn run_client(
     peer: Arc<ClientPeer>,
 ) {
     while !peer.stop.is_cancelled() {
-        crate::worker_metrics::exchange_grant_event("rebuild");
+        crate::metrics::exchange_grant_event("rebuild");
         let generation = match generations.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             old.checked_add(1)
         }) {

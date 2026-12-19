@@ -4,12 +4,12 @@ use std::sync::Arc;
 use super::{WorkerApplicationHost, WorkerServerConfig};
 use novarocks_cluster_types::AdvertiseEndpoint;
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
-use novarocks_native_adapter::{WorkerDataRuntime, WorkerRpcTransport};
 use novarocks_rpc_trust::{
     DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
 use novarocks_worker::WorkerResultRetainedLimits;
+use novarocks_worker_rpc::{WorkerDataRuntime, WorkerRpcTransport};
 
 fn test_rpc_trust() -> Arc<RpcTrust> {
     Arc::new(RpcTrust::new(
@@ -55,7 +55,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         installation_id: novarocks_cluster_types::InstallationNodeId::try_new("backend_test")
             .unwrap(),
         environment: "test".into(),
-        rpc_ingress: crate::rpc_server::RpcIngressConfig::default(),
+        rpc_ingress: novarocks_worker_rpc::rpc_server::RpcIngressConfig::default(),
         advertise_endpoint: AdvertiseEndpoint {
             host: "127.0.0.1".to_string(),
             port: advertise_port,
@@ -108,7 +108,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
             novarocks_worker_execution::execution_test_support::test_scan_stream_runtime(),
         execution_role_binding_factories: Vec::new(),
         static_plan_interpreter: crate::worker_application::test_compiled_static_plan(),
-        process_memory: novarocks_native_adapter::worker_test_support::test_process_memory(),
+        process_memory: crate::worker_test_support::test_process_memory(),
     }
 }
 
@@ -126,7 +126,7 @@ fn host_accepts_an_empty_sealed_execution_role_binding_factory_set() {
             runtime.handle().clone(),
             test_rpc_trust(),
             WorkerRpcTransport::Plaintext,
-            crate::TransportMessageLimits::DEFAULT,
+            novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
         ),
         None,
     )
