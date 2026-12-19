@@ -161,17 +161,17 @@ impl FunctionNullBehavior {
         mut step: impl FnMut() -> Result<(), E>,
     ) -> Result<(), E> {
         if let Self::StrictPositions(positions) = self {
-            let Some((&first, tail)) = positions.split_first() else {
+            if positions.is_empty() {
                 return Err(EffectContractError::ControlMismatch.into());
-            };
-            step()?;
-            let mut previous = first;
-            for &position in tail {
+            }
+            let mut previous = None;
+            for &position in positions {
                 step()?;
-                if position <= previous {
+                // The logical arity must also represent the successor of a zero-based ordinal.
+                if position == u32::MAX || previous.is_some_and(|last| position <= last) {
                     return Err(EffectContractError::ControlMismatch.into());
                 }
-                previous = position;
+                previous = Some(position);
             }
         }
         Ok(())
@@ -792,7 +792,12 @@ mod tests {
             })
             .unwrap();
         assert_eq!(steps, 2);
-        for malformed in [&[][..], &[1, 1], &[2, 1]] {
+        let last = FunctionNullBehavior::StrictPositions(Box::new([u32::MAX - 1]));
+        last.validate_positions_observed(|| Ok::<_, EffectContractError>(()))
+            .unwrap();
+        assert!(last.validate_arity(u32::MAX as usize).is_ok());
+        assert!(last.validate_arity(u32::MAX as usize - 1).is_err());
+        for malformed in [&[][..], &[1, 1], &[2, 1], &[u32::MAX], &[1, u32::MAX]] {
             let malformed = FunctionEffectDeclaration {
                 null_behavior: FunctionNullBehavior::StrictPositions(malformed.into()),
                 ..declared.clone()

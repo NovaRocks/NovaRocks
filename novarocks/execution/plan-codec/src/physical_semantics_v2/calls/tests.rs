@@ -836,6 +836,147 @@ fn actual_scalar_occurrences_preserve_all_nine_fields_ordered_refs_and_independe
     );
 }
 
+// Use one input definition at many positions so both the claim projection and
+// the receiving unit validate the same positional demand.
+fn positional_fixture(arity: usize, positions: Box<[u32]>) -> Fixture {
+    use novarocks_expression_types::{
+        BoundExprSetBuilder, DefinitionControl, ExprPort, ExpressionCallClaim, PhysicalCallRequest,
+        RootScope, ValueId,
+    };
+    use novarocks_function_types::FunctionArgument;
+    use novarocks_scalar_types::FunctionArgumentType;
+
+    let mut builder = BoundExprSetBuilder::new(unit_limits());
+    let column = ValueId::new(0);
+    let input = builder
+        .add(None, boolean(), ExprKind::input(column))
+        .unwrap();
+    let binding = BoundFunction::from_exact_signature(
+        FunctionId::try_new("fixture/ordered").unwrap(),
+        FunctionOverloadId::try_new("fixture/ordered/nullable").unwrap(),
+        FunctionKind::Scalar,
+        vec![FunctionArgumentType::Value(boolean()); arity].into(),
+        boolean(),
+    );
+    let root = builder
+        .add(
+            None,
+            boolean(),
+            ExprKind::FunctionCall {
+                function: binding,
+                args: vec![input; arity].into_boxed_slice(),
+            },
+        )
+        .unwrap();
+    builder
+        .definition_control(
+            root,
+            DefinitionControl {
+                shape: ControlShape::OrderedNull,
+                temporal_sources: None,
+            },
+        )
+        .unwrap();
+    builder
+        .request(
+            root,
+            PhysicalCallRequest {
+                json_path: None,
+                logical_argument_count: arity,
+                arguments: vec![
+                    FunctionArgument::Value {
+                        value_type: boolean(),
+                        constant: None
+                    };
+                    arity
+                ]
+                .into_boxed_slice(),
+                expected_result_type: None,
+            },
+        )
+        .unwrap();
+    builder
+        .root(root, EvaluationDemand::Value, RootScope::Port(0))
+        .unwrap();
+    let control = TestControl::default();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let port = ExprPort {
+        values: Box::new([(column, boolean())]),
+    };
+    let sealed = builder.seal(vec![port], &mut work).unwrap();
+    let id = sealed.root_use_ids()[0];
+    let context = sealed.uses()[&id].context;
+    let mut selected = effects(FunctionKind::Scalar, CallProofScope::Region(context.region));
+    selected.argument_control = ArgumentControl::OrderedNull;
+    selected.null_behavior = FunctionNullBehavior::StrictPositions(positions);
+    let claim = ExpressionCallClaim {
+        context,
+        effects: selected,
+        decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
+        temporal_source: None,
+    };
+    let unit = sealed.finish([(id, claim)].into(), &mut work).unwrap();
+    work.finish().unwrap();
+    let calls = unit.claims().values().cloned().collect();
+    Fixture { unit, calls }
+}
+
+#[test]
+fn positional_null_claims_preserve_high_ordinals_and_long_subsets() {
+    for (arity, positions) in [(4097, vec![4096]), (4098, (1..=4097).collect())] {
+        let fixture = positional_fixture(arity, positions.clone().into_boxed_slice());
+        let control = TestControl::default();
+        let dto = encode_checked(&fixture.unit, &control).unwrap();
+        let trace = control.events.into_inner().unwrap();
+        for at in [trace.len().div_ceil(2), trace.len()] {
+            for cause in [
+                CompileControlError::Cancelled,
+                CompileControlError::DeadlineExceeded,
+                CompileControlError::ResourceExhausted,
+            ] {
+                let stop = TestControl {
+                    failure: Some((at, cause.clone())),
+                    ..TestControl::default()
+                };
+                assert_eq!(encode_checked(&fixture.unit, &stop), Err(E::Control(cause)));
+                assert_eq!(*stop.events.lock().unwrap(), trace[..at]);
+            }
+        }
+        let dto_after_refusal = encode_checked(&fixture.unit, &TestControl::default()).unwrap();
+        assert_eq!(dto_after_refusal, dto);
+        assert_eq!(
+            dto.entries[0]
+                .effects
+                .as_ref()
+                .unwrap()
+                .strict_argument_ordinals,
+            positions
+        );
+        let received = decode_checked(&fixture, &dto, &TestControl::default()).unwrap();
+        assert_eq!(received.claims(), fixture.unit.claims());
+        let behavior = &received
+            .claims()
+            .values()
+            .next()
+            .unwrap()
+            .effects
+            .null_behavior;
+        assert!(behavior.rejects_null_at(arity - 1));
+        assert!(!behavior.rejects_null_at(0));
+
+        let mut invalid = dto;
+        invalid.entries[0]
+            .effects
+            .as_mut()
+            .unwrap()
+            .strict_argument_ordinals = vec![arity as u32];
+        assert!(matches!(
+            decode_checked(&fixture, &invalid, &TestControl::default()),
+            Err(ClaimError::Unit(_))
+        ));
+    }
+}
+
 #[test]
 fn positional_null_effects_transfer_canonical_ordinals_and_reject_malformed_claims() {
     let control = TestControl::default();
