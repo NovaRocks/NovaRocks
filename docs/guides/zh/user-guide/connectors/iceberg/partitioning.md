@@ -17,84 +17,51 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# 分区与分区演进
+# 分区设计与变更
 
-[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+[操作与版本](README.md) · [元数据表](metadata-tables.md) · [文件整理](maintenance.md)
 
-> Iceberg 用 partition transform 而不是物理目录绑定分区，支持隐藏分区 + 演进。NovaRocks 覆盖了主要 transform 与 evolution DDL，但 V3 新增的 `void` transform 与 partition stats puffin 仍未实现。
+## 选择变换
 
-| 能力 | 状态 | 备注 |
-| --- | --- | --- |
-| 分区写入：identity / bucket / truncate / year / month / day / hour | ✅ | |
-| Partition evolution DDL（`SET PROPERTIES partitioning`） | ✅ | |
-| 跨历史 partition spec 的扫描 | ✅ | |
-| DELETE 跨历史 partition spec | ✅ | |
-| OPTIMIZE 跨历史 spec（compact 到当前 spec） | ✅ | |
-| Partition transform `void`（V3） | ❌ | |
-| Partition stats puffin（V3 `partition-stats-blob`） | ❌ | 写入 + 消费均未实现 |
-| Partition spec 修复 / 等价合并 | ❌ | |
+在 `WITH (partitioning = ARRAY[...])` 中逐项描述如何从源列生成分区。查询仍使用原始列。优先选择经常用于筛选的列，检查每个分区的文件数和大小，再决定是否增加维数。
 
----
+| 声明片段 | 适合的输入 | 如何理解 |
+|---|---|---|
+| `'region'` | 地区等类别 | 保留源值。取值太多可能产生许多小文件 |
+| `'year(ts)'`、`'month(ts)'`、`'day(ts)'`、`'hour(ts)'` | 日期或时间戳 | 根据常用时间范围选择粒度。小时需要有日内时间的列 |
+| `'bucket(id, 4)'` | 按高基数键等值筛选 | 按变换规则将键映射到桶。例中的 4 是桶数，不代表需要四个 BE |
+| `'truncate(code, 3)'` | 具有公共前缀的字符串 | 按前三个字符组织。选择宽度前检查前缀分布 |
 
-## ✅ 分区写入（identity / bucket / truncate / year / month / day / hour）
+## 改变新文件的分区
+
+在可写 REST Catalog 的独占 Schema 中操作，将 `demo_shop` 换成自己的新名称。
 
 ```sql
-CREATE TABLE events (
-  id BIGINT,
-  ts TIMESTAMP,
-  country VARCHAR,
-  user_id BIGINT
-)
-WITH (partitioning = ARRAY[
-  'day(ts)',
-  'country',
-  'bucket(user_id, 64)',
-  'truncate(country, 10)'
-]);
+CREATE TABLE lake.demo_shop.parts (
+  id INTEGER, region VARCHAR, d DATE
+) WITH (format_version = 3, partitioning = ARRAY['region']);
+INSERT INTO lake.demo_shop.parts VALUES
+  (1,'A',DATE '2024-02-01'), (2,'A',DATE '2024-02-02');
+ALTER TABLE lake.demo_shop.parts
+SET PROPERTIES partitioning = ARRAY['day(d)','bucket(id, 4)'];
+INSERT INTO lake.demo_shop.parts VALUES (3,'A',DATE '2024-02-02');
+SELECT spec_id, sum(record_count) AS records
+FROM lake.demo_shop."parts$files"
+WHERE content = 0 GROUP BY spec_id ORDER BY spec_id;
+SELECT id FROM lake.demo_shop.parts WHERE d = DATE '2024-02-02' ORDER BY id;
 ```
 
-分区变换参与写入和扫描规划。需要 UPDATE 时，建表属性中还要指定 `format_version = 3`。
+变更时列出**完整的新分区规则**。没有重写的旧文件仍按 region 组织，新文件才按日期和桶组织。两个规格下的数据文件分别记录 2 行和 1 行。最后一条应同时读到旧文件里的 2 和新文件里的 3。
 
-## ✅ Partition evolution DDL
+查看 `"parts$partitions"` 可对照各分区的 `record_count`、`file_count` 和 `total_size`。合并展示多种规格时，旧文件未使用的分区字段显示为 NULL。删除文件也可能改变可见行数，统计真实查询结果时另用 `count(*)`。仅需清理本例时运行下面的语句。
 
 ```sql
-ALTER TABLE events SET PROPERTIES partitioning = ARRAY[
-  'country', 'bucket(user_id, 64)', 'truncate(country, 10)'
-];
-
-ALTER TABLE events SET PROPERTIES partitioning = ARRAY[
-  'country', 'bucket(user_id, 64)', 'truncate(country, 10)', 'month(ts)'
-];
+DROP TABLE lake.demo_shop.parts;
 ```
 
-从上例建表的分区规格开始，第一次提交移除 `day(ts)`，第二次提交加入 `month(ts)`。同一列的分区规格一次使用一种时间粒度。每条语句都声明完整的目标分区规格。保留的变换继续使用现有分区字段 ID 和名称。
+## 写入和维护限制
 
-- ✅ 跨历史 partition spec 的扫描：老 data file 仍按其当时的 spec_id 解释，新写入按当前 spec
-- ✅ DELETE 跨历史 spec：DELETE 计划会同时考虑历史 spec 文件
-- ✅ OPTIMIZE 跨历史 spec：whole-table compact 会把所有 spec 的文件重写到当前 spec
-
-## ❌ Partition transform `void`（V3）
-
-Spec：v3 引入 `void(col)` transform，作用是"声明这一列不再用作分区，但仍保留 column 在 schema 里"。等价于隐藏旧分区的快捷写法。
-
-通过 `SET PROPERTIES partitioning` 声明仍参与分区的完整变换列表，即可移除旧规格中的变换。
-
-## 追加期间的分区演进
-
-普通 INSERT 冻结写出所用的默认分区规范，并在提交时核对该规范。并发提交改变默认规范时，
-本次 INSERT 结束并返回提交冲突。其他写操作的条件见 [lake publication](lake-publication.md#冲突与重新准备)。
-
-## ❌ Partition stats puffin（V3 `partition-stats-blob`）
-
-Spec：v3 在 Puffin 文件中记录每个 partition 的统计（行数 / 文件数 / 列 min-max），让 planner 在 partition pruning 之外多一层粗粒度跳过。
-
-**TODO**：未实现。
-
-- 写端：写出的 Puffin 不包含 `partition-stats-blob`
-- 读端：planner 不会去读 partition stats puffin
-
-## ❌ Partition spec 修复 / 等价合并
-
-Spec：偶尔需要把"语义等价、字面不同"的 partition spec 合并（例如 `bucket(64, x)` 在不同 spec 中重复出现）。
-
-**TODO**：未实现，不常用，路线图低优。
+- 正在追加时改变默认分区规则可能引起提交冲突。先确认当前定义和本次发布状态，再按[写入冲突处理](lake-publication.md#冲突与重新准备)决定是否重试。
+- `void` 可以出现在已有分区定义中。实测 `ARRAY['id','void(p)']` 的整数列可以追加。只按 `ARRAY['void(region)']` 为字符串列分区时，建表成功，后续追加失败。移除分区维度时请直接给出仍需使用的完整列表。
+- 变更规则不合并历史规格。`optimize` 能按当前规则重写符合条件的数据文件。执行后重新按 `spec_id` 查看，核对还有哪些旧文件。没有通用的规格修复或等价合并命令。
+- 不提供 `partition-stats-blob` 生成和查询加速选项。诊断时分开核对元数据表、计划和实际扫描量，不能从分区定义推断已跳过多少文件。

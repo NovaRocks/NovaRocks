@@ -33,6 +33,21 @@ under the License.
 
 想把几种函数放在同一条查询里，可以用[月度销售报表](../sql-statements/monthly-sales.md)练习转换文本金额、统计异常笔数和处理零目标。
 
+## 按数据类型和任务查找
+
+| 输入或任务 | 如何选择 |
+|---|---|
+| 数值与区间 | [取整、进制、随机数、位运算和概率分布](math.md) |
+| 客户名称、编号、日志和网址 | [字符串、正则与 URL](strings.md) |
+| 原始字节 | [UTF-8、Base64、整数编码和摘要](binary.md) |
+| 日历、时区与 Unix 秒 | [日期与时间](datetime.md) |
+| 数组、映射、向量 | [操作集合、按元素计算与展开](collections.md) |
+| JSON 文档 | [路径、构造和空值](json.md) |
+| 每组的统计结果 | [有序聚合、极值、方差与分位数](statistics.md) |
+| 每行与前后的关系 | [相邻行、窗口帧和累计占比](window-frame.md) |
+| NULL 或不合法的输入 | [CASE、IF、NULLIF、COALESCE 与 TRY](../sql-language/predicates.md) |
+| 会话与诊断 | [组、类型、UUID 和等待](#查询环境和诊断) |
+
 ## 按名称查签名
 
 ```sql
@@ -68,6 +83,14 @@ ORDER BY item;
 ```
 
 得到两行，依次是 7 和 42。标量函数 `cardinality` 对同一数组只返回一个值 2。
+
+## 查询环境和诊断
+
+```sql
+SELECT typeof(uuid()), ifnull(CAST(NULL AS INTEGER), 3), sleep(0);
+```
+
+`uuid()` 每次生成标识符，示例只检查返回类型 uuid。`if` 按条件选择分支，`ifnull` 接受两个候选值，本例返回 3。需要多个候选值时用 `coalesce`。`sleep` 接受整数秒，完成时返回 true。这里使用 0 秒。非零等待会占用查询时间，在多行上反复调用可能大幅延长执行时间。查看当前身份可参阅 [current_groups](#按名称查签名) 和[会话上下文](../sql-statements/metadata.md)。
 
 ## 特殊语法
 

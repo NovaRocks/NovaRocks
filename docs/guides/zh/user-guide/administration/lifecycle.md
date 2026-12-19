@@ -25,7 +25,7 @@ under the License.
 
 推荐启动顺序：
 
-1. 启动对象存储、catalog、HDFS 等外部依赖。
+1. 启动对象存储和 Catalog 服务，逐项核对[数据路径](../storage/README.md)。
 2. 启动 coordinator 节点，等待 `NOVAROCKS_READY role=coordinator ...`。
 3. 启动所有 worker 节点，等待 `NOVAROCKS_READY role=worker` 及管理 API 中 `eligible=true`。
 4. 访问 coordinator 管理 API `GET /novarocks/v1/workers`，核对全部预期 worker。

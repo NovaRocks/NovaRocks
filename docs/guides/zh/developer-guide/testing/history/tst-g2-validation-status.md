@@ -17,111 +17,65 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# TST-G2 validation status
+# TST-G2 验证记录
 
 > 历史记录，仅说明下文所列版本和输入。当前验证流程见[选择测试](../README.md)和[测试治理](../test-governance.md)。
 
-This is the local validation record for the TST-G2 implementation as of
-2026-10-14. The user authorized PR delivery with the remaining validation
-deferred and known failures recorded. The original acceptance criteria remain
-unchanged; this delivery does not claim that every G2 acceptance gate passed.
+截至 2026-10-14，经批准保留已知失败、延期其余验证后交付 PR。验收标准保持不变。当时并未通过全部 G2 验收项。后续修复结果另见[基线修复和 Paimon 暂停记录](baseline-unit-test-repair-status.md)。
 
-The completed runs used the frozen Source24 inputs: 434 files (357 Rust,
-62 TOML, one lockfile, seven shell files and seven Markdown documents),
-including the recorded 368-file modified overlay, on checkout HEAD
-`5aadca36dcc0e0b6673e4eda5e492599d7104eb3` with local implementation changes.
-The two later SQL capability-comment changes have a separate runtime-input
-bridge confirming that the compiled inputs remained unchanged. This record
-describes those run boundaries, rather than certification of a clean Git commit.
-Implementation commit `797e075073f1e12cf64e36472e357661a7dc1e52` retained
-the recorded Source24 Rust/Cargo/shell bytes and added documentation-only
-deltas. The subsequent integration merges main at
-`78a8a461dc61a60d1722bca8983a74789642f652` (the vendored Iceberg SDK update and its preceding documentation
-change), resolves overlapping call-site formatting/control wiring, and
-renumbers the test-authorization ADR to ADR-0175 after the upstream collision.
-No build or test was run after this integration, as explicitly authorized by
-the user. Earlier evidence describes its recorded source boundary and does
-not qualify the integrated tree.
+## 版本与批准范围
 
-The accepted design is revision 2 and the approved plan is revision 3. The
-original approval snapshot is `50438599edba9db7b2fe20ddc627383d85693105`.
-The separately approved, exact 26-test baseline disposition is snapshot
-`ce9b46a2aa106ddc60cef87e0fd83842efebad2b`, with criterion
-`NovaRocks/workflow/plans/2026-10-14-tst-g2-named-baseline-disposition-v1.md`
-and SHA-256
-`9f0dc971543ebfb0c962135fee2b2c64d61a82a03bcd6ccc753683181da66228`.
-These are local workflow-repository references, not commits in this source
-repository or evidence uploaded with the PR.
+已完成的运行使用冻结的 Source24 输入，共 434 个文件，其中 Rust 357、TOML 62、锁文件 1、Shell 7、Markdown 7。基于 `5aadca36dcc0e0b6673e4eda5e492599d7104eb3` 和本地实现，包括已记录的 368 个修改文件。之后两处 SQL 能力注释变更有独立的运行时输入记录，确认编译输入未变。上述结果适用于记录的输入集合，不能直接归到干净的 Git 提交。
 
-The variant builds and mixed-build cases below are historical results for the
-recorded source boundary. Current CI prepares a single Server and checks release
-version at FE placement. The current drain-and-replacement scenario uses that
-same Server for every process. [ADR-0295](../../../../../adr/ADR-0295-admit-native-backends-by-release-version.md)
+实现提交 `797e075073f1e12cf64e36472e357661a7dc1e52` 保留 Source24 的 Rust、Cargo 和 Shell 字节，另有纯文档差异。随后合入 main 的 `78a8a461dc61a60d1722bca8983a74789642f652`，含内置 Iceberg SDK 更新和此前的文档改动。整合时解决调用点格式和控制连接冲突，并将与上游重号的测试授权决策调整为 ADR-0175。按当时明确授权，整合后未重新构建或测试。
 
-## Completed verification
+当时接受设计第 2 版和计划第 3 版。下列引用位于当时的本地工作流仓库。
 
-| Scope | Actual result | Evidence boundary |
-| --- | --- | --- |
-| Normal Server, normal System runner, normal SQL runner, and Primary controls Server | Four actual `dev-opt` builds and build-information commands passed. | Normal products reported no test capabilities. Primary reported the 12 owner capabilities and no M07 variant. Actual command waits, source receipts, product hashes, and final raw-file retention were checked. |
-| Five independent variants | All five final-source build, self-report, normal-conflict/metadata, and grantless smoke groups passed. | The variants are `mem-1-m07-exact-mysql-write`, `mem-1-m07-closing-pressure`, `mem-1-m07-root-observation`, `mem-1-m07-hms-listing-observe`, and `native-compatibility-test-fixture`. This proves the recorded finite groups, not the full private experiment matrices. |
-| Compatible build and native incompatibility case | Actual Compatible build passed; `native-compatibility/other-island-hard-cut` passed. | Compatible has the same epoch and a distinct build identity. The original native case ran with 1FE+3BE, exercised refusal before Worker reservation, and retained role/actual-exit evidence. |
-| Owner compile guards | All 12 original final-target guards were actually reached across retained attempts and an exact supplement. | The original stage's failure/unknown facts remain recorded; reaching all guards does not rewrite that stage as a whole PASS. |
-| Variant leaf compile guards | All nine original final-target guard facts were verified. | Supplemental actual final-target cfg checks are distinct from the earlier Cargo feature-propagation checks. |
-| Representative native controls and baseline/result groups (V3) | All 13 original representative scenarios completed successfully. | The original action and role scopes were reviewed, without broadening the scenarios. |
-| Native MV recovery group | All eight original cases passed. | Original assertions, normal BE processes, minimum FE authorization per generation, stop/admission closure, actual worker join before wipe, restart, and cleanup propagation were reviewed. |
-| Explicit SQL suites | `lnp-3a-mv-rebuild`: 1/1; `lnp-3d-mv-accelerator`: 7/7; `mv-storage-contract`: 10/10. All three commands exited 0. | Complete original suites used native 1FE+3BE and verify mode, with no case filter or recording. SQL and expected results were preserved; only query 5/6 capability comments changed. |
-| Shell entrypoints | Two behavior checks and six Bash syntax checks passed. | These checks do not establish a completed full CI run. |
+| 记录 | 值 |
+|---|---|
+| 原批准快照 | `50438599edba9db7b2fe20ddc627383d85693105` |
+| 单独批准的 26 项基线处置快照 | `ce9b46a2aa106ddc60cef87e0fd83842efebad2b` |
+| 判据位置 | `NovaRocks/workflow/plans/2026-10-14-tst-g2-named-baseline-disposition-v1.md` |
+| SHA-256 | `9f0dc971543ebfb0c962135fee2b2c64d61a82a03bcd6ccc753683181da66228` |
 
-The reviewed MV and SQL runs retained role/fixture/proxy cleanup errors as
-failures and required actual exit before successful completion. Normal BE roles
-had no control declarations. Reviewed process and socket absence observations
-cover the recorded runs, including FE restarts; a terminal status alone was not
-used as physical-exit evidence.
+这些引用没有随 PR 上传。以下变体和混合构建结果仅对当时的输入有效。后续 CI 使用同一份 Server，FE 放置时检查发布版本，排空替换场景也使用同一份 Server，见 [ADR-0295](../../../../../adr/ADR-0295-admit-native-backends-by-release-version.md)。
 
-The 12 owner guard targets are Frontend Application, Native Adapter, MySQL
-Adapter, FS, Failpoint, Server, Query Application, Execution, Iceberg Connector,
-Worker, MV Application, and Version. The nine leaf targets cover four Frontend
-M07 leaves, two MySQL leaves, Query Application exact-MySQL-write, Iceberg
-HMS-listing-observe, and Version native-compatibility-test-fixture.
+## 已完成的验证
 
-The existing variant owner runs also cover the necessary G2 authorization and
-exit wiring: Exact 166 passed, Closing 200 passed, and HMS 1,498 passed with
-four original ignored interoperability tests. These are retained Source22 runs
-with explicit formatter-only bridges to the recorded current owner files, not
-new Source24 executions. Their real authorized owner actions and joins were
-reviewed; the full private matrices remain NOT_RUN.
+| 范围 | 实际结果 | 适用边界 |
+|---|---|---|
+| 普通 Server、System runner、SQL runner 和 Primary 控制版 Server | 四份 `dev-opt` 构建和构建信息命令通过 | 普通产物未报告测试能力，Primary 报告 12 项所属组件能力，无 M07 变体。核对等待、源码回执、产物摘要和原始文件保留情况 |
+| 五个独立变体 | 最终源码的构建、自报、常规冲突与元数据检查、无授权冒烟测试通过 | 仅覆盖 `mem-1-m07-exact-mysql-write`、`mem-1-m07-closing-pressure`、`mem-1-m07-root-observation`、`mem-1-m07-hms-listing-observe`、`native-compatibility-test-fixture` 的既定组 |
+| Compatible 及原生不兼容用例 | 构建和 `native-compatibility/other-island-hard-cut` 通过 | epoch 相同、构建身份不同。1 FE + 3 BE 在 Worker 预留前拒绝，保留角色与退出证据 |
+| 组件编译保护 | 原有 12 项最终目标均实际到达 | 包含保留运行与准确补测，原阶段的失败和未知事实仍有效 |
+| 变体叶目标 | 原有 9 项最终目标的保护事实已核实 | 补测检查实际最终目标 cfg，早期检查的是 Cargo 功能传播 |
+| V3 原生控制、基线及结果代表组 | 原选定的 13 个场景均通过 | 复核原有动作和角色范围，未扩充场景 |
+| 原生 MV 恢复 | 原有 8 个用例均通过 | 复核断言、普通 BE、各代 FE 最小授权、停止与准入关闭、清空前等待 Worker 退出、重启及清理错误传播 |
+| 显式 SQL 套件 | `lnp-3a-mv-rebuild` 1/1，`lnp-3d-mv-accelerator` 7/7，`mv-storage-contract` 10/10，三条命令均退出 0 | 原生 1 FE + 3 BE，完整 verify，无过滤或录制。仅修改第 5 和第 6 条查询的能力注释，SQL 和结果不变 |
+| Shell 入口 | 2 项行为检查和 6 项 Bash 语法检查通过 | 没有完整 CI 运行结论 |
 
-Two existing V3 evidence boundaries remain explicit: successful result-delivery
-runtime wire/census files were removed by the original harness cleanup, so the
-retained phase summaries and executed original oracles are not a claim that the
-complete wire files remain available. The vended proxy Drop joins its thread
-but discards the JoinHandle error; this delivery does not certify general error
-propagation for that existing fixture.
+上述 MV 和 SQL 运行保留角色、夹具和代理清理错误并计为失败，成功结论要求实际退出。普通 BE 没有控制声明。进程和套接字消失的观察范围包括 FE 重启。
 
-## Full component runs and the approved baseline disposition
+12 项组件保护覆盖 Frontend Application、Native Adapter、MySQL Adapter、FS、Failpoint、Server、Query Application、Execution、Iceberg Connector、Worker、MV Application 和 Version。9 项叶目标包括 4 个 Frontend M07、2 个 MySQL、Query Application exact-MySQL-write、Iceberg HMS-listing-observe 和 Version native-compatibility-test-fixture。
 
-Both original full library commands ran with `--test-threads=1`, explicit
-`dev-opt` controls targets, and no filter or skip. Both had actual Cargo exit
-code 101. Their raw results remain FAIL:
+先前的变体运行也验证了授权和退出连接。Exact 通过 166、Closing 通过 200、HMS 通过 1,498，另有原先忽略的 4 个互操作测试。这些是 Source22 留存结果，已核对与当前组件文件只有格式差异，未在 Source24 重新执行。实际授权操作和退出等待已复核，完整私有矩阵仍为 NOT_RUN。
 
-| Package | Passed | Failed | Ignored | Filtered out | Separate disposition |
-| --- | ---: | ---: | ---: | ---: | --- |
-| `novarocks-coordinator-application` | 1,649 | 3 | 0 | 0 | Exact three approved baseline failures |
-| `novarocks-execution` | 3,593 | 23 | 0 | 0 | Exact 23 approved baseline failures |
+V3 证据还有两个限制。原夹具清理了成功结果投递的运行时 wire 和 census 文件，仅留阶段摘要与原始断言。凭据代理在 Drop 中等待线程退出，但丢弃了 JoinHandle 错误，因此没有一般性的错误传播结论。
 
-The independent analysis returned
-`ACCEPTED_WITH_EXPLICIT_BASELINE_EXCEPTIONS_RAW_FAIL`. It verified the exact
-approved names, unchanged original panic causes, original test-name coverage,
-approval snapshot, and final retained raw-file hashes. No new failure was
-accepted by name alone. Only standard UUIDs in diagnostic causes were normalized;
-source locations were retained separately. The six shared-lock poison failures
-also required the same original preceding percentile ABI failure.
+## 组件完整运行与批准的基线处置
 
-This disposition applies only to the following 26 existing failures. It does
-not waive build, authorization, native, MV, SQL, cleanup, or any other G2 gate,
-and does not inherit earlier G7c exceptions.
+两条库测试命令都显式使用 `dev-opt` 控制目标、`--test-threads=1`，没有过滤或跳过。实际 Cargo 退出码均为 101，原始结果均为 FAIL。
 
-Frontend Application (3):
+| 包 | 通过 | 失败 | 忽略 | 过滤 | 单独处置 |
+|---|---:|---:|---:|---:|---|
+| `novarocks-coordinator-application` | 1,649 | 3 | 0 | 0 | 已批准的 3 项基线失败 |
+| `novarocks-execution` | 3,593 | 23 | 0 | 0 | 已批准的 23 项基线失败 |
+
+独立分析结果为 `ACCEPTED_WITH_EXPLICIT_BASELINE_EXCEPTIONS_RAW_FAIL`。核验了批准的具体名称、原始 panic 原因、原测试名覆盖、批准快照及最终保留文件摘要。只对诊断原因中的标准 UUID 做归一化，另存源码位置。6 项共享锁中毒还要对应同一个在先的 percentile ABI 失败。名称相同不足以接纳新失败。
+
+该处置仅对下列 26 项有效，构建、授权、原生、MV、SQL、清理及其他 G2 条件仍需单独验证，也不沿用 G7c 的例外。
+
+Frontend Application 的 3 项如下。
 
 ```text
 query_execution::dml::cow_closed_ast::tests::small_values_keep_original_literal_caster_and_parser_intersection
@@ -129,7 +83,7 @@ query_execution::dml::mutation_flow::tests::admitted_cow_consumer_tests::real_co
 query_execution::dml::mutation_flow::tests::cow_rewrite_query_casts_variant_values_payloads
 ```
 
-Execution (23):
+Execution 的 23 项如下。
 
 ```text
 exec::expr::approx_top_k_actual_sql_source_tests::approx_top_k_actual_original_required_sql_complete_compilation
@@ -157,62 +111,48 @@ exec::expr::sql_scalar_presence_original_tests::sql_presence_original_hour_proje
 exec::expr::sql_scalar_presence_original_tests::sql_presence_original_invalid_regexp_literal_is_not_a_binding_error
 ```
 
-The Internal COW component coverage gap remains explicit: its original fixture
-lacked the original provider-read receipt, so the required consumer/window
-property is unproved. Passing MV or SQL cases do not establish equivalent
-component coverage.
+Internal COW 的组件覆盖仍有缺口。原始夹具缺少 Provider 的原始读取回执，所要求的消费方与窗口性质仍未证明。MV 或 SQL 通过也不能补足该组件证据。
 
-## Failed attempt and deferred validation
+## 失败与延期验证
 
-| Scope | Status at delivery | Boundary |
-| --- | --- | --- |
-| System allocator build/profile | FAIL; no completed qualification | The attempt stopped under the user's 25 GiB disk protection requirement. Cargo actually returned -2, but its original process group still contained compiler descendants after the direct-child wait. |
-| Unset-profile behavior | NOT_RUN | The failed preceding System allocator attempt prevented this selected case from starting. |
-| Physical wire and restrictions | NOT_RUN | The original positive/restriction checks and four wire tests were not completed for this delivery. |
-| Release normal and controls builds | NOT_RUN | Actual release builds/self-reports and the required `debug_assertions=false` checks remain outstanding. |
-| `runtime-filter-distributed` | NOT_RUN | The original eight cases remain outstanding. |
-| Dataset SQL verification | NOT_RUN | SSB 13 + TPC-H 22 + TPC-DS 99 = 134 cases remain outstanding. READY input validation does not establish SQL verification. |
-| Final `local-full-ci.sh` run | NOT_RUN | No final once-through full CI result is claimed; the default SQL, normal component/Server, smoke, and default System stages have not all been demonstrated by that entrypoint. |
-| Full private variant experiment matrices | NOT_RUN | No historical private bindings, qualification hashes, or receipts were copied into the current attempt to claim execution. |
+| 范围 | 交付状态 | 边界 |
+|---|---|---|
+| System 分配器构建与配置 | FAIL，未完成 | 触及当时的 25 GiB 磁盘保护线。Cargo 返回 −2，直接子进程等待结束后原进程组仍有编译器后代 |
+| 未设置 profile 时的行为 | NOT_RUN | 前一项失败，未能启动 |
+| 物理协议和限制 | NOT_RUN | 正向、限制检查及 4 项协议测试未完成 |
+| 发布版普通与控制构建 | NOT_RUN | 实际构建、自报及 `debug_assertions=false` 检查未完成 |
+| `runtime-filter-distributed` | NOT_RUN | 原有 8 个用例未完成 |
+| 数据集 SQL | NOT_RUN | SSB 13、TPC-H 22、TPC-DS 99，合计 134 个。READY 输入验证只覆盖数据准备 |
+| 最终 `local-full-ci.sh` | NOT_RUN | 未由该入口一次跑完默认 SQL、常规组件与 Server、冒烟和默认 System 阶段 |
+| 私有变体完整实验矩阵 | NOT_RUN | 没有用历史私有绑定、资格摘要或回执代替实际执行 |
 
-The System allocator attempt retained its low-disk/resource failure and original
-group-settlement failure. A separate cleanup receipt records exact recorded-argv
-verification for residual compiler PIDs 437 and 1156, SIGKILL dispatch, and their
-subsequent absence. This cleanup does not rewrite the original FAIL, create a
-wait receipt for reparented descendants, or certify the unfinished build.
+保留 System 分配器的资源失败与进程组未退出记录。单独的清理回执核对了残留编译器 PID 437、1156 的完整参数、SIGKILL 派发和随后消失的事实。原始 FAIL 保留，未取得已被重新接管的后代进程的等待回执，构建仍未完成。
 
-The user instructed that the remaining validation be deferred before PR
-publication. These NOT_RUN entries are outstanding evidence, not newly approved
-test-failure exceptions. The observed `dev-opt` product information does not
-prove release behavior, final LTO/codegen settings, all dependency overrides or
-compiler effects, a cache-free build, Linux performance, or full G2 acceptance.
+其余验证按当时批准的范围延期。NOT_RUN 仍缺执行证据。`dev-opt` 产物信息不能证明发布行为、最终 LTO 与代码生成设置、全部依赖覆盖和编译器影响、无缓存构建、Linux 性能或 G2 全部验收。
 
-## Local evidence index
+## 历史材料索引
 
-Raw output, actual wait receipts, source bindings, process observations, and
-separate analyses are retained locally under the standard experiments directory:
+原始输出、等待回执、源码绑定、进程观察和独立分析位于产生记录的机器。
 
 ```text
 ${XDG_STATE_HOME:-$HOME/.local/state}/novarocks/experiments/tst-g2/20261013T074919Z-d8ae151e/
 ```
 
-This is a locator for the producing machine. Those files and the local workflow
-Git objects are not uploaded with this document; their shared availability is
-not established by the PR.
+本地文件和工作流 Git 对象没有随文档上传，PR 未确认共享可用性。下表保留原始相对路径。
 
-| Evidence | Relative location under the attempt directory |
+| 材料 | 当时运行目录下的相对位置 |
 | --- | --- |
-| Source24 binding | `p06-final-source24-binding-01.json` |
-| Runtime-only SQL comment bridge and scope clarification | `p05-runtime-tags-compiled-input-bridge-01.json`; `p05-runtime-tag-bridge-scope-clarification-01.json` |
-| Four current products and final retention | `p06-current-products-refresh-02/summary.json`; `p06-current-products-refresh-02-final-retention-audit-01.json` |
-| Five variants | `p06-final-source-variant-independent-12/summary.json` |
-| Compatible and native case | `p06-compatible-build-final-source-08/result.json`; `p06-source24-native-other-island-command-12/native-case-reviewed-result-01.json` |
-| Owner and leaf guard review | `p06-final-owner-twelve-reviewed-02.json`; `p06-final-leaf-nine-reviewed-01.json` |
-| Full FE/Execution raw runs and separate disposition | `p04-current-owner-facts-and-disposition-r2-20261014T021622Z/actual-run/`; `p04-current-owner-facts-and-disposition-r2-20261014T021622Z/approved-analysis/approved-verdict.json` |
-| Exact 26-test approval receipt | `p04-named-baseline-disposition-approved-01.json` |
-| Representative native groups | `p04-source24-native-control-group-12/command-result.json`; `p04-source24-native-baseline-result-group-12/command-result.json` |
-| MV8 and SQL18 | `p05-source24-native-mv-group-12/command-result.json`; `p05-source24-mv-sql-{lnp-3a-mv-rebuild,lnp-3d-mv-accelerator,mv-storage-contract}-12/command-result.json` |
-| MV/SQL scope and lifecycle review | `p05-mv8-and-explicit18-readonly-review-20261014T052746Z/REVIEW.md` |
-| System allocator raw failure | `p06-remaining-matrix-facts-03/system-and-unset-profile/summary.json`; `system-allocator/actual-build.exit.json` within that stage |
-| Separate residual cleanup | `p06-system-profile-residual-actor-cleanup-01.json` |
-| Shell checks | `p06-current-shell-entrypoint-results-12.json` |
+| Source24 输入绑定 | `p06-final-source24-binding-01.json` |
+| SQL 运行时注释与范围说明 | `p05-runtime-tags-compiled-input-bridge-01.json`、`p05-runtime-tag-bridge-scope-clarification-01.json` |
+| 四份产物和最终保留 | `p06-current-products-refresh-02/summary.json`、`p06-current-products-refresh-02-final-retention-audit-01.json` |
+| 五个变体 | `p06-final-source-variant-independent-12/summary.json` |
+| Compatible 与原生用例 | `p06-compatible-build-final-source-08/result.json`、`p06-source24-native-other-island-command-12/native-case-reviewed-result-01.json` |
+| 组件和叶目标保护复核 | `p06-final-owner-twelve-reviewed-02.json`、`p06-final-leaf-nine-reviewed-01.json` |
+| FE 和 Execution 全量原始运行及单独处置 | `p04-current-owner-facts-and-disposition-r2-20261014T021622Z/actual-run/`、`p04-current-owner-facts-and-disposition-r2-20261014T021622Z/approved-analysis/approved-verdict.json` |
+| 26 项批准回执 | `p04-named-baseline-disposition-approved-01.json` |
+| 代表性原生组 | `p04-source24-native-control-group-12/command-result.json`、`p04-source24-native-baseline-result-group-12/command-result.json` |
+| MV 8 项和 SQL 18 项 | `p05-source24-native-mv-group-12/command-result.json`、`p05-source24-mv-sql-{lnp-3a-mv-rebuild,lnp-3d-mv-accelerator,mv-storage-contract}-12/command-result.json` |
+| MV 和 SQL 范围与生命周期复核 | `p05-mv8-and-explicit18-readonly-review-20261014T052746Z/REVIEW.md` |
+| System 分配器原始失败 | `p06-remaining-matrix-facts-03/system-and-unset-profile/summary.json`、`system-allocator/actual-build.exit.json` 位于该阶段目录 |
+| 单独的残留清理 | `p06-system-profile-residual-actor-cleanup-01.json` |
+| Shell 检查 | `p06-current-shell-entrypoint-results-12.json` |

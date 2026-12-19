@@ -28,6 +28,10 @@ under the License.
 | 跑通一个小测试 | [构建与首次验证](getting-started/README.md) |
 | 定位执行计划、节点或资源问题 | [架构和源码导航](architecture/README.md) |
 | 修改函数或其他模块 | [从 `current_groups()` 追到执行结果](development/README.md) |
+| 从 SQL 错误定位进程和阶段 | [一次请求](architecture/request.md) · [本机调试](development/debugging.md) |
+| 新增或修改重载、优化规则、执行算子 | [函数实现](development/functions.md) · [规划与执行](development/plans.md) |
+| 改动文件扫描或提交 | [Iceberg 读写路径](development/iceberg.md) |
+| 写出覆盖这项行为的测试 | [回归用例示范](testing/cases.md) |
 | 选择测试或查找外部输入 | [测试](testing/README.md) |
 | 更新参考页并准备 PR | [贡献流程](contributing/README.md) |
 

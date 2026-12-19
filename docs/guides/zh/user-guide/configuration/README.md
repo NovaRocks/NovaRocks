@@ -23,6 +23,8 @@ under the License.
 
 部署时先按文件和角色查矩阵。运行中只想改变当前连接的行为时，查 Session 属性。两个列表覆盖不同的入口，名称也可能不同。
 
+先看[部署键、会话属性与预检](lookup.md)，核对矩阵里每种状态的含义和更改后的验证步骤。
+
 ## 启动时读取的文件
 
 每个角色使用单独的 `--etc-dir`。例如 `node.id` 放在 `node.properties`，放进 `config.properties` 会被拒绝。在矩阵中搜索键后先核对 File 和 Roles，再看 Status 与拒绝时的处理提示。

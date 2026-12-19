@@ -53,6 +53,10 @@ NovaRocks 使用 Trino SQL 语法。语句是否可执行还取决于引擎、Co
 |---|---|
 | 怎样筛选和汇总销售额，连接后怎样核对行数？ | [SELECT 查询](sql-statements/select.md) · [JOIN 与匹配行数](sql-statements/join.md) |
 | 怎样用一条查询算出各地区达成率，同时区分零目标和缺失金额？ | [月度销售报表示例](sql-statements/monthly-sales.md) |
+| 类型转换、正则和时间精度怎么核对？ | [类型与字面量](sql-language/types.md) · [各类函数](functions/README.md#按数据类型和任务查找) |
+| 服务可连接但查询迟迟不返回，怎样找原因？ | [从连接到查询 ID](administration/troubleshooting.md) · [分析耗时](performance/profile.md) |
+| 如何在程序里处理终页、取消和 NULL？ | [HTTP 和 JDBC 示例](clients/http.md) |
+| 哪里能查分布式配置与参数生效范围？ | [配置查找和预检](configuration/lookup.md) |
 | 怎样写入表或修改数据？ | [Iceberg 写入与变更](connectors/iceberg/dml.md) · [表维护命令](connectors/iceberg/maintenance.md#-optimize) |
 | 怎样查询旧版本或查看数据文件？ | [时间旅行](connectors/iceberg/time-travel.md) · [元数据表](connectors/iceberg/metadata-tables.md) |
 | Catalog 怎么连，凭据放在哪里？ | [角色配置与类型选择](configuration/catalogs.md) · [Iceberg REST](connectors/iceberg/catalog.md#iceberg-rest-和独立凭据服务) · [Hive Metastore](connectors/iceberg/catalog.md#hive-metastore) · [Paimon 当前限制](connectors/paimon.md) |

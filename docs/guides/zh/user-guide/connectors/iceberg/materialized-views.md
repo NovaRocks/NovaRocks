@@ -31,6 +31,22 @@ NovaRocks 的受管物化视图以 Iceberg 表保存结果。本文说明当前�
 - MV 目标与基表位于同一 Iceberg catalog。定义的关系、字段和目标布局必须能由当前 connector 事实准确绑定；无法证明的形状拒绝，不猜测旧字段 ID 或 snapshot。
 - 首次刷新需要基表当前有可钉住的 snapshot。刚创建、从未产生 snapshot 的空基表当前使刷新走 `SkipEmpty`；有 snapshot 但可见行数为零的基表可以发布零行结果。
 
+## 先启用存储表能力
+
+确认 REST 服务能够在视图版本中保存 storage-table 标识，并提供视图接口。对名为 `ice_rest` 的 Catalog，在 FE 和每个 BE 的 `catalog/ice_rest.properties` 中检查公共设置。
+
+```properties
+iceberg.rest-catalog.view-endpoints-enabled=true
+```
+
+在同一角色的 `novarocks/catalog-extensions/ice_rest.properties` 中补充以下属性。其他连接信息继续使用[角色本地的目录配置](../../configuration/catalogs.md)。更改后预检并按部署流程重启，核对所有预期节点恢复执行资格。
+
+```properties
+iceberg.rest.view-storage-table.enabled=true
+```
+
+存储表开关默认关闭。未启用时，建普通表和普通视图可以成功，创建物化视图仍会得到带有 `storage-table identifier` 的 `NOT_SUPPORTED`。把这个开关放到公共文件会在预检时被拒绝。仅启用开关无法为外部 REST 服务添加能力。
+
 ## 创建与刷新
 
 ```sql
@@ -43,11 +59,26 @@ REFRESH MATERIALIZED VIEW orders_projection;
 SELECT order_key, region, amount FROM orders_projection ORDER BY order_key;
 ```
 
+先在同一连接执行 USE，保证默认 Catalog 和 Schema 随查询送达。使用 HTTP 时也要传 `X-Trino-Catalog` 和 `X-Trino-Schema`。即使基表写了三段名，省略默认上下文仍可能报 `missing default catalog`。
+
 CREATE 建立公开定义和私有存储。REFRESH 在同一结果提交保存数据、标准 `refresh-state` 与私有发布记录。定义版本和源端点均未变化时，普通 REFRESH 返回 0 且不提交。源端点推进但结果净零时，REFRESH 仍发布新水位。
 
 成功的 REFRESH 返回一行 `rows BIGINT` 和相同的 `updateCount`。全量刷新返回写入行数，增量按实际插入和删除计数。分区替换按旧切片实际可见的移除行数加新切片写入行数计。这与发布后结果表的总行数分别记录。会话设置 `ice_rest.incremental_refresh_enabled = false` 可要求全量覆盖。
 由外部按依赖顺序显式刷新。下游读取上游已有且可服务的发布。使用 `EXPLAIN REFRESH` 判断计划和恢复资格。
 重启和升级参见[物化视图刷新、启动与升级](../../administration/mv-management-continuation.md)。
+
+## 判断一次刷新做了什么
+
+以下语句继续使用同一个测试视图。先刷新一次并确认基表没有新的写入，再观察第二次刷新。
+
+```sql
+SHOW CREATE MATERIALIZED VIEW orders_projection;
+EXPLAIN REFRESH MATERIALIZED VIEW orders_projection;
+REFRESH MATERIALIZED VIEW orders_projection;
+SELECT count(*) FROM orders_projection;
+```
+
+第二次刷新没有输入变更时返回 0，之前的结果仍可查询。追加基表后再次检查计划。即使只有追加，优化器仍可能选择全量替换。小表两行再追加一行时，全量刷新可以返回 3，不能将其理解为追加了三行。实验完成后，只对本次新建的对象执行 `DROP MATERIALIZED VIEW orders_projection`，不要手工删除其私有存储表。
 
 ## 点名读取与查询改写
 
@@ -65,7 +96,7 @@ AS SELECT order_key, amount FROM ice_rest.analytics.orders;
 查询改写只在候选 MV 的定义、输入与输出版本、列绑定和查询语义都能证明匹配时使用。可以在 session 中开启并用 `EXPLAIN` 检查是否命中：
 
 ```sql
-SET SESSION enable_materialized_view_rewrite = true;
+SET SESSION novarocks_enable_materialized_view_rewrite = true;
 EXPLAIN SELECT region, SUM(amount)
 FROM ice_rest.analytics.orders
 GROUP BY region;

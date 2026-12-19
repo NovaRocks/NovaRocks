@@ -25,6 +25,12 @@ under the License.
 
 本页的建表和写入示例使用可写的 Iceberg REST Catalog `lake`。下方 `demo_shop` 是示例名称，先换成本次独占的新名称。不要替换或清理已有表。Hive Metastore 只读，其他写入限制见 [Iceberg 版本表](../connectors/iceberg/README.md)。
 
+| 任务 | 入口 |
+|---|---|
+| 合并查询、排除名单、汇总明细和小计、递归或翻页 | [子查询、集合运算与多级汇总](query-forms.md) |
+| 逐层查找对象、查看系统表、排查会话状态和不支持的命令 | [元数据与会话](metadata.md) |
+| 在视图与结果表之间选择，验证源表变化的影响 | [普通视图、CTAS 和物化视图](views.md) |
+
 ## CREATE SCHEMA、CREATE TABLE 和 INSERT
 
 ```sql
@@ -70,7 +76,7 @@ ALTER TABLE lake.demo_shop.sales DROP COLUMN source_name;
 
 示例在专用表上新增、改名并移除一列。原有行的新增列初始值为 NULL。还可按[字段演进](../connectors/iceberg/schema-evolution.md)变更列类型、解除 NOT NULL、修改表属性或重命名表。现有列的 SET DEFAULT 和 DROP DEFAULT 不支持。
 
-`ALTER TABLE t EXECUTE 过程名(参数)` 对指定表调用过程。文件压缩、重写 manifest、快照保留和孤儿文件清理见[维护](../connectors/iceberg/maintenance.md)。登记文件、移动列、设置非空、移除扩展属性以及管理标签分别见 [ADD FILES](../connectors/iceberg/dml.md#登记已有-parquet-文件)、[字段和属性](../connectors/iceberg/schema-evolution.md)与[标签](../connectors/iceberg/branches-and-tags.md)。这与下方的预编译 EXECUTE 用途不同。
+`ALTER TABLE t EXECUTE 过程名(参数)` 对指定表调用过程。按[表过程速查](../connectors/iceberg/README.md#表过程速查)选择文件维护、登记 Parquet、调整列、修改属性或管理标签的入口。单独使用 `EXECUTE` 时执行的是预编译语句。
 
 ## SHOW 和 ANALYZE
 
