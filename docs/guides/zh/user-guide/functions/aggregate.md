@@ -256,3 +256,5 @@ A 的 bad 和 1000 分别是非法文本和精度越界。再加一条原始 NUL
 按 WITHIN GROUP 指定的顺序拼接非空字符串。声明的附加参数对应溢出处理、填充文字和是否带计数，SQL 使用专门语法，通常只需指定值和分隔符。
 
 `SELECT listagg(x,',') WITHIN GROUP (ORDER BY i) FROM (VALUES ('a',2),('b',1)) t(x,i)` 得到 `"b,a"`。
+
+比较[日汇总与窗口排名](window-frame.md#同一天的订单为何累计值相同)，检查 FILTER 与 WHERE 改变了哪些行。
