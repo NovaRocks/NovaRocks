@@ -25,6 +25,18 @@ under the License.
 
 先在两张小表上验证结果，再把同样的读法应用到星型查询。示例使用[第一张 Iceberg 表](../getting-started/first-iceberg-table.md)中的可写 `lake`，通过 FE 的 Trino CLI 逐条执行。按[部署教程](../deployment/README.md)扩到三个 BE 时，确保每个角色都已安装该 Catalog 和访问凭据。
 
+## 按现象选案例
+
+- [只返回两行，为什么要打开三个文件](scan-layout.md)
+
+## 共用实验条件
+
+以下案例的观测基于 `788d6ab9c4` 的 dev 构建（优化级别 1，关闭调试信息）。macOS arm64 主机有 10 个逻辑 CPU 和 24 GiB 内存。1 个 FE、3 个 BE 各用独立进程和目录，共享主机，也与本机 Docker 中的 Iceberg REST 和 MinIO 竞争资源。Docker 报告 10 CPU、约 15.6 GiB，供容器共用。各进程的内存上限不等于预留内存。
+
+除非另有说明，沿用默认会话、默认写入统计和关闭的本地文件缓存，未额外执行 `ANALYZE`，未清操作系统或对象存储的缓存。按文中顺序运行，不另做预热。每组先取普通 SQL 的结果，再独立执行 `EXPLAIN ANALYZE`。客户端毫秒数用单调时钟从发送原 SQL 的 HTTP POST 前计到取完并解析最后一页，不含启动客户端。Planning 和 Execution 属于后一次执行。两次读数不能相减求网络耗时。小样本用来对照工作量，测延迟分布请按[单项对照](comparisons.md)重复采样。
+
+未限定表名的练习均从独占的空 Schema 开始。在有建表、写表和删除权限的测试 Catalog 中执行 `CREATE SCHEMA lake.perf_demo`，再用 `USE lake.perf_demo` 进入。名字已占用就另选。每案清掉自己的表，最后确认空库再执行 `DROP SCHEMA lake.perf_demo`。若写入结果未知先[核实发布](../connectors/iceberg/lake-publication.md)。
+
 ## 先核对数据
 
 为自己创建一个新 schema。若 `plan_demo` 已存在，停止并在全部语句中换成新的名字。下面的清理只针对自己创建的对象。
