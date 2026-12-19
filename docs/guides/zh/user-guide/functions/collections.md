@@ -699,3 +699,28 @@ MAP 的键唯一且非空，值可为空。下面的例子按键或按总数检�
 ## 展开前保留的三组样本
 
 空整数数组 `CAST(ARRAY[] AS ARRAY(INTEGER))` 产生零个元素。`ARRAY[1,2]` 与 `ARRAY['a']` 配对时第二个位置的文本为空值。`ARRAY[CAST(ROW(7) AS ROW(id INTEGER))]` 则有一个 ROW 元素，展开时先确认返回列结构，再按名字读 id。参照[按位置展开](#按位置展开和保留空订单)选择保留空订单的连接形式。
+
+## 在 FROM 中展开数组
+
+先提供左侧关系，再写 `CROSS JOIN UNNEST(...) AS u(...)`。普通交叉展开会丢掉只有空数组的左行，要保留左行用 `LEFT JOIN UNNEST(...) AS u(...) ON TRUE`。单独 FROM UNNEST、直接展开 MAP 和 WITH ORDINALITY 当前不支持。见[连接语句](../sql-statements/join.md)。
+
+### `unnest`
+
+<!-- doc:function -->
+
+`unnest(array(T)...) → relation(T...)`
+
+同一个调用按位置对齐多个数组，每个参数产生一列，较短输入补 NULL。ROW 数组保留为一列 ROW，可继续取字段。两次独立的 CROSS JOIN 则形成组合。
+
+`SELECT u.r.id FROM (VALUES ARRAY[CAST(ROW(7) AS ROW(id INTEGER))]) t(a) CROSS JOIN UNNEST(a) u(r)` 得到 `7`。
+
+```sql
+SELECT x,y FROM (VALUES (ARRAY[1,2],ARRAY['a','b','c'])) t(a,b)
+CROSS JOIN UNNEST(a,b) u(x,y) ORDER BY y;
+SELECT count(*) FROM (VALUES (ARRAY[1,2],ARRAY['a','b','c'])) t(a,b)
+CROSS JOIN UNNEST(a) u(x) CROSS JOIN UNNEST(b) v(y);
+SELECT count(*) FROM (VALUES CAST(ARRAY[] AS ARRAY(INTEGER))) t(a)
+CROSS JOIN UNNEST(a) u(x);
+```
+
+第一条得到 (1,a)、(2,b)、(NULL,c)。第二条得到 2 × 3 = 6 行的计数。第三条没有可展开的元素，计数为 0。

@@ -135,3 +135,117 @@ ORDER BY id;
 两行的 `positive_total` 都是 100。第二笔的金额仍显示为 -20。`OVER ()` 将所有输入行放在同一个窗口中。
 
 继续阅读[窗口边界、相邻行与分布](window-frame.md)，比较当前行、整个分区与并列值。
+
+## 窗口函数逐项查阅
+
+每个输入行都得到一个结果。PARTITION BY 决定重新开始计算的位置。窗口内的排序定义相邻关系，外层 ORDER BY 控制最终展示。按相同排序键计算并列名次，要求稳定的行位置时加入唯一键。下例列出的是按行排列的结果。
+
+### `row_number`
+
+<!-- doc:function -->
+
+`row_number() → bigint`
+
+在分区中从 1 逐行编号。并列键也分配不同编号。
+
+`SELECT row_number() OVER (ORDER BY i) FROM (VALUES 2,1) t(i) ORDER BY i` 得到 `[[1],[2]]`。
+
+### `rank`
+
+<!-- doc:function -->
+
+`rank() → bigint`
+
+按排序键排名，并列行同名次，下一名跳过已占用的位置。
+
+`SELECT rank() OVER (ORDER BY x) FROM (VALUES 1,1,2) t(x) ORDER BY x` 得到 `[[1],[1],[3]]`。
+
+### `dense_rank`
+
+<!-- doc:function -->
+
+`dense_rank() → bigint`
+
+并列名次相同，下一组只增加 1。
+
+`SELECT dense_rank() OVER (ORDER BY x) FROM (VALUES 1,1,2) t(x) ORDER BY x` 得到 `[[1],[1],[2]]`。
+
+### `percent_rank`
+
+<!-- doc:function -->
+
+`percent_rank() → double`
+
+用名次减一除以分区总行数减一，单行分区为 0。
+
+`SELECT percent_rank() OVER (ORDER BY x) FROM (VALUES 1,2,3) t(x) ORDER BY x` 得到 `[[0],[0.5],[1]]`。
+
+### `cume_dist`
+
+<!-- doc:function -->
+
+`cume_dist() → double`
+
+排在当前行之前和与其并列的总行数除以分区大小。
+
+`SELECT cume_dist() OVER (ORDER BY x) FROM (VALUES 1,2) t(x) ORDER BY x` 得到 `[[0.5],[1]]`。
+
+### `ntile`
+
+<!-- doc:function -->
+
+`ntile(bigint) → bigint`
+
+按正整数桶数尽量均分行，余数优先分到前面的桶。相同排序值可能被分到两桶。
+
+`SELECT ntile(2) OVER (ORDER BY x) FROM (VALUES 1,2,3) t(x) ORDER BY x` 得到 `[[1],[1],[2]]`。
+
+### `lag`
+
+<!-- doc:function -->
+
+`lag(T) → T`、`lag(T, bigint) → T`、`lag(T, bigint, D) → T`
+
+向前找给定偏移量的行，默认为 1。分区外取第三项或 NULL，行存在但值为空时保留 NULL。
+
+`SELECT lag(x,1,0) OVER (ORDER BY x) FROM (VALUES 1,2) t(x) ORDER BY x` 得到 `[[0],[1]]`。
+
+### `lead`
+
+<!-- doc:function -->
+
+`lead(T) → T`、`lead(T, bigint) → T`、`lead(T, bigint, D) → T`
+
+向后找，参数与 [lag](#lag) 相同。偏移非负，不跨分区。
+
+`SELECT lead(x,1,0) OVER (ORDER BY x) FROM (VALUES 1,2) t(x) ORDER BY x` 得到 `[[2],[0]]`。
+
+### `first_value`
+
+<!-- doc:function -->
+
+`first_value(T) → T`
+
+取当前帧内第一行的值，帧为空时为 NULL。
+
+`SELECT first_value(x) OVER (ORDER BY x ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM (VALUES 1,2) t(x) ORDER BY x` 得到 `[[1],[1]]`。
+
+### `last_value`
+
+<!-- doc:function -->
+
+`last_value(T) → T`
+
+取当前帧的末行值。要始终读分区末行，显式写到 UNBOUNDED FOLLOWING。
+
+`SELECT last_value(x) OVER (ORDER BY x ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM (VALUES 1,2) t(x) ORDER BY x` 得到 `[[2],[2]]`。
+
+### 同一组并列行的两种累计结果
+
+```sql
+SELECT k, sum(k) OVER (ORDER BY k),
+       sum(k) OVER (ORDER BY k,i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+FROM (VALUES (1,1),(1,2),(2,3)) t(k,i) ORDER BY k,i;
+```
+
+只按 k 排序的默认帧把两个 1 一起计入，累计列为 2、2、4。第二个窗口用 i 确定并列项的次序并按 ROWS 逐行累加，得到 1、2、4。更多帧例子见[相邻行和帧](window-frame.md)。

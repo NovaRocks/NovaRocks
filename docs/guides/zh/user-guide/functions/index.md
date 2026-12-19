@@ -29,28 +29,28 @@
 | [`acos`](math.md#acos) | scalar | `double` | `double` |
 | [`all_match`](collections.md#all_match) | scalar | `array(T), function(T,boolean)` | `boolean` |
 | [`any_match`](collections.md#any_match) | scalar | `array(T), function(T,boolean)` | `boolean` |
-| `any_value` | aggregate | `T` | `T` |
-| `approx_distinct` | aggregate | `T` | `bigint` |
-| `approx_distinct` | aggregate | `T, double` | `bigint` |
-| `approx_distinct` | aggregate | `boolean` | `bigint` |
-| `approx_distinct` | aggregate | `boolean, double` | `bigint` |
-| `approx_distinct` | aggregate | `unknown` | `bigint` |
-| `approx_distinct` | aggregate | `unknown, double` | `bigint` |
-| `approx_most_frequent` | aggregate | `bigint, bigint, bigint` | `map(bigint,bigint)` |
-| `approx_most_frequent` | aggregate | `bigint, varchar, bigint` | `map(varchar,bigint)` |
-| `approx_percentile` | aggregate | `bigint, array(double)` | `array(bigint)` |
-| `approx_percentile` | aggregate | `bigint, double` | `bigint` |
-| `approx_percentile` | aggregate | `bigint, double, array(double)` | `array(bigint)` |
-| `approx_percentile` | aggregate | `bigint, double, double` | `bigint` |
-| `approx_percentile` | aggregate | `double, array(double)` | `array(double)` |
-| `approx_percentile` | aggregate | `double, double` | `double` |
-| `approx_percentile` | aggregate | `double, double, array(double)` | `array(double)` |
-| `approx_percentile` | aggregate | `double, double, double` | `double` |
-| `approx_percentile` | aggregate | `real, array(double)` | `array(real)` |
-| `approx_percentile` | aggregate | `real, double` | `real` |
-| `approx_percentile` | aggregate | `real, double, array(double)` | `array(real)` |
-| `approx_percentile` | aggregate | `real, double, double` | `real` |
-| `array_agg` | aggregate | `T` | `array(T)` |
+| [`any_value`](aggregate.md#any_value) | aggregate | `T` | `T` |
+| [`approx_distinct`](statistics.md#approx_distinct) | aggregate | `T` | `bigint` |
+| [`approx_distinct`](statistics.md#approx_distinct) | aggregate | `T, double` | `bigint` |
+| [`approx_distinct`](statistics.md#approx_distinct) | aggregate | `boolean` | `bigint` |
+| [`approx_distinct`](statistics.md#approx_distinct) | aggregate | `boolean, double` | `bigint` |
+| [`approx_distinct`](statistics.md#approx_distinct) | aggregate | `unknown` | `bigint` |
+| [`approx_distinct`](statistics.md#approx_distinct) | aggregate | `unknown, double` | `bigint` |
+| [`approx_most_frequent`](statistics.md#approx_most_frequent) | aggregate | `bigint, bigint, bigint` | `map(bigint,bigint)` |
+| [`approx_most_frequent`](statistics.md#approx_most_frequent) | aggregate | `bigint, varchar, bigint` | `map(varchar,bigint)` |
+| [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `bigint, array(double)` | `array(bigint)` |
+| [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `bigint, double` | `bigint` |
+| [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `bigint, double, array(double)` | `array(bigint)` |
+| [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `bigint, double, double` | `bigint` |
+| [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `double, array(double)` | `array(double)` |
+| [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `double, double` | `double` |
+| [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `double, double, array(double)` | `array(double)` |
+| [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `double, double, double` | `double` |
+| [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `real, array(double)` | `array(real)` |
+| [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `real, double` | `real` |
+| [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `real, double, array(double)` | `array(real)` |
+| [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `real, double, double` | `real` |
+| [`array_agg`](aggregate.md#array_agg) | aggregate | `T` | `array(T)` |
 | [`array_distinct`](collections.md#array_distinct) | scalar | `array(T)` | `array(T)` |
 | [`array_except`](collections.md#array_except) | scalar | `array(E), array(E)` | `array(E)` |
 | [`array_first`](collections.md#array_first) | scalar | `array(E)` | `E` |
@@ -73,10 +73,10 @@
 | [`at_timezone`](datetime.md#at_timezone) | scalar | `timestamp(p) with time zone, varchar(x)` | `timestamp(p) with time zone` |
 | [`atan`](math.md#atan) | scalar | `double` | `double` |
 | [`atan2`](math.md#atan2) | scalar | `double, double` | `double` |
-| `avg` | aggregate | `bigint` | `double` |
-| `avg` | aggregate | `decimal(p,s)` | `decimal(38,output_scale)` |
-| `avg` | aggregate | `double` | `double` |
-| `avg` | aggregate | `real` | `double` |
+| [`avg`](aggregate.md#avg) | aggregate | `bigint` | `double` |
+| [`avg`](aggregate.md#avg) | aggregate | `decimal(p,s)` | `decimal(38,output_scale)` |
+| [`avg`](aggregate.md#avg) | aggregate | `double` | `double` |
+| [`avg`](aggregate.md#avg) | aggregate | `real` | `double` |
 
 ## B
 
@@ -101,8 +101,8 @@
 | [`bitwise_right_shift_arithmetic`](math.md#bitwise_right_shift_arithmetic) | scalar | `smallint, integer` | `smallint` |
 | [`bitwise_right_shift_arithmetic`](math.md#bitwise_right_shift_arithmetic) | scalar | `tinyint, integer` | `tinyint` |
 | [`bitwise_xor`](math.md#bitwise_xor) | scalar | `bigint, bigint` | `bigint` |
-| `bool_and` | aggregate | `boolean` | `boolean` |
-| `bool_or` | aggregate | `boolean` | `boolean` |
+| [`bool_and`](aggregate.md#bool_and) | aggregate | `boolean` | `boolean` |
+| [`bool_or`](aggregate.md#bool_or) | aggregate | `boolean` | `boolean` |
 
 ## C
 
@@ -139,18 +139,18 @@
 | [`concat_ws`](strings.md#concat_ws) | scalar | `varchar, varchar, varchar...` | `varchar` |
 | [`contains`](collections.md#contains) | scalar | `array(T), T` | `boolean` |
 | [`contains_sequence`](collections.md#contains_sequence) | scalar | `array(T), array(T)` | `boolean` |
-| `corr` | aggregate | `double, double` | `double` |
+| [`corr`](statistics.md#corr) | aggregate | `double, double` | `double` |
 | [`cos`](math.md#cos) | scalar | `double` | `double` |
 | [`cosine_distance`](collections.md#cosine_distance) | scalar | `array(double), array(double)` | `double` |
 | [`cosine_distance`](collections.md#cosine_distance) | scalar | `map(varchar,double), map(varchar,double)` | `double` |
 | [`cosine_similarity`](collections.md#cosine_similarity) | scalar | `array(double), array(double)` | `double` |
-| `count` | aggregate | — | `bigint` |
-| `count` | aggregate | `T` | `bigint` |
-| `count_if` | aggregate | `boolean` | `bigint` |
-| `covar_pop` | aggregate | `double, double` | `double` |
-| `covar_samp` | aggregate | `double, double` | `double` |
+| [`count`](aggregate.md#count) | aggregate | — | `bigint` |
+| [`count`](aggregate.md#count) | aggregate | `T` | `bigint` |
+| [`count_if`](aggregate.md#count_if) | aggregate | `boolean` | `bigint` |
+| [`covar_pop`](statistics.md#covar_pop) | aggregate | `double, double` | `double` |
+| [`covar_samp`](statistics.md#covar_samp) | aggregate | `double, double` | `double` |
 | [`crc32`](binary.md#crc32) | scalar | `varbinary` | `bigint` |
-| `cume_dist` | window | — | `double` |
+| [`cume_dist`](window.md#cume_dist) | window | — | `double` |
 | [`current_date`](datetime.md#current_date) | scalar | — | `date` |
 | [`current_groups`](scalar.md#current_groups) | scalar | — | `array(varchar)` |
 
@@ -194,7 +194,7 @@
 | [`day_of_year`](datetime.md#day_of_year) | scalar | `timestamp(p)` | `bigint` |
 | [`day_of_year`](datetime.md#day_of_year) | scalar | `timestamp(p) with time zone` | `bigint` |
 | [`degrees`](math.md#degrees) | scalar | `double` | `double` |
-| `dense_rank` | window | — | `bigint` |
+| [`dense_rank`](window.md#dense_rank) | window | — | `bigint` |
 | [`dot_product`](collections.md#dot_product) | scalar | `array(double), array(double)` | `double` |
 | [`dow`](datetime.md#dow) | scalar | `date` | `bigint` |
 | [`dow`](datetime.md#dow) | scalar | `timestamp(p)` | `bigint` |
@@ -220,7 +220,7 @@
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
 | [`filter`](collections.md#filter) | scalar | `array(T), function(T,boolean)` | `array(T)` |
-| `first_value` | window | `T` | `T` |
+| [`first_value`](window.md#first_value) | window | `T` | `T` |
 | [`flatten`](collections.md#flatten) | scalar | `array(array(T))` | `array(T)` |
 | [`floor`](math.md#floor) | scalar | `bigint` | `bigint` |
 | [`floor`](math.md#floor) | scalar | `decimal(p,s)` | `decimal(rp,0)` |
@@ -318,22 +318,22 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `lag` | window | `T` | `T` |
-| `lag` | window | `T, bigint` | `T` |
-| `lag` | window | `T, bigint, D` | `T` |
+| [`lag`](window.md#lag) | window | `T` | `T` |
+| [`lag`](window.md#lag) | window | `T, bigint` | `T` |
+| [`lag`](window.md#lag) | window | `T, bigint, D` | `T` |
 | [`last_day_of_month`](datetime.md#last_day_of_month) | scalar | `date` | `date` |
 | [`last_day_of_month`](datetime.md#last_day_of_month) | scalar | `timestamp(p)` | `date` |
 | [`last_day_of_month`](datetime.md#last_day_of_month) | scalar | `timestamp(p) with time zone` | `date` |
-| `last_value` | window | `T` | `T` |
-| `lead` | window | `T` | `T` |
-| `lead` | window | `T, bigint` | `T` |
-| `lead` | window | `T, bigint, D` | `T` |
+| [`last_value`](window.md#last_value) | window | `T` | `T` |
+| [`lead`](window.md#lead) | window | `T` | `T` |
+| [`lead`](window.md#lead) | window | `T, bigint` | `T` |
+| [`lead`](window.md#lead) | window | `T, bigint, D` | `T` |
 | [`least`](../sql-language/predicates.md#least) | scalar | `T...` | `T` |
 | [`length`](strings.md#length-文本) | scalar | `char(x)` | `bigint` |
 | [`length`](binary.md#length-字节) | scalar | `varbinary` | `bigint` |
 | [`length`](strings.md#length-文本) | scalar | `varchar(x)` | `bigint` |
 | [`levenshtein_distance`](strings.md#levenshtein_distance) | scalar | `varchar(x), varchar(y)` | `bigint` |
-| `listagg` | aggregate | `varchar, varchar, boolean, varchar, boolean` | `varchar` |
+| [`listagg`](aggregate.md#listagg) | aggregate | `varchar, varchar, boolean, varchar, boolean` | `varchar` |
 | [`ln`](math.md#ln) | scalar | `double` | `double` |
 | [`log`](math.md#log) | scalar | `double, double` | `double` |
 | [`log10`](math.md#log10) | scalar | `double` | `double` |
@@ -353,7 +353,7 @@
 |---|---|---|---|
 | [`map`](collections.md#map) | scalar | — | `map(unknown,unknown)` |
 | [`map`](collections.md#map) | scalar | `array(K), array(V)` | `map(K,V)` |
-| `map_agg` | aggregate | `K, V` | `map(K,V)` |
+| [`map_agg`](aggregate.md#map_agg) | aggregate | `K, V` | `map(K,V)` |
 | [`map_concat`](collections.md#map_concat) | scalar | `map(K,V), map(K,V), map(K,V)...` | `map(K,V)` |
 | [`map_entries`](collections.md#map_entries) | scalar | `map(K,V)` | `array(row(K,V))` |
 | [`map_filter`](collections.md#map_filter) | scalar | `map(K,V), function(K,V,boolean)` | `map(K,V)` |
@@ -361,13 +361,13 @@
 | [`map_keys`](collections.md#map_keys) | scalar | `map(K,V)` | `array(K)` |
 | [`map_values`](collections.md#map_values) | scalar | `map(K,V)` | `array(V)` |
 | [`map_zip_with`](collections.md#map_zip_with) | scalar | `map(K,V1), map(K,V2), function(K,V1,V2,V3)` | `map(K,V3)` |
-| `max` | aggregate | `T` | `T` |
-| `max` | aggregate | `T, bigint` | `array(T)` |
-| `max_by` | aggregate | `V, K` | `V` |
+| [`max`](aggregate.md#max) | aggregate | `T` | `T` |
+| [`max`](aggregate.md#max) | aggregate | `T, bigint` | `array(T)` |
+| [`max_by`](aggregate.md#max_by) | aggregate | `V, K` | `V` |
 | [`md5`](binary.md#md5) | scalar | `varbinary` | `varbinary` |
-| `min` | aggregate | `T` | `T` |
-| `min` | aggregate | `T, bigint` | `array(T)` |
-| `min_by` | aggregate | `V, K` | `V` |
+| [`min`](aggregate.md#min) | aggregate | `T` | `T` |
+| [`min`](aggregate.md#min) | aggregate | `T, bigint` | `array(T)` |
+| [`min_by`](aggregate.md#min_by) | aggregate | `V, K` | `V` |
 | [`minute`](datetime.md#minute) | scalar | `interval day to second` | `bigint` |
 | [`minute`](datetime.md#minute) | scalar | `time(p)` | `bigint` |
 | [`minute`](datetime.md#minute) | scalar | `time(p) with time zone` | `bigint` |
@@ -397,7 +397,7 @@
 | [`normal_cdf`](math.md#normal_cdf) | scalar | `double, double, double` | `double` |
 | [`normalize`](strings.md#normalize) | scalar | `varchar(x), varchar(y)` | `varchar` |
 | [`now`](datetime.md#now) | scalar | — | `timestamp(3) with time zone` |
-| `ntile` | window | `bigint` | `bigint` |
+| [`ntile`](window.md#ntile) | window | `bigint` | `bigint` |
 | [`nullif`](../sql-language/predicates.md#nullif) | scalar | `T, T` | `T` |
 
 ## P
@@ -406,7 +406,7 @@
 |---|---|---|---|
 | [`parse_data_size`](scalar.md#parse_data_size) | scalar | `varchar(x)` | `decimal(38,0)` |
 | [`parse_presto_data_size`](scalar.md#parse_presto_data_size) | scalar | `varchar(x)` | `decimal(38,0)` |
-| `percent_rank` | window | — | `double` |
+| [`percent_rank`](window.md#percent_rank) | window | — | `double` |
 | [`pi`](math.md#pi) | scalar | — | `double` |
 | [`pow`](math.md#pow) | scalar | `double, double` | `double` |
 | [`power`](math.md#power) | scalar | `double, double` | `double` |
@@ -434,7 +434,7 @@
 | [`random`](math.md#random) | scalar | `integer` | `integer` |
 | [`random`](math.md#random) | scalar | `smallint` | `smallint` |
 | [`random`](math.md#random) | scalar | `tinyint` | `tinyint` |
-| `rank` | window | — | `bigint` |
+| [`rank`](window.md#rank) | window | — | `bigint` |
 | [`regexp_count`](strings.md#regexp_count) | scalar | `varchar(x), varchar(p)` | `bigint` |
 | [`regexp_extract`](strings.md#regexp_extract) | scalar | `varchar(x), varchar(p)` | `varchar(x)` |
 | [`regexp_extract`](strings.md#regexp_extract) | scalar | `varchar(x), varchar(p), bigint` | `varchar(x)` |
@@ -465,7 +465,7 @@
 | [`round`](math.md#round) | scalar | `smallint, integer` | `smallint` |
 | [`round`](math.md#round) | scalar | `tinyint` | `tinyint` |
 | [`round`](math.md#round) | scalar | `tinyint, integer` | `tinyint` |
-| `row_number` | window | — | `bigint` |
+| [`row_number`](window.md#row_number) | window | — | `bigint` |
 | [`rpad`](binary.md#rpad-字节) | scalar | `varbinary, bigint, varbinary` | `varbinary` |
 | [`rpad`](strings.md#rpad-文本) | scalar | `varchar(x), bigint, varchar(y)` | `varchar` |
 | [`rtrim`](strings.md#rtrim) | scalar | `char(x)` | `varchar(x)` |
@@ -511,9 +511,9 @@
 | [`spooky_hash_v2_64`](binary.md#spooky_hash_v2_64) | scalar | `varbinary` | `varbinary` |
 | [`sqrt`](math.md#sqrt) | scalar | `double` | `double` |
 | [`starts_with`](strings.md#starts_with) | scalar | `varchar(x), varchar(y)` | `boolean` |
-| `stddev` | aggregate | `double` | `double` |
-| `stddev_pop` | aggregate | `double` | `double` |
-| `stddev_samp` | aggregate | `double` | `double` |
+| [`stddev`](statistics.md#stddev) | aggregate | `double` | `double` |
+| [`stddev_pop`](statistics.md#stddev_pop) | aggregate | `double` | `double` |
+| [`stddev_samp`](statistics.md#stddev_samp) | aggregate | `double` | `double` |
 | [`strpos`](strings.md#strpos) | scalar | `varchar(x), varchar(y)` | `bigint` |
 | [`strpos`](strings.md#strpos) | scalar | `varchar(x), varchar(y), bigint` | `bigint` |
 | [`substr`](strings.md#substr-文本) | scalar | `char(x), bigint` | `varchar(x)` |
@@ -526,10 +526,10 @@
 | [`substring`](strings.md#substring) | scalar | `char(x), bigint, bigint` | `varchar(x)` |
 | [`substring`](strings.md#substring) | scalar | `varchar(x), bigint` | `varchar(x)` |
 | [`substring`](strings.md#substring) | scalar | `varchar(x), bigint, bigint` | `varchar(x)` |
-| `sum` | aggregate | `bigint` | `bigint` |
-| `sum` | aggregate | `decimal(p,s)` | `decimal(38,s)` |
-| `sum` | aggregate | `double` | `double` |
-| `sum` | aggregate | `real` | `double` |
+| [`sum`](aggregate.md#sum) | aggregate | `bigint` | `bigint` |
+| [`sum`](aggregate.md#sum) | aggregate | `decimal(p,s)` | `decimal(38,s)` |
+| [`sum`](aggregate.md#sum) | aggregate | `double` | `double` |
+| [`sum`](aggregate.md#sum) | aggregate | `real` | `double` |
 
 ## T
 
@@ -570,7 +570,7 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `unnest` | table | `array(T)...` | `relation(T...)` |
+| [`unnest`](collections.md#unnest) | table | `array(T)...` | `relation(T...)` |
 | [`upper`](strings.md#upper) | scalar | `char(x)` | `char(x)` |
 | [`upper`](strings.md#upper) | scalar | `varchar(x)` | `varchar(x)` |
 | [`url_decode`](strings.md#url_decode) | scalar | `varchar(x)` | `varchar(x)` |
@@ -588,9 +588,9 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `var_pop` | aggregate | `double` | `double` |
-| `var_samp` | aggregate | `double` | `double` |
-| `variance` | aggregate | `double` | `double` |
+| [`var_pop`](statistics.md#var_pop) | aggregate | `double` | `double` |
+| [`var_samp`](statistics.md#var_samp) | aggregate | `double` | `double` |
+| [`variance`](statistics.md#variance) | aggregate | `double` | `double` |
 | [`variant_is_null`](json.md#variant_is_null) | scalar | `variant` | `boolean` |
 
 ## W
