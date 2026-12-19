@@ -88,3 +88,24 @@ SELECT CAST(TIMESTAMP '2024-02-29 12:34:56.123456' AS VARCHAR),
 闰年的 2 月 28 日加一天得到 2 月 29 日。第二个值换到上海时间已经是 3 月 1 日 07:30。按天分组时先选业务时区，再取日期。
 
 第二条查询可以同时检查小数秒和精度，得到 `2024-02-29 12:34:56.123456` 和 `timestamp(6)`。HTTP 客户端未声明 `PARAMETRIC_DATETIME` 时，时间列可能只显示三位小数。核对精度时一并检查客户端能力、表达式类型和写入目标。
+
+## 类型速查
+
+整数上下界是包含端点的。中间结果超出类型范围时，给最外层表达式加转换不能扩大中间值。
+
+| 类型 | 取值与构造 | 比较与转换 |
+|---|---|---|
+| `BOOLEAN` | TRUE、FALSE 和缺失值 NULL | NULL 参与普通比较会产生未知值。文本转换可用 `TRY_CAST(s AS BOOLEAN)` |
+| `TINYINT`、`SMALLINT` | −128 到 127、−32768 到 32767 | 对超范围的整数先判断再缩窄 |
+| `INTEGER`、`BIGINT` | −2³¹ 到 2³¹−1、−2⁶³ 到 2⁶³−1 | `2147483648` 会推断成 BIGINT。`BIGINT '2'` 显式指定类型 |
+| `DECIMAL(p,s)`、`NUMBER` | 前者用精度和小数位约束金额，后者可从十进制文本构造 | 对照 [转换规则](conversion.md)核算舍入和写入边界 |
+| `REAL`、`DOUBLE` | 单精度与双精度，`1e0` 是 DOUBLE | 近似计算不要依靠小数显示位判断精度 |
+| `CHAR(n)`、`VARCHAR(n)` | 定长、变长。`CHAR` 省略长度为 1，`VARCHAR` 允许不设长度 | 排查截断和补空格，长度以字符计。字节数用 `length(to_utf8(s))` |
+| `VARBINARY`、`UUID` | `X'00AF'`，或 `UUID '00000000-0000-0000-0000-000000000001'` | 前者是原始字节，后者有专用类型。字符串相同不代表重载相同 |
+| `DATE`、`TIME(p)`、`TIMESTAMP(p)` | 后两者支持带或不带时区的写法。类型参数 p 的范围为 0 至 12，默认 3 | p 是小数秒位数。显式字面量能保留自己的精度。声明精度不保证所有算子、客户端和文件都能保留它 |
+| `INTERVAL` | `INTERVAL '1' MONTH`、`INTERVAL '2' DAY` | 年月按日历计算，日时分秒按对应单位解释，不把一个月固定换算成天 |
+| `ARRAY(T)`、`MAP(K,V)`、`ROW(...)` | 同类型元素、有类型的键值、按位置排列的多个字段 | 比较和排序取决于容器及成员是否支持相应操作。对 Map 按键查找，避免依赖打印顺序 |
+| `JSON`、`VARIANT` | `JSON 'null'` 是 JSON 值。VARIANT 的读取依赖[表格式与值域](../connectors/iceberg/variant.md) | 提取标量后再比较。SQL NULL、文档中的 null 和缺少字段是不同状态 |
+| `unknown` | `typeof(NULL)` 的结果 | 需要确定返回类型时用 `CAST(NULL AS 目标类型)` |
+
+能通过 `typeof(CAST(NULL AS 类型))` 确认类型名，仍应分别查[公开重载](../functions/index.md)及[列映射](../connectors/iceberg/data-types.md)。例如 `IPADDRESS` 在当前 SQL 类型分析阶段即被拒绝，不能从另一引擎的类型表推断支持。
