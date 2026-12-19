@@ -389,7 +389,7 @@ impl CatalogListing {
                 .scenario_root()
                 .join("listing-functional-evidence.json"),
             serde_json::to_vec_pretty(&json!({
-                "input_freeze":"docs/testing/mem-1-m07/inputs/cl-listing-freeze-v2.json",
+                "input_freeze":"tests/system-test-runner/fixtures/mem-1-m07/inputs/cl-listing-freeze-v2.json",
                 "catalog_attachment_oracle":"foreground attachment with the first MV index scan held performs zero listings and metadata loads",
                 "fixture":"controlled standard REST protocol; no row data",
                 "scope":"functional listing, pagination, complete refusal and mutation evidence; no allocator measurement or capacity proof",

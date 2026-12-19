@@ -153,7 +153,8 @@ struct Observer {
 impl Observer {
     fn start(root: &Path, producer_freeze: &Path) -> Result<Self> {
         let repository = repo()?;
-        let script = repository.join("docs/testing/mem-1-m07/scripts/observe_real_rest_cl.py");
+        let script = repository
+            .join("tests/system-test-runner/fixtures/mem-1-m07/scripts/observe_real_rest_cl.py");
         let producer_script =
             repository.join("tests/system-test-runner/tools/prepare_real_rest_cl.py");
         let freeze = root.join("observer-freeze-bound.json");
@@ -782,7 +783,7 @@ impl Scenario for RealRestListing {
         declaration.owned_inputs.extend([
             "tests/system-test-runner/tools/prepare_real_rest_cl.py",
             "tests/system-test-runner/fixtures/mem-1-m07/real-rest-cl-producer-template-v1.json",
-            "docs/testing/mem-1-m07/inputs/real-rest-cl-native-freeze-v1.json",
+            "tests/system-test-runner/fixtures/mem-1-m07/inputs/real-rest-cl-native-freeze-v1.json",
         ].map(|path| novarocks_test_functional_catalog::OwnedInput {
             path: path.into(),
             kind: novarocks_test_functional_catalog::InputKind::Member,
@@ -909,7 +910,7 @@ impl RealRestListing {
         require_three_backends(context)?;
         let baseline = resource_baseline(context)?;
         let freeze: Value = serde_json::from_str(include_str!(
-            "../../../../docs/testing/mem-1-m07/inputs/real-rest-cl-native-freeze-v1.json"
+            "../../fixtures/mem-1-m07/inputs/real-rest-cl-native-freeze-v1.json"
         ))?;
         ensure!(
             freeze["frozen_before_execution"] == true,

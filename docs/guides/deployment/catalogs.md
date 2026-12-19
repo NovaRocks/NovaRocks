@@ -38,6 +38,8 @@ under the License.
 
 文件名去掉 `.properties` 即准确的 catalog 名。使用小写名称，`system` 和 `default_catalog` 由 NovaRocks 保留。文件中的属性使用 Java Properties 语法。显式设置的 `catalog.disabled-catalogs` 和 `novarocks.catalog.skip-catalogs` 都使用准确的 catalog 名。缺省目录不存在时，角色仍可启动内置目录。
 
+找不到 Catalog 时，先检查文件名、启用状态和预检输出。找不到匹配的计算节点时，再对照各角色的文件及重启记录。能列库但读文件失败时，检查 BE 到存储的路径和权限。见[完整接入与错误对照](../../zh/user-guide/getting-started/first-iceberg-table.md)。
+
 ## Iceberg REST 和独立凭据服务
 
 在 FE 和需要运行 `lake` fragment 的 BE 放置同名 `catalog/lake.properties`。以下示例使用每个进程分别注入的 bearer 和 REST vended S3 credentials。长期运行时按部署的 token 生命周期选择并配置 OAuth2 刷新所需材料。

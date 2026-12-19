@@ -1,0 +1,88 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 身份、权限与传输安全
+
+[用户手册](../README.md) · [内部通信](internal-communication.md)
+
+## 先确认请求使用哪种身份
+
+| 请求 | 身份来源 | 排查位置 |
+|---|---|---|
+| FE 的 SQL 提交和后续请求 | 主监听的客户端认证，回环示例允许 `X-Trino-User` 自报 | 用相同客户端查询 `SELECT current_user, current_groups()`。检查 HTTPS 与认证方法的搭配 |
+| 管理读取和 `/metrics` | 各角色主监听的认证或显式的管理身份 | 核对实际连接的角色和 `management.user`，按同一协议重试 |
+| BE 公告与内部 RPC | 节点共享密钥派生的部署信任，按部署选择 TLS | 核对环境、密钥来源、时间、证书和 Control 地址，见[内部通信](internal-communication.md) |
+| REST Catalog 与对象存储 | 每个角色自己的外部服务凭据及存储授权 | 对照[数据源配置](../../../guides/deployment/catalogs.md)与[存储访问](../storage/README.md)，分开检查元数据和文件读取 |
+
+认证成功后仍要检查具体操作的授权范围。默认查询访问策略允许已登录用户查看和取消其他用户的查询。请限制能访问主监听的客户端和网络。不要把自报的 `root` 当作密码验证，也不要把节点共享密钥交给 SQL 客户端。
+
+### 在回环示例上复现 401
+
+沿用[本机部署](../deployment/README.md)的默认自报模式和端口。此处不配置固定管理用户。
+
+```bash
+FE=http://127.0.0.1:18040
+curl -sS -o /dev/null -w '%{http_code}\n' "$FE/readyz"
+curl -sS -o /dev/null -w '%{http_code}\n' --data 'SELECT 1' "$FE/v1/statement"
+curl -sS -o /dev/null -w '%{http_code}\n' "$FE/novarocks/v1/workers"
+curl -fsSI -H 'X-Trino-User: root' "$FE/v1/statement"
+```
+
+FE 就绪后，第一条请求应返回 200。中间两条没有身份，应返回 401。最后一次带上用户头，应看到 200。再用[客户端](../clients/README.md)完成一次 SQL 并读取终页。如果 HTTP 自报被禁用，请改用部署指定的 HTTPS 和认证方法。
+
+## 客户端身份与主监听
+
+FE 在每个启用的主监听上提供 Trino SQL、管理读取、探针和 worker 公告。BE 只提供本角色的管理读取与公共信息。各角色独立安装配置。缺省 HTTP 端口 8080，HTTPS 缺省关闭，启用后端口缺省 8443。端口 0 表示由操作系统分配，READY 只列出实际绑定的 `http_port`、`https_port`。删除原来的 `novarocks.local-client.port`、`.user`、`.default-time-zone` 和对应的公开来源声明。
+
+### 选择客户端入口
+
+以下各行列出需在角色 `config.properties` 中设置的键。保留原有部署共享秘密和节点配置。
+
+| 部署 | 配置 | 客户端 |
+|---|---|---|
+| 可信网络 HTTP 自报 | 使用缺省方法，设置 `http-server.http.port=8040` | 发送 `X-Trino-User`，可达者都能声明用户名，明文不保护查询和结果 |
+| HTTPS 自报 | `http-server.http.enabled=false`、`http-server.https.enabled=true`、`http-server.https.keystore.path=/etc/novarocks/public.pem` | HTTPS 保护传输，用户名仍由客户端声明 |
+| HTTPS 密码 | 在 HTTPS 自报示例上增加 `http-server.authentication.type=PASSWORD`，安装下述文件 | JDBC 连接 `jdbc:trino://sql.example:8443?SSL=true`，单独传用户名和密码 |
+| 双协议混合 | 在 HTTPS 密码示例上启用 `http-server.http.enabled=true` 并设置 `http-server.authentication.allow-insecure-over-http=true` | HTTPS 要求密码，HTTP 只允许自报。须限制能访问 HTTP 的来源 |
+
+双开时即使仅使用缺省 INSECURE，明文自报也需显式开启。禁用明文自报时，HTTP 语句请求得到 403。允许自报却缺少用户名，或凭据验证失败时返回 401。裸 `HEAD /v1/statement` 也要求身份。JDBC 的 `validateConnection=true` 只传用户名时可能因 HEAD 没有用户头而失败。自报模式下先用普通提交验证可用性。任何模式都应限制对查询的访问范围，当前默认策略允许已登录用户查看和取消其他用户的查询。
+
+在要求密码的角色目录安装 `password-authenticator.properties`，其中引用仅该角色可读的密码文件。按行存放用户名、冒号和受支持的 bcrypt 或 PBKDF2 编码。请勿提交真实密码文件。
+
+```properties
+password-authenticator.name=file
+file.password-file=/etc/novarocks/password.db
+file.refresh-period=5s
+```
+
+可选的 `group-provider.properties` 如下。组文件每行形如 `analysts:alice,bob`。新提交使用刷新后的组，已登记语句保留原组。执行 `SELECT current_user, current_groups()` 可查看本次有效身份。连接器操作收到有效用户和组，REST、存储凭据由各角色自行提供。
+
+```properties
+group-provider.name=file
+file.group-file=/etc/novarocks/groups.txt
+file.refresh-period=5s
+```
+
+`/v1/info` 和 FE 健康探针公开。管理读按本角色的认证方法取用户。配置 `management.user` 后，HTTP 管理读优先用固定身份。HTTPS 还须 `management.user.https-enabled=true`。固定用户不授予 SQL 权限。开发诊断只在明确授权的本地测试会话中经私有 Unix socket 提供。
+
+### 证书、公告和转发
+
+面向客户端的 PEM 文件包含证书链和未加密私钥，应限制为服务账号可读，客户端校验公开 DNS 名。启用 `internal-communication.https.required=true` 和 HTTPS 后，同部署节点可使用自动证书，worker 的 `discovery.uri` 指向可达的 FE HTTPS 名称和端口。双证书模式为公开 JDBC 分配独立 DNS 名，SNI 为该名称时选择 PEM。节点名或无 SNI 时选择自动证书。自动证书覆盖节点 IP 及对应编码名。不同用途的名称不能重叠。只使用公开 PEM 或外部代理时，给 worker 配置相应的原生信任根。公告始终要求部署 JWT。
+
+只在可信代理和内部节点能直连主监听的网络启用 `http-server.process-forwarded=ACCEPT`。边缘先清除外部转发头，再写入实际公开协议、主机、端口和可选的 `X-Forwarded-Prefix`，并把带前缀的续页和取消转发到 FE。缺省 REJECT 遇到 `X-Forwarded-*` 返回 406，IGNORE 使用直接连接。转发不改变节点公布的 URI。双开时内部 HTTPS 必需则节点公布 HTTPS，否则公布 HTTP。

@@ -1,0 +1,62 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# Iceberg 操作与格式版本
+
+[数据源](../README.md) · [创建第一张表](../../getting-started/first-iceberg-table.md) · [存储](../../storage/README.md)
+
+先确定 Catalog，再看表版本。**写入使用 Iceberg REST**。Hive Metastore 提供只读兼容访问，可读取已有表、元数据和历史快照，变更或维护请求会被拒绝。列举出的名称也可能属于 Hive 表，详见 [Catalog 和认证](catalog.md)。
+
+## 选择表版本
+
+下表针对普通 Parquet 数据和可写的 REST Catalog。表已有特殊列、分区或删除文件时，继续检查对应专题。用 `SHOW CREATE TABLE` 查看表定义，建表时可用 `WITH (format_version = 3)` 明确指定。
+
+| 操作 | V1 | V2 | V3 | 条件和限制 |
+|---|---|---|---|---|
+| 建表、追加、查询 | 支持 | 支持 | 支持 | CTAS 需要 REST 支持暂存建表。检查[类型](data-types.md)和目标列约束。 |
+| 从已有文件登记数据 | 有条件 | 有条件 | 不支持 | [ADD FILES](dml.md#登记已有-parquet-文件) 要求启用过程、非分区表和带字段 ID 的 Parquet 等条件。 |
+| 删除 | 仅适用的元数据删除 | 可写位置删除 | 可写删除向量 | 主分支上能证明整文件匹配时可移除文件引用。V1 不支持需要逐行删除的条件。 |
+| 更新、合并 | 不支持 | 不支持 | 有条件 | 使用合并读取（MOR）。[UPDATE 和 MERGE](dml.md) 需要可写的目标类型，关联更新用 MERGE。 |
+| 读取已有快照 | 按已有快照 | 按已有快照 | 按已有快照 | [时间旅行](time-travel.md)使用真实快照 ID 或引用名，保留期会影响可读性。 |
+| 指定分支写入 | 不支持 | 不支持 | 有条件 | 先[创建分支](branches-and-tags.md)，写目标用 `t @dev`。标签不可写。 |
+| 列默认值、行血缘 | 不支持 | 不支持 | 有条件 | [字面量默认值](default-values.md)与[行血缘](row-lineage.md)分别影响读旧文件和追踪更新。 |
+| 提升格式版本 | 不支持 | 不支持 | — | 不允许直接改元数据字段来[升级版本](format-versions.md)。 |
+
+## 按任务查阅
+
+- **设计表**。核对[格式版本](format-versions.md)、[字段演进和表属性](schema-evolution.md)、[分区变更](partitioning.md)。含 Variant 的外部表要先看[读取与写出限制](variant.md)。
+- **读写与诊断**。查看[变更语句](dml.md)、[删除向量](deletion-vectors.md)、[元数据表](metadata-tables.md)。快照查询使用 `"表名$snapshots"`，不能把 `snapshots` 当成下一层 Schema。
+- **维护和发布**。压缩数据文件使用 [`ALTER TABLE … EXECUTE optimize`](maintenance.md#-optimize)。清理快照、孤儿文件和重写 manifest 各有不同的作用范围。遇到提交结果未知，按[发布和冲突处理](lake-publication.md)核对后再决定下一步。
+- **视图**。检查[物化视图刷新](materialized-views.md)和[时间语义变化对旧视图的影响](temporal-view-upgrade.md)。
+
+## 用三行数据核对维护参数
+
+保留[首次读写](../../getting-started/first-iceberg-table.md)创建的表，在同一个客户端终端逐行执行。后两条有意触发错误。
+
+```bash
+sql "ALTER TABLE $T EXECUTE optimize(file_size_threshold => '0B')"
+sql "ALTER TABLE $T EXECUTE optimize(file_size_threshold => 'abc')"
+sql "ALTER TABLE $T EXECUTE optimize(sorted_by => ARRAY['region'])"
+```
+
+1. `0B` 是有效大小。在本例中，没有文件需要重写，三个计数都是 0。
+2. `abc` 不能解析为大小，错误中含 `sql.admit.invalid_table_procedure_argument`。
+3. `sorted_by` 尚不支持，返回 `NOT_SUPPORTED`。调整大小不能启用排序写入。
+
+用 `sql "SELECT count(*), sum(amount) FROM $T"` 复核三行合计 600，完成后回到[清理步骤](../../getting-started/first-iceberg-table.md#清理)。

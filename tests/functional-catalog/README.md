@@ -31,7 +31,7 @@ SQL 用例在 `suite.toml` 中继承 `[functional].primary`。用
 
 开发验证用功能 ID 和完整成员 ID 组成选集。两侧原生 `--list-declarations` 提供成员、
 自有输入、执行前提和暂停事实。说明改动本身要验证的功能以及共享测试输入的作用范围。
-[开发验证声明](../../docs/guides/development/test-governance.md#功能声明发现与开发入口)
+[开发验证声明](../../docs/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口)
 
 使用下面的命令从同一次准备的两个 runner 刷新本页和 SQL suite 表。加上 `--check`
 可检查生成区是否需要更新。
