@@ -44,6 +44,8 @@ pub(super) mod original_emission_test_observer;
 #[cfg(test)]
 pub(super) use neutral_requests::transfer_component_request_for_test;
 
+// Design: ADR-0353 (docs/adr/ADR-0353-check-rewrite-semantics-at-plan-construction.md)
+
 use crate::column_value_type::ColumnValueType;
 use novarocks_expression_types::{RootOrdinal, RootScope};
 use novarocks_scalar_types::EvaluationDemand;

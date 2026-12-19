@@ -145,3 +145,23 @@ PLAN FRAGMENT 2
      columns: k
      min-max stats
      predicates: b.k IS NOT NULL
+
+-- query 19
+-- types	bigint	bigint
+matches_found	build_sum
+3	60
+
+-- query 21
+-- types	bigint	bigint
+matches_found	build_sum
+3	60
+
+-- query 23
+-- types	bigint
+matches_found
+0
+
+-- query 26
+-- types	bigint
+matches_found
+0

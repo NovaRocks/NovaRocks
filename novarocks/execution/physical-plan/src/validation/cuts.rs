@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+// Design: ADR-0353 (docs/adr/ADR-0353-check-rewrite-semantics-at-plan-construction.md)
+
 use super::*;
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 

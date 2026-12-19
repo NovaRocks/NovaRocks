@@ -377,6 +377,12 @@ SQL client
   类型、常量和函数绑定由 package 共享。节点字段的根与端口由 `novarocks/execution/physical-plan/src/node_roots.rs` 核对。
   见 [ADR-0238](docs/adr/ADR-0238-self-contained-expression-units-and-explicit-environments.md)。
 
+- `novarocks/sql/planner/src/planner/distributed/build/contract_lowering.rs` 在生成时确定
+  TopN 与 LIMIT 阶段、逐调用的聚合中间列和已选过滤端点。SQL 改写负责分支映射、完整分组和 JSON 代表行。
+  `novarocks/execution/physical-plan/src/validation/cuts.rs` 的 `FragmentCutDerivation` 在原图上借用边，
+  按片段导出独立包的端口与全局绑定。修改生成器或独立片段验证前阅读
+  [ADR-0353](docs/adr/ADR-0353-check-rewrite-semantics-at-plan-construction.md)。
+
 - `novarocks/execution/plan-codec/src/physical_package_v2/**`
   package 编解码与验证；`frozen_limits.rs` 拥有生产编码/解码上限和常量策略。
   `physical_type_v2.rs` 与 `physical_expression_v2.rs` 拥有对应 frozen vocabulary。

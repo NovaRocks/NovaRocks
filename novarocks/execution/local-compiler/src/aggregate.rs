@@ -49,8 +49,7 @@ use novarocks_scalar_types::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-/// The local kernel phase of one physical call phase. Sequence identity stays
-/// a checked physical fact; the local owner needs only the lifecycle.
+/// Select the kernel lifecycle of this call. Merge arguments bind by input column.
 pub(crate) const fn kernel_phase(phase: AggregatePhase) -> AggregateKernelPhase {
     match phase {
         AggregatePhase::Single => AggregateKernelPhase::Single,

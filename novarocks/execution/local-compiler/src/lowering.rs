@@ -655,7 +655,7 @@ fn lower_with_creation<
         // An analytic Sort and its Window consume instance-level partition
         // co-location: each gathers its instance input to one driver. A
         // Partial row-count TopN prunes each instance's own rows wherever they
-        // are placed; its gather-and-Final sequence is a checked plan fact. A
+        // are placed. The planner authors the Gather and final selection. A
         // family that consumes per-driver key co-location must author its own
         // local partitioning instead of relying on this. Copied rows and
         // broadcast placement are allowed only in a complete build subtree.
