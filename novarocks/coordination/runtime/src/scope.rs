@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+// Design: ADR-0354 (docs/adr/ADR-0354-supervise-role-coordination-separately-from-query-execution.md)
 use std::collections::HashMap;
 
 use novarocks_resource_api::stop::{StopSource, StopToken};

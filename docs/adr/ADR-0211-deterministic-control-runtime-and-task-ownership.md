@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0354
+    scope: "Scheduling and supervision of membership, worker announcements, control connections and query cleanup. Existing task decisions, Work custody and protocol retention remain active."
+    link: "ADR-0354-supervise-role-coordination-separately-from-query-execution.md"
   - id: ADR-0350
     scope: "Rules 4 and 10 on ticket history and request retention. Keep original-source settlement, scheduling and actual Work retirement."
     link: "ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md"

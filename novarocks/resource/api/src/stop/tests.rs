@@ -183,7 +183,9 @@ fn wake_can_reenter_stop_poll_and_unregister_without_signal_lock() {
 struct DropChecksLock(Weak<StopSignal>);
 
 impl Wake for DropChecksLock {
-    fn wake(self: Arc<Self>) {}
+    fn wake(self: Arc<Self>) {
+        panic!("replacing or removing a waker must not wake it");
+    }
 }
 
 impl Drop for DropChecksLock {

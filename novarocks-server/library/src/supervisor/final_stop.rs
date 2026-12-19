@@ -199,10 +199,15 @@ impl ProcessOwner {
                     }
                 }
                 Some(Update::Done(runtime, result)) => {
-                    if keep || roles.has_detached_work() {
-                        tracing::info!("retaining process runtime for detached work until exit");
+                    // Done can already be queued when the last window closes.
+                    // A zero-timeout runtime shutdown would still cancel jobs.
+                    let deadline = until.or(previous);
+                    if keep
+                        || roles.has_detached_work()
+                        || deadline.is_some_and(|at| at <= Instant::now())
+                    {
                         std::mem::forget(runtime);
-                    } else if let Some(deadline) = until.or(previous) {
+                    } else if let Some(deadline) = deadline {
                         runtime.shutdown_until(deadline);
                     } else {
                         drop(runtime);

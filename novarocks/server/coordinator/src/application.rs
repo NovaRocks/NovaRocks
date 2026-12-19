@@ -2036,10 +2036,6 @@ impl CoordinatorApplicationHost {
         })
     }
 
-    /// Releases process-local join ownership after bounded graceful shutdown
-    /// failed and the production runner has irrevocably committed to FE process
-    /// exit. This is not a reusable shutdown path: admission remains closed and
-    /// the Host must be dropped immediately after the runner returns.
     /// Releases process-local join ownership only after the Server role runner
     /// has exhausted its bounded convergence attempts and committed to exit.
     pub fn abandon_for_process_exit(&mut self) {

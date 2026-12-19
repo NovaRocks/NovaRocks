@@ -95,7 +95,7 @@ PID 文件缺省在 `<数据根>/var/run/launcher.pid`。显式 `--pid-file` 可
 | 管理入口 | 读取内容 |
 |---|---|
 | `/novarocks/v1/cluster` | schema 7 的 `coordinator` 身份和 `cluster.eligible_worker_count` |
-| `/novarocks/v1/workers` | schema 4 的 `workers[]` 和 `conflicts[]` |
+| `/novarocks/v1/workers` | schema 5 的 `workers[]` 和 `conflicts[]` |
 | `/novarocks/v1/memory/authority` | 内存仲裁，按响应中的 schema 读取 |
 | `/novarocks/v1/catalogs/activity` | 目录活动，按响应中的 schema 读取 |
 

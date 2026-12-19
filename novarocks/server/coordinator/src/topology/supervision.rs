@@ -125,7 +125,7 @@ impl CoordinatorNodeManager {
                     tokio::select! {
                         biased;
                         _ = token.stopped() => {},
-                        _ = task=>{},
+                        _ = task => {},
                     }
                 })
                 .is_ok(),
