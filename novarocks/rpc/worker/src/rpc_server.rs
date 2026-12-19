@@ -134,6 +134,7 @@ pub(crate) struct ListenerAdmission {
     pub(crate) observation: Option<novarocks_memory::LaneShards>,
 }
 
+// Design: ADR-0353 (docs/adr/ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md)
 /// Instance-owned gRPC listener lifecycle.
 ///
 /// The role provides its generated service and owns every domain handler. This
@@ -158,7 +159,7 @@ impl RpcListener {
         host: &str,
         port: u16,
         service: S,
-        native_trust: Arc<RpcTrust>,
+        rpc_trust: Arc<RpcTrust>,
         incoming_adapter: RpcIncomingAdapter,
         role_label: &'static str,
         domain: RpcEndpointDomain,
@@ -179,7 +180,7 @@ impl RpcListener {
             host,
             port,
             service,
-            native_trust,
+            rpc_trust,
             incoming_adapter,
             role_label,
             domain,
@@ -204,7 +205,7 @@ impl RpcListener {
         host: &str,
         port: u16,
         service: S,
-        native_trust: Arc<RpcTrust>,
+        rpc_trust: Arc<RpcTrust>,
         incoming_adapter: RpcIncomingAdapter,
         role_label: &'static str,
         domain: RpcEndpointDomain,
@@ -229,7 +230,7 @@ impl RpcListener {
             host,
             port,
             service,
-            native_trust,
+            rpc_trust,
             incoming_adapter,
             role_label,
             domain,
@@ -260,7 +261,7 @@ impl RpcListener {
         host: &str,
         port: u16,
         service: S,
-        native_trust: Arc<RpcTrust>,
+        rpc_trust: Arc<RpcTrust>,
         incoming_adapter: RpcIncomingAdapter,
         role_label: &'static str,
         domain: RpcEndpointDomain,
@@ -397,7 +398,7 @@ impl RpcListener {
                                 domain,
                             )
                             .with_lane_streams(Some(admission.admission.clone()));
-                            let app = native_trust
+                            let app = rpc_trust
                                 .server_admission()
                                 .listener_layer()
                                 .with_authentication_failure_observer(authentication_failure)
@@ -416,7 +417,7 @@ impl RpcListener {
                                 transport_handshake_failure,
                                 role_label,
                                 Some(admission),
-                                Some((native_trust.server_admission(), domain)),
+                                Some((rpc_trust.server_admission(), domain)),
                             )
                             .await
                         }));

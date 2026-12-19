@@ -188,7 +188,7 @@ impl Client {
         };
         tonic::client::Grpc::new(InterceptedService::new(
             submission,
-            RpcClientAuthInterceptor::new(self.data_runtime.native_trust().as_ref().clone()),
+            RpcClientAuthInterceptor::new(self.data_runtime.rpc_trust().as_ref().clone()),
         ))
         .max_encoding_message_size(self.method_message_limits(method).0)
         .max_decoding_message_size(self.method_message_limits(method).1)
@@ -210,7 +210,7 @@ impl Client {
         };
         WorkerServiceClient::with_interceptor(
             submission,
-            RpcClientAuthInterceptor::new(self.data_runtime.native_trust().as_ref().clone()),
+            RpcClientAuthInterceptor::new(self.data_runtime.rpc_trust().as_ref().clone()),
         )
         .max_encoding_message_size(self.method_message_limits(method).0)
         .max_decoding_message_size(self.method_message_limits(method).1)

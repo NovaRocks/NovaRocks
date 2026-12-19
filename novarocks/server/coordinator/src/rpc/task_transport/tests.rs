@@ -2529,7 +2529,7 @@ fn install_heartbeat_fixture(
     loopback: &Loopback,
     descriptor: proto::WorkerProcessDescriptor,
 ) {
-    let trust = Arc::clone(runtime.native_trust());
+    let trust = Arc::clone(runtime.rpc_trust());
     trust
         .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Coordinator(
             novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -2548,7 +2548,7 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
         backend,
         loopback.endpoint.clone(),
         loopback.control_endpoint.clone(),
-        runtime.native_trust().deployment_id().as_str(),
+        runtime.rpc_trust().deployment_id().as_str(),
         "task-wire-test",
         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
@@ -2639,7 +2639,7 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
         process_id,
         loopback.endpoint.clone(),
         loopback.control_endpoint.clone(),
-        runtime.native_trust().deployment_id().as_str(),
+        runtime.rpc_trust().deployment_id().as_str(),
         "worker-test-build",
         local_version.clone(),
         Some(novarocks_cluster_types::InstallationNodeId::try_new("Worker-west_4").unwrap()),

@@ -1141,7 +1141,7 @@ impl CoordinatorApplicationHost {
         execution: CoordinatorExecutionConfig,
         backend: ClusterWorkerOpenConfig,
         data_runtime: Handle,
-        native_trust: Arc<RpcTrust>,
+        rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
         Self::open_with_role_factories(
@@ -1150,7 +1150,7 @@ impl CoordinatorApplicationHost {
             backend,
             Vec::new(),
             data_runtime,
-            native_trust,
+            rpc_trust,
             rpc_transport,
         )
         .await
@@ -1162,7 +1162,7 @@ impl CoordinatorApplicationHost {
         backend: ClusterWorkerOpenConfig,
         connector_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
         data_runtime: Handle,
-        native_trust: Arc<RpcTrust>,
+        rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
         if receiving.is_some() {
@@ -1175,7 +1175,7 @@ impl CoordinatorApplicationHost {
             backend,
             connector_role_factories,
             data_runtime,
-            native_trust,
+            rpc_trust,
             rpc_transport,
         )?);
         receiving
@@ -1191,7 +1191,7 @@ impl CoordinatorApplicationHost {
         backend: ClusterWorkerOpenConfig,
         connector_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
         data_runtime: Handle,
-        native_trust: Arc<RpcTrust>,
+        rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
         let connector_control = Arc::new(
@@ -1209,7 +1209,7 @@ impl CoordinatorApplicationHost {
             backend,
             connector_control,
             data_runtime,
-            native_trust,
+            rpc_trust,
             rpc_transport,
         )
     }
@@ -1219,7 +1219,7 @@ impl CoordinatorApplicationHost {
         backend: ClusterWorkerOpenConfig,
         connector_control: Arc<ConnectorControlHost>,
         data_runtime: Handle,
-        native_trust: Arc<RpcTrust>,
+        rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
         // Prepare the catalog source before startup opens role resources.
@@ -1235,7 +1235,7 @@ impl CoordinatorApplicationHost {
         // calls and logical execution. Transport subjects remain diagnostic.
         let coordinator_process_id = CoordinatorProcessId::try_from_uuid(uuid::Uuid::now_v7())
             .expect("fresh UUIDv7 is a valid CoordinatorProcessId");
-        native_trust
+        rpc_trust
             .bind_process_identity(RpcProcessIdentity::Coordinator(coordinator_process_id))
             .map_err(|error| {
                 CoordinatorApplicationError::new(
@@ -1264,7 +1264,7 @@ impl CoordinatorApplicationHost {
         })?;
         let data_runtime = CoordinatorDataRuntime::new_with_rpc_trust(
             data_runtime,
-            native_trust,
+            rpc_trust,
             rpc_transport,
             execution.transport_budget.into_codec(),
         )
@@ -1608,7 +1608,7 @@ impl CoordinatorApplicationHost {
     /// only as its process-local owner identity; it never reads
     /// target metadata to infer an owner.
     pub(crate) fn coordinator_process_id(&self) -> CoordinatorProcessId {
-        match self.data_runtime.native_trust().local_process_identity() {
+        match self.data_runtime.rpc_trust().local_process_identity() {
             Some(RpcProcessIdentity::Coordinator(process)) => process,
             _ => unreachable!("coordinator role binds its process identity before composition"),
         }
@@ -1987,7 +1987,7 @@ impl CoordinatorApplicationHost {
     }
 
     pub(crate) fn rpc_trust(&self) -> Arc<RpcTrust> {
-        Arc::clone(self.data_runtime.native_trust())
+        Arc::clone(self.data_runtime.rpc_trust())
     }
 
     pub(crate) fn lifecycle_convergence_reader(&self) -> Arc<dyn QueryLifecycleConvergenceReader> {

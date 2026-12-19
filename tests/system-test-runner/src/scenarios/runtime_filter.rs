@@ -373,7 +373,7 @@ struct RpcTrustDirectional {
 impl Scenario for RpcTrustDirectional {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures {
-            primary: "native.trust",
+            primary: "rpc.trust",
             secondary: &["runtime-filter"],
         }
     }

@@ -446,7 +446,7 @@ impl Client {
         let acquired = channel(&self.data_runtime, self.channel_key(method)?).await?;
         let grpc = tonic::client::Grpc::new(InterceptedService::new(
             acquired.channel().clone(),
-            RpcClientAuthInterceptor::new(self.data_runtime.native_trust().as_ref().clone()),
+            RpcClientAuthInterceptor::new(self.data_runtime.rpc_trust().as_ref().clone()),
         ))
         .max_encoding_message_size(self.method_message_limits(method).0)
         .max_decoding_message_size(self.method_message_limits(method).1);
@@ -460,7 +460,7 @@ impl Client {
         let acquired = channel(&self.data_runtime, self.channel_key(method)?).await?;
         let grpc = WorkerServiceClient::with_interceptor(
             acquired.channel().clone(),
-            RpcClientAuthInterceptor::new(self.data_runtime.native_trust().as_ref().clone()),
+            RpcClientAuthInterceptor::new(self.data_runtime.rpc_trust().as_ref().clone()),
         )
         .max_encoding_message_size(self.method_message_limits(method).0)
         .max_decoding_message_size(self.method_message_limits(method).1);
@@ -476,7 +476,7 @@ impl Client {
         let acquired = channel(&self.data_runtime, self.channel_key(method)?).await?;
         let service = InterceptedService::new(
             acquired.channel().clone(),
-            RpcClientAuthInterceptor::new(self.data_runtime.native_trust().as_ref().clone()),
+            RpcClientAuthInterceptor::new(self.data_runtime.rpc_trust().as_ref().clone()),
         );
         let grpc = tonic::client::Grpc::new(service)
             .max_encoding_message_size(super::root_result_codec::ROOT_REQUEST_MAX_BYTES)
@@ -727,8 +727,7 @@ pub async fn heartbeat(
         reply.channel = {
             let descriptor = &reply.descriptor;
             attempt.completed = descriptor.control_endpoint().rpc_endpoint() == &endpoint
-                && descriptor.deployment_id()
-                    == data_runtime.native_trust().deployment_id().as_str();
+                && descriptor.deployment_id() == data_runtime.rpc_trust().deployment_id().as_str();
 
             attempt.completed.then(|| attempt.acquired.clone())
         };
@@ -777,7 +776,7 @@ impl HeartbeatRpcAttempt<'_> {
         let limits = self.data_runtime.task_message_limits();
         let response = WorkerServiceClient::with_interceptor(
             self.acquired.channel().clone(),
-            RpcClientAuthInterceptor::new(self.data_runtime.native_trust().as_ref().clone()),
+            RpcClientAuthInterceptor::new(self.data_runtime.rpc_trust().as_ref().clone()),
         )
         .max_encoding_message_size(limits.request_max_bytes(true))
         .max_decoding_message_size(limits.response_max_bytes(true))
@@ -1197,6 +1196,10 @@ mod routing_tests {
             RpcEndpoint::from_host_port("127.0.0.1", listener.local_addr().unwrap().port())
                 .unwrap();
         let (counted, accepted) = tokio::sync::watch::channel(0usize);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The socket-counting fixture owns and aborts its listener task. See ADR-0218."
+        )]
         let task = tokio::spawn(async move {
             let mut held = Vec::new();
             loop {

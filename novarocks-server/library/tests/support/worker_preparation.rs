@@ -83,13 +83,13 @@ pub(super) fn observe_preparation(
     package: Vec<u8>,
     topology: novarocks_execution_types::ExchangeTopology,
     runtime: Arc<novarocks_execution::runtime::execution_runtime::ExecutionRuntime>,
-) -> novarocks_worker_execution::worker_task_execution::NativePreparationMemoryObservation {
+) -> novarocks_worker_execution::worker_task_execution::WorkerPreparationMemoryObservation {
     use novarocks_plan_codec::{
         physical_package_v2::test_support::decode_limits,
         resource_preflight_v2::FragmentDecodeResourceModel,
     };
     use novarocks_worker_execution::worker_task_execution::{
-        CompiledPackageInterpreter, observe_original_native_preparation,
+        CompiledPackageInterpreter, observe_original_worker_preparation,
     };
     let control = PlanControl;
     let connectors =
@@ -105,5 +105,5 @@ pub(super) fn observe_preparation(
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         Arc::new(connectors),
     ));
-    observe_original_native_preparation(binding, memory, runtime, compiler, package, topology)
+    observe_original_worker_preparation(binding, memory, runtime, compiler, package, topology)
 }

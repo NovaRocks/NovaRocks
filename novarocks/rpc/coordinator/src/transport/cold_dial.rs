@@ -96,6 +96,10 @@ async fn actual_cold_handoff_bootstraps_endpoint_h2_and_reuses_exact_ready_gener
             .chain(futures::stream::pending::<
                 Result<tokio::net::TcpStream, std::io::Error>,
             >());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "This test joins its one HTTP/2 peer after bounded shutdown. See ADR-0218."
+    )]
     let mut peer = tokio::spawn(async move {
         tonic::transport::Server::builder()
             .add_service(probe)

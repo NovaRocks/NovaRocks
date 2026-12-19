@@ -160,7 +160,7 @@ impl Scenario for G1 {
         ScenarioFeatures {
             primary: match self.mode {
                 Mode::Insecure => "trino.client",
-                Mode::Direct => "native.trust",
+                Mode::Direct => "rpc.trust",
                 Mode::Proxy => "trino.protocol",
                 Mode::Query => "query.admission",
                 Mode::Connector => "iceberg.rest",
@@ -410,7 +410,7 @@ impl Scenario for G1 {
                 vec![
                     controls("novarocks-server"),
                     controls("novarocks-coordinator"),
-                    controls("novarocks-native-adapter"),
+                    controls("novarocks-dev-controls"),
                     controls("novarocks-iceberg"),
                 ],
             )?;
@@ -428,7 +428,7 @@ impl Scenario for G1 {
             let mut grants = vec![];
             let mut capabilities = vec![
                 controls("novarocks-server"),
-                controls("novarocks-native-adapter"),
+                controls("novarocks-worker-server"),
             ];
             if index == 0 {
                 grants.push(DomainGrant {

@@ -635,7 +635,7 @@ pub fn with_type_construction_for_test<R>(
     Ok(body(&mut creation, &scopes))
 }
 
-/// Test composition of the original creator and Native metadata hosts.
+/// Test composition of the original creator and Worker metadata hosts.
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn compile_rpc_package_with_metadata_hosts_for_test(
     compiler: &dyn CompiledPackageCompiler,

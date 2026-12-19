@@ -437,7 +437,7 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
     };
     use novarocks_execution_types::{ExchangeEdgeId, FragmentNodeId};
     use novarocks_execution_types::{StageId, TaskId};
-    use novarocks_worker_execution::worker_task_execution::observe_original_native_preparation;
+    use novarocks_worker_execution::worker_task_execution::observe_original_worker_preparation;
     let _allocator = novarocks_server_application::memory_observation::snapshot();
     const LIMIT: u64 = 8 << 10;
     use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
@@ -508,7 +508,7 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
         .node_memory()
         .attach_pool(manager.pool_handle().unwrap())
         .unwrap();
-    let result = observe_original_native_preparation(
+    let result = observe_original_worker_preparation(
         &binding,
         manager.clone(),
         runtime.clone(),

@@ -28,7 +28,7 @@ under the License.
 | 客户端是否拿到最终结果？ | [Trino HTTP](../../../../novarocks/query/trino-http/src/) | 请求身份、分页和终页确认，区分传输错误与语句失败 |
 | SQL 为何被拒绝？ | [语法](../../../../novarocks/sql/parser/src/) → [语句准入](../../../../novarocks/query/statements/src/sql/trino_admission.rs) | 核对 AST、名称解析、类型和支持的行为 |
 | 为什么采用这个计划？ | [优化器](../../../../novarocks/sql/planner/src/optimizer/) → [分布式规划](../../../../novarocks/sql/planner/src/planner/distributed/) | 比较输入统计、物理计划和 fragment 划分 |
-| 任务发给了哪台 BE？ | [FE](../../../../novarocks/server/coordinator/src/) → [RPC 适配](../../../../novarocks/native-adapter/src/) → [Worker](../../../../novarocks/worker/src/) | 查看节点资格、计划包和任务准入，区分协议确认与实际退出 |
+| 任务发给了哪台 BE？ | [FE](../../../../novarocks/server/coordinator/src/) → [FE 调用](../../../../novarocks/rpc/coordinator/src/) → [BE 接收](../../../../novarocks/rpc/worker/src/) → [Worker](../../../../novarocks/worker/src/) | 查看节点资格、计划包和任务准入，区分协议确认与实际退出 |
 | 文件读错还是计算错误？ | [Iceberg](../../../../novarocks/connector/iceberg/src/) → [本地编译](../../../../novarocks/execution/local-compiler/src/)和[执行流水线](../../../../novarocks/execution/kernel/src/exec/pipeline/) | 按表快照、列映射、表达式输入和算子输出逐段核对 |
 | 谁持有资源？ | [工作负载控制](../../../../novarocks/resource/workload-control/src/)与[内存](../../../../novarocks/resource/memory/src/) | 追到具体查询或 Task 的申请、保留和归还 |
 

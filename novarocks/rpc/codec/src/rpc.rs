@@ -50,6 +50,7 @@ pub enum RpcBodyKind {
     ServerStream,
 }
 
+// Design: ADR-0353 (docs/adr/ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md)
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum RpcMethod {
     FetchRootResult,

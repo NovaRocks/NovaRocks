@@ -225,7 +225,7 @@ impl Controller {
     }
 }
 
-use novarocks_native_adapter::worker_metrics::WorkerPressureObservation;
+use novarocks_worker_server::worker_metrics::WorkerPressureObservation;
 
 pub(super) fn install(
     role: &RoleStop,

@@ -708,9 +708,9 @@ fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
     runtime.shutdown_driver_execution().unwrap();
 }
 
-#[path = "support/native_preparation.rs"]
-mod native_preparation;
-use native_preparation::{encode_singleton_stream, observe_preparation};
+#[path = "support/worker_preparation.rs"]
+mod worker_preparation;
+use worker_preparation::{encode_singleton_stream, observe_preparation};
 
 fn static_path_package(
     sql: &str,

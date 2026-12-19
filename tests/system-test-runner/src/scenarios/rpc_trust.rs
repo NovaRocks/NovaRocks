@@ -127,7 +127,7 @@ struct RpcTrustPositive {
 
 impl Scenario for RpcTrustPositive {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.trust")
+        ScenarioFeatures::primary("rpc.trust")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -391,7 +391,7 @@ impl RpcTrustNegative {
 
 impl Scenario for RpcTrustNegative {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.trust")
+        ScenarioFeatures::primary("rpc.trust")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -508,7 +508,7 @@ impl VendedCredentialTransportParity {
 impl Scenario for VendedCredentialTransportParity {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures {
-            primary: "native.trust",
+            primary: "rpc.trust",
             secondary: &["iceberg.rest"],
         }
     }

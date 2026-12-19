@@ -266,7 +266,7 @@ pub(in crate::scenarios) fn plan(
                 vec![grant],
                 vec![
                     ("novarocks-server".into(), "test-controls".into()),
-                    ("novarocks-native-adapter".into(), "test-controls".into()),
+                    ("novarocks-worker-server".into(), "test-controls".into()),
                 ],
             )?;
         } else {
@@ -296,7 +296,7 @@ pub(in crate::scenarios) fn first_refresh_plan(
     }];
     grants.push(statement_observer(&plan)?);
     let mut requirements = mv_requirements();
-    requirements.push(("novarocks-native-adapter".into(), "test-controls".into()));
+    requirements.push(("novarocks-dev-controls".into(), "test-controls".into()));
     plan.authorize_launch(&coordinator, grants, requirements)?;
     plan.authorize_launch(
         &backend,
@@ -308,7 +308,7 @@ pub(in crate::scenarios) fn first_refresh_plan(
         }],
         [
             "novarocks-server",
-            "novarocks-native-adapter",
+            "novarocks-worker-server",
             "novarocks-worker",
             "novarocks-execution",
         ]

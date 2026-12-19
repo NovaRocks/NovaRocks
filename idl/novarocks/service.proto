@@ -31,6 +31,7 @@ import "connector_read.proto";
 import "filter.proto";
 import "result.proto";
 
+// Design: ADR-0353 (docs/adr/ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md)
 // Cluster-internal Control and Data RPC surface. Workers serve these methods.
 // A query becomes work on a worker through ApplyTaskOperations,
 // and a task's terminal state is its own
@@ -245,8 +246,8 @@ message CredentialLoadTableDelegation {
 // enum any more: the RPCs that did belonged to the retired fragment lifecycle.
 // It is kept because it is still the vocabulary the worker's own
 // runtime-filter participant close path is driven by, from the task protocol's
-// query-context host -- see `close` / `prepare_terminal_capture` in
-// novarocks/native-adapter/src/worker_task_execution/context_host.rs.
+// node execution host -- see `close` / `prepare_terminal_capture` in
+// novarocks/execution/worker/src/worker_task_execution/node_execution_host.rs.
 enum QueryTerminationReason {
   QUERY_TERMINATION_REASON_UNSPECIFIED = 0;
   QUERY_TERMINATION_COORDINATOR_ABORT = 1;

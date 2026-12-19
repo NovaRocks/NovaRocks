@@ -225,7 +225,7 @@ async fn run_backend(
     };
     let data_runtime = novarocks_worker_rpc::WorkerDataRuntime::new(
         runtime.clone(),
-        std::sync::Arc::clone(&backend.native_trust),
+        std::sync::Arc::clone(&backend.rpc_trust),
         backend.rpc_transport.clone(),
         backend.rpc_ingress.message_limits(),
     )
@@ -331,7 +331,7 @@ async fn run_all_in_one(
     };
     let backend_runtime = novarocks_worker_rpc::WorkerDataRuntime::new(
         runtime.clone(),
-        std::sync::Arc::clone(&backend.native_trust),
+        std::sync::Arc::clone(&backend.rpc_trust),
         backend.rpc_transport.clone(),
         backend.rpc_ingress.message_limits(),
     )

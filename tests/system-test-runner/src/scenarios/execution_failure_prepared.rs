@@ -752,7 +752,7 @@ mod node_execution_owner_panic {
         );
         for (key, value) in [
             ("", "INFO"),
-            ("novarocks_native_adapter::worker_application", "DEBUG"),
+            ("novarocks_worker_server::worker_application", "DEBUG"),
             ("novarocks_worker::control_runtime::node_bootstrap", "DEBUG"),
             ("novarocks_worker::control_runtime::node", "DEBUG"),
             ("novarocks_worker::control_runtime::task", "DEBUG"),

@@ -66,7 +66,7 @@ pub struct CoordinatorApplicationOpenConfig {
     pub connector_control_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
     /// Server-owned deployment trust capability. It is mandatory for every
     /// production FE RPC channel and authenticated worker announcement.
-    pub native_trust: Arc<RpcTrust>,
+    pub rpc_trust: Arc<RpcTrust>,
     /// Server-materialized plaintext/TLS transport capability paired with the
     /// deployment trust above.
     pub rpc_transport: RpcClientTransport,
@@ -104,7 +104,7 @@ pub struct CoordinatorServingConfig {
     pub coordinator_cleanup_timeout: Duration,
     pub trino_service: novarocks_trino_http::TrinoServiceSettings,
     #[cfg(novarocks_dev_controls)]
-    pub native_trust: Arc<RpcTrust>,
+    pub rpc_trust: Arc<RpcTrust>,
 }
 
 /// Immutable Coordinator role products constructed before SQL session assembly.
@@ -199,7 +199,7 @@ pub fn prepare_coordinator_application_for_server(
         config.backend_open.clone(),
         config.connector_control_role_factories.clone(),
         data_runtime,
-        Arc::clone(&config.native_trust),
+        Arc::clone(&config.rpc_trust),
         config.rpc_transport.clone(),
     )
 }
@@ -1082,7 +1082,7 @@ pub async fn serve_ready_coordinator_session_factory(
     };
     let server_result = run_client_listeners_with_supervision(
         #[cfg(novarocks_dev_controls)]
-        Arc::clone(&config.native_trust),
+        Arc::clone(&config.rpc_trust),
         ClientServiceInputs {
             reconciliation: &mut products.reconciliation,
             interval: config.mv_reconciliation_interval,
@@ -1119,7 +1119,7 @@ struct ClientServiceInputs<'a> {
 }
 
 async fn run_client_listeners_with_supervision(
-    #[cfg(novarocks_dev_controls)] native_trust: Arc<RpcTrust>,
+    #[cfg(novarocks_dev_controls)] rpc_trust: Arc<RpcTrust>,
     listeners: ClientServiceInputs<'_>,
     shutdown: &RoleStop,
     management_server: &mut CoordinatorManagementServer,
@@ -1160,7 +1160,7 @@ async fn run_client_listeners_with_supervision(
         management_server.sql.send_replace(Some(trino_server.router()));
         #[cfg(novarocks_dev_controls)]
         let _root_observation_claim = root_observation_identity::emit(
-            &native_trust,
+            &rpc_trust,
             host.test_session.as_ref().map_or_else(Vec::new, |session| {
                 session.scope().grants_for(root_observation_identity::DOMAIN)
             }),

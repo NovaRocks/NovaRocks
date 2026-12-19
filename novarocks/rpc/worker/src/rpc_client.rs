@@ -259,7 +259,7 @@ impl RpcClient {
             .map(|channel| {
                 client_from_channel(
                     channel.for_method(method),
-                    self.runtime.native_trust().as_ref(),
+                    self.runtime.rpc_trust().as_ref(),
                     self.runtime.message_limits(),
                     method,
                 )

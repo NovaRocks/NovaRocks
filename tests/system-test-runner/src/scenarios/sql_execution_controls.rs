@@ -722,7 +722,7 @@ impl SqlIntentOwner {
             } else {
                 let owner = match role {
                     RoleSlot::Coordinator => "novarocks-coordinator",
-                    RoleSlot::Backend(_) => "novarocks-native-adapter",
+                    RoleSlot::Backend(_) => "novarocks-worker-server",
                 };
                 let mut capabilities = vec![
                     ("novarocks-server".into(), "test-controls".into()),
@@ -753,7 +753,7 @@ impl SqlIntentOwner {
                     vec![grant],
                     vec![
                         ("novarocks-server".into(), "test-controls".into()),
-                        ("novarocks-native-adapter".into(), "test-controls".into()),
+                        ("novarocks-worker-server".into(), "test-controls".into()),
                     ],
                 )?;
             } else {

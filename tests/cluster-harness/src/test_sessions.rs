@@ -292,6 +292,12 @@ impl ClusterTestSessionPlan {
         let mut declaration = intent.declaration.clone();
         declaration.domain_grants = grants;
         declaration.validate_envelope()?;
+        let mut required_capabilities = required_capabilities;
+        require_role_controls(
+            declaration.role,
+            &declaration.domain_grants,
+            &mut required_capabilities,
+        );
         for (owner, capability) in &required_capabilities {
             ensure!(
                 !owner.is_empty() && !capability.is_empty(),
@@ -1211,6 +1217,92 @@ impl Drop for CapturedChild {
     }
 }
 
+/// Bind each selected cross-package seam to the actual executable. These
+/// requirements never grant an action or select another launch.
+fn require_role_controls(
+    role: SessionRole,
+    grants: &[DomainGrant],
+    required: &mut Vec<(String, String)>,
+) {
+    use novarocks_dev_controls::QueryLifecycleFaultKind as Fault;
+    let mut require = |owner: &str| {
+        if !required
+            .iter()
+            .any(|(name, cap)| name == owner && cap == "test-controls")
+        {
+            required.push((owner.into(), "test-controls".into()));
+        }
+    };
+    for grant in grants {
+        let action = grant.parameters.get("action").and_then(Value::as_str);
+        match (role, grant.domain.as_str()) {
+            (_, novarocks_dev_controls::ROLE_LIFECYCLE_DOMAIN | "management-response-write") => {
+                require("novarocks-node-management");
+            }
+            (SessionRole::Coordinator, "native" | "execution-observation") => {
+                require("novarocks-dev-controls");
+            }
+            (SessionRole::Coordinator, "control-rpc") => require("novarocks-coordinator-rpc"),
+            (SessionRole::Worker, "subscription-probe") => require("novarocks-worker-rpc"),
+            (SessionRole::Worker, "execution-observation") => {
+                require("novarocks-worker-execution");
+                if matches!(
+                    action,
+                    Some("task-protocol" | "root-acknowledgement" | "exchange-snapshot")
+                ) {
+                    require("novarocks-worker-rpc");
+                }
+            }
+            (SessionRole::Worker, "native") => {
+                // Execution owns the original finite claim, including claims
+                // consumed by a network delivery or a response fault.
+                require("novarocks-worker-execution");
+                let network = matches!(
+                    action,
+                    Some(
+                        "ingress-hold"
+                            | "registry-hold"
+                            | "unused-create-disposal-hold"
+                            | "node-execution-owner-panic-on-domain-advance"
+                            | "node-execution-owner-panic-on-release"
+                            | "node-execution-work-failure-on-domain-advance"
+                    )
+                ) || matches!(
+                    action.and_then(Fault::parse),
+                    Some(
+                        Fault::RuntimeFilterContributionAckDrop
+                            | Fault::RuntimeFilterContributionAckDropRendezvous
+                            | Fault::TaskUpdateTerminalAckDrop
+                            | Fault::NodeExecutionCreationHeaderAckDrop
+                            | Fault::CreateTaskAckDrop
+                            | Fault::CreateTaskBeforeWorkerHold
+                            | Fault::TaskStatusSubscriptionDrop
+                            | Fault::NodeExecutionHeaderBeforeWorkerHold
+                            | Fault::FinalNodeExecutionReadHold
+                            | Fault::TaskFinalCountersHold
+                            | Fault::NodeExecutionReleaseAckHold
+                            | Fault::NodeExecutionReleaseAckDrop
+                            | Fault::TaskExecutionFailureAfterVisiblePrefix
+                            | Fault::RestartAfterNodeExecutionCreationHeader
+                            | Fault::CreateTaskRejectedAfterApply
+                            | Fault::CreateTaskReceiptForeignTask
+                            | Fault::TaskStatusForeignProcess
+                            | Fault::ConnectorWriteRootReadBeforeDataFailure
+                            | Fault::ConnectorWriteRootReadAfterPrefixFailure
+                            | Fault::ExchangeDeliverBeforeRpcHold
+                            | Fault::ExchangeDeliveryReceiverHold
+                            | Fault::ExchangeDeliverBeforeDemandHold
+                    )
+                );
+                if network {
+                    require("novarocks-worker-rpc");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Read the actual executable before config/startup. Paths and source revisions are not capability facts.
 pub fn check_binary(
     binary: &Path,
@@ -1426,6 +1518,52 @@ fn validate_binary_info(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn role_grants_require_the_selected_operations_and_keep_one_entry_per_owner() {
+        let grant = |domain: &str, action: &str| DomainGrant {
+            domain: domain.into(),
+            grant_id: "operation".into(),
+            parameters: serde_json::json!({"action":action}),
+        };
+        let mut required = vec![];
+        require_role_controls(
+            SessionRole::Coordinator,
+            &[
+                grant("execution-observation", "bind-reader-marker"),
+                grant("control-rpc", "subscription-liveness"),
+            ],
+            &mut required,
+        );
+        let owners = |required: &[(String, String)]| {
+            required
+                .iter()
+                .map(|(owner, _)| owner.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            owners(&required),
+            ["novarocks-dev-controls", "novarocks-coordinator-rpc"]
+        );
+        required.clear();
+        require_role_controls(
+            SessionRole::Worker,
+            &[grant("native", "preparation-hold")],
+            &mut required,
+        );
+        assert_eq!(owners(&required), ["novarocks-worker-execution"]);
+        require_role_controls(
+            SessionRole::Worker,
+            &[
+                grant("native", "ingress-hold"),
+                grant("subscription-probe", "subscription-liveness"),
+            ],
+            &mut required,
+        );
+        assert_eq!(
+            owners(&required),
+            ["novarocks-worker-execution", "novarocks-worker-rpc"]
+        );
+    }
     fn info(kind: &str, caps: Vec<&str>) -> Value {
         serde_json::json!({"schema_version":1,"package":"novarocks-server","build_kind":kind,"capabilities":[{"owner":"novarocks-server","compiled_capabilities":caps}],"actual_cfg":{},"declared_profile":null,"explicitly_unknown_settings":["final_lto"]})
     }

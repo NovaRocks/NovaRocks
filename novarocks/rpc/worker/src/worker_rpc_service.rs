@@ -15,10 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Backend gRPC service and its domain handlers.
-//!
-//! The generic generated listener, authenticated transport, and its lifecycle
-//! are owned by `novarocks-native-adapter`; this role owns its service facts.
+//! WorkerService handlers share one Worker and its role-local authorities.
+//! The listener registers the dedicated Root unary handler separately.
 
 use std::sync::Arc;
 use std::time::Instant;

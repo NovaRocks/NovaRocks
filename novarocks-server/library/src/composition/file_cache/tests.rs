@@ -207,8 +207,8 @@ fn long_keys_and_ranges_stay_with_the_service_until_the_last_alias_exits() {
 #[test]
 fn worker_memory_scrapes_share_allocator_epoch_and_cache_service() {
     use novarocks_memory::pressure::{PressureSample, PurgeOutcome, decide};
-    use novarocks_native_adapter::worker_metrics::WorkerMetricsRegistry;
     use novarocks_node_management::management_http::RoleMetricsRenderer;
+    use novarocks_worker_server::worker_metrics::WorkerMetricsRegistry;
     use std::time::Instant;
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     for budget in [0, BUDGET] {

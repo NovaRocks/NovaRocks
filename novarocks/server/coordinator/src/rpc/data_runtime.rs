@@ -78,7 +78,7 @@ impl CoordinatorDataRuntime {
 
     pub(crate) fn new_with_rpc_trust(
         handle: Handle,
-        native_trust: Arc<RpcTrust>,
+        rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
         task_transport_budget: TransportBudget,
     ) -> Result<Self, String> {
@@ -92,7 +92,7 @@ impl CoordinatorDataRuntime {
         Ok(Self {
             calls: WorkerCalls::with_admission(
                 handle.clone(),
-                native_trust,
+                rpc_trust,
                 rpc_transport,
                 task_transport_budget,
                 transport_admission,

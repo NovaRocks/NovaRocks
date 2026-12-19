@@ -79,6 +79,7 @@ use novarocks_worker_rpc::static_package_admission::StaticPackageAdmission;
 use novarocks_worker_rpc::worker_node_ingress::WorkerNodeTaskIngress;
 use novarocks_worker_rpc::worker_rpc_service::WorkerRpcService;
 
+// Design: ADR-0353 (docs/adr/ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md)
 const READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct WorkerServerConfig {
     /// Executable-frozen diagnostic source identity.
@@ -99,7 +100,7 @@ pub struct WorkerServerConfig {
     /// Server-resolved RPC caller authentication and transport material.
     /// Backend receives this immutable capability and never reads trust source
     /// configuration or credentials itself.
-    pub native_trust: Arc<RpcTrust>,
+    pub rpc_trust: Arc<RpcTrust>,
     /// The Server's immutable release version advertised in membership.
     pub node_version: NodeVersion,
     /// Process-wide immutable engine function metadata and implementations.
@@ -1063,7 +1064,7 @@ impl WorkerApplicationHost {
             rpc_ingress,
             advertise_endpoint,
             advertise_control_endpoint,
-            native_trust,
+            rpc_trust,
             node_version,
             function_set,
             local_memory,
@@ -1152,13 +1153,11 @@ impl WorkerApplicationHost {
         let worker_process_id = WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7())
             .expect("fresh UUIDv7 is a valid WorkerProcessId");
         let identity = RpcProcessIdentity::Worker(worker_process_id);
-        native_trust
-            .bind_process_identity(identity)
-            .map_err(|error| {
-                WorkerApplicationError::new(WorkerApplicationErrorKind::Configuration, error)
-            })?;
+        rpc_trust.bind_process_identity(identity).map_err(|error| {
+            WorkerApplicationError::new(WorkerApplicationErrorKind::Configuration, error)
+        })?;
         data_runtime
-            .native_trust()
+            .rpc_trust()
             .bind_process_identity(identity)
             .map_err(|error| {
                 WorkerApplicationError::new(WorkerApplicationErrorKind::Configuration, error)
@@ -1237,7 +1236,7 @@ impl WorkerApplicationHost {
                         format!("resolve backend process control endpoint: {error}"),
                     )
                 })?,
-                native_trust.deployment_id().as_str(),
+                rpc_trust.deployment_id().as_str(),
                 &build_identity,
                 node_version,
                 Some(installation_id.clone()),
@@ -1408,7 +1407,7 @@ impl WorkerApplicationHost {
                 &bind_host,
                 control_grpc_port,
                 service.clone(),
-                Arc::clone(&native_trust),
+                Arc::clone(&rpc_trust),
                 rpc_transport.incoming_adapter(),
                 "worker-control",
                 novarocks_rpc_codec::rpc::RpcEndpointDomain::WorkerControl,
@@ -1437,7 +1436,7 @@ None,
                     &bind_host,
                     grpc_port,
                     service,
-                    Arc::clone(&native_trust),
+                    Arc::clone(&rpc_trust),
                     rpc_transport.incoming_adapter(),
                     "worker",
                     novarocks_rpc_codec::rpc::RpcEndpointDomain::WorkerData,
@@ -1484,7 +1483,7 @@ None,
             let announce_task = WorkerAnnounceSupervisor::start(
                 announce,
                 Arc::clone(&control_endpoint),
-                native_trust,
+                rpc_trust,
                 #[cfg(novarocks_dev_controls)]
                 test_session.as_ref().map(|session| session.scope().clone()),
             )

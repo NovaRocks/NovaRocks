@@ -183,7 +183,7 @@ impl NodeExecutionHost for ClosedPreparationFacts {
     }
 }
 
-pub struct NativePreparationMemoryObservation {
+pub struct WorkerPreparationMemoryObservation {
     pub installed: bool,
     pub program: Option<Arc<LocalProgram>>,
     pub refusal: Option<novarocks_execution_types::failure::FailureFact>,
@@ -193,14 +193,14 @@ pub struct NativePreparationMemoryObservation {
 /// Runs Worker admission and Native installation for a locally computable
 /// package and its exact output topology. The saved Arc is the installed
 /// program. The fixture stops the dormant task before submission.
-pub fn observe_original_native_preparation(
+pub fn observe_original_worker_preparation(
     binding: &QueryMemoryBinding,
     memory: Arc<LocalMemoryManager>,
     runtime: Arc<ExecutionRuntime>,
     compiler: Arc<dyn CompiledPackageCompiler>,
     package: Vec<u8>,
     topology: ExchangeTopology,
-) -> NativePreparationMemoryObservation {
+) -> WorkerPreparationMemoryObservation {
     let queries = crate::query_resources::QueryResources::new(memory.clone());
     let pool_service = memory.create_service_observation();
     let context =
@@ -305,7 +305,7 @@ pub fn observe_original_native_preparation(
     let (installed, refusal, accounted_at_return) =
         observed_outcome.lock().unwrap().take().unwrap();
     let program = observed_program.get().cloned();
-    NativePreparationMemoryObservation {
+    WorkerPreparationMemoryObservation {
         installed,
         program,
         refusal,

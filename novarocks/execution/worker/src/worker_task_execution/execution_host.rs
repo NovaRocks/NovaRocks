@@ -6267,7 +6267,7 @@ pub(crate) mod tests {
         );
         let carried =
             crate::execution_test_support::find_source::<LocalTaskLaunchError>(&published)
-                .expect("the native preparation source retains its original launch error");
+                .expect("the Worker preparation source retains its original launch error");
         assert!(std::ptr::eq(carried.cause().cause(), original.cause()));
     }
 

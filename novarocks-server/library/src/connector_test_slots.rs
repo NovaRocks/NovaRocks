@@ -80,7 +80,7 @@ impl ConnectorTestSlots {
     pub fn bind_backend(
         &self,
         scope: &SessionScope,
-    ) -> Result<Option<novarocks_native_adapter::worker_test_session::ConnectorCloseHook>, String>
+    ) -> Result<Option<novarocks_worker_server::worker_test_session::ConnectorCloseHook>, String>
     {
         self.iceberg
             .activate(scope.grants_for(IcebergObservationSlot::DOMAIN))

@@ -442,11 +442,7 @@ impl CoordinatorNodeManager {
         if config.role() == ClusterRole::Worker {
             return Err("role=worker must not open CoordinatorNodeManager".to_string());
         }
-        let deployment_id = data_runtime
-            .native_trust()
-            .deployment_id()
-            .as_str()
-            .to_owned();
+        let deployment_id = data_runtime.rpc_trust().deployment_id().as_str().to_owned();
         let heartbeat_runtime = data_runtime.clone();
         let manifest_runtime = data_runtime.clone();
         let heartbeat_timeout = config.heartbeat_interval();

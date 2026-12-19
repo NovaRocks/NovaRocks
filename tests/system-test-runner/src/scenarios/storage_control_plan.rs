@@ -150,7 +150,7 @@ pub(super) fn plan(
             requirements(&[
                 "novarocks-server",
                 "novarocks-coordinator",
-                "novarocks-native-adapter",
+                "novarocks-dev-controls",
             ]),
         )?;
     }
@@ -160,7 +160,7 @@ pub(super) fn plan(
         } else {
             let mut owners = vec![
                 "novarocks-server",
-                "novarocks-native-adapter",
+                "novarocks-worker-server",
                 "novarocks-worker",
                 "novarocks-execution",
             ];

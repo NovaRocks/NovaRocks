@@ -368,7 +368,7 @@ async fn worker_drain_and_deadline_do_not_wait_for_reclamation() {
         let pool = config.local_memory.pool_handle().unwrap();
         let data = WorkerDataRuntime::new(
             runtime.clone(),
-            config.native_trust.clone(),
+            config.rpc_trust.clone(),
             config.rpc_transport.clone(),
             config.rpc_ingress.message_limits(),
         )

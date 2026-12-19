@@ -1579,6 +1579,9 @@ async fn fixed_metadata_refusal_does_not_apply_ack_or_keep_admission() {
         );
         assert_eq!(fixture.root.snapshot().consumed_through, 0);
     }
+    // The data read and overflow probe retire asynchronously. Return both
+    // positions before isolating the fixed metadata limit on the next read.
+    wait_until(|| fixture.control.metrics_snapshot().requests == 0);
     let committed = fixture
         .root
         .try_ownership_snapshot()

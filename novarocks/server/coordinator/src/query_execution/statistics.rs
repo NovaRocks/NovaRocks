@@ -732,6 +732,21 @@ fn contract_violation(message: impl Into<String>) -> DistributedQueryError {
 }
 
 #[cfg(test)]
+pub(crate) fn statistics_record(fields: &[i32], blob: &str, body: &[u8]) -> Vec<u8> {
+    use novarocks_rpc_codec::root_statistics_codec::StatisticsArtifactHeader;
+    let mut bytes = StatisticsArtifactHeader::try_new(fields.len(), blob.len(), body.len())
+        .unwrap()
+        .bytes()
+        .to_vec();
+    for field in fields {
+        bytes.extend(field.to_le_bytes());
+    }
+    bytes.extend(blob.bytes());
+    bytes.extend(body);
+    bytes
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -1445,19 +1460,4 @@ mod tests {
         root.owner.complete();
         root.business.release();
     }
-}
-
-#[cfg(test)]
-pub(crate) fn statistics_record(fields: &[i32], blob: &str, body: &[u8]) -> Vec<u8> {
-    use novarocks_rpc_codec::root_statistics_codec::StatisticsArtifactHeader;
-    let mut bytes = StatisticsArtifactHeader::try_new(fields.len(), blob.len(), body.len())
-        .unwrap()
-        .bytes()
-        .to_vec();
-    for field in fields {
-        bytes.extend(field.to_le_bytes());
-    }
-    bytes.extend(blob.bytes());
-    bytes.extend(body);
-    bytes
 }

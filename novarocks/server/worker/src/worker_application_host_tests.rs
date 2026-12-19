@@ -64,7 +64,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
             host: "127.0.0.1".to_string(),
             port: control_grpc_port,
         },
-        native_trust: test_rpc_trust(),
+        rpc_trust: test_rpc_trust(),
         node_version: novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         function_set: novarocks_execution_testkit::execution_function_set(),
         rpc_transport: WorkerRpcTransport::Plaintext,

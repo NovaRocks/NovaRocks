@@ -55,7 +55,7 @@ pub use compiled_package::{
 #[cfg(novarocks_dev_controls)]
 #[doc(hidden)]
 pub use execution_host::ordinary_preparation_test_support::{
-    NativePreparationMemoryObservation, observe_original_native_preparation,
+    WorkerPreparationMemoryObservation, observe_original_worker_preparation,
 };
 pub use execution_host::{TaskNodeExecutionFacts, WorkerTaskExecutionHost};
 pub use node_execution_host::{

@@ -203,12 +203,14 @@ SQL client
   BE 先等待尚未分离的本地工作，再关闭监听和清退协议记录。运行期共享损坏走
   `novarocks/failure/process-stop/src/lib.rs`。参见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
 
-- `novarocks/worker/src/**` and `novarocks/native-adapter/src/**`
-  Worker owns BE-local Task/NodeExecution admission, lifecycle, abandonment, retention
-  and connector execution policy. The RPC adapter owns generated stubs/codec,
-  listener composition, data-plane handlers and role-local wire projection.
-  Keep generated DTO decode at the adapter boundary; do not move it into
-  Worker or recreate a Backend facade.
+- `novarocks/worker/src/**` 保管 Task 和 NodeExecution 的接管、重放、读授权与退出。
+  `novarocks/execution/worker/src/**` 安装共享材料，编译并绑定 Task，向注入的对等端口发送。
+  `novarocks/rpc/worker/src/**` 按 `novarocks/rpc/codec/src/rpc.rs::RPC_METHODS` 分配
+  WorkerService 的 Control 和 Data 路由，处理对等收发与 Root 专用响应。
+  `novarocks/rpc/coordinator/src/**` 持有 FE 单次远端调用和连接代次。
+  `novarocks/rpc/transport` 统一生成 Tonic 接口，`novarocks/server/node-management`
+  提供两侧管理 HTTP 和停机报告。BE 在 `novarocks/server/worker/src/worker_application.rs`
+  组装同一 Worker、执行宿主与监听器。见 [ADR-0353](docs/adr/ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md)。
 
 - `novarocks/execution/kernel/src/**` and `novarocks/execution/types/src/**`
   Carrier-neutral execution, query lifecycle contracts, and runtime
@@ -311,7 +313,7 @@ SQL client
 - `novarocks/query/statements/src/cpu/bounded_worker.rs` 管理真实线程和队列。普通 Full 可取消等待。
   `novarocks/coordination/attempt/src/core/sends.rs` 将共享创建头随首次普通 Apply 发出。
   `effect.rs::requires_control_progress` 决定控制推进，Update 仅非空纯关闭走控制。
-  普通发送在原期限内等连接就绪，按原参与发送历史中止。`rpc/data_runtime/subscription.rs`
+  普通发送在原期限内等连接就绪，按原参与发送历史中止。`novarocks/rpc/coordinator/src/data_runtime/subscription.rs`
   为长订阅按需扩展连接，短观察独立。订阅依源修订号续接，见 ADR-0315、ADR-0328 和 ADR-0350。
   Worker 接管后按实际准备线程排队。停止通知与慢析构分离，Accepted 不代表安装。
   同版 Root 支持不依赖各角色本地容量相等。监听描述符耗尽后由原 TcpAcceptor 退避重试。
@@ -387,11 +389,11 @@ SQL client
   Rust `plan` 模块仍存在不代表存在 v1 decoder。
 
 - `novarocks/rpc/codec/src/{creation.rs,resource_preflight.rs}` 与
-  `novarocks/native-adapter/src/{task_protocol.rs,static_package_admission.rs}`
+  `novarocks/rpc/worker/src/{task_protocol.rs,static_package_admission.rs}`
   在 Task 接管之前约束载体资源，准确保留 replay/identity 与 Worker 的 charge 所有权。
   接管后的 package 语义解码和局部编译仍由 BE preparation 执行。
 
-- `novarocks/native-adapter/src/backend_task_execution/{compiled_package.rs,execution_host.rs}`
+- `novarocks/execution/worker/src/worker_task_execution/{compiled_package.rs,execution_host.rs}`
   解码 package、验证 connector recipes，经 LocalCompiler 产生 `LocalProgram`；
   再绑定本 Task 的 scan、writer、exchange、sink 与 RF endpoints，准备 compiled pipeline。
   `compiled_scan_binding.rs`、`compiled_writer_binding.rs` 和 `compiled_runtime_filter.rs`
@@ -646,31 +648,31 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   the consumer driver and coalesces available rows. The execution edge
   publishes the exact per-stream handoff and the source verifies End.
 
-- `novarocks/native-adapter/src/{exchange_data_plane.rs,exchange_transmitter.rs,exchange_grant_subscription.rs}`
+- `novarocks/rpc/worker/src/{exchange_data_plane.rs,exchange_transmitter.rs,exchange_grant_subscription.rs}`
   三项 RPC 方法的线路投影与传输，准确路由由 Worker `with_claimed_stream` 准入。
   Register 和 Subscribe 建立使用控制位，Deliver 使用数据位。订阅响应仍按实际 stream 寿命结算。
 
-- `novarocks/native-adapter/src/backend_metrics.rs`
+- `novarocks/server/worker/src/worker_metrics.rs`
   从角色实际使用的同一个 `ExecutionRuntime` 读取原接收字节窗口与发送 scheduler；
   `exchange_flow_snapshot_available=0` 表示 Busy/Unavailable，不把旧值归零。
   分别观测实际 custody 准备与活跃的消费解码，观察用 Weak 保留原实例可见性。
   接收与发送分别采样，不可相加为原子退出或内存上界。窗口、输出缓冲留存与重放见 [ADR-0311](docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)。
 
 - `novarocks/worker/src/local_activity.rs` 在本地观察 Task、参与和 Root 作业。
-  `novarocks/native-adapter/src/root_producer_pool.rs` 与 `root_producer_pool/cleanup.rs` 按槽位、代次和阶段
+  `novarocks/execution/worker/src/root_producer_pool.rs` 与 `root_producer_pool/cleanup.rs` 按槽位、代次和阶段
   接收一次清理结果。`Pending` 等原回传，`Unresolved` 保留未证明退出的原件。超期不生成退休回执。
   `novarocks/execution/kernel/src/runtime/termination.rs` 定义两端的分离指标与迟到退出记录。
 
 - `novarocks/worker/src/result_buffer.rs`
   BE-local result buffering, retained budget and fetch behavior.
 
-- `novarocks/native-adapter/src/{rpc_query_context.rs,worker_task_execution/node_execution_host.rs}`
+- `novarocks/execution/worker/src/{query_resources.rs,worker_task_execution/node_execution_host.rs}`
   `InstalledNodeExecution` 持同节点按 QueryId 共享的 `QueryContext` 和本次尝试的首因槽。
   Task 准备打开原 `MemoryTrackingContext`，沿 Execution `runtime/task/resources.rs` 的真实资源退出
   释放 Task 引用。结果别名按实际寿命持有原内存上下文。`active_tasks` 只作诊断，
   `ExecutionCustodyRetired` 仍以原执行 Scope 实际移除为前提。见 ADR-0218、ADR-0318。
 
-- `novarocks/native-adapter/src/{exchange_transmitter.rs,runtime_filter_transport.rs}` 与
+- `novarocks/rpc/worker/src/{exchange_transmitter.rs,runtime_filter_transport.rs}` 与
   `novarocks/execution/kernel/src/runtime/execution_services.rs`
   分别拥有带 `ExchangeCallActivity`、`RuntimeFilterSenderWork` 与 `TaskExecutionControl`
   的私有/受控提交入口。RF close 的本地分发栅栏与 sender 实际退出分别推进；
@@ -866,12 +868,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    request is the prescribed recovery for an unknown outcome and a conflicting
    answer is fatal. `Accepted` proves Worker ownership before expensive
    preparation; `Installed` separately proves that local runtime installation
-   completed. FE retains a per-backend deployment window W across Accepted or
-   unknown RPC outcomes until Installed, terminal evidence or permanent
-   stand-down. W must not exceed that exact backend descriptor's advertised
-   per-node-execution preparation positions P.
+   completed. The Worker queues preparation on the actual local workers.
+   The coordinator tracks the original submission and applied status prefix.
    FE 只发送 compiled package。BE 的 `CompiledPackageInterpreter` 解码并局部编译，
-   `RpcTaskExecutionHost` 绑定 Task 能力后准备 compiled pipeline；没有 v1 解码或树构造桥。
+   `WorkerTaskExecutionHost` 绑定 Task 能力后准备 compiled pipeline；没有 v1 解码或树构造桥。
    BE 的 typed 能力拒绝沿 `TaskFailureCategory::Unsupported` 与
    `AttemptFailureClass::Unsupported` 传至 `[UnsupportedCompiledShape]`，不重试或重新规划。
    SQL 分析期缺 pure 实现保留 `[sql.analyze.unavailable_implementation]`。
@@ -1335,8 +1335,8 @@ unless you edited them.
 | `novarocks/execution/kernel/**` (operators, expressions, pipeline, exchange, runtime filter) | `-p novarocks-execution` |
 | `novarocks/scalar/expression/**` (pure unit compilation) | `-p novarocks-expression`，并按实际调用接缝选择 LocalCompiler、Execution 或 FE 必需常量 owner |
 | `novarocks/coordination/logical-execution/**` | `-p novarocks-logical-execution`; port or host changes also cover their actual AP/QA/FA consumers |
-| `novarocks/server/coordinator/**`, `novarocks/query/statements/**`, `novarocks/catalog/service/**` | that crate, plus `-p novarocks-worker -p novarocks-native-adapter` when the change crosses the FE/BE boundary |
-| `novarocks/worker/**`, `novarocks/native-adapter/**` | `-p novarocks-worker -p novarocks-native-adapter` |
+| `novarocks/server/coordinator/**`, `novarocks/query/statements/**`, `novarocks/catalog/service/**` | that crate, plus `-p novarocks-worker -p novarocks-worker-server -p novarocks-worker-execution -p novarocks-worker-rpc -p novarocks-coordinator-rpc -p novarocks-rpc-transport -p novarocks-node-management` when the change crosses the FE/BE boundary |
+| `novarocks/worker/**`, `novarocks/{server,execution,rpc}/worker/**` | `-p novarocks-worker -p novarocks-worker-server -p novarocks-worker-execution -p novarocks-worker-rpc -p novarocks-coordinator-rpc -p novarocks-rpc-transport -p novarocks-node-management` |
 | `novarocks/connector/<name>/**` | that connector crate, plus `-p novarocks-fs` when authorized object-store access changes |
 | `novarocks/cluster/types/**`, `novarocks/catalog/types/**`, `novarocks/scalar/types/**`, `novarocks/scalar/constant-types/**`, `novarocks/connector/api/**`, `novarocks/execution/types/**`, `novarocks/coordination/types/**`, `novarocks/scalar/expression-types/**`, `novarocks/*-codec/**`, `novarocks/rpc/proto/**` | the whole workspace: a shared vocabulary or wire format has no bounded blast radius |
 
@@ -1432,7 +1432,7 @@ the guide differ.
   `novarocks/control-runtime/src/{exit_work.rs,exit_custody.rs,obligation.rs}`、
   `novarocks/worker/src/host.rs`、
   `novarocks/worker/src/control_runtime/node_execution_host/work_issuer.rs` 与
-  `novarocks/native-adapter/src/worker_task_execution/node_execution_host.rs`。
+  `novarocks/execution/worker/src/worker_task_execution/node_execution_host.rs`。
   Task 实际资源退出见 Execution `runtime/task/resources.rs`；
   sink、RF、exchange 与 scan 分别沿自身受控入口和原 join owner。
   裸启动禁令查根 `clippy.toml`，近邻配置不合并；先确认实际 owner 与生命周期，
@@ -1457,7 +1457,7 @@ the guide differ.
   `novarocks/server/coordinator/src/query_execution/required_constant_eval.rs` 直接编译必需常量的
   零端口单根单元，在同一原语句工作范围内求值。
 - **Package decode / compiled preparation**：从 `novarocks/execution/plan-codec/src/physical_package_v2/**`、
-  `novarocks/native-adapter/src/backend_task_execution/{compiled_package.rs,execution_host.rs}`
+  `novarocks/execution/worker/src/worker_task_execution/{compiled_package.rs,execution_host.rs}`
   与 `novarocks/execution/local-compiler/src/**` 开始；Task 能力投影见 `compiled_scan_binding.rs`、
   `compiled_writer_binding.rs`、`compiled_runtime_filter.rs`，pipeline 见 Execution
   `exec/pipeline/builder/compiled.rs`。先读 ADR-0185，禁止恢复 v1 decoder/构造桥。
@@ -1525,7 +1525,7 @@ the guide differ.
 - **Exchange behavior**: inspect `novarocks/execution/kernel/src/runtime/exchange.rs`,
   `novarocks/execution/kernel/src/runtime/task/io/**`,
   `novarocks/execution/kernel/src/exec/operators/exchange_source.rs`, and
-  `novarocks/native-adapter/src/{exchange_data_plane,exchange_transmitter,exchange_grant_subscription}.rs`.
+  `novarocks/rpc/worker/src/{exchange_data_plane,exchange_transmitter,exchange_grant_subscription}.rs`.
 - **Statistics collection/publication**: inspect
   `novarocks/server/coordinator/src/statistics/{application,attempt_executor,service,read,publication}.rs`,
   `query_execution/statistics/preparation.rs`, and `query_execution/internal_result_cpu/scoped_statistics.rs`.
@@ -1548,7 +1548,7 @@ the guide differ.
   `novarocks/server/coordinator/src/query_execution/backend_execution_adapter.rs` 持原链接、
   端口与受控 I/O/析构。随后看 `novarocks/worker/src/control_runtime/**`、
   `novarocks/control-runtime/src/**`、`novarocks/control-runtime-core/src/**`、
-  `novarocks/native-adapter/src/task_protocol.rs` 与 `novarocks/execution/kernel/src/runtime/task/**`。
+  `novarocks/rpc/worker/src/task_protocol.rs` 与 `novarocks/execution/kernel/src/runtime/task/**`。
   保持 Installed/normal-close 的准确 edge-open 门与各域 Apply/Idempotent/Older/Conflict；
   不能恢复桥、第二 owner 或 standalone direct-call。共享运行时不承载领域决定，宿主 failure cut
   冻结一次且不续远端预算；见 ADR-0198、ADR-0335 与
@@ -1568,7 +1568,7 @@ the guide differ.
   见 [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0159](docs/adr/ADR-0159-driver-polled-connector-scan-streams.md)。
 - **FE/BE interface behavior**: inspect `novarocks/server/coordinator/src/**`,
   `novarocks/query/statements/src/**`, `novarocks/worker/src/**`,
-  `novarocks/native-adapter/src/**`, and the neutral contracts under `novarocks/connector/api/**`
+  `novarocks/rpc/{coordinator,worker,transport}/src/**`, `novarocks/execution/worker/src/**`, `novarocks/server/worker/src/**`, and the neutral contracts under `novarocks/connector/api/**`
   (Connector). Catalog generations belong to `novarocks/catalog/service/**`.
 - **Optimizer observability / plan-shape regression**: see
   `novarocks/sql/planner/src/explain/**` for the EXPLAIN formatter (Normal/Verbose/Costs/

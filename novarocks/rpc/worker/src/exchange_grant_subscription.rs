@@ -602,7 +602,7 @@ impl ExchangeGrantClients {
         stream: ExchangeStreamIdentity,
         wake: ExchangeGrantWake,
     ) -> Result<(), FailureFact> {
-        let sender = match self.runtime.native_trust().local_process_identity() {
+        let sender = match self.runtime.rpc_trust().local_process_identity() {
             Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(sender)) => sender,
             _ => return Err(exchange_failure(FailureClass::Data, 451)),
         };

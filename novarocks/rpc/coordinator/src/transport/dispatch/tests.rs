@@ -315,14 +315,14 @@ async fn generated_short_reads_sign_and_forward_only_the_remaining_budget() {
     let client = client(&runtime, listener.local_addr().unwrap());
     let identity = novarocks_cluster_types::testkit::coordinator_process_id();
     runtime
-        .native_trust()
+        .rpc_trust()
         .bind_process_identity(RpcProcessIdentity::Coordinator(identity))
         .unwrap();
     let incoming = futures::stream::unfold(listener, |listener| async move {
         let socket = listener.accept().await.map(|(socket, _)| socket);
         Some((socket, listener))
     });
-    let probe = DeadlineProbe(runtime.native_trust().server_admission());
+    let probe = DeadlineProbe(runtime.rpc_trust().server_admission());
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tonic::transport::Server::builder()
         .add_service(probe)

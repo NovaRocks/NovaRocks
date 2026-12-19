@@ -1,5 +1,5 @@
 [package]
-name = "novarocks-native-adapter"
+name = "novarocks-worker-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

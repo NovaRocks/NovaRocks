@@ -146,6 +146,10 @@ async fn original_eager_tls_reconnect(retire_before_bracket: bool) -> Result<Out
     let (send_hello, mut recv_hello) = oneshot::channel();
     let (stop, stopped) = oneshot::channel();
     let mut peer = JoinSet::new();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "This test joins its single TLS peer, including after timeout. See ADR-0218."
+    )]
     peer.spawn(async move {
         let work = async {
             let (first_tcp, _) = listener.accept().await?;

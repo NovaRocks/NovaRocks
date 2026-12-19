@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#[path = "../support/native_preparation.rs"]
-mod native_preparation;
 #[path = "../support/pooled_runtime.rs"]
 mod pooled_runtime;
+#[path = "../support/worker_preparation.rs"]
+mod worker_preparation;
 
 use arrow::{
     array::{Array, FixedSizeBinaryArray, Float64Array},
@@ -49,7 +49,7 @@ const CLOCK: &str = "builtin.scalar/__temporal_statement_syntax/v1";
 const EPOCH: &str = "builtin.scalar/from_unixtime/v1";
 
 #[test]
-fn frozen_statement_time_survives_independent_native_preparations() {
+fn frozen_statement_time_survives_independent_worker_preparations() {
     let _allocator = novarocks_server_application::memory_observation::snapshot();
     let start = StatementStartUtc::try_new(1_704_067_200, 123_456_789).unwrap();
     let zone = TimeZoneKey::parse("America/New_York").unwrap();
@@ -108,7 +108,7 @@ fn frozen_statement_time_survives_independent_native_preparations() {
         novarocks_execution_types::AttemptId::new(1).unwrap(),
     )
     .unwrap();
-    let (bytes, topology) = native_preparation::encode_singleton_stream(candidate, execution);
+    let (bytes, topology) = worker_preparation::encode_singleton_stream(candidate, execution);
     for _ in 0..2 {
         use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
         let manager = Arc::new(LocalMemoryManager::for_worker(64 << 20, 0, 12 << 20).unwrap());
@@ -127,7 +127,7 @@ fn frozen_statement_time_survives_independent_native_preparations() {
             manager.clone(),
             &["now", TEMPORAL_SYNTAX_NAME, "from_unixtime"],
         );
-        let result = native_preparation::observe_preparation(
+        let result = worker_preparation::observe_preparation(
             &binding,
             manager.clone(),
             bytes.clone(),

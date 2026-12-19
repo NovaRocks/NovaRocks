@@ -423,7 +423,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         if notice.facts.receiver_closed.is_none()
             || notice.sender_count == 0
             || stream.source().sender_ordinal() >= notice.sender_count
-            || self.runtime.native_trust().local_process_identity()
+            || self.runtime.rpc_trust().local_process_identity()
                 != Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(
                     stream.source().task().worker_process_id(),
                 ))
@@ -485,7 +485,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                 return;
             }
         };
-        let local = self.runtime.native_trust().local_process_identity();
+        let local = self.runtime.rpc_trust().local_process_identity();
         if local
             != Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(
                 stream.source().task().worker_process_id(),
@@ -641,7 +641,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             )));
             return;
         };
-        let local = self.runtime.native_trust().local_process_identity();
+        let local = self.runtime.rpc_trust().local_process_identity();
         if streams.iter().any(|stream| {
             local
                 != Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(
@@ -1265,7 +1265,7 @@ pub(crate) mod tests {
         let stream = frame.receiver.stream;
         let runtime = crate::worker_test_support::test_worker_data_runtime();
         runtime
-            .native_trust()
+            .rpc_trust()
             .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Worker(
                 stream.source().task().worker_process_id(),
             ))
@@ -1358,7 +1358,7 @@ pub(crate) mod tests {
         let stream = frame.receiver.stream;
         let runtime = crate::worker_test_support::test_worker_data_runtime();
         runtime
-            .native_trust()
+            .rpc_trust()
             .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Worker(
                 stream.source().task().worker_process_id(),
             ))

@@ -126,7 +126,7 @@ struct PaddedControls {
 
 impl Scenario for ApplyReplyCapacityRefusal {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.ingress")
+        ScenarioFeatures::primary("rpc.ingress")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -239,7 +239,7 @@ impl Scenario for ApplyReplyCapacityRefusal {
 
 impl Scenario for OuterPreflightRejection {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.ingress")
+        ScenarioFeatures::primary("rpc.ingress")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -535,7 +535,7 @@ fn verify_real_batches(context: &mut ScenarioContext) -> Result<()> {
 
 impl Scenario for QueryMessageBounds {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.ingress")
+        ScenarioFeatures::primary("rpc.ingress")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -700,7 +700,7 @@ impl Scenario for QueryMessageBounds {
 
 impl Scenario for CurrentGateObservation {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.ingress")
+        ScenarioFeatures::primary("rpc.ingress")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -882,7 +882,7 @@ impl Scenario for CurrentGateObservation {
 
 impl Scenario for BlockingSaturationControl {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.ingress")
+        ScenarioFeatures::primary("rpc.ingress")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -1232,7 +1232,7 @@ impl Scenario for BlockingSaturationControl {
 
 impl Scenario for AsyncSchedulingPressure {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.ingress")
+        ScenarioFeatures::primary("rpc.ingress")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -1368,7 +1368,7 @@ impl Scenario for AsyncSchedulingPressure {
 
 impl Scenario for PartialBodyDeadline {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.ingress")
+        ScenarioFeatures::primary("rpc.ingress")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {

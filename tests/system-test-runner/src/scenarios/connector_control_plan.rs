@@ -323,12 +323,12 @@ impl Owner {
                     &[
                         "novarocks-server",
                         "novarocks-coordinator",
-                        "novarocks-native-adapter",
+                        "novarocks-dev-controls",
                     ][..]
                 } else {
                     &[
                         "novarocks-server",
-                        "novarocks-native-adapter",
+                        "novarocks-worker-server",
                         "novarocks-worker",
                         "novarocks-execution",
                     ][..]

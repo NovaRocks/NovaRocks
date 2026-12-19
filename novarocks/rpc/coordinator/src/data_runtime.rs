@@ -428,7 +428,7 @@ pub struct WorkerCalls {
     #[cfg(novarocks_dev_controls)]
     pub observation_execution: Option<novarocks_execution_types::QueryExecutionId>,
     handle: Handle,
-    native_trust: Arc<RpcTrust>,
+    rpc_trust: Arc<RpcTrust>,
     rpc_transport: RpcClientTransport,
     task_message_limits: novarocks_rpc_codec::TransportMessageLimits,
     transport_admission: RpcTransportAdmission,
@@ -440,14 +440,14 @@ pub struct WorkerCalls {
 impl WorkerCalls {
     pub fn with_admission(
         handle: Handle,
-        native_trust: Arc<RpcTrust>,
+        rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
         task_transport_budget: TransportBudget,
         transport_admission: RpcTransportAdmission,
     ) -> Self {
         Self {
             handle,
-            native_trust,
+            rpc_trust,
             rpc_transport,
             transport_admission,
             task_message_limits: task_transport_budget.message_limits(),
@@ -466,13 +466,13 @@ impl WorkerCalls {
     #[cfg(test)]
     pub(crate) fn new_with_rpc_trust(
         handle: Handle,
-        native_trust: Arc<RpcTrust>,
+        rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
         task_transport_budget: TransportBudget,
     ) -> Result<Self, String> {
         Ok(Self::with_admission(
             handle,
-            native_trust,
+            rpc_trust,
             rpc_transport,
             task_transport_budget,
             RpcTransportAdmission::coordinator(None).map_err(|error| error.to_string())?,
@@ -509,8 +509,8 @@ impl WorkerCalls {
         )
         .expect("the default task transport budget is valid")
     }
-    pub fn native_trust(&self) -> &Arc<RpcTrust> {
-        &self.native_trust
+    pub fn rpc_trust(&self) -> &Arc<RpcTrust> {
+        &self.rpc_trust
     }
 
     pub fn rpc_transport(&self) -> &RpcClientTransport {

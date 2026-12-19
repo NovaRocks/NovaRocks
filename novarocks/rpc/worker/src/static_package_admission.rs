@@ -30,7 +30,7 @@
 //! semantics and every compile refusal stay with the winner's interpreter, so
 //! a carrier without a package passes here and is refused there. Task codec
 //! keeps no plan-codec dependency: the generated model is consulted only by
-//! this RPC adapter module. A plan-tree process composes no gate.
+//! this Worker RPC module.
 
 use std::sync::Arc;
 

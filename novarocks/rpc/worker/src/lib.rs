@@ -108,7 +108,7 @@ impl WorkerRpcTransport {
 #[derive(Clone)]
 pub struct WorkerDataRuntime {
     handle: Handle,
-    native_trust: Arc<RpcTrust>,
+    rpc_trust: Arc<RpcTrust>,
     rpc_transport: WorkerRpcTransport,
     message_limits: TransportMessageLimits,
     channels: rpc_channel_cache::RpcChannelCache,
@@ -119,13 +119,13 @@ pub struct WorkerDataRuntime {
 impl WorkerDataRuntime {
     pub fn new(
         handle: Handle,
-        native_trust: Arc<RpcTrust>,
+        rpc_trust: Arc<RpcTrust>,
         rpc_transport: WorkerRpcTransport,
         message_limits: TransportMessageLimits,
     ) -> Self {
         Self {
             handle,
-            native_trust,
+            rpc_trust,
             rpc_transport,
             message_limits,
             channels: rpc_channel_cache::RpcChannelCache::default(),
@@ -141,7 +141,7 @@ impl WorkerDataRuntime {
     ) -> std::io::Result<Self> {
         Ok(Self {
             handle: self.handle.clone(),
-            native_trust: Arc::clone(&self.native_trust),
+            rpc_trust: Arc::clone(&self.rpc_trust),
             rpc_transport: self.rpc_transport.clone(),
             message_limits: self.message_limits,
             channels: rpc_channel_cache::RpcChannelCache::default(),
@@ -205,8 +205,8 @@ impl WorkerDataRuntime {
     pub fn handle(&self) -> &Handle {
         &self.handle
     }
-    pub fn native_trust(&self) -> &Arc<RpcTrust> {
-        &self.native_trust
+    pub fn rpc_trust(&self) -> &Arc<RpcTrust> {
+        &self.rpc_trust
     }
     pub fn rpc_transport(&self) -> &WorkerRpcTransport {
         &self.rpc_transport
