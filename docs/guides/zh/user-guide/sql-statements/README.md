@@ -19,6 +19,8 @@ under the License.
 
 # SQL 语句索引
 
+[SELECT 和子句](select.md#语法与适用范围) · [TABLE 整表查询](table.md) · [VALUES 构造数据](values.md) · [JOIN 选型](join.md#选择连接形式) · [集合运算](query-forms.md#集合运算的规则)
+
 [用户手册](../README.md) · [表达式和类型](../sql-language/README.md) · [迁移限制](../migration/README.md)
 
 只有本地实例时，可以直接运行 [SELECT 查询](select.md)和 [JOIN 与匹配行数](join.md)中的例子。它们用 `VALUES` 提供数据，无需配置 Catalog。

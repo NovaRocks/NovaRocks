@@ -126,3 +126,24 @@ WHERE EXISTS (
 结果回到 3 笔、合计 600。如果要按渠道分摊销售额，还需要每笔订单实际所属的渠道或明确的分摊规则。仅凭地区无法确定订单来自哪个渠道。
 
 试着把两种问题放进同一张报表，见[核对月度销售达成率](monthly-sales.md)。
+
+## 选择连接形式
+
+| 写法 | 保留哪些行 | 查错要点 |
+|---|---|---|
+| `CROSS JOIN` | 每一对输入组合 | 两侧各 n、m 行会产生 n × m 行，任一侧为空就没有结果 |
+| `[INNER] JOIN … ON 条件` | 满足条件的每一对行 | 一行可以匹配多行。用等号时 NULL 不互相匹配 |
+| `LEFT [OUTER] JOIN`、`RIGHT [OUTER] JOIN` | 匹配行及指定一侧未命中的行 | 另一侧用 NULL 补齐。外层 WHERE 可能再次剔除补行 |
+| `FULL [OUTER] JOIN` | 额外保留两侧未命中行 | 投影两边的键能看出哪边缺失 |
+| `JOIN … USING (k)` | 用两侧的同名键匹配 | SELECT * 中该键只输出一次。NATURAL JOIN 目前被拒绝 |
+
+```sql
+SELECT a.k,b.k FROM (VALUES 1,2) a(k) FULL OUTER JOIN (VALUES 2,3) b(k)
+ON a.k=b.k ORDER BY 1 NULLS LAST;
+SELECT * FROM (VALUES 1,2) t(x) LEFT JOIN (VALUES 2,3) u(x) USING (x) ORDER BY 1;
+SELECT * FROM (VALUES 1) t(x) CROSS JOIN UNNEST(ARRAY[x,2]) AS u(k) ORDER BY k;
+```
+
+依次得到 (1,NULL)、(2,2)、(NULL,3)，单列 1、2，以及 (1,1)、(1,2)。[UNNEST](../functions/collections.md#按位置展开和保留空订单) 需要左侧输入，单独 `FROM UNNEST(ARRAY[1,2])` 返回 `NOT_SUPPORTED`。
+
+不要把这种展开推广到任意相关 LATERAL 子查询。`CROSS JOIN LATERAL (SELECT 3 AS y)` 可以接在 `(VALUES 1,2) t(x)` 后面，在同一位置改成 `SELECT t.x AS y` 会出现 `COLUMN_NOT_FOUND`。只给每行增加一个计算值时直接写在投影中。
