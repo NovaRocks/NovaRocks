@@ -2340,7 +2340,7 @@ mod session_rendezvous_tests {
             fixture.execution,
         )
         .unwrap()
-        .write_private(&crate::test_controls::fault_binding_path(
+        .write_private(&novarocks_dev_controls::rpc_binding::fault_binding_path(
             fixture.directory.path(),
             kind,
             0,

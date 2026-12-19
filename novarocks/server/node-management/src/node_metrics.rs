@@ -18,10 +18,8 @@
 //! Metric schemas and value projections shared by the coordinator and worker.
 
 mod control_runtime;
-mod rpc_transport;
 
 pub use control_runtime::ControlRuntimeMetrics;
-pub use rpc_transport::RpcTransportMetrics;
 
 use novarocks_cluster_types::ClusterRole;
 use novarocks_memory::observe::{AllocatorSample, PhysicalMemoryReading};
@@ -42,7 +40,7 @@ pub fn register_node_info(registry: &Registry, role: ClusterRole) -> Result<(), 
     Ok(())
 }
 
-pub(crate) fn register_gauge(
+pub fn register_gauge(
     registry: &Registry,
     name: &str,
     help: &str,
@@ -102,11 +100,7 @@ impl ProcessMemoryMetrics {
 
     /// Worker scrapes sample the OS independently. Never substitute allocator
     /// readings from the scrape for a missing supervisor sample or statistic.
-    pub(crate) fn publish_worker(
-        &self,
-        reading: PhysicalMemoryReading,
-        sample: Option<&AllocatorSample>,
-    ) {
+    pub fn publish_worker(&self, reading: PhysicalMemoryReading, sample: Option<&AllocatorSample>) {
         self.publish_sources(
             reading,
             [

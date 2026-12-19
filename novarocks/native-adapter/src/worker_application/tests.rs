@@ -30,11 +30,11 @@ use crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelopeIngress;
 use novarocks_cluster_types::NodeVersion;
 use novarocks_cluster_types::{AdvertiseEndpoint, RpcEndpoint};
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
-use novarocks_native_adapter::generated::worker_service_client::WorkerServiceClient;
 use novarocks_native_adapter::worker_test_support::test_backend_rpc_trust;
 use novarocks_native_adapter::{WorkerDataRuntime, WorkerRpcTransport};
 use novarocks_proto::novarocks as protocol;
 use novarocks_proto::novarocks::{HeartbeatRequest, HeartbeatResponse};
+use novarocks_rpc_transport::generated::worker_service_client::WorkerServiceClient;
 use novarocks_worker::{CatalogManagerConfig, WorkerResultRetainedLimits};
 
 static LIVE_HOST_TEST: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
@@ -171,7 +171,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         bind_host: "127.0.0.1".to_string(),
         grpc_port,
         control_grpc_port,
-        primary_http: crate::management_http::listeners::test_http(unused_port()),
+        primary_http: novarocks_node_management::management_http::test_http(unused_port()),
         metrics_access: novarocks_http_access::HttpAccess::primary(
             novarocks_http_access::HttpRole::Worker,
             novarocks_http_access::ForwardedPolicy::Reject,
@@ -227,13 +227,14 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
 #[test]
 fn installing_transport_admission_creates_a_new_channel_cache_generation() {
     let original = test_data_runtime();
-    let admission = crate::rpc_transport_admission::RpcTransportAdmission::new().unwrap();
+    let admission =
+        novarocks_rpc_transport::rpc_transport_admission::RpcTransportAdmission::new().unwrap();
     let admitted = original.with_transport_admission(admission).unwrap();
     assert!(original.transport_admission().is_none());
     assert!(admitted.transport_admission().is_some());
     assert!(!original.channels().same_cache(admitted.channels()));
     let endpoint = RpcEndpoint::from_host_port("127.0.0.1", unused_port()).unwrap();
-    let key = crate::rpc_channel_identity::InlineRpcChannelIdentity::from_parts(
+    let key = novarocks_rpc_transport::rpc_channel_identity::InlineRpcChannelIdentity::from_parts(
         Some(novarocks_cluster_types::testkit::worker_process_id()),
         &endpoint,
         novarocks_rpc_codec::rpc::RpcMethod::DeliverExchangeUnit,
@@ -242,7 +243,7 @@ fn installing_transport_admission_creates_a_new_channel_cache_generation() {
     admitted.block_on(async {
         assert!(matches!(
             admitted.channels().acquire(key).await,
-            Ok(crate::rpc_channel_cache::Election::Leader(_))
+            Ok(novarocks_rpc_transport::rpc_channel_cache::Election::Leader(_))
         ));
     });
 }
@@ -617,7 +618,7 @@ fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
         config.catalog_deployment = Some(super::BackendCatalogDeployment::Static(vec![]));
         let expected_node_version = config.node_version.clone();
         let metrics_port = config.primary_http.http_port.unwrap();
-        let (request, stop) = crate::role_stop::role_stop_channel();
+        let (request, stop) = novarocks_node_management::role_stop::role_stop_channel();
         let host = WorkerApplicationHost::prepare(config, test_data_runtime(), Some(stop.clone()))
             .expect("all local components installed");
         let worker = host.worker_node.task_control();

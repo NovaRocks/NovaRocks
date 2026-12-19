@@ -36,10 +36,10 @@ use tonic::codegen::Body as HttpBody;
 use tonic::{Code, Status};
 use tower::{Service, ServiceExt};
 
-use crate::rpc_lane::RpcLaneStreamBody;
 use crate::rpc_server::RpcIngressConfig;
-use crate::rpc_transport_admission::RpcTransportAdmission;
 use crate::worker_metrics;
+use novarocks_rpc_transport::rpc_lane::RpcLaneStreamBody;
+use novarocks_rpc_transport::rpc_transport_admission::RpcTransportAdmission;
 
 const LOCAL_ENTRY_CAP: Duration = Duration::from_secs(300);
 const GRPC_FRAME_HEADER_BYTES: usize = 5;
@@ -908,7 +908,7 @@ mod tests {
     #[tokio::test]
     async fn exchange_subscription_releases_execution_at_establishment_and_stream_on_final_frame_drop()
      {
-        use crate::rpc_lane::{RpcLane, RpcTransportObserver, StreamDirection};
+        use novarocks_rpc_transport::rpc_lane::{RpcLane, RpcTransportObserver, StreamDirection};
         use std::sync::atomic::AtomicI64;
 
         #[derive(Default)]
@@ -1343,3 +1343,6 @@ mod tests {
 #[cfg(test)]
 #[path = "rpc_endpoint_domain_tests.rs"]
 mod endpoint_domain_tests;
+
+#[cfg(test)]
+mod streams;

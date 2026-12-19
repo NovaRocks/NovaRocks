@@ -72,7 +72,7 @@ use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 #[cfg(test)]
 use novarocks_execution::exec::chunk::Chunk;
-use novarocks_native_adapter::root_write_commit_codec::WriteCommitRecordView;
+use novarocks_rpc_codec::root_write_commit_codec::WriteCommitRecordView;
 
 /// Source-preserving rejection from the original write decoder.
 #[derive(Debug)]

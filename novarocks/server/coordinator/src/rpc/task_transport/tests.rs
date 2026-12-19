@@ -55,7 +55,7 @@ use novarocks_rpc_codec::operation::{
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
-use novarocks_native_adapter::generated::worker_service_server::{
+use novarocks_rpc_transport::generated::worker_service_server::{
     WorkerService, WorkerServiceServer,
 };
 
@@ -1283,7 +1283,7 @@ impl WorkerService for TaskWirePeer {
             }
             SubscribeAnswer::ForeignProcess(actual) => {
                 return Err(
-                    novarocks_native_adapter::task_protocol::status_subscription_foreign_process(
+                    novarocks_rpc_transport::subscription::status_subscription_foreign_process(
                         actual,
                     ),
                 );
@@ -2209,7 +2209,7 @@ impl Loopback {
             panic!("expected ordinary update")
         };
         let encoding =
-            novarocks_native_adapter::rpc_codec::UnaryEncodingPlan::for_original_operation(
+            novarocks_rpc_transport::rpc_codec::UnaryEncodingPlan::for_original_operation(
                 prost::Message::encoded_len(&request),
             )
             .unwrap();
@@ -2225,7 +2225,7 @@ impl Loopback {
         let response = grpc.unary(
             tonic::Request::new(request),
             tonic::codegen::http::uri::PathAndQuery::from_static(method.contract().path),
-            novarocks_native_adapter::rpc_codec::RpcProstCodec::with_original_operation_plans(
+            novarocks_rpc_transport::rpc_codec::RpcProstCodec::with_original_operation_plans(
                 plan, encoding,
             ),
         );
@@ -2644,9 +2644,9 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
     use novarocks_execution_types::{
         CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
     };
-    use novarocks_native_adapter::generated::worker_service_client::WorkerServiceClient;
     use novarocks_query::api::HeartbeatOutcome;
     use novarocks_rpc_codec::membership::WorkerProcessDescriptor as WireDescriptor;
+    use novarocks_rpc_transport::generated::worker_service_client::WorkerServiceClient;
 
     let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut loopback = Loopback::start().await;

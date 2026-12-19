@@ -3307,6 +3307,7 @@ dependencies = [
  "novarocks-memory",
  "novarocks-mv",
  "novarocks-native-adapter",
+ "novarocks-node-management",
  "novarocks-numeric-functions",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
@@ -3318,6 +3319,7 @@ dependencies = [
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-rpc-codec",
+ "novarocks-rpc-transport",
  "novarocks-rpc-trust",
  "novarocks-scalar-types",
  "novarocks-secret",
@@ -3864,6 +3866,7 @@ dependencies = [
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-memory-failure",
+ "novarocks-node-management",
  "novarocks-numeric-functions",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
@@ -3873,6 +3876,7 @@ dependencies = [
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-rpc-codec",
+ "novarocks-rpc-transport",
  "novarocks-rpc-trust",
  "novarocks-scalar-types",
  "novarocks-secret",
@@ -3888,7 +3892,6 @@ dependencies = [
  "once_cell",
  "prometheus",
  "prost 0.13.5",
- "protoc-bin-vendored",
  "rcgen",
  "reqwest",
  "rustls",
@@ -3900,10 +3903,39 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "tonic",
- "tonic-build",
  "tower 0.5.2",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "novarocks-node-management"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "futures",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "novarocks-cluster-types",
+ "novarocks-control-runtime",
+ "novarocks-control-runtime-core",
+ "novarocks-dev-controls",
+ "novarocks-http-access",
+ "novarocks-http-security",
+ "novarocks-memory",
+ "novarocks-observation-markers",
+ "novarocks-transport-io",
+ "prometheus",
+ "rcgen",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tower 0.5.2",
+ "tracing",
 ]
 
 [[package]]
@@ -4094,6 +4126,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-rpc-transport"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "h2",
+ "hyper",
+ "hyper-util",
+ "novarocks-cluster-types",
+ "novarocks-proto",
+ "novarocks-rpc-codec",
+ "novarocks-rpc-trust",
+ "novarocks-transport-io",
+ "prometheus",
+ "prost 0.13.5",
+ "protoc-bin-vendored",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tonic",
+ "tonic-build",
+ "tower 0.5.2",
+]
+
+[[package]]
 name = "novarocks-rpc-trust"
 version = "0.1.0"
 dependencies = [
@@ -4186,6 +4243,7 @@ dependencies = [
  "novarocks-memory",
  "novarocks-mv",
  "novarocks-native-adapter",
+ "novarocks-node-management",
  "novarocks-observation-markers",
  "novarocks-paimon",
  "novarocks-physical-plan",
@@ -4193,6 +4251,7 @@ dependencies = [
  "novarocks-proto",
  "novarocks-query",
  "novarocks-result-types",
+ "novarocks-rpc-transport",
  "novarocks-rpc-trust",
  "novarocks-scalar-types",
  "novarocks-secret",

@@ -27,7 +27,7 @@ const MAX_HOST_BYTES: usize = 253;
 
 /// Method routing stays exact in the manifest; the three unit methods share
 /// one physical Exchange connection owner instead of multiplying peer quotas.
-pub(crate) const fn connection_owner_method(method: RpcMethod) -> RpcMethod {
+pub const fn connection_owner_method(method: RpcMethod) -> RpcMethod {
     match method {
         RpcMethod::RegisterExchangeDemand | RpcMethod::SubscribeExchangeGrants => {
             RpcMethod::DeliverExchangeUnit
@@ -47,7 +47,7 @@ pub(crate) enum InlineRpcReferenceHostKind {
 /// Its enclosing original owner must prepay this actual Rust layout. This value
 /// owns no allocation, transport capability, membership fact or generation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub(crate) struct InlineRpcChannelIdentity {
+pub struct InlineRpcChannelIdentity {
     peer: Option<WorkerProcessId>,
     host: [u8; MAX_HOST_BYTES],
     host_len: u8,
@@ -58,7 +58,7 @@ pub(crate) struct InlineRpcChannelIdentity {
 
 impl InlineRpcChannelIdentity {
     /// Borrow and copy only validated canonical bytes; no endpoint clone occurs.
-    pub(crate) fn from_parts(
+    pub fn from_parts(
         peer: Option<WorkerProcessId>,
         endpoint: &RpcEndpoint,
         method: RpcMethod,

@@ -22,14 +22,14 @@ use novarocks_rpc_trust::RpcProcessIdentity;
 /// A validated signed peer and one incoming manifest lane, shared by all of
 /// that lane's methods. The endpoint domain is part of exact identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RpcIncomingKey {
+pub struct RpcIncomingKey {
     peer: RpcProcessIdentity,
     endpoint: RpcEndpointDomain,
     traffic: RpcTrafficClass,
 }
 
 impl RpcIncomingKey {
-    pub(crate) fn new(
+    pub fn new(
         peer: RpcProcessIdentity,
         endpoint: RpcEndpointDomain,
         traffic: RpcTrafficClass,

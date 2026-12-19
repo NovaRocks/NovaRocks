@@ -150,7 +150,7 @@ impl Drop for PrimaryHttpServers {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn test_authentication() -> PreparedAuthentication {
     use novarocks_http_security::config::*;
     PreparedAuthentication::prepare(AuthenticationConfig {
@@ -166,8 +166,8 @@ pub(crate) fn test_authentication() -> PreparedAuthentication {
     .unwrap()
 }
 
-#[cfg(test)]
-pub(crate) fn test_http(port: u16) -> PrimaryHttpConfig {
+#[cfg(any(test, novarocks_dev_controls))]
+pub fn test_http(port: u16) -> PrimaryHttpConfig {
     PrimaryHttpConfig {
         http_port: Some(port),
         https_port: None,

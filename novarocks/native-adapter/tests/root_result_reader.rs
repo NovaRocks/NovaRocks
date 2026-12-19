@@ -1073,13 +1073,14 @@ fn root_refusal_fact(code: u16) -> FailureFact {
 #[cfg(all(novarocks_dev_controls, unix))]
 mod root_observation_tests {
     use super::*;
+    use novarocks_dev_controls::observation_binding::DOMAIN;
     use novarocks_dev_controls::{
         liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession},
         scope::ProcessBinding,
         session::{DomainGrant, SessionDeclaration, SessionRole},
     };
     use novarocks_execution::runtime::exchange::TestEventObserver;
-    use novarocks_native_adapter::test_observation_controls::{DOMAIN, WorkerObservationControls};
+    use novarocks_native_adapter::test_observation_controls::WorkerObservationControls;
     use serde_json::json;
 
     struct Session {
@@ -2897,13 +2898,14 @@ async fn unary_unknown_root_refusal_carries_original_domain_fact_without_ack() {
 #[cfg(all(novarocks_dev_controls, unix))]
 mod end_observation {
     use super::*;
+    use novarocks_dev_controls::observation_binding::DOMAIN;
     use novarocks_dev_controls::{
         liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession},
         scope::ProcessBinding,
         session::{DomainGrant, SessionDeclaration, SessionRole},
         target_binding::StatementExecutionBinding,
     };
-    use novarocks_native_adapter::test_observation_controls::{DOMAIN, WorkerObservationControls};
+    use novarocks_native_adapter::test_observation_controls::WorkerObservationControls;
     use serde_json::json;
 
     struct ObservationSession {
@@ -2954,7 +2956,7 @@ mod end_observation {
             )
             .unwrap()
             .write_private(
-                &novarocks_native_adapter::test_observation_controls::attempt_binding_path(
+                &novarocks_dev_controls::observation_binding::attempt_binding_path(
                     root,
                     "task-protocol",
                     0,

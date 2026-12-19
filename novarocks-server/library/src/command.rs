@@ -27,7 +27,7 @@ use crate::{
 };
 use novarocks_cluster_types::NodeVersion;
 use novarocks_memory::LocalMemoryManager;
-use novarocks_native_adapter::role_stop::{RoleStop, role_stop_channel};
+use novarocks_node_management::role_stop::{RoleStop, role_stop_channel};
 
 fn usage() {
     eprintln!("Usage: launcher <run|start|stop|restart|kill|status> [options]");
@@ -148,6 +148,7 @@ async fn run_coordinator(
     connector_manifest: Arc<ConnectorManifest>,
     runtime: &tokio::runtime::Handle,
     shutdown: RoleStop,
+    events: &crate::supervisor::RoleEvents,
 ) -> anyhow::Result<()> {
     let started_at = Instant::now();
     let filesystem =
@@ -169,7 +170,7 @@ async fn run_coordinator(
     // Keep the original Host outside the role future that borrows it.
     let mut coordinator_owner =
         { crate::roles::coordinator::CoordinatorRoleOwner::prepare(coordinator, runtime.clone())? };
-    crate::roles::coordinator::run_until_shutdown(&mut coordinator_owner, &shutdown)
+    crate::roles::coordinator::run_until_shutdown(&mut coordinator_owner, &shutdown, events)
         .await
         .map_err(|error| anyhow::anyhow!("role=coordinator: {error}"))
 }
@@ -185,6 +186,7 @@ async fn run_backend(
     connector_manifest: Arc<ConnectorManifest>,
     runtime: &tokio::runtime::Handle,
     shutdown: RoleStop,
+    events: &crate::supervisor::RoleEvents,
 ) -> anyhow::Result<()> {
     let started_at = Instant::now();
     let worker = composition::compose_worker_resources(
@@ -228,11 +230,16 @@ async fn run_backend(
         backend.rpc_ingress.message_limits(),
     )
     .with_transport_memory_observation(backend.local_memory.create_service_observation());
+    let mut shutdown = crate::roles::worker::WorkerShutdown {
+        signal: shutdown,
+        activity: None,
+    };
     let primary = crate::roles::worker::run_until_shutdown(
         backend,
         data_runtime,
         scan_io.services(),
-        &shutdown,
+        &mut shutdown,
+        events,
     )
     .await
     .map_err(|error| anyhow::anyhow!("role=worker: {error}"));
@@ -243,9 +250,11 @@ async fn run_backend(
 async fn finish_backend(
     primary: anyhow::Result<()>,
     scan_io: ScanIoRuntime,
-    shutdown: &RoleStop,
+    shutdown: &crate::roles::worker::WorkerShutdown,
 ) -> anyhow::Result<()> {
-    let drain = scan_io.shutdown_at(Some(shutdown)).await;
+    let drain = scan_io
+        .shutdown_at(Some((&shutdown.signal, shutdown.activity.as_ref())))
+        .await;
     match (primary, drain) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) => Err(error),
@@ -328,8 +337,11 @@ async fn run_all_in_one(
     )
     .with_transport_memory_observation(backend.local_memory.create_service_observation());
     let backend_scan_io = scan_io.services();
-    let (backend_stop_tx, mut backend_stop) = role_stop_channel();
-    events.observe(&mut backend_stop);
+    let (backend_stop_tx, signal) = role_stop_channel();
+    let mut backend_stop = crate::roles::worker::WorkerShutdown {
+        signal,
+        activity: None,
+    };
     let mut coordinator_owner = match crate::roles::coordinator::CoordinatorRoleOwner::prepare(
         coordinator,
         runtime.clone(),
@@ -346,6 +358,7 @@ async fn run_all_in_one(
         let result = crate::roles::coordinator::run_until_shutdown(
             &mut coordinator_owner,
             &coordinator_stop,
+            &events,
         )
         .await;
         events.coordinator_finished(result.is_err());
@@ -357,7 +370,8 @@ async fn run_all_in_one(
             backend,
             backend_runtime,
             backend_scan_io,
-            &backend_stop,
+            &mut backend_stop,
+            &backend_events,
         )
         .await
         .map_err(|error| anyhow::anyhow!("{error}"));
@@ -402,7 +416,7 @@ fn run(
         build_identity = build.build_identity,
         "Resolved node version"
     );
-    let mut termination = {
+    let termination = {
         let _entered = runtime.enter();
         crate::supervisor::ProcessTermination::start(runtime.handle(), termination_signal()?)
     };
@@ -410,7 +424,7 @@ fn run(
     let build = *build;
     let handle = runtime.handle().clone();
     let (process, events) = crate::supervisor::ProcessOwner::new(runtime);
-    termination.observe_final(&events);
+
     process.supervise(events.clone(), async move {
         let result = match resolved {
             launch::ResolvedServerLaunch::Fe(role) => {
@@ -422,6 +436,7 @@ fn run(
                     connector_manifest,
                     &handle,
                     termination.stop(),
+                    &events,
                 )
                 .await
             }
@@ -435,6 +450,7 @@ fn run(
                     connector_manifest,
                     &handle,
                     termination.stop(),
+                    &events,
                 )
                 .await
             }

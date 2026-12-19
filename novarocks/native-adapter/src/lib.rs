@@ -49,12 +49,7 @@ pub mod descriptor_snapshot;
 pub mod exchange_data_plane;
 mod exchange_grant_subscription;
 pub mod exchange_transmitter;
-pub mod management_http;
-pub mod metrics_encoding;
-pub mod node_metrics;
-pub mod role_stop;
-#[cfg(novarocks_dev_controls)]
-pub mod role_test_control;
+
 mod root_producer_pool;
 pub mod root_record_assembly;
 pub mod root_result_reader;
@@ -62,12 +57,8 @@ pub mod root_result_session;
 pub mod root_result_unary;
 pub mod root_statistics_codec;
 pub mod root_write_commit_codec;
-mod rpc_channel_cache;
-mod rpc_channel_identity;
 pub mod rpc_client;
 pub mod rpc_fd_capacity;
-mod rpc_incoming_key_capacity;
-pub mod rpc_lane;
 pub mod task_instance;
 pub mod task_result_writer;
 pub mod task_submission;
@@ -83,13 +74,11 @@ pub mod worker_task_execution;
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod worker_test_support;
 pub use rpc_client::RpcClient;
-pub mod rpc_codec;
 pub mod rpc_ingress;
 pub mod rpc_query_context;
 #[cfg(test)]
 mod rpc_query_context_tests;
 pub mod rpc_server;
-pub mod rpc_transport_admission;
 pub(crate) mod type_construction;
 pub(crate) mod type_decode;
 pub use rpc_server::RpcListener;
@@ -118,10 +107,7 @@ pub mod worker_node_ingress;
 mod worker_node_observation;
 mod worker_node_projection;
 
-pub mod generated {
-    include!(concat!(env!("OUT_DIR"), "/novarocks.rs"));
-}
-
+use novarocks_rpc_transport::{rpc_channel_cache, rpc_transport_admission};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -333,14 +319,6 @@ mod tests {
             CoordinatorTaskTransportBudget::try_new(limits).expect("valid transport limits");
         assert_eq!(budget.message_limits(), limits);
         assert_eq!(budget.into_codec().message_limits(), limits);
-    }
-
-    #[test]
-    fn generated_rpc_stubs_reference_the_canonical_protocol_dtos() {
-        let generated = include_str!(concat!(env!("OUT_DIR"), "/novarocks.rs"));
-        assert!(generated.contains("worker_service_client"));
-        assert!(generated.contains("worker_service_server"));
-        assert!(generated.contains("::novarocks_proto::novarocks::HeartbeatRequest"));
     }
 }
 

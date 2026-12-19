@@ -34,12 +34,12 @@ use novarocks_attempt::{
 };
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::actor::Actor;
-use novarocks_native_adapter::task_protocol::status_subscription_refusing_process;
 use novarocks_proto::novarocks::TaskStatusStreamEvent;
 use novarocks_rpc_codec::operation::{
     RevisionStatusSubscription, encode_revision_status_subscription,
 };
 use novarocks_rpc_codec::rpc::RpcMethod;
+use novarocks_rpc_transport::subscription::status_subscription_refusing_process;
 use std::{alloc::Layout, future::Future, sync::Arc};
 
 /// The original failure object and the phase that observed it.
@@ -271,8 +271,8 @@ mod tests {
     use crate::task_execution::host::subscriptions::SubscriptionFailureRecord;
     use novarocks_coordination_types::AttemptActionId;
     use novarocks_execution_types::{AttemptId, NodeExecutionRef, QueryExecutionId, QueryId};
-    use novarocks_native_adapter::rpc_lane::coordinator_lane_connections;
     use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
+    use novarocks_rpc_transport::rpc_lane::coordinator_lane_connections;
     use std::num::NonZeroU64;
 
     #[tokio::test]

@@ -125,10 +125,9 @@ pub(crate) struct CoordinatorBackendLogicalExecutionRuntime {
     #[cfg(novarocks_dev_controls)]
     split_open_control: Option<Arc<crate::test_session::split_open::SplitOpenControl>>,
     #[cfg(novarocks_dev_controls)]
-    test_controls: Option<Arc<novarocks_native_adapter::test_controls::RpcTestControls>>,
+    test_controls: Option<Arc<novarocks_dev_controls::rpc_binding::RpcBindings>>,
     #[cfg(novarocks_dev_controls)]
-    observations:
-        Option<Arc<novarocks_native_adapter::test_observation_controls::WorkerObservationControls>>,
+    observations: Option<Arc<novarocks_dev_controls::observation_binding::ObservationBindings>>,
     topology: WorkerTopologyService,
     process_observation: WorkerProcessObservationService,
     data_runtime: CoordinatorDataRuntime,
@@ -210,10 +209,8 @@ impl CoordinatorBackendLogicalExecutionRuntime {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn with_test_controls(
         mut self,
-        controls: Arc<novarocks_native_adapter::test_controls::RpcTestControls>,
-        observations: Option<
-            Arc<novarocks_native_adapter::test_observation_controls::WorkerObservationControls>,
-        >,
+        controls: Arc<novarocks_dev_controls::rpc_binding::RpcBindings>,
+        observations: Option<Arc<novarocks_dev_controls::observation_binding::ObservationBindings>>,
         statement_observation: Option<
             std::sync::Weak<crate::preparation_diagnostics::StatementObservationOwner>,
         >,
@@ -2095,7 +2092,7 @@ trait RetainedAttemptInputs: std::fmt::Debug + Send + 'static {
     #[cfg(novarocks_dev_controls)]
     fn publish_fault_task_selection(
         manifest: &Self::Manifest,
-        controls: &novarocks_native_adapter::test_controls::RpcTestControls,
+        controls: &novarocks_dev_controls::rpc_binding::RpcBindings,
         nomination: &novarocks_dev_controls::target_binding::StatementWorkNomination,
     ) -> Result<(), AttemptActivationFailure>;
 
@@ -2111,7 +2108,7 @@ impl RetainedAttemptInputs for SnapshotBoundDormantAttemptInputs {
     #[cfg(novarocks_dev_controls)]
     fn publish_fault_task_selection(
         inputs: &Self::Manifest,
-        controls: &novarocks_native_adapter::test_controls::RpcTestControls,
+        controls: &novarocks_dev_controls::rpc_binding::RpcBindings,
         nomination: &novarocks_dev_controls::target_binding::StatementWorkNomination,
     ) -> Result<(), AttemptActivationFailure> {
         let publish = || -> Result<(), String> {
@@ -2182,7 +2179,7 @@ where
 {
     #[cfg(novarocks_dev_controls)]
     test_placement: Option<(
-        Arc<novarocks_native_adapter::test_controls::RpcTestControls>,
+        Arc<novarocks_dev_controls::rpc_binding::RpcBindings>,
         novarocks_dev_controls::target_binding::StatementWorkNomination,
     )>,
     dormant_inputs: Option<I>,
@@ -2370,10 +2367,9 @@ struct CoordinatorAttemptPreparationState<F: CoordinatorDormantAttemptFactory> {
     #[cfg(novarocks_dev_controls)]
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
-    controls: Option<Arc<novarocks_native_adapter::test_controls::RpcTestControls>>,
+    controls: Option<Arc<novarocks_dev_controls::rpc_binding::RpcBindings>>,
     #[cfg(novarocks_dev_controls)]
-    observations:
-        Option<Arc<novarocks_native_adapter::test_observation_controls::WorkerObservationControls>>,
+    observations: Option<Arc<novarocks_dev_controls::observation_binding::ObservationBindings>>,
 }
 
 impl<F> std::fmt::Debug for CoordinatorAttemptPreparationPort<F>
@@ -2399,10 +2395,10 @@ where
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
         #[cfg(novarocks_dev_controls)] controls: Option<
-            Arc<novarocks_native_adapter::test_controls::RpcTestControls>,
+            Arc<novarocks_dev_controls::rpc_binding::RpcBindings>,
         >,
         #[cfg(novarocks_dev_controls)] observations: Option<
-            Arc<novarocks_native_adapter::test_observation_controls::WorkerObservationControls>,
+            Arc<novarocks_dev_controls::observation_binding::ObservationBindings>,
         >,
     ) -> Self {
         Self {
@@ -2616,7 +2612,7 @@ mod tests {
         #[cfg(novarocks_dev_controls)]
         fn publish_fault_task_selection(
             _: &Self::Manifest,
-            _: &novarocks_native_adapter::test_controls::RpcTestControls,
+            _: &novarocks_dev_controls::rpc_binding::RpcBindings,
             _: &novarocks_dev_controls::target_binding::StatementWorkNomination,
         ) -> Result<(), AttemptActivationFailure> {
             panic!("eligibility-only fixture cannot publish writer Task selection")

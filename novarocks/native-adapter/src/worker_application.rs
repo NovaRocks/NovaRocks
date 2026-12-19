@@ -32,10 +32,7 @@ use novarocks_worker::{
 
 // backend application composition and lifecycle owner.
 
-use crate::management_http::{ManagementWork, MetricsHttpServer};
-use crate::role_stop::RoleStop;
 use crate::root_result_session::{RootProducerLimits, RootProducerPool};
-use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
 use crate::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
 use crate::runtime_filter_participant::WorkerRuntimeFilterParticipantFactory;
 use crate::static_package_admission::StaticPackageAdmission;
@@ -70,6 +67,9 @@ use novarocks_execution_types::task_execution::operation::{
 #[cfg(test)]
 use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_http_access::{NodeInfo, NodeInfoLifecycle};
+use novarocks_node_management::management_http::{ManagementWork, MetricsHttpServer};
+use novarocks_node_management::role_stop::RoleStop;
+use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
 #[cfg(test)]
 use novarocks_worker::FinalNodeExecutionEvidence;
 #[cfg(test)]
@@ -90,7 +90,7 @@ pub struct WorkerServerConfig {
     pub bind_host: String,
     pub grpc_port: u16,
     pub control_grpc_port: u16,
-    pub primary_http: crate::management_http::PrimaryHttpConfig,
+    pub primary_http: novarocks_node_management::management_http::PrimaryHttpConfig,
     pub metrics_access: novarocks_http_access::HttpAccess,
     pub installation_id: novarocks_cluster_types::InstallationNodeId,
     pub environment: String,
@@ -256,7 +256,7 @@ pub struct WorkerApplicationHost {
     root_producer_pool: Arc<RootProducerPool>,
     task_completion_supervisor: Arc<novarocks_worker::TaskCompletionSupervisor>,
     worker_node: WorkerNodeRuntime,
-    metrics_http_server: crate::management_http::PrimaryHttpServers,
+    metrics_http_server: novarocks_node_management::management_http::PrimaryHttpServers,
     process_descriptor: WorkerProcessDescriptor,
     announce_task: WorkerAnnounceSupervisor,
 }
@@ -855,11 +855,9 @@ impl WorkerApplicationHost {
     #[cfg(novarocks_dev_controls)]
     pub async fn hold_listener_join(&mut self) -> Result<(), WorkerApplicationError> {
         let point = novarocks_dev_controls::ROLE_LISTENER_JOIN;
-        if self
-            .test_session
-            .as_ref()
-            .is_some_and(|s| crate::role_test_control::has_point(s.scope(), point))
-        {
+        if self.test_session.as_ref().is_some_and(|s| {
+            novarocks_node_management::role_test_control::has_point(s.scope(), point)
+        }) {
             self.grpc_server.begin_stop();
             self.control_grpc_server.begin_stop();
             self.hold_role_test_point(point).await?;
@@ -870,7 +868,7 @@ impl WorkerApplicationHost {
     #[cfg(novarocks_dev_controls)]
     pub async fn release_shared_panic(&self) -> Result<(), WorkerApplicationError> {
         if let Some(session) = &self.test_session
-            && crate::role_test_control::release_shared_panic(session.scope())
+            && novarocks_node_management::role_test_control::release_shared_panic(session.scope())
                 .await
                 .map_err(|error| {
                     WorkerApplicationError::new(WorkerApplicationErrorKind::Supervision, error)
@@ -887,7 +885,7 @@ impl WorkerApplicationHost {
         point: &'static str,
     ) -> Result<(), WorkerApplicationError> {
         if let Some(session) = &self.test_session {
-            crate::role_test_control::hold(session.scope(), point)
+            novarocks_node_management::role_test_control::hold(session.scope(), point)
                 .await
                 .map_err(|error| {
                     WorkerApplicationError::new(WorkerApplicationErrorKind::Supervision, error)
@@ -1296,7 +1294,7 @@ impl WorkerApplicationHost {
                 }
             });
             metrics_http_server = Some(
-                crate::management_http::PrimaryHttpServers::start(&primary_http, || {
+                novarocks_node_management::management_http::PrimaryHttpServers::start(&primary_http, || {
                     let work = ManagementWork::default();
                     let work = match role_stop.clone() {
                         Some(stop) => {
@@ -1315,7 +1313,7 @@ impl WorkerApplicationHost {
                         work.clone(),
                     );
                     #[cfg(novarocks_dev_controls)]
-                    let router = crate::management_http::ManagementResponseObservation::install(
+                    let router = novarocks_node_management::management_http::ManagementResponseObservation::install(
                         test_session
                             .as_ref()
                             .and_then(|session| session.management_response.clone()),
@@ -1522,8 +1520,10 @@ test_session.as_ref().and_then(|s|s.probe.as_ref()).map(|c|c.cancellation()),
                         .as_mut()
                         .map_or(Ok(()), |session| session.join_node_execution_output()),
                 );
-                let metrics = metrics_http_server
-                    .map_or(Ok(()), crate::management_http::PrimaryHttpServers::stop);
+                let metrics = metrics_http_server.map_or(
+                    Ok(()),
+                    novarocks_node_management::management_http::PrimaryHttpServers::stop,
+                );
                 return Err(append_cleanup_results(
                     primary,
                     [controls, workers, metrics],

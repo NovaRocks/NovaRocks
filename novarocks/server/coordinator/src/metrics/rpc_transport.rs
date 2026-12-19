@@ -20,11 +20,11 @@
 
 use std::sync::Arc;
 
-use novarocks_native_adapter::node_metrics::RpcTransportMetrics;
-use novarocks_native_adapter::rpc_lane::{
+use novarocks_rpc_transport::metrics::RpcTransportMetrics;
+use novarocks_rpc_transport::rpc_lane::{
     PositionKind, RpcLane, RpcTransportObserver, StreamDirection,
 };
-use novarocks_native_adapter::rpc_transport_admission::TransportClass;
+use novarocks_rpc_transport::rpc_transport_admission::TransportClass;
 use once_cell::sync::Lazy;
 use prometheus::Registry;
 

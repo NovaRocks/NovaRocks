@@ -42,6 +42,8 @@ pub(crate) mod listeners;
 mod metrics;
 #[cfg(novarocks_dev_controls)]
 pub use diagnostic::DiagnosticServer;
+#[cfg(novarocks_dev_controls)]
+pub use listeners::test_http;
 pub use listeners::{PrimaryHttpConfig, PrimaryHttpServers};
 mod transport;
 pub use transport::mark_result_poll;
@@ -264,7 +266,7 @@ impl MetricsHttpServer {
     }
 
     fn close(&self) {
-        self.begin_stop(crate::rpc_server::SHUTDOWN_DRAIN_TIMEOUT);
+        self.begin_stop(std::time::Duration::from_secs(1));
         self.work.close();
         self.shutdown_tx.send_modify(|state| state.closing = true);
     }

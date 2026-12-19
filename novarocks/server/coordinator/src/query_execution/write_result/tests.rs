@@ -228,9 +228,8 @@ fn exact_decoder() -> RootWriteResultDecoder {
 /// Encode `rows` exactly as the Backend root producer does.
 fn records(rows: Vec<Row>) -> Vec<Vec<u8>> {
     use novarocks_native_adapter::root_record_assembly::{RootRecordAssembly, RootRecordDomain};
-    use novarocks_native_adapter::root_write_commit_codec::{
-        WriteCommitEncoder, WriteCommitTotals,
-    };
+    use novarocks_native_adapter::root_write_commit_codec::WriteCommitEncoder;
+    use novarocks_rpc_codec::root_write_commit_codec::WriteCommitTotals;
     let mut encoder = WriteCommitEncoder::try_new(
         chunk(rows).record_batch().clone(),
         WriteCommitTotals::default(),
@@ -351,7 +350,7 @@ fn original_assembly() -> (
 #[test]
 fn partial_header_retains_input_until_the_record_is_complete() {
     let record = records(vec![fragment(0, 16)]).remove(0);
-    let header = novarocks_native_adapter::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
+    let header = novarocks_rpc_codec::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
     assert!(record.len() > header);
     let (_control, root, binding) = original_assembly();
     let window = binding.window_alias();
@@ -377,7 +376,7 @@ fn partial_header_retains_input_until_the_record_is_complete() {
 #[test]
 fn partial_replacement_needs_old_and_new_bytes_and_last_partial_exit_refunds() {
     let record = records(vec![fragment(0, 16)]).remove(0);
-    let header = novarocks_native_adapter::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
+    let header = novarocks_rpc_codec::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
     let (_control, root, binding) = original_assembly();
     let window = binding.window_alias();
     let mut decoder = RootWriteResultDecoder::new_with_capacity(
@@ -406,7 +405,7 @@ fn partial_replacement_needs_old_and_new_bytes_and_last_partial_exit_refunds() {
 #[test]
 fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop() {
     let record = records(vec![fragment(0, 16)]).remove(0);
-    let header = novarocks_native_adapter::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
+    let header = novarocks_rpc_codec::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
     let (_control, root, binding) = original_assembly();
     let window = binding.window_alias();
     let mut assembly = RootRecordAssembly::new(RootRecordDomain::WriteCommit);
@@ -881,9 +880,8 @@ fn root_eof_before_rows_rejects_the_original_trailing_batch() {
 
 #[test]
 fn undeclared_deletion_verification_is_refused_in_arrow_and_record_forms() {
-    use novarocks_native_adapter::root_write_commit_codec::{
-        WriteCommitEncoder, WriteCommitTotals,
-    };
+    use novarocks_native_adapter::root_write_commit_codec::WriteCommitEncoder;
+    use novarocks_rpc_codec::root_write_commit_codec::WriteCommitTotals;
     let template = chunk(vec![summary(0)]);
     let mut columns = template.columns().to_vec();
     columns[0] = Arc::new(Int8Array::from(vec![RootRowKind::DELETE_VERIFICATION]));
@@ -944,9 +942,8 @@ fn declared_verification_decoder() -> RootWriteResultDecoder {
 
 #[test]
 fn declared_verification_is_exact_once_and_preserves_values_in_both_root_forms() {
-    use novarocks_native_adapter::root_write_commit_codec::{
-        WriteCommitEncoder, WriteCommitTotals,
-    };
+    use novarocks_native_adapter::root_write_commit_codec::WriteCommitEncoder;
+    use novarocks_rpc_codec::root_write_commit_codec::WriteCommitTotals;
     let value = DeleteVerificationCounts::try_new(9, 6, 2, u128::MAX - 3).unwrap();
     let verification = verification_chunk(value);
     for relayed in [false, true] {

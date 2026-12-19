@@ -219,10 +219,10 @@ async fn run(
     deadline: Instant,
 ) -> Result<()> {
     use serde_json::json;
-    let slots = novarocks_native_adapter::rpc_lane::coordinator_lane_connections(
+    let slots = novarocks_rpc_transport::rpc_lane::coordinator_lane_connections(
         CoordinatorRpcLane::Observation,
     );
-    let streams = novarocks_native_adapter::rpc_lane::RpcLaneChannel::probe_streams();
+    let streams = novarocks_rpc_transport::rpc_lane::RpcLaneChannel::probe_streams();
     let capacity = slots * streams;
     publish(
         root,

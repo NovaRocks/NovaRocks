@@ -97,7 +97,7 @@ pub(super) async fn fixture_apply_request<T: prost::Message + Send + 'static>(
         response_max,
     )
     .expect("the fixture retains its original request count and method limit");
-    let encoding = novarocks_native_adapter::rpc_codec::UnaryEncodingPlan::for_original_operation(
+    let encoding = novarocks_rpc_transport::rpc_codec::UnaryEncodingPlan::for_original_operation(
         request.get_ref().encoded_len(),
     )
     .expect("a fixture method request is nonempty");
@@ -114,7 +114,7 @@ pub(super) async fn fixture_apply_request<T: prost::Message + Send + 'static>(
     grpc.unary(
         request,
         tonic::codegen::http::uri::PathAndQuery::from_static(path),
-        novarocks_native_adapter::rpc_codec::RpcProstCodec::with_original_operation_plans(
+        novarocks_rpc_transport::rpc_codec::RpcProstCodec::with_original_operation_plans(
             reply, encoding,
         ),
     )

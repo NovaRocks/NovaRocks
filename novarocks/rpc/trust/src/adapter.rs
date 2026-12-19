@@ -19,12 +19,13 @@ use tokio::{net::TcpStream, sync::Semaphore};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tower::Service;
 
+use novarocks_cluster_types::decode_ip_hostname;
 use novarocks_resource_api::{DependencyFactError, NetworkServiceScheme, SelectedNetworkOrigin};
 use novarocks_transport_io::BoxedIo;
 
 use crate::{
     AutomaticTlsMaterial, PemClientTlsMaterial, RpcTlsMaterial, RpcTransportMode, RpcTrust,
-    RpcTrustFailureKind, decode_ip_hostname,
+    RpcTrustFailureKind,
 };
 
 /// How many RPC DNS resolutions may run at once in one process.

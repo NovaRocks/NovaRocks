@@ -249,10 +249,10 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
     // Hold every actual Tonic Buffer position on the same process's
     // ordinary connections. The pending calls keep their own waiter until
     // cancellation or return of the original position.
-    use novarocks_native_adapter::rpc_lane::{
+    use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
+    use novarocks_rpc_transport::rpc_lane::{
         TONIC_PENDING_PER_CONNECTION, coordinator_lane_connections,
     };
-    use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
     let method = RpcMethod::ApplyTaskOperations;
     let ordinary = Client::for_backend(peer.descriptor(backend), data.clone());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);

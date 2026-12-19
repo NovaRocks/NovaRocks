@@ -206,7 +206,7 @@ async fn cancelled_root_read_keeps_its_shared_result_connection() {
         fixture.original.loopback.descriptor(backend),
         fixture.original.runtime.clone(),
     );
-    let positions = novarocks_native_adapter::rpc_lane::coordinator_lane_connections(
+    let positions = novarocks_rpc_transport::rpc_lane::coordinator_lane_connections(
         novarocks_rpc_codec::rpc::CoordinatorRpcLane::ResultData,
     );
     // Fill the round-robin pool. The read below returns to the first channel

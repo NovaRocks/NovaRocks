@@ -36,10 +36,10 @@ use novarocks_connector_api::connector::ConnectorControlRoleBindingFactory;
 use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_mv::service::MvKeyedProductService;
 use novarocks_native_adapter::CoordinatorRpcTransport;
-use novarocks_native_adapter::management_http::{
+use novarocks_node_management::management_http::{
     ManagementWork, PrimaryHttpConfig, PrimaryHttpServers,
 };
-use novarocks_native_adapter::role_stop::RoleStop;
+use novarocks_node_management::role_stop::RoleStop;
 use novarocks_query::cancellation::QueryCancellationReason;
 use novarocks_query::session::QuerySessionFactory;
 
@@ -770,7 +770,7 @@ pub struct CoordinatorManagementServer {
     primary_access: HttpAccess,
     sql: tokio::sync::watch::Sender<Option<axum::Router>>,
     #[cfg(novarocks_dev_controls)]
-    diagnostics: Option<novarocks_native_adapter::management_http::DiagnosticServer>,
+    diagnostics: Option<novarocks_node_management::management_http::DiagnosticServer>,
     identity: Arc<CoordinatorNodeIdentity>,
     environment: String,
 }
@@ -863,7 +863,7 @@ pub fn start_coordinator_management_server(
         let work = make_work();
         let router = access.finish(management_routes(access, work.clone()));
         Some(
-            novarocks_native_adapter::management_http::DiagnosticServer::start(
+            novarocks_node_management::management_http::DiagnosticServer::start(
                 owner
                     .diagnostic_socket()
                     .map_err(CoordinatorApplicationError::server)?,
@@ -892,7 +892,7 @@ pub fn start_coordinator_management_server(
                 let mut service = sql.clone();
                 let installed = service.borrow_and_update().clone();
                 if installed.is_some() && request.method() == axum::http::Method::GET {
-                    novarocks_native_adapter::management_http::mark_result_poll(&request);
+                    novarocks_node_management::management_http::mark_result_poll(&request);
                 }
                 async move {
                     match installed {
@@ -911,7 +911,7 @@ pub fn start_coordinator_management_server(
         let primary = primary_access.finish(router);
         #[cfg(novarocks_dev_controls)]
         let primary =
-            novarocks_native_adapter::management_http::ManagementResponseObservation::install(
+            novarocks_node_management::management_http::ManagementResponseObservation::install(
                 host.test_session
                     .as_ref()
                     .and_then(|session| session.management_response.clone()),
@@ -1167,7 +1167,7 @@ async fn run_client_listeners_with_supervision(
         )?;
         #[cfg(novarocks_dev_controls)]
         if let Some(session) = host.test_session.as_ref() {
-            use novarocks_native_adapter::role_test_control::{BEFORE_READY, hold};
+            use novarocks_node_management::role_test_control::{BEFORE_READY, hold};
             let step = hold(session.scope(), BEFORE_READY);
             tokio::pin!(step);
             tokio::select! {
@@ -1190,7 +1190,7 @@ async fn run_client_listeners_with_supervision(
         shutdown.before_stop(||reconciliation.start(host,interval,metrics));
         #[cfg(novarocks_dev_controls)]
         if let Some(session) = host.test_session.as_ref()
-            && novarocks_native_adapter::role_test_control::release_shared_panic(session.scope()).await.map_err(CoordinatorApplicationError::server)? {
+            && novarocks_node_management::role_test_control::release_shared_panic(session.scope()).await.map_err(CoordinatorApplicationError::server)? {
             host.inject_shared_panic();
         }
         tokio::select! {
@@ -1248,7 +1248,7 @@ async fn run_client_listeners_with_supervision(
     crate::application::trace_shutdown_stage("client_listener_join_started");
     #[cfg(novarocks_dev_controls)]
     if let Some(session) = host.test_session.as_ref() {
-        novarocks_native_adapter::role_test_control::hold(
+        novarocks_node_management::role_test_control::hold(
             session.scope(),
             novarocks_dev_controls::ROLE_LISTENER_JOIN,
         )
@@ -1498,7 +1498,7 @@ mod tests {
     };
     use novarocks_catalog::{CatalogAdmission, CatalogDesiredStateSourceInput};
     use novarocks_native_adapter::CoordinatorRpcTransport;
-    use novarocks_native_adapter::role_stop::role_stop_channel;
+    use novarocks_node_management::role_stop::role_stop_channel;
     use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
     use novarocks_query::serving_admission::{CoordinatorAdmissionError, CoordinatorServingState};
     use novarocks_query::session::{

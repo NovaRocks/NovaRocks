@@ -1029,8 +1029,8 @@ impl crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelopeIngress for UnusedIng
 
 #[tokio::test]
 async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_methods() {
-    use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
     use novarocks_rpc_codec::rpc::RpcEndpointDomain;
+    use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
 
     let peer_observation =
@@ -1306,8 +1306,8 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
 
 #[test]
 fn all_three_unit_methods_share_one_exchange_connection_identity() {
-    use crate::rpc_channel_identity::InlineRpcChannelIdentity;
     use novarocks_rpc_codec::rpc::RpcMethod;
+    use novarocks_rpc_transport::rpc_channel_identity::InlineRpcChannelIdentity;
     let peer = novarocks_cluster_types::testkit::worker_process_id();
     let endpoint = RuntimeEndpoint::new("127.0.0.1", 9090).unwrap();
     let identity = |method| {
@@ -1798,8 +1798,8 @@ pub(crate) fn start_real_unit_receiver_service(
     Arc<RpcClient>,
     Arc<novarocks_worker::TaskInboundCapabilities>,
 ) {
-    use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
     use novarocks_rpc_codec::rpc::RpcEndpointDomain;
+    use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
     let capabilities = novarocks_worker::TaskInboundCapabilities::new();
     capabilities.install(descriptor).unwrap();
@@ -2140,10 +2140,10 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
 
 #[tokio::test]
 async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiver_at_demand() {
-    use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
     use novarocks_execution_types::failure::FailureProjection;
     use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeReceiptError;
     use novarocks_rpc_codec::rpc::RpcEndpointDomain;
+    use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
     let wide = 96 * 1024 * 1024;
     let payload_len = 65 * 1024 * 1024;

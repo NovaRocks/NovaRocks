@@ -869,7 +869,7 @@ pub(crate) fn request_status(error: WorkerRequestError) -> Status {
             Status::internal("the original Worker request owner failed")
         }
         WorkerRequestError::ForeignProcess(actual) => {
-            crate::task_protocol::status_subscription_foreign_process(actual)
+            novarocks_rpc_transport::subscription::status_subscription_foreign_process(actual)
         }
         WorkerRequestError::HandoffRefused(original) => {
             tracing::warn!(stage = original.stage(), "Worker request handoff refused");

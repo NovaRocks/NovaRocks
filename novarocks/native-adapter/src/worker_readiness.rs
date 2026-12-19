@@ -31,7 +31,7 @@ use crate::WorkerDataRuntime;
 pub fn wait_for_backend_rpc_endpoint_ready(
     runtime: &WorkerDataRuntime,
     endpoint: RpcEndpoint,
-    class: crate::rpc_transport_admission::TransportClass,
+    class: novarocks_rpc_transport::rpc_transport_admission::TransportClass,
     timeout: Duration,
 ) -> Result<(), String> {
     let owner = runtime.transport_memory_observation().cloned();

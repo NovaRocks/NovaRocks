@@ -18,7 +18,7 @@
 //! Control-runtime metrics projected from the original owner snapshot.
 
 use novarocks_control_runtime::observation::{CapacityRefusalKind, RuntimeObservationSnapshot};
-use novarocks_worker::WorkerRuntimeInputClass as InputClass;
+use novarocks_control_runtime_core::mailbox::InputClass;
 use prometheus::{IntGaugeVec, Registry};
 
 use super::register_gauge;
@@ -86,7 +86,7 @@ impl ControlRuntimeMetrics {
             .set(i64::from(available));
     }
 
-    pub(crate) fn publish_ledger(&self, resource: &str, value: i64) {
+    pub fn publish_ledger(&self, resource: &str, value: i64) {
         self.ledger.with_label_values(&[resource]).set(value);
     }
 }

@@ -22,8 +22,8 @@ use super::{
     CachedRpcChannel, ChannelAcquisitionError, Client, InterceptedService,
     RpcClientAuthInterceptor, RpcMethod, WorkerServiceClient, channel,
 };
-use novarocks_native_adapter::rpc_lane::ReservedRpcCall;
 use novarocks_rpc_codec::rpc::RpcBodyKind;
+use novarocks_rpc_transport::rpc_lane::ReservedRpcCall;
 use std::task::{Context, Poll};
 use tokio::time::{Instant, timeout_at};
 use tonic::body::BoxBody;
@@ -117,7 +117,7 @@ impl Client {
         &self,
         acquired: &CachedRpcChannel,
         method: RpcMethod,
-        selected: novarocks_native_adapter::rpc_lane::SelectedRpcCall,
+        selected: novarocks_rpc_transport::rpc_lane::SelectedRpcCall,
     ) -> Result<ReservedRpcCall, ChannelAcquisitionError> {
         let ready = selected.reserve(method);
         tokio::pin!(ready);

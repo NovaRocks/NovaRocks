@@ -30,9 +30,11 @@ use tonic::Request;
 use tonic::service::interceptor::InterceptedService;
 
 use crate::WorkerDataRuntime;
-use crate::generated::worker_service_client::WorkerServiceClient;
-use crate::rpc_lane::{RpcDial, RpcLane, RpcLaneChannel, admitted_connector_service};
-use crate::rpc_transport_admission::TransportClass;
+use novarocks_rpc_transport::generated::worker_service_client::WorkerServiceClient;
+use novarocks_rpc_transport::rpc_lane::{
+    RpcDial, RpcLane, RpcLaneChannel, admitted_connector_service,
+};
+use novarocks_rpc_transport::rpc_transport_admission::TransportClass;
 
 #[cfg(test)]
 #[path = "rpc_peer_key_tests.rs"]
@@ -83,8 +85,8 @@ pub(crate) struct RpcChannelKey {
 impl RpcChannelKey {
     pub(crate) fn inline_identity(
         &self,
-    ) -> io::Result<crate::rpc_channel_identity::InlineRpcChannelIdentity> {
-        crate::rpc_channel_identity::InlineRpcChannelIdentity::from_parts(
+    ) -> io::Result<novarocks_rpc_transport::rpc_channel_identity::InlineRpcChannelIdentity> {
+        novarocks_rpc_transport::rpc_channel_identity::InlineRpcChannelIdentity::from_parts(
             self.worker_process_id,
             &self.endpoint,
             self.method,
@@ -99,7 +101,9 @@ impl RpcChannelKey {
             (RpcTrafficClass::Exchange | RpcTrafficClass::RuntimeFilter, Some(_)) => Ok(Self {
                 worker_process_id,
                 endpoint,
-                method: crate::rpc_channel_identity::connection_owner_method(method),
+                method: novarocks_rpc_transport::rpc_channel_identity::connection_owner_method(
+                    method,
+                ),
             }),
             _ => Err("RPC outbound method requires its exact frozen peer domain".to_owned()),
         }
@@ -320,7 +324,9 @@ pub(crate) fn rpc_endpoint(
         runtime.transport_memory_observation().cloned(),
     ));
     if runtime.transport_admission().is_some() {
-        Ok(crate::rpc_lane::configure_rpc_endpoint(endpoint))
+        Ok(novarocks_rpc_transport::rpc_lane::configure_rpc_endpoint(
+            endpoint,
+        ))
     } else {
         Ok(endpoint
             .tcp_keepalive(Some(Duration::from_secs(60)))
@@ -339,7 +345,7 @@ pub(crate) fn admitted_connector(
     runtime: &WorkerDataRuntime,
     endpoint: &RpcEndpoint,
     class: TransportClass,
-    key: Option<crate::rpc_channel_identity::InlineRpcChannelIdentity>,
+    key: Option<novarocks_rpc_transport::rpc_channel_identity::InlineRpcChannelIdentity>,
 ) -> Result<
     impl tower::Service<
         tonic::codegen::http::Uri,
@@ -394,8 +400,8 @@ async fn get_or_create_channel(
         .await
         .map_err(|error| format!("RPC channel election refused: {error}"))?
     {
-        crate::rpc_channel_cache::Election::Ready(channel) => return Ok(channel),
-        crate::rpc_channel_cache::Election::Leader(leader) => leader,
+        novarocks_rpc_transport::rpc_channel_cache::Election::Ready(channel) => return Ok(channel),
+        novarocks_rpc_transport::rpc_channel_cache::Election::Leader(leader) => leader,
     };
     let connector =
         admitted_connector(runtime, &key.endpoint, TransportClass::Data, Some(identity))?;

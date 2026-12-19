@@ -52,7 +52,7 @@ use crate::query_execution::contract::{DistributedQueryError, DistributedQueryEr
 pub enum StatisticsDecodeFailure {
     Connector(novarocks_connector_types::ConnectorError),
     // Includes the codec author's cumulative body and row budget refusals.
-    Record(novarocks_native_adapter::root_statistics_codec::StatisticsCodecError),
+    Record(novarocks_rpc_codec::root_statistics_codec::StatisticsCodecError),
     Framing(novarocks_native_adapter::root_record_assembly::RootRecordFramingError),
     Contract(String),
 }
@@ -633,10 +633,8 @@ impl StatisticsRootResultDecoder {
             return Err("statistics Root emitted a trailing record after EOF".into());
         }
         let view =
-            novarocks_native_adapter::root_statistics_codec::StatisticsArtifactRecordView::parse(
-                record,
-            )
-            .map_err(StatisticsDecodeFailure::Record)?;
+            novarocks_rpc_codec::root_statistics_codec::StatisticsArtifactRecordView::parse(record)
+                .map_err(StatisticsDecodeFailure::Record)?;
         self.apply_artifact(view.field_ids(), view.blob_type(), view.body())
     }
 
@@ -951,8 +949,9 @@ mod tests {
             RootRecordAssembly, RootRecordDomain,
         };
         use novarocks_native_adapter::root_statistics_codec::{
-            StatisticsArtifactEncoder, StatisticsCodecStatus, StatisticsCodecTotals,
+            StatisticsArtifactEncoder, StatisticsCodecStatus,
         };
+        use novarocks_rpc_codec::root_statistics_codec::StatisticsCodecTotals;
         let mut encoder = StatisticsArtifactEncoder::try_new(
             chunk.record_batch().clone(),
             StatisticsCodecTotals::default(),
@@ -1278,7 +1277,7 @@ mod tests {
     #[test]
     fn relayed_inconsistent_header_preserves_original_codec_source() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
-        use novarocks_native_adapter::root_statistics_codec::StatisticsCodecError;
+        use novarocks_rpc_codec::root_statistics_codec::StatisticsCodecError;
         let mut header = Vec::from(*b"STA1");
         for word in [29u32, 1, 1, 24 * 1024 * 1024, 0] {
             header.extend_from_slice(&word.to_le_bytes());
@@ -1341,7 +1340,7 @@ mod tests {
     #[test]
     fn relayed_record_sink_failure_retains_the_original_codec_data_source() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
-        use novarocks_native_adapter::root_statistics_codec::StatisticsCodecError;
+        use novarocks_rpc_codec::root_statistics_codec::StatisticsCodecError;
         let mut record = Vec::from(*b"STA1");
         for word in [29u32, 1, 1, 0, 0] {
             record.extend_from_slice(&word.to_le_bytes());

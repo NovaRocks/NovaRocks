@@ -306,7 +306,7 @@ impl SentOperation {
     }
 }
 pub fn classify_apply_status(status: &tonic::Status) -> OperationDispatchResult {
-    if novarocks_native_adapter::rpc_codec::is_operation_reply_preflight_failure(status) {
+    if novarocks_rpc_transport::rpc_codec::is_operation_reply_preflight_failure(status) {
         // A reply arrived but its generated tree exceeded the original reply
         // grammar. This is a local refusal, never a Worker verdict or proof
         // of no remote effect. It must not authorize another dispatch.

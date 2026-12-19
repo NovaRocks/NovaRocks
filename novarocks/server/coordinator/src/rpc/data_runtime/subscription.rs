@@ -17,7 +17,7 @@
 
 //! Single-flight expansion for the long observation pool.
 use super::*;
-use novarocks_native_adapter::rpc_lane::ReservedRpcCall;
+use novarocks_rpc_transport::rpc_lane::ReservedRpcCall;
 
 #[cfg(novarocks_dev_controls)]
 impl CachedRpcChannel {

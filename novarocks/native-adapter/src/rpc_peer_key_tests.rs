@@ -21,7 +21,6 @@
 //! not prove authentication or per-lane admission limits.
 
 use super::{RpcChannelKey, get_or_create_channel};
-use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
 use crate::worker_test_support::test_worker_data_runtime;
 use hyper::http::{Request, Response};
 use hyper::rt::Executor;
@@ -29,6 +28,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use novarocks_cluster_types::RpcEndpoint;
 use novarocks_rpc_codec::rpc::RpcMethod;
+use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -40,7 +40,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
-use crate::rpc_lane::RpcLaneChannel as Channel;
+use novarocks_rpc_transport::rpc_lane::RpcLaneChannel as Channel;
 
 const WATCHDOG: Duration = Duration::from_secs(5);
 

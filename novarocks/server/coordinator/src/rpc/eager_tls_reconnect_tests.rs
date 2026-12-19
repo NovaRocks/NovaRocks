@@ -141,7 +141,7 @@ async fn original_eager_tls_reconnect(retire_before_bracket: bool) -> Result<Out
         novarocks_rpc_codec::TransportBudget::DEFAULT,
     )?;
     let deadline = tokio::time::Instant::now()
-        + Duration::from_millis(novarocks_native_adapter::rpc_lane::CONNECT_DEADLINE_MS);
+        + Duration::from_millis(novarocks_rpc_transport::rpc_lane::CONNECT_DEADLINE_MS);
     let (close_first, closed_first) = oneshot::channel();
     let (send_hello, mut recv_hello) = oneshot::channel();
     let (stop, stopped) = oneshot::channel();

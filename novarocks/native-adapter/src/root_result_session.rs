@@ -61,10 +61,10 @@ use crate::root_producer_pool::{
 };
 pub use crate::root_producer_pool::{RootProducerLimits, RootProducerPool};
 
-use crate::root_statistics_codec::{
-    StatisticsArtifactEncoder, StatisticsCodecStatus, StatisticsCodecTotals,
-};
-use crate::root_write_commit_codec::{WriteCommitEncoder, WriteCommitTotals};
+use crate::root_statistics_codec::{StatisticsArtifactEncoder, StatisticsCodecStatus};
+use crate::root_write_commit_codec::WriteCommitEncoder;
+use novarocks_rpc_codec::root_statistics_codec::StatisticsCodecTotals;
+use novarocks_rpc_codec::root_write_commit_codec::WriteCommitTotals;
 
 #[derive(Debug)]
 enum RootSessionFailure {
@@ -1016,11 +1016,11 @@ impl RpcRootResultSession {
         let mut original_write = false;
         while let Some(error) = source {
             if let Some(original) =
-                error.downcast_ref::<crate::root_write_commit_codec::WriteCommitCodecError>()
+                error.downcast_ref::<novarocks_rpc_codec::root_write_commit_codec::WriteCommitCodecError>()
             {
                 assert!(matches!(
                     original,
-                    crate::root_write_commit_codec::WriteCommitCodecError::Schema
+                    novarocks_rpc_codec::root_write_commit_codec::WriteCommitCodecError::Schema
                 ));
                 original_write = true;
                 break;

@@ -45,10 +45,12 @@ use tonic::codegen::Service;
 use tonic::server::NamedService;
 use tower::{Layer, ServiceExt};
 
-use crate::generated::worker_service_server::{WorkerService, WorkerServiceServer};
-use crate::rpc_incoming_key_capacity::RpcIncomingKey;
 use crate::rpc_ingress::RpcIngressService;
-use crate::rpc_transport_admission::{
+use novarocks_rpc_transport::generated::worker_service_server::{
+    WorkerService, WorkerServiceServer,
+};
+use novarocks_rpc_transport::rpc_incoming_key_capacity::RpcIncomingKey;
+use novarocks_rpc_transport::rpc_transport_admission::{
     RpcHandshakePermit, RpcIncomingConnectionBinding, RpcTransportAdmission, TransportClass,
     TransportRole,
 };
@@ -592,7 +594,7 @@ fn configure_rpc_server(
     } else {
         times
     };
-    use crate::rpc_lane::{
+    use novarocks_rpc_transport::rpc_lane::{
         H2_CONNECTION_WINDOW, H2_HEADER_BYTES, H2_STREAM_WINDOW, STREAMS_PER_CONNECTION,
     };
     builder
@@ -670,7 +672,7 @@ struct ConnectionInputs<S> {
 }
 
 struct AdmittedConnection {
-    connection: crate::rpc_transport_admission::RpcConnectionPermit,
+    connection: novarocks_rpc_transport::rpc_transport_admission::RpcConnectionPermit,
     head: RpcIncomingHeadAdmission,
     bootstrap_deadline: tokio::time::Instant,
 }
@@ -867,7 +869,7 @@ where
         + 'static,
     S::Future: Send + 'static,
 {
-    let bootstrap = Duration::from_millis(crate::rpc_lane::HANDSHAKE_DEADLINE_MS);
+    let bootstrap = Duration::from_millis(novarocks_rpc_transport::rpc_lane::HANDSHAKE_DEADLINE_MS);
     // Per listener rather than per process: one all-in-one process hosts both
     // role listeners, and a shared counter would report the other one's work.
     let live_connections = Arc::new(AtomicU64::new(0));

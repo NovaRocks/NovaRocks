@@ -19,7 +19,7 @@
 
 use novarocks_worker::{WorkerRuntimeInventory, WorkerTaskControl};
 
-use crate::node_metrics::ControlRuntimeMetrics;
+use novarocks_node_management::node_metrics::ControlRuntimeMetrics;
 use prometheus::{IntGaugeVec, Opts, Registry};
 
 pub(super) struct RuntimeControlMetrics {

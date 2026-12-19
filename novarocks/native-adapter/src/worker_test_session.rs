@@ -16,11 +16,13 @@
 // under the License.
 
 //! Exact BE role-launch test composition and joined connector cleanup.
-use crate::management_http::{MANAGEMENT_RESPONSE_DOMAIN, ManagementResponseObservation};
 use crate::test_observation_controls::NodeExecutionObservationOutput;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_dev_controls::liveness::{PreparedRoleSession, RoleSessionOwner};
 use novarocks_dev_controls::scope::{ProcessBinding, SessionScope};
+use novarocks_node_management::management_http::{
+    MANAGEMENT_RESPONSE_DOMAIN, ManagementResponseObservation,
+};
 use std::sync::Arc;
 
 pub type WriterFragmentPathDigest = fn(&[u8]) -> Option<String>;
@@ -68,7 +70,7 @@ impl BackendTestSessionConfig {
             "iceberg-observation",
             "storage-authority",
             MANAGEMENT_RESPONSE_DOMAIN,
-            crate::role_test_control::DOMAIN,
+            novarocks_node_management::role_test_control::DOMAIN,
         ];
         if scope.domain_names().any(|name| !allowed.contains(&name)) {
             return Err("unsupported BE test-session domain".into());

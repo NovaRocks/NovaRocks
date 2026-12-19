@@ -25,7 +25,7 @@ pub use novarocks_dev_controls::{
     ROLE_METRICS_GATHER_HEADER as METRICS_GATHER_HEADER,
 };
 
-pub(crate) fn has_point(scope: &SessionScope, point: &str) -> bool {
+pub fn has_point(scope: &SessionScope, point: &str) -> bool {
     scope
         .grants_for(DOMAIN)
         .iter()

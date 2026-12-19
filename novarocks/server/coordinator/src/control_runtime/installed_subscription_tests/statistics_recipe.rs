@@ -92,8 +92,9 @@ pub(crate) fn original_program() -> StatisticsCollectionProgram {
 /// fixture uses the same four-column relation as statistics.rs's decoder tests.
 pub(crate) fn original_statistics_body() -> Vec<u8> {
     use novarocks_native_adapter::root_statistics_codec::{
-        StatisticsArtifactEncoder, StatisticsCodecStatus, StatisticsCodecTotals,
+        StatisticsArtifactEncoder, StatisticsCodecStatus,
     };
+    use novarocks_rpc_codec::root_statistics_codec::StatisticsCodecTotals;
     let mut fields = ListBuilder::new(Int32Builder::new()).with_field(Arc::new(Field::new(
         "item",
         DataType::Int32,

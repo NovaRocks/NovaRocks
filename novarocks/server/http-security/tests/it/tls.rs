@@ -17,9 +17,9 @@
 
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
-use novarocks_cluster_types::ReferenceHost;
+use novarocks_cluster_types::{ReferenceHost, encode_ip_as_hostname};
 use novarocks_http_security::{files::FileTasks, tls::HttpTls};
-use novarocks_rpc_trust::{DeploymentId, ValidatedSharedSecret, encode_ip_as_hostname};
+use novarocks_rpc_trust::{AutomaticTlsMaterial, DeploymentId, ValidatedSharedSecret};
 use novarocks_secret::SecretValue;
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig, SupportedProtocolVersion,
@@ -39,11 +39,14 @@ fn node(
     pem: Option<&Path>,
 ) -> Result<HttpTls, &'static str> {
     HttpTls::prepare(
-        Some((
-            &DeploymentId::from_node_environment(domain).unwrap(),
-            &ValidatedSharedSecret::new(SecretValue::new(secret.to_owned())).unwrap(),
-            &ReferenceHost::parse(name).unwrap(),
-        )),
+        Some(
+            AutomaticTlsMaterial::http_certificate(
+                &DeploymentId::from_node_environment(domain).unwrap(),
+                &ValidatedSharedSecret::new(SecretValue::new(secret.to_owned())).unwrap(),
+                &ReferenceHost::parse(name).unwrap(),
+            )
+            .unwrap(),
+        ),
         pem.map(Path::to_owned),
         Duration::from_secs(60),
     )

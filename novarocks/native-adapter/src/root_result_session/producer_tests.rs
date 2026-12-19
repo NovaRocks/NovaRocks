@@ -1809,8 +1809,10 @@ async fn collect_statistics_records(fixture: &Fixture, expected: u64) -> Vec<u8>
 
 #[tokio::test]
 async fn statistics_original_permit_admits_one_36_mib_batch_and_delivers_all_records() {
-    use crate::root_statistics_codec::{StatisticsArtifactHeader, StatisticsArtifactRecordView};
     use novarocks_result_types::InternalResultDomain;
+    use novarocks_rpc_codec::root_statistics_codec::{
+        StatisticsArtifactHeader, StatisticsArtifactRecordView,
+    };
 
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::StatisticsArtifactV1,
@@ -1886,8 +1888,8 @@ async fn statistics_original_permit_admits_one_36_mib_batch_and_delivers_all_rec
 
 #[tokio::test]
 async fn a_twenty_four_mib_statistics_body_crosses_actual_root_segments() {
-    use crate::root_statistics_codec::StatisticsArtifactRecordView;
     use novarocks_result_types::InternalResultDomain;
+    use novarocks_rpc_codec::root_statistics_codec::StatisticsArtifactRecordView;
 
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::StatisticsArtifactV1,
@@ -2027,8 +2029,8 @@ fn write_chunk(fragments: &[(i32, &[u8])], summary: Option<i64>) -> Chunk {
 #[tokio::test]
 async fn write_commit_records_cross_inputs_and_end_after_their_summary() {
     use novarocks_connector_api::connector::write_stack::RootRowKind;
-    use novarocks_native_adapter::root_write_commit_codec::WriteCommitRecordHeader;
     use novarocks_result_types::InternalResultDomain;
+    use novarocks_rpc_codec::root_write_commit_codec::WriteCommitRecordHeader;
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::PreparedWriteCommitV1,
     ));
@@ -2136,10 +2138,18 @@ async fn write_commit_without_summary_fails_instead_of_a_success_end() {
     let mut source = std::error::Error::source(original_failure);
     let mut original = None;
     while let Some(cause) = source {
-        if let Some(cause) = cause.downcast_ref::<novarocks_native_adapter::root_write_commit_codec::WriteCommitCodecError>() { original = Some(*cause); break; }
+        if let Some(cause) = cause
+            .downcast_ref::<novarocks_rpc_codec::root_write_commit_codec::WriteCommitCodecError>(
+        ) {
+            original = Some(*cause);
+            break;
+        }
         source = cause.source();
     }
-    assert_eq!(original, Some(novarocks_native_adapter::root_write_commit_codec::WriteCommitCodecError::MissingRowCount));
+    assert_eq!(
+        original,
+        Some(novarocks_rpc_codec::root_write_commit_codec::WriteCommitCodecError::MissingRowCount)
+    );
     assert_eq!(fixture.session.channel().snapshot().end_sequence, None);
     shutdown(&fixture.pool).await;
 }

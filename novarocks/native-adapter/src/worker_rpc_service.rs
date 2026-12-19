@@ -31,12 +31,12 @@ use crate::rpc_ingress::RpcIngressOwnership;
 use crate::{
     catalog_prune_rpc::{CatalogReachabilityAuthority, handle_prune_catalogs},
     exchange_data_plane::RpcExchangeDataPlane,
-    generated::worker_service_server::WorkerService,
     runtime_filter_rpc::{WorkerRuntimeFilterEnvelopeIngress, handle_runtime_filter_envelope},
     task_protocol::{TaskExecutionIngress, TaskIngressTiming, TaskStatusEventStream},
     worker_catalog_manifest::{WorkerCatalogManifestAuthority, authenticate_manifest_coordinator},
     worker_heartbeat::WorkerHeartbeatResponder,
 };
+use novarocks_rpc_transport::generated::worker_service_server::WorkerService;
 use novarocks_worker::TaskInboundCapabilities;
 
 /// Backend-owned production Tonic service. Domain owners contribute the narrow

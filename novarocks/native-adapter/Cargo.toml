@@ -11,6 +11,8 @@ workspace = true
 [features]
 
 [dependencies]
+novarocks-rpc-transport.workspace = true
+novarocks-node-management.workspace = true
 futures.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true
@@ -66,10 +68,6 @@ tower = { workspace = true, features = ["util"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
-[build-dependencies]
-protoc-bin-vendored.workspace = true
-tonic-build.workspace = true
-
 [dev-dependencies]
 novarocks-aggregate-functions.workspace = true
 novarocks-window-functions.workspace = true
@@ -93,11 +91,3 @@ novarocks-secret.workspace = true
 [package.metadata.novarocks.test]
 runtime-inputs = []
 env-inputs = []
-
-[package.metadata.cargo-machete]
-ignored = [
-    # build.rs locates protoc for RPC transport stub generation.
-    "protoc-bin-vendored",
-    # build.rs generates the RPC transport stubs.
-    "tonic-build",
-]

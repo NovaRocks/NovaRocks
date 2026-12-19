@@ -1167,8 +1167,8 @@ impl crate::launch::RoleHttpConfig {
     fn primary(
         &self,
         observation: Option<novarocks_memory::LaneShards>,
-    ) -> novarocks_native_adapter::management_http::PrimaryHttpConfig {
-        novarocks_native_adapter::management_http::PrimaryHttpConfig {
+    ) -> novarocks_node_management::management_http::PrimaryHttpConfig {
+        novarocks_node_management::management_http::PrimaryHttpConfig {
             bind_ip: self.bind_ip,
             observation,
             http_port: self.http_port,

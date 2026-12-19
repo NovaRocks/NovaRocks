@@ -330,7 +330,7 @@ async fn run_ticks<F>(
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return,
-                outcome = crate::role_test_control::hold(&scope, ROLE_AFTER_ANNOUNCEMENT) => {
+                outcome = novarocks_node_management::role_test_control::hold(&scope, ROLE_AFTER_ANNOUNCEMENT) => {
                     if let Err(error) = outcome {
                         tracing::error!(%error,"Worker announcement observation failed");
                         return;
@@ -361,13 +361,13 @@ impl WorkerAnnounceSupervisor {
         #[cfg(novarocks_dev_controls)]
         let has_point = |point: &str| {
             scope.as_ref().is_some_and(|s| {
-                s.grants_for(crate::role_test_control::DOMAIN)
+                s.grants_for(novarocks_node_management::role_test_control::DOMAIN)
                     .iter()
                     .any(|g| g.parameters()["point"].as_str() == Some(point))
             })
         };
         #[cfg(novarocks_dev_controls)]
-        let observe_startup = has_point(crate::role_test_control::BEFORE_READY);
+        let observe_startup = has_point(novarocks_node_management::role_test_control::BEFORE_READY);
         #[cfg(novarocks_dev_controls)]
         let pause = if has_point(ROLE_AFTER_ANNOUNCEMENT) {
             if config.destinations.len() != 1 {

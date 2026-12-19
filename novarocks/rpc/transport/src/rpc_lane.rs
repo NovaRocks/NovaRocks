@@ -38,10 +38,10 @@ use hyper::body::Frame;
 pub const STREAMS_PER_CONNECTION: usize = 128;
 pub const TONIC_PENDING_PER_CONNECTION: usize = 8;
 pub const CONNECT_DEADLINE_MS: u64 = 2000;
-pub(crate) const HANDSHAKE_DEADLINE_MS: u64 = 2000;
-pub(crate) const H2_STREAM_WINDOW: u32 = 262144;
-pub(crate) const H2_CONNECTION_WINDOW: u32 = 1048576;
-pub(crate) const H2_HEADER_BYTES: u32 = 16384;
+pub const HANDSHAKE_DEADLINE_MS: u64 = 2000;
+pub const H2_STREAM_WINDOW: u32 = 262144;
+pub const H2_CONNECTION_WINDOW: u32 = 1048576;
+pub const H2_HEADER_BYTES: u32 = 16384;
 use novarocks_rpc_codec::rpc::{CoordinatorRpcLane, RpcMethod, RpcTrafficClass};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::PollSemaphore;
@@ -370,7 +370,7 @@ impl RpcLaneStreamBody {
         }
     }
 
-    pub(crate) fn boxed_with_retained_backing(
+    pub fn boxed_with_retained_backing(
         inner: BoxBody,
         permit: Option<RpcLaneStreamPermit>,
     ) -> BoxBody {
@@ -601,7 +601,7 @@ impl RpcLaneChannel {
         }
     }
 
-    pub(crate) fn for_method(mut self, method: RpcMethod) -> Self {
+    pub fn for_method(mut self, method: RpcMethod) -> Self {
         if method.is_exchange_control() {
             assert!(
                 self.reserved.is_none(),
@@ -806,7 +806,7 @@ pub fn coordinator_lane_connections(lane: CoordinatorRpcLane) -> usize {
     clippy::large_enum_variant,
     reason = "one Copy value per connector, captured once; the inline key avoids an allocation per dial"
 )]
-pub(crate) enum RpcDial {
+pub enum RpcDial {
     /// A Backend dial of `class`, with its exact peer/lane key when it has one.
     Worker(
         TransportClass,
@@ -821,7 +821,7 @@ pub(crate) enum RpcDial {
 /// attempt opens no socket and resolves no name, and the physical position of
 /// an established connection follows its IO until the IO is dropped. The
 /// handshake position covers DNS, TCP and TLS and returns once the IO exists.
-pub(crate) fn admitted_connector_service(
+pub fn admitted_connector_service(
     connector: novarocks_rpc_trust::RpcEndpointConnector,
     admission: Option<RpcTransportAdmission>,
     dial: RpcDial,

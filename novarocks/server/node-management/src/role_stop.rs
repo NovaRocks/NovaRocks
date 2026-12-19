@@ -20,12 +20,10 @@ use std::time::Instant;
 
 /// The process owner observes role deadlines synchronously. No join or
 /// request callback runs on this path.
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FinalStop {
     pub deadline: Instant,
     pub failure: bool,
-    pub termination: novarocks_execution::runtime::termination::Termination,
-    pub activity: Option<novarocks_worker::WorkerLocalActivity>,
 }
 
 type Report = Arc<dyn Fn(FinalStop) + Send + Sync>;
@@ -77,21 +75,13 @@ impl RoleStop {
                 stop.failure |= previous.failure;
                 stop.deadline = stop.deadline.min(previous.deadline);
             }
-            *current = Some(stop.clone());
+            *current = Some(stop);
         }
         let deadline = stop.deadline;
         if let Some(report) = &self.2 {
             report(stop);
         }
         deadline
-    }
-
-    pub fn has_detached_work(&self) -> bool {
-        self.1
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|window| window.termination.has_detached_work())
     }
 
     pub fn final_deadline(&self) -> Option<Instant> {
@@ -114,6 +104,32 @@ impl RoleStop {
         if stop.wait_for(Option::is_some).await.is_err() {
             // Dropping the sending owner is not a stop decision.
             std::future::pending::<()>().await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn final_reports_preserve_failure_and_only_shorten_the_saved_deadline() {
+        let (_request, mut role) = role_stop_channel();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        role.report_to(move |report| sender.send(report).unwrap());
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(1);
+        let t2 = t1 + Duration::from_secs(1);
+        for (deadline, failure, expected) in [(t1, true, t1), (t2, false, t1), (t0, false, t0)] {
+            let saved = FinalStop {
+                deadline: expected,
+                failure: true,
+            };
+            assert_eq!(role.begin_final(FinalStop { deadline, failure }), expected);
+            // The public deadline alone cannot show whether the failure was stored.
+            assert_eq!(*role.1.lock().unwrap(), Some(saved));
+            assert_eq!(receiver.try_recv().unwrap(), saved);
         }
     }
 }

@@ -28,9 +28,13 @@
 //! assembled bytes are still not published facts until the decoder accepts
 //! the complete record.
 
-use crate::root_statistics_codec::{STATISTICS_HEADER_BYTES, StatisticsArtifactHeader};
-use crate::root_write_commit_codec::{WRITE_COMMIT_HEADER_BYTES, WriteCommitRecordHeader};
 use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
+use novarocks_rpc_codec::root_statistics_codec::{
+    STATISTICS_HEADER_BYTES, StatisticsArtifactHeader,
+};
+use novarocks_rpc_codec::root_write_commit_codec::{
+    WRITE_COMMIT_HEADER_BYTES, WriteCommitRecordHeader,
+};
 
 /// The record framing of one internal-facts domain.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,8 +68,8 @@ impl RootRecordDomain {
 /// caller's domain error stays distinct from a framing error.
 #[derive(Debug)]
 pub enum RootRecordFramingError {
-    Write(crate::root_write_commit_codec::WriteCommitCodecError),
-    Statistics(crate::root_statistics_codec::StatisticsCodecError),
+    Write(novarocks_rpc_codec::root_write_commit_codec::WriteCommitCodecError),
+    Statistics(novarocks_rpc_codec::root_statistics_codec::StatisticsCodecError),
     Allocation {
         requested: usize,
         source: std::collections::TryReserveError,

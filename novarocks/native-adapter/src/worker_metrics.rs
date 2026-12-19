@@ -19,9 +19,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 mod runtime_control;
 
-use crate::management_http::RoleMetricsRenderer;
-use crate::node_metrics::register_gauge as gauge;
-use crate::node_metrics::{ProcessMemoryMetrics, RpcTransportMetrics, register_node_info};
 use crate::worker_task_execution::RpcQueryExecutionResourceSnapshot;
 use novarocks_cluster_types::{ClusterRole, WorkerProcessId};
 use novarocks_memory::attribution::readout::{
@@ -33,6 +30,10 @@ use novarocks_memory::{
     pressure::{PressureDecision, PressureSample, PurgeError, PurgeOutcome},
     protection::WorkerMemoryLayout,
 };
+use novarocks_node_management::management_http::RoleMetricsRenderer;
+use novarocks_node_management::node_metrics::register_gauge as gauge;
+use novarocks_node_management::node_metrics::{ProcessMemoryMetrics, register_node_info};
+use novarocks_rpc_transport::metrics::RpcTransportMetrics;
 use once_cell::sync::Lazy;
 use prometheus::{
     HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,
@@ -1816,8 +1817,8 @@ static RPC_TRANSPORT: Lazy<std::sync::Arc<RpcTransportMetrics>> = Lazy::new(|| {
 });
 
 /// The observer a worker installs on its process transport admission.
-pub fn backend_rpc_transport_observer() -> std::sync::Arc<dyn crate::rpc_lane::RpcTransportObserver>
-{
+pub fn backend_rpc_transport_observer()
+-> std::sync::Arc<dyn novarocks_rpc_transport::rpc_lane::RpcTransportObserver> {
     RPC_TRANSPORT.clone()
 }
 
@@ -2218,7 +2219,7 @@ fn gauge_value(bytes: u64) -> i64 {
 #[cfg(test)]
 pub(crate) fn render_metrics(metrics: &WorkerMetricsRegistry) -> Result<String, String> {
     let families = metrics.gather_metrics()?;
-    crate::metrics_encoding::MetricsFormat::Prometheus
+    novarocks_node_management::metrics_encoding::MetricsFormat::Prometheus
         .encode_text(&families)
         .map_err(|error| error.to_string())
         .and_then(|body| String::from_utf8(body).map_err(|error| error.to_string()))
@@ -2226,7 +2227,7 @@ pub(crate) fn render_metrics(metrics: &WorkerMetricsRegistry) -> Result<String, 
 
 #[cfg(test)]
 pub(crate) fn render_metrics_json(metrics: &WorkerMetricsRegistry) -> Result<String, String> {
-    crate::management_http::encode_metrics_json(&metrics.gather_metrics()?)
+    novarocks_node_management::management_http::encode_metrics_json(&metrics.gather_metrics()?)
 }
 
 impl RoleMetricsRenderer for WorkerMetricsRegistry {

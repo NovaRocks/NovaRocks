@@ -22,7 +22,7 @@ use super::super::{
 };
 use super::*;
 use novarocks_cluster_types::testkit::worker_process_id;
-use novarocks_native_adapter::rpc_lane::coordinator_lane_connections;
+use novarocks_rpc_transport::rpc_lane::coordinator_lane_connections;
 use std::time::Duration;
 
 const SHORT: RpcMethod = RpcMethod::GetFinalTaskInfo;

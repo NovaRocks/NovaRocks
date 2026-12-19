@@ -13,6 +13,8 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-rpc-transport.workspace = true
+novarocks-node-management.workspace = true
 tower = { workspace = true, features = ["util"] }
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true

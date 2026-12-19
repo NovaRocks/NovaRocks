@@ -19,109 +19,31 @@
 
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_dev_controls::scope::{ActionClaim, GrantHandle, ProcessBinding};
+#[cfg(test)]
 use novarocks_dev_controls::target_binding::{
-    RoleProcessReceipt, StatementExecutionBinding, StatementInputNomination,
-    StatementWorkNomination,
+    StatementExecutionBinding, StatementInputNomination, StatementWorkNomination,
 };
 use novarocks_execution::runtime::exchange::TestEventObserver;
 use novarocks_execution_types::QueryExecutionId;
+#[cfg(test)]
 use novarocks_observation_markers::ObservationAction;
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 mod node_execution;
 pub(crate) use node_execution::NodeExecutionObservationOutput;
 
-pub const DOMAIN: &str = "execution-observation";
-const MAX_EVENTS: usize = 16_384;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Action {
-    TaskProtocol,
-    RootAcknowledgement,
-    NodeExecutionLifecycle,
-    Reader,
-    Writer,
-    CatalogMaterialization,
-    CatalogLifecycle,
-    ExchangeSnapshot,
-    CatalogHold,
-    CatalogFailure,
-}
-impl Action {
-    fn parse(value: &str) -> Result<Self, String> {
-        Ok(match value {
-            value if value == ObservationAction::TaskProtocol.as_str() => Self::TaskProtocol,
-            value if value == ObservationAction::RootAcknowledgement.as_str() => {
-                Self::RootAcknowledgement
-            }
-            value if value == ObservationAction::NodeExecutionLifecycle.as_str() => {
-                Self::NodeExecutionLifecycle
-            }
-            value if value == ObservationAction::ReaderMarker.as_str() => Self::Reader,
-            value if value == ObservationAction::WriterMarker.as_str() => Self::Writer,
-            value if value == ObservationAction::CatalogMaterialization.as_str() => {
-                Self::CatalogMaterialization
-            }
-            value if value == ObservationAction::CatalogLifecycle.as_str() => {
-                Self::CatalogLifecycle
-            }
-            value if value == ObservationAction::ExchangeSnapshot.as_str() => {
-                Self::ExchangeSnapshot
-            }
-            "catalog-hold" => Self::CatalogHold,
-            "catalog-failure" => Self::CatalogFailure,
-            _ => return Err("unknown or unsupported Execution observation action".into()),
-        })
-    }
-    fn name(self) -> &'static str {
-        match self {
-            Self::TaskProtocol => ObservationAction::TaskProtocol.as_str(),
-            Self::RootAcknowledgement => ObservationAction::RootAcknowledgement.as_str(),
-            Self::NodeExecutionLifecycle => ObservationAction::NodeExecutionLifecycle.as_str(),
-            Self::Reader => ObservationAction::ReaderMarker.as_str(),
-            Self::Writer => ObservationAction::WriterMarker.as_str(),
-            Self::CatalogMaterialization => ObservationAction::CatalogMaterialization.as_str(),
-            Self::CatalogLifecycle => ObservationAction::CatalogLifecycle.as_str(),
-            Self::ExchangeSnapshot => ObservationAction::ExchangeSnapshot.as_str(),
-            Self::CatalogHold => "catalog-hold",
-            Self::CatalogFailure => "catalog-failure",
-        }
-    }
-    fn injection(self) -> bool {
-        matches!(self, Self::CatalogHold | Self::CatalogFailure)
-    }
-}
-
-#[derive(Default)]
-struct NominationPin {
-    input: Option<StatementInputNomination>,
-    statement: Option<StatementWorkNomination>,
-}
-
-struct Authorized {
-    grant: GrantHandle,
-    action: Action,
-    bind: bool,
-    root: PathBuf,
-    backend_index: usize,
-    run_token: String,
-    target_session_id: String,
-    max_events: usize,
-    attempt_id: Option<u64>,
-    direct_execution: Option<QueryExecutionId>,
-    target_process_receipt: Option<PathBuf>,
-    frozen_nomination: Mutex<NominationPin>,
-    observation: Mutex<Option<Arc<GrantedObservation>>>,
-}
-
+use novarocks_dev_controls::observation_binding::{Action, Authorized, ObservationBindings};
+#[cfg(test)]
+use novarocks_dev_controls::observation_binding::{DOMAIN, attempt_binding_path, binding_path};
 pub struct WorkerObservationControls {
     writer_fragment_path_digest: Option<crate::worker_test_session::WriterFragmentPathDigest>,
     process: ProcessBinding,
     actions: Vec<Authorized>,
-    nominated_queries: Mutex<HashMap<String, novarocks_execution_types::QueryId>>,
+
+    observations: Vec<Mutex<Option<Arc<GrantedObservation>>>>,
 }
 impl std::fmt::Debug for WorkerObservationControls {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -134,223 +56,15 @@ impl std::fmt::Debug for WorkerObservationControls {
 
 impl WorkerObservationControls {
     pub fn from_grants(grants: Vec<GrantHandle>) -> Result<Self, String> {
-        let first = grants
-            .first()
-            .ok_or("backend observations require finite grants")?
-            .cancellation();
-        let process = first.process();
-        let session = first.session_id().to_string();
-        let launch = first.launch_id().to_string();
-        let mut actions: Vec<Authorized> = Vec::new();
-        for grant in grants {
-            if grant.domain() != DOMAIN {
-                return Err("grant belongs to another Execution observation domain".into());
-            }
-            let cancellation = grant.cancellation();
-            if cancellation.process() != process
-                || cancellation.session_id() != session
-                || cancellation.launch_id() != launch
-            {
-                return Err("backend observations cannot combine role launches".into());
-            }
-            let object = grant
-                .parameters()
-                .as_object()
-                .ok_or("Execution observation parameters must be an object")?;
-            let text = |key: &str| {
-                object
-                    .get(key)
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| format!("Execution observation grant requires {key}"))
-            };
-            let name = text("action")?;
-            let bind = name.starts_with("bind-");
-            let action = Action::parse(name.strip_prefix("bind-").unwrap_or(name))?;
-            if bind != matches!(process, ProcessBinding::Coordinator(_)) {
-                return Err("Execution observation action does not match its actual role".into());
-            }
-            let direct = object.contains_key("query_execution");
-            if direct && (bind || action.injection()) {
-                return Err("direct Query identity requires a BE observation action".into());
-            }
-            if direct && action == Action::NodeExecutionLifecycle {
-                return Err(
-                    "NodeExecution lifecycle observation requires the selected statement binding"
-                        .into(),
-                );
-            }
-            let allowed = if direct {
-                &[
-                    "action",
-                    "root",
-                    "backend_index",
-                    "target_session_id",
-                    "max_events",
-                    "query_execution",
-                ][..]
-            } else if bind {
-                &[
-                    "action",
-                    "root",
-                    "backend_index",
-                    "statement_run_token",
-                    "target_session_id",
-                    "target_process_receipt",
-                    "attempt_id",
-                ][..]
-            } else if action.injection() {
-                &[
-                    "action",
-                    "root",
-                    "backend_index",
-                    "statement_run_token",
-                    "target_session_id",
-                    "attempt_id",
-                ][..]
-            } else {
-                &[
-                    "action",
-                    "root",
-                    "backend_index",
-                    "statement_run_token",
-                    "target_session_id",
-                    "max_events",
-                    "attempt_id",
-                ][..]
-            };
-            let target_process_receipt = if bind {
-                let path = PathBuf::from(text("target_process_receipt")?);
-                if !path.is_absolute() {
-                    return Err("target role receipt path must be absolute".into());
-                }
-                Some(path)
-            } else {
-                None
-            };
-            if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-                return Err("unknown Execution observation parameter".into());
-            }
-            let root = PathBuf::from(text("root")?);
-            if !root.is_absolute() {
-                return Err("Execution observation root must be absolute".into());
-            }
-            let backend_index = object
-                .get("backend_index")
-                .and_then(serde_json::Value::as_u64)
-                .and_then(|n| usize::try_from(n).ok())
-                .ok_or("Execution observation grant requires backend_index")?;
-            let direct_execution = if direct {
-                let value = object["query_execution"]
-                    .as_object()
-                    .ok_or("direct query_execution must be an object")?;
-                if value.len() != 3
-                    || value.keys().any(|key| {
-                        !["query_id_hi", "query_id_lo", "attempt_id"].contains(&key.as_str())
-                    })
-                {
-                    return Err("direct query_execution requires exact identity fields".into());
-                }
-                let hi = value["query_id_hi"]
-                    .as_i64()
-                    .ok_or("direct query_id_hi must be an i64")?;
-                let lo = value["query_id_lo"]
-                    .as_i64()
-                    .ok_or("direct query_id_lo must be an i64")?;
-                let attempt = value["attempt_id"]
-                    .as_u64()
-                    .ok_or("direct attempt_id must be positive")?;
-                Some(
-                    QueryExecutionId::new(
-                        novarocks_execution_types::QueryId::new(hi, lo),
-                        novarocks_execution_types::AttemptId::new(attempt)
-                            .map_err(|error| error.to_string())?,
-                    )
-                    .map_err(|error| error.to_string())?,
-                )
-            } else {
-                None
-            };
-            let run_token = if direct {
-                String::new()
-            } else {
-                text("statement_run_token")?.to_string()
-            };
-            // Optional exact refinement of the existing actual first-attempt
-            // binding. Each declared ordinal owns a separate once grant.
-            let attempt_id = object
-                .get("attempt_id")
-                .map(|value| {
-                    let id = value
-                        .as_u64()
-                        .ok_or("Execution observation attempt_id must be an integer")?;
-                    novarocks_execution_types::AttemptId::new(id)
-                        .map_err(|_| "Execution observation attempt_id must be positive")?;
-                    Ok::<_, &str>(id)
-                })
-                .transpose()?;
-            if run_token.len() > 256
-                || !run_token
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-            {
-                return Err("invalid Execution observation statement token".into());
-            }
-            let target_session_id = text("target_session_id")?.to_string();
-            if !bind && target_session_id != session {
-                return Err("Execution observation grant names another backend session".into());
-            }
-            let max_events = if bind || action.injection() {
-                1
-            } else {
-                object
-                    .get("max_events")
-                    .and_then(serde_json::Value::as_u64)
-                    .and_then(|n| usize::try_from(n).ok())
-                    .filter(|n| *n > 0 && *n <= MAX_EVENTS)
-                    .ok_or("Execution observation grant needs a bounded positive max_events")?
-            };
-            if !bind && action == Action::NodeExecutionLifecycle && max_events < 2 {
-                return Err(
-                    "NodeExecution lifecycle grant needs both observation positions".into(),
-                );
-            }
-            if actions.iter().any(|old| {
-                old.action == action
-                    && old.bind == bind
-                    && old.backend_index == backend_index
-                    && old.run_token == run_token
-                    && old.direct_execution == direct_execution
-                    && (old.attempt_id == attempt_id
-                        || old.attempt_id.is_none()
-                        || attempt_id.is_none())
-            }) {
-                return Err("duplicate or conflicting Execution observation grant".into());
-            }
-            actions.push(Authorized {
-                grant,
-                action,
-                bind,
-                root,
-                backend_index,
-                run_token,
-                target_session_id,
-                max_events,
-                attempt_id,
-                direct_execution,
-                target_process_receipt,
-                frozen_nomination: Mutex::new(NominationPin::default()),
-                observation: Mutex::new(None),
-            });
-        }
+        let (process, actions) = ObservationBindings::from_grants(grants)?.into_grants();
+        let observations = (0..actions.len()).map(|_| Mutex::new(None)).collect();
         Ok(Self {
             process,
             actions,
-            nominated_queries: Mutex::new(HashMap::new()),
+            observations,
             writer_fragment_path_digest: None,
         })
     }
-
     pub(crate) fn with_writer_fragment_path_digest(
         mut self,
         digest: Option<crate::worker_test_session::WriterFragmentPathDigest>,
@@ -363,222 +77,17 @@ impl WorkerObservationControls {
         self.process == ProcessBinding::Worker(process)
     }
 
-    /// Pin request input in the existing finite slots without creating an
-    /// observation, writing evidence, or claiming action permission.
-    pub fn pin_statement_input(&self, input: &StatementInputNomination) -> Result<(), String> {
-        input.validate().map_err(|error| error.to_string())?;
-        let coordinator = input
-            .coordinator_process()
-            .map_err(|error| error.to_string())?;
-        let matching = self
-            .actions
-            .iter()
-            .filter(|authorized| {
-                authorized.bind && authorized.run_token == input.statement_run_token
-            })
-            .collect::<Vec<_>>();
-        let mut pins = Vec::with_capacity(matching.len());
-        for authorized in matching {
-            Self::validate_input_owner(authorized, input, coordinator)?;
-            let pin = authorized
-                .frozen_nomination
-                .lock()
-                .map_err(|_| "Nomination lock failed")?;
-            if pin.input.as_ref().is_some_and(|original| original != input) {
-                return Err("Original statement input replacement refused".into());
-            }
-            pins.push(pin);
-        }
-        // Keep all matching slot locks until validation completes, so an
-        // error cannot leave a partially pinned domain.
-        for pin in &mut pins {
-            pin.input.get_or_insert_with(|| input.clone());
-        }
-        Ok(())
-    }
-
-    fn validate_input_owner(
-        authorized: &Authorized,
-        input: &StatementInputNomination,
-        coordinator: novarocks_cluster_types::CoordinatorProcessId,
-    ) -> Result<(), String> {
-        let cancellation = authorized.grant.cancellation();
-        if !cancellation.is_active() {
-            return Err("backend statement nomination session is closed".into());
-        }
-        if cancellation.process() != ProcessBinding::Coordinator(coordinator)
-            || cancellation.session_id() != input.target_session_id
-            || cancellation.launch_id() != input.target_launch_id
-        {
-            return Err("Nomination belongs to another FE session".into());
-        }
-        Ok(())
-    }
-
-    /// Backend evidence and action claims remain separate later operations.
-    pub fn nominate_statement(
-        &self,
-        input: &StatementInputNomination,
-        nomination: &StatementWorkNomination,
-    ) -> Result<(), String> {
-        input
-            .validate_statement(nomination)
-            .map_err(|error| error.to_string())?;
-        let coordinator = input
-            .coordinator_process()
-            .map_err(|error| error.to_string())?;
-        let matching = self
-            .actions
-            .iter()
-            .filter(|authorized| {
-                authorized.bind && authorized.run_token == input.statement_run_token
-            })
-            .collect::<Vec<_>>();
-        let mut pins = Vec::with_capacity(matching.len());
-        for authorized in matching {
-            Self::validate_input_owner(authorized, input, coordinator)?;
-            let pin = authorized
-                .frozen_nomination
-                .lock()
-                .map_err(|_| "Nomination lock failed")?;
-            match pin.input.as_ref() {
-                Some(original) if original == input => {}
-                Some(_) => return Err("Original statement input replacement refused".into()),
-                None => {
-                    return Err("backend statement input was not pinned before nomination".into());
-                }
-            }
-            if pin
-                .statement
-                .as_ref()
-                .is_some_and(|original| original != nomination)
-            {
-                return Err("Nominated statement generation replacement refused".into());
-            }
-            pins.push(pin);
-        }
-        for pin in &mut pins {
-            pin.statement.get_or_insert_with(|| nomination.clone());
-        }
-        Ok(())
-    }
-
-    /// Called only for the exact armed statement and selected live placement.
-    pub fn publish_nominated_binding(
-        &self,
-        action: &str,
-        nomination: &StatementWorkNomination,
-        process: WorkerProcessId,
-        execution: QueryExecutionId,
-    ) -> Result<bool, String> {
-        nomination
-            .validate()
-            .map_err(|error| format!("statement publish nomination is invalid: {error}"))?;
-        let action = Action::parse(action)?;
-        for authorized in &self.actions {
-            if !authorized.bind
-                || authorized.action != action
-                || authorized.run_token != nomination.statement_run_token
-                || authorized
-                    .attempt_id
-                    .is_some_and(|id| id != execution.attempt_id().get())
-            {
-                continue;
-            }
-            let frozen = authorized
-                .frozen_nomination
-                .lock()
-                .map_err(|_| "Nomination lock failed")?;
-            if frozen.statement.as_ref() != Some(nomination) {
-                return Err(
-                    "published statement differs from the frozen original statement".into(),
-                );
-            }
-            if !authorized.grant.cancellation().is_active() {
-                return Err("backend statement nomination session is closed".into());
-            }
-            drop(frozen);
-            let receipt = RoleProcessReceipt::read_private(
-                authorized
-                    .target_process_receipt
-                    .as_ref()
-                    .ok_or("FE binding grant lacks its target role receipt")?,
-            )
-            .map_err(|error| format!("read exact target role receipt: {error}"))?;
-            if receipt.session_id != authorized.target_session_id {
-                return Err("target role receipt names another backend session".into());
-            }
-            if receipt
-                .worker_process()
-                .map_err(|error| error.to_string())?
-                != process
-            {
-                continue;
-            }
-            // All finite attempt slots for one nominated statement refine
-            // the same logical query, including across backend placements.
-            let mut queries = self
-                .nominated_queries
-                .lock()
-                .map_err(|_| "nominated logical query lock failed")?;
-            if let Some(original) = queries.get(&authorized.run_token) {
-                if *original != execution.query_id() {
-                    return Err("Nominated statement changed its logical query identity".into());
-                }
-            } else {
-                queries.insert(authorized.run_token.clone(), execution.query_id());
-            }
-            drop(queries);
-            let mut claim = authorized
-                .grant
-                .claim_once(self.process)
-                .map_err(|error| error.to_string())?;
-            let binding = StatementExecutionBinding::new(
-                authorized.target_session_id.clone(),
-                authorized.run_token.clone(),
-                authorized.backend_index,
-                process,
-                execution,
-            )
-            .map_err(|error| error.to_string())?;
-            let path = authorized.binding_path();
-            if let Err(error) = binding.write_private(&path) {
-                if error.kind() != std::io::ErrorKind::AlreadyExists {
-                    return Err(format!(
-                        "publish exact Execution observation nomination: {error}"
-                    ));
-                }
-                let existing = StatementExecutionBinding::read_private(&path)
-                    .map_err(|error| format!("read existing exact Nomination: {error}"))?;
-                if existing.target_session_id != binding.target_session_id
-                    || existing.statement_run_token != binding.statement_run_token
-                    || existing.backend_index != binding.backend_index
-                    || existing.process().map_err(|error| error.to_string())?
-                        != binding.process().map_err(|error| error.to_string())?
-                    || existing.execution().map_err(|error| error.to_string())?
-                        != binding.execution().map_err(|error| error.to_string())?
-                {
-                    return Err(
-                        "Nomination conflicts with another generation/session/process".into(),
-                    );
-                }
-            }
-            claim.record_hit().map_err(|error| error.to_string())?;
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
     /// Only cached, already bound Task observations may contribute to a
     /// Worker diagnostic. Reading this set never nominates a new statement.
     pub fn memory_observers(&self) -> Vec<(QueryExecutionId, Arc<dyn TestEventObserver>)> {
         self.actions
             .iter()
-            .filter_map(|action| {
+            .zip(&self.observations)
+            .filter_map(|(action, cached)| {
                 if action.action != Action::TaskProtocol || action.bind {
                     return None;
                 }
-                let observer = action.observation.lock().ok()?.clone()?;
+                let observer = cached.lock().ok()?.clone()?;
                 if !observer.is_active() {
                     return None;
                 }
@@ -599,15 +108,14 @@ impl WorkerObservationControls {
         if action == Action::NodeExecutionLifecycle {
             return Err("NodeExecution lifecycle uses the independent private output".into());
         }
-        for authorized in &self.actions {
+        for (authorized, slot) in self.actions.iter().zip(&self.observations) {
             if authorized.bind
                 || authorized.action != action
                 || !authorized.matches(self.process, execution)?
             {
                 continue;
             }
-            let mut cached = authorized
-                .observation
+            let mut cached = slot
                 .lock()
                 .map_err(|_| "Execution observation state lock failed")?;
             let observation = cached
@@ -703,67 +211,6 @@ impl WorkerObservationControls {
             return Ok(true);
         }
         Ok(false)
-    }
-}
-
-impl Authorized {
-    fn binding_path(&self) -> PathBuf {
-        attempt_binding_path(
-            &self.root,
-            self.action.name(),
-            self.backend_index,
-            &self.run_token,
-            self.attempt_id,
-        )
-    }
-    fn matches(
-        &self,
-        process: ProcessBinding,
-        execution: QueryExecutionId,
-    ) -> Result<bool, String> {
-        if !self.grant.cancellation().is_active() {
-            return Ok(false);
-        }
-        if let Some(target) = self.direct_execution {
-            return Ok(execution == target && self.grant.cancellation().process() == process);
-        }
-        if self
-            .attempt_id
-            .is_some_and(|id| id != execution.attempt_id().get())
-        {
-            return Ok(false);
-        }
-        let binding = match StatementExecutionBinding::read_private(&self.binding_path()) {
-            Ok(binding) => binding,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(format!("read Execution observation nomination: {error}")),
-        };
-        Ok(binding.target_session_id == self.target_session_id
-            && binding.statement_run_token == self.run_token
-            && binding.backend_index == self.backend_index
-            && process
-                == ProcessBinding::Worker(binding.process().map_err(|error| error.to_string())?)
-            && binding.execution().map_err(|error| error.to_string())? == execution)
-    }
-}
-pub fn binding_path(root: &Path, action: &str, backend_index: usize, run_token: &str) -> PathBuf {
-    attempt_binding_path(root, action, backend_index, run_token, None)
-}
-pub fn attempt_binding_path(
-    root: &Path,
-    action: &str,
-    backend_index: usize,
-    run_token: &str,
-    attempt_id: Option<u64>,
-) -> PathBuf {
-    {
-        let _ = action;
-        match attempt_id {
-            Some(attempt) => root.join(format!(
-                "{run_token}-be{backend_index}-attempt{attempt}.json"
-            )),
-            None => root.join(format!("{run_token}-be{backend_index}.json")),
-        }
     }
 }
 
@@ -1391,7 +838,8 @@ mod tests {
             })
             .collect();
         let session = Session::new(values, SessionRole::Coordinator);
-        let controls = session.controls().unwrap();
+        let controls =
+            ObservationBindings::from_grants(session.role.scope().grants_for(DOMAIN)).unwrap();
         let nominated = session.nomination("statement-run", 1);
         let input = session.input(&nominated, "SELECT 1");
         controls.pin_statement_input(&input).unwrap();
@@ -1593,7 +1041,8 @@ mod tests {
             ],
             SessionRole::Coordinator,
         );
-        let controls = session.controls().unwrap();
+        let controls =
+            ObservationBindings::from_grants(session.role.scope().grants_for(DOMAIN)).unwrap();
         let process = target.process();
         let nominated = session.nomination("statement-run", 1);
         let unrelated = session.nomination("unrelated", 1);
@@ -1652,20 +1101,14 @@ mod tests {
         let mut bind = grant("bind-reader-marker");
         bind["target_process_receipt"] = json!(target.runner.process_receipt_path());
         let session = Session::new(vec![bind], SessionRole::Coordinator);
-        let controls = session.controls().unwrap();
+        let controls =
+            ObservationBindings::from_grants(session.role.scope().grants_for(DOMAIN)).unwrap();
         let a = session.nomination("statement-run", 1);
         let unrelated = session.nomination("unlisted", 1);
         let input = session.input(&unrelated, "SELECT 1");
         controls.pin_statement_input(&input).unwrap();
         controls.nominate_statement(&input, &unrelated).unwrap();
-        assert!(
-            controls.actions[0]
-                .frozen_nomination
-                .lock()
-                .unwrap()
-                .statement
-                .is_none()
-        );
+        assert!(controls.nominations()[0].statement.is_none());
         assert!(
             controls
                 .publish_nominated_binding("reader-marker", &a, target.process(), execution(1))
@@ -1728,7 +1171,8 @@ mod tests {
         .collect::<Vec<_>>();
         values[2]["statement_run_token"] = json!("fresh-input");
         let mut session = Session::new(values, SessionRole::Coordinator);
-        let controls = session.controls().unwrap();
+        let controls =
+            ObservationBindings::from_grants(session.role.scope().grants_for(DOMAIN)).unwrap();
         let nomination = session.nomination("statement-run", 1);
         let input = session.input(&nomination, "SELECT 1");
         assert!(
@@ -1740,22 +1184,18 @@ mod tests {
         let unknown = session.input(&session.nomination("unlisted", 1), "SELECT 1");
         controls.pin_statement_input(&unknown).unwrap();
         assert!(
-            controls.actions.iter().all(|slot| slot
-                .frozen_nomination
-                .lock()
-                .unwrap()
-                .input
-                .is_none())
+            controls
+                .nominations()
+                .iter()
+                .all(|slot| slot.input.is_none())
         );
         controls.pin_statement_input(&input).unwrap();
         controls.pin_statement_input(&input).unwrap();
         assert!(
-            controls.actions.iter().all(|slot| slot
-                .frozen_nomination
-                .lock()
-                .unwrap()
-                .statement
-                .is_none())
+            controls
+                .nominations()
+                .iter()
+                .all(|slot| slot.statement.is_none())
         );
         let replacement = StatementWorkNomination {
             session_key: 2,
@@ -1800,30 +1240,11 @@ mod tests {
         let fresh_input = session.input(&fresh, "SELECT 2");
         controls.pin_statement_input(&fresh_input).unwrap();
         controls.nominate_statement(&fresh_input, &fresh).unwrap();
-        assert!(
-            controls.actions[0]
-                .frozen_nomination
-                .lock()
-                .unwrap()
-                .statement
-                .is_none()
-        );
-        assert!(
-            controls.actions[1]
-                .frozen_nomination
-                .lock()
-                .unwrap()
-                .statement
-                .is_none()
-        );
+        assert!(controls.nominations()[0].statement.is_none());
+        assert!(controls.nominations()[1].statement.is_none());
         assert!(session.role.scope().observations().is_empty());
-        assert!(
-            controls
-                .actions
-                .iter()
-                .all(|slot| slot.observation.lock().unwrap().is_none())
-        );
-        assert!(controls.nominated_queries.lock().unwrap().is_empty());
+
+        assert!(!controls.has_nominated_queries());
         assert!(!binding_path(&session.root, "reader-marker", 2, "statement-run").exists());
         session.close();
         assert!(

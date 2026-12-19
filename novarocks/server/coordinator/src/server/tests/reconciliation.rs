@@ -20,7 +20,7 @@
 use super::super::*;
 use super::open_serving_test_host;
 use novarocks_connector_api::connector::UnavailableMvStorageObservationPort;
-use novarocks_native_adapter::role_stop::role_stop_channel;
+use novarocks_node_management::role_stop::role_stop_channel;
 
 fn management_config() -> CoordinatorManagementConfig {
     use novarocks_http_security::{PreparedAuthentication, config::*};

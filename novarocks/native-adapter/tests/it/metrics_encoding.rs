@@ -16,7 +16,7 @@
 // under the License.
 
 use axum::http::{HeaderMap, HeaderValue, header};
-use novarocks_native_adapter::metrics_encoding::{MetricsFormat, VARY_ACCEPT};
+use novarocks_node_management::metrics_encoding::{MetricsFormat, VARY_ACCEPT};
 use prometheus::proto::MetricFamily;
 use prometheus::{
     HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, Opts, Registry,

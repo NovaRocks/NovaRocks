@@ -8,6 +8,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+novarocks-rpc-transport.workspace = true
+novarocks-node-management.workspace = true
 iana-time-zone = "0.1"
 novarocks-builtin-functions.workspace = true
 novarocks-catalog-types.workspace = true

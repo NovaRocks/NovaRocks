@@ -33,10 +33,10 @@ fn slot(key: RpcChannelKey) -> RpcChannelSlot {
 
 fn lane_channel(
     channel: tonic::transport::Channel,
-) -> novarocks_native_adapter::rpc_lane::RpcLaneChannel {
-    novarocks_native_adapter::rpc_lane::RpcLaneChannel::new(
+) -> novarocks_rpc_transport::rpc_lane::RpcLaneChannel {
+    novarocks_rpc_transport::rpc_lane::RpcLaneChannel::new(
         channel,
-        novarocks_native_adapter::rpc_lane::RpcLane::Submission,
+        novarocks_rpc_transport::rpc_lane::RpcLane::Submission,
         None,
     )
 }

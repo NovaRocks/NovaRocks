@@ -44,7 +44,7 @@ use crate::task_execution::intent::{AckPayload, OperationAcknowledgement, Operat
 
 pub(crate) struct RpcCallSource {
     pub(crate) acquired: super::data_runtime::CachedRpcChannel,
-    pub(crate) call: novarocks_native_adapter::rpc_lane::ReservedRpcCall,
+    pub(crate) call: novarocks_rpc_transport::rpc_lane::ReservedRpcCall,
 }
 
 #[cfg(test)]

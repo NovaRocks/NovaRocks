@@ -17,13 +17,13 @@
 
 //! A real cache miss and an overlapping connection of the same identity.
 use super::RpcChannelKey;
-use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
 use crate::worker_test_support::test_worker_data_runtime;
 use bytes::Bytes;
 use hyper::body::Body;
 use hyper::http::{Request, Response};
 use novarocks_cluster_types::RpcEndpoint;
 use novarocks_rpc_codec::rpc::RpcMethod;
+use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

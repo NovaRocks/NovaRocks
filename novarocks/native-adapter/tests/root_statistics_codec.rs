@@ -27,6 +27,7 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_native_adapter::root_statistics_codec::*;
+use novarocks_rpc_codec::root_statistics_codec::*;
 
 thread_local! {
     static TRACK: Cell<bool> = const { Cell::new(false) };

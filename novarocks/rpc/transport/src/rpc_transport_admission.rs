@@ -279,7 +279,7 @@ impl RpcTransportAdmission {
             .load(Ordering::Acquire)
     }
 
-    pub(crate) fn incoming_stream(&self, method: RpcMethod) -> RpcLaneStreamPermit {
+    pub fn incoming_stream(&self, method: RpcMethod) -> RpcLaneStreamPermit {
         let lane = RpcLane::of(method.contract().traffic);
         RpcLaneStreamPermit::incoming(lane, self.observer())
     }
@@ -330,7 +330,7 @@ impl RpcTransportAdmission {
         Ok((physical, handshake))
     }
 
-    pub(crate) fn try_accept(&self, class: TransportClass) -> io::Result<AcceptedConnection> {
+    pub fn try_accept(&self, class: TransportClass) -> io::Result<AcceptedConnection> {
         let (physical, handshake) = self.try_positions(class)?;
         let seal = Arc::new(IncomingSeal {
             observer: self.observer(),
@@ -348,7 +348,7 @@ impl RpcTransportAdmission {
         })
     }
 
-    pub(crate) fn try_dial(
+    pub fn try_dial(
         &self,
         class: TransportClass,
         key: Option<InlineRpcChannelIdentity>,
@@ -433,14 +433,14 @@ impl Drop for CoordinatorOutgoingCallExit {
 }
 
 /// Positions of one accepted connection.
-pub(crate) struct AcceptedConnection {
-    pub(crate) connection: RpcConnectionPermit,
-    pub(crate) handshake: RpcHandshakePermit,
-    pub(crate) binding: RpcIncomingConnectionBinding,
+pub struct AcceptedConnection {
+    pub connection: RpcConnectionPermit,
+    pub handshake: RpcHandshakePermit,
+    pub binding: RpcIncomingConnectionBinding,
 }
 
 /// Positions of one dial attempt, before its IO is established.
-pub(crate) struct DialAdmission {
+pub struct DialAdmission {
     connection: RpcConnectionPermit,
     handshake: RpcHandshakePermit,
     /// Counted as a live lane connection only once the IO is established.
@@ -523,7 +523,7 @@ impl Drop for RpcConnectionPermit {
 /// The handshake position of one connection. Clones share it; the first
 /// `release` (bootstrap complete) or the drop of every clone returns it.
 #[derive(Clone)]
-pub(crate) struct RpcHandshakePermit {
+pub struct RpcHandshakePermit {
     permit: Arc<Mutex<Option<ClassPermit>>>,
 }
 
@@ -534,12 +534,12 @@ impl RpcHandshakePermit {
         }
     }
 
-    pub(crate) fn release(&self) {
+    pub fn release(&self) {
         let permit = self.permit.lock().expect("handshake permit lock").take();
         drop(permit);
     }
 
-    pub(crate) fn is_held(&self) -> bool {
+    pub fn is_held(&self) -> bool {
         self.permit.lock().expect("handshake permit lock").is_some()
     }
 }
@@ -573,12 +573,12 @@ impl IncomingSeal {
 /// request seals it to one caller process, endpoint and traffic class; any
 /// later request with another key is refused and the connection is closed.
 #[derive(Clone)]
-pub(crate) struct RpcIncomingConnectionBinding {
+pub struct RpcIncomingConnectionBinding {
     seal: Arc<IncomingSeal>,
 }
 
 impl RpcIncomingConnectionBinding {
-    pub(crate) fn seal(&self, key: RpcIncomingKey) -> io::Result<()> {
+    pub fn seal(&self, key: RpcIncomingKey) -> io::Result<()> {
         let mut state = self
             .seal
             .state

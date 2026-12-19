@@ -106,17 +106,17 @@ impl Drop for ChannelUse {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct RpcChannelCache {
+pub struct RpcChannelCache {
     core: Arc<Core>,
 }
 impl RpcChannelCache {
-    #[cfg(test)]
-    pub(crate) fn same_cache(&self, other: &Self) -> bool {
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub fn same_cache(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.core, &other.core)
     }
 
-    #[cfg(test)]
-    pub(crate) fn remove(&self, key: Key) -> Option<RpcLaneChannel> {
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub fn remove(&self, key: Key) -> Option<RpcLaneChannel> {
         let entry = self.core.state.lock().unwrap().entries.remove(&key)?;
         assert!(entry.waiters.is_empty());
         match entry.phase {
@@ -125,7 +125,7 @@ impl RpcChannelCache {
         }
     }
 
-    pub(crate) fn acquire(&self, identity: Key) -> Acquire {
+    pub fn acquire(&self, identity: Key) -> Acquire {
         Acquire {
             cache: self.clone(),
             identity,
@@ -134,11 +134,11 @@ impl RpcChannelCache {
     }
 }
 
-pub(crate) enum Election {
+pub enum Election {
     Ready(RpcLaneChannel),
     Leader(Leader),
 }
-pub(crate) struct Acquire {
+pub struct Acquire {
     cache: RpcChannelCache,
     identity: Key,
     registration: Option<(u64, u64)>,
@@ -246,14 +246,14 @@ impl Future for Acquire {
 #[cfg(test)]
 mod tests;
 
-pub(crate) struct Leader {
+pub struct Leader {
     cache: RpcChannelCache,
     entry: Key,
     generation: u64,
     completed: bool,
 }
 impl Leader {
-    pub(crate) fn publish(mut self, channel: RpcLaneChannel) -> io::Result<RpcLaneChannel> {
+    pub fn publish(mut self, channel: RpcLaneChannel) -> io::Result<RpcLaneChannel> {
         let (notifications, user) = {
             let mut state = self.cache.core.state.lock().expect("channel-cache lock");
             let entry = state

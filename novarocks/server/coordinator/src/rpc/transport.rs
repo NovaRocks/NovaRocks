@@ -25,8 +25,8 @@ use super::data_runtime::{
     CachedRpcChannel, CoordinatorDataRuntime, HeartbeatChannelGeneration, RpcChannelKey,
     RpcChannelPeer,
 };
-use novarocks_native_adapter::generated::worker_service_client::WorkerServiceClient;
-use novarocks_native_adapter::rpc_lane::{RpcLane, RpcLaneChannel, configure_rpc_endpoint};
+use novarocks_rpc_transport::generated::worker_service_client::WorkerServiceClient;
+use novarocks_rpc_transport::rpc_lane::{RpcLane, RpcLaneChannel, configure_rpc_endpoint};
 
 mod catalog_manifest;
 #[cfg(test)]
@@ -1237,7 +1237,7 @@ mod routing_tests {
         async fn with_three_accepted() -> Self {
             use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
             assert_eq!(
-                novarocks_native_adapter::rpc_lane::coordinator_lane_connections(
+                novarocks_rpc_transport::rpc_lane::coordinator_lane_connections(
                     CoordinatorRpcLane::ResultData
                 ),
                 4
@@ -1355,9 +1355,9 @@ mod routing_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn coordinator_lane_connection_count_equals_the_geometry() {
-        use novarocks_native_adapter::rpc_lane::coordinator_lane_connections;
-        use novarocks_native_adapter::rpc_transport_admission::TransportClass;
         use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
+        use novarocks_rpc_transport::rpc_lane::coordinator_lane_connections;
+        use novarocks_rpc_transport::rpc_transport_admission::TransportClass;
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let admission = runtime.transport_admission().clone();
         let peer = novarocks_cluster_types::testkit::worker_process_id();

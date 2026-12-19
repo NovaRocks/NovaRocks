@@ -711,7 +711,7 @@ fn automatic_http_certificate_changes_only_the_default_worker_reference_host() {
         match expected {
             "ip" => assert!(host.is_ip()),
             "encoded" => {
-                assert!(novarocks_rpc_trust::decode_ip_hostname(&host.to_string()).is_some())
+                assert!(novarocks_cluster_types::decode_ip_hostname(&host.to_string()).is_some())
             }
             name => assert_eq!(host.to_string(), name),
         }

@@ -343,7 +343,7 @@ async fn run_actor_send(
             runtime.clone(),
         );
         let (_, original) = client.grpc_with_channel_identity(method).await.unwrap();
-        let sdk_positions = novarocks_native_adapter::rpc_lane::TONIC_PENDING_PER_CONNECTION;
+        let sdk_positions = novarocks_rpc_transport::rpc_lane::TONIC_PENDING_PER_CONNECTION;
         assert!(sdk_positions < original.channel().stream_limit());
         let mut held = Vec::with_capacity(sdk_positions);
         for _ in 0..sdk_positions {

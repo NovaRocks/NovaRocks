@@ -17,8 +17,8 @@
 
 use super::super::*;
 use super::data_runtime;
-use novarocks_native_adapter::rpc_lane::{RpcLane, SelectedRpcCall};
 use novarocks_rpc_codec::rpc::RpcMethod;
+use novarocks_rpc_transport::rpc_lane::{RpcLane, SelectedRpcCall};
 
 fn long_key() -> RpcChannelKey {
     RpcChannelKey {
@@ -55,7 +55,7 @@ fn fill_base(runtime: &CoordinatorDataRuntime, key: &RpcChannelKey) -> Vec<Selec
 async fn bind(
     opening: &subscription::SubscriptionOpening<'_>,
     c: &CachedRpcChannel,
-) -> novarocks_native_adapter::rpc_lane::ReservedRpcCall {
+) -> novarocks_rpc_transport::rpc_lane::ReservedRpcCall {
     let selected = c.channel().try_select_subscription().unwrap().unwrap();
     let mut call = selected
         .reserve(RpcMethod::SubscribeTaskStatus)

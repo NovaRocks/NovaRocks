@@ -88,12 +88,12 @@ pub(crate) async fn send_operations_in(
         match request {
             EncodedMethodRequest::Ordinary(request) => {
                 let encoding =
-                    novarocks_native_adapter::rpc_codec::UnaryEncodingPlan::for_original_operation(
+                    novarocks_rpc_transport::rpc_codec::UnaryEncodingPlan::for_original_operation(
                         prost::Message::encoded_len(&request),
                     )
                     .expect("the encoded batch passed its method size check");
                 let wire = tonic::Request::new(request);
-                let codec = novarocks_native_adapter::rpc_codec::RpcProstCodec::with_original_operation_plans(reply_plan.expect("ordinary reply claim"), encoding);
+                let codec = novarocks_rpc_transport::rpc_codec::RpcProstCodec::with_original_operation_plans(reply_plan.expect("ordinary reply claim"), encoding);
                 grpc.unary(
                     wire,
                     tonic::codegen::http::uri::PathAndQuery::from_static(
@@ -104,7 +104,7 @@ pub(crate) async fn send_operations_in(
                 .await
             }
             EncodedMethodRequest::Control(request) => {
-                let codec = novarocks_native_adapter::rpc_codec::RpcProstCodec::for_control_reply(
+                let codec = novarocks_rpc_transport::rpc_codec::RpcProstCodec::for_control_reply(
                     request.operations.len(),
                     client.method_message_limits(method).1,
                 );

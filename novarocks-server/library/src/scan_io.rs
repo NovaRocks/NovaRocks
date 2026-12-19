@@ -328,14 +328,17 @@ impl ScanIoRuntime {
     )]
     pub async fn shutdown_at(
         self,
-        stop: Option<&novarocks_native_adapter::role_stop::RoleStop>,
+        stop: Option<(
+            &novarocks_node_management::role_stop::RoleStop,
+            Option<&novarocks_worker::WorkerLocalActivity>,
+        )>,
     ) -> anyhow::Result<()> {
         self.services.range_service.close_admission();
         self.flight.close();
         let range_drain = self.services.range_service.drain().await;
         self.flight.drain().await;
-        if stop.is_some_and(|s| {
-            s.has_detached_work()
+        if stop.is_some_and(|(s, activity)| {
+            activity.is_some_and(|a| a.termination().has_detached_work())
                 || s.final_deadline()
                     .is_some_and(|at| at <= std::time::Instant::now())
         }) {

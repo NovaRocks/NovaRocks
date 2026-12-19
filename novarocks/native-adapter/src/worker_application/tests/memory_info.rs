@@ -47,8 +47,8 @@ async fn send<T: Message + Send + 'static>(
     request: T,
     max: usize,
 ) -> protocol::ApplyTaskOperationsResponse {
-    use crate::rpc_codec::{RpcProstCodec, UnaryEncodingPlan};
     use novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan;
+    use novarocks_rpc_transport::rpc_codec::{RpcProstCodec, UnaryEncodingPlan};
     let reply = OperationReplyDecodePlan::for_response(1, max).unwrap();
     let encoding = UnaryEncodingPlan::for_original_operation(request.encoded_len()).unwrap();
     peer.ready().await.unwrap();

@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
-use novarocks_native_adapter::rpc_lane::{RpcLaneChannel, coordinator_lane_connections};
-use novarocks_native_adapter::rpc_transport_admission::RpcTransportAdmission;
 use novarocks_rpc_codec::TransportBudget;
 use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
+use novarocks_rpc_transport::rpc_lane::{RpcLaneChannel, coordinator_lane_connections};
+use novarocks_rpc_transport::rpc_transport_admission::RpcTransportAdmission;
 use novarocks_rpc_trust::RpcTrust;
 use tokio::runtime::Handle;
 
@@ -765,7 +765,7 @@ impl CoordinatorDataRuntime {
         slot: RpcChannelSlot,
         channel: tonic::transport::Channel,
     ) -> CachedRpcChannel {
-        let lane = novarocks_native_adapter::rpc_lane::RpcLane::coordinator(slot.key.lane);
+        let lane = novarocks_rpc_transport::rpc_lane::RpcLane::coordinator(slot.key.lane);
         self.begin_dial(slot)
             .unwrap()
             .publish(RpcLaneChannel::new(channel, lane, None))
