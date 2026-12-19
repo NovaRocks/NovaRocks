@@ -312,3 +312,24 @@ fingerprint
 -- types	bigint
 fingerprint
 98756175506
+
+-- query 72
+-- types	array(varchar(1))
+items
+["B","A","C"]
+["B","A","C"]
+["B","A","C"]
+
+-- query 73
+-- types	array(varchar(1))
+items
+["B","A","C"]
+["B","A","C"]
+["B","A","C"]
+
+-- query 74
+-- types	array(varchar(1))
+items
+["B","A","C"]
+["B","A","C"]
+["B","A","C"]

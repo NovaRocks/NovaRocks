@@ -367,7 +367,7 @@ VARCHAR 返回 Unicode 码点数，CHAR 要考虑定长填充。计算存储字�
 
 `concat_ws(varchar, array(varchar)) → varchar`、`concat_ws(varchar, varchar, varchar...) → varchar`
 
-首项是分隔符，后面为字符串或一个数组。跳过 NULL 项，分隔符为 NULL 时返回 NULL。
+首项是分隔符，后面为字符串或一个数组。跳过 NULL 项，分隔符为 NULL 时返回 NULL。分隔符为 NULL 可以跳过后续标量实参，但已提取的子查询可能先执行，见[分支和异常](../sql-language/predicates.md#分支和异常)。
 
 `SELECT concat_ws('-',ARRAY['a',NULL,'b'])` 得到 `"a-b"`。
 

@@ -70,6 +70,25 @@ SELECT TRY(CAST('x' AS INTEGER)), TRY(7 / 0), 7 / NULLIF(0, 0);
 - 第一条分别返回 missing、2、2。搜索式 `CASE` 从上到下取首个为真的条件。`IF` 的条件为 NULL 时走第三个参数。简单 `CASE x WHEN y` 采用相等比较，判断缺失值要单列 `WHEN x IS NULL`。
 - 第二条三列均为 NULL。`TRY` 可把这里的无效转换和除零转换为空值。`NULLIF` 先把零分母变为 NULL。`COALESCE` 取首个非空值，只在确实需要默认值时使用。统计中应先分清[补零对平均值的影响](../functions/aggregate.md)。
 
+同一行的 `txt` 都是坏 JSON。下面三条查询请分别运行。
+
+```sql
+SELECT COALESCE(p, IF(json_parse(txt) IN (JSON '1'), 'T', 'F'))
+FROM (VALUES ('keep', 'bad')) AS t(p, txt);
+
+SELECT TRY(IF(flag, IF(json_parse(txt) IN (SELECT JSON '1'), 'T', 'F'), 'skip'))
+FROM (VALUES (FALSE, 'bad')) AS t(flag, txt);
+
+SELECT IF(TRY(json_parse(txt)) IN (SELECT JSON '1'), 'T', 'F')
+FROM (VALUES ('bad')) AS t(txt);
+```
+
+第一条返回 `keep`。普通列表在标量表达式内，前项已有值时跳过后项。
+第二条的子查询可能先用输入行计算成员判断，再把结果交给 IF。只要坏行到达这个探测步骤，
+解析就会令整句报 `INVALID_FUNCTION_ARGUMENT`，外层 TRY 捕获不到它。
+第三条把 TRY 放在解析处，坏文本变成 SQL NULL，与非空右集比较得到未知，IF 返回 `F`。
+只在确实希望忽略这类解析错误时使用第三种写法。
+
 下面三条是彼此独立的反例。客户端遇错即停时逐条运行。
 
 ```sql
