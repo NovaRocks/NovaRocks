@@ -50,6 +50,7 @@ SELECT JSON '1' IN (JSON '1', json_parse(txt)) FROM json_mark_probe WHERE id = 9
 SELECT json_parse(NULL) IN (json_parse(txt)) AS null_probe FROM json_mark_probe WHERE id = 99;
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT JSON '1' IN (SELECT json_parse(txt) FROM json_mark_probe WHERE id = 99);
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id FROM json_mark_probe
 WHERE id < 99 AND json_parse(txt) NOT IN (SELECT json_parse(txt) FROM json_mark_rhs) ORDER BY id;
 SELECT MAX(id) AS hi FROM json_mark_probe WHERE id < 99
@@ -57,34 +58,41 @@ HAVING json_parse(CAST(MAX(id) AS VARCHAR)) IN (SELECT JSON '12.00');
 SELECT NULL IN (SELECT JSON '1' WHERE FALSE) AS empty_in,
        NULL NOT IN (SELECT JSON '1' WHERE FALSE) AS empty_not_in,
        JSON '1' IN (SELECT NULL) AS unknown_build;
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id FROM json_mark_probe WHERE id < 99 AND json_parse(txt) IN (
     SELECT DISTINCT json_parse(txt)
     FROM (SELECT txt FROM json_mark_rhs WHERE txt IS NOT NULL ORDER BY txt LIMIT 1) t
 ) ORDER BY id;
--- The same invalid document is inactive for FALSE and UNKNOWN filter prefixes.
+-- A retained probe reads the document before the user connective.
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id FROM json_mark_probe
 WHERE (CASE WHEN id = 99 THEN FALSE ELSE id = 0 END)
   AND json_parse(txt) IN (SELECT json_parse(txt) FROM json_mark_rhs) ORDER BY id;
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id FROM json_mark_probe
 WHERE (CASE WHEN id = 99 THEN CAST(NULL AS BOOLEAN) ELSE id = 0 END)
   AND json_parse(txt) IN (SELECT json_parse(txt) FROM json_mark_rhs) ORDER BY id;
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id FROM json_mark_probe WHERE id = 99 AND json_parse(txt) IN (SELECT JSON '1');
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id FROM json_mark_probe WHERE id = 99 AND (id = 99 OR json_parse(txt) IN (SELECT JSON '1'));
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id FROM json_mark_probe WHERE id = 99
   AND ((CASE WHEN id = 99 THEN CAST(NULL AS BOOLEAN) ELSE TRUE END)
        OR json_parse(txt) IN (SELECT JSON '1'));
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id, (id <> 99 AND json_parse(txt) IN (SELECT JSON '1')) AS included
 FROM json_mark_probe WHERE id = 99;
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id, ((CASE WHEN id = 99 THEN CAST(NULL AS BOOLEAN) ELSE TRUE END)
     AND json_parse(txt) IN (SELECT JSON '1')) AS included FROM json_mark_probe WHERE id = 99;
--- A materialized Boolean prefix retains its own TruthOnly conjunction.
+-- The conjunction still has its original scalar truth semantics.
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id FROM json_mark_probe
 WHERE ((CASE WHEN id = 99 THEN CAST(NULL AS BOOLEAN) ELSE id = 0 END)
     AND (1 / (99 - id) > 0 OR id = 0))
     AND json_parse(txt) IN (SELECT json_parse(txt) FROM json_mark_rhs) ORDER BY id;
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id, COUNT(*) AS n FROM json_mark_probe GROUP BY id
 HAVING (CASE WHEN id = 99 THEN CAST(NULL AS BOOLEAN) ELSE id = 0 END)
   AND json_parse(MAX(txt)) IN (SELECT json_parse(txt) FROM json_mark_rhs) ORDER BY id;

@@ -147,7 +147,7 @@ fn rewrite_children(
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
     let rewritten = match node {
-        ScalarNode::LocalValue(_) => return Ok(Some(original)),
+        ScalarNode::StaticMark | ScalarNode::LocalValue(_) => return Ok(Some(original)),
         ScalarNode::Let {
             binding,
             initializer,

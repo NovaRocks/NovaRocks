@@ -717,6 +717,9 @@ pub enum ExprKind {
         /// `false` means default (RESPECT NULLS).
         ignore_nulls: bool,
     },
+    /// A nonconstant Boolean definition under a call that reads no arguments.
+    /// It has no relational column or SQL value.
+    StaticMark,
     /// Placeholder for a subquery that will be rewritten into a JOIN.
     /// This is an intermediate representation created during expression analysis
     /// and consumed by the subquery rewriting pass before planning.
@@ -770,7 +773,6 @@ pub(crate) enum ApplyClause {
 #[derive(Clone, Debug)]
 pub(crate) struct RelationMarkSpec {
     pub probe_column: AnalyzedOutputField,
-    pub demand_projections: Vec<AnalyzedProjectItem>,
     pub predicate: TypedExpr,
     pub naa_author: Option<crate::common::naa::NaaAuthorFacts<TypedExpr>>,
 }
@@ -780,8 +782,6 @@ pub(crate) struct RelationMarkSpec {
 pub(crate) struct JsonMarkKeyBindings {
     pub keys: [crate::binding::SqlFunctionBinding; 2],
     pub equality: crate::binding::SqlFunctionBinding,
-    pub demand_projections: Vec<AnalyzedProjectItem>,
-    pub demand_column: Option<TypedExpr>,
     pub build_probe: TypedExpr,
 }
 
@@ -828,28 +828,6 @@ pub(crate) struct ApplyScalarSpec {
     /// Read by M1b; unused in M1a production code.
     #[allow(dead_code)]
     pub subquery_text: String,
-}
-
-impl ApplyScalarSpec {
-    pub(crate) fn mark_demand_projections(&self) -> &[AnalyzedProjectItem] {
-        if let Some(mark) = &self.relation_mark {
-            &mark.demand_projections
-        } else if let Some(mark) = &self.mark_key_bindings {
-            &mark.demand_projections
-        } else {
-            &[]
-        }
-    }
-
-    pub(crate) fn mark_demand_projections_mut(&mut self) -> &mut [AnalyzedProjectItem] {
-        if let Some(mark) = &mut self.relation_mark {
-            &mut mark.demand_projections
-        } else if let Some(mark) = &mut self.mark_key_bindings {
-            &mut mark.demand_projections
-        } else {
-            &mut []
-        }
-    }
 }
 
 /// An EXISTS / NOT EXISTS / IN / NOT IN subquery routed to the Apply framework

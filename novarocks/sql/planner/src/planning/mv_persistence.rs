@@ -255,7 +255,6 @@ pub enum SqlMvUseLocation {
     OrderBy(u32),
     JoinCondition,
     ScalarProbe(u32),
-    RelationMarkProjection(u32, u32),
     RelationMarkPredicate(u32),
     PredicateProbe(u32),
 }
@@ -1540,10 +1539,6 @@ fn register_applies(
             }
         }
         if let Some(mark) = &spec.relation_mark {
-            for item in &mark.demand_projections {
-                let lineage = expression_lineage(&item.expr, builder)?;
-                bind_column_lineage(item.output_column_id, lineage, builder)?;
-            }
             let predicate = expression_lineage(&mark.predicate, builder)?;
             fields.extend(predicate.fields);
             sources.push(predicate.sources);
@@ -1816,12 +1811,6 @@ fn collect_query_field_uses(
                     use_expression(probe, Location::ScalarProbe(index))?;
                 }
                 if let Some(mark) = &spec.relation_mark {
-                    for (projection, item) in mark.demand_projections.iter().enumerate() {
-                        use_expression(
-                            &item.expr,
-                            Location::RelationMarkProjection(index, position(projection)?),
-                        )?;
-                    }
                     use_expression(&mark.predicate, Location::RelationMarkPredicate(index))?;
                 }
             }
@@ -2382,6 +2371,7 @@ fn visit_expression_children<'a, E>(
             order_by.iter().try_for_each(|item| visitor(&item.expr))
         }
         ExprKind::ColumnRef { .. }
+        | ExprKind::StaticMark
         | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)
@@ -3187,6 +3177,32 @@ mod tests {
     /// A fact recorded against occurrence 1 at CREATE and read at occurrence 1
     /// during refresh has to be the same relation, or the refresh reads one
     /// table's pin against another table's rows.
+    #[test]
+    fn relation_mark_lineage_tracks_the_user_expression_and_comparison_inputs() {
+        use SqlMvUseLocation as Location;
+        let proof = facts(
+            "SELECT CASE WHEN amount > 0 THEN ARRAY[id] IN (SELECT ARRAY[id] FROM east) ELSE false END AS matched FROM orders WHERE id > 0",
+        );
+        let uses = proof.field_uses();
+        for location in [
+            Location::Output(0),
+            Location::Filter,
+            Location::ScalarProbe(0),
+            Location::RelationMarkPredicate(0),
+        ] {
+            assert!(
+                uses.iter()
+                    .any(|item| item.query_path.is_empty() && item.location == location),
+                "{location:?}"
+            );
+        }
+        assert!(uses.iter().any(
+            |item| item.query_path == [SqlMvQueryPathStep::ScalarSubquery(0)]
+                && item.location == Location::Output(0)
+        ));
+        assert_eq!(uses.len(), 5);
+    }
+
     #[test]
     fn persistence_and_refresh_agree_on_relation_occurrences() {
         for sql in [

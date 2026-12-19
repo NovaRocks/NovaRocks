@@ -755,6 +755,7 @@ fn validate_scalar(
             .map_err(AnalyzeError::control)?;
         match &expression.kind {
             ExprKind::ColumnRef { .. }
+            | ExprKind::StaticMark
             | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::AggregateCall { .. }

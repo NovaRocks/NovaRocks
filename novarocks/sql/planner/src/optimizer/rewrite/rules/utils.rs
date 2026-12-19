@@ -52,7 +52,8 @@ fn collect_scalar_column_id_refs_strict_inner(
             }
             out.insert(*column_id);
         }
-        ScalarNode::LocalValue(_)
+        ScalarNode::StaticMark
+        | ScalarNode::LocalValue(_)
         | ScalarNode::LambdaParamRef { .. }
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_) => {}
@@ -386,7 +387,8 @@ mod typed_legacy {
                     out.insert(*column_id);
                 }
             }
-            ExprKind::LocalValue(_)
+            ExprKind::StaticMark
+            | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)
             | ExprKind::Constant(_) => {}

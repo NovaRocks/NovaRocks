@@ -86,10 +86,6 @@ id
 null_probe
 NULL
 
--- query 23
--- types	bigint
-id
-
 -- query 24
 -- types	bigint
 hi
@@ -99,41 +95,6 @@ hi
 -- types	boolean	boolean	boolean
 empty_in	empty_not_in	unknown_build
 false	true	NULL
-
--- query 26
--- types	bigint
-id
-0
-
--- query 27
--- types	bigint
-id
-0
-
--- query 28
--- types	bigint
-id
-0
-
--- query 30
--- types	bigint
-id
-99
-
--- query 32
--- types	bigint	boolean
-id	included
-99	false
-
--- query 34
--- types	bigint
-id
-0
-
--- query 35
--- types	bigint	bigint
-id	n
-0	1
 
 -- query 39
 -- types	bigint

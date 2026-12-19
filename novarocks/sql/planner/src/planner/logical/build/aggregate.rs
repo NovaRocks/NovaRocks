@@ -982,6 +982,7 @@ fn any_expression(expr: &TypedExpr, matches_expr: &dyn Fn(&TypedExpr) -> bool) -
             )
             .any(contains),
         ExprKind::ColumnRef { .. }
+        | ExprKind::StaticMark
         | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)
@@ -1131,6 +1132,7 @@ fn rewrite_expr_children_with<E>(
         },
         ExprKind::AggregateCall { .. }
         | ExprKind::ColumnRef { .. }
+        | ExprKind::StaticMark
         | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)
@@ -1287,6 +1289,7 @@ pub(super) fn collect_aggregates(
         ExprKind::Nested(inner) => collect_aggregates(inner, out, factory, control)?,
         // Leaves
         ExprKind::ColumnRef { .. }
+        | ExprKind::StaticMark
         | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)

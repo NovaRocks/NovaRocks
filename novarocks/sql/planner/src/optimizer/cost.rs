@@ -803,6 +803,7 @@ fn scalar_complexity(arena: Option<&ScalarArena>, expr: ScalarId) -> f64 {
     };
     match arena.node(expr) {
         ScalarNode::ColumnRef(_)
+        | ScalarNode::StaticMark
         | ScalarNode::LocalValue(_)
         | ScalarNode::LambdaParamRef { .. }
         | ScalarNode::Literal(_)
