@@ -59,8 +59,8 @@ impl TlsFixture {
         let key = KeyPair::generate()?;
         let ca = params.self_signed(&key)?;
         fs::write(dir.join("ca.pem"), ca.pem())?;
-        let leaf = |name: &str, usage| -> Result<_> {
-            let mut params = CertificateParams::new(vec!["auth.test".into(), "127.0.0.1".into()])?;
+        let leaf = |name: &str, host: &str, usage| -> Result<_> {
+            let mut params = CertificateParams::new(vec![host.to_owned()])?;
             params.distinguished_name.push(DnType::CommonName, name);
             params.extended_key_usages = vec![usage];
             let identity = KeyPair::generate()?;
@@ -74,8 +74,10 @@ impl TlsFixture {
                 PrivatePkcs8KeyDer::from(identity.serialize_der()),
             ))
         };
-        leaf("client", ExtendedKeyUsagePurpose::ClientAuth)?;
-        let (server, key) = leaf("server", ExtendedKeyUsagePurpose::ServerAuth)?;
+        // Primary HTTPS reserves the node IP for its automatic identity.
+        leaf("server", "auth.test", ExtendedKeyUsagePurpose::ServerAuth)?;
+        leaf("client", "client.test", ExtendedKeyUsagePurpose::ClientAuth)?;
+        let (server, key) = leaf("source", "127.0.0.1", ExtendedKeyUsagePurpose::ServerAuth)?;
         Ok(Self {
             ca: ca.der().clone(),
             server,

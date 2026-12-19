@@ -432,7 +432,7 @@ pub(super) fn connector(
     Ok(())
 }
 
-pub(super) fn settings(actor: &TrinoClient, forced: bool) -> Result<()> {
+pub(in crate::scenarios) fn settings(actor: &TrinoClient, forced: bool) -> Result<()> {
     use crate::scenarios::trino_protocol::{assert_raw_query_size, require_session_property};
     for (property, expected) in [
         ("query_max_run_time", "45.00s"),

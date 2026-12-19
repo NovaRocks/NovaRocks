@@ -58,6 +58,15 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 `catalog/real-rest-listing` 在首轮扫描等待时验证注册、前台分页请求和 SQL 计数，核对 CASCADE 在首个变更前取得两份无续页的完整清单。保持等待直到原 FE 正常退出，再确认观察器静默和独立余量。冻结 producer 配方使用 Linux arm64 的 REST 容器镜像，NovaRocks 角色可原生运行在 macOS arm64。CFG-3c 的静态 listing 对照使用独立 READY 数据，保留在原验证材料中。
 
+认证专项在同一开发构建上用 `--cluster-size 3 --timeout-secs 900`，先执行 `--check-run-inputs`。通过 `docker/fixture-inputs/provision.sh --consumer image:ldap --result "$NOVA_AUTH_LDAP_RESULT"` 准备独立镜像回执，另为 JDBC 提供 Trino 484 镜像和 `NOVA_REFERENCE_TRINO_JDBC_RESULT`。每次运行创建独占临时角色目录、证书与凭据，用开发会话控制提前唤醒真实刷新任务。正式构建的 15 分钟周期另行验收。
+
+| 显式成员 | 需要的外部输入 | 验证对象 |
+|---|---|---|
+| `auth-2/ldap-bind` | OpenLDAP、Trino JDBC | 两种绑定、组撤销、缓存到期、转介、超时、按 ID 重新认证和原分页权限 |
+| `auth-2/ldap-concurrency` | OpenLDAP | FE 与一台 BE 各自的跨插件 200 个许可、撤回和同凭据共享 |
+| `auth-2/jwt-keys` | Trino JDBC | 两类本地密钥、HTTP 与 HTTPS 签发方、连续失败及成功撤钥 |
+| `auth-2/mixed-identity` | OpenLDAP | 挑战顺序、协议与用户映射、双监听共用刷新、登录期间的公告和分页进展 |
+
 Iceberg 大读载荷使用独立的 1FE+3BE 和私有 REST、Spark。变更读取、投递、队列或生产夹具时，以及每周的领域验证中，显式选择下列三组和 `scan/multi-split-dop`。先按下面的 `--check-run-inputs` 核对本轮程序和权限，执行时使用 `--cluster-size 3 --timeout-secs 900`。每次使用独占材料目录。
 
 - `connector/iceberg-large-read-default` 依次核对静态大包的消息边界拒绝、单个约 49 MiB split 的读回，以及超过 1,024 个删除文件时暂停、出队与续发。按每步的 `large-read-steps.json` 和清理结果判读。
