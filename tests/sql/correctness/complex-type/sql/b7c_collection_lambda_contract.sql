@@ -507,6 +507,71 @@ SELECT cardinality(map_zip_with(
     (k,l,r) -> l)) AS key_count;
 
 -- query 66
+SELECT reduce(ARRAY[1,NULL,2], CAST(NULL AS INTEGER), (s,v) -> coalesce(s,0) + coalesce(v,10), s -> CAST(s AS VARCHAR)) AS text_state,
+       reduce(ARRAY['b','a','c'], CAST('' AS VARCHAR), (s,x) -> concat(s,x), s -> s) AS ordered_text,
+       reduce(ARRAY[1,2,3], 0, (s,x) -> s*(4+6)+x, s -> s+(1+2)) AS folded_parts;
+
+-- query 67
+SELECT reduce(CAST(ARRAY[] AS ARRAY(INTEGER)), CAST(NULL AS INTEGER), (s,x) -> s+x, s -> coalesce(s,7)) AS finalized,
+       reduce(CAST(NULL AS ARRAY(INTEGER)), 1/0, (s,x) -> s+x, s -> s) AS skipped,
+       reduce(CAST(ARRAY[] AS ARRAY(INTEGER)), 7, (s,x) -> s+(1/0), s -> s) AS unvisited;
+
+-- query 68
+SELECT reduce(ARRAY[123456789012345,NULL,54321], 0, (s,x) -> s+coalesce(x,0), s -> s) AS widened,
+       reduce(ARRAY[5,6,10,20], CAST(ROW(0.0E0,0) AS ROW(sum DOUBLE, count INTEGER)),
+              (s,x) -> CAST(ROW(x+s[1],s[2]+1) AS ROW(sum DOUBLE, count INTEGER)), s -> s[1]/s[2]) AS mean_value,
+       reduce(ARRAY[ARRAY[1,2],ARRAY[3,4],ARRAY[5,NULL,7]], CAST(ARRAY[] AS ARRAY(INTEGER)),
+              (s,x) -> concat(s,x), s -> s) AS combined;
+
+-- query 69
+SELECT id, reduce(a, 0, (s,x) -> s*cutoff+x, s -> s+id) AS captured,
+       transform(groups_input, g -> reduce(g, 0, (s,x) -> s+x, s -> s+cardinality(g))) AS nested_values,
+       reduce(a, 0, (s,x) -> s+x+cutoff, s -> s+cutoff) AS shared_capture
+FROM ${case_db}.b7c_small ORDER BY id;
+
+-- query 70
+SELECT id, TRY(reduce(a, 1/d, (s,x) -> s+x, s -> coalesce(s,7))) AS guarded_seed
+FROM (VALUES (1, CAST(NULL AS ARRAY(INTEGER)), 0), (2, CAST(ARRAY[] AS ARRAY(INTEGER)), 0),
+             (3, ARRAY[2], 1), (4, CAST(ARRAY[] AS ARRAY(INTEGER)), NULL)) AS t(id,a,d)
+ORDER BY id;
+
+-- query 71
+SELECT TRY(reduce(ARRAY[1,0,2], 1, (s,x) -> s/x, s -> s)) AS failed_update,
+       TRY(reduce(CAST(ARRAY[] AS ARRAY(INTEGER)), 1, (s,x) -> s+x, s -> s/0)) AS failed_result,
+       reduce(ARRAY[1,0,2], 4, (s,x) -> TRY(coalesce(s,8)/x), s -> s) AS recovered;
+
+-- query 72
+-- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
+SELECT reduce(CAST(ARRAY[] AS ARRAY(INTEGER)), 1/0, (s,x) -> s+x, s -> s);
+
+-- query 73
+-- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
+SELECT reduce(ARRAY[1,0,2], 1, (s,x) -> s/x, s -> s);
+
+-- query 74
+-- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
+SELECT reduce(CAST(ARRAY[] AS ARRAY(INTEGER)), 1, (s,x) -> s+x, s -> s/0);
+
+-- query 75
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT reduce(ARRAY[1,NULL,2], 0, (s,x) -> CAST(s+x AS TINYINT), s -> s);
+
+-- query 76
+-- @skip_result_check=true
+INSERT INTO ${case_db}.b7c_small VALUES
+    ROW(3, ARRAY[1, 2, 3], ARRAY[ARRAY[1, 2]], ARRAY['b', 'a', 'c'], 10);
+
+-- query 77
+SELECT reduce(a, 0, (s,x) -> s*(4+6)+x, s -> s+(1+2)) AS folded_column,
+       reduce(labels, CAST('' AS VARCHAR), (s,x) -> concat(s,x), s -> s) AS ordered_column,
+       reduce(groups_input[1], 0, (s,x) -> s*cutoff+x, s -> s+id) AS same_type_captures
+FROM ${case_db}.b7c_small WHERE id=3;
+
+-- query 78
+-- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
+SELECT reduce(ARRAY[1], 7, (s,v) -> s+(1/0), s -> s);
+
+-- query 79
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b7c_small;
 DROP TABLE IF EXISTS ${case_db}.b7c_wide;

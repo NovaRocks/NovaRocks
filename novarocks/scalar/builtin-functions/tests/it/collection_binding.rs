@@ -161,7 +161,7 @@ fn two_stage_collection_selection_keeps_all_eight_installed_overloads() {
             constant: None,
         };
         let candidate = catalog
-            .begin_higher_order_binding(name, std::slice::from_ref(&argument), 1, arity, control)
+            .begin_higher_order_binding(name, std::slice::from_ref(&argument), 1, &[arity], control)
             .unwrap();
         assert_eq!(candidate.parameter_types().len(), arity);
         let arguments = [
@@ -741,7 +741,7 @@ fn higher_order_binding_closes_fixed_body_types_and_keeps_exact_overload() {
         ("array_sort", 2, DataType::Int32),
     ] {
         let candidate = catalog
-            .begin_higher_order_binding(name, std::slice::from_ref(&ordinary), 1, arity, control)
+            .begin_higher_order_binding(name, std::slice::from_ref(&ordinary), 1, &[arity], control)
             .unwrap();
         assert_eq!(
             candidate.collection_targets(),
@@ -791,7 +791,7 @@ fn higher_order_binding_closes_fixed_body_types_and_keeps_exact_overload() {
                 name,
                 std::slice::from_ref(&ordinary),
                 0,
-                arity,
+                &[arity],
                 control
             ),
             Err(FunctionBindingError::NoMatchingOverload)
@@ -863,7 +863,7 @@ fn higher_order_binding_rechecks_both_zip_targets_and_the_original_body_position
     ))));
     let inputs = [left.clone(), right.clone()];
     let candidate = catalog
-        .begin_higher_order_binding("zip_with", &inputs, 2, 2, &Control)
+        .begin_higher_order_binding("zip_with", &inputs, 2, &[2], &Control)
         .unwrap();
     assert_eq!(
         candidate.parameter_types()[0].logical_type(),
@@ -905,6 +905,81 @@ fn higher_order_binding_rechecks_both_zip_targets_and_the_original_body_position
             .is_err()
     );
     args.swap(1, 2);
+    assert!(
+        catalog
+            .finish_higher_order_binding(&candidate, request(&args), &Control)
+            .is_err()
+    );
+}
+
+#[test]
+fn reduce_higher_order_binding_rechecks_the_two_original_callbacks() {
+    let catalog = builtin_engine_function_catalog();
+    let inputs = [
+        value(physical(DataType::List(Arc::new(Field::new(
+            "item",
+            DataType::Int64,
+            true,
+        ))))),
+        value(physical(DataType::Int32)),
+    ];
+    for shape in [&[2][..], &[1, 2], &[2, 2]] {
+        assert!(matches!(
+            catalog.begin_higher_order_binding("reduce", &inputs, 2, shape, &Control),
+            Err(FunctionBindingError::NoMatchingOverload)
+        ));
+    }
+    let mut candidate = catalog
+        .begin_higher_order_binding("reduce", &inputs, 2, &[2, 1], &Control)
+        .unwrap();
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
+        &Control,
+        novarocks_scalar_types::CompilePhase::FunctionSpecialization,
+    )
+    .unwrap();
+    let state = physical(DataType::Int64);
+    assert!(candidate.refine_lambda_state(&state, &mut work).unwrap());
+    assert!(!candidate.refine_lambda_state(&state, &mut work).unwrap());
+    assert_eq!(candidate.collection_targets()[1], state);
+    assert_eq!(candidate.result_parameters().unwrap()[0], state);
+    work.finish().unwrap();
+    let mut args = [
+        inputs[0].clone(),
+        value(state.clone()),
+        FunctionArgument::Lambda {
+            parameter_types: candidate.parameter_types().clone(),
+            result_type: state.clone(),
+        },
+        FunctionArgument::Lambda {
+            parameter_types: candidate.result_parameters().unwrap().clone(),
+            result_type: physical(DataType::Boolean),
+        },
+    ];
+    let bound = catalog
+        .finish_higher_order_binding(&candidate, request(&args), &Control)
+        .unwrap();
+    assert_eq!(scalar_result(&bound).data_type(), &DataType::Boolean);
+    catalog
+        .validate_frozen_selection(
+            &bound.function_id,
+            bound.kind,
+            &bound.selected,
+            request(&args),
+            &Control,
+        )
+        .unwrap();
+    args.swap(2, 3);
+    assert!(
+        catalog
+            .validate_frozen_selection(
+                &bound.function_id,
+                bound.kind,
+                &bound.selected,
+                request(&args),
+                &Control
+            )
+            .is_err()
+    );
     assert!(
         catalog
             .finish_higher_order_binding(&candidate, request(&args), &Control)

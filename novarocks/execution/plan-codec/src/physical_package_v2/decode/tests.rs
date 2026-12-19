@@ -526,8 +526,10 @@ fn higher_order_claim_preserves_exact_body_and_rejects_non_control_null_policies
     assert_eq!(
         claim.effects.argument_control,
         ArgumentControl::HigherOrder {
-            body_ordinal: 0,
-            body_demand: EvaluationDemand::Value,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                0,
+                EvaluationDemand::Value
+            )
         }
     );
     assert_eq!(unit.control_flow().uses()[&selected].arguments[0], wrapper);

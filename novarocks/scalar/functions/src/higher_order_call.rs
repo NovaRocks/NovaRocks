@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use arrow_array::new_empty_array;
 use novarocks_scalar_types::{
-    ArgumentControl, CompileCheckpoints, CompilePhase, EvaluationDemand, ExpressionEffectContext,
-    ExpressionUseId, FunctionKind, FunctionValueType, PureCompileControl,
+    ArgumentControl, CompileCheckpoints, CompilePhase, ExpressionEffectContext, ExpressionUseId,
+    FunctionKind, FunctionValueType, PureCompileControl,
 };
 
 use crate::kernel_control::{compile_failure, internal, invalid};
@@ -42,9 +42,8 @@ use crate::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HigherOrderCallContract {
     call: FunctionCallContract,
-    body_ordinal: usize,
-    body_edge_use: ExpressionUseId,
-    body_demand: EvaluationDemand,
+    layout: novarocks_scalar_types::HigherOrderLayout,
+    body_uses: Box<[ExpressionUseId]>,
 }
 impl HigherOrderCallContract {
     pub fn from_refined(
@@ -61,61 +60,41 @@ impl HigherOrderCallContract {
                 "higher-order calls require an exact scalar binding",
             ));
         }
-        let ArgumentControl::HigherOrder {
-            body_ordinal,
-            body_demand,
-        } = receipt.facts().argument_control
-        else {
+        let ArgumentControl::HigherOrder { layout } = receipt.facts().argument_control else {
             return Err(invalid("call has no exact higher-order control"));
         };
         let call = FunctionCallContract::from_refined(input, receipt, selected, control)?;
-        let body_ordinal = body_ordinal as usize;
         let crate::CallArgumentUses::SelectedChannels(argument_uses) = input.argument_uses else {
             return Err(invalid(
                 "higher-order calls require selected argument channels",
             ));
         };
-        let body_edge_use = argument_uses
-            .get(body_ordinal)
-            .copied()
-            .flatten()
-            .ok_or_else(|| invalid("higher-order body has no exact argument use"))?;
+        let mut uses = Vec::new();
+        for (ordinal, _) in layout.bodies() {
+            uses.push(
+                argument_uses
+                    .get(ordinal)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| invalid("higher-order body has no exact argument use"))?,
+            );
+        }
         Ok(Self {
             call,
-            body_ordinal,
-            body_edge_use,
-            body_demand,
+            layout,
+            body_uses: uses.into_boxed_slice(),
         })
     }
     pub const fn call(&self) -> &FunctionCallContract {
         &self.call
     }
-    pub const fn body_ordinal(&self) -> usize {
-        self.body_ordinal
+    pub const fn layout(&self) -> novarocks_scalar_types::HigherOrderLayout {
+        self.layout
     }
-    pub const fn body_edge_use(&self) -> ExpressionUseId {
-        self.body_edge_use
-    }
-    pub const fn body_demand(&self) -> EvaluationDemand {
-        self.body_demand
-    }
-    pub fn parameter_types(&self) -> &[FunctionValueType] {
-        match &self.call.selected().argument_types[self.body_ordinal] {
-            FunctionArgumentType::Lambda {
-                parameter_types, ..
-            } => parameter_types,
-            FunctionArgumentType::Value(_) | FunctionArgumentType::CandidateGroup { .. } => {
-                unreachable!("refinement checked the lambda channel")
-            }
-        }
-    }
-    pub fn body_result_type(&self) -> &FunctionValueType {
-        match &self.call.selected().argument_types[self.body_ordinal] {
-            FunctionArgumentType::Lambda { result_type, .. } => result_type,
-            FunctionArgumentType::Value(_) | FunctionArgumentType::CandidateGroup { .. } => {
-                unreachable!("refinement checked the lambda channel")
-            }
-        }
+    pub fn body_edge_use(&self, ordinal: usize) -> Option<ExpressionUseId> {
+        self.body_uses
+            .get(ordinal.checked_sub(self.layout.first_body as usize)?)
+            .copied()
     }
     pub fn result_type(&self) -> &FunctionValueType {
         match &self.call.selected().result_type {
@@ -136,6 +115,7 @@ impl HigherOrderCallContract {
 /// This contract does not repeat the program's source IDs or lookup service.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LambdaBodyContract {
+    ordinal: usize,
     call: Arc<HigherOrderCallContract>,
     context: ExpressionEffectContext,
     effects: ScopedExpressionEffects,
@@ -144,6 +124,7 @@ pub struct LambdaBodyContract {
 impl LambdaBodyContract {
     pub fn try_new(
         call: Arc<HigherOrderCallContract>,
+        ordinal: usize,
         context: ExpressionEffectContext,
         effects: ScopedExpressionEffects,
         capture_types: Box<[FunctionValueType]>,
@@ -158,7 +139,7 @@ impl LambdaBodyContract {
             .ok_or_else(|| invalid("higher-order contract has a non-scalar context"))?;
         // The lambda edge and inner body root can have distinct use IDs.
         // Row expansion must not reuse the outer batch's evaluation domain.
-        if context.demand != call.body_demand()
+        if Some(context.demand) != call.layout.demand(ordinal)
             || context.region == call_context.region
             || effects.context() != context
         {
@@ -173,6 +154,7 @@ impl LambdaBodyContract {
         work.finish().map_err(compile_failure)?;
         Ok(Self {
             call,
+            ordinal,
             context,
             effects,
             capture_types,
@@ -187,11 +169,25 @@ impl LambdaBodyContract {
     pub const fn effects(&self) -> ScopedExpressionEffects {
         self.effects
     }
+    pub fn ordinal(&self) -> usize {
+        self.ordinal
+    }
     pub fn parameter_types(&self) -> &[FunctionValueType] {
-        self.call.parameter_types()
+        let FunctionArgumentType::Lambda {
+            parameter_types, ..
+        } = &self.call.call.selected().argument_types[self.ordinal]
+        else {
+            unreachable!("refinement checked each lambda channel")
+        };
+        parameter_types
     }
     pub fn result_type(&self) -> &FunctionValueType {
-        self.call.body_result_type()
+        let FunctionArgumentType::Lambda { result_type, .. } =
+            &self.call.call.selected().argument_types[self.ordinal]
+        else {
+            unreachable!("refinement checked each lambda channel")
+        };
+        result_type
     }
     pub fn capture_types(&self) -> &[FunctionValueType] {
         &self.capture_types

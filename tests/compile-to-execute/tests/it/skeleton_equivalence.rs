@@ -630,3 +630,49 @@ fn derived_char_concat_width_keeps_the_catalogue_type_error() {
                 && error.message() == "Unknown type: char(65537)"
     ));
 }
+
+#[test]
+fn reduce_rebinds_both_callbacks_and_preserves_their_distinct_captures() {
+    let fixture = Fixture::new();
+    let columns = [
+        column(
+            "items",
+            1,
+            DataType::List(Arc::new(arrow::datatypes::Field::new(
+                "item",
+                DataType::Int64,
+                true,
+            ))),
+            true,
+        ),
+        column("k", 2, DataType::Int64, false),
+        column("b", 3, DataType::Int64, false),
+    ];
+    let typed = fixture.equivalent("reduce(items,0,(s,x)->s*k+x,s->s+b)", &columns);
+    let definitions = typed.unit().definitions();
+    let lambdas = definitions
+        .iter()
+        .filter(|expr| matches!(expr.kind, ExprKind::Lambda { .. }))
+        .collect::<Vec<_>>();
+    assert_eq!(lambdas.len(), 2);
+    for body in lambdas {
+        let ExprKind::Lambda {
+            parameter_types, ..
+        } = &body.kind
+        else {
+            unreachable!()
+        };
+        assert_eq!(parameter_types[0].data_type(), &DataType::Int64);
+        let capture = if parameter_types.len() == 2 {
+            columns[1].value
+        } else {
+            columns[2].value
+        };
+        assert!(
+            definitions
+                .iter()
+                .any(|expr| expr.kind.input_value() == Some(capture)
+                    && expr.lambda_scope == Some(body.id))
+        );
+    }
+}

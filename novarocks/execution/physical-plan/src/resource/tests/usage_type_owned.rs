@@ -275,8 +275,10 @@ fn checked_scalar_unit() -> (
             call,
             DefinitionControl {
                 shape: ControlShape::HigherOrder {
-                    body_ordinal: 1,
-                    body_demand: EvaluationDemand::Value,
+                    layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                        1,
+                        EvaluationDemand::Value,
+                    ),
                 },
                 temporal_sources: None,
             },
@@ -316,8 +318,10 @@ fn checked_scalar_unit() -> (
                         failure_behavior: FunctionFailureBehavior::Propagate,
                         null_behavior: FunctionNullBehavior::ControlDefined,
                         argument_control: ArgumentControl::HigherOrder {
-                            body_ordinal: 1,
-                            body_demand: EvaluationDemand::Value,
+                            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                                1,
+                                EvaluationDemand::Value,
+                            ),
                         },
                         instance_state: FunctionInstanceState::None,
                         observable_effects: ObservableEffects::NONE,

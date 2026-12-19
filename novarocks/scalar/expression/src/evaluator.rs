@@ -1328,15 +1328,8 @@ fn admit_call_protocol(
             call.call_contract().effects().null_behavior == FunctionNullBehavior::ControlDefined
                 && guarded::supports_result(result)
         }
-        (
-            ControlShape::HigherOrder {
-                body_ordinal,
-                body_demand,
-            },
-            PreparedPureKernel::HigherOrder(prepared),
-        ) => {
-            prepared.contract().body_ordinal() == body_ordinal as usize
-                && prepared.contract().body_demand() == body_demand
+        (ControlShape::HigherOrder { layout }, PreparedPureKernel::HigherOrder(prepared)) => {
+            prepared.contract().layout() == layout
                 && call.call_contract().effects().null_behavior
                     == FunctionNullBehavior::ControlDefined
         }
