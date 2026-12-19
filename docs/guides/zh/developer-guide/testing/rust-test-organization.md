@@ -484,6 +484,11 @@ Expression 从原 testkit 路径重导出共享的控制替身和计数宿主，
 由几部分组成的输入按部分归属，由使用它的测试树或 testkit 组装。例如 `novarocks-sql-testkit` 里的内置函数目录 helper
 只为一个控制替身依赖 SQL，它的事实 owner 是 Functions。
 
+[Physical Plan 测试库](../../../../../novarocks/execution/physical-plan-testkit/src/system_relation.rs)给两个使用方提供同一份 SystemRelation 物理包。
+[Execution 算子测试](../../../../../novarocks/execution/kernel/src/exec/operators/sort/creation/tests.rs)直接编译，
+[接缝测试](../../../../../tests/compile-to-execute/tests/it/sort.rs)先将物理包编码为字节，再解码和编译。
+两边各自检查排序结果和 List 声明。领域测试库只负责输入，编解码、执行和预期都留在使用方。
+
 新建领域 testkit 可使用以下清单。
 
 ```toml

@@ -3479,7 +3479,6 @@ dependencies = [
  "novarocks-workload-control",
  "once_cell",
  "prometheus",
- "prost 0.13.5",
  "rand 0.8.8",
  "roaring 0.10.12",
  "serde",

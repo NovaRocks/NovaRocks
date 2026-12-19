@@ -67,7 +67,6 @@ chrono.workspace = true
 hex.workspace = true
 serde = { workspace = true, features = ["derive"] }
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
-prost.workspace = true
 novarocks-workload-control.workspace = true
 novarocks-query.workspace = true
 novarocks-local-compiler.workspace = true
