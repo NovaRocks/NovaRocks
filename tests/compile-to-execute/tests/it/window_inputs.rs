@@ -149,11 +149,7 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
             .unwrap();
         processor.signal_eos().unwrap();
         let mut values = Vec::new();
-        while let Some(chunk) = processor
-            .advance_to_boundary()
-            .map(|step| step.output)
-            .unwrap()
-        {
+        for chunk in processor.collect_until_finished().unwrap() {
             values.extend(
                 chunk
                     .columns()

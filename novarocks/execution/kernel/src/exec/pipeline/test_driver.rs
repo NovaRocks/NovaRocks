@@ -22,7 +22,7 @@
 //! own this helper; it uses no external process, fixture or production hook.
 
 use super::{
-    driver_step::{DriverStep, DriverTurn},
+    driver_step::{DriverStep, DriverTurn, WorkPages},
     input::RawInput,
     operator::Operator,
     step::{AdmissionNext, InputResult, NextStep, StepResult},
@@ -53,7 +53,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         Self {
             operator,
             control,
-            turn: DriverTurn::new(std::num::NonZeroU64::MIN),
+            turn: DriverTurn::with_pages(std::num::NonZeroU64::MIN, WorkPages::ENGINE),
             next,
             failure: None,
         }
@@ -135,7 +135,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
     /// Return the actual call which produces a payload or reaches a data/wait
     /// boundary. Each runnable continuation takes one work page as needed.
     /// Fixtures that check a page drive it directly and observe each call.
-    pub fn advance_to_boundary(&mut self) -> ExecutionResult<StepResult> {
+    pub(crate) fn advance_to_boundary(&mut self) -> ExecutionResult<StepResult> {
         for _ in 0..100_000 {
             let step = self.drive()?;
             if step.output.is_some() || !matches!(step.next, NextStep::Runnable) {
@@ -232,8 +232,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
     }
     /// The caller already signaled EOS, or owns a finite source with no input.
     /// Collected chunks are published caller values, not operator-side buffering.
-    #[cfg(test)]
-    pub(crate) fn collect_until_finished(&mut self) -> ExecutionResult<Vec<Chunk>> {
+    pub fn collect_until_finished(&mut self) -> ExecutionResult<Vec<Chunk>> {
         let mut output = Vec::new();
         loop {
             let step = self.advance_to_boundary()?;
