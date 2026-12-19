@@ -126,7 +126,7 @@
 | `ceiling` | scalar | `smallint` | `smallint` |
 | `ceiling` | scalar | `tinyint` | `tinyint` |
 | `chr` | scalar | `bigint` | `varchar(1)` |
-| `coalesce` | scalar | `T...` | `T` |
+| [`coalesce`](../sql-language/predicates.md#coalesce) | scalar | `T...` | `T` |
 | `codepoint` | scalar | `varchar(1)` | `integer` |
 | `combinations` | scalar | `array(T), integer` | `array(array(T))` |
 | `concat` | scalar | `T, array(T)` | `array(T)` |
@@ -255,7 +255,7 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `greatest` | scalar | `T...` | `T` |
+| [`greatest`](../sql-language/predicates.md#greatest) | scalar | `T...` | `T` |
 
 ## H
 
@@ -276,8 +276,8 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| `if` | scalar | `boolean, T, T` | `T` |
-| `ifnull` | scalar | `T, T` | `T` |
+| [`if`](../sql-language/predicates.md#if) | scalar | `boolean, T, T` | `T` |
+| [`ifnull`](../sql-language/predicates.md#ifnull) | scalar | `T, T` | `T` |
 | `infinity` | scalar | — | `double` |
 | `inverse_beta_cdf` | scalar | `double, double, double` | `double` |
 | `inverse_normal_cdf` | scalar | `double, double, double` | `double` |
@@ -328,7 +328,7 @@
 | `lead` | window | `T` | `T` |
 | `lead` | window | `T, bigint` | `T` |
 | `lead` | window | `T, bigint, D` | `T` |
-| `least` | scalar | `T...` | `T` |
+| [`least`](../sql-language/predicates.md#least) | scalar | `T...` | `T` |
 | `length` | scalar | `char(x)` | `bigint` |
 | `length` | scalar | `varbinary` | `bigint` |
 | `length` | scalar | `varchar(x)` | `bigint` |
@@ -398,7 +398,7 @@
 | `normalize` | scalar | `varchar(x), varchar(y)` | `varchar` |
 | `now` | scalar | — | `timestamp(3) with time zone` |
 | `ntile` | window | `bigint` | `bigint` |
-| `nullif` | scalar | `T, T` | `T` |
+| [`nullif`](../sql-language/predicates.md#nullif) | scalar | `T, T` | `T` |
 
 ## P
 
@@ -563,7 +563,7 @@
 | `truncate` | scalar | `decimal(p,s), integer` | `decimal(p,s)` |
 | `truncate` | scalar | `double` | `double` |
 | `truncate` | scalar | `real` | `real` |
-| `try` | scalar | `T` | `T` |
+| [`try`](../sql-language/predicates.md#try) | scalar | `T` | `T` |
 | `typeof` | scalar | `any` | `varchar` |
 
 ## U
