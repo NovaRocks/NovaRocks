@@ -65,6 +65,8 @@ FROM ${case_db}.filter_two_phase GROUP BY g;
 -- @explain_contains=HASH AGGREGATE (SINGLE,
 -- @explain_contains=GATHER
 -- @explain_not_contains=HASH AGGREGATE (DISTINCT_GLOBAL,
+-- @explain_not_contains=HASH AGGREGATE (INTERMEDIATE,
+-- @explain_not_contains=HASH AGGREGATE (MIXED,
 SELECT g, count(DISTINCT x) FILTER (WHERE keep_row) AS dc, sum(x) AS total
 FROM ${case_db}.filter_two_phase GROUP BY g;
 
