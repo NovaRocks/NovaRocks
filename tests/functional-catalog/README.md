@@ -1249,43 +1249,6 @@ Materialized view storage identities, layout, and result read contracts
 - `system-scenario:mv/document-keyed-writes` · [definition](../system-test-runner/src/scenarios/mv_uea7_documents.rs)
 - `system-scenario:mv/storage-contract` · [definition](../system-test-runner/src/scenarios/mv_uea7_storage.rs)
 
-### `native.ingress`
-
-Native request bounds, admission, and concurrent control
-
-**System primary**
-
-- `system-scenario:control-rpc/observation-isolation` · [definition](../system-test-runner/src/scenarios/control_rpc_progress.rs)
-- `system-scenario:rpc-ingress/apply-reply-capacity-refusal` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-- `system-scenario:rpc-ingress/async-scheduling-pressure` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-- `system-scenario:rpc-ingress/blocking-saturation-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-- `system-scenario:rpc-ingress/current-gate-observation` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-- `system-scenario:rpc-ingress/outer-preflight-rejection` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-- `system-scenario:rpc-ingress/partial-body-deadline` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-- `system-scenario:rpc-ingress/query-message-bounds` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-
-### `native.trust`
-
-Role-local transport authentication and authorization
-
-**System primary**
-
-- `system-scenario:auth-g1/direct-https` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
-- `system-scenario:rpc-trust/automatic-dns` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/automatic-encoded-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/directional-automatic-dns` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
-- `system-scenario:rpc-trust/directional-pem-ip` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
-- `system-scenario:rpc-trust/directional-plaintext-ip` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
-- `system-scenario:rpc-trust/pem-encoded-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/pem-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/plaintext-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/reject-automatic-pem-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/reject-jwt-domain-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/reject-plaintext-tls-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/vended-credential-transport-parity` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/vended-credential-transport-parity-automatic` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/vended-credential-transport-parity-pem` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-
 ### `object-storage`
 
 Object-store access and object read, write, and delete behavior
@@ -1661,6 +1624,43 @@ ROW fields, nested structure, ordering, and type compatibility
 - `sql-case:complex-type/complex_struct_union_field_order`
 - `sql-case:complex-type/complex_struct_uppercase`
 - `sql-case:complex-type/temporal_nested_grouping`
+
+### `rpc.ingress`
+
+Native request bounds, admission, and concurrent control
+
+**System primary**
+
+- `system-scenario:control-rpc/observation-isolation` · [definition](../system-test-runner/src/scenarios/control_rpc_progress.rs)
+- `system-scenario:rpc-ingress/apply-reply-capacity-refusal` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/async-scheduling-pressure` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/blocking-saturation-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/current-gate-observation` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/outer-preflight-rejection` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/partial-body-deadline` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/query-message-bounds` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+
+### `rpc.trust`
+
+Role-local transport authentication and authorization
+
+**System primary**
+
+- `system-scenario:auth-g1/direct-https` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:rpc-trust/automatic-dns` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/automatic-encoded-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/directional-automatic-dns` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:rpc-trust/directional-pem-ip` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:rpc-trust/directional-plaintext-ip` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:rpc-trust/pem-encoded-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/pem-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/plaintext-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/reject-automatic-pem-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/reject-jwt-domain-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/reject-plaintext-tls-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/vended-credential-transport-parity` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/vended-credential-transport-parity-automatic` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/vended-credential-transport-parity-pem` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 
 ### `runtime-filter`
 

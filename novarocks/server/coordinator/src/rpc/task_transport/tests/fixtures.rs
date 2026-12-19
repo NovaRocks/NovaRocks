@@ -53,7 +53,7 @@ pub(super) async fn projected(
     intents: Vec<OperationIntent>,
 ) -> Vec<AcknowledgementProjection> {
     let _original = fixture.runtime.apply_send_port().enter().unwrap();
-    let sent = intents.iter().map(SentOperation::of).collect::<Vec<_>>();
+    let sent = intents.iter().map(SentOperation::from).collect::<Vec<_>>();
     let batch = encode_apply_batch(&intents, fixture.runtime.transport_budget()).unwrap();
     let end = batch.expires_at(tokio::time::Instant::now());
     match send_operations(&fixture.client, batch.request, end).await {
@@ -97,14 +97,14 @@ pub(super) async fn fixture_apply_request<T: prost::Message + Send + 'static>(
         response_max,
     )
     .expect("the fixture retains its original request count and method limit");
-    let encoding = novarocks_native_adapter::rpc_codec::UnaryEncodingPlan::for_original_operation(
+    let encoding = novarocks_rpc_transport::rpc_codec::UnaryEncodingPlan::for_original_operation(
         request.get_ref().encoded_len(),
     )
     .expect("a fixture method request is nonempty");
     let path = match method {
-        RpcMethod::ApplyTaskOperations => "/novarocks.NovaRocksGrpc/ApplyTaskOperations",
+        RpcMethod::ApplyTaskOperations => "/novarocks.WorkerService/ApplyTaskOperations",
         RpcMethod::ApplyTaskControlOperations => {
-            "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations"
+            "/novarocks.WorkerService/ApplyTaskControlOperations"
         }
         _ => unreachable!("only original Apply fixtures use this codec"),
     };
@@ -114,7 +114,7 @@ pub(super) async fn fixture_apply_request<T: prost::Message + Send + 'static>(
     grpc.unary(
         request,
         tonic::codegen::http::uri::PathAndQuery::from_static(path),
-        novarocks_native_adapter::rpc_codec::RpcProstCodec::with_original_operation_plans(
+        novarocks_rpc_transport::rpc_codec::RpcProstCodec::with_original_operation_plans(
             reply, encoding,
         ),
     )
@@ -131,7 +131,7 @@ pub(super) async fn send_operations(
     };
     let (mut grpc, acquired) = tokio::time::timeout_at(
         expires_at,
-        client.operation_test_grpc_with_channel_identity(method),
+        client.operation_grpc_with_channel_identity_for_test(method),
     )
     .await
     .map_err(|_| FixtureFailure::Unsent)?

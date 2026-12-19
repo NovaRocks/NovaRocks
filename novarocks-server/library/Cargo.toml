@@ -8,6 +8,11 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+novarocks-worker-rpc.workspace = true
+novarocks-worker-execution.workspace = true
+novarocks-coordinator-rpc.workspace = true
+novarocks-rpc-codec.workspace = true
+novarocks-node-management.workspace = true
 iana-time-zone = "0.1"
 novarocks-builtin-functions.workspace = true
 novarocks-catalog-types.workspace = true
@@ -33,7 +38,7 @@ novarocks-memory.workspace = true
 novarocks-mv.workspace = true
 novarocks-trino-http.workspace = true
 novarocks-rpc-trust.workspace = true
-novarocks-native-adapter.workspace = true
+novarocks-worker-server.workspace = true
 novarocks-query.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-plan-codec.workspace = true
@@ -106,7 +111,7 @@ novarocks-local-program.workspace = true
 novarocks-execution = { workspace = true }
 arrow.workspace = true
 prost.workspace = true
-novarocks-native-adapter = { workspace = true }
+novarocks-worker-server = { workspace = true }
 novarocks-plan-codec = { workspace = true }
 novarocks-proto.workspace = true
 novarocks-sql-testkit.workspace = true

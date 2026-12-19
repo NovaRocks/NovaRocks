@@ -16,169 +16,25 @@
 // under the License.
 
 //! Large snapshots cross the real FE fact rounds and funded package encoder,
-//! the funded receiver, LocalCompiler, and actual compiled pipeline.
-//! The collector substitutes only the producer's external sink; socket delivery
-//! and distributed admission remain separate integration obligations.
+//! including the full on-wire envelope. Server tests exercise the actual receiver.
+
 use super::completion::{NoExternalScans, request};
 use super::*;
-use arrow::{
-    array::{Array, StringViewArray},
-    datatypes::DataType,
-};
-use novarocks_plan_codec::physical_package_v2::{PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits};
-use novarocks_query::{
-    preparation::{FinalPlanCompletionDriver, ReadAccessSink},
-    system_tables::{SystemTableRegistration, SystemTableRegistry, SystemTableScope},
-};
-use novarocks_scalar_types::FunctionValueType;
-use novarocks_sql::{
-    compiler::*,
-    system_table::{SystemTableBinding, SystemTableColumn},
-};
+use arrow::array::{Array, StringViewArray};
+use novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE;
+use novarocks_query::preparation::{FinalPlanCompletionDriver, ReadAccessSink};
+
+use novarocks_sql::compiler::*;
 use prost::Message;
 use std::collections::BTreeMap;
 
-fn registry(entries: usize, padding: &str) -> Arc<SystemTableRegistry> {
-    let columns: Arc<[SystemTableColumn]> = Arc::from([SystemTableColumn {
-        name: "value".into(),
-        hidden: false,
-        value_type: FunctionValueType::new(DataType::Utf8, false),
-    }]);
-    Arc::new(
-        SystemTableRegistry::try_new((0..entries).map(|index| SystemTableRegistration {
-            scope: SystemTableScope::System,
-            schema: "runtime".into(),
-            table: format!("entry_{index:05}_{padding}"),
-            columns: columns.clone(),
-            key_columns: Arc::from([]),
-        }))
-        .unwrap(),
-    )
-}
-fn receive_and_run(
-    bytes: &[u8],
-    control: &SqlCompileControl,
-) -> Vec<novarocks_execution::exec::chunk::Chunk> {
-    use novarocks_execution::runtime::{
-        execution_runtime::{ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig},
-        function_set::ExecutionFunctionSetBuilder,
-        layout_probe::LayoutProbe,
-        query_memory::QueryMemoryBinding,
-    };
-    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-    use novarocks_native_adapter::worker_task_execution::*;
-    let manager =
-        Arc::new(LocalMemoryManager::for_worker(512 << 20, 128 << 20, 256 << 20).unwrap());
-    let execution =
-        QueryExecutionId::new(QueryId::new(53, 65536), AttemptId::new(1).unwrap()).unwrap();
-    let query = manager
-        .open_query(ExternalRef::new(53, 65536), None)
-        .unwrap();
-    let scope = query
-        .open_memory_context(
-            &Arc::new(AttemptMemoryLimit::new()),
-            MemoryConsumer::Stage(1),
-        )
-        .unwrap();
-    let binding = QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap();
-    let task = novarocks_execution_types::TaskIdentity::new(
-        execution,
-        StageId::new(1).unwrap(),
-        TaskId::new(1).unwrap(),
-        novarocks_cluster_types::testkit::worker_process_id(),
-    );
-    let original = node_test_support::RpcNodePreparation::new(task);
-    let loan = original.loan();
-    let mut type_journal = TypeMaterializationJournal::default();
-    let mut project_journal = ProjectMetadataJournal::default();
-    let mut type_host = TypeMaterializationHost::new(&loan, &mut type_journal);
-    let mut project_host = ProjectMetadataHost::new(&loan, &mut project_journal);
-    let model =
-        novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel::try_new(control)
-            .unwrap();
-    let connectors =
-        novarocks_connector_api::PureConnectorProgramCatalog::<std::convert::Infallible>::try_new(
-            &[],
-            vec![],
-            control,
-        )
-        .unwrap();
-    let compiler = CompiledPackageInterpreter::new(
-        model,
-        PackageDecodeLimits::FROZEN,
-        crate::fixtures::functions::identity_only(),
-        Arc::new(connectors),
-    );
-    let tracker = LayoutProbe::new("system snapshot component");
-    tracker.reject_above(256 << 20);
-    let received = binding
-        .run_attributed(|| {
-            compile_rpc_package_with_metadata_hosts_for_test(
-                &compiler,
-                bytes,
-                CompiledTaskOptions {
-                    pipeline_dop: NonZeroUsize::MIN,
-                },
-                control,
-                &mut type_host,
-                &mut project_host,
-            )
-            .unwrap()
-        })
-        .unwrap();
-    binding.check_publication().unwrap();
-    let mut builder = ExecutionFunctionSetBuilder::new();
-    novarocks_functions::FunctionBundleContributor::contribute(
-        &crate::fixtures::functions::Identity,
-        builder.catalog_builder_mut(),
-    )
-    .unwrap();
-    let runtime = Arc::new(
-        ExecutionRuntime::new_worker(
-            ExecutionRuntimeConfig {
-                driver_threads: 1,
-                driver_time_slice:
-                    novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
-                exchange_send_buffer_bytes: 1 << 20,
-                partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                operator_buffer_chunks: 1,
-                local_exchange_buffer_mem_limit_per_driver: 1 << 20,
-                local_exchange_max_buffered_rows: 4096,
-                runtime_filter_scan_wait_time_ms_override: None,
-                runtime_filter_wait_timeout_ms_override: None,
-                sink_io_worker_threads: 1,
-                sink_io_max_blocking_threads: 1,
-            },
-            Arc::new(builder.seal().unwrap()),
-            manager,
-            ExchangeFlowLimits::default(),
-        )
-        .unwrap(),
-    );
-    let chunks = novarocks_execution::exec::pipeline::executor::run_compiled_component_for_test(
-        Arc::new(received.into_local_program_for_test()),
-        runtime.clone(),
-    )
-    .unwrap();
-    runtime.shutdown_driver_execution().unwrap();
-    runtime.shutdown_sink_io().unwrap();
-    // Retain the original preparation loan through real driver and sink shutdown.
-    drop(loan);
-    drop(original);
-    chunks
-}
-async fn round_trip(rows: usize, padding_bytes: usize) {
-    let padding = "a".repeat(padding_bytes);
+async fn freeze_listing(rows: usize, padding_bytes: usize) {
+    let (registry, expected_names) = crate::test_encoding::listing_for_test(rows, padding_bytes);
     let connector = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
-    let standard_rows = SystemTableRegistry::try_new([])
-        .unwrap()
-        .declarations(&SystemTableBinding::System)
-        .count();
     let fixture = Fixture::new_in(
         &connector,
         ResultWindowClass::Client,
-        registry(rows - standard_rows, &padding),
+        registry,
         Duration::from_secs(30),
     )
     .await;
@@ -280,31 +136,20 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
                 "default RPC message geometry includes the indivisible package"
             );
         }
-        let chunks = receive_and_run(&envelope.package, &control);
-        assert_eq!(
-            chunks.iter().map(|chunk| chunk.len()).collect::<Vec<_>>(),
-            sizes,
-            "the actual compiled Source keeps every original batch"
-        );
-        for (chunk, original) in chunks.iter().zip(source_batches.iter()) {
-            let column = chunk
-                .record_batch()
+        assert!(!envelope.package.is_empty());
+        let mut expected = expected_names.iter();
+        for batch in source_batches.iter() {
+            let names = batch
                 .column(0)
                 .as_any()
                 .downcast_ref::<StringViewArray>()
                 .unwrap();
-            let original = original
-                .column(0)
-                .as_any()
-                .downcast_ref::<StringViewArray>()
-                .unwrap();
-            assert_eq!(column.null_count(), 0);
-            assert!(
-                column.iter().eq(original.iter()),
-                "the compiled cursor preserves every projected table name"
-            );
+            assert_eq!(names.null_count(), 0);
+            for name in names.iter() {
+                assert_eq!(name, expected.next().map(String::as_str));
+            }
         }
-        drop(chunks);
+        assert_eq!(expected.next(), None);
         drop(envelope);
         drop(artifact);
     }
@@ -319,12 +164,12 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
     fixture.finish(false).await;
 }
 #[tokio::test]
-async fn original_fe_snapshot_65536_rows_reaches_funded_receiver_and_actual_cursor() {
-    round_trip(65_536, 0).await;
+async fn original_fe_snapshot_65536_rows_freezes_original_batches() {
+    freeze_listing(65_536, 0).await;
 }
 #[tokio::test]
-async fn original_fe_system_package_above_16_mib_reaches_funded_receiver_and_actual_cursor() {
-    round_trip(32_768, 512).await;
+async fn original_fe_system_package_above_16_mib_freezes_original_batches() {
+    freeze_listing(32_768, 512).await;
 }
 
 #[tokio::test]

@@ -325,7 +325,10 @@ async fn run_actor_send(
         );
         // The lifecycle lane has one slot, so the original actor send must
         // borrow this exact warm generation.
-        let (_, original) = client.grpc_with_channel_identity(method).await.unwrap();
+        let (_, original) = client
+            .grpc_with_channel_identity_for_test(method)
+            .await
+            .unwrap();
         let release = Arc::new(tokio::sync::Notify::new());
         peer.as_ref()
             .unwrap()
@@ -342,12 +345,15 @@ async fn run_actor_send(
             backend,
             runtime.clone(),
         );
-        let (_, original) = client.grpc_with_channel_identity(method).await.unwrap();
-        let sdk_positions = novarocks_native_adapter::rpc_lane::TONIC_PENDING_PER_CONNECTION;
-        assert!(sdk_positions < original.channel().stream_limit());
+        let (_, original) = client
+            .grpc_with_channel_identity_for_test(method)
+            .await
+            .unwrap();
+        let sdk_positions = novarocks_rpc_transport::rpc_lane::TONIC_PENDING_PER_CONNECTION;
+        assert!(sdk_positions < original.channel_for_test().stream_limit());
         let mut held = Vec::with_capacity(sdk_positions);
         for _ in 0..sdk_positions {
-            let selected = original.channel().select_local_call();
+            let selected = original.channel_for_test().select_local_call();
             held.push(
                 tokio::time::timeout(
                     Duration::from_secs(2),
@@ -359,10 +365,10 @@ async fn run_actor_send(
             );
         }
         assert_eq!(
-            original.channel().available_streams(),
-            original.channel().stream_limit() - sdk_positions
+            original.channel_for_test().available_streams(),
+            original.channel_for_test().stream_limit() - sdk_positions
         );
-        let mut selected = original.channel().select_local_call();
+        let mut selected = original.channel_for_test().select_local_call();
         assert!(
             selected
                 .poll_sdk_ready(&mut Context::from_waker(Waker::noop()))
@@ -1287,7 +1293,10 @@ async fn run_actor_send(
                 assert!(!original.is_retired());
                 let replacement = if replace_pending_channel {
                     assert!(client.invalidate_channel_if_current(method, &original));
-                    let (_, replacement) = client.grpc_with_channel_identity(method).await.unwrap();
+                    let (_, replacement) = client
+                        .grpc_with_channel_identity_for_test(method)
+                        .await
+                        .unwrap();
                     assert_eq!(original.slot(), replacement.slot());
                     Some(replacement)
                 } else {
@@ -1310,7 +1319,8 @@ async fn run_actor_send(
             tokio::task::yield_now().await;
             assert_eq!(
                 held.len(),
-                original.channel().stream_limit() - original.channel().available_streams()
+                original.channel_for_test().stream_limit()
+                    - original.channel_for_test().available_streams()
             );
             assert!(peer.as_ref().unwrap().applied_requests().is_empty());
             assert!(client.invalidate_channel_if_current(*method, original));
@@ -1327,7 +1337,7 @@ async fn run_actor_send(
         drop(warm_preparation);
         if let Some((original, replacement)) = mismatch_channels {
             assert!(original.is_retired());
-            let current = runtime.cached_channel(original.slot());
+            let current = runtime.cached_channel_for_test(original.slot());
             if let Some(replacement) = replacement {
                 assert!(
                     current.unwrap().same_generation_for_test(&replacement),

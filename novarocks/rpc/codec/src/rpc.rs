@@ -43,18 +43,16 @@ pub enum RpcTrafficClass {
     Coordinator(CoordinatorRpcLane),
     Exchange,
     RuntimeFilter,
-    Retired,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RpcBodyKind {
     Unary,
     ServerStream,
-    RetiredStream,
 }
 
+// Design: ADR-0353 (docs/adr/ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md)
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum RpcMethod {
-    RetiredFetchTaskResult,
     FetchRootResult,
     ApplyTaskOperations,
     ApplyTaskControlOperations,
@@ -70,8 +68,6 @@ pub enum RpcMethod {
     RegisterExchangeDemand,
     SubscribeExchangeGrants,
     TransmitRuntimeFilterEnvelope,
-    RetiredFetchResult,
-    RetiredExchange,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RpcMethodContract {
@@ -86,7 +82,7 @@ macro_rules! contract {
     ($method:ident, $name:literal, $traffic:expr, $endpoint:ident, $direction:ident, $body:ident) => {
         RpcMethodContract {
             method: RpcMethod::$method,
-            path: concat!("/novarocks.NovaRocksGrpc/", $name),
+            path: concat!("/novarocks.WorkerService/", $name),
             traffic: $traffic,
             endpoint: RpcEndpointDomain::$endpoint,
             direction: RpcDirection::$direction,
@@ -96,15 +92,7 @@ macro_rules! contract {
 }
 use CoordinatorRpcLane::{LifecycleControl, Observation, ResultData, Submission};
 use RpcTrafficClass::Coordinator;
-pub const RPC_METHODS: [RpcMethodContract; 18] = [
-    contract!(
-        RetiredFetchTaskResult,
-        "FetchTaskResult",
-        RpcTrafficClass::Retired,
-        WorkerData,
-        CoordinatorToWorker,
-        Unary
-    ),
+pub const RPC_METHODS: &[RpcMethodContract] = &[
     contract!(
         FetchRootResult,
         "FetchRootResult",
@@ -225,22 +213,6 @@ pub const RPC_METHODS: [RpcMethodContract; 18] = [
         WorkerToWorker,
         Unary
     ),
-    contract!(
-        RetiredExchange,
-        "Exchange",
-        RpcTrafficClass::Retired,
-        WorkerData,
-        WorkerToWorker,
-        RetiredStream
-    ),
-    contract!(
-        RetiredFetchResult,
-        "FetchResult",
-        RpcTrafficClass::Retired,
-        WorkerData,
-        CoordinatorToWorker,
-        Unary
-    ),
 ];
 impl RpcMethod {
     /// Short unary control and bounded stream establishment share the
@@ -266,7 +238,7 @@ impl RpcMethod {
     }
     pub fn is_allowed_at(self, endpoint: RpcEndpointDomain) -> bool {
         let contract = self.contract();
-        contract.endpoint == endpoint && contract.traffic != RpcTrafficClass::Retired
+        contract.endpoint == endpoint
     }
 }
 
@@ -308,7 +280,7 @@ mod tests {
             .collect();
         assert_eq!(methods.len(), RPC_METHODS.len());
         for name in methods {
-            let path = format!("/novarocks.NovaRocksGrpc/{name}");
+            let path = format!("/novarocks.WorkerService/{name}");
             assert_eq!(
                 RPC_METHODS
                     .iter()
@@ -320,7 +292,7 @@ mod tests {
             assert_eq!(method.contract().path, path);
         }
         assert_eq!(
-            RpcMethod::from_path("/novarocks.NovaRocksGrpc/Unknown"),
+            RpcMethod::from_path("/novarocks.WorkerService/Unknown"),
             None
         );
     }
@@ -328,21 +300,14 @@ mod tests {
     fn endpoint_domains_do_not_fall_back() {
         assert!(RpcMethod::Heartbeat.is_allowed_at(RpcEndpointDomain::WorkerControl));
         assert!(!RpcMethod::Heartbeat.is_allowed_at(RpcEndpointDomain::WorkerData));
-        assert!(!RpcMethod::RetiredFetchTaskResult.is_allowed_at(RpcEndpointDomain::WorkerControl));
         assert!(RpcMethod::FetchRootResult.is_allowed_at(RpcEndpointDomain::WorkerData));
         assert!(!RpcMethod::FetchRootResult.is_allowed_at(RpcEndpointDomain::WorkerControl));
         assert_eq!(
             RpcMethod::FetchRootResult.contract().traffic,
             RpcTrafficClass::Coordinator(CoordinatorRpcLane::ResultData)
         );
-        assert!(!RpcMethod::RetiredExchange.is_allowed_at(RpcEndpointDomain::WorkerData));
-        assert!(!RpcMethod::RetiredFetchTaskResult.is_allowed_at(RpcEndpointDomain::WorkerData));
         assert_eq!(
-            RpcMethod::RetiredFetchTaskResult.contract().traffic,
-            RpcTrafficClass::Retired
-        );
-        assert_eq!(
-            RpcMethod::from_path("/novarocks.NovaRocksGrpc/ExchangeUnary"),
+            RpcMethod::from_path("/novarocks.WorkerService/ExchangeUnary"),
             None
         );
     }
@@ -357,30 +322,6 @@ mod tests {
             RpcDirection::CoordinatorToWorker
         );
         assert_eq!(method.contract().body, RpcBodyKind::Unary);
-    }
-
-    #[test]
-    fn retired_entrypoints_remain_known_and_are_never_admitted() {
-        for (name, method) in [
-            ("Exchange", RpcMethod::RetiredExchange),
-            ("FetchResult", RpcMethod::RetiredFetchResult),
-        ] {
-            assert_eq!(
-                RpcMethod::from_path(&format!("/novarocks.NovaRocksGrpc/{name}")),
-                Some(method)
-            );
-            assert_eq!(method.contract().traffic, RpcTrafficClass::Retired);
-            for endpoint in [
-                RpcEndpointDomain::WorkerData,
-                RpcEndpointDomain::WorkerControl,
-            ] {
-                assert!(!method.is_allowed_at(endpoint));
-            }
-        }
-        assert_eq!(
-            RpcMethod::RetiredExchange.contract().body,
-            RpcBodyKind::RetiredStream
-        );
     }
 
     #[test]

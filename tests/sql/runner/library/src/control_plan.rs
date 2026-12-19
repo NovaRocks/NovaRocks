@@ -823,7 +823,7 @@ pub(crate) fn build(
             owners.push((
                 match role {
                     RoleSlot::Coordinator => "novarocks-coordinator",
-                    RoleSlot::Backend(_) => "novarocks-native-adapter",
+                    RoleSlot::Backend(_) => "novarocks-worker-server",
                 }
                 .into(),
                 "test-controls".into(),

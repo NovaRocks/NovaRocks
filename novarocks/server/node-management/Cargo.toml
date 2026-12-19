@@ -1,0 +1,41 @@
+[package]
+name = "novarocks-node-management"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+novarocks-cluster-types.workspace = true
+novarocks-http-access.workspace = true
+novarocks-http-security.workspace = true
+novarocks-control-runtime.workspace = true
+novarocks-control-runtime-core.workspace = true
+novarocks-memory.workspace = true
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-observation-markers.workspace = true
+novarocks-transport-io.workspace = true
+axum.workspace = true
+futures.workspace = true
+libc.workspace = true
+hyper = { workspace = true, features = ["http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+prometheus.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-stream.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
+tower = { workspace = true, features = ["util"] }
+tracing.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+rcgen.workspace = true
+tempfile.workspace = true
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

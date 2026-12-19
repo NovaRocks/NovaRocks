@@ -17,6 +17,7 @@
 
 //! Original failure custody for one admitted covered subscription generation.
 
+use super::backend_io::FailureKind;
 use super::{
     BackendSubscriptionFailure, BackendSubscriptionFailureCustody, ObservationError, StreamKey,
     SubscriptionFailureCustody,
@@ -120,7 +121,7 @@ impl std::error::Error for OriginalSubscriptionFailure {
                 BackendSubscriptionFailure::ForeignProcess(status)
                 | BackendSubscriptionFailure::Open(status)
                 | BackendSubscriptionFailure::Read(status),
-            ) => Some(status),
+            ) => Some(status.original()),
             SubscriptionError::Decode(error) => Some(error),
             SubscriptionError::Rpc(BackendSubscriptionFailure::Channel(error)) => Some(error),
             SubscriptionError::Ingress(error) => Some(error),
@@ -298,11 +299,15 @@ mod tests {
         let details = bytes::Bytes::from_static(b"original-status-details");
         let cause = first.retain_backend_failure(
             key,
-            BackendSubscriptionFailure::Read(tonic::Status::with_details(
-                tonic::Code::FailedPrecondition,
-                "raw remote message",
-                details.clone(),
-            )),
+            BackendSubscriptionFailure::Read(
+                novarocks_coordinator_rpc::subscription::SubscriptionStatus::from_status_for_test(
+                    tonic::Status::with_details(
+                        tonic::Code::FailedPrecondition,
+                        "raw remote message",
+                        details.clone(),
+                    ),
+                ),
+            ),
         );
         assert_eq!(cause.original, first.reference());
         assert_eq!(
@@ -317,6 +322,7 @@ mod tests {
         else {
             panic!("the original reading status must be retained");
         };
+        let status = status.original().downcast_ref::<tonic::Status>().unwrap();
         assert_eq!(status.code(), tonic::Code::FailedPrecondition);
         assert_eq!(status.message(), "raw remote message");
         assert_eq!(status.details(), details.as_ref());

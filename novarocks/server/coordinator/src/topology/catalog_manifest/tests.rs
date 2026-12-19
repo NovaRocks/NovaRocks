@@ -353,6 +353,9 @@ async fn thirty_two_blocked_processes_do_not_hold_the_next_manifest() {
     let fast_id = fast.process_id();
     let blocked = Arc::new(tokio::sync::Semaphore::new(0));
     let started = blocked.clone();
+    // Each pending page keeps its own position until its future exits.
+    let positions = Arc::new(tokio::sync::Semaphore::new(32));
+    let waiting = positions.clone();
     let task = tokio::spawn(service.clone().run_catalog_manifest_collector(
         CatalogManifestFetchLimits {
             response_bytes: NonZeroUsize::new(96).unwrap(),
@@ -360,8 +363,10 @@ async fn thirty_two_blocked_processes_do_not_hold_the_next_manifest() {
         move |_, request, _| {
             let data = data.clone();
             let started = started.clone();
+            let waiting = waiting.clone();
             async move {
                 if request.process_id() != fast_id {
+                    let _position = waiting.try_acquire_owned().unwrap();
                     started.add_permits(1);
                     return std::future::pending().await;
                 }
@@ -386,9 +391,12 @@ async fn thirty_two_blocked_processes_do_not_hold_the_next_manifest() {
     observe(&service, &fast);
     wait_target(&service, fast_id).await;
     assert_eq!(blocked.available_permits(), 0);
+    assert_eq!(positions.available_permits(), 0);
     assert_eq!(service.snapshot().unwrap().targets().len(), 1);
     service
         .stop_heartbeat_manager_until(Instant::now() + Duration::from_secs(2))
         .await
         .unwrap();
+    assert_eq!(positions.available_permits(), 32);
+    assert!(service.catalog_manifest_task.lock().unwrap().is_none());
 }

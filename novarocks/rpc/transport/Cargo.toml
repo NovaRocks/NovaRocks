@@ -1,0 +1,46 @@
+[package]
+name = "novarocks-rpc-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+novarocks-cluster-types.workspace = true
+novarocks-rpc-codec.workspace = true
+novarocks-rpc-trust.workspace = true
+novarocks-transport-io.workspace = true
+novarocks-proto.workspace = true
+bytes.workspace = true
+hyper = { workspace = true, features = ["http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+prometheus.workspace = true
+prost.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tonic = { workspace = true, features = ["transport"] }
+tower = { workspace = true, features = ["util"] }
+
+[dev-dependencies]
+axum.workspace = true
+h2.workspace = true
+tokio-stream.workspace = true
+
+[build-dependencies]
+protoc-bin-vendored.workspace = true
+tonic-build.workspace = true
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []
+
+[package.metadata.cargo-machete]
+ignored = [
+    # build.rs locates protoc for RPC transport stub generation.
+    "protoc-bin-vendored",
+    # build.rs generates the RPC transport stubs.
+    "tonic-build",
+]

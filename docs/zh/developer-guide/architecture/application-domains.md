@@ -76,7 +76,7 @@ Statistics 的 Action 与只读入口在 Frontend 的
 | Workload Control | `novarocks-workload-control` | 语句资源组、进程内 scope、责任及实际结果保留观察 | MV/Statistics/Maintenance 的业务锁、外部提交或 durable truth |
 | Catalog Application | `novarocks-catalog` | 长期 Catalog generation 与退休 | 查询局部 compiler 映射或 Connector execution instance |
 | 产品应用 | MV、Maintenance 产品与 Frontend statistics 模块 | 业务状态、外部效果、发布与业务恢复决定 | Query Application 的通用协调 policy |
-| RPC/Trino adapter | `novarocks-native-adapter`、`novarocks-trino-http` | wire/协议 decode、encode、连接与 transport 事实 | 领域业务 policy 或全局 service locator |
+| RPC/Trino adapter | `novarocks-coordinator-rpc`、`novarocks-worker-rpc`、`novarocks-rpc-transport`、`novarocks-trino-http` | wire/协议 decode、encode、连接与 transport 事实 | 领域业务 policy 或全局 service locator |
 | Server | `novarocks-server` | 配置验证、唯一 owner 构造、窄 handle 注入与逆序 shutdown | SQL/Task wire 的业务解释或查询执行 policy |
 
 依赖方向向政策内侧：产品与角色 adapter 依赖通用应用契约，Server 依赖并组合它们；
@@ -132,11 +132,17 @@ effect 后的验证伪装成同一次观察。
 
 `novarocks/execution/local-program/src/**` 定义纯 `LocalProgram`：节点、表达式、布局、sink
 和 binding requirements 都是静态事实，不持有 scan、writer、Connector 或异步运行能力。
-RPC 适配器在 `novarocks/native-adapter/src/backend_task_execution/{compiled_package,execution_host}.rs`
+Worker 执行宿主在 `novarocks/execution/worker/src/worker_task_execution/{compiled_package,execution_host}.rs`
 完成 per Task 的 package 解码、Connector 验证与能力绑定，经 `novarocks/execution/local-compiler/src/**`
 产生纯程序。准确 scan/writer/exchange/sink/RF 能力与程序分别进入 Execution；
 `novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs` 直接构建 compiled pipeline。
 不能恢复构造用 ExecPlan 或旧解码桥，静态计划路径见 ADR-0185。
+
+`novarocks/server/worker` 组合 Worker、执行宿主与两类监听器。FE 从 `novarocks/rpc/coordinator` 发起一次调用，
+BE 在 `novarocks/rpc/worker` 按 `WorkerService` 的精确路径接收。Control 接收心跳、单页目录、内存报告与控制 Apply，
+Data 接收普通 Apply、状态、结果和对等数据等其余请求。共享传输见 `novarocks/rpc/transport`，
+管理 HTTP 与停机报告见 `novarocks/server/node-management`。服务端、客户端和路径探针须同版更新。
+见 [ADR-0353](../../../adr/ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md)。
 
 Worker 的 `Accepted` 只证明接管，昂贵准备在有界公平 FIFO 中继续；`Installed` 是本地
 运行资源安装完成的独立历史事实。准备失败保留已接管实体，不能伪造 Installed。
@@ -260,3 +266,17 @@ manifest 上分别构建和运行；不同来源的 smoke 只能作为诊断证�
 4. 对外部效果后的观察建立新的 scope；对 attempt replacement 禁止 semantic re-planning。
 5. 为变更选择最小的 focused check，并在产品主张上补 `1FE+3BE` 证据；单独记录环境
    阻塞和未达成的性能 gate。
+
+## 取回历史改名工具
+
+仅在处理跨越 #1519 的旧分支时使用。先保存分支改动和新增文件，记录原提交。在待迁移仓库根把冻结版本取到树外独占空目录。
+
+```bash
+cpa7b_commit=9b31935b85eb74cc804038798fff1494e847cef6
+replay_dir="$(mktemp -d)"
+git archive "$cpa7b_commit" tools/cpa-7b | tar -x -C "$replay_dir"
+git ls-tree -r --name-only "$cpa7b_commit" tools/cpa-7b
+find "$replay_dir/tools/cpa-7b" -type f
+```
+
+核对两份清单后，按归档内 `README.md` 的基线和预览步骤操作。已经改名的树跳过应用。该工具只处理当时的改名，不能用来切换 WorkerService。

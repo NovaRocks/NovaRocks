@@ -21,10 +21,10 @@ use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_dev_controls::liveness::{PreparedRoleSession, RoleSessionOwner};
 use novarocks_dev_controls::scope::{ProcessBinding, SessionScope};
 use novarocks_dev_controls::target_binding::{StatementInputNomination, StatementWorkNomination};
-use novarocks_native_adapter::management_http::{
+use novarocks_node_management::management_http::{
     MANAGEMENT_RESPONSE_DOMAIN, ManagementResponseObservation,
 };
-use novarocks_native_adapter::role_test_control;
+use novarocks_node_management::role_test_control;
 use std::sync::Arc;
 
 pub(crate) mod control_rpc;
@@ -105,7 +105,7 @@ impl CoordinatorTestSessionConfig {
                 scope.grants_for("table-maintenance"),
             )?;
         let rpc_controls = Arc::new(
-            novarocks_native_adapter::test_controls::RpcTestControls::from_grants(
+            novarocks_dev_controls::rpc_binding::RpcBindings::from_grants(
                 scope.grants_for("native"),
             )?,
         );
@@ -113,7 +113,11 @@ impl CoordinatorTestSessionConfig {
         let observation = if observation_grants.is_empty() {
             None
         } else {
-            Some(Arc::new(novarocks_native_adapter::test_observation_controls::WorkerObservationControls::from_grants(observation_grants)?))
+            Some(Arc::new(
+                novarocks_dev_controls::observation_binding::ObservationBindings::from_grants(
+                    observation_grants,
+                )?,
+            ))
         };
         let statement = crate::preparation_diagnostics::StatementObservationOwner::from_grants(
             scope.grants_for("statement-observation"),
@@ -235,9 +239,9 @@ pub(crate) struct CoordinatorTestSession {
     pub(crate) mv: Option<Arc<crate::mv::test_controls::MvTestControls>>,
     pub(crate) maintenance:
         Option<Arc<crate::table_maintenance::test_controls::MaintenanceTestControls>>,
-    pub(crate) rpc_controls: Arc<novarocks_native_adapter::test_controls::RpcTestControls>,
+    pub(crate) rpc_controls: Arc<novarocks_dev_controls::rpc_binding::RpcBindings>,
     pub(crate) observation:
-        Option<Arc<novarocks_native_adapter::test_observation_controls::WorkerObservationControls>>,
+        Option<Arc<novarocks_dev_controls::observation_binding::ObservationBindings>>,
     pub(crate) statement: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
     pub(crate) result_handoff: Option<Arc<result_handoff::ResultHandoffControl>>,
     pub(crate) management_response: Option<ManagementResponseObservation>,

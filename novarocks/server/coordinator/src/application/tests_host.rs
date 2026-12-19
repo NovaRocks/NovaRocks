@@ -17,11 +17,11 @@
 
 use super::{CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorExecutionConfig};
 use crate::topology::ClusterWorkerOpenConfig;
-use novarocks_native_adapter::CoordinatorRpcTransport;
 use novarocks_query::view::{
     CreateExternalViewRequest, ResolvedExternalView, ViewColumnDefinition, ViewEngine,
     ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
 };
+use novarocks_rpc_trust::RpcClientTransport;
 use novarocks_rpc_trust::{
     DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
 };
@@ -61,7 +61,7 @@ async fn open_host() -> Result<CoordinatorApplicationHost, CoordinatorApplicatio
         Vec::new(),
         tokio::runtime::Handle::current(),
         test_rpc_trust(),
-        CoordinatorRpcTransport::plaintext(),
+        RpcClientTransport::plaintext(),
     )
     .await
 }
@@ -193,7 +193,7 @@ async fn fe_starts_and_stops_without_state_store() {
         fe_worker_config(),
         tokio::runtime::Handle::current(),
         test_rpc_trust(),
-        CoordinatorRpcTransport::plaintext(),
+        RpcClientTransport::plaintext(),
     )
     .await
     .expect("FE can open without a StateStore");
@@ -279,8 +279,8 @@ async fn unproven_logical_exit_preserves_host_readiness_and_service() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_waits_for_the_original_outgoing_public_exit() {
-    use novarocks_native_adapter::rpc_lane::coordinator_lane_connector;
     use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
+    use novarocks_rpc_transport::rpc_lane::coordinator_lane_connector;
     use novarocks_rpc_trust::RpcEndpointConnector;
     use tower::ServiceExt;
 

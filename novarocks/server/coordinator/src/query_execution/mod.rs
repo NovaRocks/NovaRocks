@@ -76,3 +76,5 @@ pub(crate) mod write_session;
 pub mod compiler;
 #[cfg(test)]
 mod tests;
+
+mod root_record_assembly;

@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use novarocks_fs::{FileCache, FileCacheScope};
 use novarocks_memory::{CoverageGap, LaneShards, protection::WorkerMemoryLayout};
-use novarocks_native_adapter::worker_metrics::FileCacheSnapshot;
+use novarocks_worker_server::worker_metrics::FileCacheSnapshot;
 
 struct CacheScope(LaneShards);
 

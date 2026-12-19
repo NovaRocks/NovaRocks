@@ -41,11 +41,7 @@ use crate::query_execution::{
     statistics::StatisticsCollectionProgram,
 };
 use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
-use arrow::{
-    array::{ArrayRef, BinaryArray, Int32Builder, ListBuilder, MapBuilder, StringArray},
-    datatypes::{DataType, Field, Schema},
-    record_batch::RecordBatch,
-};
+use arrow::datatypes::DataType;
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
     StatisticsArtifactIdentity, StatisticsRequiredAggregation,
@@ -88,56 +84,8 @@ pub(crate) fn original_program() -> StatisticsCollectionProgram {
     program
 }
 
-/// The ordinary Backend statistics encoder is the only record author. The
-/// fixture uses the same four-column relation as statistics.rs's decoder tests.
 pub(crate) fn original_statistics_body() -> Vec<u8> {
-    use novarocks_native_adapter::root_statistics_codec::{
-        StatisticsArtifactEncoder, StatisticsCodecStatus, StatisticsCodecTotals,
-    };
-    let mut fields = ListBuilder::new(Int32Builder::new()).with_field(Arc::new(Field::new(
-        "item",
-        DataType::Int32,
-        false,
-    )));
-    fields.values().append_value(1);
-    fields.append(true);
-    let fields = Arc::new(fields.finish()) as ArrayRef;
-    let types = Arc::new(StringArray::from(vec!["test/blob"])) as ArrayRef;
-    let bodies = Arc::new(BinaryArray::from_iter_values([
-        b"original artifact".as_slice()
-    ])) as ArrayRef;
-    let mut properties = MapBuilder::new(
-        Some(arrow::array::MapFieldNames {
-            entry: "entries".to_owned(),
-            key: "key".to_owned(),
-            value: "value".to_owned(),
-        }),
-        arrow::array::StringBuilder::new(),
-        arrow::array::StringBuilder::new(),
-    )
-    .with_keys_field(Arc::new(Field::new("key", DataType::Utf8, false)))
-    .with_values_field(Arc::new(Field::new("value", DataType::Utf8, false)));
-    properties.append(true).unwrap();
-    let properties = Arc::new(properties.finish()) as ArrayRef;
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("input_fields", fields.data_type().clone(), false),
-        Field::new("blob_type", DataType::Utf8, false),
-        Field::new("body", DataType::Binary, true),
-        Field::new("properties", properties.data_type().clone(), false),
-    ]));
-    let batch = RecordBatch::try_new(schema, vec![fields, types, bodies, properties]).unwrap();
-    let mut encoder =
-        StatisticsArtifactEncoder::try_new(batch, StatisticsCodecTotals::default()).unwrap();
-    let mut body = Vec::new();
-    let mut output = vec![0_u8; 9];
-    loop {
-        let turn = encoder.step(&mut output).unwrap();
-        body.extend_from_slice(&output[..turn.emitted_bytes]);
-        if turn.status == StatisticsCodecStatus::InputComplete {
-            break;
-        }
-    }
-    body
+    crate::query_execution::statistics::statistics_record(&[1], "test/blob", b"original artifact")
 }
 
 pub(crate) struct TypedStatisticsCustody {

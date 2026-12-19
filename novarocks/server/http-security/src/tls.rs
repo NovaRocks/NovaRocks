@@ -18,8 +18,7 @@
 //! Primary HTTP/1.1 TLS. RPC retains its own protocols and channel rules.
 
 use crate::files::FileTasks;
-use novarocks_cluster_types::ReferenceHost;
-use novarocks_rpc_trust::{AutomaticTlsMaterial, DeploymentId, ValidatedSharedSecret};
+use novarocks_cluster_types::decode_ip_hostname;
 use rustls::{
     ServerConfig,
     crypto::ring::default_provider,
@@ -55,17 +54,14 @@ impl fmt::Debug for HttpTls {
 
 impl HttpTls {
     pub fn prepare(
-        node: Option<(&DeploymentId, &ValidatedSharedSecret, &ReferenceHost)>,
+        node: Option<CertifiedKey>,
         public_pem: Option<PathBuf>,
         refresh: Duration,
     ) -> Result<Self, &'static str> {
-        let automatic = node
-            .map(|(domain, secret, host)| {
-                AutomaticTlsMaterial::http_certificate(domain, secret, host)
-                    .map(Arc::new)
-                    .map_err(|_| "Cannot issue the automatic HTTP certificate for the node address")
-            })
-            .transpose()?;
+        if node.as_ref().is_some_and(|key| key.cert.is_empty()) {
+            return Err("Missing automatic HTTPS certificate");
+        }
+        let automatic = node.map(Arc::new);
         let active = server_config(automatic.clone(), public_pem.as_deref())?;
         Ok(Self {
             automatic,
@@ -176,7 +172,7 @@ fn server_config(
             }
             for name in node_cert.valid_dns_names() {
                 let dns = ServerName::try_from(name).map_err(|_| PEM_REQUIREMENTS)?;
-                let ip = novarocks_rpc_trust::decode_ip_hostname(name).map(ServerName::from);
+                let ip = decode_ip_hostname(name).map(ServerName::from);
                 if std::iter::once(dns)
                     .chain(ip)
                     .any(|name| public_cert.verify_is_valid_for_subject_name(&name).is_ok())

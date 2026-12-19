@@ -19,22 +19,21 @@
 //! These functions create no work, schedule no transport, and observe no metrics.
 //! Request identities, original permits and payload custody remain with callers.
 
-pub use crate::rpc::task_result_transport::wire::{
-    classify_dynamic_filter_status, decode_dynamic_filter_response, encode_dynamic_filter_request,
-};
 pub use crate::rpc::task_result_transport::{DynamicFilterRead, DynamicFilterReadError};
 pub use crate::rpc::task_transport::wire::{
     AckAddress, AckPayloadProjection, AckTerminationDiagnostic, AcknowledgementProjection,
     CoveredEventValidationError, EncodedMethodBatch, EncodedMethodRequest, SentOperation,
-    classify_apply_status, decode_covered_status_event, encode_apply_batch, encode_header,
+    decode_covered_status_event, encode_apply_batch, encode_header,
     encode_node_execution_operation, encode_operation, encode_task_domains, project_ack_payload,
-    project_acknowledgement, project_apply_response, subscription_rejection_is_fatal,
-    validate_covered_event_node_execution,
+    project_acknowledgement, project_apply_response, validate_covered_event_node_execution,
 };
 pub use crate::runtime_filter::feedback::TaskRuntimeFilterFeedback;
 pub use crate::task_execution::intent::{AckPayload, OperationAcknowledgement, OperationIntent};
 pub use crate::task_execution::operation::{
     IngressRejection, OperationDispatchResult, WorkerReceiptOutcome,
+};
+pub use novarocks_coordinator_rpc::reads::{
+    decode_dynamic_filter_response, encode_dynamic_filter_request,
 };
 
 pub use crate::task_execution::creation::CreateTaskIntent;

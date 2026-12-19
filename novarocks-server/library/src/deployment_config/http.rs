@@ -28,7 +28,7 @@ use novarocks_http_security::{
     tls::{HttpTls, PEM_REQUIREMENTS},
     transport::DEFAULT_MAX_IDLE_TIME,
 };
-use novarocks_rpc_trust::{DeploymentId, ValidatedSharedSecret};
+use novarocks_rpc_trust::{AutomaticTlsMaterial, DeploymentId, ValidatedSharedSecret};
 use novarocks_secret::SecretValue;
 
 use super::{
@@ -79,20 +79,29 @@ impl HttpPolicy {
                     Some("Invalid automatic HTTPS trust material"),
                 )
             })?;
-        HttpTls::prepare(
-            secret.as_ref().map(|secret| (domain, secret, host)),
-            self.pem.as_ref().map(|(path, _)| path.clone()),
-            self.refresh,
-        )
-        .map(Some)
-        .map_err(|reason| {
-            let source = self
-                .pem
-                .as_ref()
-                .map(|(_, source)| source.clone())
-                .unwrap_or_else(|| source(input, INTERNAL));
-            input.error(&source, DiagnosticKind::InvalidValue, Some(reason))
-        })
+        secret
+            .as_ref()
+            .map(|secret| {
+                AutomaticTlsMaterial::http_certificate(domain, secret, host)
+                    .map_err(|_| "Cannot issue the automatic HTTP certificate for the node address")
+            })
+            .transpose()
+            .and_then(|node| {
+                HttpTls::prepare(
+                    node,
+                    self.pem.as_ref().map(|(path, _)| path.clone()),
+                    self.refresh,
+                )
+            })
+            .map(Some)
+            .map_err(|reason| {
+                let source = self
+                    .pem
+                    .as_ref()
+                    .map(|(_, source)| source.clone())
+                    .unwrap_or_else(|| source(input, INTERNAL));
+                input.error(&source, DiagnosticKind::InvalidValue, Some(reason))
+            })
     }
 }
 

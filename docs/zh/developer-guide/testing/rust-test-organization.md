@@ -352,8 +352,8 @@ cfg、`required-features` 或运行模式时，才拆成少数几个按领域命
 
 | owner | 输入契约 | 允许依赖的生产者 | 生产组合点 | 依据 |
 |---|---|---|---|---|
-| `novarocks-execution` | `LocalProgram`（`novarocks-local-program`） | `novarocks-local-compiler`，及其生产闭包内的 `novarocks-physical-plan` | BE 一侧 `novarocks-native-adapter` 负责编译并绑定本地程序 | Execution 的算子、管线和宿主测试经物理计划片段与局部编译器取得 `LocalProgram` |
-| 消费函数目录的 Expression、SQL、Query、Coordinator、MV、LocalCompiler、LocalProgram、Execution 和 Native Adapter | `novarocks-functions` 的 `EngineFunctionCatalog`、`PureEngineFunctionCatalog` 及所选绑定 | 测试调用涉及的 `novarocks-*-functions` 族包，不含组装包 | Server 在 `composition.rs` 和 `compiled_composition.rs` 通过 `FunctionBundleContributor::contribute` 的产物组装语句目录与受检目录，分别交给原 FE、BE 路径 | 契约在各自生产闭包内。真实重载的签名、算法与声明来源只能由相应族提供，框架自身无法构造该作者。族包的生产依赖不含 FE 或 BE 应用。测试用 `bundle_metadata`、`installed_bundles` 或 `scalar_subset` 只取所需输入。 |
+| `novarocks-execution` | `LocalProgram`（`novarocks-local-program`） | `novarocks-local-compiler`，及其生产闭包内的 `novarocks-physical-plan` | BE 一侧 `novarocks-worker-execution` 负责编译并绑定本地程序 | Execution 的算子、管线和宿主测试经物理计划片段与局部编译器取得 `LocalProgram` |
+| 消费函数目录的 Expression、SQL、Query、Coordinator、MV、LocalCompiler、LocalProgram、Execution 和 Worker Execution | `novarocks-functions` 的 `EngineFunctionCatalog`、`PureEngineFunctionCatalog` 及所选绑定 | 测试调用涉及的 `novarocks-*-functions` 族包，不含组装包 | Server 在 `composition.rs` 和 `compiled_composition.rs` 通过 `FunctionBundleContributor::contribute` 的产物组装语句目录与受检目录，分别交给原 FE、BE 路径 | 契约在各自生产闭包内。真实重载的签名、算法与声明来源只能由相应族提供，框架自身无法构造该作者。族包的生产依赖不含 FE 或 BE 应用。测试用 `bundle_metadata`、`installed_bundles` 或 `scalar_subset` 只取所需输入。 |
 
 新增一行需要同时满足四个条件，并在改动中给出证据：
 

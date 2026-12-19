@@ -64,9 +64,9 @@ use super::rpc::{
 };
 
 const REQUIRED_BACKENDS: usize = 3;
-const HEARTBEAT_PATH: &str = "/novarocks.NovaRocksGrpc/Heartbeat";
-const ORDINARY_PATH: &str = "/novarocks.NovaRocksGrpc/ApplyTaskOperations";
-const CONTROL_PATH: &str = "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations";
+const HEARTBEAT_PATH: &str = "/novarocks.WorkerService/Heartbeat";
+const ORDINARY_PATH: &str = "/novarocks.WorkerService/ApplyTaskOperations";
+const CONTROL_PATH: &str = "/novarocks.WorkerService/ApplyTaskControlOperations";
 // Historical batching target: a larger legal request must still be accepted.
 const FORMER_ORDINARY_BATCH_TARGET: usize = 48 * 1024 * 1024;
 const ORDINARY_FRAME_MAX: usize = 64 * 1024 * 1024;
@@ -126,7 +126,7 @@ struct PaddedControls {
 
 impl Scenario for ApplyReplyCapacityRefusal {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.ingress")
+        ScenarioFeatures::primary("rpc.ingress")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -239,7 +239,7 @@ impl Scenario for ApplyReplyCapacityRefusal {
 
 impl Scenario for OuterPreflightRejection {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.ingress")
+        ScenarioFeatures::primary("rpc.ingress")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -535,7 +535,7 @@ fn verify_real_batches(context: &mut ScenarioContext) -> Result<()> {
 
 impl Scenario for QueryMessageBounds {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.ingress")
+        ScenarioFeatures::primary("rpc.ingress")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -700,7 +700,7 @@ impl Scenario for QueryMessageBounds {
 
 impl Scenario for CurrentGateObservation {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.ingress")
+        ScenarioFeatures::primary("rpc.ingress")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -882,7 +882,7 @@ impl Scenario for CurrentGateObservation {
 
 impl Scenario for BlockingSaturationControl {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.ingress")
+        ScenarioFeatures::primary("rpc.ingress")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -1232,7 +1232,7 @@ impl Scenario for BlockingSaturationControl {
 
 impl Scenario for AsyncSchedulingPressure {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.ingress")
+        ScenarioFeatures::primary("rpc.ingress")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -1368,7 +1368,7 @@ impl Scenario for AsyncSchedulingPressure {
 
 impl Scenario for PartialBodyDeadline {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.ingress")
+        ScenarioFeatures::primary("rpc.ingress")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {

@@ -203,11 +203,11 @@ id = "mv.storage"
 description = "Materialized view storage identities, layout, and result read contracts"
 
 [[feature]]
-id = "native.ingress"
+id = "rpc.ingress"
 description = "Native request bounds, admission, and concurrent control"
 
 [[feature]]
-id = "native.trust"
+id = "rpc.trust"
 description = "Role-local transport authentication and authorization"
 
 [[feature]]

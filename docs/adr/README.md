@@ -74,7 +74,7 @@ code-anchors:
 - [ADR-0346](ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md) — 首次发布前如何撤下内部输入并保持当前配置诊断、有效绑定与 Iceberg 完整声明检查（active，列发现的投影与失败规则由 ADR-0351 部分替代，保留退役与直接读取规则）
 - [ADR-0339](ADR-0339-name-memory-contexts-by-lifetime.md) — 如何从类型名区分长期记账、线程绑定、被动观测、算子实例和单次增长（active，补充 ADR-0297）
 - [ADR-0331](ADR-0331-name-sends-by-observed-facts.md) — 如何按各层可观察的事实区分工作分派、请求发送、调用次数与发布结论（active，补充 ADR-0297，调用改称 Connector 调用，见 ADR-0352，保留各阶段的证据边界）
-- [ADR-0297](ADR-0297-name-engine-concepts-by-responsibility.md) — RPC、Backend 交互、值语义和部署形态如何各自命名，以及如何阅读历史用词和保留的配置拼写（active，现行命名与外部属性契约仍有效，旧键迁移诊断由 ADR-0346 替代，仅诊断短读的私有 RPC 路径由 ADR-0352 替代）
+- [ADR-0297](ADR-0297-name-engine-concepts-by-responsibility.md) — RPC、Backend 交互、值语义和部署形态如何各自命名，以及如何阅读历史用词和保留的配置拼写（active，现行命名与外部属性契约仍有效，旧键迁移诊断由 ADR-0346 替代，诊断短读见 ADR-0352，服务路径见 ADR-0353）
 
 ### sql-test-oracles
 
@@ -572,12 +572,12 @@ system default 或 role-local source 偷偷扩张。
 
 ### backend-architecture
 
-领域哲学：Backend 的目录应表达真实 owner，而不是已退役的协议分类。领域 adapter 紧邻其状态、验证和 execution host；
-跨领域的 RPC 基础设施仅保留 generated surface、codec、transport、data-plane 与 composition，不能成为第二业务 authority。
-目录不是 crate 边界，跨 crate 隔离仍由依赖图强制；物理归位不改变既有 wire 或 execution contract。
+Worker 负责接管、重放与退出。RPC 负责监听、收发与传输事实。执行宿主通过端口调用对等发送。
+角色组合层连接这些能力。生产依赖图约束调用方向。
 
+- [ADR-0353](ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md) — WorkerService 如何按端点接收调用，谁决定重放并承担执行与退出（active，部分替代 ADR-0091、ADR-0297）
 - [ADR-0211](ADR-0211-deterministic-control-runtime-and-task-ownership.md) — 控制面为何共用确定性运行时、同步资源准入与真实工作保管，Context为何热执行退出后仍由原核心保留（active，历史和保留期由 ADR-0350 部分替代，保留原来源结算和真实工作保管；部分替代 ADR-0193 的同步实现与无角色结算登记、ADR-0161 的注册表与保留容量承载，既有身份、裁决与真实退出语义保留）
-- ADR-0091 — Backend 模块为何按领域 owner 归位，并保留窄 RPC 基础设施（active）
+- ADR-0091 — Backend 模块为何按领域 owner 归位，并保留窄 RPC 基础设施（active，适配器与宿主的目录分工见 ADR-0353）
 
 ### cluster-membership
 

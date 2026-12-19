@@ -232,7 +232,7 @@ Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) if ack.node_executi
         );
         let closed: proto::ApplyTaskOperationsResponse = raw_unary(
             control_connector.clone(),
-            "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations",
+            "/novarocks.WorkerService/ApplyTaskControlOperations",
             &authorization,
             proto::ApplyTaskControlOperationsRequest {
                 response_max_bytes: crate::scenarios::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,

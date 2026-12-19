@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0353
+    scope: "Switch internal RPC paths to WorkerService. Preserve role configuration and naming rules."
+    link: "ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md"
   - id: ADR-0352
     scope: "The private final node execution observation RPC changes its name and path. Other RPC and configuration rules remain active."
     link: "ADR-0352-name-node-execution-connector-bindings-and-operators.md"

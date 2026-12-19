@@ -25,7 +25,7 @@ use novarocks_coordinator::{
     prepare_coordinator_application_for_server, serve_ready_coordinator_session_factory,
     shutdown_coordinator_application_to_convergence, start_coordinator_management_server,
 };
-use novarocks_native_adapter::role_stop::RoleStop;
+use novarocks_node_management::role_stop::RoleStop;
 use tokio::runtime::Handle;
 
 #[derive(Clone)]
@@ -60,10 +60,14 @@ impl CoordinatorRoleOwner {
 
 /// Runs the same installed Coordinator aggregate. Dropping this borrower cannot
 /// drop an opening Source, late instance receiver, or physical receipt.
-pub async fn run_until_shutdown(
+pub(crate) async fn run_until_shutdown(
     owner: &mut CoordinatorRoleOwner,
     shutdown: &RoleStop,
+    events: &crate::supervisor::RoleEvents,
 ) -> Result<(), CoordinatorApplicationError> {
+    let mut role = shutdown.clone();
+    events.observe_coordinator(&mut role, owner.host.termination().clone());
+    let shutdown = &role;
     let cleanup_timeout = owner.config.serving.coordinator_cleanup_timeout;
     let cleanup = |host: &mut CoordinatorApplicationHost, failed: bool| {
         host.begin_final_stop(

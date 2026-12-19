@@ -21,43 +21,6 @@ use prost::Message;
 
 use novarocks_proto::{common, novarocks};
 
-const FETCH_RESULT_RESPONSE_FIXTURE_HEX: &str =
-    "0801120572656164791a0c4e5258312d6669787475726520092801";
-
-fn decode_fixture<M>(name: &str, hex: &str) -> M
-where
-    M: Message + Default,
-{
-    let bytes = decode_hex(name, hex);
-    M::decode(bytes.as_slice())
-        .unwrap_or_else(|err| panic!("{name}: failed to decode release fixture bytes: {err}"))
-}
-
-fn decode_hex(name: &str, hex: &str) -> Vec<u8> {
-    let compact = hex
-        .chars()
-        .filter(|ch| !ch.is_ascii_whitespace() && *ch != '_')
-        .collect::<String>();
-    assert!(
-        !compact.is_empty(),
-        "{name}: release fixture hex must be checked in"
-    );
-    assert_eq!(
-        compact.len() % 2,
-        0,
-        "{name}: release fixture hex length must be even"
-    );
-    compact
-        .as_bytes()
-        .chunks(2)
-        .map(|pair| {
-            let s = std::str::from_utf8(pair).expect("hex pair must be utf8");
-            u8::from_str_radix(s, 16)
-                .unwrap_or_else(|err| panic!("{name}: invalid hex byte `{s}`: {err}"))
-        })
-        .collect()
-}
-
 fn id(hi: i64, lo: i64) -> common::UniqueId {
     common::UniqueId { hi, lo }
 }
@@ -398,19 +361,4 @@ fn release_query_options_fixture_round_trips_through_creation_header() {
         novarocks::NodeExecutionCreationHeader::decode(establish.encode_to_vec().as_slice())
             .expect("NodeExecutionCreationHeader fixture decodes");
     assert_eq!(decoded.query_options, Some(release_query_options()));
-}
-
-#[test]
-fn release_fetch_result_response_fixture_decodes() {
-    let response: novarocks::FetchResultResponse =
-        decode_fixture("FetchResultResponse", FETCH_RESULT_RESPONSE_FIXTURE_HEX);
-    assert_eq!(
-        response.status,
-        novarocks::fetch_result_response::Status::Ready as i32,
-        "FetchResultResponse fixture status"
-    );
-    assert_eq!(response.message, "ready");
-    assert_eq!(response.result_arrow_ipc.as_ref(), b"NRX1-fixture");
-    assert_eq!(response.packet_seq, 9);
-    assert!(response.eos, "FetchResultResponse fixture eos");
 }

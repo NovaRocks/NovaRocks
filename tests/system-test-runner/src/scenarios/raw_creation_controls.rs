@@ -66,7 +66,7 @@ impl RawCreationObservationOwner {
             }],
             vec![
                 ("novarocks-server".into(), "test-controls".into()),
-                ("novarocks-native-adapter".into(), "test-controls".into()),
+                ("novarocks-worker-server".into(), "test-controls".into()),
             ],
         )?;
         for index in 1..cluster_size {

@@ -295,9 +295,9 @@ fn competing_observation(case: CompetingObservation) {
                         },
                         cause: record.retain_backend_failure(
                             key,
-                            BackendSubscriptionFailure::Read(tonic::Status::from_error(Box::new(
+                            BackendSubscriptionFailure::Read(novarocks_coordinator_rpc::subscription::SubscriptionStatus::from_status_for_test(tonic::Status::from_error(Box::new(
                                 std::io::Error::from(std::io::ErrorKind::ConnectionReset),
-                            ))),
+                            )))),
                         ),
                     }),
                     NodeExecutionObservationFailure::ConnectionLost,

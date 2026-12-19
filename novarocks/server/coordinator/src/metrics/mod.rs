@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use novarocks_cluster_types::ClusterRole;
-use novarocks_native_adapter::node_metrics::register_node_info;
+use novarocks_node_management::node_metrics::register_node_info;
 use novarocks_query::cpu::ElasticExecutorObservation;
 use once_cell::sync::Lazy;
 use prometheus::{
@@ -347,7 +347,7 @@ pub(crate) fn publish_worker_topology_metrics(
 }
 #[cfg(test)]
 pub(crate) fn render_metrics(registry: &CoordinatorMetricsRegistry) -> Result<String, String> {
-    novarocks_native_adapter::metrics_encoding::MetricsFormat::Prometheus
+    novarocks_node_management::metrics_encoding::MetricsFormat::Prometheus
         .encode_text(&registry.gather())
         .map_err(|error| error.to_string())
         .and_then(|body| String::from_utf8(body).map_err(|error| error.to_string()))
@@ -355,7 +355,7 @@ pub(crate) fn render_metrics(registry: &CoordinatorMetricsRegistry) -> Result<St
 
 #[cfg(test)]
 fn render_metrics_json(registry: &CoordinatorMetricsRegistry) -> Result<String, String> {
-    novarocks_native_adapter::management_http::encode_metrics_json(&registry.gather())
+    novarocks_node_management::management_http::encode_metrics_json(&registry.gather())
 }
 
 fn refresh_coordinator_gauges() {

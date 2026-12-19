@@ -249,29 +249,32 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
     // Hold every actual Tonic Buffer position on the same process's
     // ordinary connections. The pending calls keep their own waiter until
     // cancellation or return of the original position.
-    use novarocks_native_adapter::rpc_lane::{
+    use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
+    use novarocks_rpc_transport::rpc_lane::{
         TONIC_PENDING_PER_CONNECTION, coordinator_lane_connections,
     };
-    use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
     let method = RpcMethod::ApplyTaskOperations;
     let ordinary = Client::for_backend(peer.descriptor(backend), data.clone());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let mut held = Vec::new();
     for _ in 0..coordinator_lane_connections(CoordinatorRpcLane::Submission) {
-        let (_, acquired) = ordinary.grpc_with_channel_identity(method).await.unwrap();
+        let (_, acquired) = ordinary
+            .grpc_with_channel_identity_for_test(method)
+            .await
+            .unwrap();
         let mut positions = Vec::new();
         for _ in 0..TONIC_PENDING_PER_CONNECTION {
             positions.push(
                 ordinary
-                    .reserve_acquired(&acquired, method, deadline)
+                    .reserve_acquired_for_test(&acquired, method, deadline)
                     .await
                     .unwrap(),
             );
         }
         held.push((acquired, positions));
     }
-    let mut blocked = Box::pin(ordinary.ready_call(method, deadline));
-    let mut cancelled = Box::pin(ordinary.ready_call(method, deadline));
+    let mut blocked = Box::pin(ordinary.ready_call_for_test(method, deadline));
+    let mut cancelled = Box::pin(ordinary.ready_call_for_test(method, deadline));
     assert!(futures::poll!(&mut blocked).is_pending());
     assert!(futures::poll!(&mut cancelled).is_pending());
     drop(cancelled);

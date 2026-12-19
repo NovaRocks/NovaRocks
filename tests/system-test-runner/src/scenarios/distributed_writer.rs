@@ -3255,13 +3255,7 @@ enum WriteFault {
     SealedAfterRootPrefix,
 }
 
-/// The task protocol's evidence that one task really failed on the backend the
-/// fault was armed on.
-///
-/// It replaces `NOVAROCKS_FRAGMENT_EXECUTOR_FAILURE_INJECTED`, which was
-/// emitted only by the retired protocol's Stage/Start fragment ingress: the
-/// task protocol runs its fragments from `RpcTaskExecutionHost`, and that
-/// ingress no longer exists.
+/// Worker execution records the injected failure on the selected backend.
 const TASK_EXECUTION_FAILURE: &str = "task-execution-failure";
 const TASK_EXECUTION_FAILURE_INJECTED: &str =
     novarocks_observation_markers::TASK_EXECUTION_FAILURE_INJECTED;

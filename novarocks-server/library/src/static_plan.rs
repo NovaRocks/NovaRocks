@@ -23,8 +23,8 @@
 // Design: ADR-0185 (docs/adr/ADR-0185-compiled-packages-are-the-sole-static-plan-path.md)
 
 use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
-use novarocks_native_adapter::worker_application::CompiledStaticPlan;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_worker_server::worker_application::CompiledStaticPlan;
 
 use crate::compiled_composition::CompiledPackage;
 use crate::connector_manifest::ConnectorManifest;

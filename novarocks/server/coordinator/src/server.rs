@@ -35,13 +35,13 @@ use crate::workload_lifecycle::{
 use novarocks_connector_api::connector::ConnectorControlRoleBindingFactory;
 use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_mv::service::MvKeyedProductService;
-use novarocks_native_adapter::CoordinatorRpcTransport;
-use novarocks_native_adapter::management_http::{
+use novarocks_node_management::management_http::{
     ManagementWork, PrimaryHttpConfig, PrimaryHttpServers,
 };
-use novarocks_native_adapter::role_stop::RoleStop;
+use novarocks_node_management::role_stop::RoleStop;
 use novarocks_query::cancellation::QueryCancellationReason;
 use novarocks_query::session::QuerySessionFactory;
+use novarocks_rpc_trust::RpcClientTransport;
 
 use crate::{
     application::{
@@ -66,10 +66,10 @@ pub struct CoordinatorApplicationOpenConfig {
     pub connector_control_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
     /// Server-owned deployment trust capability. It is mandatory for every
     /// production FE RPC channel and authenticated worker announcement.
-    pub native_trust: Arc<RpcTrust>,
+    pub rpc_trust: Arc<RpcTrust>,
     /// Server-materialized plaintext/TLS transport capability paired with the
     /// deployment trust above.
-    pub rpc_transport: CoordinatorRpcTransport,
+    pub rpc_transport: RpcClientTransport,
 }
 
 /// Inputs for the Coordinator-owned management listener.
@@ -104,7 +104,7 @@ pub struct CoordinatorServingConfig {
     pub coordinator_cleanup_timeout: Duration,
     pub trino_service: novarocks_trino_http::TrinoServiceSettings,
     #[cfg(novarocks_dev_controls)]
-    pub native_trust: Arc<RpcTrust>,
+    pub rpc_trust: Arc<RpcTrust>,
 }
 
 /// Immutable Coordinator role products constructed before SQL session assembly.
@@ -199,7 +199,7 @@ pub fn prepare_coordinator_application_for_server(
         config.backend_open.clone(),
         config.connector_control_role_factories.clone(),
         data_runtime,
-        Arc::clone(&config.native_trust),
+        Arc::clone(&config.rpc_trust),
         config.rpc_transport.clone(),
     )
 }
@@ -770,7 +770,7 @@ pub struct CoordinatorManagementServer {
     primary_access: HttpAccess,
     sql: tokio::sync::watch::Sender<Option<axum::Router>>,
     #[cfg(novarocks_dev_controls)]
-    diagnostics: Option<novarocks_native_adapter::management_http::DiagnosticServer>,
+    diagnostics: Option<novarocks_node_management::management_http::DiagnosticServer>,
     identity: Arc<CoordinatorNodeIdentity>,
     environment: String,
 }
@@ -863,7 +863,7 @@ pub fn start_coordinator_management_server(
         let work = make_work();
         let router = access.finish(management_routes(access, work.clone()));
         Some(
-            novarocks_native_adapter::management_http::DiagnosticServer::start(
+            novarocks_node_management::management_http::DiagnosticServer::start(
                 owner
                     .diagnostic_socket()
                     .map_err(CoordinatorApplicationError::server)?,
@@ -892,7 +892,7 @@ pub fn start_coordinator_management_server(
                 let mut service = sql.clone();
                 let installed = service.borrow_and_update().clone();
                 if installed.is_some() && request.method() == axum::http::Method::GET {
-                    novarocks_native_adapter::management_http::mark_result_poll(&request);
+                    novarocks_node_management::management_http::mark_result_poll(&request);
                 }
                 async move {
                     match installed {
@@ -911,7 +911,7 @@ pub fn start_coordinator_management_server(
         let primary = primary_access.finish(router);
         #[cfg(novarocks_dev_controls)]
         let primary =
-            novarocks_native_adapter::management_http::ManagementResponseObservation::install(
+            novarocks_node_management::management_http::ManagementResponseObservation::install(
                 host.test_session
                     .as_ref()
                     .and_then(|session| session.management_response.clone()),
@@ -1082,7 +1082,7 @@ pub async fn serve_ready_coordinator_session_factory(
     };
     let server_result = run_client_listeners_with_supervision(
         #[cfg(novarocks_dev_controls)]
-        Arc::clone(&config.native_trust),
+        Arc::clone(&config.rpc_trust),
         ClientServiceInputs {
             reconciliation: &mut products.reconciliation,
             interval: config.mv_reconciliation_interval,
@@ -1119,7 +1119,7 @@ struct ClientServiceInputs<'a> {
 }
 
 async fn run_client_listeners_with_supervision(
-    #[cfg(novarocks_dev_controls)] native_trust: Arc<RpcTrust>,
+    #[cfg(novarocks_dev_controls)] rpc_trust: Arc<RpcTrust>,
     listeners: ClientServiceInputs<'_>,
     shutdown: &RoleStop,
     management_server: &mut CoordinatorManagementServer,
@@ -1160,14 +1160,14 @@ async fn run_client_listeners_with_supervision(
         management_server.sql.send_replace(Some(trino_server.router()));
         #[cfg(novarocks_dev_controls)]
         let _root_observation_claim = root_observation_identity::emit(
-            &native_trust,
+            &rpc_trust,
             host.test_session.as_ref().map_or_else(Vec::new, |session| {
                 session.scope().grants_for(root_observation_identity::DOMAIN)
             }),
         )?;
         #[cfg(novarocks_dev_controls)]
         if let Some(session) = host.test_session.as_ref() {
-            use novarocks_native_adapter::role_test_control::{BEFORE_READY, hold};
+            use novarocks_node_management::role_test_control::{BEFORE_READY, hold};
             let step = hold(session.scope(), BEFORE_READY);
             tokio::pin!(step);
             tokio::select! {
@@ -1190,7 +1190,7 @@ async fn run_client_listeners_with_supervision(
         shutdown.before_stop(||reconciliation.start(host,interval,metrics));
         #[cfg(novarocks_dev_controls)]
         if let Some(session) = host.test_session.as_ref()
-            && novarocks_native_adapter::role_test_control::release_shared_panic(session.scope()).await.map_err(CoordinatorApplicationError::server)? {
+            && novarocks_node_management::role_test_control::release_shared_panic(session.scope()).await.map_err(CoordinatorApplicationError::server)? {
             host.inject_shared_panic();
         }
         tokio::select! {
@@ -1248,7 +1248,7 @@ async fn run_client_listeners_with_supervision(
     crate::application::trace_shutdown_stage("client_listener_join_started");
     #[cfg(novarocks_dev_controls)]
     if let Some(session) = host.test_session.as_ref() {
-        novarocks_native_adapter::role_test_control::hold(
+        novarocks_node_management::role_test_control::hold(
             session.scope(),
             novarocks_dev_controls::ROLE_LISTENER_JOIN,
         )
@@ -1497,14 +1497,14 @@ mod tests {
         topology::ClusterWorkerOpenConfig,
     };
     use novarocks_catalog::{CatalogAdmission, CatalogDesiredStateSourceInput};
-    use novarocks_native_adapter::CoordinatorRpcTransport;
-    use novarocks_native_adapter::role_stop::role_stop_channel;
+    use novarocks_node_management::role_stop::role_stop_channel;
     use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
     use novarocks_query::serving_admission::{CoordinatorAdmissionError, CoordinatorServingState};
     use novarocks_query::session::{
         QuerySession, QuerySessionFactory, QuerySessionStatement, StatementSessionRequest,
     };
     use novarocks_query::session_error::QueryServiceErrorKind;
+    use novarocks_rpc_trust::RpcClientTransport;
 
     #[tokio::test]
     async fn trino_prepared_headers_validate_before_statement_execution() {
@@ -1596,7 +1596,7 @@ mod tests {
             Vec::new(),
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("open coordinator application host");
@@ -1721,7 +1721,7 @@ mod tests {
             Vec::new(),
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("open coordinator application host");
@@ -1939,7 +1939,7 @@ mod tests {
             vec![Arc::new(EchoingControlRoleFactory)],
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("open coordinator application host");
@@ -2114,7 +2114,7 @@ mod tests {
             Vec::new(),
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("open coordinator application host");
@@ -2185,7 +2185,7 @@ mod tests {
             Vec::new(),
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("open coordinator application host");
@@ -2318,7 +2318,7 @@ mod tests {
             Vec::new(),
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("open coordinator application host");
@@ -2389,7 +2389,7 @@ mod tests {
             Vec::new(),
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("open coordinator application host")
@@ -2758,7 +2758,7 @@ mod tests {
                 Vec::new(),
                 tokio::runtime::Handle::current(),
                 test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
+                RpcClientTransport::plaintext(),
             )
             .await;
             let mut host = match opened {
@@ -2999,7 +2999,7 @@ mod tests {
                 Vec::new(),
                 tokio::runtime::Handle::current(),
                 test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
+                RpcClientTransport::plaintext(),
             )
             .await;
             let mut host = match opened {

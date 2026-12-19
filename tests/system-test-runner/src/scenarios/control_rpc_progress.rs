@@ -69,7 +69,7 @@ impl Scenario for Progress {
     }
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary(if self.observation {
-            "native.ingress"
+            "rpc.ingress"
         } else {
             "task.lifecycle"
         })

@@ -4,12 +4,16 @@
 //! The process supervisor never drives a role shutdown or waits on a
 //! Tokio timer. A blocked listener, executor, or the entire blocking pool
 //! cannot prevent receipt of the original absolute stop deadline.
-use novarocks_native_adapter::role_stop::{FinalStop, RoleStop};
+use novarocks_node_management::role_stop::{FinalStop, RoleStop};
 use std::{sync::mpsc, time::Instant};
 use tokio::runtime::Runtime;
 
+use novarocks_execution::runtime::termination::Termination;
+use novarocks_worker::WorkerLocalActivity;
+
 enum Update {
-    Bound(FinalStop),
+    CoordinatorBound(FinalStop, Termination),
+    WorkerBound(FinalStop, WorkerLocalActivity),
     CoordinatorFinished(bool),
     WorkerFinished(bool),
     Done(Runtime, anyhow::Result<()>),
@@ -19,17 +23,73 @@ enum Update {
 pub(crate) struct RoleEvents(mpsc::Sender<Update>);
 
 impl RoleEvents {
-    pub(crate) fn observe(&self, stop: &mut RoleStop) {
+    pub(crate) fn observe_coordinator(&self, stop: &mut RoleStop, termination: Termination) {
         let events = self.0.clone();
         stop.report_to(move |window| {
-            let _ = events.send(Update::Bound(window));
+            let _ = events.send(Update::CoordinatorBound(window, termination.clone()));
         });
     }
+    pub(crate) fn observe_worker(&self, stop: &mut RoleStop, activity: WorkerLocalActivity) {
+        let events = self.0.clone();
+        stop.report_to(move |window| {
+            let _ = events.send(Update::WorkerBound(window, activity.clone()));
+        });
+    }
+
     pub(crate) fn worker_finished(&self, failed: bool) {
         let _ = self.0.send(Update::WorkerFinished(failed));
     }
     pub(crate) fn coordinator_finished(&self, failed: bool) {
         let _ = self.0.send(Update::CoordinatorFinished(failed));
+    }
+}
+
+#[derive(Default)]
+struct ShutdownWindows {
+    coordinator: Option<(FinalStop, Termination)>,
+    worker: Option<(FinalStop, WorkerLocalActivity)>,
+    failed: bool,
+}
+
+impl ShutdownWindows {
+    fn coordinator(&mut self, stop: FinalStop, termination: Termination) {
+        self.failed |= stop.failure;
+        if self
+            .coordinator
+            .as_ref()
+            .is_none_or(|(old, _)| stop.deadline <= old.deadline)
+        {
+            self.coordinator = Some((stop, termination));
+        }
+    }
+
+    fn worker(&mut self, stop: FinalStop, activity: WorkerLocalActivity) {
+        self.failed |= stop.failure;
+        if self
+            .worker
+            .as_ref()
+            .is_none_or(|(old, _)| stop.deadline <= old.deadline)
+        {
+            self.worker = Some((stop, activity));
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.coordinator
+            .iter()
+            .map(|(window, _)| window.deadline)
+            .chain(self.worker.iter().map(|(window, _)| window.deadline))
+            .min()
+    }
+
+    fn has_detached_work(&self) -> bool {
+        self.coordinator
+            .as_ref()
+            .is_some_and(|(_, termination)| termination.has_detached_work())
+            || self
+                .worker
+                .as_ref()
+                .is_some_and(|(_, activity)| activity.termination().has_detached_work())
     }
 }
 
@@ -76,13 +136,12 @@ impl ProcessOwner {
     }
 
     fn watch(receiver: mpsc::Receiver<Update>) -> anyhow::Result<()> {
-        let mut coordinator: Option<FinalStop> = None;
-        let mut worker: Option<FinalStop> = None;
+        let mut roles = ShutdownWindows::default();
         let mut previous = None;
-        let mut failed = false;
+
         let mut keep = false;
         loop {
-            let until = coordinator.iter().chain(&worker).map(|w| w.deadline).min();
+            let until = roles.deadline();
             let next = match until {
                 Some(deadline) => receiver
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -90,41 +149,28 @@ impl ProcessOwner {
                 None => receiver.recv().ok(),
             };
             match next {
-                Some(Update::Bound(window)) => {
-                    failed |= window.failure;
-                    let slot = if window.activity.is_some() {
-                        &mut worker
-                    } else {
-                        &mut coordinator
-                    };
-                    if slot
-                        .as_ref()
-                        .is_none_or(|old| window.deadline <= old.deadline)
-                    {
-                        *slot = Some(window);
-                    }
+                Some(Update::CoordinatorBound(window, termination)) => {
+                    roles.coordinator(window, termination);
+                }
+                Some(Update::WorkerBound(window, activity)) => {
+                    roles.worker(window, activity);
                 }
                 Some(Update::CoordinatorFinished(error)) => {
-                    failed |= error;
-                    if let Some(window) = coordinator.take() {
+                    roles.failed |= error;
+                    if let Some((window, termination)) = roles.coordinator.take() {
                         previous = Some(window.deadline);
-                        keep |= window.termination.has_detached_work();
+                        keep |= termination.has_detached_work();
                     }
                 }
                 Some(Update::WorkerFinished(error)) => {
-                    failed |= error;
-                    if let Some(window) = worker.take() {
+                    roles.failed |= error;
+                    if let Some((window, activity)) = roles.worker.take() {
                         previous = Some(window.deadline);
-                        keep |= window.termination.has_detached_work();
+                        keep |= activity.termination().has_detached_work();
                     }
                 }
                 Some(Update::Done(runtime, result)) => {
-                    if keep
-                        || coordinator
-                            .iter()
-                            .chain(&worker)
-                            .any(|w| w.termination.has_detached_work())
-                    {
+                    if keep || roles.has_detached_work() {
                         tracing::info!("retaining process runtime for detached work until exit");
                         std::mem::forget(runtime);
                     } else if let Some(deadline) = until.or(previous) {
@@ -136,12 +182,12 @@ impl ProcessOwner {
                     return result;
                 }
                 None => {
-                    if let Some(activity) = worker.as_ref().and_then(|w| w.activity.as_ref()) {
+                    if let Some((_, activity)) = &roles.worker {
                         activity.detach_for_shutdown();
                     }
                     // Never drop or abort live owners. A blocked logger or a
                     // second runtime join cannot supply a new cleanup window.
-                    let status = i32::from(failed || until.is_none());
+                    let status = i32::from(roles.failed || until.is_none());
                     eprintln!(
                         "{} status={status} Final role shutdown did not complete before process exit",
                         novarocks_observation_markers::ROLE_FINAL_TIMEOUT
@@ -157,8 +203,41 @@ impl ProcessOwner {
 mod tests {
     use super::*;
     use novarocks_execution::runtime::termination::Termination;
-    use novarocks_native_adapter::role_stop::role_stop_channel;
+    use novarocks_node_management::role_stop::role_stop_channel;
     use std::time::Duration;
+
+    #[test]
+    fn either_role_can_fail_first_and_keep_its_own_deadline() {
+        let now = Instant::now();
+        for coordinator_first in [true, false] {
+            let mut windows = ShutdownWindows::default();
+            let fe = FinalStop {
+                deadline: now + Duration::from_secs(2),
+                failure: coordinator_first,
+            };
+            let be = FinalStop {
+                deadline: now + Duration::from_secs(1),
+                failure: !coordinator_first,
+            };
+            let termination = Termination::coordinator(Duration::from_secs(60));
+            let activity = WorkerLocalActivity::with_clock(
+                Termination::worker(Duration::from_secs(60)),
+                std::sync::Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
+            );
+            if coordinator_first {
+                windows.coordinator(fe, termination);
+                windows.worker(be, activity);
+            } else {
+                windows.worker(be, activity);
+                windows.coordinator(fe, termination);
+            }
+            assert!(windows.failed);
+            assert_eq!(windows.deadline(), Some(be.deadline));
+            assert_eq!(windows.worker.take().unwrap().0, be);
+            assert_eq!(windows.deadline(), Some(fe.deadline));
+            assert_eq!(windows.coordinator.take().unwrap().0, fe);
+        }
+    }
 
     #[test]
     fn earlier_role_finish_shortens_the_original_window_and_never_renews_it() {
@@ -168,8 +247,6 @@ mod tests {
             role.begin_final(FinalStop {
                 deadline: now + Duration::from_secs(delay),
                 failure,
-                termination: Termination::coordinator(Duration::from_secs(60)),
-                activity: None,
             })
         };
         assert_eq!(deadline(330, false), now + Duration::from_secs(330));
@@ -191,7 +268,8 @@ mod tests {
                 .unwrap();
             let (process, events) = ProcessOwner::new(runtime);
             let (_, mut stop) = role_stop_channel();
-            events.observe(&mut stop);
+            events
+                .observe_coordinator(&mut stop, Termination::coordinator(Duration::from_secs(60)));
             let _ = process.supervise(events, async move {
                 struct MustSurvive;
                 impl Drop for MustSurvive {
@@ -204,8 +282,6 @@ mod tests {
                     stop.begin_final(FinalStop {
                         deadline: Instant::now() + Duration::from_millis(50),
                         failure: code.ends_with('1'),
-                        termination: Termination::coordinator(Duration::from_secs(60)),
-                        activity: None,
                     })
                 };
                 let block = move || {
@@ -228,7 +304,7 @@ mod tests {
                         .expect("start file I/O");
                     entered.await?;
                     bound();
-                    scan.shutdown_at(Some(&stop)).await?;
+                    scan.shutdown_at(Some((&stop, None))).await?;
                 } else if code.starts_with("join") {
                     let thread = std::thread::Builder::new()
                         .name("node-worker".into())

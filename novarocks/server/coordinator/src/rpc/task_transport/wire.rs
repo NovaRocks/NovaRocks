@@ -110,80 +110,18 @@ pub fn encode_header(
     ))
 }
 
-/// Whether an owner consumes this kind's acknowledgement body.
-///
-/// `CancelTask` is deliberately absent even though its receipt carries a task
-/// status on the wire. Per-task snapshots have exactly one publisher — the
-/// status subscription — and reading the same fact from a second path would
-/// let two producers publish status with no ordering between them, so a
-/// cancel's status is observed through the subscription like every other.
-pub(super) const fn consumes_ack_body(kind: OperationKind) -> bool {
-    matches!(
-        kind,
-        OperationKind::CreationHeader
-            | OperationKind::CreateTask
-            | OperationKind::UpdateTask
-            | OperationKind::UpdateNodeExecution
-            | OperationKind::AbortNodeExecution
-            | OperationKind::ReleaseNodeExecution
-    )
-}
+pub use novarocks_coordinator_rpc::apply::{
+    self, AckAddress, AckTerminationDiagnostic, EncodedMethodRequest, SentOperation,
+};
+use novarocks_coordinator_rpc::apply::{ReceiptFact, ReceiptPayload};
+#[cfg(test)]
+pub(super) use novarocks_coordinator_rpc::apply::{
+    apply_status_for_test as classify_apply_status, consumes_ack_body_for_outcome,
+    h2_source_for_test as task_operation_h2_source,
+};
 
-pub(super) const fn is_applied(outcome: OperationOutcome) -> bool {
-    matches!(
-        outcome,
-        OperationOutcome::Accepted | OperationOutcome::Idempotent
-    )
-}
-
-/// Whether this exact operation result must carry its typed acknowledgement.
-///
-/// A repeated Release or Abort can confirm closure without applying
-/// anything new. Both need the original node execution's closing state.
-pub(super) const fn consumes_ack_body_for_outcome(
-    kind: OperationKind,
-    outcome: OperationOutcome,
-) -> bool {
-    if matches!(kind, OperationKind::ReleaseNodeExecution)
-        && matches!(outcome, OperationOutcome::NodeExecutionTerminalReceipt)
-    {
-        return true;
-    }
-    if matches!(kind, OperationKind::AbortNodeExecution) {
-        return matches!(
-            outcome,
-            OperationOutcome::Accepted
-                | OperationOutcome::Idempotent
-                | OperationOutcome::NodeExecutionTerminalReceipt
-                | OperationOutcome::Gone
-        );
-    }
-    is_applied(outcome) && consumes_ack_body(kind)
-}
-
-/// One item this transport actually put on the wire.
-#[derive(Copy, Clone, Debug)]
-pub struct SentOperation {
-    pub operation_id: TaskOperationId,
-    pub kind: OperationKind,
-    pub address: AckAddress,
-}
-
-/// What an acknowledgement body must be addressed to.
-///
-/// A receipt that agrees with itself proves nothing. This is the address the
-/// coordinator actually sent to, so a body naming a different task or node execution is
-/// refused rather than read as this request's proof.
-#[derive(Clone, Copy, Debug)]
-pub enum AckAddress {
-    Task(TaskIdentity),
-    NodeExecution(NodeExecutionRef),
-    /// The kind carries no acknowledgement body.
-    None,
-}
-
-impl AckAddress {
-    pub fn of(intent: &OperationIntent) -> Self {
+impl From<&OperationIntent> for AckAddress {
+    fn from(intent: &OperationIntent) -> Self {
         match intent {
             OperationIntent::CreationHeader(request) => {
                 Self::NodeExecution(request.node_execution())
@@ -206,238 +144,20 @@ impl AckAddress {
     }
 }
 
-/// Decode the required acknowledgement for the exact operation and address.
-pub fn project_ack_payload(
-    kind: OperationKind,
-    address: AckAddress,
-    receipt: &proto::TaskOperationReceipt,
-) -> Result<AckPayloadProjection, String> {
-    let path = || FieldPath::root("apply_task_operations").field("receipts");
-    let Some(proto::task_operation_receipt::Result::Verdict(verdict)) = &receipt.result else {
-        return Err(format!(
-            "{kind} requires a protocol verdict acknowledgement"
-        ));
-    };
-    let body = verdict
-        .ack
-        .as_ref()
-        .ok_or_else(|| format!("{kind} requires an acknowledgement body for this outcome"))?;
-    let mut termination = None;
-    let payload = match (kind, body, address) {
-        (
-            OperationKind::CreateTask,
-            proto::task_operation_verdict::Ack::CreateTask(ack),
-            AckAddress::Task(identity),
-        ) => codec::decode_create_task_ack(ack, identity, path())
-            .map(|receipt| AckPayload::Create(Box::new(receipt)))
-            .map_err(|error| error.to_string()),
-        (
-            OperationKind::UpdateTask,
-            proto::task_operation_verdict::Ack::UpdateTask(ack),
-            AckAddress::Task(identity),
-        ) => codec::decode_update_task_ack(ack, identity, path())
-            .map(AckPayload::Update)
-            .map_err(|error| error.to_string()),
-        (
-            OperationKind::CreationHeader
-            | OperationKind::UpdateNodeExecution
-            | OperationKind::AbortNodeExecution,
-            proto::task_operation_verdict::Ack::NodeExecution(ack),
-            AckAddress::NodeExecution(node_execution),
-        ) => codec::decode_node_execution_ack(ack, node_execution, path())
-            .map(|(receipt, cause)| {
-                termination = cause.map(|cause| AckTerminationDiagnostic {
-                    node_execution,
-                    cause,
-                    release: false,
-                });
-                AckPayload::NodeExecution(receipt)
-            })
-            .map_err(|error| error.to_string()),
-        (
-            OperationKind::ReleaseNodeExecution,
-            proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack),
-            AckAddress::NodeExecution(node_execution),
-        ) => {
-            let decoded =
-                codec::decode_release_ack(ack, path()).map_err(|error| error.to_string())?;
-            termination = decoded
-                .termination_cause
-                .map(|cause| AckTerminationDiagnostic {
-                    node_execution,
-                    cause,
-                    release: true,
-                });
-            release_payload(decoded, node_execution)
-        }
-
-        (kind, _, _) => Err(format!(
-            "an applied {kind} carries an acknowledgement body of another kind"
-        )),
-    }?;
-    Ok(AckPayloadProjection {
-        payload,
-        termination,
-    })
-}
-
-pub(super) fn release_payload(
-    decoded: codec::DecodedReleaseAck,
-    node_execution: NodeExecutionRef,
-) -> Result<AckPayload, String> {
-    if decoded.node_execution != node_execution {
-        return Err(
-            "a release acknowledgement names a different node execution than the request"
-                .to_owned(),
-        );
-    }
-    Ok(AckPayload::Release {
-        receipt: NodeExecutionReceipt::new(decoded.node_execution, decoded.state),
-        outcome: decoded.outcome,
-    })
-}
-impl SentOperation {
-    pub fn of(intent: &OperationIntent) -> Self {
+impl From<&OperationIntent> for SentOperation {
+    fn from(intent: &OperationIntent) -> Self {
         Self {
             operation_id: intent.operation_id(),
             kind: intent.kind(),
-            address: AckAddress::of(intent),
+            address: AckAddress::from(intent),
         }
     }
 }
-pub fn classify_apply_status(status: &tonic::Status) -> OperationDispatchResult {
-    if novarocks_native_adapter::rpc_codec::is_operation_reply_preflight_failure(status) {
-        // A reply arrived but its generated tree exceeded the original reply
-        // grammar. This is a local refusal, never a Worker verdict or proof
-        // of no remote effect. It must not authorize another dispatch.
-        return OperationDispatchResult::ApplyReplyContractViolation;
-    }
-    // Remote NO_ERROR GOAWAY leaves this immutable operation's outcome unknown.
-    if status.code() == tonic::Code::Internal
-        && task_operation_h2_source(status).is_some_and(|source| {
-            source.is_go_away
-                && source.is_remote
-                && source.reason == Some(u32::from(h2::Reason::NO_ERROR))
-        })
-    {
-        return OperationDispatchResult::TransportUnknown;
-    }
-    match status.code() {
-        tonic::Code::OutOfRange => OperationDispatchResult::ApplyReplyContractViolation,
-        tonic::Code::Unavailable
-        | tonic::Code::DeadlineExceeded
-        | tonic::Code::Cancelled
-        | tonic::Code::Unknown => OperationDispatchResult::TransportUnknown,
-        // A gRPC failure is never a Worker receipt. RPC ingress marks its
-        // pre-admission category in metadata; an unmarked limit fails closed.
-        tonic::Code::ResourceExhausted => OperationDispatchResult::IngressRejected(
-            match status
-                .metadata()
-                .get("x-novarocks-ingress-rejection")
-                .and_then(|value| value.to_str().ok())
-            {
-                Some("waiting_capacity") => {
-                    crate::task_execution::operation::IngressRejection::WaitingCapacity
-                }
-                Some("body_limit") => crate::task_execution::operation::IngressRejection::BodyLimit,
-                _ => crate::task_execution::operation::IngressRejection::UnclassifiedCapacity,
-            },
-        ),
-        _ => OperationDispatchResult::NonWorkerRejected,
-    }
-}
-
-pub(super) struct TaskOperationH2Source {
-    pub(super) reason: Option<u32>,
-    pub(super) is_go_away: bool,
-    pub(super) is_reset: bool,
-    pub(super) is_remote: bool,
-    pub(super) is_library: bool,
-    pub(super) is_io: bool,
-    pub(super) io_kind: Option<std::io::ErrorKind>,
-    pub(super) io_raw_os_error: Option<i32>,
-}
-
-impl fmt::Debug for TaskOperationH2Source {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("TaskOperationH2Source")
-            .field("reason", &self.reason)
-            .field("is_go_away", &self.is_go_away)
-            .field("is_reset", &self.is_reset)
-            .field("is_remote", &self.is_remote)
-            .field("is_library", &self.is_library)
-            .field("is_io", &self.is_io)
-            .field("io_kind", &self.io_kind)
-            .field("io_raw_os_error", &self.io_raw_os_error)
-            .finish()
-    }
-}
-
-// Diagnostics borrow only the original typed source; messages grant no facts.
-pub(super) fn task_operation_h2_source(status: &tonic::Status) -> Option<TaskOperationH2Source> {
-    let mut source = std::error::Error::source(status);
-    while let Some(error) = source {
-        if let Some(error) = error.downcast_ref::<h2::Error>() {
-            let io = error.get_io();
-            return Some(TaskOperationH2Source {
-                reason: error.reason().map(u32::from),
-                is_go_away: error.is_go_away(),
-                is_reset: error.is_reset(),
-                is_remote: error.is_remote(),
-                is_library: error.is_library(),
-                is_io: error.is_io(),
-                io_kind: io.map(std::io::Error::kind),
-                io_raw_os_error: io.and_then(std::io::Error::raw_os_error),
-            });
-        }
-        source = error.source();
-    }
-    None
-}
-
-/// Whether a status stream rejection is fatal to the attempt.
-///
-/// A subscription is an observation channel: a lost stream is recovered by
-/// resubscribing from the applied revision, and only a typed rejection saying the
-/// subscription itself is illegal or unauthorized can never be repaired that
-/// way.
-pub fn subscription_rejection_is_fatal(status: &tonic::Status) -> bool {
-    matches!(
-        status.code(),
-        tonic::Code::InvalidArgument
-            | tonic::Code::DataLoss
-            | tonic::Code::Unimplemented
-            | tonic::Code::PermissionDenied
-            | tonic::Code::Unauthenticated
-            | tonic::Code::FailedPrecondition
-            | tonic::Code::NotFound
-    )
-}
-
 pub(crate) fn apply_method(control: bool) -> RpcMethod {
     if control {
         RpcMethod::ApplyTaskControlOperations
     } else {
         RpcMethod::ApplyTaskOperations
-    }
-}
-
-#[expect(
-    clippy::large_enum_variant,
-    reason = "A single transient request moves directly into tonic. Boxing the ordinary variant would allocate on every ordinary batch."
-)]
-pub enum EncodedMethodRequest {
-    Ordinary(proto::ApplyTaskOperationsRequest),
-    Control(proto::ApplyTaskControlOperationsRequest),
-}
-
-impl EncodedMethodRequest {
-    pub(crate) fn response_max_bytes(&self) -> u64 {
-        match self {
-            Self::Ordinary(value) => value.response_max_bytes,
-            Self::Control(value) => value.response_max_bytes,
-        }
     }
 }
 
@@ -506,256 +226,104 @@ pub fn encode_apply_batch(
         deadline: Duration::from_millis(wait),
     })
 }
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum CoveredEventValidationError {
-    ProcessMismatch,
-    QueryMismatch,
-    Protocol(&'static str),
-}
-
-impl fmt::Display for CoveredEventValidationError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ProcessMismatch => {
-                formatter.write_str("covered observation addresses another backend process")
-            }
-            Self::QueryMismatch => {
-                formatter.write_str("covered observation addresses another node execution")
-            }
-            Self::Protocol(detail) => formatter.write_str(detail),
-        }
-    }
-}
-
-pub(super) fn validate_covered_task_node_execution(
-    identity: TaskIdentity,
-    node_execution: NodeExecutionRef,
-) -> Result<(), CoveredEventValidationError> {
-    if identity.query_execution_id() != node_execution.query_execution_id() {
-        return Err(CoveredEventValidationError::QueryMismatch);
-    }
-    if identity.worker_process_id() != node_execution.worker_process_id() {
-        return Err(CoveredEventValidationError::ProcessMismatch);
-    }
-    Ok(())
-}
-
-pub fn validate_covered_event_node_execution(
-    request: &RevisionStatusSubscription,
-    event: &CoveredStatusStreamEvent,
-) -> Result<(), CoveredEventValidationError> {
-    let node_execution = request.node_execution;
-    match &event.fact {
-        CoveredStatusStreamFact::Status(status) => {
-            validate_covered_task_node_execution(status.identity(), node_execution)?
-        }
-        CoveredStatusStreamFact::FinalCounters(receipt) => {
-            validate_covered_task_node_execution(receipt.identity(), node_execution)?
-        }
-        CoveredStatusStreamFact::CatchUpComplete(_) | CoveredStatusStreamFact::Bookmark(_) => {}
-    }
-    match &event.fact {
-        CoveredStatusStreamFact::CatchUpComplete(marker)
-            if marker.generation != request.generation.get() =>
-        {
-            return Err(CoveredEventValidationError::Protocol(
-                "covered catch-up names another stream generation",
-            ));
-        }
-        CoveredStatusStreamFact::Bookmark(marker)
-            if marker.generation != request.generation.get() =>
-        {
-            return Err(CoveredEventValidationError::Protocol(
-                "covered bookmark names another stream generation",
-            ));
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-/// A passive diagnostic fact; only the executor logs it.
-#[derive(Clone, Debug)]
-pub struct AckTerminationDiagnostic {
-    pub node_execution: NodeExecutionRef,
-    pub cause: novarocks_execution_types::task_execution::status::AbortCause,
-    pub release: bool,
-}
+pub use novarocks_coordinator_rpc::subscription::{
+    CoveredEventValidationError, validate_covered_event_node_execution,
+};
 pub struct AckPayloadProjection {
     pub payload: AckPayload,
     pub termination: Option<AckTerminationDiagnostic>,
 }
 /// Decode one covered frame with the same strict shared codec as production.
 pub use novarocks_rpc_codec::operation::decode_revision_status_event as decode_covered_status_event;
-/// Return exactly one settlement per original position. The strict codec
-/// validates order and multiplicity. On a malformed batch, keep independently
-/// provable effects by their original IDs, without accepting the batch.
-pub fn project_apply_response(
-    sent: &[SentOperation],
-    response: &proto::ApplyTaskOperationsResponse,
-) -> Vec<AcknowledgementProjection> {
-    let header = sent
-        .first()
-        .filter(|s| s.kind == OperationKind::CreationHeader);
-    let items = &sent[usize::from(header.is_some())..];
-    let ids = items.iter().map(|s| s.operation_id).collect::<Vec<_>>();
-    let path = FieldPath::root("apply_task_operations_response");
-    let mut projected = Vec::with_capacity(sent.len());
-    let mut violation = false;
-    match decode_receipt_batch(response, &ids, header.map(|s| s.operation_id), path.clone()) {
-        Ok(decoded) => {
-            if let (Some(s), Some(h), Some(r)) = (
-                header,
-                decoded.header_receipt.as_ref(),
-                response.header_receipt.as_ref(),
-            ) {
-                projected.push(project_acknowledgement(s, h, r));
-            }
-            for ((s, h), r) in items.iter().zip(&decoded.receipts).zip(&response.receipts) {
-                projected.push(project_acknowledgement(s, h, r));
-            }
-        }
-        Err(_) => {
-            violation = true;
-            if let Some(s) = header {
-                let exact = response.header_receipt.as_ref().and_then(|r| {
-                    let h = codec::decode_receipt_header(r, path.clone().field("header_receipt"))
-                        .ok()?;
-                    (h.operation_id() == s.operation_id).then(|| project_acknowledgement(s, &h, r))
-                });
-                projected
-                    .push(exact.unwrap_or_else(|| invalid(s, "unusable creation header receipt")));
-            }
-            let mut by_id = std::collections::HashMap::new();
-            for (index, r) in response.receipts.iter().enumerate() {
-                if let Ok(h) =
-                    codec::decode_receipt_header(r, path.clone().field("receipts").index(index))
-                {
-                    by_id
-                        .entry(h.operation_id())
-                        .and_modify(|entry| *entry = None)
-                        .or_insert(Some((h, r)));
-                }
-            }
-            for s in items {
-                projected.push(match by_id.remove(&s.operation_id).flatten() {
-                    Some((h, r)) => project_acknowledgement(s, &h, r),
-                    None => invalid(s, "missing or ambiguous Apply receipt"),
-                });
-            }
-        }
-    }
-    if let Some(h) = header
-        && projected[0]
-            .acknowledgement
-            .worker_outcome()
-            .is_some_and(|v| !is_applied(v))
-        && projected[1..]
-            .iter()
-            .any(|p| p.acknowledgement.is_applied())
-    {
-        // A positive Task receipt contradicts a rejected header. A rejection
-        // cannot clear the caller's responsibility for this node execution.
-        projected[0] = invalid(h, "rejected creation header with an admitted Task");
-    }
-    if violation || projected.iter().any(|p| p.unreadable_ack.is_some()) {
-        for p in &mut projected {
-            p.reply_contract_violation = true;
-        }
-    }
-    projected
-}
-fn invalid(item: &SentOperation, detail: &str) -> AcknowledgementProjection {
-    AcknowledgementProjection {
-        acknowledgement: OperationAcknowledgement::from_dispatch_result(
-            item.operation_id,
-            item.kind,
-            OperationDispatchResult::ApplyReplyContractViolation,
-            AckPayload::None,
-        ),
-        termination: None,
-        unreadable_ack: Some(detail.to_owned()),
-        reply_contract_violation: true,
-    }
-}
 pub struct AcknowledgementProjection {
     pub acknowledgement: OperationAcknowledgement,
     pub termination: Option<AckTerminationDiagnostic>,
     pub reply_contract_violation: bool,
     pub unreadable_ack: Option<String>,
 }
-impl AcknowledgementProjection {
-    fn plain(acknowledgement: OperationAcknowledgement) -> Self {
-        Self {
-            acknowledgement,
-            termination: None,
-            reply_contract_violation: false,
-            unreadable_ack: None,
-        }
+
+fn payload(value: ReceiptPayload) -> AckPayload {
+    match value {
+        ReceiptPayload::Create(v) => AckPayload::Create(v),
+        ReceiptPayload::Update(v) => AckPayload::Update(v),
+        ReceiptPayload::NodeExecution(v) => AckPayload::NodeExecution(v),
+        ReceiptPayload::Release { receipt, outcome } => AckPayload::Release { receipt, outcome },
     }
 }
-/// Builds one acknowledgement from one receipt, in its request item's order.
+
+pub fn project_ack_payload(
+    kind: OperationKind,
+    address: AckAddress,
+    receipt: &proto::TaskOperationReceipt,
+) -> Result<AckPayloadProjection, String> {
+    let projection = apply::project_ack_payload(kind, address, receipt)?;
+    Ok(AckPayloadProjection {
+        payload: payload(projection.payload),
+        termination: projection.termination,
+    })
+}
+
 pub fn project_acknowledgement(
     item: &SentOperation,
     header: &ReceiptHeader,
     receipt: &proto::TaskOperationReceipt,
 ) -> AcknowledgementProjection {
-    project_acknowledgement_with(item, header, || {
-        project_ack_payload(item.kind, item.address, receipt)
-    })
+    project_receipt(apply::project_acknowledgement(item, header, receipt))
 }
-fn project_acknowledgement_with(
-    item: &SentOperation,
-    header: &ReceiptHeader,
-    decode: impl FnOnce() -> Result<AckPayloadProjection, String>,
-) -> AcknowledgementProjection {
-    if let novarocks_execution_types::operation::OperationResult::DomainFailure {
-        outcome,
-        failure,
-    } = header.result()
-    {
-        return AcknowledgementProjection::plain(OperationAcknowledgement::worker_domain_failure(
+
+pub fn project_apply_response(
+    sent: &[SentOperation],
+    response: &proto::ApplyTaskOperationsResponse,
+) -> Vec<AcknowledgementProjection> {
+    apply::project_apply_response(sent, response)
+        .into_iter()
+        .map(project_receipt)
+        .collect()
+}
+
+pub(crate) fn project_receipt(fact: ReceiptFact) -> AcknowledgementProjection {
+    use novarocks_execution_types::OperationResult;
+    let ReceiptFact {
+        item,
+        result,
+        termination,
+        reply_contract_violation,
+    } = fact;
+    let mut unreadable_ack = None;
+    let acknowledgement = match result {
+        Ok(OperationResult::DomainFailure { outcome, failure }) => {
+            OperationAcknowledgement::worker_domain_failure(
+                item.operation_id,
+                item.kind,
+                outcome,
+                failure,
+            )
+        }
+        Ok(OperationResult::Verdict {
+            outcome,
+            detail,
+            acknowledgement,
+        }) => OperationAcknowledgement::worker_receipt(
             item.operation_id,
             item.kind,
-            *outcome,
-            failure.clone(),
-        ));
-    }
-    let outcome = header.outcome();
-    if !consumes_ack_body_for_outcome(item.kind, outcome) {
-        return AcknowledgementProjection::plain(
-            OperationAcknowledgement::worker_receipt(
-                item.operation_id,
-                item.kind,
-                outcome,
-                AckPayload::None,
-            )
-            .with_detail(header.detail().cloned()),
-        );
-    }
-    match decode() {
-        Ok(projected) => AcknowledgementProjection {
-            acknowledgement: OperationAcknowledgement::worker_receipt(
-                item.operation_id,
-                item.kind,
-                outcome,
-                projected.payload,
-            )
-            .with_detail(header.detail().cloned()),
-            termination: projected.termination,
-            reply_contract_violation: false,
-            unreadable_ack: None,
-        },
-        Err(detail) => AcknowledgementProjection {
-            acknowledgement: OperationAcknowledgement::from_dispatch_result(
+            outcome,
+            acknowledgement.map_or(AckPayload::None, payload),
+        )
+        .with_detail(detail),
+        Err(detail) => {
+            unreadable_ack = Some(detail);
+            OperationAcknowledgement::from_dispatch_result(
                 item.operation_id,
                 item.kind,
                 OperationDispatchResult::ApplyReplyContractViolation,
                 AckPayload::None,
-            ),
-            termination: None,
-            reply_contract_violation: true,
-            unreadable_ack: Some(detail),
-        },
+            )
+        }
+    };
+    AcknowledgementProjection {
+        acknowledgement,
+        termination,
+        unreadable_ack,
+        reply_contract_violation,
     }
 }

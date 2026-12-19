@@ -141,7 +141,7 @@ impl Scenario for ManagementResponseDrain {
             ),
             (
                 &backend,
-                "novarocks-native-adapter",
+                "novarocks-worker-server",
                 &bearers.backend,
                 &bearers.be_gather,
                 Some(&bearers.be_drain),

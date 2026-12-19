@@ -959,6 +959,7 @@ pub enum TaskIngressRetirement {
     PreserveNormalClose,
 }
 
+// Design: ADR-0353 (docs/adr/ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md)
 pub trait TaskExecutionHost: Send + Sync {
     /// Closes data-plane admission for every task of this exact query
     /// execution. The registry calls this while it linearizes node execution

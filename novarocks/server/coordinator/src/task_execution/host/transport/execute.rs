@@ -1,62 +1,39 @@
 // Licensed to the Apache Software Foundation (ASF) under one
-// or more contributor license agreements. See the NOTICE file
+// or more contributor license agreements.  See the NOTICE file
 // distributed with this work for additional information
-// regarding copyright ownership. The ASF licenses this file
+// regarding copyright ownership.  The ASF licenses this file
 // to you under the Apache License, Version 2.0 (the
 // "License"); you may not use this file except in compliance
-// with the License. You may obtain a copy of the License at
+// with the License.  You may obtain a copy of the License at
 //
 //   http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing,
 // software distributed under the License is distributed on an
 // "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied. See the License for the
+// KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual Backend unary execution, copied from the original author. Cold dial
-//! and local call custody stay on the same authenticated role client stack.
-//! P05 classifies wire evidence; this module makes no retry/terminal decision.
-
+//! Record the local submission before waiting for any Worker response.
 use super::settlement::AcceptedReceipts;
-use crate::rpc::{
-    task_transport::{
-        RpcCallSource,
-        wire::{self, EncodedMethodRequest},
-    },
-    transport::Client,
-};
+use crate::rpc::task_transport::wire::EncodedMethodRequest;
+#[cfg(novarocks_dev_controls)]
+use crate::rpc::transport::Client;
 use crate::task_execution::{
     host::failure_lifecycle::LifecycleStarts, operation::OperationDispatchResult,
 };
 use novarocks_coordination_types::MonotonicClock;
-use novarocks_rpc_codec::rpc::RpcMethod;
-
-fn classify_apply_status(status: &tonic::Status) -> OperationDispatchResult {
-    wire::classify_apply_status(status)
-}
+use novarocks_coordinator_rpc::apply::ReadyApply;
 pub(crate) async fn send_operations_in(
-    client: &Client,
+    #[cfg(novarocks_dev_controls)] client: &Client,
     request: EncodedMethodRequest,
     expires_at: tokio::time::Instant,
     receipts: &mut AcceptedReceipts,
     clock: &dyn MonotonicClock,
     lifecycle: Option<&LifecycleStarts>,
-    selected: &mut Option<RpcCallSource>,
-    reply_plan: Option<novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan>,
+    selected: ReadyApply,
 ) -> Result<(), OperationDispatchResult> {
-    let method = match &request {
-        EncodedMethodRequest::Ordinary(_) => RpcMethod::ApplyTaskOperations,
-        EncodedMethodRequest::Control(_) => RpcMethod::ApplyTaskControlOperations,
-    };
-    let source = selected
-        .take()
-        .ok_or(OperationDispatchResult::NonWorkerRejected)?;
-    let RpcCallSource {
-        call: reserved,
-        acquired,
-    } = source;
     #[cfg(novarocks_dev_controls)]
     let cleanup_probe = client
         .control_rpc()
@@ -72,8 +49,9 @@ pub(crate) async fn send_operations_in(
             )),
             EncodedMethodRequest::Ordinary(_) => None,
         });
-    let call = async {
-        let mut grpc = client.grpc_for_submission(reserved, &acquired, method, expires_at, || {
+
+    let reply = selected
+        .submit(request, receipts.len(), expires_at, || {
             if let Some(starts) = lifecycle {
                 receipts.record_lifecycle_starts(starts);
             }
@@ -84,79 +62,12 @@ pub(crate) async fn send_operations_in(
             {
                 receipts.record_cleanup_submissions(waits);
             }
-        });
-        match request {
-            EncodedMethodRequest::Ordinary(request) => {
-                let encoding =
-                    novarocks_native_adapter::rpc_codec::UnaryEncodingPlan::for_original_operation(
-                        prost::Message::encoded_len(&request),
-                    )
-                    .expect("the encoded batch passed its method size check");
-                let wire = tonic::Request::new(request);
-                let codec = novarocks_native_adapter::rpc_codec::RpcProstCodec::with_original_operation_plans(reply_plan.expect("ordinary reply claim"), encoding);
-                grpc.unary(
-                    wire,
-                    tonic::codegen::http::uri::PathAndQuery::from_static(
-                        "/novarocks.NovaRocksGrpc/ApplyTaskOperations",
-                    ),
-                    codec,
-                )
-                .await
-            }
-            EncodedMethodRequest::Control(request) => {
-                let codec = novarocks_native_adapter::rpc_codec::RpcProstCodec::for_control_reply(
-                    request.operations.len(),
-                    client.method_message_limits(method).1,
-                );
-                grpc.unary(
-                    tonic::Request::new(request),
-                    tonic::codegen::http::uri::PathAndQuery::from_static(
-                        "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations",
-                    ),
-                    codec,
-                )
-                .await
-            }
-        }
-    };
-    let outcome = match tokio::time::timeout_at(expires_at, call).await {
-        Ok(result) => result.map(tonic::Response::into_inner).map_err(|status| {
-            let outcome = classify_apply_status(&status);
-            tracing::warn!(
-                method = ?method,
-                channel_slot = ?acquired.slot(),
-                worker = ?client.worker_process_id(),
-                response_max_bytes = client.method_message_limits(method).1,
-                dispatch = ?outcome,
-                code = ?status.code(),
-                detail = status.message(),
-                "task operation rpc failed"
-            );
-            outcome
-        }),
-        Err(_) => Err(OperationDispatchResult::TransportUnknown),
-    };
-    match outcome {
-        Ok(response) => {
-            receipts.response(
-                response,
-                #[cfg(novarocks_dev_controls)]
-                client.control_rpc(),
-                || {
-                    // A stale target can already have occupied a lane on the
-                    // replacement listener. Retire this cache generation while
-                    // the exact Worker verdict continues to its original owner.
-                    client.invalidate_channel_if_current(method, &acquired);
-                },
-            );
-            Ok(())
-        }
-        Err(dispatch) => {
-            if dispatch == OperationDispatchResult::TransportUnknown {
-                // An old response cannot evict an already-replaced channel.
-                client.invalidate_channel_if_current(method, &acquired);
-            }
-            Err(dispatch)
-        }
-    }
+        })
+        .await?;
+    receipts.response(
+        reply,
+        #[cfg(novarocks_dev_controls)]
+        client.control_rpc(),
+    );
+    Ok(())
 }

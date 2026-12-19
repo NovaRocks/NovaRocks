@@ -225,24 +225,61 @@ fn exact_decoder() -> RootWriteResultDecoder {
     ))
 }
 
-/// Encode `rows` exactly as the Backend root producer does.
+// Construct the documented payload independently of the Worker cursor.
 fn records(rows: Vec<Row>) -> Vec<Vec<u8>> {
-    use novarocks_native_adapter::root_record_assembly::{RootRecordAssembly, RootRecordDomain};
-    use novarocks_native_adapter::root_write_commit_codec::{
-        WriteCommitEncoder, WriteCommitTotals,
-    };
-    let mut encoder = WriteCommitEncoder::try_new(
-        chunk(rows).record_batch().clone(),
-        WriteCommitTotals::default(),
-    )
-    .expect("fixed relation");
+    use crate::query_execution::root_record_assembly::{RootRecordAssembly, RootRecordDomain};
+    use novarocks_rpc_codec::root_write_commit_codec::WriteCommitRecordHeader as Header;
     let mut stream = Vec::new();
-    let mut output = vec![0_u8; 7];
-    loop {
-        let turn = encoder.step(&mut output).expect("encodable rows");
-        stream.extend_from_slice(&output[..turn.emitted_bytes]);
-        if turn.status == novarocks_result_render::RenderTurnStatus::InputComplete {
-            break;
+    for row in rows {
+        match row.kind {
+            RootRowKind::ROW_COUNT => stream.extend(
+                Header::row_count_record(row.row_count.unwrap())
+                    .unwrap()
+                    .bytes(),
+            ),
+            RootRowKind::PREPARED_FRAGMENT => {
+                let payload = row.fragment.unwrap();
+                stream.extend(
+                    Header::fragment(row.target.unwrap(), payload.len())
+                        .unwrap()
+                        .bytes(),
+                );
+                stream.extend(payload);
+            }
+            RootRowKind::ARTIFACT_DRAFT => {
+                let fields = row.input_fields.unwrap();
+                let blob = row.blob_type.unwrap();
+                let body = row.body.unwrap();
+                let properties = row.properties.unwrap();
+                let property_bytes = properties
+                    .iter()
+                    .map(|(k, v)| k.as_ref().unwrap().len() + v.as_ref().unwrap().len())
+                    .sum();
+                stream.extend(
+                    Header::artifact(
+                        row.target.unwrap(),
+                        fields.len(),
+                        blob.len(),
+                        body.len(),
+                        properties.len(),
+                        property_bytes,
+                    )
+                    .unwrap()
+                    .bytes(),
+                );
+                for field in fields {
+                    stream.extend(field.unwrap().to_le_bytes());
+                }
+                stream.extend(blob.bytes());
+                stream.extend(body);
+                for (key, value) in properties {
+                    for word in [key.unwrap(), value.unwrap()] {
+                        stream.extend(u32::try_from(word.len()).unwrap().to_le_bytes());
+                        stream.extend(word.bytes());
+                    }
+                }
+            }
+            kind => panic!("unexpected record kind {kind}"),
         }
     }
     let mut assembly = RootRecordAssembly::new(RootRecordDomain::WriteCommit);
@@ -351,7 +388,7 @@ fn original_assembly() -> (
 #[test]
 fn partial_header_retains_input_until_the_record_is_complete() {
     let record = records(vec![fragment(0, 16)]).remove(0);
-    let header = novarocks_native_adapter::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
+    let header = novarocks_rpc_codec::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
     assert!(record.len() > header);
     let (_control, root, binding) = original_assembly();
     let window = binding.window_alias();
@@ -377,7 +414,7 @@ fn partial_header_retains_input_until_the_record_is_complete() {
 #[test]
 fn partial_replacement_needs_old_and_new_bytes_and_last_partial_exit_refunds() {
     let record = records(vec![fragment(0, 16)]).remove(0);
-    let header = novarocks_native_adapter::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
+    let header = novarocks_rpc_codec::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
     let (_control, root, binding) = original_assembly();
     let window = binding.window_alias();
     let mut decoder = RootWriteResultDecoder::new_with_capacity(
@@ -406,7 +443,7 @@ fn partial_replacement_needs_old_and_new_bytes_and_last_partial_exit_refunds() {
 #[test]
 fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop() {
     let record = records(vec![fragment(0, 16)]).remove(0);
-    let header = novarocks_native_adapter::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
+    let header = novarocks_rpc_codec::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
     let (_control, root, binding) = original_assembly();
     let window = binding.window_alias();
     let mut assembly = RootRecordAssembly::new(RootRecordDomain::WriteCommit);
@@ -881,9 +918,6 @@ fn root_eof_before_rows_rejects_the_original_trailing_batch() {
 
 #[test]
 fn undeclared_deletion_verification_is_refused_in_arrow_and_record_forms() {
-    use novarocks_native_adapter::root_write_commit_codec::{
-        WriteCommitEncoder, WriteCommitTotals,
-    };
     let template = chunk(vec![summary(0)]);
     let mut columns = template.columns().to_vec();
     columns[0] = Arc::new(Int8Array::from(vec![RootRowKind::DELETE_VERIFICATION]));
@@ -903,22 +937,29 @@ fn undeclared_deletion_verification_is_refused_in_arrow_and_record_forms() {
             .to_string()
             .contains("undeclared summary kind DeleteVerification")
     );
-    let mut encoder = WriteCommitEncoder::try_new(
-        verification.record_batch().clone(),
-        WriteCommitTotals::default(),
-    )
-    .unwrap();
-    let mut bytes = [0; 128];
-    let turn = encoder.step(&mut bytes).unwrap();
-    assert_eq!(turn.emitted_bytes, 88);
+    let bytes = verification_record([7, 5, 1], [3; 16]);
+    assert_eq!(bytes.len(), 88);
     let mut decoder = exact_decoder();
     assert!(
         decoder
-            .apply_record(&bytes[..turn.emitted_bytes])
+            .apply_record(&bytes)
             .unwrap_err()
             .to_string()
             .contains("undeclared summary kind DeleteVerification")
     );
+}
+
+fn verification_record(counts: [i64; 3], fingerprint: [u8; 16]) -> Vec<u8> {
+    use novarocks_rpc_codec::root_write_commit_codec::WriteCommitRecordHeader;
+    let mut bytes = WriteCommitRecordHeader::delete_verification()
+        .unwrap()
+        .bytes()
+        .to_vec();
+    for count in counts {
+        bytes.extend(count.to_le_bytes());
+    }
+    bytes.extend(fingerprint);
+    bytes
 }
 
 fn verification_chunk(value: DeleteVerificationCounts) -> Chunk {
@@ -944,9 +985,6 @@ fn declared_verification_decoder() -> RootWriteResultDecoder {
 
 #[test]
 fn declared_verification_is_exact_once_and_preserves_values_in_both_root_forms() {
-    use novarocks_native_adapter::root_write_commit_codec::{
-        WriteCommitEncoder, WriteCommitTotals,
-    };
     let value = DeleteVerificationCounts::try_new(9, 6, 2, u128::MAX - 3).unwrap();
     let verification = verification_chunk(value);
     for relayed in [false, true] {
@@ -954,14 +992,10 @@ fn declared_verification_is_exact_once_and_preserves_values_in_both_root_forms()
         if relayed {
             let row_count = records(vec![summary(17)]);
             decoder.apply_record(&row_count[0]).unwrap();
-            let mut encoder = WriteCommitEncoder::try_new(
-                verification.record_batch().clone(),
-                WriteCommitTotals::default(),
-            )
-            .unwrap();
-            let mut bytes = [0; 128];
-            let turn = encoder.step(&mut bytes).unwrap();
-            decoder.apply_record(&bytes[..turn.emitted_bytes]).unwrap();
+            let (counts, fingerprint) = value.into_wire();
+            decoder
+                .apply_record(&verification_record(counts, fingerprint))
+                .unwrap();
         } else {
             decoder.apply_chunk(&chunk(vec![summary(17)])).unwrap();
             decoder.apply_chunk(&verification).unwrap();

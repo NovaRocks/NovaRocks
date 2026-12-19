@@ -75,7 +75,7 @@ impl Gate {
                 let owner = if role == RoleSlot::Coordinator {
                     "novarocks-coordinator"
                 } else {
-                    "novarocks-native-adapter"
+                    "novarocks-worker-server"
                 };
                 let grant = self.arm(&plan, point)?;
                 plan.authorize_launch(
