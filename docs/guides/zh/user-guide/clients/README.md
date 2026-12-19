@@ -19,6 +19,8 @@ under the License.
 
 # 连接 NovaRocks
 
+[CLI 参数](cli.md) · [JDBC 参数](jdbc.md) · [HTTP 请求头和多页结果](pages.md)
+
 [用户手册](../README.md) · [先启动本地服务](../getting-started/README.md)
 
 以下示例连接 FE 主监听 `127.0.0.1:18040`，使用本机 HTTP 自报用户 `root`。BE 端口不能提交 SQL。远程连接先核对[身份和 TLS 设置](../security/README.md#客户端身份与主监听)。
@@ -66,18 +68,28 @@ java --class-path trino-jdbc-484.jar FirstQuery.java
 
 ```python
 import json
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+class Direct(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise ValueError("Unexpected redirect")
+
+opener = build_opener(ProxyHandler({}), Direct())
 
 url = "http://127.0.0.1:18040/v1/statement"
 body = b"SELECT 1"
 while url:
+    target = urlsplit(url)
+    if (target.scheme, target.netloc) != ("http", "127.0.0.1:18040"):
+        raise ValueError("Unexpected continuation address")
     request = Request(url, data=body, headers={
         "X-Trino-User": "root", "Content-Type": "text/plain"
     })
-    with urlopen(request, timeout=30) as response:
+    with opener.open(request, timeout=30) as response:
         page = json.load(response)
     if page.get("error"):
-        raise RuntimeError(page["error"])
+        raise RuntimeError(page["error"]["errorName"])
     for row in page.get("data", []):
         print(row)
     url = page.get("nextUri")

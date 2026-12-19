@@ -19,6 +19,8 @@ under the License.
 
 # 函数与运算符
 
+[按返回值选择函数](#按返回值选择函数) · [所有公开签名](index.md) · [UNNEST 展开规则](collections.md#unnest)
+
 [用户手册](../README.md) · [按名称查全部签名](index.md)
 
 按输入和期望的结果选择函数。下面的查询只需要能执行 SQL 的[本地实例](../getting-started/README.md)，无需建表。
@@ -95,3 +97,15 @@ SELECT typeof(uuid()), ifnull(CAST(NULL AS INTEGER), 3), sleep(0);
 ## 特殊语法
 
 `CASE WHEN ... END`、`CAST(x AS type)`、`x IS NULL` 和 `x + y` 按 SQL 语法书写。公开签名索引不枚举语法结构。遇到类型错误时，先按[类型与 NULL 规则](../sql-language/README.md)核对输入，再查相关函数支持的参数。
+
+## 按返回值选择函数
+
+| 需要的结果 | 代表用法 |
+|---|---|
+| 每行一个值 | [条件函数](../sql-language/predicates.md)、[文本长度](strings.md#length-文本)、[字节长度](binary.md#length-字节)、[类型](scalar.md#typeof) |
+| 保留集合结构 | [数组变换](collections.md#transform)、[键值合并](collections.md#map_zip_with)、[JSON 标量](json.md#json_scalar) |
+| 每组一行 | [行数](aggregate.md#count)、[有序数组](aggregate.md#array_agg)、[近似分位数](statistics.md#approx_percentile) |
+| 保留明细并查前后行 | [窗口](window.md#lag)与[窗口帧](window-frame.md) |
+| 每个元素输出一行 | [UNNEST](collections.md#unnest) |
+
+完整签名表中每一行的函数名都能打开对应说明。类型相同而语义不同的参数要按说明中的位置传入。表中列出的是声明，`current_date`、`listagg` 和 `count(*)` 等以示例里的 SQL 语法为准。

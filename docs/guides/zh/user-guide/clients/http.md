@@ -19,6 +19,8 @@ under the License.
 
 # 提交、翻页和取消 HTTP 查询
 
+[通过多页样本核对三种客户端](pages.md)
+
 [客户端入门](README.md) · [会话属性](../configuration/README.md) · [查询详情](../administration/queries.md)
 
 脚本面向[本机试用](../getting-started/README.md)的回环地址。使用 Python 3，复制为 `pages.py` 后运行 `python3 pages.py`。它只取消自己刚刚提交的第三条语句。远程访问时按部署使用受信任的 FE 地址和[认证方法](../security/README.md)。
@@ -32,7 +34,13 @@ under the License.
 ```python
 import json
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+class Direct(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise ValueError("Unexpected redirect")
+
+opener = build_opener(ProxyHandler({}), Direct())
 
 fe = "http://127.0.0.1:18040"
 headers = {"X-Trino-User": "root", "Content-Type": "text/plain"}
@@ -43,7 +51,7 @@ def request(method, url, sql=None):
         raise ValueError("Unexpected continuation address")
     body = sql.encode("utf-8") if sql is not None else None
     req = Request(url, data=body, method=method, headers=headers)
-    with urlopen(req, timeout=30) as response:
+    with opener.open(req, timeout=30) as response:
         if method == "DELETE":
             return response.status
         return json.load(response)

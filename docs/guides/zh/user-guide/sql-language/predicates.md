@@ -83,3 +83,63 @@ SELECT 7 / 0;
 | `TYPE_MISMATCH` | 整数和字符串无法直接比较 | 先统一类型，外层 TRY 无法修正不合法的输入类型 |
 | `INVALID_CAST_ARGUMENT` | 文本不是整数 | 修正源值，或用 TRY_CAST 并保留异常计数 |
 | `DIVISION_BY_ZERO` | 计算时分母为零 | 用 NULLIF 处理，业务上需要区分未定义和零 |
+
+## 条件函数
+
+分支先确定公共结果类型，再按需要选择值。以下例子把错误放进未选分支，说明这些条件形式的行为。不能据此假定任意函数的所有参数或独立过滤条件都按文本顺序执行。
+
+### CASE
+
+`CASE x WHEN a THEN v … ELSE d END` 按相等关系比较。`CASE WHEN p THEN v … ELSE d END` 可直接检测范围与空值。按书写顺序取第一个命中的值，没有命中且省略 ELSE 时返回 NULL。`CASE WHEN 2>1 THEN 'ok' ELSE CAST(1/0 AS VARCHAR) END` 得到 ok。混用数字和字符串时先决定要输出的类型。
+
+### `if`
+
+<!-- doc:function -->
+
+`if(condition, yes, no)` 选择公共类型的一个分支。只有 TRUE 选择 yes。`if(NULL,1,2)` 得到 2。省略第三项时未命中返回 NULL，例如 `if(FALSE,7)`。两参数写法由语法处理，公开索引列出三参数重载。
+
+### `ifnull`
+
+<!-- doc:function -->
+
+`ifnull(x, replacement)` 在 x 为 NULL 时才求第二个值。`ifnull(NULL,5)` 得到 5，`ifnull(5,7/0)` 也得到 5。两个值需要可合并的结果类型。两项都缺失时仍为 NULL。
+
+### `coalesce`
+
+<!-- doc:function -->
+
+`coalesce(x, …)` 依次选择首个非空值，全空时返回 NULL。`coalesce(CAST(NULL AS INTEGER), BIGINT '7')` 得到 BIGINT 的 7。过早补零会影响 [avg 的分母](../functions/aggregate.md)。
+
+### `nullif`
+
+<!-- doc:function -->
+
+`nullif(x, y)` 在两者相等时返回 NULL，否则保留第一项。`nullif(1,NULL)` 得到 1，`nullif(1,1)` 得到 NULL。用于除法前处理零分母时，结果为空表示比率无定义。
+
+### `try`
+
+<!-- doc:function -->
+
+`try(expression)` 成功时保留表达式类型与结果，对可处理的除零、越界、非法转换或部分参数错误返回 NULL。`try(ARRAY[1][0])` 和 `try(2147483647+1)` 均返回 NULL。`try(1='bad')` 在类型分析时已失败。不要用它掩盖读表失败或权限问题。
+
+### `greatest`
+
+<!-- doc:function -->
+
+`greatest(x, …)` 在同一行内按公共类型取最大值，有任意一项为 NULL 就返回 NULL。`greatest('11','2')` 返回字符串 2，若按数字比较应先转换。跨行比较见 [max](../functions/statistics.md)。
+
+### `least`
+
+<!-- doc:function -->
+
+`least(x, …)` 取同一行的最小值，`least(3,2,1)` 得到 1，`least(1,NULL,3)` 得到 NULL。希望忽略缺失值时先显式处理缺失条件。
+
+### 一起验证
+
+```sql
+SELECT IF(false,7/0,9), IF(NULL,1), ifnull(NULL,5), coalesce(1, 7/0), nullif(1,1);
+SELECT greatest(1,3,2), least(1, NULL,3), greatest(NULL,1);
+SELECT TRY(ARRAY[1][0]), IFNULL(5,7/0), nullif(NULL,2), TRY(2147483647+1);
+```
+
+第一条是 9、NULL、5、1、NULL。第二条是 3、NULL、NULL。第三条只有第二列得到 5，其余为 NULL。

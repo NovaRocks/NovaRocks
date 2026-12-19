@@ -65,3 +65,26 @@ rg -n 'reverse\(' tests/sql/correctness/function/sql/function_intrinsic_admissio
 [现有 SQL 用例](../../../../../tests/sql/correctness/function/sql/function_intrinsic_admission.sql)中的 `WHERE FALSE` 可以测试绑定和拒绝，但没有实际输出行。修改算法后还要加入能执行到目标行的输入，比较[结果文件](../../../../../tests/sql/correctness/function/result/function_intrinsic_admission.result)。测试固定宽度字符的投影还需检查补空格和截断。
 
 若公开声明变化，按[贡献说明](../contributing/README.md#维护生成资料)重建签名索引，复查 SHOW、调用结果和文档示例。只改实现时也要检查列类型、NULL 和错误行为。
+
+## 逐个对照 Rust 接口
+
+[Trino 484 的函数开发文档](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/develop/functions.md)从怎样注册、怎样声明类型、怎样处理空值和怎样实现参数化函数切入。NovaRocks 的入口在 Rust 工作区。这里用已经安装的三个实现回答这些问题，不能把 Trino 的 Java 插件装进服务。
+
+| 关心的问题 | 在本例中读什么 | 修改时应保留什么 |
+|---|---|---|
+| 同名声明在哪里合并 | [contribute_builtin_functions](../../../../../novarocks/scalar/builtin-functions/src/lib.rs) 依次收集函数包，最后调用 `finish_partial_scalars` | 登记顺序、可见性、重载选择和实际安装一致。只在一个包里看到两条不能据此删除另一条 |
+| 文本与二进制怎样共用声明 | [definition](../../../../../novarocks/scalar/string-functions/src/reverse.rs) 生成 `ScalarPartialDefinition`，用 `ScalarOverload` 关联 `Signature`、效果、实现身份和 `ScalarImplementation::Row` | 两条分别使用 `RowKernelFactory::new(ReverseText)` 和 `RowKernelFactory::new(ReverseBinary)`。公开名相同，输入和输出的逻辑类型不能互换 |
+| 准备阶段怎样使用已选类型 | `RowFunction::prepare` 接受 `ScalarCallContract`。文本实现核对固定字符宽度，保存 `Option<usize>`，行计算使用 `TextWriter` | 编译期契约不一致应报告程序错误。内部宽度处理不等于又发布了一条 CHAR 重载 |
+| 数组的 T 由谁决定 | [structure.rs](../../../../../novarocks/scalar/collection-functions/src/structure.rs) 中 `Profile::new("reverse")`、`with_direct_array_input(0)` 和 `ScalarResultType::Argument` 选择实参 0 的结果类型 | 保留嵌套布局与可空性。`Reverse::evaluate` 用 `check_append` 检查数量，按反向索引用 `copy_layout_from` 写各项。整个数组为 NULL 与一个元素为 NULL 要分开验证 |
+| 调用失败怎样传递 | [行协议](../../../../../novarocks/scalar/functions/src/authoring/row.rs) 的 `RowResult`、`RowFailure` 和 [绑定决定](../../../../../novarocks/scalar/functions/src/overload_selection.rs) | 无匹配的调用在执行前拒绝。调用的行错误与宿主取消、资源失败和无效程序分别处理，不能全部改写成 NULL |
+
+下面两条检查 SQL 结果和列声明。第二条没有行，仍可从响应的 columns 检查类型。
+
+```sql
+SELECT reverse(CAST(NULL AS VARBINARY)), reverse(CAST(NULL AS ARRAY(INTEGER))), reverse('');
+SELECT reverse(ARRAY[1]) AS reversed_array WHERE FALSE;
+```
+
+第一条依次是 VARBINARY 的 NULL、ARRAY(INTEGER) 的 NULL 和 VARCHAR(0) 的空串。第二条应保留 `array(integer)`。另试 `SELECT reverse(1, 2) WHERE FALSE`，应在绑定时报 `FUNCTION_NOT_FOUND`。已有[混合目录测试](../../../../../novarocks/scalar/builtin-functions/tests/it/mixed_catalogue.rs)还包含非 UTF-8 字节。按[最小回归](../testing/reference.md)验证名字与精确身份两条调用路径。
+
+新增同族函数时从相应包的贡献入口进入。先判断是否需要新签名、不同的空值需求、按需求值或会话环境，再选择行实现、整批计算或专用聚合与窗口接口。更新公开索引时，分别核对[按码点](../../user-guide/functions/strings.md#reverse-文本)、[按字节](../../user-guide/functions/binary.md#reverse-字节)和[按元素](../../user-guide/functions/collections.md#reverse-数组)的结果说明。

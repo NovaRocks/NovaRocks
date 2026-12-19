@@ -19,6 +19,8 @@ under the License.
 
 # 维护 / 治理
 
+[全部过程的参数、结果和恢复前提](procedures.md) · [实际维护前后对比](snapshot-audit.md)
+
 [Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
 
 Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写 manifest 和清空主分支。

@@ -23,6 +23,48 @@ under the License.
 
 同样是查询 Asia 的销售额，为什么有时得到 400，有时只有 300？用[第一次运行](../getting-started/README.md#4-执行查询)里的三笔销售记录比较下面的查询。每段 SQL 都能单独执行，无需建表。
 
+## 语法与适用范围
+
+```text
+[ WITH SESSION property = expression [, ...] ]
+[ WITH [ RECURSIVE ] name [(column, ...)] AS (query) [, ...] ]
+SELECT [ ALL | DISTINCT ] item [, ...]
+[ FROM relation [, ...] ]
+[ WHERE condition ]
+[ GROUP BY grouping_element [, ...] ]
+[ HAVING condition ]
+[ { UNION [ALL | DISTINCT] | INTERSECT | EXCEPT } query ... ]
+[ ORDER BY key [ASC | DESC] [NULLS FIRST | NULLS LAST] [, ...] ]
+[ OFFSET n [ROW | ROWS] ]
+[ LIMIT n | LIMIT ALL ]
+```
+
+方括号表示可省略部分，竖线分隔备选写法。一个查询也能从 [VALUES](values.md)、[TABLE](table.md) 或括号内的查询开始。下面依次说明子句的逻辑含义。计划中的扫描和过滤可能在更早的位置执行。
+
+### WITH 和输入范围
+
+- `WITH SESSION enable_dynamic_filtering=false SELECT 1` 只给本条查询指定会话值。跨语句修改用 [SET SESSION](metadata.md)。
+- WITH 关系只在当前查询内有名字。列别名按输出位置对应，可引用前面已定义的关系。不要假定多次引用只执行一次。递归关系需要起始项和终止条件，见[递归与分页](query-forms.md#控制递归与分页)。
+- FROM 可接表、带别名的子查询、多个关系、[连接与展开](join.md)。逗号分隔的多个输入会产生组合。访问历史数据时在[表引用上指定快照](../connectors/iceberg/time-travel.md)。`TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。
+
+### 输出列、分组与窗口
+
+`*` 展开当前范围的列，`t.*` 限定来源，也可以写 `expression AS name`。省略 FROM 能计算一行常量。默认 ALL 保留重复行，DISTINCT 比较完整的输出行。WHERE 在分组之前筛行。分组后的普通输出列必须来自分组键或聚合。HAVING 用于筛选组。要同时得到明细分组和小计，参见[多级汇总](query-forms.md#按商品地区和全表汇总)。
+
+窗口在分组后的输入上工作，保留当前行数。把 PARTITION BY、窗口内的 ORDER BY 和帧写在 OVER 括号里。引用命名窗口 `OVER w` 会被拒绝。窗口内排序不承诺最终展示顺序。按排名筛选时把带窗口的查询放到子查询里，外层用 WHERE。
+
+```sql
+SELECT x,count(*) FROM (VALUES 1,2,2) t(x) GROUP BY 1 HAVING count(*)>1 ORDER BY x;
+SELECT x, sum(x) OVER (ORDER BY x ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+FROM (VALUES 2,1) t(x) ORDER BY x;
+```
+
+第一条按第一个输出项分组，只有 2 出现两次，返回 (2,2)。第二条返回 (1,1)、(2,3)。分组和窗口改变行数的方式不同，更多例子见[窗口帧](../functions/window-frame.md)。
+
+### ORDER BY、OFFSET 和 LIMIT
+
+可以按可排序表达式、输出名或从 1 开始的输出位置排序。多个排序键按书写顺序比较。在最后一个键并列时，哪行先出现没有保证。显式给出 NULLS FIRST 或 NULLS LAST，避免[默认空值位置](../migration/README.md)影响分页。OFFSET 跳过指定数量的行，LIMIT 再限制输出。LIMIT ALL 不截断。FETCH FIRST 目前不可用。集合运算最后的排序和取行作用于整个结果，局部取行用括号明确范围。
+
 ## 先看输入行
 
 ```sql

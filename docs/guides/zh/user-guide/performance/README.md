@@ -19,6 +19,8 @@ under the License.
 
 # 读懂执行计划与实际耗时
 
+[按节点阅读同一条查询](walkthrough.md) · [怎样做单项对照](comparisons.md) · [SSB Q2.1](ssb.md)
+
 [用户手册](../README.md) · [SQL 语句](../sql-statements/README.md) · [SSB SF1 对照实验](ssb.md)
 
 先在两张小表上验证结果，再把同样的读法应用到星型查询。示例使用[第一张 Iceberg 表](../getting-started/first-iceberg-table.md)中的可写 `lake`，通过 FE 的 Trino CLI 逐条执行。按[部署教程](../deployment/README.md)扩到三个 BE 时，确保每个角色都已安装该 Catalog 和访问凭据。

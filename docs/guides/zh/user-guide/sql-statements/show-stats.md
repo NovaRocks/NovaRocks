@@ -1,0 +1,46 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# SHOW STATS
+
+[语句索引](README.md) · [语言规则](../sql-language/README.md) · [Iceberg 版本限制](../connectors/iceberg/README.md)
+
+区分列统计和全表行数。
+
+## 语法
+
+```text
+SHOW STATS FOR table_name
+```
+
+只接受表目标，`FOR (SELECT …)` 返回 NOT_SUPPORTED。`column_name` 为空的行给出 `row_count`。列行给出 `data_size`、`distinct_values_count`、`nulls_fraction`、`low_value`、`high_value`。上下界以字符串显示，未知项为 NULL，统计量可能来自估计。
+
+## 示例
+
+使用独占的 Iceberg REST Schema `lake.demo_shop`，将名称替换为本次专用值。先在当前连接执行 `USE lake.demo_shop`，用 `CREATE TABLE sales (id INTEGER, total DOUBLE)` 建表并执行 `INSERT INTO sales VALUES (1, 5.0), (2, NULL)`。
+
+```sql
+SHOW STATS FOR lake.demo_shop.sales;
+```
+
+本例全表行数为 2，total 的空值比例为 0.5，id 上下界为 1 和 2。不要用统计信息代替要求准确的 COUNT。
+
+## 相关操作
+
+[ANALYZE](analyze.md)

@@ -113,3 +113,67 @@ ORDER BY revenue DESC;
 | 0 | 250 | 0.0 |
 
 `nullif(goal, 0)` 把零目标转成 NULL，此时达成率没有定义。目标为 250、实际为零的那一行才是 0%。如果直接用两个整数相除，`100 / 300` 会得到 0。示例先转为 DOUBLE，再把百分比四舍五入到一位小数。金额本身可按业务精度保留为整数最小单位或 DECIMAL。
+
+## 类型、单位与运行环境
+
+[显式类型转换](../sql-language/README.md)会产生目标类型的值。下面的函数可检查类型、解析单位或读取运行环境。SQL 数据量函数的单位范围与部署配置解析器应分别核对。
+
+### `typeof`
+
+<!-- doc:function -->
+
+`typeof(any) → varchar`
+
+返回表达式的 SQL 类型文本，保留精度等声明信息。即使值为空也可询问其类型。
+
+`SELECT typeof(CAST(NULL AS INTEGER))` 得到 `"integer"`。
+
+### `parse_data_size`
+
+<!-- doc:function -->
+
+`parse_data_size(varchar(x)) → decimal(38,0)`
+
+输入非负十进制数紧跟 B、kB、MB、GB、TB、PB、EB、ZB 或 YB。逐级乘 1024 后截去不足一字节的部分。大小写敏感，1KB 和数字单位间有空格都无效。
+
+`SELECT CAST(parse_data_size('1.5kB') AS BIGINT)` 得到 `1536`。
+
+### `parse_presto_data_size`
+
+<!-- doc:function -->
+
+`parse_presto_data_size(varchar(x)) → decimal(38,0)`
+
+与 [parse_data_size](#parse_data_size) 使用相同单位与 DECIMAL 返回类型。后续转 BIGINT 时另查是否越界。
+
+`SELECT CAST(parse_presto_data_size('1MB') AS BIGINT)` 得到 `1048576`。
+
+### `current_groups`
+
+<!-- doc:function -->
+
+`current_groups() → array(varchar)`
+
+读取当前身份的组名数组，依赖服务端组配置。空数组也有元素类型，组名和顺序不要写死。
+
+`SELECT typeof(current_groups())` 得到 `"array(varchar)"`。
+
+### `uuid`
+
+<!-- doc:function -->
+
+`uuid() → uuid`
+
+无参生成新的 UUID，按 UUID 类型比较，不能用固定字符串断言每次生成结果。
+
+`SELECT typeof(uuid())` 得到 `"uuid"`。
+
+### `sleep`
+
+<!-- doc:function -->
+
+`sleep(bigint) → boolean`
+
+指定等待秒数，完成时返回 true。只作诊断，长等待和逐行调用都会占用执行资源。
+
+`SELECT sleep(0)` 得到 `true`。

@@ -1,0 +1,75 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 在 Java 应用中使用 Trino JDBC 484
+
+[客户端选择](README.md) · [Trino HTTP](http.md) · [身份与 TLS](../security/README.md)
+
+按[驱动下载步骤](README.md#jdbc-484)准备 JDK 21 和 `trino-jdbc-484.jar`。用 `jdbc:trino://主机:端口/目录/Schema` 指定初始命名空间，属性放在 Properties 里。连接池复用前清理会话覆盖和预编译状态，调用者身份不同的连接不应混用。
+
+| 选项 | 控制什么 | 注意事项 |
+|---|---|---|
+| `user`、`password` | 驱动向 FE 提供的身份 | 密码按实际认证设置通过安全来源注入，不放在 URL 和异常日志里 |
+| `SSL=true`、`SSLVerification=FULL` | 驱动启用 TLS 并核对证书和主机名 | 使用服务证书覆盖的名字，按部署设置 SSLTrustStorePath。JVM 信任与 BE 内部信任分别配置 |
+| `timezone` | 请求时区 | 默认取 JVM 时区。跨机器核对时显式指定 UTC，并检查服务端是否强制时区 |
+| `sessionProperties` | 系统和目录属性初值 | 格式如 `enable_dynamic_filtering:false;lake.incremental_refresh_enabled:false`，需有这个目录。不同键用分号分隔 |
+| `explicitPrepare` | 驱动准备参数化语句的方式 | 默认 true 使用显式 PREPARE。false 选择 EXECUTE IMMEDIATE 方式。下面页面和[参数例子](http.md#选择命令行还是应用连接)以实际执行的模式为准 |
+| `validateConnection` | 建立连接时额外验证 | 自报模式下可能因 HEAD 缺少身份失败。应核对该方法的状态和实际 SQL 分别是否成功 |
+| `Statement.setQueryTimeout` | 正整数秒，驱动将其传为 query_max_run_time | 与连接超时、应用总截止时间和服务端限制分开配置。放弃查询时由调用方保留 Statement 并请求 cancel |
+
+## 按行验证类型与 NULL
+
+保存为 `Rows.java`，执行 `java --class-path trino-jdbc-484.jar Rows.java`。
+
+```java
+import java.sql.*;
+import java.util.Properties;
+
+class Rows {
+    public static void main(String[] args) throws SQLException {
+        Properties props = new Properties();
+        props.setProperty("user", "root");
+        props.setProperty("timezone", "UTC");
+        props.setProperty("sessionProperties", "enable_dynamic_filtering:false");
+        props.setProperty("explicitPrepare", "true");
+        String url = "jdbc:trino://127.0.0.1:18040/system/runtime";
+        String sql = "SELECT x AS id, CAST(NULL AS INTEGER) AS missing, rpad('n',160,'r') AS label FROM (VALUES sequence(1,8000)) AS t(a) CROSS JOIN UNNEST(a) AS u(x) ORDER BY x";
+        try (Connection c = DriverManager.getConnection(url, props);
+             Statement s = c.createStatement()) {
+            s.setQueryTimeout(30);
+            try (ResultSet r = s.executeQuery(sql)) {
+                ResultSetMetaData m = r.getMetaData();
+                if (m.getColumnCount() != 3 || !"id".equals(m.getColumnLabel(1)) ||
+                    !"missing".equals(m.getColumnLabel(2)) || !"label".equals(m.getColumnLabel(3)))
+                    throw new SQLException("Unexpected columns");
+                int count = 0;
+                while (r.next()) {
+                    if (r.getLong(1) != ++count || r.getObject(2) != null ||
+                        r.getString(3).length() != 160)
+                        throw new SQLException("Unexpected row");
+                }
+                if (count != 8000) throw new SQLException("Incomplete result");
+                System.out.println(count);
+            }
+        }
+    }
+}
+```
+
+只在迭代结束、行数和各列均符合预期后输出 8000。驱动自动翻页，错误可能在 executeQuery 或读取后续行时抛出。用 getInt 等基本类型读取后立即调用 wasNull，或像上面一样用 getObject 保留 NULL。写入要区分结果集与更新计数，连接中断时按[发布结果](../connectors/iceberg/lake-publication.md)核查。

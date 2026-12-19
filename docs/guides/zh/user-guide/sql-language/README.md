@@ -19,6 +19,10 @@ under the License.
 
 # SQL 类型、表达式和 NULL
 
+[运算符优先级与三值逻辑](operators.md) · [逐项查条件函数](predicates.md#条件函数)
+
+[标识符、保留字和作用域](names.md) · [数据类型与声明范围](types.md) · [类型推断与转换](conversion.md)
+
 [函数与运算符](../functions/README.md) · [按名称查公开签名](../functions/index.md)
 
 [用户手册](../README.md) · [语句索引](../sql-statements/README.md) · [迁移检查](../migration/README.md)

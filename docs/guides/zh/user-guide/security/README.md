@@ -19,6 +19,8 @@ under the License.
 
 # 身份、权限与传输安全
 
+[按请求验证权限](access.md) · [四个进程启用内部 TLS](cluster-tls.md) · [HTTP 和身份配置键](../configuration/http-keys.md)
+
 [用户手册](../README.md) · [内部通信](internal-communication.md)
 
 ## 先确认请求使用哪种身份
@@ -67,7 +69,7 @@ SELECT current_user, current_groups();
 
 ## 客户端身份与主监听
 
-FE 在每个启用的主监听上提供 Trino SQL、管理读取、探针和 worker 公告。BE 只提供本角色的管理读取与公共信息。各角色独立安装配置。缺省 HTTP 端口 8080，HTTPS 缺省关闭，启用后端口缺省 8443。端口 0 表示由操作系统分配，READY 只列出实际绑定的 `http_port`、`https_port`。删除原来的 `novarocks.local-client.port`、`.user`、`.default-time-zone` 和对应的公开来源声明。
+FE 在每个启用的主监听上提供 Trino SQL、管理读取、探针和 worker 公告。BE 只提供本角色的管理读取与公共信息。各角色独立安装配置。缺省 HTTP 端口 8080，HTTPS 缺省关闭，启用后端口缺省 8443。端口 0 表示由操作系统分配，READY 只列出实际绑定的 `http_port`、`https_port`。连接客户端时使用 FE 的实际主监听端口。
 
 ### 选择客户端入口
 

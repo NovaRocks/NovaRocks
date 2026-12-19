@@ -19,6 +19,8 @@ under the License.
 
 # 沿查询定位实现
 
+[从两行结果追到执行模块](join.md) · [扩展接口与边界](../development/extensions.md)
+
 [开发者手册](../README.md) · [应用领域与执行所有权](application-domains.md) · [架构决策](../../../../adr/README.md)
 
 以[按地区汇总销售额](../../user-guide/overview/README.md#一条查询如何读取数据)为例。先确定哪一步首次偏离预期。
