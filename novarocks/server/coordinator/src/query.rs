@@ -1026,7 +1026,7 @@ fn product_command_error(error: CommandError) -> RoutedExecutionError {
 /// Design: ADR-0012 (docs/adr/ADR-0012-frontend-query-session-router.md)
 #[derive(Clone)]
 pub struct CoordinatorQueryService {
-    command_runtime: crate::rpc::data_runtime::CoordinatorDataRuntime,
+    query_reaper: Arc<crate::query_reaper::QueryReaper>,
     #[cfg(novarocks_dev_controls)]
     statement_observation: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
     #[cfg(novarocks_dev_controls)]
@@ -1085,7 +1085,7 @@ impl CoordinatorQueryService {
         reason = "The query processor constructor wires independent application owners and execution policies; a second aggregate would duplicate the composed service contract."
     )]
     pub(crate) fn new(
-        command_runtime: crate::rpc::data_runtime::CoordinatorDataRuntime,
+        query_reaper: Arc<crate::query_reaper::QueryReaper>,
         session_catalog_resolver: SessionCatalogService,
         session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
         required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
@@ -1119,7 +1119,7 @@ impl CoordinatorQueryService {
             statement_observation: None,
             #[cfg(novarocks_dev_controls)]
             result_handoff: None,
-            command_runtime,
+            query_reaper,
             session_catalog_resolver,
             session_properties,
             required_constant_interpreter,

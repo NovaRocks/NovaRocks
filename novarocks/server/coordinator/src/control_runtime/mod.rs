@@ -106,6 +106,7 @@ pub(crate) struct CoordinatorShutdownSnapshot {
     pub(crate) membership_routes_drained: bool,
     pub(crate) pollers_joined: bool,
     pub(crate) membership_joined: bool,
+    pub(crate) reaper_joined: bool,
 }
 #[derive(Debug)]
 pub(crate) enum CoordinatorShutdownError {
@@ -118,13 +119,14 @@ pub(crate) struct CoordinatorControlRuntime {
     member_observer: MembershipObserver,
     pollers: Option<PollerPool<CoordinatorActor>>,
     membership_joined: bool,
+    reaper_joined: bool,
     shutdown_started: bool,
 }
 
 /// Attempt registration and its original runtime authorities. Logical
 /// launchers borrow this process registration without owning service joins.
 pub(crate) struct CoordinatorAttemptRuntime {
-    pub(crate) reclaimer: Arc<dyn novarocks_query::reclaim::QueryReclaimer>,
+    pub(crate) reclaimer: Arc<crate::query_reaper::QueryReaper>,
     pub(crate) termination: novarocks_execution::runtime::termination::Termination,
     registration_open: Mutex<bool>,
     runtime: ActorRuntime<CoordinatorActor>,
@@ -211,6 +213,7 @@ impl CoordinatorControlRuntime {
     pub(crate) fn start(
         config: CoordinatorControlRuntimeConfig,
         data: &CoordinatorDataRuntime,
+        coordination: &novarocks_coordination_runtime::CoordinationExecutor,
         worker_processes: Arc<dyn WorkerProcessObservationPort>,
     ) -> Result<Self, CoordinatorControlStartError> {
         let clock: Arc<dyn Clock> = Arc::new(CoordinatorClock(config.clock));
@@ -247,6 +250,7 @@ impl CoordinatorControlRuntime {
             reclaimer: Arc::new(crate::query_reaper::QueryReaper::new(
                 data.clone(),
                 config.termination.clone(),
+                coordination,
             )),
             termination: config.termination,
             registration_open: Mutex::new(true),
@@ -265,6 +269,7 @@ impl CoordinatorControlRuntime {
             member_observer,
             pollers: Some(pollers),
             membership_joined: false,
+            reaper_joined: false,
             shutdown_started: false,
         })
     }
@@ -360,6 +365,7 @@ impl CoordinatorControlRuntime {
             membership_routes_drained: self.attempts.members.is_empty(),
             pollers_joined: self.pollers.is_none(),
             membership_joined: self.membership_joined,
+            reaper_joined: self.reaper_joined,
         }
     }
     /// A timeout stops waiting and retains this same owner's Sources, scopes,
@@ -393,6 +399,10 @@ impl CoordinatorControlRuntime {
                 }
             }
         }
+        if !self.attempts.reclaimer.shutdown_until(deadline).await {
+            return Err(CoordinatorShutdownError::Pending(self.shutdown_snapshot()));
+        }
+        self.reaper_joined = true;
         match self.member_observer.shutdown_until(deadline).await {
             Ok(()) => {
                 self.membership_joined = true;

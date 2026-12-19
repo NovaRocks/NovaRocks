@@ -690,7 +690,7 @@ pub struct CoordinatorApplicationHost {
     query_runtime: CoordinatorQueryRuntimeConfig,
     execution_runtime_owner: CoordinatorExecutionRuntimeOwner,
     execution_role: novarocks_cluster_types::ClusterRole,
-    _coordination: novarocks_coordination_runtime::CoordinationExecutor,
+    coordination: novarocks_coordination_runtime::CoordinationExecutor,
     data_runtime: CoordinatorDataRuntime,
     control_runtime: Option<CoordinatorControlRuntime>,
     control_membership_failure: Option<Arc<MembershipShutdownError>>,
@@ -1272,6 +1272,7 @@ impl CoordinatorApplicationHost {
         })?;
         let data_runtime = CoordinatorDataRuntime::new_with_rpc_trust(
             data_runtime,
+            coordination.transport(),
             rpc_trust,
             rpc_transport,
             execution.transport_budget.into_codec(),
@@ -1334,7 +1335,7 @@ impl CoordinatorApplicationHost {
             },
             execution_runtime_owner,
             execution_role,
-            _coordination: coordination,
+            coordination,
             data_runtime,
             control_runtime: None,
             control_membership_failure: None,
@@ -1543,6 +1544,7 @@ impl CoordinatorApplicationHost {
                 history: None,
             },
             &host.data_runtime,
+            &host.coordination,
             process_observation,
         ) {
             Ok(runtime) => host.control_runtime = Some(runtime),

@@ -78,6 +78,7 @@ impl CoordinatorDataRuntime {
 
     pub(crate) fn new_with_rpc_trust(
         handle: Handle,
+        control: novarocks_coordination_runtime::ControlTransportExecutor,
         rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
         task_transport_budget: TransportBudget,
@@ -92,6 +93,7 @@ impl CoordinatorDataRuntime {
         Ok(Self {
             calls: WorkerCalls::with_admission(
                 handle.clone(),
+                control,
                 rpc_trust,
                 rpc_transport,
                 task_transport_budget,
@@ -127,8 +129,12 @@ impl CoordinatorDataRuntime {
             RpcCallerSubject::parse("fe@127.0.0.1:19040").expect("fixed test caller"),
             RpcTransportMode::Disabled,
         );
+        let control =
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(handle.clone())
+                .transport();
         let mut runtime = Self::new_with_rpc_trust(
             handle,
+            control,
             Arc::new(trust),
             RpcClientTransport::plaintext(),
             budget,

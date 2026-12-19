@@ -17,6 +17,7 @@
 
 use super::{CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorExecutionConfig};
 use crate::topology::ClusterWorkerOpenConfig;
+use novarocks_query::reclaim::QueryReclaimer;
 use novarocks_query::view::{
     CreateExternalViewRequest, ResolvedExternalView, ViewColumnDefinition, ViewEngine,
     ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,

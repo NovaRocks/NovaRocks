@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 novarocks-coordination-runtime.workspace = true
+parking_lot.workspace = true
 novarocks-rpc-transport.workspace = true
 novarocks-node-management.workspace = true
 tower = { workspace = true, features = ["util"] }

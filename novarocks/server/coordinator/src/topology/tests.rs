@@ -836,3 +836,47 @@ fn a_verified_but_incompatible_draining_process_cannot_supply_memory_readings() 
     complete(&service, &p, reply, now);
     assert!(service.memory_members().is_empty());
 }
+
+#[test]
+fn local_driver_failure_only_releases_the_pending_probe() {
+    let service = CoordinatorNodeManager::new_transient_for_test(2);
+    let p = descriptor(9010, 9011);
+    let now = Instant::now();
+    register(&service, &p, now);
+    complete(&service, &p, test_heartbeat(&p), now);
+    complete(
+        &service,
+        &p,
+        HeartbeatOutcome::Failed {
+            err: "network".into(),
+        },
+        now,
+    );
+    let before = service.backend_rows().unwrap().pop().unwrap();
+    let probe = service.test_probe(&address(&p), now);
+    service.complete_probe(
+        &probe,
+        HeartbeatReply {
+            outcome: Err(crate::rpc::transport::LocalProbeFailure(
+                "driver panic".into(),
+            )),
+            channel: None,
+        },
+        Some(now),
+    );
+    service.with_state_at(Some(now), |state, _| {
+        let row = &state.registrations[&address(&p)];
+        assert!(row.pending.is_none());
+        assert_eq!(row.last_error.as_deref(), Some("network"));
+    });
+    let after = service.backend_rows().unwrap().pop().unwrap();
+    assert_eq!(after.consecutive_heartbeat_failures, 1);
+    assert_eq!(after.last_heartbeat_ms, before.last_heartbeat_ms);
+    assert_eq!(after.last_heartbeat_result, before.last_heartbeat_result);
+    assert_eq!(only_process(&service), p.process_id());
+    complete(&service, &p, test_heartbeat(&p), now);
+    assert_eq!(
+        service.backend_rows().unwrap()[0].consecutive_heartbeat_failures,
+        0
+    );
+}

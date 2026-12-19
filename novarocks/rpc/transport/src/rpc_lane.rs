@@ -875,6 +875,19 @@ pub fn coordinator_lane_connector(
     admitted_connector_service(connector, Some(admission), RpcDial::Coordinator(lane))
 }
 
+/// Keep Tonic's buffer, H2 driver and reconnect work on the executor
+/// supplied by the owner of this connection.
+pub struct RpcChannelExecutor<F>(pub F);
+
+impl<F, T> hyper::rt::Executor<T> for RpcChannelExecutor<F>
+where
+    F: Fn(T),
+{
+    fn execute(&self, driver: T) {
+        (self.0)(driver);
+    }
+}
+
 mod cold_dial;
 pub use cold_dial::CoordinatorDialReservation;
 

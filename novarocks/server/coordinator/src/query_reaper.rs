@@ -20,41 +20,134 @@
 
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use futures::FutureExt;
+use novarocks_coordination_runtime::{CoordinationExecutor, JobExecutor, JobScope};
 use novarocks_execution::runtime::termination::{
     DetachReason, DetachedWork, Termination, WorkKind,
 };
 use novarocks_query::reclaim::{DetachedQuery, QueryReclaimer, QueryWorkKind, RemainingQueryWork};
-use std::{
-    mem::ManuallyDrop,
-    panic::AssertUnwindSafe,
-    sync::{Arc, Mutex},
+use parking_lot::Mutex;
+use std::{mem::ManuallyDrop, panic::AssertUnwindSafe, sync::Arc, time::Instant};
+use tokio::{
+    sync::mpsc,
+    task::{JoinError, JoinHandle},
 };
 
 #[derive(Default)]
-struct Retained(Mutex<Vec<ManuallyDrop<Box<dyn Send>>>>);
+struct Retained {
+    originals: Mutex<Vec<ManuallyDrop<Box<dyn Send>>>>,
+    #[cfg(test)]
+    receipts: Mutex<Vec<(tokio::runtime::Id, Arc<str>, &'static str)>>,
+}
 
 impl Retained {
     fn hold(&self, original: Box<dyn Send>) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(ManuallyDrop::new(original));
+        self.originals.lock().push(ManuallyDrop::new(original));
     }
 }
 
+struct Observation {
+    query_id: Arc<str>,
+    kind: QueryWorkKind,
+    detached: Option<DetachedWork>,
+}
+
+enum Request {
+    Observe(Observation, Cleanup),
+    Drain(Instant),
+}
+
+enum Exit {
+    Confirmed(&'static str),
+    Unproven,
+    PollFailed,
+}
+
 pub(crate) struct QueryReaper {
-    runtime: CoordinatorDataRuntime,
+    pub(crate) data: JobExecutor,
+    requests: mpsc::UnboundedSender<Request>,
+    root: tokio::sync::Mutex<Option<JoinHandle<()>>>,
     termination: Termination,
     retained: Arc<Retained>,
 }
 
+fn corrupt() -> ! {
+    novarocks_process_stop::stop(
+        novarocks_process_stop::Category::SharedCorruption,
+        "query_reaper",
+        "query cleanup supervisor failed",
+    )
+}
+
 impl QueryReaper {
-    pub(crate) fn new(runtime: CoordinatorDataRuntime, termination: Termination) -> Self {
+    pub(crate) fn new(
+        runtime: CoordinatorDataRuntime,
+        termination: Termination,
+        coordination: &CoordinationExecutor,
+    ) -> Self {
+        let data = JobExecutor::data(runtime.handle().clone());
+        let retained = Arc::new(Retained::default());
+        let (requests, incoming) = mpsc::unbounded_channel();
+        let service = supervise(incoming, data.clone(), retained.clone());
+        let root = coordination.spawn_supervisor(async move {
+            if AssertUnwindSafe(service).catch_unwind().await.is_err() {
+                corrupt();
+            }
+        });
         Self {
-            runtime,
+            data,
+            requests,
+            root: tokio::sync::Mutex::new(Some(root)),
             termination,
-            retained: Arc::default(),
+            retained,
         }
+    }
+
+    // Existing observers can still hand off their own cleanup while draining.
+    // A timeout leaves the same service and original join installed.
+    pub(crate) async fn shutdown_until(&self, deadline: Instant) -> bool {
+        let Ok(mut root) = tokio::time::timeout_at(deadline.into(), self.root.lock()).await else {
+            return false;
+        };
+        let Some(join) = root.as_mut() else {
+            return true;
+        };
+        let _ = self.requests.send(Request::Drain(deadline));
+        match tokio::time::timeout_at(deadline.into(), join).await {
+            Err(_) => false,
+            Ok(Err(_)) => corrupt(),
+            Ok(Ok(())) => {
+                *root = None;
+                true
+            }
+        }
+    }
+
+    pub(crate) fn monitor(
+        &self,
+        query_id: Arc<str>,
+        kind: QueryWorkKind,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) {
+        self.submit(
+            Observation {
+                query_id,
+                kind,
+                detached: None,
+            },
+            Box::pin(async move {
+                work.await;
+                Ok("observed")
+            }),
+        );
+    }
+
+    fn submit(&self, observation: Observation, work: RemainingQueryWork) {
+        let cleanup = Cleanup {
+            work: Some(work),
+            retained: self.retained.clone(),
+        };
+        // A closed receiver drops the envelope synchronously into custody.
+        let _ = self.requests.send(Request::Observe(observation, cleanup));
     }
 
     fn observe(&self, query: DetachedQuery, reason: DetachReason) -> DetachedWork {
@@ -93,35 +186,115 @@ impl Drop for Cleanup {
 }
 
 impl Cleanup {
-    async fn run(mut self, detached: DetachedWork) {
+    async fn run(mut self) -> Exit {
         let work = self.work.as_mut().expect("original cleanup");
         match AssertUnwindSafe(work).catch_unwind().await {
             Ok(Ok(outcome)) => {
                 drop(self.work.take());
-                detached.exited(outcome);
+                Exit::Confirmed(outcome)
             }
             Ok(Err(original)) => {
                 self.retained.hold(original);
                 drop(self.work.take());
+                Exit::Unproven
             }
             Err(payload) => {
-                tracing::warn!("Detached query cleanup panicked before confirming exit");
                 self.retained.hold(payload);
+                Exit::PollFailed
             }
         }
     }
 }
 
+async fn supervise(
+    mut incoming: mpsc::UnboundedReceiver<Request>,
+    data: JobExecutor,
+    retained: Arc<Retained>,
+) {
+    let custody = retained.clone();
+    let mut jobs = JobScope::new(move |original| custody.hold(Box::new(original)));
+    let mut drain: Option<Instant> = None;
+    let mut closed = false;
+    loop {
+        if jobs.is_empty() {
+            if closed {
+                break;
+            }
+            if drain.is_some() && incoming.is_empty() {
+                incoming.close();
+            }
+        }
+        tokio::select! {
+            request = incoming.recv(), if !closed => match request {
+                Some(Request::Observe(identity, cleanup)) => {
+                    // The set stays open until the last potential producer has retired.
+                    if jobs.spawn(&data, identity, cleanup.run()).is_err() { corrupt(); }
+                }
+                Some(Request::Drain(deadline)) => drain = Some(drain.map_or(deadline, |old| old.min(deadline))),
+                None => {
+                    closed = true;
+                    jobs.close(drain.unwrap_or_else(Instant::now).into());
+                }
+            },
+            result = jobs.next(), if !jobs.is_empty() => {
+                let (identity, result) = result.expect("nonempty observation set");
+                record(&retained, identity, result);
+            }
+        }
+    }
+}
+
+fn record(retained: &Retained, identity: Observation, result: Result<Exit, JoinError>) {
+    let Observation {
+        query_id,
+        kind,
+        detached,
+    } = identity;
+    #[cfg(test)]
+    retained.receipts.lock().push((
+        tokio::runtime::Handle::current().id(),
+        query_id.clone(),
+        match &result {
+            Ok(Exit::Confirmed(outcome)) => outcome,
+            Ok(Exit::Unproven) => "unproven",
+            Ok(Exit::PollFailed) => "poll_failed",
+            Err(error) if error.is_panic() => "panic",
+            Err(_) => "cancelled",
+        },
+    ));
+    match result {
+        Ok(Exit::Confirmed(outcome)) => {
+            if let Some(detached) = detached {
+                detached.exited(outcome);
+            }
+        }
+        Ok(Exit::PollFailed) => {
+            tracing::warn!(%query_id, ?kind, "Query cleanup panicked before confirming exit")
+        }
+        Ok(Exit::Unproven) => {
+            tracing::warn!(%query_id, ?kind, "Query cleanup retained unproven work")
+        }
+        Err(error) if error.is_panic() => {
+            retained.hold(error.into_panic());
+            tracing::warn!(%query_id, ?kind, "Query observer panicked");
+        }
+        Err(_) => tracing::warn!(%query_id, ?kind, "Query observer cancelled"),
+    }
+}
+
 impl QueryReclaimer for QueryReaper {
     fn continue_cleanup(&self, query: DetachedQuery, work: RemainingQueryWork) {
-        let cleanup = Cleanup {
-            work: Some(work),
-            retained: self.retained.clone(),
-        };
-        let detached = self.observe(query, DetachReason::Deadline);
-        // This is a service observer. The original query Join and all Work
-        // obligations stay inside Cleanup, including on immediate refusal.
-        drop(self.runtime.spawn(cleanup.run(detached)));
+        let query_id = query.query_id.clone();
+        let kind = query.kind;
+        let detached = Some(self.observe(query, DetachReason::Deadline));
+        self.submit(
+            Observation {
+                query_id,
+                kind,
+                detached,
+            },
+            work,
+        );
     }
 
     fn retain(&self, query: DetachedQuery, original: Box<dyn Send>) {

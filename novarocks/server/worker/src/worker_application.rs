@@ -247,7 +247,6 @@ impl fmt::Display for WorkerApplicationError {
 impl std::error::Error for WorkerApplicationError {}
 
 pub struct WorkerApplicationHost {
-    _coordination: novarocks_coordination_runtime::CoordinationExecutor,
     #[cfg(novarocks_dev_controls)]
     test_session: Option<crate::worker_test_session::BackendTestSession>,
     ready_marker: String,
@@ -995,6 +994,7 @@ impl WorkerApplicationHost {
     ) -> Option<Result<(), WorkerApplicationError>> {
         let expired = || deadline.is_some_and(|at| std::time::Instant::now() >= at);
         if expired() {
+            self.announce_task.request_stop();
             std::mem::forget(self);
             return None;
         }
@@ -1006,10 +1006,14 @@ impl WorkerApplicationHost {
             .as_mut()
             .map_or(Ok(()), |session| session.close_role_and_join());
         if expired() {
+            self.announce_task.request_stop();
             std::mem::forget(self);
             return None;
         }
-        let announce_result = self.announce_task.stop();
+        let Some(announce_result) = self.announce_task.shutdown_before(deadline) else {
+            std::mem::forget(self);
+            return None;
+        };
         observe_shutdown("announce_joined");
         if expired() {
             std::mem::forget(self);
@@ -1494,6 +1498,7 @@ None,
                 announce,
                 Arc::clone(&control_endpoint),
                 rpc_trust,
+                coordination,
                 #[cfg(novarocks_dev_controls)]
                 test_session.as_ref().map(|session| session.scope().clone()),
             )
@@ -1558,7 +1563,6 @@ None,
         let control_grpc_port = control_grpc_server.bound_addr().port();
         let process_id = process_descriptor.process_id();
         Ok(Self {
-            _coordination: coordination,
             #[cfg(novarocks_dev_controls)]
             test_session,
             ready_marker: format!(

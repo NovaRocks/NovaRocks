@@ -20,7 +20,7 @@
 
 use super::{
     CachedRpcChannel, ChannelAcquisitionError, Client, InterceptedService,
-    RpcClientAuthInterceptor, RpcMethod, WorkerServiceClient, channel,
+    RpcClientAuthInterceptor, RpcMethod, WorkerServiceClient, channel_until,
 };
 use novarocks_rpc_codec::rpc::RpcBodyKind;
 use novarocks_rpc_transport::rpc_lane::ReservedRpcCall;
@@ -163,7 +163,11 @@ impl Client {
         }
         let acquired = timeout_at(
             deadline,
-            channel(&self.data_runtime, self.channel_key(method)?),
+            channel_until(
+                &self.data_runtime,
+                self.channel_key(method)?,
+                Some(deadline),
+            ),
         )
         .await
         .map_err(|_| expired())??;
@@ -300,7 +304,7 @@ impl Client {
                     tokio::select! {
                         biased;
                         _=wait_for_return(siblings)=>continue,
-                        result=super::acquire_dial(&self.data_runtime,key.clone(),*dial)=>result?,
+                        result=super::acquire_dial(&self.data_runtime,key.clone(),*dial,deadline)=>result?,
                     }
                 }
             };

@@ -755,6 +755,7 @@ impl CoordinatorNodeManager {
         clock_sample: Option<Instant>,
     ) {
         let HeartbeatReply { outcome, channel } = reply.into();
+        let mut local_failure = None;
         let Some((placement_changed, memory_changed, effect)) =
             self.with_state_at(clock_sample, |state, _| {
                 if state.stopping || state.terminal_error.is_some() {
@@ -768,6 +769,20 @@ impl CoordinatorNodeManager {
                 {
                     return None;
                 }
+                let outcome = match outcome {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        // A local driver failure ends only this in-flight probe.
+                        // Preserve the last peer observation and its failure count.
+                        state
+                            .registrations
+                            .get_mut(&probe.endpoint)
+                            .unwrap()
+                            .pending = None;
+                        local_failure = Some(error);
+                        return None;
+                    }
+                };
                 let before = revision_members(state);
                 let prior_memory = current.memory_member();
                 let mut row = state.registrations.remove(&probe.endpoint).unwrap();
@@ -789,6 +804,9 @@ impl CoordinatorNodeManager {
                 ))
             })
         else {
+            if let Some(error) = local_failure {
+                tracing::error!(endpoint = ?probe.endpoint, error = %error.0, "Local heartbeat driver failed");
+            }
             return;
         };
         let replaced = match effect {
