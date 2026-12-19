@@ -66,6 +66,27 @@ fn service(directory: &Directory, script: &str) -> ManagedProcess {
 const SERVICE: &str = "trap 'exit 0' TERM; printf 'READY\\n'; while :; do sleep 1; done";
 
 #[test]
+fn successful_stop_requires_the_original_clean_exit_even_when_reaping_succeeds() {
+    for (script, success) in [
+        (SERVICE, true),
+        (
+            "trap 'exit 17' TERM; printf 'READY\\n'; while :; do sleep 1; done",
+            false,
+        ),
+    ] {
+        let directory = Directory::new();
+        let mut process = service(&directory, script);
+        let pid = process.pid();
+        let result = process.stop_requiring_success();
+        assert_eq!(result.is_ok(), success, "{result:?}");
+        assert!(process.cleanup_settled());
+        assert_pid_reaped(pid);
+        process.stop().unwrap();
+        assert!(process.stop_requiring_success().is_err());
+    }
+}
+
+#[test]
 fn normal_stop_preserves_payload_status_and_pins_cloned_output() {
     let directory = Directory::new();
     let mut process = service(&directory, SERVICE);

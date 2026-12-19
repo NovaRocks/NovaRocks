@@ -205,7 +205,17 @@ impl BackendTestSession {
         }
     }
 
-    pub(crate) fn join_node_execution_output(&mut self) -> Result<(), String> {
+    /// Closing authorization precedes RPC drain. An in-flight action can
+    /// still fail to publish after that point, including on another BE.
+    pub(crate) fn finish_after_worker_exit(&mut self) -> Result<(), String> {
+        let output = self.join_node_execution_output();
+        crate::worker_application::combine_shutdown_results(
+            output,
+            self.rpc_controls.action_result(),
+        )
+    }
+
+    fn join_node_execution_output(&mut self) -> Result<(), String> {
         self.node_execution_output
             .take()
             .map_or(Ok(()), |mut output| output.join())
@@ -219,5 +229,22 @@ impl Drop for BackendTestSession {
         if let Err(error) = self.join_node_execution_output() {
             tracing::error!(%error, "NodeExecution observation output cleanup failed");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::worker_application::combine_shutdown_results;
+
+    #[test]
+    fn late_action_failure_survives_role_and_observation_shutdown_errors() {
+        let role = Err("role cleanup".to_owned());
+        let output = Err("output cleanup".to_owned());
+        let action = Err("BE action publication".to_owned());
+        let result = combine_shutdown_results(role, combine_shutdown_results(output, action));
+        assert_eq!(
+            result.unwrap_err(),
+            "role cleanup; output cleanup; BE action publication"
+        );
     }
 }

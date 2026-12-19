@@ -30,6 +30,16 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use novarocks_dev_controls::target_binding::{ReplayExit, StatementExecutionBinding};
+
+/// Both records are immutable. Readers can see either file first.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct NativeFaultEvidence {
+    pub binding: Option<StatementExecutionBinding>,
+    pub hit: bool,
+    pub exit: Option<ReplayExit>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum RoleSlot {
     Coordinator,
@@ -776,43 +786,80 @@ impl ClusterTestSessionPlan {
     }
 
     pub(crate) fn rpc_fault_hit(&self, index: usize, action: &str, token: &str) -> Result<bool> {
+        // Existing consumers poll missing files even at the end of a session.
+        Ok(self.read_rpc_evidence(index, action, token, false)?.hit)
+    }
+
+    pub(crate) fn read_rpc_evidence(
+        &self,
+        index: usize,
+        action: &str,
+        token: &str,
+        observe_exit: bool,
+    ) -> Result<NativeFaultEvidence> {
         let selected = self.original_rpc_selection(index, action, token)?;
-        let root = &selected.root;
-        let binding_path = root.join(format!(
+        if observe_exit {
+            // Reject a successor launch even if the original private files remain.
+            self.validate_rpc_fault_target(index, action, token)?;
+        }
+        let path = selected.root.join(format!(
             "be-{index}.rpc-fault-{action}.{token}.execution.json"
         ));
-        let Some(hit) = read_private_action_json(&binding_path.with_extension("hit.json"))? else {
-            return Ok(false);
+        let hit = read_private_action_json(&path.with_extension("hit.json"))?;
+        let exit = if observe_exit {
+            read_private_action_json(&path.with_extension("exit.json"))?
+        } else {
+            None
         };
-        let binding = read_private_action_json(&binding_path)?
-            .context("Action hit lacks its execution binding")?;
-        let object = hit.as_object().context("Action hit must be an object")?;
-        ensure!(
-            object.len() == 7
-                && hit["schema_version"] == 1
-                && hit["event"] == "hit"
-                && hit["domain"] == "native"
-                && hit["action"] == action
-                && hit["grant_id"] == selected.grant_id
-                && hit["launch_id"] == selected.launch_id
-                && hit["binding"] == binding,
-            "Action hit conflicts with its selected grant or execution"
-        );
-        let binding: novarocks_dev_controls::target_binding::StatementExecutionBinding =
-            serde_json::from_value(binding).context("decode Action execution binding")?;
-        binding.validate()?;
-        ensure!(
-            binding.target_session_id == selected.session_id
-                && binding.statement_run_token == token
-                && binding.backend_index == index
-                && selected.process_id == binding.worker_process_id,
-            "Action hit names another role process or request"
-        );
+        if !observe_exit && hit.is_none() {
+            return Ok(NativeFaultEvidence::default());
+        }
+        let mut evidence = NativeFaultEvidence::default();
+        if hit.is_some() || exit.is_some() {
+            let binding = read_private_action_json(&path)?
+                .context("Action receipt lacks its execution binding")?;
+            for (event, record) in [("hit", hit), ("exit", exit)] {
+                let Some(record) = record else { continue };
+                let object = record
+                    .as_object()
+                    .context("Action receipt must be an object")?;
+                ensure!(
+                    object.len() == 7 + usize::from(event == "exit")
+                        && record["schema_version"] == 1
+                        && record["event"] == event
+                        && record["domain"] == "native"
+                        && record["action"] == action
+                        && record["grant_id"] == selected.grant_id
+                        && record["launch_id"] == selected.launch_id
+                        && record["binding"] == binding,
+                    "Action {event} conflicts with its selected grant or execution"
+                );
+                if event == "exit" {
+                    evidence.exit = Some(
+                        serde_json::from_value(record["reason"].clone())
+                            .context("decode replay exit")?,
+                    );
+                } else {
+                    evidence.hit = true;
+                }
+            }
+            let binding: StatementExecutionBinding =
+                serde_json::from_value(binding).context("decode Action execution binding")?;
+            binding.validate()?;
+            ensure!(
+                binding.target_session_id == selected.session_id
+                    && binding.statement_run_token == token
+                    && binding.backend_index == index
+                    && selected.process_id == binding.worker_process_id,
+                "Action receipt names another role process or request"
+            );
+            evidence.binding = Some(binding);
+        }
         ensure!(
             Instant::now() < self.deadline,
             "Action observation completed after original deadline"
         );
-        Ok(true)
+        Ok(evidence)
     }
     pub(crate) fn selected_split_hold(
         &self,
@@ -1752,6 +1799,10 @@ mod tests {
             .unwrap();
         plan.end_selected_rpc_fault(0, "create-task-ack-drop", "statement-a")
             .unwrap();
+        assert!(
+            plan.read_rpc_evidence(0, "create-task-ack-drop", "statement-a", true)
+                .is_err()
+        );
         let current = plan.active.get(&RoleSlot::Backend(0)).unwrap();
         assert_eq!(
             current.runner.declaration().session_id,
@@ -1804,9 +1855,101 @@ mod tests {
         drop(peer);
     }
 
+    #[test]
+    fn native_fault_reads_each_candidate_on_its_original_submission() {
+        use crate::native_fault::{NativeFaultWindow, Requirement};
+        let mut plan =
+            ClusterTestSessionPlan::new(Instant::now() + Duration::from_secs(5)).unwrap();
+        const ACTION: &str = "create-task-ack-drop";
+        for index in 0..2 {
+            reserve_rpc_role(&mut plan, index, &["first", "next"]);
+        }
+        let peers = (0..2)
+            .map(|i| start_role_hello(&mut plan, i))
+            .collect::<Vec<_>>();
+        for index in 0..2 {
+            for token in ["first", "next"] {
+                plan.validate_rpc_fault_target(index, ACTION, token)
+                    .unwrap();
+            }
+        }
+        let selected = plan.original_rpc_selection(0, ACTION, "first").unwrap();
+        let path = selected
+            .root
+            .join("be-0.rpc-fault-create-task-ack-drop.first.execution.json");
+        let binding = StatementExecutionBinding::new(
+            selected.session_id,
+            "first".into(),
+            0,
+            selected.process_id.parse().unwrap(),
+            novarocks_execution_types::QueryExecutionId::new(
+                novarocks_execution_types::QueryId::new(7, 9),
+                novarocks_execution_types::AttemptId::new(1).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        binding.write_private(&path).unwrap();
+        let mut owner = OriginalLaunchOwner(plan);
+        let window = || NativeFaultWindow::new(ACTION, "first", [0, 1], Requirement::MatchedReplay);
+        let mut poll = window();
+        assert!(!poll.poll(&owner).unwrap());
+        assert!(window().finish(&owner).is_err());
+        let hit = serde_json::json!({"schema_version":1,"event":"hit","domain":"native","action":ACTION,
+            "grant_id":selected.grant_id,"launch_id":selected.launch_id,"binding":binding});
+        let mut exit = hit.clone();
+        exit["event"] = serde_json::json!("exit");
+        exit["reason"] = serde_json::json!("matched");
+        let hit_path = path.with_extension("hit.json");
+        let exit_path = path.with_extension("exit.json");
+        publish_private_action_json(&exit_path, &exit).unwrap();
+        assert!(!poll.poll(&owner).unwrap());
+        assert!(window().finish(&owner).is_err());
+        publish_private_action_json(&hit_path, &hit).unwrap();
+        assert!(poll.poll(&owner).unwrap());
+        assert_eq!(window().finish(&owner).unwrap(), vec![binding]);
+        assert!(
+            NativeFaultWindow::new(ACTION, "next", [0], Requirement::Hit)
+                .finish(&owner)
+                .is_err()
+        );
+        fs::remove_file(&exit_path).unwrap();
+        assert!(window().finish(&owner).is_err());
+        assert!(poll.poll(&owner).is_err());
+        exit["reason"] = serde_json::json!("closed");
+        publish_private_action_json(&exit_path, &exit).unwrap();
+        assert!(window().poll(&owner).is_err());
+        fs::remove_file(&exit_path).unwrap();
+        exit["binding"]["attempt_id"] = serde_json::json!(2);
+        publish_private_action_json(&exit_path, &exit).unwrap();
+        assert!(
+            window()
+                .finish(&owner)
+                .unwrap_err()
+                .to_string()
+                .contains("conflicts")
+        );
+        let deadline = owner.0.deadline;
+        owner.0.deadline = Instant::now();
+        assert!(!owner.0.rpc_fault_hit(1, ACTION, "first").unwrap());
+        assert!(owner.0.read_rpc_evidence(1, ACTION, "first", true).is_err());
+        owner.0.deadline = deadline;
+        owner.0.end_and_join().unwrap();
+        drop(peers);
+    }
+
     struct OriginalLaunchOwner(ClusterTestSessionPlan);
 
     impl crate::TestClusterOwner for OriginalLaunchOwner {
+        fn native_fault_evidence(
+            &self,
+            index: usize,
+            action: &'static str,
+            token: &str,
+        ) -> Result<NativeFaultEvidence> {
+            self.0.read_rpc_evidence(index, action, token, true)
+        }
+
         fn target_host(&self) -> Option<&str> {
             None
         }

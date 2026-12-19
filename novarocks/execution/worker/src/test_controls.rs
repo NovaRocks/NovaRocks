@@ -21,6 +21,7 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_dev_controls::scope::{
     ActionClaim, ControlCancellation, GrantHandle, ProcessBinding,
 };
+use novarocks_dev_controls::target_binding::ReplayExit;
 #[cfg(test)]
 use novarocks_dev_controls::target_binding::{
     RoleProcessReceipt, StatementInputNomination, StatementWorkNomination,
@@ -34,13 +35,14 @@ use novarocks_execution_types::{AttemptId, QueryId};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use novarocks_dev_controls::rpc_binding::{
     FaultGrant, HoldGrant, RpcBindings, fault_binding_path, grant_retired,
 };
 #[derive(Debug)]
 struct Claimed {
+    failure: Arc<OnceLock<String>>,
     replay_barrier: bool,
     scope: QueryLifecycleFaultScope,
     kind: QueryLifecycleFaultKind,
@@ -147,24 +149,46 @@ impl RpcFaultClaim {
             }
         }
     }
+    fn retain_failure(&self, error: &str) {
+        self.inner.failure.get_or_init(|| {
+            format!(
+                "BE[{}] {} for {:?} on {}: {error}",
+                self.backend_index,
+                self.inner.kind.as_str(),
+                self.execution_id,
+                self.process_id
+            )
+        });
+    }
+
     pub fn record_hit(&self) -> Result<(), String> {
-        let mut state = self
-            .inner
-            .hit
-            .lock()
-            .map_err(|_| "Action hit state lock failed")?;
+        self.record_hit_once(|path| std::fs::remove_file(path))
+    }
+
+    fn record_hit_once(
+        &self,
+        cleanup: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> Result<(), String> {
+        let mut state = self.inner.hit.lock().map_err(|_| {
+            self.retain_failure("Action hit state lock failed");
+            "Action hit state lock failed"
+        })?;
         if let Some(result) = state.as_ref() {
             return result.clone();
         }
         let result = match self.action_ended() {
             Ok(true) => Err("Action grant ended before a new hit".into()),
-            Ok(false) => self.publish_hit(),
+            Ok(false) => self.publish_hit(cleanup),
             Err(error) => Err(error),
         };
+        let result = result.inspect_err(|error| self.retain_failure(error));
         *state = Some(result.clone());
         result
     }
-    fn publish_hit(&self) -> Result<(), String> {
+    fn publish_hit(
+        &self,
+        cleanup: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> Result<(), String> {
         let mut permission = self
             .inner
             .permission
@@ -174,34 +198,49 @@ impl RpcFaultClaim {
         // This is output from the existing action point, never authorization
         // for a later attempt. The receiver records it only after Accepted.
         let cancellation = permission.cancellation();
-        let binding = StatementExecutionBinding::new(
-            cancellation.session_id().to_owned(),
-            self.inner.scope.token.clone(),
-            self.inner.scope.backend_index,
-            self.inner.scope.process_id,
-            self.inner.scope.execution_id,
-        )
-        .map_err(|error| error.to_string())?;
-        let bytes = serde_json::to_vec(&serde_json::json!({
+        drop(permission);
+        self.publish_receipt(cancellation.launch_id(), None, cleanup)
+    }
+
+    /// The rendezvous determines its exit under its own lock. Report outside
+    /// that lock, after releasing any work blocked by this action.
+    pub fn record_replay_exit(&self, reason: ReplayExit) -> Result<(), String> {
+        self.publish_receipt(self.cancellation().launch_id(), Some(reason), |path| {
+            std::fs::remove_file(path)
+        })
+        .inspect_err(|error| self.retain_failure(error))
+    }
+
+    fn publish_receipt(
+        &self,
+        launch: &str,
+        exit: Option<ReplayExit>,
+        cleanup: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> Result<(), String> {
+        let event = if exit.is_some() { "exit" } else { "hit" };
+        let mut record = serde_json::json!({
             "schema_version": 1,
-            "event": "hit",
+            "event": event,
             "domain": "native",
             "action": self.inner.kind.as_str(),
             "grant_id": self.inner.grant_id,
-            "launch_id": cancellation.launch_id(),
-            "binding": binding,
-        }))
-        .map_err(|error| error.to_string())?;
+            "launch_id": launch,
+            "binding": self.inner.binding,
+        });
+        if let Some(exit) = exit {
+            record["reason"] = serde_json::json!(exit);
+        }
+        let bytes = serde_json::to_vec(&record).map_err(|error| error.to_string())?;
         if bytes.len() > 4096 {
-            return Err("Action hit receipt exceeds byte bound".into());
+            return Err(format!("Action {event} receipt exceeds byte bound"));
         }
         let path = fault_binding_path(
             &self.inner.root,
             self.inner.kind,
-            self.inner.scope.backend_index,
-            &self.inner.scope.token,
+            self.backend_index,
+            &self.token,
         )
-        .with_extension("hit.json");
+        .with_extension(format!("{event}.json"));
         let mut options = std::fs::OpenOptions::new();
         options.create_new(true).write(true);
         #[cfg(unix)]
@@ -214,14 +253,13 @@ impl RpcFaultClaim {
         let staging = path.with_extension("pending");
         let mut file = options
             .open(&staging)
-            .map_err(|error| format!("publish Action hit: {error}"))?;
+            .map_err(|error| format!("publish Action {event}: {error}"))?;
         std::io::Write::write_all(&mut file, &bytes)
             .and_then(|()| file.sync_all())
-            .map_err(|error| format!("retain Action hit: {error}"))?;
+            .map_err(|error| format!("retain Action {event}: {error}"))?;
         std::fs::hard_link(&staging, &path)
-            .map_err(|error| format!("publish completed Action hit: {error}"))?;
-        std::fs::remove_file(staging)
-            .map_err(|error| format!("remove Action hit staging file: {error}"))
+            .map_err(|error| format!("publish completed Action {event}: {error}"))?;
+        cleanup(&staging).map_err(|error| format!("remove Action {event} staging file: {error}"))
     }
 }
 
@@ -272,6 +310,7 @@ impl Drop for RpcReplayTargetReservation {
 /// into only the RPC domain owners. There is no process-global accessor.
 #[derive(Debug)]
 pub struct RpcTestControls {
+    failure: Arc<OnceLock<String>>,
     faults: Vec<FaultGrant>,
     holds: Vec<HoldGrant>,
     held_once: Mutex<HashSet<usize>>,
@@ -290,6 +329,7 @@ impl RpcTestControls {
     pub fn from_grants(handles: Vec<GrantHandle>) -> Result<Self, String> {
         let (faults, holds) = RpcBindings::from_grants(handles)?.into_grants();
         Ok(Self {
+            failure: Arc::default(),
             faults,
             holds,
             held_once: Mutex::new(HashSet::new()),
@@ -557,7 +597,42 @@ impl RpcTestControls {
         }
     }
 
+    /// Read after ingress shutdown and Worker exit. A missing receipt on
+    /// one candidate must not be hidden by a successful hit on another.
+    pub fn action_result(&self) -> Result<(), String> {
+        self.failure
+            .get()
+            .map_or(Ok(()), |error| Err(error.clone()))
+    }
+
     fn claim_inner(
+        &self,
+        kind: QueryLifecycleFaultKind,
+        execution: QueryExecutionId,
+        process: WorkerProcessId,
+        persistent: bool,
+        allow_dormant_visible_prefix: bool,
+        task: Option<TaskIdentity>,
+    ) -> Result<Option<RpcFaultClaim>, String> {
+        self.try_claim(
+            kind,
+            execution,
+            process,
+            persistent,
+            allow_dormant_visible_prefix,
+            task,
+        )
+        .inspect_err(|error| {
+            self.failure.get_or_init(|| {
+                format!(
+                    "claim {} for {execution:?} on {process}: {error}",
+                    kind.as_str()
+                )
+            });
+        })
+    }
+
+    fn try_claim(
         &self,
         kind: QueryLifecycleFaultKind,
         execution: QueryExecutionId,
@@ -693,6 +768,7 @@ impl RpcTestControls {
                 .map_err(|error| error.to_string())?;
             let scope = RpcFaultClaim {
                 inner: Arc::new(Claimed {
+                    failure: Arc::clone(&self.failure),
                     replay_barrier: grant.replay_barrier,
                     scope,
                     kind,
@@ -1454,6 +1530,61 @@ pub(crate) mod tests {
         assert!(fixture.role.scope().is_active());
     }
     #[test]
+    fn published_hit_does_not_hide_failed_staging_cleanup_or_a_failed_peer() {
+        let kind = QueryLifecycleFaultKind::CreateTaskAckDrop;
+        let first = controlled(kind.as_str());
+        let second = controlled(kind.as_str());
+        for fixture in [&first, &second] {
+            bind_fixture(fixture, kind);
+            let claim = fixture
+                .controls
+                .claim(kind, fixture.execution, fixture.process, false)
+                .unwrap()
+                .unwrap();
+            if std::ptr::eq(fixture, &first) {
+                claim.record_hit().unwrap();
+            } else {
+                claim
+                    .record_hit_once(|_| Err(std::io::Error::other("cleanup failed")))
+                    .unwrap_err();
+                assert!(claim.record_hit().unwrap_err().contains("cleanup failed"));
+            }
+            assert!(
+                fault_binding_path(fixture.directory.path(), kind, 0, &fixture.token)
+                    .with_extension("hit.json")
+                    .is_file()
+            );
+        }
+        first.controls.action_result().unwrap();
+        assert!(
+            second
+                .controls
+                .action_result()
+                .unwrap_err()
+                .contains("cleanup failed")
+        );
+    }
+
+    #[test]
+    fn action_error_before_claim_remains_visible_at_shutdown() {
+        let kind = QueryLifecycleFaultKind::CreateTaskAckDrop;
+        let fixture = controlled(kind.as_str());
+        let path = fault_binding_path(fixture.directory.path(), kind, 0, &fixture.token);
+        write_private_test_bytes(&path, b"{");
+        let error = fixture
+            .controls
+            .claim(kind, fixture.execution, fixture.process, false)
+            .unwrap_err();
+        assert!(
+            fixture
+                .controls
+                .action_result()
+                .unwrap_err()
+                .contains(&error)
+        );
+    }
+
+    #[test]
     fn failed_private_hit_publication_remains_failed_after_io_condition_is_removed() {
         let kind = QueryLifecycleFaultKind::CreateTaskAckDrop;
         let fixture = controlled(kind.as_str());
@@ -1470,6 +1601,13 @@ pub(crate) mod tests {
         std::fs::create_dir(&hit).unwrap();
         let first = claim.record_hit().unwrap_err();
         assert!(first.contains("publish completed Action hit"));
+        assert!(
+            fixture
+                .controls
+                .action_result()
+                .unwrap_err()
+                .contains(&first)
+        );
         assert!(hit.is_dir());
         assert!(staging.is_file());
         std::fs::remove_dir(&hit).unwrap();

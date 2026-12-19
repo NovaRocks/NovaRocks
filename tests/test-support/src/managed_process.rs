@@ -606,8 +606,29 @@ impl ManagedProcess {
         if self.settled {
             return Ok(());
         }
+        self.stop_and_wait().map(|_| ())
+    }
+
+    fn stop_and_wait(&mut self) -> Result<Final> {
         self.owner.send(b'S')?;
-        self.wait_until(Instant::now() + Duration::from_secs(10))?;
+        self.wait_until(Instant::now() + Duration::from_secs(10))
+    }
+
+    /// The same stop and reap as ordinary cleanup, additionally checking
+    /// the original payload before its Final is consumed.
+    pub fn stop_requiring_success(&mut self) -> Result<()> {
+        ensure!(
+            !self.settled,
+            "original exit already consumed for {}",
+            self.label
+        );
+        let result = self.stop_and_wait()?;
+        ensure!(
+            result.status.success(),
+            "{} did not exit successfully: {}",
+            self.label,
+            result.status
+        );
         Ok(())
     }
     pub fn kill_now(&mut self) -> Result<()> {

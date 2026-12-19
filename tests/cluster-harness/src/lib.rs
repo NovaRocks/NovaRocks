@@ -22,6 +22,7 @@ mod primary;
 pub use announcement_proxy::AnnouncementObservation;
 pub use primary::PrimaryFixture;
 mod effective_launch_config;
+pub mod native_fault;
 pub mod test_sessions;
 use test_sessions::{ClusterTestSessionPlan, RoleSlot};
 #[cfg(unix)]
@@ -3068,6 +3069,14 @@ pub trait TestClusterOwner: Send {
     ) -> Result<bool> {
         bail!("selected Action observation is unsupported by this server mode")
     }
+    fn native_fault_evidence(
+        &self,
+        _index: usize,
+        _kind: &'static str,
+        _run_token: &str,
+    ) -> Result<test_sessions::NativeFaultEvidence> {
+        bail!("native fault evidence is unsupported by this server mode")
+    }
     fn selected_split_hold(
         &self,
         _index: usize,
@@ -3384,6 +3393,8 @@ pub struct CrossProcessCluster {
     test_sessions: Option<ClusterTestSessionPlan>,
     role_build_information: RoleBuildInformationEvidence,
     role_sessions_joined: bool,
+    required_worker_exits: Option<Vec<process_resources::ProcessLaunchIdentity>>,
+    worker_exit_failures: Vec<String>,
     unconfirmed_role_launch: bool,
     scenario_deadline: Option<Instant>,
 }
@@ -4123,6 +4134,8 @@ impl CrossProcessCluster {
             test_sessions,
             role_build_information: RoleBuildInformationEvidence::default(),
             role_sessions_joined: false,
+            required_worker_exits: None,
+            worker_exit_failures: Vec::new(),
             unconfirmed_role_launch: false,
             scenario_deadline,
         })
@@ -4750,6 +4763,19 @@ impl CrossProcessCluster {
         self.role_build_information.value(&self.runtime_dir)
     }
 
+    /// Candidate misses are valid only if all original Workers report a
+    /// successful test-session shutdown. Repeated requests pin the same set.
+    pub fn require_successful_worker_exits(&mut self) -> Result<()> {
+        let original = self
+            .required_worker_exits
+            .get_or_insert_with(|| self.be_launch_identities.clone());
+        ensure!(
+            *original == self.be_launch_identities,
+            "selected Worker launches changed"
+        );
+        Ok(())
+    }
+
     /// Stop this cluster explicitly. Retained artifacts remain available.
     pub fn shutdown(&mut self) -> Result<()> {
         let mut failures = Vec::new();
@@ -4776,11 +4802,26 @@ impl CrossProcessCluster {
         if let Err(error) = self.fe_process.stop() {
             failures.push(format!("stop cross-process FE: {error:#}"));
         }
+        let required = self.required_worker_exits.take();
+        if let Some(original) = &required
+            && original != &self.be_launch_identities
+        {
+            self.worker_exit_failures
+                .push("selected Worker launches changed before shutdown".to_string());
+        }
         for (index, process) in self.be_processes.iter_mut().enumerate() {
-            if let Err(error) = process.stop() {
+            if required.is_some() {
+                if let Err(error) = process.stop_requiring_success() {
+                    self.worker_exit_failures.push(format!(
+                        "stop original BE[{index}] pid={}: {error:#}",
+                        process.pid()
+                    ));
+                }
+            } else if let Err(error) = process.stop() {
                 failures.push(format!("stop cross-process BE[{index}]: {error:#}"));
             }
         }
+        failures.extend(self.worker_exit_failures.iter().cloned());
         self.fault_proxies.stop();
         if let Some(mut proxy) = self.announcement_proxy.take()
             && let Err(error) = proxy.stop()
@@ -5272,6 +5313,24 @@ impl TestClusterOwner for CrossProcessCluster {
             .as_ref()
             .context("Action observation has no role session")?
             .rpc_fault_hit(index, kind, run_token)
+    }
+    fn native_fault_evidence(
+        &self,
+        index: usize,
+        kind: &'static str,
+        run_token: &str,
+    ) -> Result<test_sessions::NativeFaultEvidence> {
+        self.ensure_be_index(index)?;
+        ensure!(
+            self.query_lifecycle_fault_tokens
+                .get(&(index, kind))
+                .is_some_and(|armed| armed == run_token),
+            "native fault observation differs from armed submission"
+        );
+        self.test_sessions
+            .as_ref()
+            .context("native fault has no role session")?
+            .read_rpc_evidence(index, kind, run_token, true)
     }
     fn selected_split_hold(
         &self,

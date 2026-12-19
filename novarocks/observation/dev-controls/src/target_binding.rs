@@ -26,6 +26,18 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::path::Path;
 
+/// The first transition out of a selected replay rendezvous.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayExit {
+    Matched,
+    ActionEnded,
+    AuthorizationEnded,
+    TaskStopped,
+    Closed,
+    RolledBack,
+}
+
 const MAX_BINDING_BYTES: usize = 4096;
 
 // Both typed writers validate and serialize their own envelope before this I/O.
