@@ -81,6 +81,74 @@ impl KernelEvaluationControl for Control {
     }
 }
 
+#[test]
+fn ordered_topn_distinct_count_chain_is_refused_before_compilation() {
+    use novarocks_functions::{
+        AggregateKernelPhase, AggregatePreparationOptions, CallArgumentUses, CallEffectInput,
+        FunctionSpecializationFailure, PureCallPreparation, ScopedRelationalEffects,
+    };
+    use novarocks_scalar_types::{
+        CallProofScope, ExpressionEffects, RelationCallId, RelationEffectContext,
+        SemanticParameters,
+    };
+
+    // Install only ordinary COUNT so a DISTINCT rewrite cannot select another owner.
+    let definition = builtin_engine_function_catalog()
+        .definition("count", FunctionKind::Aggregate)
+        .unwrap();
+    let catalog = novarocks_functions::testkit::installed_functions(|builder| {
+        builder.register(definition.clone())
+    });
+    let request = FunctionBindingRequest {
+        arguments: &[],
+        logical_argument_count: 0,
+        expected_result_type: None,
+    };
+    let count = catalog
+        .metadata()
+        .resolve_bound_user("count", FunctionKind::Aggregate, request, &Control)
+        .unwrap();
+    let selected = Arc::new(count.selected);
+    let context = RelationEffectContext::call(RelationCallId::new(0));
+    let parameters = SemanticParameters::try_new([]).unwrap();
+    let result = catalog.prepare_fresh(
+        CallEffectInput {
+            context: context.into(),
+            argument_uses: CallArgumentUses::SelectedChannels(&[]),
+            function_id: &count.function_id,
+            kind: FunctionKind::Aggregate,
+            selected: selected.as_ref(),
+            request,
+            environment: &[],
+            parameters: &parameters,
+            decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
+            proof_scope: CallProofScope::Relation(context.identity),
+        },
+        Arc::clone(&selected),
+        PureCallPreparation::Aggregate {
+            arguments: ScopedRelationalEffects::primitive(context, ExpressionEffects::PURE_VALUE),
+            options: AggregatePreparationOptions {
+                state_interpretation: None,
+                phase: AggregateKernelPhase::Partial,
+                distinct: true,
+                order_keys: Arc::from([]),
+                state_input_type: None,
+            },
+        },
+        &Control,
+    );
+    match result {
+        Err(FunctionSpecializationFailure::Kernel(KernelFailure::InvalidProgram(diagnostic))) => {
+            assert_eq!(
+                diagnostic.message(),
+                "COUNT lifecycle does not implement DISTINCT or function ORDER BY"
+            )
+        }
+        Err(other) => panic!("original COUNT preparation cause: {other}"),
+        Ok(_) => panic!("COUNT DISTINCT must refuse before compilation"),
+    }
+}
+
 fn contract(
     name: &str,
     input: Option<DataType>,
