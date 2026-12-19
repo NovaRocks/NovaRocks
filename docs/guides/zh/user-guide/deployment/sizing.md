@@ -36,6 +36,8 @@ under the License.
 
 四份 `novarocks.properties` 都加入以下两行，已有同名键就替换。
 
+<!-- example:budget all novarocks.properties -->
+
 ```properties
 novarocks.runtime.mem-limit=5G
 novarocks.runtime.coordination-runtime-worker-threads=1
@@ -43,11 +45,15 @@ novarocks.runtime.coordination-runtime-worker-threads=1
 
 仅三个 BE 的 `novarocks.properties` 另加一行。
 
+<!-- example:budget be novarocks.properties -->
+
 ```properties
 novarocks.runtime.cache.page-cache-capacity=536870912
 ```
 
 FE 的 `config.properties` 设置单次查询跨执行进程的用户内存和包含可撤销内存在内的总内存上限。
+
+<!-- example:budget fe config.properties -->
 
 ```properties
 query.max-memory=3GB
@@ -55,6 +61,8 @@ query.max-total-memory=4GB
 ```
 
 每个 BE 的 `config.properties` 单独设置预留和单查询节点上限。
+
+<!-- example:budget be config.properties -->
 
 ```properties
 memory.heap-headroom-per-node=25%

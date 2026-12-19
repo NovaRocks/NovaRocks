@@ -38,6 +38,8 @@ under the License.
 
 ## Trino 484 源查询
 
+<!-- example:report-source -->
+
 ```sql
 WITH orders(id,code,region,d,raw_amount) AS (VALUES
  (1,'xy123','Asia',DATE '2025-02-01','100'),
@@ -57,6 +59,8 @@ ORDER BY id;
 [Trino 484 的正则说明](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/regexp.md)将包含匹配和整串匹配分开。源查询用首尾锚点校验完整的订单号。直接把这一句交给本版 NovaRocks 会报 FUNCTION_NOT_FOUND。
 
 ## NovaRocks 目标查询
+
+<!-- example:report-target -->
 
 ```sql
 WITH orders(id,code,region,d,raw_amount) AS (VALUES

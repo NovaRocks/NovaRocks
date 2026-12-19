@@ -78,6 +78,8 @@ ORDER BY region;
 
 先把订单汇总到每个地区一行，再从目标清单出发做 [LEFT JOIN](join.md#用-left-join-保留没有交易的地区)。这样即使订单表里没有 Africa，月报也会保留它。
 
+<!-- example:report-totals -->
+
 ```sql
 WITH goals(region, goal) AS (
     VALUES ('Africa', 250), ('Asia', 500), ('Europe', 0), ('Oceania', 250)
