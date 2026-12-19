@@ -33,6 +33,8 @@ under the License.
 
 - [连接键有热点，还是只有一个任务在读文件](skew.md)
 
+- [交换两端都变慢，怎样找到拖延的位置](exchange.md)
+
 ## 共用实验条件
 
 以下案例的观测基于 `788d6ab9c4` 的 dev 构建（优化级别 1，关闭调试信息）。macOS arm64 主机有 10 个逻辑 CPU 和 24 GiB 内存。1 个 FE、3 个 BE 各用独立进程和目录，共享主机，也与本机 Docker 中的 Iceberg REST 和 MinIO 竞争资源。Docker 报告 10 CPU、约 15.6 GiB，供容器共用。各进程的内存上限不等于预留内存。
