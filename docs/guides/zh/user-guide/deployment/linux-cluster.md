@@ -270,11 +270,14 @@ DROP SCHEMA lake.orders_check;
 停止新流量、取完原查询的结果并确认没有未决写入。先在 FE 终端执行，等它排空并退出，再到各 BE 终端执行。第一次配置湖前也用这一顺序。保留目录与日志。
 
 ```bash
-"$L" stop --etc-dir "$ETC"
-"$L" status --etc-dir "$ETC" || test "$?" -eq 3
+"$L" stop --etc-dir "$ETC" && (
+  rc=0
+  "$L" status --etc-dir "$ETC" || rc=$?
+  test "$rc" -eq 3
+)
 ```
 
-`Not running` 和状态码 3 表示进程不在运行。另查日志有无最终超时、残留进程和仍监听的端口。若只有一个节点需要下线，先看[运行期成员管理](../administration/cluster.md)。
+`status` 打印 `Not running` 并返回 3，最后的 `test` 才成功。若该命令组失败，先停在本机核查进程。即使通过，也要[检查最终超时标记](../administration/lifecycle.md#退出码是-0还需要看什么)、残留进程和仍监听的端口。若只有一个节点需要下线，先看[运行期成员管理](../administration/cluster.md)。
 
 本页的目录、预检、启动、成员变化和读表已在同一台 macOS arm64 主机使用 dev 构建及不同回环端口复核。Linux release 构建、跨机分发、用户权限和网络路径需在目标四机单独验证。
 

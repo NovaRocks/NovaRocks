@@ -173,4 +173,4 @@ for role in be1 be2 be3; do
 done
 ```
 
-`stop` 等待实例退出。用 `"$L" status --etc-dir "$RUN/fe"` 复核，已停时输出 `Not running`，退出码为 3。工作目录由读者保留，便于检查日志或继续接入数据湖。详见[排空顺序与期限](../administration/lifecycle.md#启停顺序)。
+`stop` 等待实例退出。用 `"$L" status --etc-dir "$RUN/fe"` 复核，已停时输出 `Not running`，退出码为 3。保留工作目录，逐个核对角色的状态和端口，并检查[退出日志中的超时标记](../administration/lifecycle.md#退出码是-0还需要看什么)。详见[排空顺序与期限](../administration/lifecycle.md#启停顺序)。

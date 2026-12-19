@@ -169,6 +169,6 @@ DELETE FROM sales WHERE false;
 
 沿 `parent_id` 看 D 和删除快照都以 S 为父。主分支的文件中，原规范下保留 A 区的两行，新规范下追加 C 区一行。更改分区没有给旧文件加上 id 分区。dev 的行按[行身份](row-lineage.md)核查，不能用 main 的返回数推断。
 
-最后的恒假删除返回 0。命令没有更新计数时，比较对应引用前后的行和快照，不能填成零。连提交结果也丢失时，改走[只读核对](lake-publication.md#不确定提交)。标签只能用来定位，见[误写风险](branches-and-tags.md#标签可能被误写)。
+最后的恒假删除返回 0。命令没有更新计数时，比较对应引用前后的行和快照，不能填成零。连提交结果也丢失时，改走[只读核对](lake-publication.md#不确定提交)。用标签定位历史版本，不要把它交给写入语句，见[误写风险](branches-and-tags.md#标签可能被误写)。
 
 只清理本次创建且结论明确的对象。分别执行 `DROP BRANCH dev IN TABLE sales`、`ALTER TABLE sales EXECUTE drop_tag(name => 'before_change')`、`DROP TABLE sales`。若也完成版本对照，另执行 `DROP TABLE s` 和 `DROP TABLE t`。

@@ -55,6 +55,8 @@ coordinator 在 `novarocks.properties` 中分别使用 `novarocks.server.coordin
 
 ## 退出码是 0，还需要看什么
 
-在隔离的 1 FE + 3 BE 测试中，有两种异常输入值得分开记录。一组是[仅用 void 分区的追加](../connectors/iceberg/partitioning.md#核对-void-分区)，另一组是[同一目标行被重复匹配的 MERGE](../sql-statements/merge-into.md)。前一组读回空表，后一组目标行未变。两次清理临时对象后，FE 在收到正常停机信号约 330 秒时都打印了 `NOVAROCKS_ROLE_FINAL_TIMEOUT status=0`。只测试同一 void 建表和读取、不执行追加的对照组正常退出。
+在 `04cb40e046` 的隔离 1 FE + 3 BE 测试中，有两种异常输入值得分开记录。一组是[仅用 void 分区的追加](../connectors/iceberg/partitioning.md#核对-void-分区)，另一组是[同一目标行被重复匹配的 MERGE](../sql-statements/merge-into.md)。前一组读回空表，后一组目标行未变。两次清理临时对象后，FE 在收到正常停机信号约 330 秒时都打印了 `NOVAROCKS_ROLE_FINAL_TIMEOUT status=0`。只测试同一 void 建表和读取、不执行追加的对照组正常退出。
 
-保留原查询 ID、`NOVAROCKS_DETACHED_WORK`、排空开始时间和最后一条关闭阶段日志。本例的末段报告 coordinator workload 关闭超过期限。分别记录客户端收到的结论、表中能验证的结果、进程退出码、超时标记和实际监听状态。仅凭同一次运行中的先后顺序无法判断超时根因。见[查询停止后仍在运行的工作](metrics-migration.md#查询停止后仍在运行的工作)。
+在 `f6cc8dd021` 上单独重做两组，两次都在约 330 秒时报协调工作负载未能在截止时间前排空，FE 退出码为 1。`788d6ab9c4` 上另一次把 FE 排空和清理各缩到 5 秒的练习依次执行了这两类输入，观察到超时标记和退出码 0。时限与输入不同，不能据此比较版本或推断默认停机耗时。
+
+检查时保留原查询 ID、`NOVAROCKS_DETACHED_WORK`、排空开始时间和最后一条关闭阶段日志。分别记录客户端收到的结论、表中能验证的结果、进程退出码、超时标记和实际监听状态。仅凭同一次运行中的先后顺序无法判断超时根因。见[查询停止后仍在运行的工作](metrics-migration.md#查询停止后仍在运行的工作)。

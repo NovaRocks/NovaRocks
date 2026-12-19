@@ -51,11 +51,14 @@ SELECT count(*),sum(amount) FROM lake.orders_check.sales;
 L=/opt/novarocks/bin/launcher
 ETC=/etc/novarocks/be3
 "$L" status --etc-dir "$ETC"
-"$L" stop --etc-dir "$ETC"
-"$L" status --etc-dir "$ETC" || test "$?" -eq 3
+"$L" stop --etc-dir "$ETC" && (
+  rc=0
+  "$L" status --etc-dir "$ETC" || rc=$?
+  test "$rc" -eq 3
+)
 ```
 
-回到 FE，重复前面的成员检查。预期可用数由 3 变 2。若仍有旧记录，先看 eligible 和最后心跳。工作进程已退出时，旧行仍可存在。若进程仍在但公告已中断，最后一次有效公告后满 30 秒会失去新放置资格。查本机发现地址、时钟、认证和证书，再从 FE 查能否回连 Control。不要通过重复登记或换名掩盖原来的故障。
+只有 `status` 打印 `Not running` 并返回 3，最后的 `test` 才成功。若命令组失败，先查本机进程。确认端口已释放、[退出日志没有超时](lifecycle.md#退出码是-0还需要看什么)后，回到 FE 重复前面的成员检查。预期可用数由 3 变 2。若仍有旧记录，先看 eligible 和最后心跳。工作进程已退出时，旧行仍可存在。若进程仍在但公告已中断，最后一次有效公告后满 30 秒会失去新放置资格。查本机发现地址、时钟、认证和证书，再从 FE 查能否回连 Control。不要通过重复登记或换名掩盖原来的故障。
 
 通过 FE 在剩余两台参与的情况下重新执行同表查询，应仍为 (6,2100)。这是新请求，不能据此宣布运行中断的旧查询成功。对写入保留[原提交证据](../connectors/iceberg/lake-publication.md#不确定提交)。
 

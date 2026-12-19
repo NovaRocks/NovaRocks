@@ -28,15 +28,10 @@ under the License.
 ## 按现象选案例
 
 - [只返回两行，为什么要打开三个文件](scan-layout.md)
-
 - [同样读 15 个分片，第一层 Join 留下多少行](join-order.md)
-
 - [连接键有热点，还是只有一个任务在读文件](skew.md)
-
 - [交换两端都变慢，怎样找到拖延的位置](exchange.md)
-
 - [同一个 Join 为什么只在低限额下失败](join-memory.md)
-
 - [六个文件整理成两个，点查为什么反而更慢](small-files.md)
 
 ## 共用实验条件

@@ -88,18 +88,12 @@ git worktree remove "$LAB/tree"
 
 ## 继续实践
 
-- [动手安装一个文本标量](scalar-practice.md)，看重载、空值和参考覆盖如何一起验证。
-
-- 了解[重载选择、行函数和空值](functions.md)，比较同一名字在两个函数包中的实现。
-- 沿[优化器、计划包和算子](plans.md)检查计划变化会影响哪些执行阶段。
-- 从[Iceberg 读取与提交](iceberg.md)追踪分片、字段身份和实际可见结果。
-- [补回 TABLE 查询的输出列并逐层验证](table-practice.md)。
-
-- [重放内连接的非空推导并保护外连接的保留行](join-rule-practice.md)。
-
-- [验证 Iceberg 表级大小覆盖是否真的影响新文件](iceberg-practice.md)。
-
-- 对照[调试步骤](debugging.md)和[测试用例](../testing/cases.md)把现场现象写成回归。
+| 主题 | 从哪里读实现 | 在副本里做什么 |
+|---|---|---|
+| 标量函数 | [重载选择、行函数和空值](functions.md) | [安装一个文本标量并检查签名覆盖](scalar-practice.md) |
+| SQL 语法与分析 | [TABLE 用法与限制](../../user-guide/sql-statements/table.md) | [补回 TABLE 的输出列并逐层验证](table-practice.md) |
+| 优化器 | [规则、计划包和算子](plans.md) | [重放内连接的非空推导并保护外连接的保留行](join-rule-practice.md) |
+| Iceberg | [分片、字段身份与提交](iceberg.md) | [验证表级大小覆盖是否真的影响新文件](iceberg-practice.md) |
 
 ## 其他模块
 
