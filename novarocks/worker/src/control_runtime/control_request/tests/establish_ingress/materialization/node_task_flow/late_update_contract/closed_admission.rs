@@ -21,7 +21,7 @@
 use super::*;
 use novarocks_execution_types::{NodeExecutionState, ReleaseNodeExecution, ReleaseOutcome};
 
-fn release_original_context(
+pub(super) fn release_original_context(
     scene: &Scenario<TaskResources>,
     node_execution: NodeExecutionRef,
     resources: &TaskResources,

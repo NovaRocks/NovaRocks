@@ -683,7 +683,7 @@ impl NodeExecutionHostRecord {
         // Admission partials belong to the NodeExecution's request custody, not
         // its execution Scope. Every host turn advances this bounded class
         // once, including healthy retained actors and failed cleanup actors.
-        self.advance_admission_partials(tasks, budget)
+        self.advance_admission_partials(requests, tasks, budget)
             .map_err(NodeExecutionIoHandoffError::Request)?;
         let failed = self
             .control_runtime

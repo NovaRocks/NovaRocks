@@ -247,9 +247,19 @@ pub(crate) struct ObservationBudget {
 impl ObservationBudget {
     /// Same original intake recipe; these are claims against the Source's paid
     /// pool, not a second grant or a new configurable transport quota.
+    #[cfg(test)]
     pub(crate) fn for_task_attempt() -> Self {
-        let max_frame_bytes =
-            novarocks_rpc_codec::operation::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES + 4096;
+        Self::for_limits(novarocks_rpc_codec::TransportMessageLimits::DEFAULT)
+    }
+
+    pub(super) fn for_limits(limits: novarocks_rpc_codec::TransportMessageLimits) -> Self {
+        let frame = novarocks_rpc_codec::rpc::RpcMethod::SubscribeTaskStatus.limits(limits);
+        // The original intake also holds metadata and local failure records.
+        // Keep its existing storage allowance under a smaller wire setting.
+        let max_frame_bytes = frame
+            .response_max_bytes
+            .max(novarocks_rpc_codec::TransportMessageLimits::DEFAULT.ordinary_response_max_bytes)
+            + 4096;
         // This is ONLY the original canonical-request share. Its owner retains
         // that one share through real request/reply custody. Queue wrappers and
         // transient projections require the separate original metadata author.

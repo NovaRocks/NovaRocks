@@ -428,6 +428,18 @@ pub fn deliver_runtime_filter_envelope(
     ingress: Arc<dyn WorkerRuntimeFilterEnvelopeIngress>,
     request: proto::filter::RuntimeFilterEnvelope,
 ) -> Result<RuntimeFilterDelivery, RpcFilterIngressError> {
+    Ok(decode_runtime_filter_delivery(request)?.deliver(ingress.as_ref()))
+}
+
+/// Decoding can take place before the RPC owner rechecks its deadline.
+pub struct DecodedRuntimeFilterDelivery {
+    envelope: WorkerRuntimeFilterEnvelope,
+    route_identity: proto::filter::RuntimeFilterRouteIdentity,
+}
+
+pub fn decode_runtime_filter_delivery(
+    request: proto::filter::RuntimeFilterEnvelope,
+) -> Result<DecodedRuntimeFilterDelivery, RpcFilterIngressError> {
     let wire::DecodedEnvelope {
         fields,
         route_identity,
@@ -454,14 +466,26 @@ pub fn deliver_runtime_filter_envelope(
         payload,
     )
     .map_err(transport_error)?;
-    Ok(RuntimeFilterDelivery {
-        result: ingress.accept(envelope),
-        kind,
-        participant,
-        channel_id,
-        route,
-        acked_route_identity: route_identity,
+    Ok(DecodedRuntimeFilterDelivery {
+        envelope,
+        route_identity,
     })
+}
+
+impl DecodedRuntimeFilterDelivery {
+    pub fn deliver(
+        self,
+        ingress: &dyn WorkerRuntimeFilterEnvelopeIngress,
+    ) -> RuntimeFilterDelivery {
+        RuntimeFilterDelivery {
+            kind: self.envelope.kind(),
+            participant: self.envelope.participant(),
+            channel_id: self.envelope.channel_id(),
+            route: *self.envelope.route_identity(),
+            result: ingress.accept(self.envelope),
+            acked_route_identity: self.route_identity,
+        }
+    }
 }
 fn decode_kind(
     kind: proto::filter::RuntimeFilterEnvelopeKind,

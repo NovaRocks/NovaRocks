@@ -48,7 +48,7 @@ use tokio::runtime::Handle;
 enum Case {
     ClosedEndpoint,
     RemoteUnavailable,
-    Rejected,
+    Rejected(tonic::Code),
 }
 async fn original_backend_failure(case: Case) {
     let capture: BatchCapture = Arc::new(Mutex::new(Vec::with_capacity(8)));
@@ -71,8 +71,8 @@ async fn original_backend_failure(case: Case) {
     if peer_closed {
         assert!(peer.settle().await);
     } else {
-        peer.expect_covered_rejection(if matches!(case, Case::Rejected) {
-            tonic::Code::InvalidArgument
+        peer.expect_covered_rejection(if let Case::Rejected(code) = case {
+            code
         } else {
             tonic::Code::Unavailable
         });
@@ -96,7 +96,11 @@ async fn original_backend_failure(case: Case) {
     let mut policy = CoveredSubscription::new(
         node_execution,
         IdSeed::new(34, 1),
-        if matches!(case, Case::Rejected) { 4 } else { 1 },
+        if matches!(case, Case::Rejected(_)) {
+            4
+        } else {
+            1
+        },
     )
     .unwrap();
     policy.activate();
@@ -135,7 +139,7 @@ async fn original_backend_failure(case: Case) {
     let ObservationEvent::Failed(failure) = row.event else {
         panic!("opening failure cannot manufacture an entity or EOF");
     };
-    let expected = if matches!(case, Case::Rejected) {
+    let expected = if matches!(case, Case::Rejected(_)) {
         ObservationFailureKind::RpcRejected
     } else {
         ObservationFailureKind::RecoverableTransport {
@@ -153,7 +157,7 @@ async fn original_backend_failure(case: Case) {
         match case {
             Case::ClosedEndpoint => SubscriptionStatus::ConnectionLossExhausted,
             Case::RemoteUnavailable => SubscriptionStatus::BudgetExhausted,
-            Case::Rejected => SubscriptionStatus::Fatal(failure),
+            Case::Rejected(_) => SubscriptionStatus::Fatal(failure),
         }
     );
     let projected = original.failure.project(failure.cause.original).unwrap();
@@ -166,11 +170,11 @@ async fn original_backend_failure(case: Case) {
         Case::ClosedEndpoint => {
             assert!(cause.downcast_ref::<ChannelAcquisitionError>().is_some());
         }
-        Case::RemoteUnavailable | Case::Rejected => {
+        Case::RemoteUnavailable | Case::Rejected(_) => {
             assert_eq!(
                 cause.downcast_ref::<tonic::Status>().unwrap().code(),
-                if matches!(case, Case::Rejected) {
-                    tonic::Code::InvalidArgument
+                if let Case::Rejected(code) = case {
+                    code
                 } else {
                     tonic::Code::Unavailable
                 }
@@ -249,5 +253,11 @@ async fn covered_plain_remote_unavailable_is_not_original_connection_loss() {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rejected_subscription_is_not_resubscribed() {
-    original_backend_failure(Case::Rejected).await;
+    for code in [
+        tonic::Code::InvalidArgument,
+        tonic::Code::ResourceExhausted,
+        tonic::Code::OutOfRange,
+    ] {
+        original_backend_failure(Case::Rejected(code)).await;
+    }
 }

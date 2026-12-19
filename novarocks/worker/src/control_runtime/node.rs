@@ -282,6 +282,24 @@ pub(crate) struct WorkerNodeHost {
     rows: Mutex<NodeExecutionRows>,
 }
 impl WorkerNodeHost {
+    pub(super) fn handoff_blocked(&self, source: super::request_ready::handoff::Source) -> bool {
+        use super::request_ready::handoff::Source;
+        if !self.requests.blocked(source) || self.serving.is_draining() {
+            return false;
+        }
+        match source {
+            Source::HeaderRead => self.establish.readers_open(),
+            Source::HeaderCleanup | Source::ProcessRejection => self.establish.cleanup_open(),
+            Source::Create | Source::Update | Source::RejectedUpdate => {
+                self.tasks.intake_open()
+                    && self
+                        .tasks
+                        .lifecycle
+                        .as_ref()
+                        .is_some_and(|pool| pool.accepting())
+            }
+        }
+    }
     #[cfg(test)]
     pub(crate) fn set_status_handoff_hold_for_test(
         &self,
@@ -1315,7 +1333,7 @@ impl WorkerNodeHost {
         mut root: ProcessControlOwner,
         node_executions: NodeExecutionExecutorHandles,
         mut tasks: TaskIoPorts,
-        establish: EstablishExecutorHandles,
+        mut establish: EstablishExecutorHandles,
         factory: Arc<dyn NodeExecutionHostFactory>,
         config: NodeExecutionHostConfig,
         actor_ids: NodeActorIds,
@@ -1397,6 +1415,7 @@ impl WorkerNodeHost {
         }
         // The original NodeExecution cleanup workers share the validated
         // capacity signal, independently of the Task disposal pool.
+        establish.bind_control(node_executions.clone());
         tasks.control = Some(node_executions.clone());
         let runtime = root.runtime().clone();
         tasks
@@ -1464,6 +1483,34 @@ impl WorkerNodeHost {
             .lock()
             .confirm_ingress_closed()
             .map_err(|original| NodeHostRefusal::new("Root physical ingress closure", original))
+    }
+    /// Arm the real observer before the Core can publish, without a scheduler race.
+    #[cfg(test)]
+    pub(crate) fn pending_abort_for_test(
+        &self,
+        node_execution: NodeExecutionRef,
+        operation: TaskOperationId,
+        deadline: MonotonicInstant,
+        context: &mut std::task::Context<'_>,
+    ) -> ControlRequestHandle {
+        use std::future::Future;
+        let (input, mut handle) = self
+            .control
+            .lock()
+            .admit_request(self.next_source(), operation, deadline)
+            .unwrap_or_else(|_| panic!("failed to admit Abort"));
+        assert!(std::pin::Pin::new(&mut handle).poll(context).is_pending());
+        self.control
+            .lock()
+            .submit_request(
+                input,
+                ControlInput::Abort {
+                    node_execution,
+                    cause: novarocks_execution_types::AbortCause::QueryFailed,
+                },
+            )
+            .unwrap_or_else(|_| panic!("failed to submit Abort"));
+        handle
     }
     /// An already admitted neutral request moves directly to the same Root.
     pub(crate) fn submit_control(

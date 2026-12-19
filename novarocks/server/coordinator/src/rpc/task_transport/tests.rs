@@ -261,6 +261,7 @@ enum ApplyAnswer {
     /// One receipt per request item, each with its own body.
     WithAck(Vec<(OperationOutcome, Option<proto::task_operation_verdict::Ack>)>),
     IdentityMismatchAfter(Arc<tokio::sync::Notify>),
+    DamagedDuplicate,
     Reject(tonic::Code),
     RejectWithMessage(tonic::Code, &'static str),
 }
@@ -536,6 +537,8 @@ struct HeartbeatFixture {
 
 #[derive(Default)]
 struct PeerState {
+    filter_error: Option<Status>,
+    filter_reads: usize,
     original_root_socket: Option<std::net::SocketAddr>,
     single_root: Option<SingleRootLifecycle>,
     node_execution_only: Option<node_execution_recipe::NodeExecutionOnly>,
@@ -655,6 +658,30 @@ impl TaskWirePeer {
                 false,
                 true,
             ),
+            ApplyAnswer::DamagedDuplicate => {
+                let first = &request.operations[0];
+                let id = first.envelope.as_ref().unwrap().operation_id.clone();
+                return Ok(Response::new(proto::ApplyTaskOperationsResponse {
+                    header_receipt: None,
+                    receipts: vec![
+                        proto::TaskOperationReceipt {
+                            operation_id: id.clone(),
+                            result: Some(proto::task_operation_receipt::Result::Verdict(
+                                proto::TaskOperationVerdict {
+                                    outcome: encode_operation_outcome(
+                                        OperationOutcome::IdentityMismatch,
+                                    ),
+                                    ..Default::default()
+                                },
+                            )),
+                        },
+                        proto::TaskOperationReceipt {
+                            operation_id: id,
+                            result: None,
+                        },
+                    ],
+                }));
+            }
             ApplyAnswer::WithAck(items) => (items, false, false),
             ApplyAnswer::IdentityMismatchAfter(release) => {
                 release.notified().await;
@@ -1305,7 +1332,12 @@ impl WorkerService for TaskWirePeer {
         &self,
         _request: Request<proto::FetchTaskDynamicFiltersRequest>,
     ) -> Result<Response<proto::FetchTaskDynamicFiltersResponse>, Status> {
-        Err(Self::rejected("FetchTaskDynamicFilters"))
+        let mut state = self.state.lock().unwrap();
+        state.filter_reads += 1;
+        Err(state
+            .filter_error
+            .take()
+            .unwrap_or_else(|| Self::rejected("FetchTaskDynamicFilters")))
     }
 
     async fn get_final_node_execution_info(
@@ -2176,6 +2208,12 @@ impl Loopback {
         self.peer.send_held_event(event).await;
     }
 
+    pub(crate) fn reject_filter_read(&self, status: Status) {
+        self.peer.state.lock().unwrap().filter_error = Some(status);
+    }
+    pub(crate) fn filter_read_count(&self) -> usize {
+        self.peer.state.lock().unwrap().filter_reads
+    }
     pub(crate) fn applied_requests(&self) -> Vec<proto::ApplyTaskOperationsRequest> {
         self.peer.applied()
     }
@@ -3290,7 +3328,7 @@ async fn real_goaway_conformance_case(reason: h2::Reason) -> anyhow::Result<()> 
                 Some(if reason == h2::Reason::NO_ERROR {
                     OperationDispatchResult::TransportUnknown
                 } else {
-                    OperationDispatchResult::NonWorkerRejected
+                    OperationDispatchResult::UnclassifiedRejection
                 }),
                 "classify the real typed transport source, never its message"
             );
@@ -3374,7 +3412,7 @@ async fn real_network_remote_internal_same_literal_has_no_h2_source_and_is_rejec
         source.is_none(),
         "remote wire status has no local typed H2 cause"
     );
-    assert_eq!(classified, OperationDispatchResult::NonWorkerRejected);
+    assert_eq!(classified, OperationDispatchResult::UnclassifiedRejection);
     Ok(())
 }
 
@@ -3424,7 +3462,7 @@ async fn a_typed_rejection_is_not_retried() {
 
     assert_eq!(
         acks[0].dispatch_result(),
-        OperationDispatchResult::NonWorkerRejected
+        OperationDispatchResult::UnclassifiedRejection
     );
     assert_eq!(acks[0].worker_outcome(), None);
     message_limits::close(fixture).await;
@@ -3528,14 +3566,26 @@ fn the_transport_status_classification_is_exact() {
     ] {
         let result = classify_apply_status(&Status::new(code, "settled"));
         assert!(
-            matches!(result, OperationDispatchResult::NonWorkerRejected),
+            matches!(result, OperationDispatchResult::UnclassifiedRejection),
             "{code:?} must not be resent"
         );
     }
     assert_eq!(
         classify_apply_status(&Status::out_of_range("actual frame exceeds response limit")),
-        OperationDispatchResult::ApplyReplyContractViolation,
+        OperationDispatchResult::UnclassifiedRejection,
     );
+    use novarocks_coordination_types::IngressRejection as Reason;
+    use novarocks_rpc_transport::ingress::IngressRejection as Mark;
+    for (mark, reason) in [
+        (Mark::DataJobsFull, Reason::DataJobsFull),
+        (Mark::HandoffBlocked, Reason::HandoffBlocked),
+        (Mark::RequestPreflight, Reason::RequestPreflight),
+    ] {
+        assert_eq!(
+            classify_apply_status(&mark.status("detail")),
+            OperationDispatchResult::IngressRejected(reason)
+        );
+    }
     assert!(matches!(
         ChannelAcquisitionError::fatal("bad material").apply_rejection(),
         Some(OperationDispatchResult::NonWorkerRejected)
@@ -4118,6 +4168,33 @@ fn duplicate_apply_receipts_do_not_resolve_the_ambiguous_operation() {
             },
         )
     };
+    let c = SentOperation::from(&cancel_intent(3, backend));
+    let mut missing = receipt(b, OperationOutcome::Accepted);
+    missing.result = None;
+    let facts = project_apply_response(
+        &[a, b, c],
+        &proto::ApplyTaskOperationsResponse {
+            header_receipt: None,
+            receipts: vec![
+                receipt(a, OperationOutcome::Accepted),
+                missing,
+                receipt(c, OperationOutcome::TerminalRejected),
+            ],
+        },
+    );
+    assert!(facts.iter().all(|p| p.reply_contract_violation));
+    assert_eq!(
+        facts[0].acknowledgement.worker_outcome(),
+        Some(OperationOutcome::Accepted)
+    );
+    assert_eq!(
+        facts[1].acknowledgement.dispatch_result(),
+        OperationDispatchResult::ApplyReplyContractViolation
+    );
+    assert_eq!(
+        facts[2].acknowledgement.worker_outcome(),
+        Some(OperationOutcome::TerminalRejected)
+    );
     let projected = project_apply_response(
         &[a, b],
         &proto::ApplyTaskOperationsResponse {
@@ -4165,9 +4242,129 @@ async fn apply_refuses_an_unmatched_original_receipt_count_before_local_submissi
             .await;
         assert!(matches!(
             result,
-            Err(OperationDispatchResult::ApplyReplyContractViolation)
+            Err(OperationDispatchResult::NonWorkerRejected)
         ));
         assert!(fixture.loopback.applied_requests().is_empty());
+    }
+    message_limits::close(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_with_no_result_does_not_retire_the_replying_connection() {
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let fixture = wire_fixture(Loopback::start().await, backend);
+    {
+        let _active = fixture.runtime.apply_send_port().enter().unwrap();
+        let method = RpcMethod::ApplyTaskControlOperations;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let intents = [cancel_intent(1, backend), cancel_intent(2, backend)];
+        let sent = intents.iter().map(SentOperation::from).collect::<Vec<_>>();
+        let batch = encode_apply_batch(&intents, fixture.runtime.transport_budget()).unwrap();
+        let (_, original) = fixture
+            .client
+            .grpc_with_channel_identity_for_test(method)
+            .await
+            .unwrap();
+        fixture
+            .loopback
+            .peer
+            .expect_apply(ApplyAnswer::DamagedDuplicate);
+        let call = fixture.client.ready_apply(method, deadline).await.unwrap();
+        let mut submissions = 0;
+        let reply = call
+            .submit(batch.request, sent.len(), deadline, || submissions += 1)
+            .await
+            .unwrap();
+        let facts = reply.project(&sent);
+        assert_eq!(submissions, 1);
+        assert_eq!(facts.len(), 2);
+        assert!(
+            facts
+                .iter()
+                .all(|f| f.reply_contract_violation && f.result.is_err())
+        );
+        assert!(!original.is_retired());
+        assert!(
+            fixture
+                .runtime
+                .cached_channel_for_test(original.slot())
+                .unwrap()
+                .same_generation_for_test(&original)
+        );
+    }
+    message_limits::close(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn apply_submission_distinguishes_stale_ready_expiry_and_lost_response() {
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let fixture = wire_fixture(Loopback::start().await, backend);
+    {
+        let _active = fixture.runtime.apply_send_port().enter().unwrap();
+        let method = RpcMethod::ApplyTaskControlOperations;
+        let end = tokio::time::Instant::now() + Duration::from_secs(5);
+        let request = || {
+            encode_apply_batch(
+                &[cancel_intent(1, backend)],
+                fixture.runtime.transport_budget(),
+            )
+            .unwrap()
+            .request
+        };
+        let (_, first) = fixture
+            .client
+            .grpc_with_channel_identity_for_test(method)
+            .await
+            .unwrap();
+        let ready = fixture.client.ready_apply(method, end).await.unwrap();
+        let error = ready
+            .submit(request(), 1, tokio::time::Instant::now(), || {
+                panic!("expired call submitted")
+            })
+            .await;
+        assert!(matches!(
+            error,
+            Err(OperationDispatchResult::NonWorkerRejected)
+        ));
+        assert!(!first.is_retired());
+        let ready = fixture.client.ready_apply(method, end).await.unwrap();
+        assert!(fixture.client.invalidate_channel_if_current(method, &first));
+        let (_, replacement) = fixture
+            .client
+            .grpc_with_channel_identity_for_test(method)
+            .await
+            .unwrap();
+        let error = ready
+            .submit(request(), 1, end, || panic!("retired call submitted"))
+            .await;
+        assert!(matches!(
+            error,
+            Err(OperationDispatchResult::NonWorkerRejected)
+        ));
+        assert!(fixture.loopback.applied_requests().is_empty());
+        assert!(!replacement.is_retired());
+
+        let ready = fixture.client.ready_apply(method, end).await.unwrap();
+        let release = Arc::new(tokio::sync::Notify::new());
+        fixture
+            .loopback
+            .reject_identity_mismatch_after(release.clone());
+        let mut submitted = 0;
+        let result = ready
+            .submit(
+                request(),
+                1,
+                tokio::time::Instant::now() + Duration::from_millis(250),
+                || submitted += 1,
+            )
+            .await;
+        release.notify_one();
+        assert_eq!(submitted, 1);
+        assert!(matches!(
+            result,
+            Err(OperationDispatchResult::TransportUnknown)
+        ));
+        assert!(replacement.is_retired());
     }
     message_limits::close(fixture).await;
 }

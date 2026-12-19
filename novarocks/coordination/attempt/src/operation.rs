@@ -35,12 +35,13 @@ pub fn coordinator_action(result: OperationDispatchResult) -> CoordinatorAction 
         OperationDispatchResult::WorkerReceipt(receipt) => receipt,
         // This tagged rejection precedes Worker admission. The original
         // operation retains its deadline and backs off without a new identity.
-        OperationDispatchResult::IngressRejected(IngressRejection::WaitingCapacity)
-        | OperationDispatchResult::TransportUnknown => return CoordinatorAction::RetryExactRequest,
-        OperationDispatchResult::IngressRejected(
-            IngressRejection::BodyLimit | IngressRejection::UnclassifiedCapacity,
-        ) => return CoordinatorAction::FailAttempt,
-        OperationDispatchResult::NonWorkerRejected
+        OperationDispatchResult::IngressRejected(reason) if reason.is_busy() => {
+            return CoordinatorAction::RetryExactRequest;
+        }
+        OperationDispatchResult::TransportUnknown => return CoordinatorAction::RetryExactRequest,
+        OperationDispatchResult::IngressRejected(_)
+        | OperationDispatchResult::NonWorkerRejected
+        | OperationDispatchResult::UnclassifiedRejection
         | OperationDispatchResult::ApplyReplyContractViolation => {
             return CoordinatorAction::FailAttempt;
         }
@@ -120,7 +121,7 @@ mod tests {
             );
         }
         assert_eq!(
-            coordinator_action(OperationDispatchResult::NonWorkerRejected),
+            coordinator_action(OperationDispatchResult::UnclassifiedRejection),
             CoordinatorAction::FailAttempt
         );
         assert_eq!(

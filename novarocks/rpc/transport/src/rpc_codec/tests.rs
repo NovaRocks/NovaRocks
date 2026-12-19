@@ -134,12 +134,12 @@ fn decoder_dispatches_resource_checks_by_message_type() {
     .encode_to_vec();
     // Empty messages lack even the mandatory UUID bytes. A numerically
     // identical batch with real envelopes is valid on the same path.
+    let status = check_resource_shape::<proto::ApplyTaskOperationsRequest>(&raw, None).unwrap_err();
     assert_eq!(
-        check_resource_shape::<proto::ApplyTaskOperationsRequest>(&raw)
-            .unwrap_err()
-            .code(),
-        tonic::Code::ResourceExhausted
+        crate::ingress::IngressRejection::from_status(&status),
+        Some(crate::ingress::IngressRejection::RequestPreflight),
     );
+    assert!(!is_operation_reply_preflight_failure(&status));
     let envelope = proto::TaskOperationEnvelope {
         operation_id: Some(proto::TaskOperationId { value: vec![1; 16] }),
         max_wait_millis: 1000,
@@ -156,15 +156,17 @@ fn decoder_dispatches_resource_checks_by_message_type() {
         ],
     }
     .encode_to_vec();
-    assert!(check_resource_shape::<proto::ApplyTaskOperationsRequest>(&valid).is_ok());
-    assert!(check_resource_shape::<proto::HeartbeatRequest>(&raw).is_ok());
+    assert!(check_resource_shape::<proto::ApplyTaskOperationsRequest>(&valid, None).is_ok());
+    assert!(check_resource_shape::<proto::HeartbeatRequest>(&raw, None).is_ok());
 
     let control = proto::ApplyTaskControlOperationsRequest {
         response_max_bytes: 0,
         operations: vec![proto::TaskControlOperation::default(); 33],
     }
     .encode_to_vec();
-    assert!(check_resource_shape::<proto::ApplyTaskControlOperationsRequest>(&control).is_err());
+    assert!(
+        check_resource_shape::<proto::ApplyTaskControlOperationsRequest>(&control, None).is_err()
+    );
     let valid = proto::ApplyTaskControlOperationsRequest {
         response_max_bytes: 1 << 20,
         operations: vec![
@@ -176,10 +178,12 @@ fn decoder_dispatches_resource_checks_by_message_type() {
         ],
     }
     .encode_to_vec();
-    assert!(check_resource_shape::<proto::ApplyTaskControlOperationsRequest>(&valid).is_ok());
+    assert!(check_resource_shape::<proto::ApplyTaskControlOperationsRequest>(&valid, None).is_ok());
     // The resource scanner leaves malformed wire syntax to the real decoder.
     let malformed = [10u8, 255];
-    assert!(check_resource_shape::<proto::ApplyTaskControlOperationsRequest>(&malformed).is_ok());
+    assert!(
+        check_resource_shape::<proto::ApplyTaskControlOperationsRequest>(&malformed, None).is_ok()
+    );
     assert!(proto::ApplyTaskControlOperationsRequest::decode(malformed.as_slice()).is_err());
 }
 

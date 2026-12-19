@@ -673,10 +673,21 @@ impl Service<hyper::http::Request<BoxBody>> for RpcLaneChannel {
     }
 
     fn call(&mut self, request: hyper::http::Request<BoxBody>) -> Self::Future {
+        self.submit_worker(request, || {})
+    }
+}
+
+impl RpcLaneChannel {
+    /// Report a Worker send only after the ready lane hands it to the channel.
+    pub fn submit_worker(
+        &mut self,
+        request: hyper::http::Request<BoxBody>,
+        submitted: impl FnOnce(),
+    ) -> <Self as Service<hyper::http::Request<BoxBody>>>::Future {
         let Some(reserved) = self.reserved.take() else {
             return Box::pin(async { Err("RPC lane request was not ready".into()) });
         };
-        self.submit(request, Some(reserved), |_| Ok(()), || {})
+        self.submit(request, Some(reserved), |_| Ok(()), submitted)
     }
 }
 

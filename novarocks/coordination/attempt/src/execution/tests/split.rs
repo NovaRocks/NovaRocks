@@ -345,6 +345,53 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
             execution.take_split_notice(),
             Some(EffectBody::PumpOperationReleased { .. })
         ));
+        if !terminal_first {
+            use crate::input::LocalDispatchResult as D;
+            use crate::operation::IngressRejection;
+            let busy = D::IngressRejected(IngressRejection::HandoffBlocked);
+            for result in [busy, D::TransportUnknown, busy, busy] {
+                let failure = OperationAcknowledgement {
+                    operation_id: operation,
+                    kind: OperationKind::UpdateTask,
+                    result: OperationReplyResult::Local {
+                        result,
+                        failure: None,
+                        protocol_failure: None,
+                        detail: None,
+                    },
+                };
+                execution
+                    .acknowledge_task_reply(task.stage_id(), task.task_id(), &failure, false)
+                    .unwrap();
+                if result == D::TransportUnknown {
+                    assert!(matches!(
+                        execution.take_split_notice(),
+                        Some(EffectBody::PumpOperationSettled {
+                            settlement: SplitDeliverySettlement::Unknown(_),
+                            ..
+                        })
+                    ));
+                }
+                assert!(execution.take_split_notice().is_none());
+                let replay = execution.next_intents(task).unwrap();
+                assert_eq!(replay.len(), 1);
+                assert_eq!(replay[0].operation_id(), operation);
+                let OperationIntent::UpdateTask {
+                    domains: original, ..
+                } = &intents[0]
+                else {
+                    unreachable!()
+                };
+                let OperationIntent::UpdateTask {
+                    domains: retried, ..
+                } = &replay[0]
+                else {
+                    unreachable!()
+                };
+                assert!(std::sync::Arc::ptr_eq(original, retried));
+                assert!(execution.next_intents(task).unwrap().is_empty());
+            }
+        }
         if terminal_first {
             publish(&mut execution, true);
             assert!(matches!(

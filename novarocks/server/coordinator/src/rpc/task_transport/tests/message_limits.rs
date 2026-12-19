@@ -311,8 +311,9 @@ async fn wire_limit_is_checked_before_sending() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn apply_reply_larger_than_the_advertised_limit_reports_an_invariant_failure() {
+async fn oversized_apply_without_a_phase_marker_preserves_uncertainty_and_stops_replay() {
     use novarocks_attempt::input::{LocalDispatchResult, OperationReplyResult};
+    use novarocks_attempt::operation::{CoordinatorAction, coordinator_action};
     use novarocks_coordination_types::AttemptActionId;
 
     let backend = novarocks_cluster_types::testkit::worker_process_id();
@@ -339,27 +340,32 @@ async fn apply_reply_larger_than_the_advertised_limit_reports_an_invariant_failu
             OperationOutcome::Accepted,
             Some(proto::task_operation_verdict::Ack::CreateTask(receipt)),
         )]));
-    let acknowledgements = submit_batch(&fixture, released_batch(backend, vec![original])).await;
-    let ack = &acknowledgements[0];
+    let acknowledgements = projected(&fixture, released_batch(backend, vec![original])).await;
+    assert_eq!(acknowledgements.len(), 1);
+    let ack = &acknowledgements[0].acknowledgement;
+    assert_eq!(
+        coordinator_action(ack.dispatch_result()),
+        CoordinatorAction::FailAttempt
+    );
     assert_eq!(ack.operation_id(), operation_id);
     assert_eq!(
         ack.dispatch_result(),
-        OperationDispatchResult::ApplyReplyContractViolation
+        OperationDispatchResult::UnclassifiedRejection
     );
     assert_eq!(ack.worker_outcome(), None);
     let observation = ack
         .attempt_observation(
             operation_id,
             AttemptActionId::new(NonZeroU64::MIN),
-            true,
+            acknowledgements[0].reply_contract_violation,
             None,
         )
         .unwrap();
-    assert!(observation.reply_contract_violation);
+    assert!(!observation.reply_contract_violation);
     assert!(matches!(
         observation.reply.result,
         OperationReplyResult::Local {
-            result: LocalDispatchResult::ApplyReplyContractViolation,
+            result: LocalDispatchResult::UnclassifiedRejection,
             ..
         }
     ));

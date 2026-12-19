@@ -19,6 +19,8 @@
 //! neither request bodies nor work, reply or resource-exit authority.
 
 mod capacity;
+pub(super) mod handoff;
+pub(super) use capacity::PendingJob;
 
 use super::{actors::WorkerActor, control_request::ControlRequestError};
 use novarocks_control_runtime::{
@@ -58,6 +60,8 @@ struct ReadyShared {
     changed: Notify,
     runtime: ActorRuntime<WorkerActor>,
     source_capacity_revision: AtomicU64,
+    control_capacity: std::sync::OnceLock<super::task_capacity::TaskCapacitySignal>,
+    pressure: handoff::Pressure,
     source_capacity_owner: Mutex<Option<ActorRegistration>>,
 }
 /// The same ready index covers both address domains. Registration grants no
@@ -83,6 +87,8 @@ impl ControlRequestReady {
                 changed: Notify::default(),
                 runtime,
                 source_capacity_revision: AtomicU64::new(0),
+                control_capacity: Default::default(),
+                pressure: Default::default(),
                 source_capacity_owner: Mutex::new(None),
             }),
         }

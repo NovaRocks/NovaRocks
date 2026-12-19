@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Inspect private publication cursors, concurrent pending facts and subscription generations.
+
 use super::*;
 use crate::rpc_ingress::RpcIngressOwnership;
 use novarocks_cluster_types::UniqueId;
@@ -30,6 +32,7 @@ use novarocks_execution_types::ordered_retained_stream::exchange::{
 };
 use novarocks_execution_types::{ExchangeSource, FragmentNodeId};
 use tokio_stream::StreamExt;
+const CONTROL_REPLY: usize = crate::TransportMessageLimits::DEFAULT.control_response_max_bytes;
 
 #[derive(Default)]
 struct TestPort {
@@ -397,7 +400,9 @@ fn feed_publication_uses_the_service_origin_inside_task_memory() {
     let base = base_stream();
     let port = Arc::new(TestPort::default());
     let publisher = ExchangeGrantPublisher::install(port.clone(), Some(&owner)).unwrap();
-    let mut stream = publisher.subscribe(subscription(base, 1)).unwrap();
+    let mut stream = publisher
+        .subscribe(subscription(base, 1), CONTROL_REPLY)
+        .unwrap();
     let wake = Arc::new(FeedWake::default());
     let waker = Waker::from(wake.clone());
     let mut cx = Context::from_waker(&waker);
@@ -436,7 +441,9 @@ async fn snapshot_pages_complete_before_retirement_and_coalesced_live_deltas() {
             .insert(sibling(base, node), facts(0, 1));
     }
     let publisher = ExchangeGrantPublisher::install(port.clone(), None).unwrap();
-    let mut stream = publisher.subscribe(subscription(base, 1)).unwrap();
+    let mut stream = publisher
+        .subscribe(subscription(base, 1), CONTROL_REPLY)
+        .unwrap();
     let first = stream.next().await.unwrap().unwrap();
     assert!(first.snapshot && !first.snapshot_complete);
     assert_eq!(first.states.len(), PAGE);
@@ -462,16 +469,137 @@ async fn snapshot_pages_complete_before_retirement_and_coalesced_live_deltas() {
     assert_eq!(decoded.states[0].facts, terminal);
 }
 
+fn snapshot_size(
+    request: codec::DecodedExchangeGrantSubscription,
+    states: Vec<codec::DecodedExchangeStreamState>,
+) -> usize {
+    codec::encode_grant_batch(
+        &codec::DecodedExchangeGrantBatch {
+            generation: request.generation,
+            snapshot: true,
+            snapshot_complete: states.is_empty(),
+            states,
+        },
+        request.pair,
+        FieldPath::root("test"),
+    )
+    .unwrap()
+    .encoded_len()
+}
+
+#[tokio::test]
+async fn control_limit_splits_snapshots_and_deltas_without_losing_a_concurrent_update() {
+    let base = base_stream();
+    let streams = [sibling(base, 1), sibling(base, 2), sibling(base, 3)];
+    let request = subscription(base, 1);
+    let port = Arc::new(TestPort::default());
+    let states = streams.map(|stream| {
+        port.publish(stream, facts(1, 3));
+        codec::DecodedExchangeStreamState {
+            stream,
+            facts: facts(1, 3),
+        }
+    });
+    let limit = snapshot_size(request, vec![states[0]]);
+    assert!(snapshot_size(request, states.to_vec()) > limit);
+    let publisher = ExchangeGrantPublisher::install(port.clone(), None).unwrap();
+    let mut stream = publisher.subscribe(request, limit).unwrap();
+    for expected in states {
+        let batch = stream.next().await.unwrap().unwrap();
+        assert_eq!(batch.encoded_len(), limit);
+        let decoded = codec::decode_grant_batch(&batch, request, FieldPath::root("test")).unwrap();
+        assert!(decoded.snapshot && !decoded.snapshot_complete);
+        assert_eq!(decoded.states, vec![expected]);
+    }
+    assert!(stream.next().await.unwrap().unwrap().snapshot_complete);
+    for key in streams {
+        port.publish(key, facts(2, 4));
+    }
+    let selected = stream.delta_page();
+    port.publish(streams[0], facts(3, 5));
+    let first = stream.publish(false, &selected).unwrap();
+    assert!(first.encoded_len() <= limit);
+    let decoded = codec::decode_grant_batch(&first, request, FieldPath::root("test")).unwrap();
+    assert_eq!(decoded.states, vec![selected[0]]);
+    for index in [1, 2, 0] {
+        let batch = stream.next().await.unwrap().unwrap();
+        assert!(!batch.snapshot && batch.encoded_len() <= limit);
+        let decoded = codec::decode_grant_batch(&batch, request, FieldPath::root("test")).unwrap();
+        assert_eq!(decoded.states.len(), 1);
+        assert_eq!(decoded.states[0].stream, streams[index]);
+        assert_eq!(
+            decoded.states[0].facts,
+            if index == 0 { facts(3, 5) } else { facts(2, 4) }
+        );
+    }
+    assert!(stream.delta_page().is_empty());
+    let request = subscription(base, 2);
+    let mut next = publisher.subscribe(request, limit).unwrap();
+    assert_eq!(
+        stream.next().await.unwrap().unwrap_err().code(),
+        Code::Cancelled
+    );
+    for key in streams {
+        let batch = next.next().await.unwrap().unwrap();
+        let decoded = codec::decode_grant_batch(&batch, request, FieldPath::root("test")).unwrap();
+        assert_eq!(decoded.states[0].stream, key);
+        assert_eq!(decoded.states[0].facts, port.states.lock().unwrap()[&key]);
+    }
+    assert!(next.next().await.unwrap().unwrap().snapshot_complete);
+}
+
+#[tokio::test]
+async fn impossible_grant_frames_end_once_without_cursor_or_reconnect() {
+    let base = base_stream();
+    for empty in [false, true] {
+        let request = subscription(base, 1);
+        let port = Arc::new(TestPort::default());
+        let mut states = Vec::new();
+        if !empty {
+            port.publish(base, facts(1, 3));
+            states.push(codec::DecodedExchangeStreamState {
+                stream: base,
+                facts: facts(1, 3),
+            });
+        }
+        let size = snapshot_size(request, states);
+        let publisher = ExchangeGrantPublisher::install(port, None).unwrap();
+        let mut stream = publisher.subscribe(request, size - 1).unwrap();
+        let err = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(err.code(), Code::OutOfRange);
+        assert!(status_failure(&err).is_some());
+        assert!(!stream.snapshot_done && stream.after.is_none());
+        assert!(stream.next().await.is_none());
+    }
+    for code in [
+        Code::OutOfRange,
+        Code::ResourceExhausted,
+        Code::InvalidArgument,
+        Code::PermissionDenied,
+    ] {
+        assert!(status_failure(&Status::new(code, "same")).is_some());
+    }
+    assert!(status_failure(&Status::unavailable("same")).is_none());
+}
+
 #[tokio::test]
 async fn higher_generation_stops_old_stream_and_delayed_lower_cannot_replace_it() {
     let base = base_stream();
     let port = Arc::new(TestPort::default());
     port.states.lock().unwrap().insert(base, facts(0, 1));
     let publisher = ExchangeGrantPublisher::install(port.clone(), None).unwrap();
-    let mut old = publisher.subscribe(subscription(base, 4)).unwrap();
-    let mut current = publisher.subscribe(subscription(base, 6)).unwrap();
+    let mut old = publisher
+        .subscribe(subscription(base, 4), CONTROL_REPLY)
+        .unwrap();
+    let mut current = publisher
+        .subscribe(subscription(base, 6), CONTROL_REPLY)
+        .unwrap();
     for generation in [4, 5, 6] {
-        assert!(publisher.subscribe(subscription(base, generation)).is_err());
+        assert!(
+            publisher
+                .subscribe(subscription(base, generation), CONTROL_REPLY)
+                .is_err()
+        );
     }
     assert_eq!(
         old.next().await.unwrap().unwrap_err().code(),
@@ -481,8 +609,16 @@ async fn higher_generation_stops_old_stream_and_delayed_lower_cannot_replace_it(
     port.publish(base, facts(1, 2));
     assert_eq!(current.next().await.unwrap().unwrap().generation, 6);
     drop(current);
-    assert!(publisher.subscribe(subscription(base, 5)).is_err());
-    assert!(publisher.subscribe(subscription(base, 7)).is_ok());
+    assert!(
+        publisher
+            .subscribe(subscription(base, 5), CONTROL_REPLY)
+            .is_err()
+    );
+    assert!(
+        publisher
+            .subscribe(subscription(base, 7), CONTROL_REPLY)
+            .is_ok()
+    );
 }
 
 #[tokio::test]
@@ -490,7 +626,9 @@ async fn pending_facts_survive_a_slow_subscriber_and_retirement_without_rebuild(
     let base = base_stream();
     let port = Arc::new(TestPort::default());
     let publisher = ExchangeGrantPublisher::install(port.clone(), None).unwrap();
-    let mut stream = publisher.subscribe(subscription(base, 1)).unwrap();
+    let mut stream = publisher
+        .subscribe(subscription(base, 1), CONTROL_REPLY)
+        .unwrap();
     // Cross the former 8192-entry quota with one coalesced fact per stream.
     let stream_count = 8193;
     for node in 0..stream_count {
@@ -528,7 +666,9 @@ async fn delta_pages_rotate_past_continuously_refreshed_lower_streams() {
     let base = base_stream();
     let port = Arc::new(TestPort::default());
     let publisher = ExchangeGrantPublisher::install(port.clone(), None).unwrap();
-    let mut stream = publisher.subscribe(subscription(base, 1)).unwrap();
+    let mut stream = publisher
+        .subscribe(subscription(base, 1), CONTROL_REPLY)
+        .unwrap();
     let retired = sibling(base, PAGE);
     let terminal = consumed_facts(2, 64);
     port.retire(retired, terminal);
@@ -569,7 +709,7 @@ fn observation_peer_metadata_uses_lifecycles_without_a_second_peer_quota() {
         .map(|_| {
             let mut request = subscription(base, 1);
             request.pair.sender = novarocks_cluster_types::testkit::worker_process_id();
-            publisher.subscribe(request).unwrap()
+            publisher.subscribe(request, CONTROL_REPLY).unwrap()
         })
         .collect::<Vec<_>>();
     assert_eq!(publisher.peers.lock().unwrap().len(), feeds.len());
@@ -620,7 +760,9 @@ async fn contradictory_final_change_is_typed_refusal_not_reconnect() {
     let base = base_stream();
     let port = Arc::new(TestPort::default());
     let publisher = ExchangeGrantPublisher::install(port.clone(), None).unwrap();
-    let mut stream = publisher.subscribe(subscription(base, 1)).unwrap();
+    let mut stream = publisher
+        .subscribe(subscription(base, 1), CONTROL_REPLY)
+        .unwrap();
     port.observe(base, consumed_facts(2, 32));
     port.observe(base, consumed_facts(3, 64));
     let error = stream.next().await.unwrap().unwrap_err();
@@ -698,13 +840,13 @@ fn well_formed_dataloss_details_preserve_remote_failure_without_a_second_byte_li
         ))
         .is_none()
     );
-    assert!(
+    assert_eq!(
         status_failure(&Status::with_details(
             Code::DataLoss,
             "truncated",
             Bytes::from_static(b"invalid")
-        ))
-        .is_none()
+        )),
+        Some(subscription_contract_failure())
     );
     let mut details = novarocks_rpc_codec::status::encode_failure_fact(fact).encode_to_vec();
     // Unknown protobuf fields remain governed by the existing RPC metadata
@@ -866,11 +1008,27 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
         base.destination().worker_process_id(),
     );
     let request = codec::encode_grant_subscription(subscription(base, 1));
+    let deadline = crate::task_protocol::TaskIngressTiming::test_deadline();
     assert_eq!(
         plane
             .subscribe_unit_grants(
                 request.clone(),
-                novarocks_cluster_types::testkit::worker_process_id()
+                sender,
+                CONTROL_REPLY,
+                std::time::Instant::now()
+            )
+            .err()
+            .unwrap()
+            .code(),
+        Code::DeadlineExceeded
+    );
+    assert_eq!(
+        plane
+            .subscribe_unit_grants(
+                request.clone(),
+                novarocks_cluster_types::testkit::worker_process_id(),
+                CONTROL_REPLY,
+                deadline,
             )
             .err()
             .unwrap()
@@ -881,7 +1039,7 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
     zero.generation = 0;
     assert_eq!(
         plane
-            .subscribe_unit_grants(zero, sender)
+            .subscribe_unit_grants(zero, sender, CONTROL_REPLY, deadline)
             .err()
             .unwrap()
             .code(),
@@ -893,7 +1051,7 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
         base.destination().worker_process_id(),
     );
     let error = unavailable
-        .subscribe_unit_grants(request, sender)
+        .subscribe_unit_grants(request, sender, CONTROL_REPLY, deadline)
         .err()
         .unwrap();
     let expected = UnavailableExchangeReceiverPort
@@ -941,7 +1099,7 @@ fn caller_projection_requires_verified_backend_extension() {
     );
 }
 
-struct UnusedIngress;
+pub(crate) struct UnusedIngress;
 #[tonic::async_trait]
 impl crate::task_protocol::TaskExecutionIngress for UnusedIngress {
     #[cfg(novarocks_dev_controls)]
@@ -1155,18 +1313,22 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         // The owner counter survives removing the last watch. Each reopened
         // observation begins with an authoritative snapshot on the same peer.
         let clients = ExchangeGrantClients::new(runtime.clone(), Duration::from_secs(2));
-        let mut prior = 0;
+        // The manual subscription already used generation one on this sender.
+        // Reopening must continue the same process counter.
+        let mut prior = subscription.generation.get();
+        clients.generations.store(prior, Ordering::Release);
         for _ in 0..2 {
             let (notice_tx, notice_rx) = tokio::sync::oneshot::channel();
             let notice_tx = Mutex::new(Some(notice_tx));
             clients.watch(RuntimeEndpoint::from_socket_addr(server.bound_addr()), stream, Arc::new(move |notice| {
-                if let ExchangeGrantNotice::Facts(facts) = notice
-                    && let Some(sender) = notice_tx.lock().unwrap().take()
-                {
-                    let _ = sender.send((facts, tagged_allocation_origin()));
+                if let Some(sender) = notice_tx.lock().unwrap().take() {
+                    let _ = sender.send((notice, tagged_allocation_origin()));
                 }
             })).unwrap();
-            let (facts, source) = notice_rx.await.unwrap();
+            let (notice, source) = notice_rx.await.unwrap();
+            let ExchangeGrantNotice::Facts(facts) = notice else {
+                panic!("expected authoritative facts on reopen");
+            };
             assert!(facts.sender_stopped);
             assert_eq!(source, expected_origin, "the original shared peer task observes its own work");
             let generation = clients.generations.load(Ordering::Acquire);
@@ -1177,7 +1339,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         drop(clients);
         // A pre-dispatch cancellation proves no request was processed.
         let cancelled = CancellationToken::new(); cancelled.cancel();
-        assert!(matches!(client.deliver_exchange_unit_async(codec::encode_delivery_request(delivery(stream, first, Bytes::from_static(b"abc"))), Duration::from_secs(2), cancelled).await, Err(crate::rpc_client::ExchangeRpcFailure::NotProcessed(_))));
+        assert!(matches!(client.deliver_exchange_unit_async(codec::encode_delivery_request(delivery(stream, first, Bytes::from_static(b"abc"))), Duration::from_secs(2), cancelled).await, Err(crate::rpc_client::PeerRpcFailure::NotProcessed(_))));
         // The remote handler is definitely executing before the local deadline.
         // Its blocking owner survives the caller's Unknown notification.
         let hold = Arc::new(DeliveryHold::default());
@@ -1829,6 +1991,14 @@ pub(crate) fn start_real_unit_receiver_service(
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
+    let manifest =
+        Arc::new(novarocks_execution_types::CatalogManifest::try_from_handles([]).unwrap());
+    let backend = backend
+        .with_catalog_manifest(novarocks_execution_types::CatalogManifestCommitment::new(
+            novarocks_execution_types::CatalogManagementMode::Static,
+            manifest.root(),
+        ))
+        .unwrap();
     let service = crate::worker_rpc_service::WorkerRpcService::new(
         Arc::new(UnusedIngress),
         Arc::new(UnusedIngress),
@@ -1839,7 +2009,9 @@ pub(crate) fn start_real_unit_receiver_service(
             backend,
             Arc::new(novarocks_worker::WorkerDrainState::new()),
         ),
-    );
+    )
+    .with_catalog_manifest(manifest)
+    .unwrap();
     let config = crate::rpc_server::RpcIngressConfig {
         worker_threads: 2,
         max_blocking_threads,
@@ -1968,7 +2140,7 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
             first_client.deliver_exchange_unit_async(first_frame, Duration::from_millis(150), CancellationToken::new()).await
         });
         observation.custody.entered.notified().await;
-        assert!(matches!(first.await.unwrap(), Err(crate::rpc_client::ExchangeRpcFailure::Unknown(_))));
+        assert!(matches!(first.await.unwrap(), Err(crate::rpc_client::PeerRpcFailure::Unknown(_))));
         assert_eq!(observation.starts.load(Ordering::Acquire), 0);
         assert!(owner.accepted().is_none());
 

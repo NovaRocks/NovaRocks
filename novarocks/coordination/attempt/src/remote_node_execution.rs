@@ -107,8 +107,8 @@ impl RemoteNodeExecution {
             return Err(TaskExecutionError::UnknownOperation);
         }
         Ok(match r.dispatch_result() {
-            D::IngressRejected(_) => S::PreWorkerRejected,
-            D::NonWorkerRejected if r.local_workload_refusal().is_some() => S::DefinitelyUnsent,
+            D::IngressRejected(reason) if reason.proves_non_admission() => S::PreWorkerRejected,
+            D::NonWorkerRejected => S::DefinitelyUnsent,
             D::WorkerReceipt(receipt) => {
                 if receipt.outcome() == novarocks_execution_types::OperationOutcome::OwnerFailed {
                     self.uncertain = true;

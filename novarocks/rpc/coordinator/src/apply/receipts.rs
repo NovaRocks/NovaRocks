@@ -257,22 +257,36 @@ pub fn project_apply_response(
                 projected
                     .push(exact.unwrap_or_else(|| invalid(s, "unusable creation header receipt")));
             }
+            // Index the identity even when the result or its acknowledgement
+            // is unusable. Only decode a result for a unique expected ID.
             let mut by_id = std::collections::HashMap::new();
             for (index, r) in response.receipts.iter().enumerate() {
-                if let Ok(h) =
-                    codec::decode_receipt_header(r, path.clone().field("receipts").index(index))
+                if let Ok(id) =
+                    codec::decode_receipt_id(r, path.clone().field("receipts").index(index))
                 {
                     by_id
-                        .entry(h.operation_id())
+                        .entry(id)
                         .and_modify(|entry| *entry = None)
-                        .or_insert(Some((h, r)));
+                        .or_insert(Some((index, r)));
                 }
             }
             for s in items {
-                projected.push(match by_id.remove(&s.operation_id).flatten() {
-                    Some((h, r)) => project_acknowledgement(s, &h, r),
-                    None => invalid(s, "missing or ambiguous Apply receipt"),
-                });
+                let exact = by_id
+                    .remove(&s.operation_id)
+                    .flatten()
+                    .and_then(|(index, r)| {
+                        let h = codec::decode_receipt_header(
+                            r,
+                            path.clone().field("receipts").index(index),
+                        )
+                        .ok()?;
+                        Some(project_acknowledgement(s, &h, r))
+                    });
+                projected.push(
+                    exact.unwrap_or_else(|| {
+                        invalid(s, "missing, ambiguous or invalid Apply receipt")
+                    }),
+                );
             }
         }
     }
