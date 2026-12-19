@@ -1,5 +1,5 @@
 ---
-id: ADR-0354
+id: ADR-0355
 title: "Supervise role coordination separately from query execution"
 domain: [distributed-query-lifecycle, runtime-role, cluster-membership]
 status: active

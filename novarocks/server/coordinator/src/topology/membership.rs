@@ -21,7 +21,7 @@ pub(super) enum Event {
     },
 }
 
-// Design: ADR-0354 (docs/adr/ADR-0354-supervise-role-coordination-separately-from-query-execution.md)
+// Design: ADR-0355 (docs/adr/ADR-0355-supervise-role-coordination-separately-from-query-execution.md)
 pub(super) struct Membership<'a> {
     owner: &'a CoordinatorNodeManager,
     pub(super) state: TopologyState,

@@ -608,7 +608,7 @@ async fn acquire_dial(
     reservation.finish(result, None)
 }
 
-// Design: ADR-0354 (docs/adr/ADR-0354-supervise-role-coordination-separately-from-query-execution.md)
+// Design: ADR-0355 (docs/adr/ADR-0355-supervise-role-coordination-separately-from-query-execution.md)
 async fn control_dial(
     mut reservation: RpcDialReservation,
     key: RpcChannelKey,
