@@ -90,6 +90,24 @@ SELECT round(wilson_interval_lower(8, 10, 1.96), 3),
 
 第一条依次约为 0.5、0、0.5、0.5。第二条先传观测值 0，再传自由度 1，分别得到 0.5 和 0.3183。最后一条以 10 次中成功 8 次、给定 z 值 1.96 为例，计算 Wilson 比例区间的上下界，约为 0.490 和 0.943。输入成功次数和总次数，不要把 0.8 当作成功次数。
 
+## 负金额和异常数值
+
+以下第二、三句用来定位两种不同错误，请分开执行。
+
+```sql
+SELECT round(DECIMAL '-1.005',2),truncate(DECIMAL '-1.005',2),truncate(DECIMAL '-1.005');
+SELECT CAST('1000' AS DECIMAL(6,3));
+SELECT DECIMAL '1.00'/0;
+SELECT DECIMAL '1.00'/NULLIF(0,0),TRY_CAST('1000' AS DECIMAL(6,3));
+SELECT is_nan(CAST('NaN' AS REAL)),is_infinite(CAST('Infinity' AS DOUBLE)),is_finite(TRY_CAST('bad' AS DOUBLE));
+```
+
+- 第一行是 −1.010、−1.000、−1。按两位舍入时中点离开零，截断则去掉尾数，指定位置不会自动把结果列改为两位小数。
+- DECIMAL(6,3) 只有三位整数空间，文本 1000 转换失败，返回 `INVALID_CAST_ARGUMENT`。除数为零返回 `DIVISION_BY_ZERO`。只有业务允许缺失结果时才用第四句，两列均为 NULL。
+- 最后得到 true、true、NULL。近似金额先判断是否有限，另报空值，不能用相等比较识别所有特殊值。参见[可空与必填写入](../connectors/iceberg/dml.md#文本金额会写成什么)。
+
+下一步[比较两种汇总顺序](aggregate.md#为什么同一张报表差一分钱)。
+
 ## 数值函数逐项查阅
 
 按参数从左到右阅读签名，箭头后是返回类型。除无参数形式外，本页数值函数传入 SQL NULL 时结果为 NULL。整数保留签名所示的宽度，DECIMAL 的 p 是精度、s 是小数位数，派生精度可用 `typeof` 核对。例子中科学记数法输入为 DOUBLE，浮点结果均按展示精度理解，比较时应给出容差。另见[运算符与表达式](../sql-language/README.md)。
