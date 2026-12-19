@@ -19,6 +19,8 @@ under the License.
 
 # 查找对象与管理会话
 
+[按系统表查全部字段](system-tables.md) · [按语句查返回列和会话效果](README.md#发现对象与检查定义)
+
 [语句索引](README.md) · [客户端](../clients/README.md) · [会话属性](../configuration/session.md) · [查询管理](../administration/queries.md)
 
 ## 从已知的系统表开始

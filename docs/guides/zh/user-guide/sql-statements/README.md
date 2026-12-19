@@ -65,6 +65,52 @@ under the License.
 | [DELETE](delete.md) | 按键删除，核对保留行 |
 | [TRUNCATE TABLE](truncate-table.md) | 清空数据并保留表结构 |
 
+## 发现对象与检查定义
+
+| 语句 | 什么时候使用 |
+|---|---|
+| [SHOW CATALOGS](show-catalogs.md) | 查看当前能发现的目录 |
+| [SHOW SCHEMAS](show-schemas.md) | 按目录查找命名空间 |
+| [SHOW TABLES](show-tables.md) | 列举命名空间内的对象 |
+| [SHOW COLUMNS](show-columns.md) | 按名字过滤表的字段 |
+| [DESCRIBE](describe.md) | 核对字段次序与 SQL 类型 |
+| [SHOW FUNCTIONS](show-functions.md) | 核对同名函数的不同重载 |
+| [SHOW CREATE TABLE](show-create-table.md) | 取得外部表的结构和属性 |
+| [SHOW CREATE VIEW](show-create-view.md) | 检查保存的视图查询 |
+| [SHOW CREATE MATERIALIZED VIEW](show-create-materialized-view.md) | 核实物化视图的存储和过期策略 |
+| [system 与 information_schema](system-tables.md) | 按表查列名和类型 |
+
+## 统计和执行计划
+
+| 语句 | 什么时候使用 |
+|---|---|
+| [SHOW STATS](show-stats.md) | 区分列统计和全表行数 |
+| [ANALYZE](analyze.md) | 收集并发布表统计 |
+| [EXPLAIN](explain.md) | 查看计划并保留原数据 |
+| [EXPLAIN ANALYZE](explain-analyze.md) | 运行查询并读取实际统计 |
+
+## 会话设置
+
+| 语句 | 什么时候使用 |
+|---|---|
+| [USE](use.md) | 改变未限定名称的查找位置 |
+| [SHOW SESSION](show-session.md) | 对照当前值和默认值 |
+| [SET SESSION](set-session.md) | 覆盖后续语句使用的属性 |
+| [RESET SESSION](reset-session.md) | 撤销连接中的一项覆盖 |
+| [SET TIME ZONE](set-time-zone.md) | 设置后续请求的会话时区 |
+
+## 预编译和管理
+
+| 语句 | 什么时候使用 |
+|---|---|
+| [PREPARE](prepare.md) | 保存带位置参数的语句 |
+| [DESCRIBE INPUT](describe-input.md) | 按序号检查预编译参数 |
+| [DESCRIBE OUTPUT](describe-output.md) | 检查预期返回列 |
+| [EXECUTE](execute.md) | 给已保存的语句绑定值 |
+| [EXECUTE IMMEDIATE](execute-immediate.md) | 一次传入 SQL 文本和值 |
+| [DEALLOCATE PREPARE](deallocate-prepare.md) | 从连接中移除名字 |
+| [CALL](call.md) | 请求取消自己正在运行的查询 |
+
 ## CREATE SCHEMA、CREATE TABLE 和 INSERT
 
 ```sql
@@ -177,3 +223,9 @@ SET TIME ZONE 'UTC';
 DROP TABLE lake.demo_shop.sales;
 DROP SCHEMA lake.demo_shop;
 ```
+
+## 判断一个入口是否可用
+
+先区分 SQL 文法、语句准入和目标对象。`PREPARE`、`EXECUTE`、`EXECUTE IMMEDIATE`、`DESCRIBE INPUT`、`DESCRIBE OUTPUT` 和 `DEALLOCATE PREPARE` 在处理普通语句前单独解析来源，绑定后的实际 SQL 还要通过自身的能力检查。`ALTER TABLE … EXECUTE` 采用表过程的参数和权限。
+
+`SHOW CREATE SCHEMA`、`SHOW CREATE FUNCTION` 和 `SHOW BRANCHES` 不可用。查目录用 [SHOW SCHEMAS](show-schemas.md)，查函数用 [SHOW FUNCTIONS](show-functions.md)，查分支用 [Iceberg 元数据表](../connectors/iceberg/metadata-tables.md)。事务、角色、授权和自定义函数的范围见[执行边界](metadata.md#识别执行边界)。
