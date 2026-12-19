@@ -60,6 +60,7 @@ type ShutdownSignal = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 /// listeners and process supervision policy.
 #[derive(Clone)]
 pub struct CoordinatorApplicationOpenConfig {
+    pub coordination: novarocks_coordination_runtime::CoordinationExecutor,
     pub execution: CoordinatorExecutionConfig,
     pub backend_open: ClusterWorkerOpenConfig,
     /// Connector-owned FE control role factories composed by the server root.
@@ -199,6 +200,7 @@ pub fn prepare_coordinator_application_for_server(
         config.backend_open.clone(),
         config.connector_control_role_factories.clone(),
         data_runtime,
+        config.coordination.clone(),
         Arc::clone(&config.rpc_trust),
         config.rpc_transport.clone(),
     )
@@ -1594,6 +1596,9 @@ mod tests {
             coordinator_backend_open_config(),
             Vec::new(),
             tokio::runtime::Handle::current(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
             test_rpc_trust(),
             RpcClientTransport::plaintext(),
         )
@@ -1719,6 +1724,9 @@ mod tests {
             coordinator_backend_open_config(),
             Vec::new(),
             tokio::runtime::Handle::current(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
             test_rpc_trust(),
             RpcClientTransport::plaintext(),
         )
@@ -1937,6 +1945,7 @@ mod tests {
             coordinator_backend_open_config(),
             vec![Arc::new(EchoingControlRoleFactory)],
             tokio::runtime::Handle::current(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(tokio::runtime::Handle::current()),
             test_rpc_trust(),
             RpcClientTransport::plaintext(),
         )
@@ -2112,6 +2121,9 @@ mod tests {
             coordinator_backend_open_config(),
             Vec::new(),
             tokio::runtime::Handle::current(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
             test_rpc_trust(),
             RpcClientTransport::plaintext(),
         )
@@ -2183,6 +2195,9 @@ mod tests {
             coordinator_backend_open_config(),
             Vec::new(),
             tokio::runtime::Handle::current(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
             test_rpc_trust(),
             RpcClientTransport::plaintext(),
         )
@@ -2316,6 +2331,9 @@ mod tests {
             coordinator_backend_open_config(),
             Vec::new(),
             tokio::runtime::Handle::current(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
             test_rpc_trust(),
             RpcClientTransport::plaintext(),
         )
@@ -2387,6 +2405,9 @@ mod tests {
             coordinator_backend_open_config(),
             Vec::new(),
             tokio::runtime::Handle::current(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
             test_rpc_trust(),
             RpcClientTransport::plaintext(),
         )
@@ -2756,6 +2777,9 @@ mod tests {
                 coordinator_backend_open_config(),
                 Vec::new(),
                 tokio::runtime::Handle::current(),
+                novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                    tokio::runtime::Handle::current(),
+                ),
                 test_rpc_trust(),
                 RpcClientTransport::plaintext(),
             )
@@ -2997,6 +3021,9 @@ mod tests {
                 coordinator_backend_open_config(),
                 Vec::new(),
                 tokio::runtime::Handle::current(),
+                novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                    tokio::runtime::Handle::current(),
+                ),
                 test_rpc_trust(),
                 RpcClientTransport::plaintext(),
             )

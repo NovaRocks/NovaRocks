@@ -690,6 +690,7 @@ pub struct CoordinatorApplicationHost {
     query_runtime: CoordinatorQueryRuntimeConfig,
     execution_runtime_owner: CoordinatorExecutionRuntimeOwner,
     execution_role: novarocks_cluster_types::ClusterRole,
+    _coordination: novarocks_coordination_runtime::CoordinationExecutor,
     data_runtime: CoordinatorDataRuntime,
     control_runtime: Option<CoordinatorControlRuntime>,
     control_membership_failure: Option<Arc<MembershipShutdownError>>,
@@ -1141,6 +1142,7 @@ impl CoordinatorApplicationHost {
         execution: CoordinatorExecutionConfig,
         backend: ClusterWorkerOpenConfig,
         data_runtime: Handle,
+        coordination: novarocks_coordination_runtime::CoordinationExecutor,
         rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
@@ -1150,6 +1152,7 @@ impl CoordinatorApplicationHost {
             backend,
             Vec::new(),
             data_runtime,
+            coordination,
             rpc_trust,
             rpc_transport,
         )
@@ -1162,6 +1165,7 @@ impl CoordinatorApplicationHost {
         backend: ClusterWorkerOpenConfig,
         connector_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
         data_runtime: Handle,
+        coordination: novarocks_coordination_runtime::CoordinationExecutor,
         rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
@@ -1175,6 +1179,7 @@ impl CoordinatorApplicationHost {
             backend,
             connector_role_factories,
             data_runtime,
+            coordination,
             rpc_trust,
             rpc_transport,
         )?);
@@ -1191,6 +1196,7 @@ impl CoordinatorApplicationHost {
         backend: ClusterWorkerOpenConfig,
         connector_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
         data_runtime: Handle,
+        coordination: novarocks_coordination_runtime::CoordinationExecutor,
         rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
@@ -1209,6 +1215,7 @@ impl CoordinatorApplicationHost {
             backend,
             connector_control,
             data_runtime,
+            coordination,
             rpc_trust,
             rpc_transport,
         )
@@ -1219,6 +1226,7 @@ impl CoordinatorApplicationHost {
         backend: ClusterWorkerOpenConfig,
         connector_control: Arc<ConnectorControlHost>,
         data_runtime: Handle,
+        coordination: novarocks_coordination_runtime::CoordinationExecutor,
         rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
@@ -1326,6 +1334,7 @@ impl CoordinatorApplicationHost {
             },
             execution_runtime_owner,
             execution_role,
+            _coordination: coordination,
             data_runtime,
             control_runtime: None,
             control_membership_failure: None,
@@ -2457,6 +2466,9 @@ mod tests {
             backend,
             Vec::new(),
             tokio::runtime::Handle::current(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
             test_rpc_trust(),
             RpcClientTransport::plaintext(),
         )
@@ -2565,6 +2577,9 @@ mod tests {
             backend,
             Vec::new(),
             tokio::runtime::Handle::current(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
             test_rpc_trust(),
             RpcClientTransport::plaintext(),
         )

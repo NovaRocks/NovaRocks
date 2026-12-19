@@ -50,6 +50,16 @@ impl JobExecutor {
 pub struct CoordinationExecutor(JobExecutor);
 
 impl CoordinationExecutor {
+    /// Bind a fixture to the test's controlled clock and executor.
+    #[cfg(feature = "test-support")]
+    pub fn for_test(handle: Handle) -> Self {
+        Self(JobExecutor(handle))
+    }
+
+    pub fn worker_threads(&self) -> usize {
+        self.jobs().0.metrics().num_workers()
+    }
+
     pub fn jobs(&self) -> &JobExecutor {
         &self.0
     }

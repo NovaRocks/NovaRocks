@@ -7,6 +7,9 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 novarocks-resource-api.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "net", "sync"] }

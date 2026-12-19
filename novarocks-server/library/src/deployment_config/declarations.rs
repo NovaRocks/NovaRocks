@@ -672,6 +672,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Milliseconds";
     Sidecar, "novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
+    Sidecar, "novarocks.runtime.coordination-runtime-worker-threads", Both, Supported(Text), DerivedByOwner("Available parallelism of this role"),
+        "Coordination threads for this role. Zero selects available parallelism.";
     Sidecar, "novarocks.runtime.data-runtime-max-blocking-threads", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.data-runtime-worker-threads", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),

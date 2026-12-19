@@ -60,6 +60,9 @@ async fn open_host() -> Result<CoordinatorApplicationHost, CoordinatorApplicatio
         worker_config(),
         Vec::new(),
         tokio::runtime::Handle::current(),
+        novarocks_coordination_runtime::CoordinationExecutor::for_test(
+            tokio::runtime::Handle::current(),
+        ),
         test_rpc_trust(),
         RpcClientTransport::plaintext(),
     )
@@ -192,6 +195,9 @@ async fn fe_starts_and_stops_without_state_store() {
         execution_config(),
         fe_worker_config(),
         tokio::runtime::Handle::current(),
+        novarocks_coordination_runtime::CoordinationExecutor::for_test(
+            tokio::runtime::Handle::current(),
+        ),
         test_rpc_trust(),
         RpcClientTransport::plaintext(),
     )

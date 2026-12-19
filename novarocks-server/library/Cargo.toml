@@ -8,6 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+novarocks-coordination-runtime.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-worker-rpc.workspace = true
 novarocks-worker-execution.workspace = true
@@ -105,6 +106,7 @@ name = "json_object_invocation_runtime_funding"
 name = "window_output_schema_funding"
 
 [dev-dependencies]
+novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 novarocks-expression.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-result-types.workspace = true

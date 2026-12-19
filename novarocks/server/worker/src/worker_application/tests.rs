@@ -162,6 +162,9 @@ fn http_get(port: u16, path: &str) -> std::io::Result<String> {
 fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
     let control_grpc_port = unused_port();
     WorkerServerConfig {
+        coordination: novarocks_coordination_runtime::CoordinationExecutor::for_test(
+            test_data_runtime().handle().clone(),
+        ),
         wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
         task_client_timeout: std::time::Duration::from_secs(30),
         task_info_max_age: std::time::Duration::from_secs(60),
@@ -680,9 +683,30 @@ async fn application_authenticates_complete_rpc_route_set_before_domain_or_fallb
     let metrics_port = unused_port();
     let mut config = worker_config(grpc_port, grpc_port);
     config.primary_http.http_port = Some(metrics_port);
+    config.coordination = novarocks_coordination_runtime::CoordinationExecutor::for_test(
+        tokio::runtime::Handle::current(),
+    );
+    assert_eq!(config.coordination.worker_threads(), 2);
+    config.rpc_ingress.control_worker_threads = 3;
+    let workers = super::node_workers(config.rpc_ingress, config.preparation_limits).unwrap();
+    for count in [
+        workers.node_execution_materialization,
+        workers.node_execution_cleanup,
+        workers.establish_cleanup,
+        workers.lifecycle,
+    ] {
+        assert_eq!(count.get(), 3);
+    }
     let host = WorkerApplicationHost::prepare(config, test_data_runtime(), None)
         .expect("backend host starts");
 
+    assert_eq!(
+        host.control_grpc_server
+            .runtime_handle()
+            .metrics()
+            .num_workers(),
+        3
+    );
     let mut missing_auth = WorkerServiceClient::new(connect_live_channel(grpc_port).await);
     let error = missing_auth
         .heartbeat(HeartbeatRequest {})
