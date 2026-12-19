@@ -41,7 +41,7 @@ async fn bounded<F: Future>(future: F) -> FixtureResult<F::Output> {
 fn request() -> hyper::http::Request<BoxBody> {
     hyper::http::Request::builder()
         .method("POST")
-        .uri("/novarocks.NovaRocksGrpc/FetchRootResult")
+        .uri("/novarocks.WorkerService/FetchRootResult")
         .body(tonic::body::empty_body())
         .unwrap()
 }
@@ -1117,7 +1117,7 @@ async fn selected_call_moves_ready_channel_into_generated_grpc_and_body_exit() {
         }
         let interceptor = |request: tonic::Request<()>| Ok(request);
         let mut grpc =
-            crate::generated::nova_rocks_grpc_client::NovaRocksGrpcClient::with_interceptor(
+            crate::generated::worker_service_client::WorkerServiceClient::with_interceptor(
                 reserved,
                 interceptor,
             );

@@ -364,7 +364,7 @@ async fn real_control_enforces_the_smaller_encoded_budget_and_returns_the_entire
                 novarocks_cluster_types::testkit::coordinator_process_id(),
             ))
             .unwrap();
-        let mut control = NovaRocksGrpcClient::with_interceptor(
+        let mut control = WorkerServiceClient::with_interceptor(
             connect_live_channel(control_port).await,
             trust.client_interceptor(),
         );
@@ -452,11 +452,11 @@ async fn real_control_reads_allow_abort_receipts_and_installed_root_progress() {
             connect_live_channel(control_port).await,
             trust.client_interceptor(),
         );
-        let mut control = NovaRocksGrpcClient::new(control_channel.clone());
+        let mut control = WorkerServiceClient::new(control_channel.clone());
         let mut mutations = Peer::new(control_channel);
         let data_channel =
             InterceptedService::new(connect_live_channel(port).await, trust.client_interceptor());
-        let mut data = NovaRocksGrpcClient::new(data_channel.clone());
+        let mut data = WorkerServiceClient::new(data_channel.clone());
         assert!(
             control
                 .heartbeat(HeartbeatRequest {})
@@ -490,7 +490,7 @@ async fn real_control_reads_allow_abort_receipts_and_installed_root_progress() {
         worker
             .bind_process_identity(RpcProcessIdentity::Worker(process))
             .unwrap();
-        let mut denied = NovaRocksGrpcClient::with_interceptor(
+        let mut denied = WorkerServiceClient::with_interceptor(
             connect_live_channel(control_port).await,
             worker.client_interceptor(),
         );

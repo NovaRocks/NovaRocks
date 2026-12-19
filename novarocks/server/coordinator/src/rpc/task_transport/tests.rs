@@ -55,8 +55,8 @@ use novarocks_rpc_codec::operation::{
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
-use novarocks_native_adapter::generated::nova_rocks_grpc_server::{
-    NovaRocksGrpc, NovaRocksGrpcServer,
+use novarocks_native_adapter::generated::worker_service_server::{
+    WorkerService, WorkerServiceServer,
 };
 
 use super::*;
@@ -1126,18 +1126,7 @@ impl TaskWirePeer {
 type StatusStream = ReceiverStream<Result<proto::TaskStatusStreamEvent, Status>>;
 
 #[tonic::async_trait]
-impl NovaRocksGrpc for TaskWirePeer {
-    type ExchangeStream = tokio_stream::Empty<Result<proto::ExchangeResponse, tonic::Status>>;
-
-    async fn exchange(
-        &self,
-        _request: tonic::Request<tonic::Streaming<proto::ExchangeRequest>>,
-    ) -> Result<tonic::Response<Self::ExchangeStream>, tonic::Status> {
-        Err(tonic::Status::unimplemented(
-            "Exchange is retired; use DeliverExchangeUnit",
-        ))
-    }
-
+impl WorkerService for TaskWirePeer {
     type SubscribeExchangeGrantsStream = std::pin::Pin<
         Box<
             dyn tokio_stream::Stream<Item = Result<proto::ExchangeGrantBatch, tonic::Status>>
@@ -1421,13 +1410,6 @@ impl NovaRocksGrpc for TaskWirePeer {
         }))
     }
 
-    async fn fetch_task_result(
-        &self,
-        _request: Request<proto::FetchTaskResultRequest>,
-    ) -> Result<Response<proto::FetchResultResponse>, Status> {
-        Err(Self::rejected("FetchTaskResult"))
-    }
-
     async fn fetch_root_result(
         &self,
         request: Request<proto::FetchRootResultRequest>,
@@ -1598,13 +1580,6 @@ impl NovaRocksGrpc for TaskWirePeer {
         Err(Self::rejected("TransmitRuntimeFilterEnvelope"))
     }
 
-    async fn fetch_result(
-        &self,
-        _request: Request<proto::FetchResultRequest>,
-    ) -> Result<Response<proto::FetchResultResponse>, Status> {
-        Err(Self::rejected("FetchResult"))
-    }
-
     async fn prune_catalogs(
         &self,
         _request: Request<catalog::PruneCatalogsRequest>,
@@ -1744,7 +1719,7 @@ impl Loopback {
         let served = tokio::spawn(async move {
             tonic::transport::Server::builder()
                 .add_service(
-                    NovaRocksGrpcServer::new(peer)
+                    WorkerServiceServer::new(peer)
                         .max_decoding_message_size(128 * 1024 * 1024)
                         .max_encoding_message_size(128 * 1024 * 1024),
                 )
@@ -2669,7 +2644,7 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
     use novarocks_execution_types::{
         CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
     };
-    use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
+    use novarocks_native_adapter::generated::worker_service_client::WorkerServiceClient;
     use novarocks_query::api::HeartbeatOutcome;
     use novarocks_rpc_codec::membership::WorkerProcessDescriptor as WireDescriptor;
 
@@ -2704,7 +2679,7 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
         .connect()
         .await
         .unwrap();
-    let mut no_auth = NovaRocksGrpcClient::new(channel);
+    let mut no_auth = WorkerServiceClient::new(channel);
     let error = no_auth
         .heartbeat(proto::HeartbeatRequest {})
         .await
@@ -3232,7 +3207,7 @@ async fn goaway_loopback(
             Some((accepted, listener))
         });
         tonic::transport::Server::builder()
-            .add_service(NovaRocksGrpcServer::new(healthy))
+            .add_service(WorkerServiceServer::new(healthy))
             .serve_with_incoming_shutdown(incoming, async {
                 let _ = stopped.await;
             })

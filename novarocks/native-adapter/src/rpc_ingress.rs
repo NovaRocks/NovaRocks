@@ -460,7 +460,7 @@ where
         let stream = self
             .lane_streams
             .as_ref()
-            .and_then(|role| role.incoming_stream(method));
+            .map(|role| role.incoming_stream(method));
         let gate = (class == MethodClass::Ordinary).then(|| self.ordinary.clone());
         let config = self.config;
         let worker_metrics = self.worker_metrics;
@@ -890,12 +890,6 @@ mod tests {
             data.classify(RpcMethod::RegisterExchangeDemand),
             MethodClass::Control
         ));
-        for endpoint in [
-            RpcEndpointDomain::WorkerData,
-            RpcEndpointDomain::WorkerControl,
-        ] {
-            assert!(!RpcMethod::RetiredFetchTaskResult.is_allowed_at(endpoint));
-        }
         assert!(matches!(
             data.classify(RpcMethod::FetchRootResult),
             MethodClass::RootResult

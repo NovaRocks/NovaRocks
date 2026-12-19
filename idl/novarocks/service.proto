@@ -35,10 +35,7 @@ import "result.proto";
 // A query becomes work on a worker through ApplyTaskOperations,
 // and a task's terminal state is its own
 // status, read back through SubscribeTaskStatus and GetFinalTaskInfo.
-service NovaRocksGrpc {
-  // Retired bidirectional compatibility entrypoint; returns unimplemented.
-  // Request/reply field numbers and names remain permanently reserved.
-  rpc Exchange(stream ExchangeRequest) returns (stream ExchangeResponse);
+service WorkerService {
   // Sole production Exchange path: receiver-authorized complete Unit batches and cumulative control.
   rpc DeliverExchangeUnit(DeliverExchangeUnitRequest) returns (DeliverExchangeUnitResponse);
   rpc RegisterExchangeDemand(RegisterExchangeDemandRequest) returns (RegisterExchangeDemandResponse);
@@ -46,8 +43,6 @@ service NovaRocksGrpc {
   // Runtime filter envelope propagation.
   rpc TransmitRuntimeFilterEnvelope(novarocks.filter.RuntimeFilterEnvelope)
       returns (novarocks.filter.RuntimeFilterEnvelopeResponse);
-  // Coordinator polls a fragment instance for result batches.
-  rpc FetchResult(FetchResultRequest) returns (FetchResultResponse);
   // Coordinator publishes one complete catalog reachability snapshot. This is
   // best effort cache management and never carries a retire delta.
   rpc PruneCatalogs(novarocks.catalog.PruneCatalogsRequest)
@@ -85,10 +80,6 @@ service NovaRocksGrpc {
       returns (GetFinalTaskInfoResponse);
   rpc GetFinalNodeExecutionInfo(GetFinalNodeExecutionInfoRequest)
       returns (GetFinalNodeExecutionInfoResponse);
-  // Retired wire tombstone. Root reads use FetchRootResult.
-  rpc FetchTaskResult(FetchTaskResultRequest) returns (FetchResultResponse) {
-    option deprecated = true;
-  }
   // M07 context-owned bounded root read on the ResultData lane. One RPC per
   // root stream in flight; served by the Backend's root reader, never by a
   // decoded Arrow packet path.
@@ -371,14 +362,6 @@ message QueryTerminalProfileContributionTelemetry {
   }
 }
 
-// Retired carrier. No RPC accepts it; old field numbers and names cannot be reused.
-message ExchangeRequest {
-  reserved 1 to 13;
-  reserved "finst_id_hi", "finst_id_lo", "node_id", "sender_id", "be_number",
-      "eos", "sequence", "payload", "source_finst_id_hi", "source_finst_id_lo",
-      "sender_ordinal", "sender_count", "stream";
-}
-
 // Exact source-to-input identity; a reused endpoint never replaces Task identity.
 message ExchangeStreamIdentity {
   TaskIdentity source_task = 1;
@@ -410,12 +393,6 @@ message ExchangeNormalClosed {
     ExchangeConsumed consumed = 9;
     ExchangeWithdrawn withdrawn = 10;
   }
-}
-
-// Retired reply carrier. No RPC emits it.
-message ExchangeResponse {
-  reserved 1 to 3;
-  reserved "ack_sequence", "status", "normal_closed";
 }
 
 // The ordered unit domain starts at 1. End occupies its own sequence and no
@@ -635,32 +612,6 @@ message QueryOptions {
   optional int64 query_memory_limit_per_node_bytes = 31;
   reserved 6, 32;
   reserved "connector_io_tasks_per_scan_operator", "work_memory_limit_bytes";
-}
-
-// Coordinator long-poll request for one fragment instance result stream.
-message FetchResultRequest {
-  novarocks.common.UniqueId task_key = 1;  // instance to poll
-  int64 max_wait_ms = 2;                   // server-side long-poll budget
-}
-
-// FetchResult response containing readiness state plus one optional Arrow IPC payload.
-message FetchResultResponse {
-  enum Status {
-    RESULT_STATUS_UNSPECIFIED = 0;
-    READY = 1;
-    NOT_READY = 2;
-    EOF = 3;
-    ERROR = 4;
-    // The exact result owner has revoked output for a latched termination.
-    // No payload/EOF/ACK is implied; accepted Task control supplies its cause.
-    AWAIT_TERMINAL_CONTROL = 5;
-  }
-
-  Status status = 1;             // result lifecycle state for this poll
-  string message = 2;            // error detail when status == ERROR
-  bytes result_arrow_ipc = 3;    // NRX1-framed Arrow IPC (sole data track)
-  int64 packet_seq = 4;          // fetch packet sequence
-  bool eos = 5;                  // end-of-stream marker
 }
 
 // Coordinator pulls a descriptor at an announced control address.
@@ -1644,23 +1595,6 @@ message GetFinalTaskInfoResponse {
     // never an error, because losing final info costs diagnostics only.
     TaskOperationOutcome unavailable = 2;
   }
-}
-
-// Retired FetchTaskResult request. Original field numbers remain tombstones;
-// bounded context-owned Root reads use FetchRootResultRequest.
-message FetchTaskResultRequest {
-  option deprecated = true;
-  TaskIdentity root_task = 1;
-  uint64 max_wait_millis = 2;  // nonzero, <= 300000
-  // Highest packet durably accepted into the coordinator's bounded delivery
-  // queue. Absent means this coordinator has not accepted any packet yet. The
-  // worker retains and exactly replays one unacknowledged packet; gaps and
-  // future acknowledgements fail closed.
-  optional uint64 acknowledged_packet_sequence = 3;
-  // Positive payload-byte credit for this response. The RPC codec also
-  // caps this below the process-wide gRPC decode limit so the response
-  // envelope cannot make a legal payload exceed that transport limit.
-  uint64 max_result_bytes = 4;
 }
 
 // M07 context-owned root read. One RPC in flight; absent wanted_sequence is

@@ -30,7 +30,7 @@ use crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelopeIngress;
 use novarocks_cluster_types::NodeVersion;
 use novarocks_cluster_types::{AdvertiseEndpoint, RpcEndpoint};
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
-use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
+use novarocks_native_adapter::generated::worker_service_client::WorkerServiceClient;
 use novarocks_native_adapter::worker_test_support::test_backend_rpc_trust;
 use novarocks_native_adapter::{WorkerDataRuntime, WorkerRpcTransport};
 use novarocks_proto::novarocks as protocol;
@@ -707,14 +707,14 @@ async fn application_authenticates_complete_rpc_route_set_before_domain_or_fallb
     let host = WorkerApplicationHost::prepare(config, test_data_runtime(), None)
         .expect("backend host starts");
 
-    let mut missing_auth = NovaRocksGrpcClient::new(connect_live_channel(grpc_port).await);
+    let mut missing_auth = WorkerServiceClient::new(connect_live_channel(grpc_port).await);
     let error = missing_auth
         .heartbeat(HeartbeatRequest {})
         .await
         .expect_err("RPC without JWT must fail before domain validation");
     assert_eq!(error.code(), tonic::Code::Unauthenticated);
     assert_eq!(error.message(), "caller authentication failed");
-    let mut wrong_data_domain = NovaRocksGrpcClient::with_interceptor(
+    let mut wrong_data_domain = WorkerServiceClient::with_interceptor(
         connect_live_channel(grpc_port).await,
         test_backend_rpc_trust().client_interceptor(),
     );
@@ -723,7 +723,7 @@ async fn application_authenticates_complete_rpc_route_set_before_domain_or_fallb
         .await
         .unwrap_err();
     assert_eq!(error.code(), tonic::Code::Unimplemented);
-    let mut wrong_control_domain = NovaRocksGrpcClient::with_interceptor(
+    let mut wrong_control_domain = WorkerServiceClient::with_interceptor(
         connect_live_channel(host.connectable_control_rpc_endpoint().port()).await,
         test_backend_rpc_trust().client_interceptor(),
     );
@@ -744,7 +744,7 @@ async fn application_authenticates_complete_rpc_route_set_before_domain_or_fallb
             novarocks_cluster_types::testkit::coordinator_process_id(),
         ))
         .unwrap();
-    let mut authenticated = NovaRocksGrpcClient::with_interceptor(
+    let mut authenticated = WorkerServiceClient::with_interceptor(
         connect_live_channel(host.connectable_control_rpc_endpoint().port()).await,
         coordinator_caller.client_interceptor(),
     );
@@ -788,7 +788,7 @@ async fn application_authenticates_complete_rpc_route_set_before_domain_or_fallb
     let result: Result<tonic::Response<HeartbeatResponse>, tonic::Status> = grpc
         .unary(
             tonic::Request::new(HeartbeatRequest {}),
-            "/novarocks.NovaRocksGrpc/Unknown"
+            "/novarocks.WorkerService/Unknown"
                 .parse()
                 .expect("valid unknown RPC path"),
             tonic::codec::ProstCodec::default(),

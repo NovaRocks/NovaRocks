@@ -278,7 +278,7 @@ async fn original_deadline_covers_shared_cold_dial_wait_and_cancellation() {
 #[derive(Clone)]
 struct DeadlineProbe(novarocks_rpc_trust::RpcServerAdmission);
 impl tonic::server::NamedService for DeadlineProbe {
-    const NAME: &'static str = "novarocks.NovaRocksGrpc";
+    const NAME: &'static str = "novarocks.WorkerService";
 }
 
 impl Service<http::Request<BoxBody>> for DeadlineProbe {

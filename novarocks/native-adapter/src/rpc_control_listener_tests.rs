@@ -70,18 +70,7 @@ impl ProbeService {
 }
 
 #[tonic::async_trait]
-impl NovaRocksGrpc for ProbeService {
-    type ExchangeStream = tokio_stream::Empty<Result<proto::ExchangeResponse, tonic::Status>>;
-
-    async fn exchange(
-        &self,
-        _request: tonic::Request<tonic::Streaming<proto::ExchangeRequest>>,
-    ) -> Result<tonic::Response<Self::ExchangeStream>, tonic::Status> {
-        Err(tonic::Status::unimplemented(
-            "Exchange is retired; use DeliverExchangeUnit",
-        ))
-    }
-
+impl WorkerService for ProbeService {
     type SubscribeExchangeGrantsStream = std::pin::Pin<
         Box<
             dyn tokio_stream::Stream<Item = Result<proto::ExchangeGrantBatch, tonic::Status>>
@@ -125,12 +114,6 @@ impl NovaRocksGrpc for ProbeService {
         _request: tonic::Request<filter::RuntimeFilterEnvelope>,
     ) -> Result<tonic::Response<filter::RuntimeFilterEnvelopeResponse>, tonic::Status> {
         panic!("unexpected generated handler: transmit_runtime_filter_envelope")
-    }
-    async fn fetch_result(
-        &self,
-        _request: tonic::Request<proto::FetchResultRequest>,
-    ) -> Result<tonic::Response<proto::FetchResultResponse>, tonic::Status> {
-        panic!("unexpected generated handler: fetch_result")
     }
     async fn prune_catalogs(
         &self,
@@ -207,14 +190,6 @@ impl NovaRocksGrpc for ProbeService {
         _request: tonic::Request<proto::GetFinalTaskInfoRequest>,
     ) -> Result<tonic::Response<proto::GetFinalTaskInfoResponse>, tonic::Status> {
         panic!("unexpected generated handler: get_final_task_info")
-    }
-    async fn fetch_task_result(
-        &self,
-        _request: tonic::Request<proto::FetchTaskResultRequest>,
-    ) -> Result<tonic::Response<proto::FetchResultResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented(
-            "FetchTaskResult is retired; use FetchRootResult",
-        ))
     }
     async fn fetch_root_result(
         &self,

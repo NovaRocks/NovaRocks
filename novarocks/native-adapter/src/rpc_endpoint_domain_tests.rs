@@ -130,7 +130,7 @@ fn forbidden(domain: RpcEndpointDomain, observed: &Arc<Observed>) -> RpcIngressS
 }
 
 #[tokio::test]
-async fn wrong_domain_and_retired_manifest_entries_refuse_before_body_handler_and_gates() {
+async fn wrong_domain_requests_refuse_before_body_handler_and_gates() {
     for domain in [
         RpcEndpointDomain::WorkerData,
         RpcEndpointDomain::WorkerControl,
@@ -174,8 +174,8 @@ async fn unknown_paths_and_service_name_aliases_refuse_before_coordinator_bypass
     ] {
         for path in [
             "/Other/Heartbeat",
-            "/novarocks.NovaRocksGrpc/Unknown",
-            "/novarocks.NovaRocksGrpc/AnnounceBackend",
+            "/novarocks.WorkerService/Unknown",
+            "/novarocks.WorkerService/AnnounceBackend",
             "/",
         ] {
             let observed = Arc::new(Observed::default());

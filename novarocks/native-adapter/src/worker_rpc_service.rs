@@ -31,7 +31,7 @@ use crate::rpc_ingress::RpcIngressOwnership;
 use crate::{
     catalog_prune_rpc::{CatalogReachabilityAuthority, handle_prune_catalogs},
     exchange_data_plane::RpcExchangeDataPlane,
-    generated::nova_rocks_grpc_server::NovaRocksGrpc,
+    generated::worker_service_server::WorkerService,
     runtime_filter_rpc::{WorkerRuntimeFilterEnvelopeIngress, handle_runtime_filter_envelope},
     task_protocol::{TaskExecutionIngress, TaskIngressTiming, TaskStatusEventStream},
     worker_catalog_manifest::{WorkerCatalogManifestAuthority, authenticate_manifest_coordinator},
@@ -154,10 +154,6 @@ fn ingress_ownership<T>(request: &tonic::Request<T>) -> Option<Arc<RpcIngressOwn
         .cloned()
 }
 
-fn retired_fetch_result_status() -> tonic::Status {
-    tonic::Status::unimplemented("FetchResult is retired; use FetchRootResult")
-}
-
 struct RpcBlockingDispatch<F> {
     observation: Option<novarocks_memory::LaneShards>,
     handler: Option<F>,
@@ -215,18 +211,7 @@ fn serve_blocking_on<T: Send + 'static>(
 }
 
 #[tonic::async_trait]
-impl NovaRocksGrpc for WorkerRpcService {
-    type ExchangeStream = tokio_stream::Empty<Result<proto::ExchangeResponse, tonic::Status>>;
-
-    async fn exchange(
-        &self,
-        _request: tonic::Request<tonic::Streaming<proto::ExchangeRequest>>,
-    ) -> Result<tonic::Response<Self::ExchangeStream>, tonic::Status> {
-        Err(tonic::Status::unimplemented(
-            "Exchange is retired; use DeliverExchangeUnit",
-        ))
-    }
-
+impl WorkerService for WorkerRpcService {
     type SubscribeExchangeGrantsStream = std::pin::Pin<
         Box<
             dyn tokio_stream::Stream<Item = Result<proto::ExchangeGrantBatch, tonic::Status>>
@@ -331,13 +316,6 @@ impl NovaRocksGrpc for WorkerRpcService {
             ))
         })??;
         Ok(tonic::Response::new(response))
-    }
-
-    async fn fetch_result(
-        &self,
-        _request: tonic::Request<proto::FetchResultRequest>,
-    ) -> Result<tonic::Response<proto::FetchResultResponse>, tonic::Status> {
-        Err(retired_fetch_result_status())
     }
 
     async fn prune_catalogs(
@@ -591,15 +569,6 @@ impl NovaRocksGrpc for WorkerRpcService {
             .get_final_node_execution_info(raw, timing, max_bytes)
             .await?;
         Ok(tonic::Response::new(response))
-    }
-
-    async fn fetch_task_result(
-        &self,
-        _request: tonic::Request<proto::FetchTaskResultRequest>,
-    ) -> Result<tonic::Response<proto::FetchResultResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented(
-            "FetchTaskResult is retired; use FetchRootResult",
-        ))
     }
 
     async fn fetch_root_result(

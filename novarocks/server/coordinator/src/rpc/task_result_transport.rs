@@ -691,7 +691,7 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
                 })?;
                 let mut wire = tonic::Request::new(wire);
                 wire.extensions_mut().insert(tonic::GrpcMethod::new(
-                    "novarocks.NovaRocksGrpc",
+                    "novarocks.WorkerService",
                     "FetchRootResult",
                 ));
                 let path = tonic::codegen::http::uri::PathAndQuery::from_static(

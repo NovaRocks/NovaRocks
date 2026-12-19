@@ -260,7 +260,7 @@ impl ReservedRpcCall {
         if reserved.is_none()
             && !RpcMethod::from_path(request.uri().path()).is_some_and(|method| {
                 uses_peer_stream_limit(method)
-                    && RpcLane::of(method.contract().traffic) == Some(channel.lane())
+                    && RpcLane::of(method.contract().traffic) == channel.lane()
             })
         {
             return Box::pin(async { Err("RPC method requires a local stream position".into()) });

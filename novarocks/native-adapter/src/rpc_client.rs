@@ -30,7 +30,7 @@ use tonic::Request;
 use tonic::service::interceptor::InterceptedService;
 
 use crate::WorkerDataRuntime;
-use crate::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
+use crate::generated::worker_service_client::WorkerServiceClient;
 use crate::rpc_lane::{RpcDial, RpcLane, RpcLaneChannel, admitted_connector_service};
 use crate::rpc_transport_admission::TransportClass;
 
@@ -42,8 +42,8 @@ mod peer_key_tests;
 #[path = "rpc_peer_key_capacity_tests.rs"]
 mod peer_key_capacity_tests;
 
-type AuthenticatedNovaRocksGrpcClient =
-    NovaRocksGrpcClient<InterceptedService<RpcLaneChannel, RpcClientAuthInterceptor>>;
+type AuthenticatedWorkerServiceClient =
+    WorkerServiceClient<InterceptedService<RpcLaneChannel, RpcClientAuthInterceptor>>;
 
 pub struct RpcClient {
     runtime: WorkerDataRuntime,
@@ -247,7 +247,7 @@ impl RpcClient {
         operation: &str,
         method: RpcMethod,
         deadline_at: tokio::time::Instant,
-    ) -> Result<AuthenticatedNovaRocksGrpcClient, String> {
+    ) -> Result<AuthenticatedWorkerServiceClient, String> {
         let key = RpcChannelKey::new(self.worker_process_id, self.endpoint.clone(), method)?;
         tokio::time::timeout_at(deadline_at, get_or_create_channel(&self.runtime, key))
             .await
@@ -364,7 +364,7 @@ fn client_from_channel(
     trust: &RpcTrust,
     limits: crate::TransportMessageLimits,
     method: RpcMethod,
-) -> AuthenticatedNovaRocksGrpcClient {
+) -> AuthenticatedWorkerServiceClient {
     let (request_limit, response_limit) = if method.is_exchange_control() {
         (
             limits.control_request_max_bytes,
@@ -376,7 +376,7 @@ fn client_from_channel(
             limits.ordinary_response_max_bytes,
         )
     };
-    NovaRocksGrpcClient::with_interceptor(channel, trust.client_interceptor())
+    WorkerServiceClient::with_interceptor(channel, trust.client_interceptor())
         .max_encoding_message_size(request_limit)
         .max_decoding_message_size(response_limit)
 }
@@ -404,8 +404,7 @@ async fn get_or_create_channel(
         .connect_with_connector(connector)
         .await
         .map_err(|error| format!("connect exchange endpoint failed: {error}"))?;
-    let lane = RpcLane::of(key.method.contract().traffic)
-        .ok_or_else(|| "retired RPC method has no lane".to_owned())?;
+    let lane = RpcLane::of(key.method.contract().traffic);
     // One Channel is one connection; its stream positions live with it.
     let channel = RpcLaneChannel::new(channel, lane, runtime.transport_admission());
     leader

@@ -15,7 +15,7 @@
 
 use super::*;
 use RpcEndpointDomain::{WorkerControl, WorkerData};
-use RpcTrafficClass::{Coordinator, Exchange, Retired};
+use RpcTrafficClass::{Coordinator, Exchange};
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_rpc_codec::rpc::CoordinatorRpcLane::{LifecycleControl, Observation, ResultData};
 
@@ -42,7 +42,7 @@ fn role_and_endpoint_follow_the_actual_manifest() {
     for contract in RPC_METHODS {
         let coordinator = contract.direction == RpcDirection::CoordinatorToWorker;
         let result = RpcIncomingKey::new(peer(coordinator, 1), contract.endpoint, contract.traffic);
-        assert_eq!(result.is_ok(), contract.traffic != Retired);
+        result.unwrap();
         assert_eq!(
             RpcIncomingKey::new(peer(!coordinator, 1), contract.endpoint, contract.traffic)
                 .unwrap_err()

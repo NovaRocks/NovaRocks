@@ -155,15 +155,11 @@ async fn worker_keeps_unary_response_custody_alongside_open_subscriptions() {
         RpcMethod::FetchTaskDynamicFilters,
         RpcMethod::ApplyTaskControlOperations,
     ] {
-        let lane = RpcLane::of(method.contract().traffic).unwrap();
+        let lane = RpcLane::of(method.contract().traffic);
         let held: Vec<_> = (0..256)
-            .map(|_| {
-                worker
-                    .incoming_stream(RpcMethod::SubscribeTaskStatus)
-                    .unwrap()
-            })
+            .map(|_| worker.incoming_stream(RpcMethod::SubscribeTaskStatus))
             .collect();
-        let response = worker.incoming_stream(method).unwrap();
+        let response = worker.incoming_stream(method);
         assert_eq!(response.lane, lane);
         assert!(response.permit.is_none());
         drop(held);

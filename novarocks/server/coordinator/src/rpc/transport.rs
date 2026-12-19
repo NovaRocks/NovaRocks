@@ -25,7 +25,7 @@ use super::data_runtime::{
     CachedRpcChannel, CoordinatorDataRuntime, HeartbeatChannelGeneration, RpcChannelKey,
     RpcChannelPeer,
 };
-use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
+use novarocks_native_adapter::generated::worker_service_client::WorkerServiceClient;
 use novarocks_native_adapter::rpc_lane::{RpcLane, RpcLaneChannel, configure_rpc_endpoint};
 
 mod catalog_manifest;
@@ -85,8 +85,8 @@ pub(crate) fn prune_catalogs(
 /// Every call takes one of its lane connection's stream positions before it
 /// reaches Tonic, and the response body holds it until the body ends or is
 /// dropped.
-pub(crate) type AuthenticatedNovaRocksGrpcClient =
-    NovaRocksGrpcClient<InterceptedService<RpcLaneChannel, RpcClientAuthInterceptor>>;
+pub(crate) type AuthenticatedWorkerServiceClient =
+    WorkerServiceClient<InterceptedService<RpcLaneChannel, RpcClientAuthInterceptor>>;
 
 /// The Root-only client keeps the original authenticated ResultData channel.
 pub(super) type AuthenticatedRootResultGrpc =
@@ -365,11 +365,6 @@ impl Client {
 
     fn endpoint_for(&self, method: RpcMethod) -> Result<&RpcEndpoint, ChannelAcquisitionError> {
         let domain = method.contract().endpoint;
-        if !method.is_allowed_at(domain) {
-            return Err(ChannelAcquisitionError::fatal(
-                "retired RPC method cannot acquire a channel",
-            ));
-        }
         match &self.endpoints {
             FrozenClientEndpoints::Backend { roster, index } => match domain {
                 RpcEndpointDomain::WorkerData => Ok(roster[*index].endpoint().rpc_endpoint()),
@@ -431,7 +426,7 @@ impl Client {
         }
     }
 
-    async fn grpc(&self, method: RpcMethod) -> Result<AuthenticatedNovaRocksGrpcClient, String> {
+    async fn grpc(&self, method: RpcMethod) -> Result<AuthenticatedWorkerServiceClient, String> {
         self.grpc_with_channel_error(method)
             .await
             .map_err(|error| error.to_string())
@@ -440,7 +435,7 @@ impl Client {
     pub(super) async fn grpc_with_channel_error(
         &self,
         method: RpcMethod,
-    ) -> Result<AuthenticatedNovaRocksGrpcClient, ChannelAcquisitionError> {
+    ) -> Result<AuthenticatedWorkerServiceClient, ChannelAcquisitionError> {
         self.grpc_with_channel_identity(method)
             .await
             .map(|(grpc, _)| grpc)
@@ -470,9 +465,9 @@ impl Client {
     pub(super) async fn grpc_with_channel_identity(
         &self,
         method: RpcMethod,
-    ) -> Result<(AuthenticatedNovaRocksGrpcClient, CachedRpcChannel), ChannelAcquisitionError> {
+    ) -> Result<(AuthenticatedWorkerServiceClient, CachedRpcChannel), ChannelAcquisitionError> {
         let acquired = channel(&self.data_runtime, self.channel_key(method)?).await?;
-        let grpc = NovaRocksGrpcClient::with_interceptor(
+        let grpc = WorkerServiceClient::with_interceptor(
             acquired.channel().clone(),
             RpcClientAuthInterceptor::new(self.data_runtime.native_trust().as_ref().clone()),
         )
@@ -796,7 +791,7 @@ impl HeartbeatRpcAttempt<'_> {
             return Err("heartbeat channel generation was retired".into());
         }
         let limits = self.data_runtime.task_message_limits();
-        let response = NovaRocksGrpcClient::with_interceptor(
+        let response = WorkerServiceClient::with_interceptor(
             self.acquired.channel().clone(),
             RpcClientAuthInterceptor::new(self.data_runtime.native_trust().as_ref().clone()),
         )
@@ -863,16 +858,6 @@ mod routing_tests {
                 client.endpoint_for(method).unwrap(),
                 descriptor.control_endpoint().rpc_endpoint()
             );
-        }
-        for method in [
-            RpcMethod::RetiredFetchResult,
-            RpcMethod::RetiredFetchTaskResult,
-            RpcMethod::RetiredExchange,
-        ] {
-            assert!(matches!(
-                client.endpoint_for(method),
-                Err(ChannelAcquisitionError::Fatal(_))
-            ));
         }
         let only_data = Client::for_endpoint(
             descriptor.endpoint().rpc_endpoint().clone(),
@@ -1218,7 +1203,7 @@ mod routing_tests {
         accepted: &tokio::sync::watch::Receiver<usize>,
         expected_accepted: usize,
         client_ready: Option<tokio::sync::oneshot::Sender<()>>,
-    ) -> Result<(AuthenticatedNovaRocksGrpcClient, CachedRpcChannel), ChannelAcquisitionError> {
+    ) -> Result<(AuthenticatedWorkerServiceClient, CachedRpcChannel), ChannelAcquisitionError> {
         let channel = client.grpc_with_channel_identity(method).await?;
         if let Some(ready) = client_ready {
             ready

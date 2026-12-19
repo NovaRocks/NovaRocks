@@ -15,18 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::retired_fetch_result_status;
-
-#[test]
-fn legacy_fragment_result_fetch_is_rejected_before_buffer_lookup() {
-    let status = retired_fetch_result_status();
-    assert_eq!(status.code(), tonic::Code::Unimplemented);
-    assert_eq!(
-        status.message(),
-        "FetchResult is retired; use FetchRootResult"
-    );
-}
-
 /// Saturate the Data listener's actual blocking pool. Demand, its grant
 /// callback and replay must finish before that pool can deliver the unit.
 #[cfg(novarocks_dev_controls)]

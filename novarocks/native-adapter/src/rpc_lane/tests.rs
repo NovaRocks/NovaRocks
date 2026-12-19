@@ -33,7 +33,7 @@ use tokio::sync::mpsc;
 use tower::ServiceExt;
 
 use super::*;
-use crate::generated::nova_rocks_grpc_server::NovaRocksGrpc;
+use crate::generated::worker_service_server::WorkerService;
 use crate::rpc_ingress::RpcIngressService;
 use crate::rpc_server::{RpcIngressConfig, RpcListener};
 use crate::rpc_transport_admission::TransportRole;
@@ -210,7 +210,7 @@ async fn served_stream_position_returns_on_reset_or_error_and_on_early_body_drop
     let recorder = Arc::new(Recorder::default());
     let admission = RpcTransportAdmission::backend(Some(recorder.clone())).unwrap();
     for method in [RpcMethod::FetchRootResult, RpcMethod::SubscribeTaskStatus] {
-        let lane = RpcLane::of(method.contract().traffic).unwrap();
+        let lane = RpcLane::of(method.contract().traffic);
         // A reset surfaces to the body as an error frame.
         let (service, mut senders) = ingress(&admission);
         let response = bounded(service.oneshot(request(method))).await.unwrap();
@@ -245,7 +245,7 @@ async fn incoming_subscriptions_do_not_cap_unary_response_holders() {
     let recorder = Arc::new(Recorder::default());
     let admission = RpcTransportAdmission::backend(Some(recorder.clone())).unwrap();
     let held_subscriptions: Vec<_> = (0..2048)
-        .map(|_| admission.incoming_stream(SubscribeTaskStatus).unwrap())
+        .map(|_| admission.incoming_stream(SubscribeTaskStatus))
         .collect();
     let (service, mut senders) = ingress(&admission);
     let response = bounded(service.oneshot(request(GetFinalTaskInfo)))
@@ -331,7 +331,7 @@ impl Drop for BodyServer {
 fn client_request() -> Request<BoxBody> {
     Request::builder()
         .method("POST")
-        .uri("/novarocks.NovaRocksGrpc/FetchRootResult")
+        .uri("/novarocks.WorkerService/FetchRootResult")
         .body(tonic::body::empty_body())
         .unwrap()
 }
@@ -437,18 +437,7 @@ type TaskStatusEvents = Pin<
 >;
 
 #[tonic::async_trait]
-impl NovaRocksGrpc for LaneProbe {
-    type ExchangeStream = tokio_stream::Empty<Result<proto::ExchangeResponse, tonic::Status>>;
-
-    async fn exchange(
-        &self,
-        _request: tonic::Request<tonic::Streaming<proto::ExchangeRequest>>,
-    ) -> Result<tonic::Response<Self::ExchangeStream>, tonic::Status> {
-        Err(tonic::Status::unimplemented(
-            "Exchange is retired; use DeliverExchangeUnit",
-        ))
-    }
-
+impl WorkerService for LaneProbe {
     type SubscribeExchangeGrantsStream = std::pin::Pin<
         Box<
             dyn tokio_stream::Stream<Item = Result<proto::ExchangeGrantBatch, tonic::Status>>
@@ -490,12 +479,6 @@ impl NovaRocksGrpc for LaneProbe {
         &self,
         _request: tonic::Request<filter::RuntimeFilterEnvelope>,
     ) -> Result<tonic::Response<filter::RuntimeFilterEnvelopeResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented("probe"))
-    }
-    async fn fetch_result(
-        &self,
-        _request: tonic::Request<proto::FetchResultRequest>,
-    ) -> Result<tonic::Response<proto::FetchResultResponse>, tonic::Status> {
         Err(tonic::Status::unimplemented("probe"))
     }
     async fn prune_catalogs(
@@ -572,14 +555,6 @@ impl NovaRocksGrpc for LaneProbe {
         _request: tonic::Request<proto::GetFinalNodeExecutionInfoRequest>,
     ) -> Result<tonic::Response<proto::GetFinalNodeExecutionInfoResponse>, tonic::Status> {
         Err(tonic::Status::unimplemented("probe"))
-    }
-    async fn fetch_task_result(
-        &self,
-        _request: tonic::Request<proto::FetchTaskResultRequest>,
-    ) -> Result<tonic::Response<proto::FetchResultResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented(
-            "FetchTaskResult is retired; use FetchRootResult",
-        ))
     }
     async fn fetch_root_result(
         &self,
@@ -839,19 +814,11 @@ fn lane_manifest_mapping_and_classes_are_exact() {
     for contract in RPC_METHODS {
         let lane = RpcLane::of(contract.traffic);
         assert_eq!(
-            lane.is_none(),
-            contract.traffic == RpcTrafficClass::Retired,
+            lane.class() == TransportClass::Control,
+            contract.endpoint == RpcEndpointDomain::WorkerControl,
             "{:?}",
             contract.method
         );
-        if let Some(lane) = lane {
-            assert_eq!(
-                lane.class() == TransportClass::Control,
-                contract.endpoint == RpcEndpointDomain::WorkerControl,
-                "{:?}",
-                contract.method
-            );
-        }
     }
     let indices: std::collections::BTreeSet<_> =
         RpcLane::ALL.iter().map(|lane| lane.index()).collect();

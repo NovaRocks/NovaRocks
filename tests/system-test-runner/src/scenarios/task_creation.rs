@@ -73,7 +73,7 @@ const REQUIRED_BACKENDS: usize = 3;
 const BASELINE_QUERY: &str = "SELECT v FROM (SELECT 1 AS v UNION ALL SELECT 2) t ORDER BY v";
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Normal context fencing and release are small control operations.
-const CONTROL_PATH: &str = "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations";
+const CONTROL_PATH: &str = "/novarocks.WorkerService/ApplyTaskControlOperations";
 
 const CREATE_APPLIED: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
 const CREATE_IDEMPOTENT: &str = novarocks_observation_markers::TASK_CREATE_IDEMPOTENT;
@@ -319,7 +319,7 @@ fn create_cumulative_tasks(
             .collect::<Result<Vec<_>>>()?;
         let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> = client
             .response_with_hold_until(
-                "/novarocks.NovaRocksGrpc/ApplyTaskOperations",
+                "/novarocks.WorkerService/ApplyTaskOperations",
                 &session.authorization,
                 proto::ApplyTaskOperationsRequest {
                     creation_header: if batch_first == 1 {
@@ -584,7 +584,7 @@ async fn read_cumulative_tasks(
         let result = async {
             let headers = http::Request::builder()
                 .method("POST")
-                .uri("/novarocks.NovaRocksGrpc/SubscribeTaskStatus")
+                .uri("/novarocks.WorkerService/SubscribeTaskStatus")
                 .header(http::header::CONTENT_TYPE, "application/grpc")
                 .header("te", "trailers")
                 .header(http::header::AUTHORIZATION, &session.authorization)
@@ -3093,7 +3093,7 @@ fn exchange_probe(
         )?;
         let response: proto::RegisterExchangeDemandResponse = raw_unary(
             session.connector.clone(),
-            "/novarocks.NovaRocksGrpc/RegisterExchangeDemand",
+            "/novarocks.WorkerService/RegisterExchangeDemand",
             exchange_authorization,
             request,
             session.original_deadline,
@@ -3108,7 +3108,7 @@ fn exchange_probe(
     }
     let response: proto::DeliverExchangeUnitResponse = raw_unary(
         session.connector.clone(),
-        "/novarocks.NovaRocksGrpc/DeliverExchangeUnit",
+        "/novarocks.WorkerService/DeliverExchangeUnit",
         exchange_authorization,
         codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
             stream,
@@ -3529,7 +3529,7 @@ fn reject_invalid_covered_subscriptions(
                 let result = async {
                     let headers = http::Request::builder()
                         .method("POST")
-                        .uri("/novarocks.NovaRocksGrpc/SubscribeTaskStatus")
+                        .uri("/novarocks.WorkerService/SubscribeTaskStatus")
                         .header(http::header::CONTENT_TYPE, "application/grpc")
                         .header("te", "trailers")
                         .header(http::header::AUTHORIZATION, &authorization)
@@ -3661,7 +3661,7 @@ fn observe_terminal_and_stops_matching(
             let connection_job = tokio::spawn(connection);
             let result = async {
                 let request_headers = http::Request::builder().method("POST")
-                    .uri("/novarocks.NovaRocksGrpc/SubscribeTaskStatus")
+                    .uri("/novarocks.WorkerService/SubscribeTaskStatus")
                     .header(http::header::CONTENT_TYPE, "application/grpc")
                     .header("te", "trailers")
                     .header(http::header::AUTHORIZATION, authorization).body(())?;

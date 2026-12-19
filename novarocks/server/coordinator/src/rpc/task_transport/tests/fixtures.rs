@@ -102,9 +102,9 @@ pub(super) async fn fixture_apply_request<T: prost::Message + Send + 'static>(
     )
     .expect("a fixture method request is nonempty");
     let path = match method {
-        RpcMethod::ApplyTaskOperations => "/novarocks.NovaRocksGrpc/ApplyTaskOperations",
+        RpcMethod::ApplyTaskOperations => "/novarocks.WorkerService/ApplyTaskOperations",
         RpcMethod::ApplyTaskControlOperations => {
-            "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations"
+            "/novarocks.WorkerService/ApplyTaskControlOperations"
         }
         _ => unreachable!("only original Apply fixtures use this codec"),
     };

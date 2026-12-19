@@ -97,7 +97,7 @@ pub(crate) async fn send_operations_in(
                 grpc.unary(
                     wire,
                     tonic::codegen::http::uri::PathAndQuery::from_static(
-                        "/novarocks.NovaRocksGrpc/ApplyTaskOperations",
+                        "/novarocks.WorkerService/ApplyTaskOperations",
                     ),
                     codec,
                 )
@@ -111,7 +111,7 @@ pub(crate) async fn send_operations_in(
                 grpc.unary(
                     tonic::Request::new(request),
                     tonic::codegen::http::uri::PathAndQuery::from_static(
-                        "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations",
+                        "/novarocks.WorkerService/ApplyTaskControlOperations",
                     ),
                     codec,
                 )

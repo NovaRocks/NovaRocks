@@ -89,7 +89,7 @@ async fn driven_server() -> (
 fn request() -> Request<tonic::body::BoxBody> {
     Request::builder()
         .method("POST")
-        .uri("/novarocks.NovaRocksGrpc/FetchRootResult")
+        .uri("/novarocks.WorkerService/FetchRootResult")
         .body(tonic::body::empty_body())
         .unwrap()
 }

@@ -279,9 +279,9 @@ impl RpcTransportAdmission {
             .load(Ordering::Acquire)
     }
 
-    pub(crate) fn incoming_stream(&self, method: RpcMethod) -> Option<RpcLaneStreamPermit> {
-        let lane = RpcLane::of(method.contract().traffic)?;
-        Some(RpcLaneStreamPermit::incoming(lane, self.observer()))
+    pub(crate) fn incoming_stream(&self, method: RpcMethod) -> RpcLaneStreamPermit {
+        let lane = RpcLane::of(method.contract().traffic);
+        RpcLaneStreamPermit::incoming(lane, self.observer())
     }
 
     pub(crate) fn observer(&self) -> SharedObserver {
@@ -353,7 +353,7 @@ impl RpcTransportAdmission {
         class: TransportClass,
         key: Option<InlineRpcChannelIdentity>,
     ) -> io::Result<DialAdmission> {
-        let lane = key.and_then(|key| RpcLane::of(key.method().contract().traffic));
+        let lane = key.map(|key| RpcLane::of(key.method().contract().traffic));
         let (physical, handshake) = self.try_positions(class)?;
         Ok(DialAdmission {
             connection: RpcConnectionPermit {
@@ -562,9 +562,9 @@ impl IncomingSeal {
             SealState::Closed,
         );
         if let SealState::Sealed(key) = previous
-            && let (Some(lane), Some(observer)) = (RpcLane::of(key.traffic()), &self.observer)
+            && let Some(observer) = &self.observer
         {
-            observer.lane_connections(lane, -1);
+            observer.lane_connections(RpcLane::of(key.traffic()), -1);
         }
     }
 }
@@ -590,10 +590,8 @@ impl RpcIncomingConnectionBinding {
             SealState::Sealed(_) => Err(io::ErrorKind::ConnectionAborted.into()),
             SealState::Open => {
                 *state = SealState::Sealed(key);
-                if let (Some(lane), Some(observer)) =
-                    (RpcLane::of(key.traffic()), &self.seal.observer)
-                {
-                    observer.lane_connections(lane, 1);
+                if let Some(observer) = &self.seal.observer {
+                    observer.lane_connections(RpcLane::of(key.traffic()), 1);
                 }
                 Ok(())
             }

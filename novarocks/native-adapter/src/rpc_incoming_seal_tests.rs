@@ -290,7 +290,7 @@ async fn unknown_method_wrong_endpoint_and_bad_auth_fall_through_without_sealing
     let mut client = fixture.connect().await;
     // None of these seal the connection or end its bootstrap.
     for (caller, path) in [
-        (Some(&coordinator), "/novarocks.NovaRocksGrpc/NotAMethod"),
+        (Some(&coordinator), "/novarocks.WorkerService/NotAMethod"),
         (Some(&coordinator), path(RpcMethod::Heartbeat)),
         (None, path(RpcMethod::ApplyTaskOperations)),
     ] {

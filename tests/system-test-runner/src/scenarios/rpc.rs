@@ -28,7 +28,7 @@ use novarocks_rpc_trust::{RpcEndpointConnector, RpcTrust};
 use prost::Message;
 use std::sync::Arc;
 
-pub(super) const HEARTBEAT_PATH: &str = "/novarocks.NovaRocksGrpc/Heartbeat";
+pub(super) const HEARTBEAT_PATH: &str = "/novarocks.WorkerService/Heartbeat";
 
 pub(super) const RAW_ORDINARY_RESPONSE_MAX_BYTES: u64 =
     novarocks_rpc_codec::TransportMessageLimits::DEFAULT.ordinary_response_max_bytes as u64;
@@ -218,7 +218,7 @@ pub(super) fn raw_apply_until(
 ) -> Result<RawUnaryResponse<proto::ApplyTaskOperationsResponse>> {
     raw_unary_response_until(
         connector,
-        "/novarocks.NovaRocksGrpc/ApplyTaskOperations",
+        "/novarocks.WorkerService/ApplyTaskOperations",
         authorization,
         proto::ApplyTaskOperationsRequest {
             creation_header,
@@ -372,7 +372,7 @@ impl RawUnaryConnection {
             .context("subscription requires a deadline")?;
         self.runtime.block_on(async {
             tokio::time::timeout_at(deadline.into(),async {
-                let request=Request::builder().method("POST").uri("/novarocks.NovaRocksGrpc/SubscribeTaskStatus")
+                let request=Request::builder().method("POST").uri("/novarocks.WorkerService/SubscribeTaskStatus")
                     .header(header::CONTENT_TYPE,"application/grpc").header("te","trailers")
                     .header(header::AUTHORIZATION,authorization).body(())?;
                 let mut sender=sender.ready().await?;

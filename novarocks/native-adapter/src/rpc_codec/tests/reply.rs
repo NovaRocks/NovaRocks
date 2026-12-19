@@ -16,7 +16,7 @@
 // under the License.
 
 use super::super::is_operation_reply_preflight_failure;
-use crate::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
+use crate::generated::worker_service_client::WorkerServiceClient;
 use novarocks_proto::novarocks as wire;
 use prost::Message;
 
@@ -45,7 +45,7 @@ async fn decode_through_original_codec(
         }
     });
     let Some(original_count) = original_count else {
-        return NovaRocksGrpcClient::new(service)
+        return WorkerServiceClient::new(service)
             .apply_task_operations(wire::ApplyTaskOperationsRequest::default())
             .await
             .map(tonic::Response::into_inner);
@@ -72,7 +72,7 @@ async fn decode_through_original_codec(
         .unary(
             tonic::Request::new(request),
             tonic::codegen::http::uri::PathAndQuery::from_static(
-                "/novarocks.NovaRocksGrpc/ApplyTaskOperations",
+                "/novarocks.WorkerService/ApplyTaskOperations",
             ),
             super::super::RpcProstCodec::with_original_operation_plans(reply, encoding),
         )

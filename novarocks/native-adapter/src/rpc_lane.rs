@@ -75,13 +75,12 @@ impl RpcLane {
         Self::RuntimeFilter,
     ];
 
-    /// The lane of a manifest traffic class; retired traffic has none.
-    pub const fn of(traffic: RpcTrafficClass) -> Option<Self> {
+    /// The lane of a manifest traffic class.
+    pub const fn of(traffic: RpcTrafficClass) -> Self {
         match traffic {
-            RpcTrafficClass::Coordinator(lane) => Some(Self::coordinator(lane)),
-            RpcTrafficClass::Exchange => Some(Self::Exchange),
-            RpcTrafficClass::RuntimeFilter => Some(Self::RuntimeFilter),
-            RpcTrafficClass::Retired => None,
+            RpcTrafficClass::Coordinator(lane) => Self::coordinator(lane),
+            RpcTrafficClass::Exchange => Self::Exchange,
+            RpcTrafficClass::RuntimeFilter => Self::RuntimeFilter,
         }
     }
 

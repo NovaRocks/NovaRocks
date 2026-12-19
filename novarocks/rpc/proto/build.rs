@@ -53,7 +53,6 @@ fn main() {
     // lets the backend replay the same allocation through Tonic instead of
     // cloning an untracked Vec for every poll.
     config.bytes([
-        ".novarocks.FetchResultResponse.result_arrow_ipc",
         ".novarocks.result.RootData.body",
         ".novarocks.CreateTaskRequest.frozen_fragment",
         ".novarocks.CreateTaskRequest.creation_metadata",

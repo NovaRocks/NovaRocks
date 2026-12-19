@@ -36,8 +36,8 @@ is the NIDL-0 baseline; later NIDL tasks add the staged packages below.
 
 ## Package layout
 
-- `novarocks`（`service.proto`）：gRPC envelope 与 `NovaRocksGrpc`，RPC 路径保持
-  `/novarocks.NovaRocksGrpc/*`；FrozenFragment 只携带 opaque package。
+- `novarocks`（`service.proto`）：gRPC envelope 与 `WorkerService`，RPC 路径为
+  `/novarocks.WorkerService/*`；FrozenFragment 只携带 opaque package。
 - `novarocks.physical_package_v2`（`physical_package_v2.proto`）：唯一静态 package，
   共享 types、constants、function/aggregate bindings、connector facts 与关系声明。
 - `novarocks.physical_type_v2`、`novarocks.physical_control_v2`、
@@ -73,8 +73,7 @@ codec 边界拒绝退役载荷。FE 的成员版本准入沿 [ADR-0295](../../do
 ## proto3 conventions
 
 - Enum first value MUST be `*_UNSPECIFIED = 0`, so a missing/default-decoded
-  value is never a meaningful state. (service.proto's `FetchResultResponse.Status
-  READY = 0` predates this rule and is fixed in NIDL-1.)
+  value is never a meaningful state.
 - Presence checks for message fields are centralized in the two conversion layers
   (FE encode, BE prepare), at the decode boundary via `ok_or(...)`. Business code
   never re-checks `Option`. Generated wire types remain protocol-boundary

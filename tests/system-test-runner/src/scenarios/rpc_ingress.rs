@@ -64,9 +64,9 @@ use super::rpc::{
 };
 
 const REQUIRED_BACKENDS: usize = 3;
-const HEARTBEAT_PATH: &str = "/novarocks.NovaRocksGrpc/Heartbeat";
-const ORDINARY_PATH: &str = "/novarocks.NovaRocksGrpc/ApplyTaskOperations";
-const CONTROL_PATH: &str = "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations";
+const HEARTBEAT_PATH: &str = "/novarocks.WorkerService/Heartbeat";
+const ORDINARY_PATH: &str = "/novarocks.WorkerService/ApplyTaskOperations";
+const CONTROL_PATH: &str = "/novarocks.WorkerService/ApplyTaskControlOperations";
 // Historical batching target: a larger legal request must still be accepted.
 const FORMER_ORDINARY_BATCH_TARGET: usize = 48 * 1024 * 1024;
 const ORDINARY_FRAME_MAX: usize = 64 * 1024 * 1024;

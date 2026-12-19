@@ -169,7 +169,7 @@ async fn original_eager_tls_reconnect(retire_before_bracket: bool) -> Result<Out
         }
     });
     let mut acquired: Option<CachedRpcChannel> = None;
-    let mut grpc: Option<AuthenticatedNovaRocksGrpcClient> = None;
+    let mut grpc: Option<AuthenticatedWorkerServiceClient> = None;
     let operation = async {
         let client = Client::for_endpoint(
             endpoint,

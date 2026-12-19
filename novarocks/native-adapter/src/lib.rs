@@ -113,7 +113,6 @@ pub mod task_execution_observation;
 pub mod task_protocol;
 #[cfg(novarocks_dev_controls)]
 pub mod task_protocol_fault;
-pub mod task_result_diagnostics;
 pub mod task_shared_facts;
 pub mod worker_node_ingress;
 mod worker_node_observation;
@@ -339,8 +338,8 @@ mod tests {
     #[test]
     fn generated_rpc_stubs_reference_the_canonical_protocol_dtos() {
         let generated = include_str!(concat!(env!("OUT_DIR"), "/novarocks.rs"));
-        assert!(generated.contains("nova_rocks_grpc_client"));
-        assert!(generated.contains("nova_rocks_grpc_server"));
+        assert!(generated.contains("worker_service_client"));
+        assert!(generated.contains("worker_service_server"));
         assert!(generated.contains("::novarocks_proto::novarocks::HeartbeatRequest"));
     }
 }

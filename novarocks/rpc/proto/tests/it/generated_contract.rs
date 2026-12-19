@@ -21,10 +21,107 @@ fn generated_dtos_and_descriptor_match_the_schema_contract() {
         pool.get_message_by_name("novarocks.plan.PlanFragment")
             .is_none()
     );
-    assert!(
-        pool.get_service_by_name("novarocks.NovaRocksGrpc")
-            .is_some()
-    );
+    let service = pool
+        .get_service_by_name("novarocks.WorkerService")
+        .expect("worker RPC service");
+    for (name, request, reply, server_stream) in [
+        (
+            "DeliverExchangeUnit",
+            "novarocks.DeliverExchangeUnitRequest",
+            "novarocks.DeliverExchangeUnitResponse",
+            false,
+        ),
+        (
+            "RegisterExchangeDemand",
+            "novarocks.RegisterExchangeDemandRequest",
+            "novarocks.RegisterExchangeDemandResponse",
+            false,
+        ),
+        (
+            "SubscribeExchangeGrants",
+            "novarocks.SubscribeExchangeGrantsRequest",
+            "novarocks.ExchangeGrantBatch",
+            true,
+        ),
+        (
+            "TransmitRuntimeFilterEnvelope",
+            "novarocks.filter.RuntimeFilterEnvelope",
+            "novarocks.filter.RuntimeFilterEnvelopeResponse",
+            false,
+        ),
+        (
+            "PruneCatalogs",
+            "novarocks.catalog.PruneCatalogsRequest",
+            "novarocks.catalog.PruneCatalogsResponse",
+            false,
+        ),
+        (
+            "Heartbeat",
+            "novarocks.HeartbeatRequest",
+            "novarocks.HeartbeatResponse",
+            false,
+        ),
+        (
+            "FetchCatalogManifestPage",
+            "novarocks.FetchCatalogManifestPageRequest",
+            "novarocks.FetchCatalogManifestPageResponse",
+            false,
+        ),
+        (
+            "GetMemoryInfo",
+            "novarocks.GetMemoryInfoRequest",
+            "novarocks.GetMemoryInfoResponse",
+            false,
+        ),
+        (
+            "ApplyTaskOperations",
+            "novarocks.ApplyTaskOperationsRequest",
+            "novarocks.ApplyTaskOperationsResponse",
+            false,
+        ),
+        (
+            "ApplyTaskControlOperations",
+            "novarocks.ApplyTaskControlOperationsRequest",
+            "novarocks.ApplyTaskOperationsResponse",
+            false,
+        ),
+        (
+            "SubscribeTaskStatus",
+            "novarocks.SubscribeTaskStatusRequest",
+            "novarocks.TaskStatusStreamEvent",
+            true,
+        ),
+        (
+            "FetchTaskDynamicFilters",
+            "novarocks.FetchTaskDynamicFiltersRequest",
+            "novarocks.FetchTaskDynamicFiltersResponse",
+            false,
+        ),
+        (
+            "GetFinalTaskInfo",
+            "novarocks.GetFinalTaskInfoRequest",
+            "novarocks.GetFinalTaskInfoResponse",
+            false,
+        ),
+        (
+            "GetFinalNodeExecutionInfo",
+            "novarocks.GetFinalNodeExecutionInfoRequest",
+            "novarocks.GetFinalNodeExecutionInfoResponse",
+            false,
+        ),
+        (
+            "FetchRootResult",
+            "novarocks.FetchRootResultRequest",
+            "novarocks.FetchRootResultResponse",
+            false,
+        ),
+    ] {
+        let method = service.methods().find(|m| m.name() == name).expect(name);
+        assert_eq!(method.input().full_name(), request, "{name}");
+        assert_eq!(method.output().full_name(), reply, "{name}");
+        assert!(!method.is_client_streaming(), "{name}");
+        assert_eq!(method.is_server_streaming(), server_stream, "{name}");
+    }
 }
 
 #[test]
@@ -222,7 +319,7 @@ fn the_catalog_contribution_is_carried_only_by_a_node_execution() {
     }
 
     let service = pool
-        .get_service_by_name("novarocks.NovaRocksGrpc")
+        .get_service_by_name("novarocks.WorkerService")
         .expect("service descriptor");
     assert!(
         service
@@ -780,7 +877,7 @@ fn runtime_split_assignment_messages_carry_sequence_and_terminal_facts() {
     );
 
     let service = pool
-        .get_service_by_name("novarocks.NovaRocksGrpc")
+        .get_service_by_name("novarocks.WorkerService")
         .expect("service descriptor");
     assert!(
         service
@@ -1112,7 +1209,7 @@ fn small_control_method_has_a_closed_input_schema() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
     let service = pool
-        .get_service_by_name("novarocks.NovaRocksGrpc")
+        .get_service_by_name("novarocks.WorkerService")
         .expect("RPC service descriptor");
     let method = service
         .methods()
@@ -1572,7 +1669,7 @@ fn final_task_info_carries_no_result_credential_or_commit_payload() {
         if let Some(message) = field.kind().as_message() {
             for forbidden in [
                 "novarocks.CredentialLeaseDescriptor",
-                "novarocks.FetchResultResponse",
+                "novarocks.FetchRootResultResponse",
             ] {
                 assert_ne!(
                     message.full_name(),
@@ -1615,32 +1712,6 @@ fn the_root_result_poll_is_addressed_by_task_identity() {
             request
                 .get_field_by_name(name)
                 .expect("active Root read field")
-                .number(),
-            number
-        );
-    }
-    // The retired request remains decodable with its original field tags.
-    let retired = pool
-        .get_message_by_name("novarocks.FetchTaskResultRequest")
-        .expect("retired request descriptor");
-    assert_eq!(
-        retired
-            .descriptor_proto()
-            .options
-            .as_ref()
-            .and_then(|options| options.deprecated),
-        Some(true)
-    );
-    for (name, number) in [
-        ("root_task", 1),
-        ("max_wait_millis", 2),
-        ("acknowledged_packet_sequence", 3),
-        ("max_result_bytes", 4),
-    ] {
-        assert_eq!(
-            retired
-                .get_field_by_name(name)
-                .expect("retired field")
                 .number(),
             number
         );
@@ -1940,23 +2011,6 @@ fn retired_operation_fields_stay_reserved_and_receipts_remain_correlated() {
 }
 
 #[test]
-fn root_result_revocation_has_a_distinct_control_wait_status() {
-    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
-    let status = pool
-        .get_enum_by_name("novarocks.FetchResultResponse.Status")
-        .unwrap();
-    assert_eq!(
-        status
-            .get_value_by_name("AWAIT_TERMINAL_CONTROL")
-            .unwrap()
-            .number(),
-        5
-    );
-    assert_eq!(status.get_value_by_name("NOT_READY").unwrap().number(), 2);
-    assert_eq!(status.get_value_by_name("ERROR").unwrap().number(), 4);
-}
-
-#[test]
 fn type_desc_is_only_an_explicit_complete_binding_reference() {
     let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
     let desc = pool
@@ -2060,7 +2114,7 @@ fn split_progress_is_per_node_and_independent_of_the_delivery_receipt() {
 #[test]
 fn shared_runtime_filter_diagnostics_do_not_travel_on_release_or_subscription() {
     let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
-    let service = pool.get_service_by_name("novarocks.NovaRocksGrpc").unwrap();
+    let service = pool.get_service_by_name("novarocks.WorkerService").unwrap();
     let read = service
         .methods()
         .find(|method| method.name() == "GetFinalNodeExecutionInfo")

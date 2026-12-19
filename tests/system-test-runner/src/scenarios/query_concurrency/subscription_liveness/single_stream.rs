@@ -41,7 +41,7 @@ impl Open {
                 let mut ready = sender.clone().ready().await?;
                 let request = http::Request::builder()
                     .method("POST")
-                    .uri("/novarocks.NovaRocksGrpc/SubscribeTaskStatus")
+                    .uri("/novarocks.WorkerService/SubscribeTaskStatus")
                     .header(http::header::CONTENT_TYPE, "application/grpc")
                     .header("te", "trailers")
                     .header(http::header::AUTHORIZATION, session.authorization.as_str())

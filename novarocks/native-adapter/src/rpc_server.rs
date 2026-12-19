@@ -45,7 +45,7 @@ use tonic::codegen::Service;
 use tonic::server::NamedService;
 use tower::{Layer, ServiceExt};
 
-use crate::generated::nova_rocks_grpc_server::{NovaRocksGrpc, NovaRocksGrpcServer};
+use crate::generated::worker_service_server::{WorkerService, WorkerServiceServer};
 use crate::rpc_incoming_key_capacity::RpcIncomingKey;
 use crate::rpc_ingress::RpcIngressService;
 use crate::rpc_transport_admission::{
@@ -169,7 +169,7 @@ impl RpcListener {
         root_results: Option<Arc<crate::root_result_reader::RpcRootResultReader>>,
     ) -> Result<Self, String>
     where
-        S: NovaRocksGrpc + Clone + Send + Sync + 'static,
+        S: WorkerService + Clone + Send + Sync + 'static,
         F: Fn() + Send + Sync + 'static,
         H: Fn() + Send + Sync + 'static,
     {
@@ -219,7 +219,7 @@ impl RpcListener {
         >,
     ) -> Result<Self, String>
     where
-        S: NovaRocksGrpc + Clone + Send + Sync + 'static,
+        S: WorkerService + Clone + Send + Sync + 'static,
         F: Fn() + Send + Sync + 'static,
         H: Fn() + Send + Sync + 'static,
     {
@@ -269,7 +269,7 @@ impl RpcListener {
         admission: ListenerAdmission,
     ) -> Result<Self, String>
     where
-        S: NovaRocksGrpc + Clone + Send + Sync + 'static,
+        S: WorkerService + Clone + Send + Sync + 'static,
         F: Fn() + Send + Sync + 'static,
         H: Fn() + Send + Sync + 'static,
     {
@@ -358,50 +358,39 @@ impl RpcListener {
                                     ingress_config.control_response_max_bytes,
                                 ),
                             };
-                            let ordinary_service = NovaRocksGrpcServer::new(service.clone())
+                            let generated = WorkerServiceServer::new(service)
                                 .max_decoding_message_size(request_limit)
                                 .max_encoding_message_size(response_limit);
-                            let control_service = NovaRocksGrpcServer::new(service)
-                                .max_decoding_message_size(request_limit)
-                                .max_encoding_message_size(response_limit);
-                            let grpc_path = format!(
-                                "/{}/*rest",
-                                <NovaRocksGrpcServer<S> as NamedService>::NAME
-                            );
-                            let control_path = format!(
-                                "/{}/ApplyTaskControlOperations",
-                                <NovaRocksGrpcServer<S> as NamedService>::NAME
-                            );
-                            let mut router = Router::new().route_service(
-                                &control_path,
-                                AxumGrpcService::new(control_service),
-                            );
-                            // Bounded root reads bypass the generated service: the
-                            // root reader keeps each response body's owner until
-                            // the body exits.
-                            if let Some(reader) = admission.root_results.clone() {
-                                router = router.route_service(
-                                    novarocks_rpc_codec::rpc::RpcMethod::FetchRootResult
-                                        .contract()
-                                        .path,
-                                    RootResultRoute { reader },
-                                );
+                            let mut router = Router::new();
+                            for contract in novarocks_rpc_codec::rpc::RPC_METHODS {
+                                if contract.endpoint != domain {
+                                    continue;
+                                }
+                                // The dedicated Root handler retains each send guard
+                                // through the last response body reference.
+                                if contract.method
+                                    == novarocks_rpc_codec::rpc::RpcMethod::FetchRootResult
+                                    && let Some(reader) = admission.root_results.clone()
+                                {
+                                    router = router
+                                        .route_service(contract.path, RootResultRoute { reader });
+                                } else {
+                                    router = router.route_service(
+                                        contract.path,
+                                        AxumGrpcService::new(generated.clone()),
+                                    );
+                                }
                             }
                             let app = tower::ServiceExt::<
                                         axum::http::Request<axum::body::Body>,
                                     >::map_response(
-                                        router
-                                            .route_service(
-                                                &grpc_path,
-                                                AxumGrpcService::new(ordinary_service),
-                                            )
-                                            .fallback(grpc_unimplemented_fallback),
+                                        router.fallback(grpc_unimplemented_fallback),
                                         box_rpc_response as RpcResponseMapper,
                                     );
                             let app = RpcIngressService::new(
                                 app,
                                 ingress_config,
-                                <NovaRocksGrpcServer<S> as NamedService>::NAME,
+                                <WorkerServiceServer<S> as NamedService>::NAME,
                                 true,
                                 domain,
                             )

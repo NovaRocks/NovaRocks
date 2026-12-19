@@ -19,8 +19,8 @@
 //! local only. H2 may still be waiting to open the stream after submission.
 
 use super::{
-    CachedRpcChannel, ChannelAcquisitionError, Client, InterceptedService, NovaRocksGrpcClient,
-    RpcClientAuthInterceptor, RpcMethod, channel,
+    CachedRpcChannel, ChannelAcquisitionError, Client, InterceptedService,
+    RpcClientAuthInterceptor, RpcMethod, WorkerServiceClient, channel,
 };
 use novarocks_native_adapter::rpc_lane::ReservedRpcCall;
 use novarocks_rpc_codec::rpc::RpcBodyKind;
@@ -30,7 +30,7 @@ use tonic::body::BoxBody;
 use tonic::codegen::{Service, StdError, http};
 
 type AuthenticatedCall<F> = InterceptedService<RpcSubmission<F>, RpcClientAuthInterceptor>;
-type ObservationClient = NovaRocksGrpcClient<AuthenticatedCall<fn()>>;
+type ObservationClient = WorkerServiceClient<AuthenticatedCall<fn()>>;
 
 pub(crate) struct RpcSubmission<F> {
     call: ReservedRpcCall,
@@ -208,7 +208,7 @@ impl Client {
             deadline,
             submitted: Some((|| {}) as fn()),
         };
-        NovaRocksGrpcClient::with_interceptor(
+        WorkerServiceClient::with_interceptor(
             submission,
             RpcClientAuthInterceptor::new(self.data_runtime.native_trust().as_ref().clone()),
         )

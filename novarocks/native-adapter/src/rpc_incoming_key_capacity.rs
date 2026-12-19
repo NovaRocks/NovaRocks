@@ -34,18 +34,17 @@ impl RpcIncomingKey {
         endpoint: RpcEndpointDomain,
         traffic: RpcTrafficClass,
     ) -> io::Result<Self> {
-        let allowed = traffic != RpcTrafficClass::Retired
-            && RPC_METHODS.iter().any(|contract| {
-                contract.endpoint == endpoint
-                    && contract.traffic == traffic
-                    && matches!(
-                        (peer, contract.direction),
-                        (
-                            RpcProcessIdentity::Coordinator(_),
-                            RpcDirection::CoordinatorToWorker
-                        ) | (RpcProcessIdentity::Worker(_), RpcDirection::WorkerToWorker)
-                    )
-            });
+        let allowed = RPC_METHODS.iter().any(|contract| {
+            contract.endpoint == endpoint
+                && contract.traffic == traffic
+                && matches!(
+                    (peer, contract.direction),
+                    (
+                        RpcProcessIdentity::Coordinator(_),
+                        RpcDirection::CoordinatorToWorker
+                    ) | (RpcProcessIdentity::Worker(_), RpcDirection::WorkerToWorker)
+                )
+        });
         if !allowed {
             return Err(io::ErrorKind::InvalidInput.into());
         }
