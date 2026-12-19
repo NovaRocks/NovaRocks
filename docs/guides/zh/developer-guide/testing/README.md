@@ -30,6 +30,8 @@ under the License.
 | 结果、列类型、顺序、错误或会话 | [SQL runner](../../../../../tests/sql/README.md#原生运行与输入) | 对照 [SQL 用例和错误断言](../../../../../tests/sql/README.md#trino-错误断言)，使用原生配置和匹配的数据集 |
 | 成员变化、认证、故障、重启、清理 | [System runner](../../../../../tests/system-test-runner/README.md) | 查看场景需要的角色、控制能力、外部服务和退出证据 |
 
+可按[一条函数调用的回归示例](cases.md)练习如何分别验证列类型、行值和预期错误。
+
 ## 查找用例和输入
 
 1. 从[功能目录](../../../../../tests/functional-catalog/README.md)和具体测试的声明选择成员。按上表中的 runner 说明准备程序和环境。在各自的终端用 `"$sql_runner" --list-declarations` 或 `"$runner" --list-declarations` 查看声明。列举不启动集群，也不代表测试通过。

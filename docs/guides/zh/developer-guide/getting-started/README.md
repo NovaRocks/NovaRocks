@@ -53,3 +53,5 @@ mkdir -p logs/experiments
 ```
 
 沿用[两个角色目录](../../user-guide/getting-started/README.md#2-创建两个角色目录)启动本机实例，在另一个终端用 CLI 执行[开发示例](../development/README.md#从-sql-核对签名)。完成后用 Ctrl+C 停止测试进程。这个步骤验证实际服务公开的行为。涉及节点间协议和资源回收时继续做[独立集群验证](../testing/README.md)。
+
+若查询结果和预期不符，可以按[本机调试步骤](../development/debugging.md)确认运行版本和进程，沿[查询路径](../architecture/request.md)定位差异。

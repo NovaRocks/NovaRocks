@@ -32,6 +32,8 @@ under the License.
 | 文件读错还是计算错误？ | [Iceberg](../../../../../novarocks/connector/iceberg/src/) → [本地编译](../../../../../novarocks/execution/local-compiler/src/)和[执行流水线](../../../../../novarocks/execution/kernel/src/exec/pipeline/) | 按表快照、列映射、表达式输入和算子输出逐段核对 |
 | 谁持有资源？ | [工作负载控制](../../../../../novarocks/resource/workload-control/src/)与[内存](../../../../../novarocks/resource/memory/src/) | 追到具体查询或 Task 的申请、保留和归还 |
 
+用[可复现的请求](request.md)分别跟踪成功结果和行错误。准备修改时，按[计划与执行](../development/plans.md)核对跨层影响。
+
 ## 用一个 Join 解释优化器入口
 
 [SSB Q2.1](../../user-guide/performance/ssb.md) 中，事实表和三个维表构成四个输入。先检查计划实际识别的连接图，再看[会话选项](../../../../../novarocks/sql/planner/src/optimizer/options.rs)如何传入[多表重排](../../../../../novarocks/sql/planner/src/optimizer/cascades_rules/multi_join_reorder/pass.rs)。
