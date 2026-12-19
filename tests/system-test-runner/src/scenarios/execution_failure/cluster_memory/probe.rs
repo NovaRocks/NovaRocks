@@ -254,10 +254,10 @@ pub(super) struct Query {
     pub offset_ms: u64,
 }
 impl Query {
-    pub fn holder(width_kib: u64, seconds: u64, offset_ms: u64) -> Self {
+    pub fn holder(width_kib: u64, seconds: u64, offset_ms: u64, fill: &str) -> Self {
         Self {
             sql: format!(
-                "WITH SESSION novarocks_pipeline_dop = 1 SELECT sum(strpos(rpad('x',width * {width_kib} / 1024,'x'),IF(sleep(delay_s * {seconds}),'x','y'))) FROM memory_a.ns.input WHERE row_no <= {ROWS}"
+                "WITH SESSION novarocks_pipeline_dop = 1 SELECT sum(strpos(rpad('x',width * {width_kib} / 1024,'{fill}'),IF(sleep(delay_s * {seconds}),'x','y'))) FROM memory_a.ns.input WHERE row_no <= {ROWS}"
             ),
             expected: vec![ROWS],
             pause: false,
@@ -415,19 +415,23 @@ impl Probe {
                 }
                 if load.name == "rising" && i == 2 {
                     loop {
+                        ensure!(
+                            !clients[1].reader.is_finished(),
+                            "competing holder exited before the additional allocation"
+                        );
                         let be = context.handle().be_current_log_contents(0)?;
                         let cycles =
                             observations(since(&be, &initial, true)?, WORKER_MEMORY_CYCLE)?;
-                        if cycles
-                            .iter()
-                            .any(|c| c["protection"]["submission"]["at_ns"].is_u64())
+                        if let Some(elapsed) =
+                            process_memory::growth_window(&cycles, clients[0].reader.is_finished())?
                         {
+                            h.timeline.push(json!({
+                                "event": "rising_pressure",
+                                "since_first_ns": elapsed,
+                                "us": origin.elapsed().as_micros()
+                            }));
                             break;
                         }
-                        ensure!(
-                            !clients[0].reader.is_finished(),
-                            "sort finished before process pressure"
-                        );
                         check.read(context, origin, &mut h.samples)?;
                         pause_for(context, Duration::from_millis(15))?;
                     }
