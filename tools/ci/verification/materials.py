@@ -206,7 +206,7 @@ def platform_recorded(value):
 
 
 SQL_ORACLES = {"result_set", "expected_error", "explain_contains", "explain_not_contains",
-               "be_log", "runtime_lifecycle", "text_assertions", "imv_equivalence",
+               "be_log", "runtime_lifecycle", "native_fault", "text_assertions", "imv_equivalence",
                "imv_stateless_rebuild", "mv_rest_document_graph", "iceberg_orphan_absent",
                "iceberg_view_fixture", "iceberg_view_fixture_unchanged",
                "query_stats_contract", "update_count", "statement_stats", "statement_stage_exists", "statement_detail"}
@@ -233,6 +233,14 @@ def sql_obligation(run, case, suite=None):
     # On a product failure later oracles may be unreachable. This remains a
     # canonical counterexample, whereas a passing record must prove each oracle.
     if case.get("status") == "pass":
+        # The SQL runner aggregates all submissions of a selected step. A
+        # later retry cannot supply another verdict or erase its requirement.
+        native = [row.get("step") for row in oracle["required"] if row.get("kind") == "native_fault"]
+        if any(type(step) is not int or step < 1 for step in native) or len(native) != len(set(native)):
+            return False
+        if any(row.get("kind") == "native_fault" and row.get("step") not in native
+               for row in oracle["executed"]):
+            return False
         for required in oracle["required"]:
             actual = [value for value in oracle["executed"]
                       if (value.get("step"), value.get("kind")) == (required.get("step"), required.get("kind"))]

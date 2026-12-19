@@ -438,7 +438,7 @@ mod tests {
     fn runtime_filter_terminal_rollup_preserves_all_sections_and_checked_totals() {
         let rollup = rollup_of([
             (1, available_contribution(1, 101, 1)),
-            (2, available_contribution(2, 101, 1)),
+            (2, available_contribution(2, 202, 7)),
         ]);
         assert_eq!(rollup.participants.len(), 2);
         assert_eq!(
@@ -449,13 +449,14 @@ mod tests {
             rollup.participants[1].participant.process_id.to_bytes()[15],
             2
         );
-        for participant in &rollup.participants {
+        for (participant, channel) in rollup.participants.iter().zip([101, 202]) {
             let RuntimeFilterParticipantTerminalTelemetryValue::Available(details) =
                 &participant.telemetry
             else {
                 panic!("fixture telemetry must be available");
             };
             assert_eq!(details.channels.len(), 1);
+            assert_eq!(details.channels[0].channel_id, channel);
             assert_eq!(details.producer_streams.len(), 1);
             assert_eq!(details.transport_routes.len(), 1);
             assert_eq!(details.consumers.len(), 1);
@@ -463,12 +464,43 @@ mod tests {
         let RuntimeFilterTerminalTotalsTelemetry::Available(totals) = rollup.totals else {
             panic!("all available participants must produce totals");
         };
-        assert_eq!(totals.channels.count, 2);
-        assert_eq!(totals.channels.published_count, 8);
-        assert_eq!(totals.producer_streams.duplicate_count, 4);
-        assert_eq!(totals.transport_routes.sent_count, 2);
-        assert_eq!(totals.transport_routes.retried_count, 2);
-        assert_eq!(totals.consumers.input_rows, 200);
+        assert_eq!(
+            totals,
+            super::RuntimeFilterTerminalTotals {
+                channels: super::RuntimeFilterTerminalChannelTotals {
+                    count: 2,
+                    published_count: 8,
+                    completed_count: 2,
+                    unavailable_count: 0,
+                    cancelled_count: 0,
+                },
+                producer_streams: super::RuntimeFilterTerminalProducerStreamTotals {
+                    count: 2,
+                    accepted_count: 2,
+                    duplicate_count: 4,
+                    stale_count: 6,
+                    conflict_count: 8,
+                    resource_limit_count: 10,
+                },
+                transport_routes: super::RuntimeFilterTerminalTransportRouteTotals {
+                    count: 2,
+                    sent_count: 8,
+                    sent_bytes: 20,
+                    retried_count: 2,
+                    retried_bytes: 22,
+                    acked_count: 2,
+                    acked_bytes: 20,
+                    fail_open_count: 0,
+                    fail_open_bytes: 0,
+                },
+                consumers: super::RuntimeFilterTerminalConsumerTotals {
+                    count: 2,
+                    row_evaluations: 24,
+                    input_rows: 200,
+                    output_rows: 40,
+                },
+            }
+        );
     }
 
     #[test]

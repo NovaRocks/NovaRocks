@@ -61,6 +61,11 @@ impl NativeFaultWindow {
         self.read(owner, false)
     }
 
+    /// An active client may need to progress before a replay can finish.
+    pub fn has_hit(&self) -> bool {
+        self.targets.values().any(|evidence| evidence.hit)
+    }
+
     pub fn finish(
         mut self,
         owner: &dyn TestClusterOwner,

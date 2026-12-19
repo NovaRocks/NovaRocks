@@ -23,7 +23,9 @@
 use novarocks_dev_controls::scope::{
     ActionClaim, ControlCancellation, GrantHandle, ProcessBinding,
 };
-use novarocks_dev_controls::target_binding::{StatementInputNomination, StatementWorkNomination};
+use novarocks_dev_controls::target_binding::{
+    FeedbackRejection, RejectedFeedback, StatementInputNomination, StatementWorkNomination,
+};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -87,6 +89,7 @@ pub(crate) struct StatementObservationResponse {
     pub snapshot: Option<serde_json::Value>,
     pub root_status: Option<StatementRootStatusResponse>,
     pub finish_invocations: Option<usize>,
+    pub rejected_feedback: Option<RejectedFeedback>,
 }
 
 /// Scalar facts copied only by the original attempt's root-status author.
@@ -137,6 +140,7 @@ struct StatementObserver {
     snapshot: Option<Box<QueryLifecycleConvergenceSnapshot>>,
     root_status: Option<StatementRootStatusObservation>,
     finish_invocations: Option<usize>,
+    rejected_feedback: Option<RejectedFeedback>,
 }
 
 #[derive(Default)]
@@ -209,6 +213,7 @@ impl StatementObservers {
                 snapshot: None,
                 root_status: None,
                 finish_invocations: None,
+                rejected_feedback: None,
             },
         );
         Ok(())
@@ -276,6 +281,7 @@ impl StatementObservers {
         run.execution = Some(execution);
         run.snapshot = None;
         run.root_status = None;
+        run.rejected_feedback = None;
     }
 
     fn root_observer_for_execution(
@@ -374,6 +380,7 @@ impl StatementObservers {
             attempt_id: run.execution.map(|execution| execution.attempt_id().get()),
             snapshot,
             finish_invocations: run.finish_invocations,
+            rejected_feedback: run.rejected_feedback.clone(),
             root_status: run.root_status.map(|fact| {
                 let execution = fact.root.query_execution_id();
                 StatementRootStatusResponse {
@@ -403,6 +410,7 @@ impl StatementObservers {
 /// The role composition passes this owner explicitly to HTTP and statement callers.
 /// A closed session invalidates every old handle and releases the bounded journal.
 pub(crate) struct StatementObservationOwner {
+    feedback_rejection_token: Option<String>,
     diagnostic_socket: Option<std::path::PathBuf>,
     authorization: DiagnosticAuthorization,
     cancellation: ControlCancellation,
@@ -422,6 +430,7 @@ impl std::fmt::Debug for StatementObservationOwner {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ObservationGrant {
+    feedback_rejection_token: Option<String>,
     diagnostic_socket: Option<std::path::PathBuf>,
     action: String,
     bearer_secret: String,
@@ -463,6 +472,7 @@ impl StatementObservationOwner {
             .map_err(|_| "statement observation claim refused".to_owned())?;
         Ok(Some(Arc::new(Self {
             diagnostic_socket: parameters.diagnostic_socket,
+            feedback_rejection_token: parameters.feedback_rejection_token,
             authorization,
             cancellation,
             claim: Mutex::new(claim),
@@ -977,6 +987,24 @@ impl StatementObservationHandle {
         );
     }
 
+    pub(crate) fn observe_feedback_rejection(&self, task: TaskIdentity, reason: FeedbackRejection) {
+        let Some(owner) = self.owner.as_ref().and_then(Weak::upgrade) else {
+            return;
+        };
+        if owner.feedback_rejection_token.as_ref() == Some(&self.run_token)
+            && let Ok(mut state) = owner.state.lock()
+            && owner.active(&mut state)
+            && let Some(run) = state.run_mut(self)
+            && run.execution == Some(task.query_execution_id())
+        {
+            run.rejected_feedback
+                .get_or_insert_with(|| RejectedFeedback {
+                    publisher: task.worker_process_id().to_string(),
+                    reason,
+                });
+        }
+    }
+
     /// The bound statement copies the original write session's count at settlement.
     pub(crate) fn observe_finish_invocations(&self, count: usize) {
         let Some(owner) = self.owner.as_ref().and_then(Weak::upgrade) else {
@@ -1131,7 +1159,7 @@ mod statement_observation_tests {
         )
     }
 
-    fn execution(high: i64, low: i64, attempt: u64) -> QueryExecutionId {
+    pub(super) fn execution(high: i64, low: i64, attempt: u64) -> QueryExecutionId {
         QueryExecutionId::new(QueryId::new(high, low), AttemptId::new(attempt).unwrap()).unwrap()
     }
 
@@ -1147,7 +1175,7 @@ mod statement_observation_tests {
         }
     }
 
-    fn original_root_fact(
+    pub(super) fn original_root_fact(
         execution: QueryExecutionId,
         installed: bool,
         version: u64,
@@ -1639,6 +1667,9 @@ mod session_owner_tests {
             Self::with_input_freezer(Arc::new(|_| Ok(())))
         }
         fn with_input_freezer(freezer: StatementInputFreezer) -> Self {
+            Self::with_grant(freezer, None)
+        }
+        fn with_grant(freezer: StatementInputFreezer, feedback_token: Option<&str>) -> Self {
             let root = std::path::PathBuf::from("/tmp")
                 .join(format!("g2observe-{}", uuid::Uuid::now_v7()));
             std::fs::DirBuilder::new()
@@ -1656,7 +1687,7 @@ mod session_owner_tests {
                 domain_grants: vec![DomainGrant {
                     domain: StatementObservationOwner::DOMAIN.into(),
                     grant_id: "observe".into(),
-                    parameters: serde_json::json!({"action":"observe","bearer_secret":"abcdefghijklmnopqrstuvwxyz0123456789"}),
+                    parameters: serde_json::json!({"action":"observe","bearer_secret":"abcdefghijklmnopqrstuvwxyz0123456789","feedback_rejection_token":feedback_token}),
                 }],
             };
             let path = root.join("declaration.json");
@@ -2110,6 +2141,57 @@ mod session_owner_tests {
             "rearming cannot revive the old journal generation"
         );
         replacement.finish();
+    }
+
+    #[test]
+    fn runtime_filter_rejection_requires_the_selected_token_and_current_execution() {
+        use super::statement_observation_tests::{execution,original_root_fact};
+        let fixture = ObserverFixture::with_grant(Arc::new(|_| Ok(())), Some("selected"));
+        for token in ["unselected", "selected"] {
+            let session = fixture.arm_session(token, "SELECT 1");
+            let mut statement = fixture.service.begin_statement(session.token()).unwrap();
+            let handle = fixture
+                .owner
+                .bind_statement(statement.token(), "SELECT 1")
+                .unwrap()
+                .unwrap();
+            let original = execution(17, 23, 1);
+            let next = execution(17, 23, 2);
+            handle.bind_attempt(original);
+            let task = original_root_fact(original, true, 1).root;
+            handle.observe_feedback_rejection(
+                original_root_fact(next, true, 1).root,
+                FeedbackRejection::ForeignAttempt,
+            );
+            assert!(
+                fixture
+                    .owner
+                    .peek(token)
+                    .unwrap()
+                    .rejected_feedback
+                    .is_none()
+            );
+            handle.observe_feedback_rejection(task, FeedbackRejection::ContractDigest);
+            handle.observe_feedback_rejection(task, FeedbackRejection::ForeignAttempt);
+            assert_eq!(
+                fixture.owner.peek(token).unwrap().rejected_feedback,
+                (token == "selected").then(|| RejectedFeedback {
+                    publisher: task.worker_process_id().to_string(),
+                    reason: FeedbackRejection::ContractDigest
+                })
+            );
+            handle.bind_attempt(next);
+            handle.observe_feedback_rejection(task, FeedbackRejection::ForeignAttempt);
+            statement.finish();
+            assert!(
+                fixture
+                    .owner
+                    .drain(token)
+                    .unwrap()
+                    .rejected_feedback
+                    .is_none()
+            );
+        }
     }
 
     #[test]

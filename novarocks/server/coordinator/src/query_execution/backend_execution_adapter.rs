@@ -358,7 +358,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 pending_projection: None,
                 pending_handoff: None,
                 #[cfg(novarocks_dev_controls)]
-                split_open_observation: observation.clone(),
+                attempt_observation: observation.clone(),
             };
             let attempts = CoordinatorAttemptPreparationPort::new(
                 template,
@@ -509,7 +509,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 pending_projection: None,
                 pending_handoff: None,
                 #[cfg(novarocks_dev_controls)]
-                split_open_observation: observation.clone(),
+                attempt_observation: observation.clone(),
             };
             let attempts = CoordinatorAttemptPreparationPort::new(
                 template,
@@ -596,7 +596,7 @@ struct ProductionManifestAttemptProjection {
     pending_projected: Option<ProjectedManifestAttempt>,
     credential_anchor: Option<Arc<InitialComputationCredentials>>,
     #[cfg(novarocks_dev_controls)]
-    split_open_observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    attempt_observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 
 impl std::fmt::Debug for ProductionManifestAttemptProjection {
@@ -1229,7 +1229,7 @@ struct ProductionDormantAttemptFactory {
     pending_projection: Option<ProductionManifestAttemptProjection>,
     pending_handoff: Option<AttemptHandoffProducer>,
     #[cfg(novarocks_dev_controls)]
-    split_open_observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    attempt_observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 
 impl std::fmt::Debug for ProductionDormantAttemptFactory {
@@ -1286,7 +1286,7 @@ impl CoordinatorDormantAttemptFactory for ProductionDormantAttemptFactory {
             pending_projected: None,
             credential_anchor: None,
             #[cfg(novarocks_dev_controls)]
-            split_open_observation: self.split_open_observation.clone(),
+            attempt_observation: self.attempt_observation.clone(),
         });
         if let Some(offers) = self.handoffs.as_ref() {
             // The actual producer enters this stable factory field before an
@@ -1595,7 +1595,7 @@ impl ProductionManifestAttemptProjection {
         #[cfg(novarocks_dev_controls)]
         if let Some(control) = &self.runtime.data_runtime.control_rpc
             && let Some(nomination) = self
-                .split_open_observation
+                .attempt_observation
                 .as_ref()
                 .and_then(|owner| owner.nomination_for_exact_execution(execution))
         {
@@ -1608,7 +1608,7 @@ impl ProductionManifestAttemptProjection {
             .as_ref()
             .and_then(|control| {
                 let nomination = self
-                    .split_open_observation
+                    .attempt_observation
                     .as_ref()?
                     .nomination_for_exact_execution(execution)?;
                 control.for_nomination(&nomination)
@@ -1838,8 +1838,14 @@ impl ProductionManifestAttemptProjection {
             )
             .map_err(projection_message)?,
         );
-        let dynamic = (feedback_declaration.channels().len() != 0)
-            .then(|| DynamicFilterRecords::new(result_transport.clone(), feedback));
+        let dynamic = (feedback_declaration.channels().len() != 0).then(|| {
+            DynamicFilterRecords::new(
+                result_transport.clone(),
+                feedback,
+                #[cfg(novarocks_dev_controls)]
+                self.attempt_observation.clone(),
+            )
+        });
         #[cfg(all(test, novarocks_dev_controls))]
         let original_root_port;
         let root_binding = match &self.delivery {

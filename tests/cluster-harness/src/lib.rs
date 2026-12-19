@@ -104,6 +104,7 @@ pub fn statement_lifecycle_observation_environment() -> Result<CrossProcessChild
 
 #[derive(serde::Deserialize)]
 struct StatementLifecycleObservationWire {
+    rejected_feedback: Option<novarocks_dev_controls::target_binding::RejectedFeedback>,
     finish_invocations: Option<usize>,
     schema_version: u8,
     run_token: String,
@@ -3126,6 +3127,14 @@ pub trait TestClusterOwner: Send {
     ) -> Result<(u64, u64)> {
         bail!("exact statement token observation is unsupported by this server mode")
     }
+    fn verify_statement_execution(
+        &mut self,
+        _observation: &QueryLifecycleStatementObservation,
+        _bindings: &[novarocks_dev_controls::target_binding::StatementExecutionBinding],
+        _deadline: Instant,
+    ) -> Result<()> {
+        bail!("exact statement execution verification is unsupported by this server mode")
+    }
     /// Read only a settled write session on the original statement, before its drain.
     fn statement_finish_invocations(
         &mut self,
@@ -3527,6 +3536,68 @@ impl Drop for RuntimeDirGuard {
 }
 
 impl CrossProcessCluster {
+    /// Compare the actual selected BE receipts with the original FE journal.
+    fn selected_statement_execution(
+        &self,
+        observation: &QueryLifecycleStatementObservation,
+        bindings: &[novarocks_dev_controls::target_binding::StatementExecutionBinding],
+        deadline: Instant,
+    ) -> Result<StatementLifecycleObservationWire> {
+        ensure!(
+            !bindings.is_empty(),
+            "selected statement has no worker evidence"
+        );
+        let value = self
+            .statement_observation_control(
+                "peek",
+                &serde_json::json!({"run_token":observation.token}),
+                deadline,
+            )?
+            .context("statement execution peek returned no document")?;
+        let wire: StatementLifecycleObservationWire = serde_json::from_value(value)?;
+        validate_statement_observation_binding(&observation.token, &observation.target, &wire)?;
+        let execution = wire
+            .execution_id
+            .as_ref()
+            .context("selected statement lacks an execution")?;
+        for binding in bindings {
+            binding.validate()?;
+            ensure!(
+                binding.statement_run_token == observation.token
+                    && execution
+                        == &format!(
+                            "{}:{}:{}",
+                            binding.query_id_hi, binding.query_id_lo, binding.attempt_id
+                        ),
+                "BE[{}] evidence differs from the selected FE submission or attempt",
+                binding.backend_index
+            );
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "statement verification exceeded the original deadline"
+        );
+        Ok(wire)
+    }
+
+    pub fn selected_feedback_rejection(
+        &self,
+        observation: &QueryLifecycleStatementObservation,
+        hits: &[novarocks_dev_controls::target_binding::StatementExecutionBinding],
+        deadline: Instant,
+    ) -> Result<novarocks_dev_controls::target_binding::RejectedFeedback> {
+        let rejected = self
+            .selected_statement_execution(observation, hits, deadline)?
+            .rejected_feedback
+            .context("selected execution lacks an FE feedback rejection")?;
+        ensure!(
+            hits.iter()
+                .any(|hit| hit.worker_process_id == rejected.publisher),
+            "FE rejected feedback from a different publisher"
+        );
+        Ok(rejected)
+    }
+
     fn statement_observation_control(
         &self,
         operation: &str,
@@ -5462,6 +5533,16 @@ impl TestClusterOwner for CrossProcessCluster {
             .context("statement token peek returned no document")?;
         let wire: StatementLifecycleObservationWire = serde_json::from_value(value)?;
         validate_statement_observation_binding(&observation.token, &observation.target, &wire)
+    }
+
+    fn verify_statement_execution(
+        &mut self,
+        observation: &QueryLifecycleStatementObservation,
+        bindings: &[novarocks_dev_controls::target_binding::StatementExecutionBinding],
+        deadline: Instant,
+    ) -> Result<()> {
+        self.selected_statement_execution(observation, bindings, deadline)
+            .map(|_| ())
     }
 
     fn statement_finish_invocations(
