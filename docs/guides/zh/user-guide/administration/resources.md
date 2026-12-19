@@ -199,6 +199,8 @@ groups:
 
 unsafe 的地址、别名和生命周期要求继续由模型/Miri 与静态复核承担；指标可读、分布式场景通过或 smoke 不代替它们。当前阶段仅维护功能与数据正确性，旧内存测量入口已退出，不作 Linux 性能达标结论。详见 [memory 核心边界](../../developer-guide/development/memory-boundary.md) 与 [memory tests](../../../../../novarocks/resource/memory/tests/README.md)。
 
+[由角色配置复算节点池](../deployment/sizing.md)包含单机共享与四机部署的输入、预检和指标。
+
 ## Worker 内存配置
 
 Worker 用进程内存上界 P 解释 `memory.heap-headroom-per-node` 与

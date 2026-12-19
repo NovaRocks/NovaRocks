@@ -115,7 +115,7 @@ FE 已完成查询的历史目标数量。和最小寿命一起生效，不能�
 
 <!-- doc:config novarocks.properties -->
 
-进程可用内存基准。百分比按进程识别的环境上限计算。过低会同时压缩各项衍生预算。
+百分比按进程识别的可见内存计算。当前实现再乘 0.9 并以可见内存为上限。固定值如 `5G` 同样参与折算，见[两套算例](../deployment/sizing.md)。
 
 `novarocks.properties` · FE、BE · 进程上界，百分比或带单位的大小 · 默认值为 `90%`。示例为 `novarocks.runtime.mem-limit=80%`。
 
