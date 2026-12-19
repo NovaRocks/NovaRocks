@@ -3256,6 +3256,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-coordination-runtime"
+version = "0.1.0"
+dependencies = [
+ "novarocks-resource-api",
+ "tokio",
+]
+
+[[package]]
 name = "novarocks-coordination-types"
 version = "0.1.0"
 dependencies = [
