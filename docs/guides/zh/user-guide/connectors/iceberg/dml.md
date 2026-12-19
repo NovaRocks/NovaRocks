@@ -162,24 +162,17 @@ UUID、Variant 等原有 Connector 不可写类型限制保留。上述为写入
 MERGE INTO orders t
 USING (SELECT id, user_id, amount, ts FROM orders_changes) s
    ON t.id = s.id
- WHEN MATCHED AND s.amount IS NULL THEN DELETE
  WHEN MATCHED THEN UPDATE SET amount = s.amount, ts = s.ts
  WHEN NOT MATCHED THEN INSERT (id, user_id, amount, ts) VALUES (s.id, s.user_id, s.amount, s.ts);
 ```
 
-实现概要：
+每条 MERGE 当前最多有一条 `WHEN MATCHED` 和一条 `WHEN NOT MATCHED`。匹配分支可改用 `WHEN MATCHED THEN DELETE`，不能继续追加第二条匹配分支。需要分两次处理时，先考虑两次提交之间可见的数据变化和并发写入。
 
-- 保留原 admitted AST；匹配读取使用 Connector 签发的同一 target ref/base。
-- matched UPDATE、matched DELETE 和 not matched INSERT 形成原逻辑 effect，由同一 MOR 写入会话路由。
-- after-image、删除目标与统计事实保留 Connector 的 signed ordinals；逻辑计数仍由原 Root 完成事实提供。
+匹配源的多行命中同一目标行可能导致语句失败。先按连接键分组，用 `HAVING count(*) > 1` 排查重复。不要依赖源行顺序来决定保留哪次更新。
 
-要求基表 v3；`write.row-lineage` 不参与准入。
+### MERGE 写入分支
 
-UPDATE 与 MERGE 统一在 MOR 路径按目标行物理位置与命中子句判重，未命中子句的匹配行也参与；重复返回 Trino 119。
-
-### ❌ MERGE INTO 写指定 branch
-
-phase 1 仅覆盖 INSERT / UPDATE / DELETE 写指定 branch，MERGE INTO 暂未支持。
+V3 可以在目标表名后写 `@dev`。可按[三笔交易的变更练习](changes.md)创建标签、试写分支，再分别查询 main 和 dev。`write.row-lineage` 不能为 V2 打开这项能力。
 
 ## ✅ CTAS（CREATE TABLE AS SELECT）
 
@@ -212,8 +205,6 @@ TRUNCATE TABLE orders;
 
 支持 v2 与 v3；`TRUNCATE ... PARTITION (...)` 和 `TRUNCATE ... WHERE ...` 在解析阶段拒绝。
 
-## ❌ CDC sink
+## 接入持续变更
 
-Spec：Flink-style 持续从 source 流（Kafka / 上游 CDC）写入 Iceberg，按 sequence number 切 snapshot。
-
-**TODO**：未实现。如果你需要 CDC，目前只能让 Flink / Spark 直接写 Iceberg 表，再让 NovaRocks 读。
+NovaRocks 没有持续消费变更流的 SQL 命令。按批次处理时，先把变更写入来源表，核对主键、变更顺序及重复数据，再选择 MERGE 或独立写入。其他引擎持续写入 Iceberg 时，先确认表版本、删除文件和字段类型均能读取。排查延迟时对照源端提交的快照 ID 和当前表的[引用清单](metadata-tables.md)。

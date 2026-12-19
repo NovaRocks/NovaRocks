@@ -38,12 +38,12 @@ CREATE TABLE orders_v2 (id BIGINT, amount INTEGER) WITH (format_version = 2);
 | Equality-delete 在 V3 下的语义保留 | ✅ | [deletion-vectors](deletion-vectors.md) |
 | Default Value（`initial-default` / `write-default`） | ✅ | [default-values](default-values.md) |
 | Variant 类型（读） | ✅ 顶层 | 含 shredded group；嵌套与 manifest Variant bounds 限制见 [variant](variant.md) |
-| Variant 类型（写） | ❌ 数据写出 | INSERT / OVERWRITE / UPDATE / MERGE 与 ADD FILES 拒绝；DV DELETE 等边界见 [variant](variant.md) |
+| Variant 类型（写） | ❌ 数据写出 | INSERT / UPDATE / MERGE 与 ADD FILES 拒绝；DV DELETE 等边界见 [variant](variant.md) |
 | Geometry / Geography 类型 | ❌ | [data-types](data-types.md) |
-| Timestamp_ns / Timestamptz_ns | ❌ | [data-types](data-types.md) |
+| Timestamp_ns / Timestamptz_ns | 支持 V3 纳秒读写 | [data-types](data-types.md) |
 | Unknown 类型 | ❌ | [data-types](data-types.md) |
-| Partition transform `void` | ❌ | [partitioning](partitioning.md) |
-| Partition stats puffin（`partition-stats-blob`） | ❌ | [Puffin Blob 类型](deletion-vectors.md#-puffin-blob-类型) |
+| 分区变换 `void` | 有条件，检查实际写入 | [partitioning](partitioning.md) |
+| Partition stats puffin（`partition-stats-blob`） | ❌ | [Puffin Blob 类型](deletion-vectors.md#puffin-中的删除向量和统计) |
 | `content-checksum` on manifest entries | ❌ | [storage-and-fileio](../../storage/README.md) |
 
 ```sql

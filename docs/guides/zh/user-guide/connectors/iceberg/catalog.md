@@ -31,6 +31,8 @@ Catalog 负责按名称查找表定义和提交快照。按[角色配置与类�
 
 需要配置独立凭据服务时，看[静态部署示例](#iceberg-rest-和独立凭据服务)和[凭据续期边界](../../../../../adr/ADR-0151-credential-renewal-is-driven-by-the-consumer.md)。
 
+如果计划创建受管物化视图，请先核对[REST 端点与存储表开关](materialized-views.md#先启用存储表能力)。普通视图能创建并不足以验证这项能力。
+
 ## 列清单缺少表时
 
 `ice_rest.information_schema.columns` 和 `system.jdbc.columns` 只列出能加载并完整解释列定义的 Iceberg 基表。某张表加载失败，或声明、列类型、写入默认值无法解释时，两份清单都省略这张表的全部列。即使只取列名、执行 `count(*)` 或用表名等值筛选，规则也相同。其他表保留原列序号。

@@ -17,94 +17,52 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# 时间旅行
+# 查询历史快照与引用
 
-[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+[操作与版本](README.md) · [分支和标签](branches-and-tags.md) · [快照保留](maintenance.md)
 
-> 时间旅行让你以"过去某个 snapshot 的状态"读表。NovaRocks 在 phase 1 中实现了 SELECT 端的全套：snapshot id / timestamp / branch & tag 名都可以作为 anchor。
+## 找到要读的版本
 
-| 能力 | 状态 | 备注 |
-| --- | --- | --- |
-| `SELECT … FOR VERSION AS OF <snapshot_id>` | ✅ | 数字字面量 |
-| `SELECT … FOR TIMESTAMP AS OF '<ts>'` | ✅ | epoch-ms 整数或字符串字面量（RFC 3339 / `YYYY-MM-DD HH:MM:SS` UTC） |
-| `SELECT … FOR VERSION AS OF '<branch_or_tag>'` | ✅ | 字符串 ref 名 |
-| 跨 ref 自连接 / 多 ref join | ✅ | 同一张表两次扫不同 ref 也可以 |
-| 表达式形式时间戳（`CURRENT_TIMESTAMP - INTERVAL '1' HOUR`） | ❌ | phase 1 只接受字面量 |
-| 快照保留期读侧拒绝（拿过期 snapshot 报错） | ❌ | |
-
-## ✅ 按 snapshot id 时间旅行
+先完成[第一张表](../../getting-started/first-iceberg-table.md)的两次追加，保留表并替换下文的 `lake.demo_shop.sales`。第一批有两行合计 300，第二批追加一行后合计 600。
 
 ```sql
--- 数字字面量
-SELECT * FROM t FOR VERSION AS OF 1234567890123;
+SELECT committed_at, snapshot_id, parent_id, operation
+FROM lake.demo_shop."sales$snapshots" ORDER BY committed_at;
+SELECT made_current_at, snapshot_id, is_current_ancestor
+FROM lake.demo_shop."sales$history" ORDER BY made_current_at;
+SELECT name, type, snapshot_id FROM lake.demo_shop."sales$refs" ORDER BY name;
 ```
 
-NovaRocks 会：
-1. 在 metadata.json 的 `snapshots[]` 中查找 `snapshot_id=1234567890123`；找不到报错
-2. 用该 snapshot 当时绑定的 schema-id + partition-spec-id 重建读 plan
-3. 数据文件按该 snapshot 的 manifest 集合扫描
+`$snapshots` 给出可见的快照，`$history` 记录哪些快照曾成为当前版本，`$refs` 说明每个分支或标签指向哪里。多个分支同时写入时，按提交时间排序的最后一条不一定是 main。核对 `parent_id` 和引用名。
 
-跨 snapshot schema evolution 是被尊重的——老 snapshot 不会看到后加的列。
+## 按编号、时间或名字查
 
-## ✅ 按时间戳时间旅行
+下面是三种独立的写法。第一条把数字换成第一批的完整快照 ID，第二条把字符串换成第一批成为当前版本的 UTC 时间。不要把 64 位 ID 经过浮点数或电子表格再复制。
 
 ```sql
--- 字符串：RFC 3339 或 'YYYY-MM-DD HH:MM:SS'（UTC）
-SELECT * FROM t FOR TIMESTAMP AS OF '2026-05-01 12:34:56';
-SELECT * FROM t FOR TIMESTAMP AS OF '2026-05-01T12:34:56Z';
-
--- 整数 epoch-ms
-SELECT * FROM t FOR TIMESTAMP AS OF 1746101696000;
+SELECT count(*), sum(amount) FROM lake.demo_shop.sales FOR VERSION AS OF 1234567890123;
+SELECT count(*), sum(amount) FROM lake.demo_shop.sales FOR TIMESTAMP AS OF '2026-05-01T12:34:56Z';
+SELECT count(*), sum(amount) FROM lake.demo_shop.sales FOR VERSION AS OF 'main';
 ```
 
-resolver 逻辑：在 `metadata.history()` 中找 `timestamp_ms ≤ requested_ms` 的最新条目；找不到报"no snapshot at or before timestamp ..."。
+- 编号是数字字面量。使用第一批的编号得到 2 和 300。旧快照按该版本的列定义读取，不能用后来才增加的列筛选。
+- 时间可以写成 UTC 字符串、RFC 3339 字符串或 Unix 毫秒整数。选择历史中不晚于指定时间的最近一项。指定时间早于第一项时查询失败。若客户端只显示整秒，请保留毫秒或直接改用快照 ID。当前不接受 `CURRENT_TIMESTAMP - INTERVAL '1' HOUR` 这类计算表达式，先在客户端求出时间字面量。
+- 引用名使用字符串字面量。没有其他操作时，main 返回 3 和 600。后续提交可以推进分支。复核固定结果时记录实际编号，或在维护策略允许时创建标签。
 
-### ❌ 表达式形式时间戳
+## 对照两个引用
+
+如果另有指向第一批的标签 `original`，可以将两个版本放在同一查询中。
 
 ```sql
--- 暂不支持
-SELECT * FROM t FOR TIMESTAMP AS OF (CURRENT_TIMESTAMP - INTERVAL '1' HOUR);
+SELECT 'original' AS ref_name, sum(amount) AS amount
+FROM lake.demo_shop.sales FOR VERSION AS OF 'original'
+UNION ALL
+SELECT 'main', sum(amount) FROM lake.demo_shop.sales FOR VERSION AS OF 'main'
+ORDER BY ref_name;
 ```
 
-phase 1 只接受字面量。如果你需要"1 小时前"，目前必须在客户端先算好再传字符串字面量。
+main 合计 600，original 合计 300。逐行对比可用[分支写入练习](changes.md)中的连接查询。仅有首次读写示例时，没有预建的 original 标签。
 
-**TODO**：phase 2 让 analyzer 在 plan 阶段对常量表达式做 fold（包括 `CURRENT_TIMESTAMP() - INTERVAL`）。
+## 查不到旧版本时
 
-## ✅ 按 branch / tag 名时间旅行
-
-```sql
-SELECT * FROM t FOR VERSION AS OF 'main';
-SELECT * FROM t FOR VERSION AS OF 'dev';        -- 一个 branch
-SELECT * FROM t FOR VERSION AS OF 'release_v1'; -- 一个 tag
-```
-
-> Trino SQL parser 直接保留 `FOR VERSION AS OF '<ref>'` 的字符串字面量；analyzer 随后将它解析为 Iceberg branch 或 tag，而不经过文本重写。
-
-## ✅ 跨 ref 自连接（多版本对比）
-
-```sql
-SELECT m.id, m.v AS main_v, b.v AS bak_v
-  FROM t FOR VERSION AS OF 'main' m
-  LEFT JOIN t FOR VERSION AS OF 'backup' b
-    ON m.id = b.id;
-```
-
-每个 FROM 子句独立绑定 ref，互不干扰。
-
-## ❌ 快照保留期读侧拒绝
-
-Spec：表的 `history.expire.max-snapshot-age-ms` 定义快照保留窗口；读端如果收到一个超出窗口的 snapshot id，应该报错而不是默默读旧文件。
-
-**TODO**：未实现。当前只要 metadata.json 里还能查到 snapshot id，就允许读，不校验保留期。
-
----
-
-## 与 [Branch / Tag DDL](branches-and-tags.md) 配合
-
-时间旅行 read 路径和 branch / tag DDL 是配套的：
-
-- 用 [`ALTER TABLE t EXECUTE create_tag(name => 'release_v1')`](branches-and-tags.md#创建-branch-或-tag) 为当前快照创建标签。
-- 之后用 `FOR VERSION AS OF 'release_v1'` 反复回到那个版本
-- 也可以 `CREATE BRANCH dev`，在 `dev` 上做隔离写，再用 `FOR VERSION AS OF 'dev'` 校验
-
-写指定 branch 的 DML 见 [Branch / Tag DDL § 写入指定 branch](branches-and-tags.md#写入指定-branch)。
+先核对同一 Catalog、Schema 和表名下的引用及快照，再确认是否已经执行 `expire_snapshots`。保留参数用于过期处理，单凭快照年龄无法断言版本仍可读或已经消失。元数据仍在而文件无法读取时，先查存储权限、路径和实际对象。不要用孤儿文件清理来修复缺失文件。

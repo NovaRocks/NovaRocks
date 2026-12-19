@@ -28,7 +28,7 @@ Iceberg `variant` 是逻辑类型。NovaRocks 读取其他引擎写出的顶层 
 | 顶层 Variant 读取与表达式求值 | 支持；受下文 manifest 统计限制 |
 | STRUCT / LIST / MAP 中嵌套 Variant | 不支持；投影该基础列时报错，只选其他列仍可读 |
 | CREATE / ALTER ADD Variant 列 | 任意层级、默认 / v2 / v3 均拒绝；含 IF NOT EXISTS |
-| INSERT / OVERWRITE / UPDATE / MERGE / OPTIMIZE 数据重写 | 目标表任意层级含 Variant 时拒绝，包括只插入的 MERGE |
+| INSERT / UPDATE / MERGE / OPTIMIZE 数据重写 | 目标表任意层级含 Variant 时拒绝，包括只插入的 MERGE |
 | CTAS / MV 暂存建表 | 列定义含 Variant 时在 namespace 探测与暂存请求之前拒绝 |
 | CREATE TABLE LIKE | 保留源声明类型；目标含 Variant 时拒绝，不探测或创建目标 |
 | 已有表的普通 schema 修改 | 普通 ADD、rename / comment / drop / reorder 等保留；已有 Variant 同类型 MODIFY 沿原 no-op 规则 |

@@ -23,6 +23,8 @@ under the License.
 
 先确定 Catalog，再看表版本。**写入使用 Iceberg REST**。Hive Metastore 提供只读兼容访问，可读取已有表、元数据和历史快照，变更或维护请求会被拒绝。列举出的名称也可能属于 Hive 表，详见 [Catalog 和认证](catalog.md)。
 
+想实际操作一次，可用[三笔交易](changes.md)验证分支内试写、主分支合并和按标签回查。已有表需要排查慢查询时，先核实[分区规则](partitioning.md)和[文件清单](metadata-tables.md)。
+
 ## 选择表版本
 
 下表针对普通 Parquet 数据和可写的 REST Catalog。表已有特殊列、分区或删除文件时，继续检查对应专题。用 `SHOW CREATE TABLE` 查看表定义，建表时可用 `WITH (format_version = 3)` 明确指定。
@@ -55,7 +57,7 @@ sql "ALTER TABLE $T EXECUTE optimize(file_size_threshold => 'abc')"
 sql "ALTER TABLE $T EXECUTE optimize(sorted_by => ARRAY['region'])"
 ```
 
-1. `0B` 是有效大小。在本例中，没有文件需要重写，三个计数都是 0。
+1. `0B` 是有效大小。本例只有追加，没有删除文件，三个计数都是 0。有删除记录时仍可能重写文件，详见[排序和定时维护](maintenance.md#排序和定时维护)。
 2. `abc` 不能解析为大小，错误中含 `sql.admit.invalid_table_procedure_argument`。
 3. `sorted_by` 尚不支持，返回 `NOT_SUPPORTED`。调整大小不能启用排序写入。
 

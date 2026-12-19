@@ -98,24 +98,14 @@ Equality-delete 在 spec 中作为 streaming sink（Flink upsert）的 delete �
 - ✅ Spark / Flink 写入的 equality-delete 在 NovaRocks 端能正确合并
 - ❌ NovaRocks 自己的 DELETE 不会产出 equality-delete（v3 按覆盖范围写 DV 或移除数据文件，v2 写 position-delete）
 
-## ❌ Puffin Blob 类型
+## Puffin 中的删除向量和统计
 
-V3 Puffin 文件除了 deletion vector，还规定了几种 stats blob 类型，NovaRocks 当前只实现了 DV：
+Puffin 文件可以承载不同用途的内容。遇到 `.puffin` 后缀时，先区分删除语义与统计信息。
 
-### `apache-datasketches-theta-v1`（NDV 估算）
+| 内容 | 用途 | 怎样核实 |
+|---|---|---|
+| V3 删除向量 | 标记数据文件中已删除的位置 | 查 [`$files`](metadata-tables.md) 中的 content、file_format、引用文件、偏移和大小，再检查可见行 |
+| `apache-datasketches-theta-v1` | 列的不同值数量估计 | `ANALYZE lake.demo_shop.sales` 可为适用列产生统计。`SHOW STATS FOR lake.demo_shop.sales` 查看当前可用的估计，精确计数用 `count(DISTINCT …)` |
+| `partition-stats-blob`、`bloom-filter-v1` | 分区或成员信息 | 当前没有用这些 Puffin 负载启用额外裁剪的用户选项。可核对分区、文件统计和实际扫描量 |
 
-Spec：用 Theta sketch 估算列的 distinct count，加速 CBO。
-
-**TODO**：写端不写、读端不消费。当前 NDV 估算依赖 `ANALYZE TABLE` 的列统计。
-
-### `partition-stats-blob`（V3）
-
-Spec：每 partition 的 record_count / file_count / column min-max，让 planner 在 partition pruning 之后多一层粗粒度跳过。
-
-**TODO**：写端不写、读端不消费。
-
-### `bloom-filter-v1`
-
-Spec：列级 bloom filter，加速 IN / 等值过滤。
-
-**TODO**：写端不写、读端不消费（Parquet 自带的 bloom filter 也尚未消费，详见 [partitioning](partitioning.md) 与 [data-types](data-types.md) 之外的"读路径"段落）。
+`ANALYZE` 会执行计算并可能发布统计。统计值缺失或仍来自旧文件时，先检查快照及适用范围。删除向量必须在读路径上正确应用，不能通过删除 Puffin 文件来清空统计。

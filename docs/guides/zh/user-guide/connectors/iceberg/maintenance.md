@@ -156,7 +156,7 @@ ALTER TABLE orders EXECUTE remove_orphan_files(retention_threshold => '14d');
   存活条目引用的文件、表统计和分区统计，以及 `version-hint.text`。不同目录的同名文件同样受保护。
 - 解析后的完整位置在已绑定表根内，保护集合依据当前元数据指针、元数据日志与全部可达引用构造。
 
-S3 兼容存储递归列举，本地文件系统和 HDFS 逐层列举。后端已知无法提供所需修改时间与大小时，
+S3 兼容存储采用递归列举。底层针对本地文件或 HDFS 的逐层列举逻辑不代表角色配置能启用相应文件系统，部署前先查[存储限制](../../storage/README.md)。后端已知无法提供所需修改时间与大小时，
 在列举前返回 `NOT_SUPPORTED`。对已准入后端，缺少文件的时间或大小、列举或删除失败会返回
 `ICEBERG_FILESYSTEM_ERROR`，缺失 manifest 返回 `ICEBERG_INVALID_METADATA`。
 
@@ -274,21 +274,12 @@ partition spec 第一字段的有序值聚簇，缺少该字段或值为 NULL �
 Spark 命名的 Iceberg 维护 CALL，包括 `rewrite_position_delete_files`，返回 `PROCEDURE_NOT_FOUND`。
 压缩数据文件使用 `ALTER TABLE ... EXECUTE optimize`，该操作仍会应用所选数据文件上的删除。
 
-## ❌ REWRITE DATA FILES BY SORT ORDER
+## 排序和定时维护
 
-Spec：按 Iceberg sort order 物理重排数据文件，让后续 sort-merge join / range scan 更高效。
+`optimize` 目前不提供按排序列重排文件的选项。`sorted_by` 会返回 `NOT_SUPPORTED`。文件阈值只影响小文件选择，有删除记录的文件仍可能被重写。不能用 `0B` 作为通用预演开关。先查 [`$files` 和 `$partitions`](metadata-tables.md) 了解文件数、删除文件和大小，再核对过程返回的计数。
 
-```sql
--- 暂未实现
-ALTER TABLE orders REWRITE DATA FILES BY SORT ORDER (user_id, ts DESC);
-```
+普通表维护由外部调度器发起。一次执行的建议步骤如下。
 
-**TODO**：未实现。当前 OPTIMIZE 不感知 sort order。
-
-## ❌ 自动 maintenance 调度器
-
-Spec / 工程实践：基于 schedule 自动跑 OPTIMIZE / EXPIRE / ORPHAN，类似 Snowflake auto-clustering 或 Databricks `OPTIMIZE` cron。
-
-当前没有面向普通表的通用 schedule，也不以进程内作业系统承接自动 OPTIMIZE。
-运维方可用外部 cron / Airflow 直接执行普通维护语句，并等待该语句结果和终页；不轮询作业列表。
-未来的自动调度须有独立的来源与生命周期合同，不能借此恢复跨重启作业接管。
+1. 确认表名、当前快照、写入窗口和保留要求。核查标签、长期读取和其他引擎仍需使用的版本。
+2. 选择一条维护语句。等待结果终页，记录查询 ID 和计数。不要让同一张表的多个清理操作重叠。
+3. 核对操作后的文件、引用和代表性查询结果。发布状态未知时先按[发布结果](lake-publication.md)核实，避免重复清理。
