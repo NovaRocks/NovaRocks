@@ -61,3 +61,5 @@ ALTER TABLE lake.demo_shop.sales DROP COLUMN source_name;
 ## 相关操作
 
 [表过程](../connectors/iceberg/maintenance.md) · [COMMENT ON](comment-on.md)
+
+[逐步核对 MAP 的键和值](../connectors/iceberg/schema-evolution.md#改变映射的键和值)，包括改型失败后读取旧文件。

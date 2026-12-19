@@ -52,3 +52,5 @@ SELECT count(*) FROM lake.demo_shop."sales$snapshots";
 ## 相关操作
 
 [UPDATE](update.md) · [发布结果未知时](../connectors/iceberg/lake-publication.md#不确定提交)
+
+参见[文本金额写入实测](../connectors/iceberg/dml.md#文本金额会写成什么)，对照 NaN、无穷值、无法解析的文本与必填列拒绝时的快照。

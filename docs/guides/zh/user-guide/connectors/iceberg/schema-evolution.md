@@ -78,11 +78,6 @@ ALTER TABLE t ALTER COLUMN address.zip SET DATA TYPE BIGINT;
 -- ARRAY 元素 widen
 ALTER TABLE t ALTER COLUMN tags.element SET DATA TYPE BIGINT;
 
--- MAP 值 widen
-ALTER TABLE t ALTER COLUMN attrs.value SET DATA TYPE BIGINT;
-
--- MAP 键 widen
-ALTER TABLE t ALTER COLUMN attrs.key SET DATA TYPE VARCHAR;
 ```
 
 下列变更会 reject（与 spec 不安全方向一致）：
@@ -93,6 +88,26 @@ ALTER TABLE t ALTER COLUMN attrs.key SET DATA TYPE VARCHAR;
 - 带时区与不带时区的时间戳互转。先按来源时区显式转换，再写入目标列
 
 > 改类型使用 `ALTER COLUMN … SET DATA TYPE`。需要调整位置时另行调用 `move_column`。
+
+## 改变映射的键和值
+
+在独占 Schema 使用新的 `t`。先保存快照号。本例把值从 INTEGER 改成 BIGINT，再对键做同一变更。最后一次跨类型改动预期失败，请分开执行。
+
+```sql
+CREATE TABLE t (id INTEGER, attrs MAP(INTEGER, INTEGER)) WITH (format_version=2);
+INSERT INTO t VALUES (1,MAP(ARRAY[1],ARRAY[11]));
+SELECT snapshot_id FROM "t$refs";
+ALTER TABLE t ALTER COLUMN attrs.value SET DATA TYPE BIGINT;
+SHOW CREATE TABLE t;
+ALTER TABLE t ALTER COLUMN attrs.key SET DATA TYPE BIGINT;
+SHOW CREATE TABLE t;
+ALTER TABLE t ALTER COLUMN attrs.key SET DATA TYPE VARCHAR;
+SHOW CREATE TABLE t;
+SELECT snapshot_id FROM "t$refs";
+SELECT id,element_at(attrs, BIGINT '1') FROM t;
+```
+
+首次查看定义是 `map(integer, bigint)`，第二次为 `map(bigint, bigint)`。键改成 VARCHAR 返回 `NOT_SUPPORTED`，定义保持第二次的结果。前后数据快照相同，旧文件按新类型读出 (1,11)。如果原键就是 VARCHAR，再指定 VARCHAR 不能证明类型得到拓宽。核对后执行 `DROP TABLE t`。
 
 ## ✅ Column reorder
 

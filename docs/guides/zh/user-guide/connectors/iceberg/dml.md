@@ -143,16 +143,80 @@ MOR 更新行的 `_last_updated_sequence_number` 写 NULL，读时继承实际�
 
 ### 赋值类型与必填约束
 
-赋值继续使用普通 SQL 转换，在完整来源查询之后得到真实值 V，保留来源 NULL 与原字节。
-Connector 独立签发规范输入 W 和存储目标 T；定长 data 字段可使用明确许可的 Binary 输入，
-W 仍保留 T 的各层必填约束。只有实际选中的 MERGE 分支或 writer assignment 才执行写入投影。
+先单独查询来源，再对照 `SHOW CREATE TABLE`。可空列允许 NULL，必填列会拒绝实际写入的 NULL。嵌套必填字段只检查可达值，父结构为 NULL 时不会为它检查一个不存在的子值。定长 `fixed(N)` 检查实际的非空字节数，不会补齐或截断。普通 CAST 不能代替写入检查。
 
-可达嵌套必填 NULL 在 Connector I/O 前以 Data 错误拒绝；父 NULL 或偏移未引用的子值不误拒绝。
-定长 `fixed(N)` 存储按可达非 NULL 原字节长度检查，长度不符以 Data 拒绝，不截断或填充有效值。
-普通 Binary→Fixed CAST 的坏宽度 NULL 结果不能替代这个检查，普通嵌套 CAST 能力也不扩大。
-STRING 转 FLOAT/DOUBLE 的非有限文本仍按普通 CAST 变成 NULL；可空目标接受，必填目标拒绝。
-UUID、Variant 等原有 Connector 不可写类型限制保留。上述为写入合同，不宣称所有来源转换或最终
-端到端测试已通过；完整来源/目标接线与分布式用例的最终验证须分别取证。
+## 文本金额会写成什么
+
+在可写的独占 Iceberg Schema 里操作，先确认没有 `sales`、`inventory` 和 `updates`。示例刻意包含错误，请逐条执行。生产金额通常需要定点数，这里用两个浮点列区分特殊值和缺失值。
+
+```sql
+WITH src(id,t) AS (VALUES (1,'1.25'), (2,'NaN'), (3,'Infinity'), (4,'bad'), (5,NULL)),
+x AS (SELECT id, TRY_CAST(t AS REAL) r, TRY_CAST(t AS DOUBLE) d FROM src)
+SELECT id, r,d,is_nan(r),is_infinite(r),r IS NULL,is_nan(d),is_infinite(d),d IS NULL FROM x ORDER BY id;
+SELECT CAST('1.25' AS REAL), CAST('NaN' AS REAL), CAST('Infinity' AS REAL), CAST(NULL AS REAL),
+       CAST('1.25' AS DOUBLE), CAST('NaN' AS DOUBLE), CAST('Infinity' AS DOUBLE), CAST(NULL AS DOUBLE);
+SELECT CAST('bad' AS REAL);
+SELECT CAST('bad' AS DOUBLE);
+```
+
+前两列浮点结果的 SQL 类型分别为 REAL、DOUBLE。两边判定相同。最后两条 CAST 各自返回 `INVALID_CAST_ARGUMENT`，不用它们生成待写入的行。
+
+| 原文 | CAST | TRY_CAST | is_nan | is_infinite | IS NULL | 写入可空列时采用 TRY_CAST |
+|---|---|---|---|---|---|---|
+| 1.25 | 1.25 | 1.25 | false | false | false | 1.25 |
+| NaN | NaN | NaN | true | false | false | NaN |
+| Infinity | Infinity | Infinity | false | true | false | Infinity |
+| bad | 失败 | NULL | NULL | NULL | true | NULL |
+| SQL NULL | NULL | NULL | NULL | NULL | true | NULL |
+
+保留原值才能分清最后两种来源。业务要求有限金额时还须判断 `is_finite`，仅检查非空会放过两种特殊值。
+
+```sql
+CREATE TABLE sales (id INTEGER, r REAL, d DOUBLE) WITH (format_version=3);
+INSERT INTO sales SELECT id, TRY_CAST(t AS REAL), TRY_CAST(t AS DOUBLE) FROM (VALUES (1,'1.25'),(2,'NaN'),(3,'Infinity'),(4,'bad'),(5,NULL)) src(id,t);
+SELECT id,r,d FROM sales ORDER BY id;
+SELECT snapshot_id FROM "sales$refs";
+INSERT INTO sales VALUES (6,'NaN','Infinity');
+SELECT snapshot_id FROM "sales$refs";
+SHOW CREATE TABLE sales;
+```
+
+第一句 INSERT 返回 5，读回与上表最后一列逐行相同。第二句在类型分析时返回 `TYPE_MISMATCH`，没有隐式把文本转成浮点数。两次引用头相同，表仍有两个可空浮点列。
+
+### 必填列上的插入、更新和合并
+
+```sql
+CREATE TABLE inventory (id INTEGER, r REAL NOT NULL, d DOUBLE NOT NULL) WITH (format_version=3);
+INSERT INTO inventory VALUES (1,CAST('NaN' AS REAL), CAST('Infinity' AS DOUBLE));
+SELECT snapshot_id FROM "inventory$refs";
+INSERT INTO inventory VALUES (2,TRY_CAST('bad' AS REAL), DOUBLE '1.0');
+SELECT snapshot_id FROM "inventory$refs";
+UPDATE inventory SET r=CAST('Infinity' AS REAL), d=CAST('NaN' AS DOUBLE) WHERE id=1;
+SELECT id,r,d FROM inventory;
+SELECT snapshot_id FROM "inventory$refs";
+UPDATE inventory SET d=TRY_CAST('bad' AS DOUBLE) WHERE id=1;
+```
+
+建表时显式声明两个 `NOT NULL`。插入订单 1 成功，计数 1。下一次插入产生 NULL，拒绝后引用头未变。首次 UPDATE 返回 1，读回 (1, Infinity, NaN)。保存此时的新快照，第二次更新因 d 为 NULL 失败。
+
+```sql
+CREATE TABLE updates (id INTEGER, v VARCHAR);
+INSERT INTO updates VALUES (1,'bad'),(2,'NaN');
+MERGE INTO inventory t USING updates s ON t.id=s.id
+WHEN MATCHED THEN UPDATE SET d=TRY_CAST(s.v AS DOUBLE)
+WHEN NOT MATCHED THEN INSERT (id,r,d) VALUES (s.id,TRY_CAST(s.v AS REAL),TRY_CAST(s.v AS DOUBLE));
+SELECT snapshot_id FROM "inventory$refs";
+SELECT id,r,d FROM inventory;
+SHOW CREATE TABLE inventory;
+MERGE INTO inventory t USING updates s ON t.id=s.id
+WHEN NOT MATCHED THEN INSERT (id,r,d) VALUES (s.id,TRY_CAST(s.v AS REAL),TRY_CAST(s.v AS DOUBLE));
+SELECT id,r,d FROM inventory ORDER BY id;
+SELECT count(*) FROM "inventory$snapshots";
+```
+
+首次 MERGE 命中订单 1，更新分支得到 NULL，整句失败。以上三次必填约束失败在 HTTP 错误中均可见 `GENERIC_USER_ERROR` 和 `query.execution.invalid_data`。快照仍是成功更新后的那一个，定义中仍有两处 `NOT NULL`，也没有订单 2。只保留插入分支后返回 1，读回 (1, Infinity, NaN)、(2, NaN, NaN)，共三个快照。来源中仍有 bad，不要依赖未命中分支来屏蔽普通 CAST 的转换错误。
+
+确认操作结论且没有其他使用者后，分别执行 `DROP TABLE updates`、`DROP TABLE inventory` 和 `DROP TABLE sales`。断线时先走[提交核对](lake-publication.md#不确定提交)。
 
 ## ✅ MERGE INTO
 
