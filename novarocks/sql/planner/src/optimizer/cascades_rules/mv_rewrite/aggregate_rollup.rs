@@ -292,7 +292,3 @@ pub(crate) fn plan_rollup(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-#[path = "consumer_tests.rs"]
-mod consumer_tests;

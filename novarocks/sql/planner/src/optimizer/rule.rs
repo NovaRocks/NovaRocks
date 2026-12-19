@@ -88,35 +88,4 @@ pub(crate) trait Rule: Send + Sync {
 }
 
 #[cfg(test)]
-mod trait_default_tests {
-    use super::*;
-    struct DummyRule;
-    impl Rule for DummyRule {
-        fn name(&self) -> &str {
-            "Dummy"
-        }
-        fn rule_type(&self) -> RuleType {
-            RuleType::Transformation
-        }
-        fn matches(&self, _op: &Operator) -> bool {
-            true
-        }
-        fn apply(
-            &self,
-            _expr: &MExpr,
-            _memo: &mut Memo,
-            control: &dyn novarocks_scalar_types::PureCompileControl,
-        ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
-            let _ = control;
-
-            Ok(vec![])
-        }
-    }
-    #[test]
-    fn default_pattern_is_leaf() {
-        assert!(matches!(
-            DummyRule.pattern(),
-            crate::optimizer::pattern::Pattern::Leaf
-        ));
-    }
-}
+mod tests;

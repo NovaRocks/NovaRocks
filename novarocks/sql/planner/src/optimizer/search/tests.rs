@@ -1,0 +1,1262 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Observe memo groups, required properties and search decisions before extraction.
+
+use super::*;
+use crate::analysis::{BinOp, ExprKind, JoinKind, LiteralValue, TypedExpr};
+use crate::column_id::ColumnId;
+use crate::optimizer::memo::MExpr;
+use crate::optimizer::optimized_tree::OptimizedOperatorNode;
+use crate::optimizer::statistics::TableStatistics;
+use crate::planner::optimizer_bridge::scalar::intern_typed;
+use arrow::datatypes::DataType;
+
+/// Build a simple memo with a single PhysicalScan group.
+pub(super) fn single_scan_memo() -> (Memo, GroupId) {
+    let mut memo = Memo::new();
+    let scan_op = Operator::PhysicalScan(ScanOp {
+        database: "db".into(),
+        table: crate::planner::table::TableDef {
+            name: "t".into(),
+            columns: vec![],
+            iceberg_row_lineage_metadata_columns: vec![],
+            source: crate::compiler::mv_rewrite::test_scan_source(
+                crate::planner::table::SqlScanKind::ConnectorRead,
+            ),
+        },
+        alias: None,
+        stats_ref: None,
+        columns: vec![],
+        predicates: vec![],
+        required_columns: None,
+        mv_rewritten_from: None,
+    });
+    let expr = MExpr {
+        id: 0,
+        op: scan_op,
+        children: vec![],
+    };
+    let gid = memo.new_group(expr);
+    (memo, gid)
+}
+
+fn project_over_scan_memo_for_test() -> (Memo, GroupId, GroupId) {
+    let (mut memo, scan_group) = single_scan_memo();
+    let project_expr = intern_typed(
+        &mut memo.scalars,
+        &test_col(1, "c1"),
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
+    let root = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::PhysicalProject(ProjectOp {
+            items: vec![ScalarProjectItem {
+                expr: project_expr,
+                output_name: "c1".to_string(),
+                output_column_id: ColumnId(1),
+                expr_display: None,
+            }],
+            output_qualifier: None,
+        }),
+        children: vec![scan_group],
+    });
+    set_group_logical_rows_for_test(
+        &mut memo,
+        scan_group,
+        1_000.0,
+        crate::optimizer::statistics::Confidence::Exact,
+    );
+    set_group_logical_rows_for_test(
+        &mut memo,
+        root,
+        1_000.0,
+        crate::optimizer::statistics::Confidence::Exact,
+    );
+    (memo, root, scan_group)
+}
+
+pub(super) fn make_table_stats() -> HashMap<String, TableStatistics> {
+    let mut ts = HashMap::new();
+    ts.insert(
+        "t".to_string(),
+        TableStatistics {
+            row_count: 1000,
+            column_stats: HashMap::new(),
+        },
+    );
+    ts
+}
+
+pub(super) fn legacy_stats_input(
+    table_stats: HashMap<String, TableStatistics>,
+) -> OptimizerStatsInput {
+    OptimizerStatsInput::from_test_table_statistics(&table_stats)
+}
+
+fn empty_stats_input() -> OptimizerStatsInput {
+    legacy_stats_input(HashMap::new())
+}
+
+fn assert_cost_estimate_close(actual: &CostEstimate, expected: &CostEstimate) {
+    assert_dimension_close("cpu", actual.cpu_cost, expected.cpu_cost);
+    assert_dimension_close("memory", actual.memory_cost, expected.memory_cost);
+    assert_dimension_close("network", actual.network_cost, expected.network_cost);
+}
+
+fn assert_dimension_close(label: &str, actual: f64, expected: f64) {
+    let tolerance = expected.abs().max(1.0) * 1.0e-12;
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "{label} cost mismatch: actual={actual}, expected={expected}, tolerance={tolerance}"
+    );
+}
+
+fn test_col(id: u32, name: &str) -> TypedExpr {
+    TypedExpr {
+        kind: ExprKind::ColumnRef {
+            column_id: ColumnId(id),
+            qualifier: None,
+            column: name.into(),
+        },
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
+    }
+}
+
+fn minus_int(expr: TypedExpr, value: i64) -> TypedExpr {
+    crate::common::binary_operator::test_operator(
+        BinOp::Sub,
+        expr,
+        TypedExpr {
+            kind: ExprKind::Literal(LiteralValue::Int(value)),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
+        },
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+    )
+}
+
+fn eq_cond(memo: &mut Memo, left: TypedExpr, right: TypedExpr) -> PhysicalHashJoinEqCondition {
+    PhysicalHashJoinEqCondition {
+        facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
+        left: intern_typed(
+            &mut memo.scalars,
+            &left,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap(),
+        right: intern_typed(
+            &mut memo.scalars,
+            &right,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap(),
+        null_safe: false,
+        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
+    }
+}
+
+fn make_two_table_inner_join_memo_for_test() -> (Memo, GroupId) {
+    let mut memo = Memo::new();
+    let left_group = memo.new_group(MExpr {
+        id: 0,
+        op: Operator::PhysicalScan(ScanOp {
+            database: "db".into(),
+            table: crate::planner::table::TableDef {
+                name: "left_t".into(),
+                columns: vec![],
+                iceberg_row_lineage_metadata_columns: vec![],
+                source: crate::compiler::mv_rewrite::test_scan_source(
+                    crate::planner::table::SqlScanKind::ConnectorRead,
+                ),
+            },
+            alias: None,
+            stats_ref: None,
+            columns: vec![],
+            predicates: vec![],
+            required_columns: None,
+            mv_rewritten_from: None,
+        }),
+        children: vec![],
+    });
+    let right_group = memo.new_group(MExpr {
+        id: 1,
+        op: Operator::PhysicalScan(ScanOp {
+            database: "db".into(),
+            table: crate::planner::table::TableDef {
+                name: "right_t".into(),
+                columns: vec![],
+                iceberg_row_lineage_metadata_columns: vec![],
+                source: crate::compiler::mv_rewrite::test_scan_source(
+                    crate::planner::table::SqlScanKind::ConnectorRead,
+                ),
+            },
+            alias: None,
+            stats_ref: None,
+            columns: vec![],
+            predicates: vec![],
+            required_columns: None,
+            mv_rewritten_from: None,
+        }),
+        children: vec![],
+    });
+    let eq_condition = eq_cond(&mut memo, test_col(1, "a_id"), test_col(2, "b_id"));
+    let root = memo.new_group(MExpr {
+        id: 2,
+        op: Operator::PhysicalHashJoin(PhysicalHashJoinOp {
+            join_type: JoinKind::Inner,
+            build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
+            distribution: JoinDistribution::Unknown,
+            condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
+                keys: vec![eq_condition],
+                residual: None,
+            },
+        }),
+        children: vec![left_group, right_group],
+    });
+    for group in [left_group, right_group, root] {
+        set_group_logical_rows_for_test(
+            &mut memo,
+            group,
+            0.0,
+            crate::optimizer::statistics::Confidence::Fallback,
+        );
+    }
+    (memo, root)
+}
+
+fn inner_join_child_groups_for_test(memo: &Memo, root: GroupId) -> (GroupId, GroupId) {
+    let root_expr = memo.groups[root]
+        .physical_exprs
+        .first()
+        .expect("fixture root should have a physical expression");
+    let [probe_group, build_group] = root_expr.children.as_slice() else {
+        panic!("fixture join should have two children");
+    };
+    (*probe_group, *build_group)
+}
+
+fn set_group_logical_rows_for_test(
+    memo: &mut Memo,
+    group: GroupId,
+    rows: f64,
+    confidence: crate::optimizer::statistics::Confidence,
+) {
+    memo.groups[group].logical_props = Some(crate::optimizer::memo::LogicalProperties {
+        output_columns: vec![],
+        row_count: rows,
+        row_count_confidence: confidence,
+        column_statistics: HashMap::new(),
+        equivalence_classes: Default::default(),
+        unique_columns: vec![],
+    });
+}
+
+fn set_group_logical_stats_for_test(
+    memo: &mut Memo,
+    group: GroupId,
+    rows: f64,
+    row_width: f64,
+    confidence: crate::optimizer::statistics::Confidence,
+) {
+    set_group_logical_rows_for_test(memo, group, rows, confidence);
+    let props = memo.groups[group]
+        .logical_props
+        .as_mut()
+        .expect("logical props should have been installed");
+    let mut column = crate::optimizer::statistics::ColumnStatistic::unknown();
+    column.average_row_size = row_width;
+    column.reported_width_source = None;
+    column.confidence = confidence;
+    props.column_statistics.insert(ColumnId(10_000), column);
+}
+
+fn make_large_build_inner_join_memo_for_test(
+    probe_rows: f64,
+    build_rows: f64,
+    build_confidence: crate::optimizer::statistics::Confidence,
+) -> (Memo, GroupId, HashMap<String, TableStatistics>) {
+    let (mut memo, root) = make_two_table_inner_join_memo_for_test();
+    let (probe_group, build_group) = inner_join_child_groups_for_test(&memo, root);
+    set_group_logical_rows_for_test(
+        &mut memo,
+        probe_group,
+        probe_rows,
+        crate::optimizer::statistics::Confidence::Exact,
+    );
+    set_group_logical_rows_for_test(&mut memo, build_group, build_rows, build_confidence);
+    (memo, root, HashMap::new())
+}
+
+fn make_expression_key_large_estimated_build_join_memo_for_test() -> (Memo, GroupId) {
+    let (mut memo, root) = make_two_table_inner_join_memo_for_test();
+    let (probe_group, build_group) = inner_join_child_groups_for_test(&memo, root);
+    set_group_logical_rows_for_test(
+        &mut memo,
+        probe_group,
+        3_543_657.0,
+        crate::optimizer::statistics::Confidence::Estimated,
+    );
+    set_group_logical_rows_for_test(
+        &mut memo,
+        build_group,
+        648_000.0,
+        crate::optimizer::statistics::Confidence::Estimated,
+    );
+
+    let eq_condition = eq_cond(
+        &mut memo,
+        test_col(1, "a_id"),
+        minus_int(test_col(2, "b_id"), 52),
+    );
+    let root_expr = memo.groups[root]
+        .physical_exprs
+        .first_mut()
+        .expect("fixture root should have a physical expression");
+    let Operator::PhysicalHashJoin(join) = &mut root_expr.op else {
+        panic!("fixture root should be a hash join");
+    };
+    *join.condition.keys_mut() = vec![eq_condition];
+    (memo, root)
+}
+
+fn make_join_over_prepartitioned_children_for_test() -> (Memo, GroupId, GroupId, GroupId) {
+    let mut memo = Memo::new();
+    let left_scan = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::PhysicalValues(ValuesOp {
+            rows: vec![],
+            columns: vec![],
+        }),
+        children: vec![],
+    });
+    let right_scan = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::PhysicalValues(ValuesOp {
+            rows: vec![],
+            columns: vec![],
+        }),
+        children: vec![],
+    });
+    let left = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::PhysicalDistribution(PhysicalDistributionOp {
+            spec: DistributionSpec::shuffle_join([ColumnId(10)]),
+        }),
+        children: vec![left_scan],
+    });
+    let right = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::PhysicalDistribution(PhysicalDistributionOp {
+            spec: DistributionSpec::shuffle_join([ColumnId(20)]),
+        }),
+        children: vec![right_scan],
+    });
+    let eq_condition = eq_cond(&mut memo, test_col(10, "c10"), test_col(20, "c20"));
+    let root = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::PhysicalHashJoin(PhysicalHashJoinOp {
+            join_type: crate::analysis::JoinKind::Inner,
+            build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
+            distribution: JoinDistribution::Unknown,
+            condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
+                keys: vec![eq_condition],
+                residual: None,
+            },
+        }),
+        children: vec![left, right],
+    });
+    (memo, root, left, right)
+}
+
+fn make_malformed_unknown_hash_join_memo_for_test() -> (Memo, GroupId) {
+    let mut memo = Memo::new();
+    let child_group = memo.new_group(MExpr {
+        id: 0,
+        op: Operator::PhysicalScan(ScanOp {
+            database: "db".into(),
+            table: crate::planner::table::TableDef {
+                name: "single_child".into(),
+                columns: vec![],
+                iceberg_row_lineage_metadata_columns: vec![],
+                source: crate::compiler::mv_rewrite::test_scan_source(
+                    crate::planner::table::SqlScanKind::ConnectorRead,
+                ),
+            },
+            alias: None,
+            stats_ref: None,
+            columns: vec![],
+            predicates: vec![],
+            required_columns: None,
+            mv_rewritten_from: None,
+        }),
+        children: vec![],
+    });
+    let eq_condition = eq_cond(&mut memo, test_col(1, "a_id"), test_col(2, "b_id"));
+    let root = memo.new_group(MExpr {
+        id: 1,
+        op: Operator::PhysicalHashJoin(PhysicalHashJoinOp {
+            join_type: JoinKind::Inner,
+            build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
+            distribution: JoinDistribution::Unknown,
+            condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
+                keys: vec![eq_condition],
+                residual: None,
+            },
+        }),
+        children: vec![child_group],
+    });
+    (memo, root)
+}
+
+fn find_hash_join_for_test(plan: &OptimizedOperatorNode) -> Option<&PhysicalHashJoinOp> {
+    if let Operator::PhysicalHashJoin(join) = &plan.op {
+        return Some(join);
+    }
+    plan.children.iter().find_map(find_hash_join_for_test)
+}
+
+#[test]
+fn scan_satisfies_any() {
+    let (memo, gid) = single_scan_memo();
+    let mut ctx = SearchContext::new_for_test(legacy_stats_input(make_table_stats()));
+    let cost = ctx
+        .optimize_group(&memo, gid, &PhysicalPropertySet::any())
+        .unwrap();
+    assert!(cost.is_finite());
+    assert!(ctx.winners.contains_key(&(gid, PhysicalPropertySet::any())));
+}
+
+#[test]
+fn scan_with_gather_uses_enforcer() {
+    let (memo, gid) = single_scan_memo();
+    let mut ctx = SearchContext::new_for_test(legacy_stats_input(make_table_stats()));
+    let cost = ctx
+        .optimize_group(&memo, gid, &PhysicalPropertySet::gather())
+        .unwrap();
+    assert!(cost.is_finite());
+    let winner = ctx
+        .winners
+        .get(&(gid, PhysicalPropertySet::gather()))
+        .unwrap();
+    // Scan provides Any, Gather requires Gather -> needs enforcer.
+    assert!(winner.enforcer.is_some());
+}
+
+#[test]
+fn search_records_cumulative_cost_estimate_for_scan_with_gather_enforcer() {
+    let (memo, gid) = single_scan_memo();
+    let mut ctx = SearchContext::new_for_test(legacy_stats_input(make_table_stats()));
+    let required = PhysicalPropertySet::gather();
+
+    ctx.optimize_group(&memo, gid, &required).expect("search");
+
+    let winner = ctx.winners.get(&(gid, required.clone())).expect("winner");
+    let expr = memo.groups[gid]
+        .physical_exprs
+        .get(winner.expr_index)
+        .expect("winner expression");
+    let own_stats =
+        stats_for_group(&memo.groups[gid], &memo, &ctx.stats_input, ctx.control).unwrap();
+    let child_outputs: Vec<&PhysicalPropertySet> = Vec::new();
+    let child_stats: Vec<&crate::optimizer::statistics::Statistics> = Vec::new();
+    let scan_input = CostInput {
+        op: &expr.op,
+        own_stats: &own_stats,
+        child_stats: &child_stats,
+        child_outputs: &child_outputs,
+        required_output: &required,
+        alt_kind: &winner.alt_kind,
+        scalars: Some(&memo.scalars),
+        stats_input: None,
+        options: &ctx.cost_options,
+    };
+    let scan_estimate = super::super::cost::compute_cost_estimate(&scan_input).sanitized();
+    let enforcer = winner
+        .enforcer
+        .as_ref()
+        .expect("gather requirement should require distribution enforcer");
+    let enforcer_estimate = super::super::derive::estimate_enforcer_cost_estimate(
+        &enforcer.kind,
+        &own_stats,
+        &ctx.cost_options,
+    )
+    .sanitized();
+    let expected = scan_estimate.add_sanitized(&enforcer_estimate);
+
+    assert_eq!(winner.cost_estimate.cpu_cost, expected.cpu_cost);
+    assert_eq!(winner.cost_estimate.memory_cost, expected.memory_cost);
+    assert_eq!(winner.cost_estimate.network_cost, expected.network_cost);
+    assert!(winner.cost_estimate.network_cost > 0.0);
+    assert_eq!(
+        winner.total_cost,
+        winner.cost_estimate.total_with_options(&ctx.cost_options)
+    );
+}
+
+#[test]
+fn search_records_operator_and_enforcer_explain_costs_separately() {
+    let (memo, gid) = single_scan_memo();
+    let mut ctx = SearchContext::new_for_test(legacy_stats_input(make_table_stats()));
+    let required = PhysicalPropertySet::gather();
+
+    ctx.optimize_group(&memo, gid, &required).expect("search");
+
+    let winner = ctx.winners.get(&(gid, required.clone())).expect("winner");
+    let expr = memo.groups[gid]
+        .physical_exprs
+        .get(winner.expr_index)
+        .expect("winner expression");
+    let own_stats =
+        stats_for_group(&memo.groups[gid], &memo, &ctx.stats_input, ctx.control).unwrap();
+    let child_outputs: Vec<&PhysicalPropertySet> = Vec::new();
+    let child_stats: Vec<&crate::optimizer::statistics::Statistics> = Vec::new();
+    let scan_input = CostInput {
+        op: &expr.op,
+        own_stats: &own_stats,
+        child_stats: &child_stats,
+        child_outputs: &child_outputs,
+        required_output: &required,
+        alt_kind: &winner.alt_kind,
+        scalars: Some(&memo.scalars),
+        stats_input: None,
+        options: &ctx.cost_options,
+    };
+    let scan_estimate = super::super::cost::compute_cost_estimate(&scan_input).sanitized();
+    let enforcer = winner
+        .enforcer
+        .as_ref()
+        .expect("gather requirement should require distribution enforcer");
+    let enforcer_estimate = super::super::derive::estimate_enforcer_cost_estimate(
+        &enforcer.kind,
+        &own_stats,
+        &ctx.cost_options,
+    )
+    .sanitized();
+
+    assert_cost_estimate_close(&winner.operator_cost_estimate, &scan_estimate);
+    assert_cost_estimate_close(
+        winner
+            .enforcer_cost_estimate
+            .as_ref()
+            .expect("enforcer explain cost"),
+        &enforcer_estimate,
+    );
+    assert_cost_estimate_close(
+        &winner.cost_estimate,
+        &scan_estimate.add_sanitized(&enforcer_estimate),
+    );
+}
+
+#[test]
+fn search_returned_total_matches_winner_flattened_cost_for_finite_scan_path() {
+    let (memo, gid) = single_scan_memo();
+    let mut ctx = SearchContext::new_for_test(legacy_stats_input(make_table_stats()));
+    let required = PhysicalPropertySet::any();
+
+    let returned_total = ctx.optimize_group(&memo, gid, &required).expect("search");
+
+    let winner = ctx.winners.get(&(gid, required)).expect("winner");
+    assert!(returned_total.is_finite());
+    assert_eq!(returned_total, winner.total_cost);
+    assert_eq!(
+        winner.total_cost,
+        winner.cost_estimate.total_with_options(&ctx.cost_options)
+    );
+}
+
+#[test]
+fn winner_total_cost_uses_context_weights() {
+    let (memo, gid) = single_scan_memo();
+    let options = CostOptions {
+        cpu_weight: 9.0,
+        memory_weight: 0.0,
+        network_weight: 0.0,
+        ..Default::default()
+    };
+    let mut ctx = SearchContext::new_with_options_for_test(
+        legacy_stats_input(make_table_stats()),
+        options.clone(),
+    );
+    let required = PhysicalPropertySet::any();
+
+    ctx.optimize_group(&memo, gid, &required).expect("search");
+
+    let winner = ctx.winners.get(&(gid, required)).expect("winner");
+    assert!(winner.cost_estimate.cpu_cost > 0.0);
+    assert_eq!(
+        winner.total_cost,
+        winner.cost_estimate.total_with_options(&options)
+    );
+    assert_ne!(
+        winner.total_cost,
+        winner
+            .cost_estimate
+            .total_with_options(&CostOptions::default())
+    );
+}
+
+#[test]
+fn search_parent_cost_estimate_includes_child_winner_estimate() {
+    let (memo, root, child) = project_over_scan_memo_for_test();
+    let mut ctx = SearchContext::new_for_test(empty_stats_input());
+    let required = PhysicalPropertySet::any();
+
+    ctx.optimize_group(&memo, root, &required).expect("search");
+
+    let parent_winner = ctx
+        .winners
+        .get(&(root, required.clone()))
+        .expect("parent winner");
+    assert_eq!(
+        parent_winner.child_props,
+        vec![PhysicalPropertySet::any()],
+        "project should optimize its single child with Any properties"
+    );
+    assert!(
+        parent_winner.enforcer.is_none(),
+        "Any requirement should not add a parent enforcer"
+    );
+
+    let child_required = parent_winner.child_props[0].clone();
+    let child_winner = ctx
+        .winners
+        .get(&(child, child_required))
+        .expect("child winner");
+    let expr = memo.groups[root]
+        .physical_exprs
+        .get(parent_winner.expr_index)
+        .expect("parent winner expression");
+    let own_stats =
+        stats_for_group(&memo.groups[root], &memo, &ctx.stats_input, ctx.control).unwrap();
+    let child_stats =
+        stats_for_group(&memo.groups[child], &memo, &ctx.stats_input, ctx.control).unwrap();
+    let child_stats_refs = vec![&child_stats];
+    let child_output_refs = vec![&child_winner.output];
+    let parent_input = CostInput {
+        op: &expr.op,
+        own_stats: &own_stats,
+        child_stats: &child_stats_refs,
+        child_outputs: &child_output_refs,
+        required_output: &required,
+        alt_kind: &parent_winner.alt_kind,
+        scalars: Some(&memo.scalars),
+        stats_input: None,
+        options: &ctx.cost_options,
+    };
+    let parent_self_estimate = compute_cost_estimate(&parent_input).sanitized();
+    assert!(
+        parent_self_estimate.cpu_cost > 0.0 || parent_self_estimate.memory_cost > 0.0,
+        "fixture must have a non-zero parent self cost"
+    );
+
+    let expected = child_winner
+        .cost_estimate
+        .add_sanitized(&parent_self_estimate);
+    assert_cost_estimate_close(&parent_winner.cost_estimate, &expected);
+    assert!(
+        parent_winner.cost_estimate.cpu_cost > child_winner.cost_estimate.cpu_cost,
+        "parent CPU estimate should include child CPU plus project self CPU"
+    );
+}
+
+#[test]
+fn empty_group_returns_infinity() {
+    let mut memo = Memo::new();
+    // Create a group with only a logical expr (no physical).
+    let logical_op = Operator::LogicalScan(ScanOp {
+        database: "db".into(),
+        table: crate::planner::table::TableDef {
+            name: "t".into(),
+            columns: vec![],
+            iceberg_row_lineage_metadata_columns: vec![],
+            source: crate::compiler::mv_rewrite::test_scan_source(
+                crate::planner::table::SqlScanKind::ConnectorRead,
+            ),
+        },
+        alias: None,
+        stats_ref: None,
+        columns: vec![],
+        predicates: vec![],
+        required_columns: None,
+        mv_rewritten_from: None,
+    });
+    let expr = MExpr {
+        id: 0,
+        op: logical_op,
+        children: vec![],
+    };
+    let gid = memo.new_group(expr);
+
+    let mut ctx = SearchContext::new_for_test(legacy_stats_input(make_table_stats()));
+    let cost = ctx
+        .optimize_group(&memo, gid, &PhysicalPropertySet::any())
+        .unwrap();
+    assert!(cost.is_infinite());
+}
+
+#[test]
+fn winner_cache_prevents_recomputation() {
+    let (memo, gid) = single_scan_memo();
+    let mut ctx = SearchContext::new_for_test(legacy_stats_input(make_table_stats()));
+    let cost1 = ctx
+        .optimize_group(&memo, gid, &PhysicalPropertySet::any())
+        .unwrap();
+    let cost2 = ctx
+        .optimize_group(&memo, gid, &PhysicalPropertySet::any())
+        .unwrap();
+    assert!((cost1 - cost2).abs() < f64::EPSILON);
+}
+
+#[test]
+fn winner_records_hash_join_alternative_and_child_properties() {
+    let (memo, root) = make_two_table_inner_join_memo_for_test();
+    let mut ctx = SearchContext::new_for_test(empty_stats_input());
+    let required = PhysicalPropertySet::gather();
+    ctx.optimize_group(&memo, root, &required).expect("search");
+
+    let winner = ctx
+        .winners
+        .get(&(root, required))
+        .expect("root winner should be recorded");
+    assert!(matches!(
+        winner.alt_kind,
+        super::super::derive::PropertyAlternativeKind::BroadcastJoin
+            | super::super::derive::PropertyAlternativeKind::ShuffleJoin
+            | super::super::derive::PropertyAlternativeKind::SingletonJoin
+    ));
+    assert_eq!(winner.child_props.len(), 2);
+    assert_eq!(winner.child_outputs.len(), 2);
+    match winner.alt_kind {
+        super::super::derive::PropertyAlternativeKind::BroadcastJoin => {
+            assert_eq!(winner.child_props[0], PhysicalPropertySet::any());
+            assert_eq!(winner.child_props[1], PhysicalPropertySet::broadcast());
+        }
+        super::super::derive::PropertyAlternativeKind::ShuffleJoin => {
+            assert!(matches!(
+                winner.child_props[0].distribution,
+                DistributionSpec::HashPartitioned { .. }
+            ));
+            assert!(matches!(
+                winner.child_props[1].distribution,
+                DistributionSpec::HashPartitioned { .. }
+            ));
+        }
+        super::super::derive::PropertyAlternativeKind::SingletonJoin => {
+            assert_eq!(winner.child_props[0], PhysicalPropertySet::gather());
+            assert_eq!(winner.child_props[1], PhysicalPropertySet::gather());
+        }
+        super::super::derive::PropertyAlternativeKind::Default => {
+            panic!("unknown hash join should choose a concrete property alternative")
+        }
+    }
+}
+
+#[test]
+fn search_uses_cost_estimate_total_for_winner_cost() {
+    let options = CostOptions {
+        cpu_weight: 1.0,
+        memory_weight: 0.0,
+        network_weight: 0.0,
+        ..Default::default()
+    };
+    let estimate = crate::optimizer::statistics::CostEstimate {
+        cpu_cost: 10.0,
+        memory_cost: 1000.0,
+        network_cost: 1000.0,
+    };
+
+    assert_eq!(estimate.total_with_options(&options), 10.0);
+}
+
+#[test]
+fn winner_new_keeps_total_cost_in_sync_with_estimate() {
+    let options = CostOptions {
+        cpu_weight: 1.0,
+        memory_weight: 2.0,
+        network_weight: 3.0,
+        ..Default::default()
+    };
+    let estimate = crate::optimizer::statistics::CostEstimate {
+        cpu_cost: 10.0,
+        memory_cost: 20.0,
+        network_cost: 30.0,
+    };
+
+    let winner = Winner::new(
+        7,
+        3,
+        estimate.clone(),
+        estimate.clone(),
+        None,
+        None,
+        &options,
+        None,
+        PhysicalPropertySet::gather(),
+        PropertyAlternativeKind::Default,
+        vec![PhysicalPropertySet::any()],
+        vec![PhysicalPropertySet::any()],
+    );
+
+    assert_eq!(winner.cost_estimate.cpu_cost, estimate.cpu_cost);
+    assert_eq!(winner.cost_estimate.memory_cost, estimate.memory_cost);
+    assert_eq!(winner.cost_estimate.network_cost, estimate.network_cost);
+    assert_eq!(winner.total_cost, estimate.total_with_options(&options));
+}
+
+#[test]
+fn cost_estimate_for_total_preserves_large_finite_total() {
+    let options = CostOptions::default();
+    let best_cost = 6.0e299;
+    let estimate = cost_estimate_for_total(best_cost, &options);
+
+    let winner = Winner::new(
+        7,
+        3,
+        estimate.clone(),
+        estimate,
+        None,
+        None,
+        &options,
+        None,
+        PhysicalPropertySet::gather(),
+        PropertyAlternativeKind::Default,
+        vec![PhysicalPropertySet::any()],
+        vec![PhysicalPropertySet::any()],
+    );
+
+    let tolerance = best_cost * 1.0e-12;
+    assert!(
+        (winner.total_cost - best_cost).abs() <= tolerance,
+        "winner total {} should preserve best cost {}",
+        winner.total_cost,
+        best_cost
+    );
+}
+
+#[test]
+fn legacy_winner_preserves_total_above_dimension_cap() {
+    let options = CostOptions::default();
+    let total_cost = 1.6e300;
+
+    let winner = Winner::from_legacy_total(
+        7,
+        3,
+        total_cost,
+        &options,
+        None,
+        PhysicalPropertySet::gather(),
+        PropertyAlternativeKind::Default,
+        vec![PhysicalPropertySet::any()],
+        vec![PhysicalPropertySet::any()],
+    );
+
+    let tolerance = total_cost * 1.0e-12;
+    assert!(
+        (winner.total_cost - total_cost).abs() <= tolerance,
+        "legacy winner total {} should preserve scalar total {}",
+        winner.total_cost,
+        total_cost
+    );
+    assert!(winner.cost_estimate.cpu_cost.is_finite());
+    assert!(winner.cost_estimate.memory_cost.is_finite());
+    assert!(winner.cost_estimate.network_cost.is_finite());
+}
+
+#[test]
+fn infeasible_winner_uses_total_cost_sentinel_without_infinite_dimensions() {
+    let winner = Winner::infeasible(9);
+
+    assert!(winner.total_cost.is_infinite());
+    assert!(winner.cost_estimate.cpu_cost.is_finite());
+    assert!(winner.cost_estimate.memory_cost.is_finite());
+    assert!(winner.cost_estimate.network_cost.is_finite());
+}
+
+#[test]
+fn unknown_hash_join_search_extracts_concrete_distribution() {
+    let (mut memo, root) = make_two_table_inner_join_memo_for_test();
+    let mut ctx = SearchContext::new_for_test(empty_stats_input());
+    let required = PhysicalPropertySet::gather();
+    ctx.optimize_group(&memo, root, &required).expect("search");
+    let plan = crate::optimizer::extract::extract_best(
+        &mut memo,
+        root,
+        &required,
+        &ctx.winners,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .expect("extract");
+    let join = find_hash_join_for_test(&plan).expect("hash join");
+    let winner = ctx
+        .winners
+        .get(&(root, required))
+        .expect("root winner should be recorded");
+    match winner.alt_kind {
+        super::super::derive::PropertyAlternativeKind::BroadcastJoin => {
+            assert_eq!(join.distribution, JoinDistribution::Broadcast);
+        }
+        super::super::derive::PropertyAlternativeKind::ShuffleJoin => {
+            assert_eq!(join.distribution, JoinDistribution::Shuffle);
+        }
+        super::super::derive::PropertyAlternativeKind::SingletonJoin => {
+            assert_eq!(join.distribution, JoinDistribution::Singleton);
+        }
+        super::super::derive::PropertyAlternativeKind::Default => {
+            assert!(!matches!(join.distribution, JoinDistribution::Unknown));
+        }
+    }
+}
+
+#[test]
+fn malformed_unknown_hash_join_is_infeasible_without_panic() {
+    let (memo, root) = make_malformed_unknown_hash_join_memo_for_test();
+    let mut ctx = SearchContext::new_for_test(empty_stats_input());
+    let required = PhysicalPropertySet::gather();
+
+    let cost = ctx
+        .optimize_group(&memo, root, &required)
+        .expect("malformed unknown hash join should not panic");
+
+    assert!(cost.is_infinite());
+    let winner = ctx
+        .winners
+        .get(&(root, required))
+        .expect("infeasible winner should still be cached");
+    assert!(winner.total_cost.is_infinite());
+}
+
+#[test]
+fn search_rejects_broadcast_for_fallback_large_build() {
+    let (memo, root, table_stats) = make_large_build_inner_join_memo_for_test(
+        10_000_000.0,
+        500_001.0,
+        crate::optimizer::statistics::Confidence::Fallback,
+    );
+    let mut ctx = SearchContext::new_for_test(legacy_stats_input(table_stats));
+    let required = PhysicalPropertySet::gather();
+
+    ctx.optimize_group(&memo, root, &required).expect("search");
+    let winner = ctx.winners.get(&(root, required.clone())).expect("winner");
+
+    // Fallback stats without column statistics are uninformative, so the
+    // feasibility predicate prunes broadcast even when it could be cheaper.
+    assert_eq!(
+        winner.alt_kind,
+        crate::optimizer::derive::PropertyAlternativeKind::ShuffleJoin
+    );
+}
+
+#[test]
+#[expect(
+    clippy::field_reassign_with_default,
+    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
+)]
+fn search_broadcast_feasibility_uses_context_cost_options() {
+    let (mut memo, root) = make_two_table_inner_join_memo_for_test();
+    let (probe_group, build_group) = inner_join_child_groups_for_test(&memo, root);
+    set_group_logical_stats_for_test(
+        &mut memo,
+        probe_group,
+        10_000_000.0,
+        8.0,
+        crate::optimizer::statistics::Confidence::Exact,
+    );
+    set_group_logical_stats_for_test(
+        &mut memo,
+        build_group,
+        100_000.0,
+        8.0,
+        crate::optimizer::statistics::Confidence::Exact,
+    );
+
+    let required = PhysicalPropertySet::gather();
+    let mut low_budget_profile = crate::optimizer::cost::ClusterResourceProfile::default();
+    low_budget_profile.per_node_build_memory_budget_bytes = 1.0 * 1024.0 * 1024.0;
+    let mut low_budget_options = CostOptions::default();
+    low_budget_options.apply_profile(low_budget_profile);
+    let mut low_budget_ctx =
+        SearchContext::new_with_options_for_test(empty_stats_input(), low_budget_options);
+    low_budget_ctx
+        .optimize_group(&memo, root, &required)
+        .expect("low-budget search");
+    let low_budget_winner = low_budget_ctx
+        .winners
+        .get(&(root, required.clone()))
+        .expect("low-budget winner");
+
+    let mut high_budget_profile = crate::optimizer::cost::ClusterResourceProfile::default();
+    high_budget_profile.per_node_build_memory_budget_bytes = 8.0 * 1024.0 * 1024.0;
+    let mut high_budget_options = CostOptions::default();
+    high_budget_options.apply_profile(high_budget_profile);
+    let mut high_budget_ctx =
+        SearchContext::new_with_options_for_test(empty_stats_input(), high_budget_options);
+    high_budget_ctx
+        .optimize_group(&memo, root, &required)
+        .expect("high-budget search");
+    let high_budget_winner = high_budget_ctx
+        .winners
+        .get(&(root, required.clone()))
+        .expect("high-budget winner");
+
+    assert_eq!(
+        low_budget_winner.alt_kind,
+        crate::optimizer::derive::PropertyAlternativeKind::ShuffleJoin
+    );
+    assert_eq!(
+        high_budget_winner.alt_kind,
+        crate::optimizer::derive::PropertyAlternativeKind::BroadcastJoin
+    );
+    assert_ne!(low_budget_winner.alt_kind, high_budget_winner.alt_kind);
+}
+
+#[test]
+#[expect(
+    clippy::field_reassign_with_default,
+    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
+)]
+fn search_prunes_broadcast_when_hash_table_exceeds_node_budget() {
+    let (mut memo, root) = make_two_table_inner_join_memo_for_test();
+    let (probe_group, build_group) = inner_join_child_groups_for_test(&memo, root);
+    set_group_logical_stats_for_test(
+        &mut memo,
+        probe_group,
+        10_000_000.0,
+        8.0,
+        crate::optimizer::statistics::Confidence::Exact,
+    );
+    set_group_logical_stats_for_test(
+        &mut memo,
+        build_group,
+        100_000.0,
+        8.0,
+        crate::optimizer::statistics::Confidence::Exact,
+    );
+
+    let mut profile = crate::optimizer::cost::ClusterResourceProfile::default();
+    profile.per_node_build_memory_budget_bytes = 1.0 * 1024.0 * 1024.0;
+    let mut options = CostOptions::default();
+    options.apply_profile(profile);
+    let mut ctx = SearchContext::new_with_options_for_test(empty_stats_input(), options);
+    let required = PhysicalPropertySet::gather();
+
+    ctx.optimize_group(&memo, root, &required).expect("search");
+    let winner = ctx.winners.get(&(root, required.clone())).expect("winner");
+
+    assert_eq!(
+        winner.alt_kind,
+        crate::optimizer::derive::PropertyAlternativeKind::ShuffleJoin
+    );
+}
+
+#[test]
+fn search_prefers_shuffle_when_exact_build_exceeds_probe_side() {
+    let (memo, root, table_stats) = make_large_build_inner_join_memo_for_test(
+        325_847.0,
+        648_000.0,
+        crate::optimizer::statistics::Confidence::Exact,
+    );
+    let mut ctx = SearchContext::new_for_test(legacy_stats_input(table_stats));
+    let required = PhysicalPropertySet::gather();
+
+    ctx.optimize_group(&memo, root, &required).expect("search");
+    let winner = ctx.winners.get(&(root, required.clone())).expect("winner");
+
+    assert_eq!(
+        winner.alt_kind,
+        crate::optimizer::derive::PropertyAlternativeKind::ShuffleJoin
+    );
+}
+
+#[test]
+fn search_rejects_broadcast_for_estimated_large_build() {
+    let (memo, root, table_stats) = make_large_build_inner_join_memo_for_test(
+        3_543_657.0,
+        648_000.0,
+        crate::optimizer::statistics::Confidence::Estimated,
+    );
+    let mut ctx = SearchContext::new_for_test(legacy_stats_input(table_stats));
+    let required = PhysicalPropertySet::gather();
+
+    ctx.optimize_group(&memo, root, &required).expect("search");
+    let winner = ctx.winners.get(&(root, required.clone())).expect("winner");
+
+    assert_eq!(
+        winner.alt_kind,
+        crate::optimizer::derive::PropertyAlternativeKind::ShuffleJoin
+    );
+}
+
+#[test]
+fn search_uses_singleton_when_expression_key_broadcast_is_infeasible() {
+    let (memo, root) = make_expression_key_large_estimated_build_join_memo_for_test();
+    let mut ctx = SearchContext::new_for_test(empty_stats_input());
+    let required = PhysicalPropertySet::gather();
+
+    let cost = ctx.optimize_group(&memo, root, &required).expect("search");
+    assert!(
+        cost.is_finite(),
+        "expression-key joins must keep a feasible singleton fallback"
+    );
+    let winner = ctx.winners.get(&(root, required.clone())).expect("winner");
+
+    assert_eq!(
+        winner.alt_kind,
+        crate::optimizer::derive::PropertyAlternativeKind::SingletonJoin
+    );
+}
+
+#[test]
+fn search_reuses_child_shuffle_output_without_top_hash_enforcer() {
+    let (memo, root, left, right) = make_join_over_prepartitioned_children_for_test();
+    let mut ctx = SearchContext::new_for_test(empty_stats_input());
+    let required = PhysicalPropertySet {
+        distribution: DistributionSpec::shuffle_join([ColumnId(10), ColumnId(20)]),
+        ordering: OrderingSpec::Any,
+    };
+
+    ctx.optimize_group(&memo, root, &required).expect("search");
+    let winner = ctx.winners.get(&(root, required.clone())).expect("winner");
+
+    assert_eq!(
+        winner.alt_kind,
+        crate::optimizer::derive::PropertyAlternativeKind::ShuffleJoin
+    );
+    let left_required = PhysicalPropertySet {
+        distribution: DistributionSpec::shuffle_join([ColumnId(10)]),
+        ordering: OrderingSpec::Any,
+    };
+    let right_required = PhysicalPropertySet {
+        distribution: DistributionSpec::shuffle_join([ColumnId(20)]),
+        ordering: OrderingSpec::Any,
+    };
+    assert_eq!(
+        winner.child_props,
+        vec![left_required.clone(), right_required.clone()]
+    );
+    assert_eq!(
+        winner.child_outputs,
+        vec![left_required.clone(), right_required.clone()]
+    );
+    assert!(
+        winner.enforcer.is_none(),
+        "partitioned join output should satisfy parent directly"
+    );
+
+    let left_winner = ctx
+        .winners
+        .get(&(left, winner.child_props[0].clone()))
+        .expect("left child winner");
+    assert!(
+        left_winner.enforcer.is_none(),
+        "left child shuffle output should be reused directly"
+    );
+    assert_eq!(left_winner.output, winner.child_props[0]);
+
+    let right_winner = ctx
+        .winners
+        .get(&(right, winner.child_props[1].clone()))
+        .expect("right child winner");
+    assert!(
+        right_winner.enforcer.is_none(),
+        "right child shuffle output should be reused directly"
+    );
+    assert_eq!(right_winner.output, winner.child_props[1]);
+}
+
+// -------------------------------------------------------------------------
+// G5 A2 precondition: deterministic equal-cost tie-break
+// -------------------------------------------------------------------------
+
+/// Pin the existing strict-less-than tie-break in `optimize_group`.
+///
+/// Two structurally-identical `PhysicalScan` expressions are placed in the
+/// same Memo group at indices 0 and 1.  Because they scan the same table
+/// with the same statistics the optimizer assigns them identical costs.
+/// The loop in `SearchContext::optimize_group` uses strict `<`, so the
+/// best index is only updated when a *strictly* cheaper candidate is
+/// found; on a tie the first (lowest-index) alternative wins.
+///
+/// This test characterises that existing deterministic behaviour so that
+/// any future regression (e.g. accidental `<=`) is caught.
+#[test]
+fn equal_cost_winner_is_lowest_index_alternative() {
+    // Build a group with a single PhysicalScan (index 0).
+    let (mut memo, gid) = single_scan_memo();
+
+    // Add a second, identical PhysicalScan to the *same* group (index 1).
+    // It is byte-for-byte the same operator so its computed cost will be
+    // equal to the first one.
+    let second_scan = MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::PhysicalScan(ScanOp {
+            database: "db".into(),
+            table: crate::planner::table::TableDef {
+                name: "t".into(),
+                columns: vec![],
+                iceberg_row_lineage_metadata_columns: vec![],
+                source: crate::compiler::mv_rewrite::test_scan_source(
+                    crate::planner::table::SqlScanKind::ConnectorRead,
+                ),
+            },
+            alias: None,
+            stats_ref: None,
+            columns: vec![],
+            predicates: vec![],
+            required_columns: None,
+            mv_rewritten_from: None,
+        }),
+        children: vec![],
+    };
+    memo.add_expr_to_group(gid, second_scan);
+
+    // Confirm the fixture: the group must have exactly two physical exprs.
+    assert_eq!(
+        memo.groups[gid].physical_exprs.len(),
+        2,
+        "fixture should have exactly two physical exprs"
+    );
+
+    // Run the search.
+    let mut ctx = SearchContext::new_for_test(legacy_stats_input(make_table_stats()));
+    let required = PhysicalPropertySet::any();
+    let cost = ctx
+        .optimize_group(&memo, gid, &required)
+        .expect("optimize_group should succeed");
+    assert!(
+        cost.is_finite(),
+        "group with two scans must have a finite cost"
+    );
+
+    // The winner must be index 0: on equal cost the first-inserted
+    // (lowest-index) physical expression wins because the comparison is
+    // strict `<` (not `<=`).
+    let winner = ctx
+        .winners
+        .get(&(gid, required))
+        .expect("winner must be recorded");
+    assert_eq!(
+        winner.expr_index, 0,
+        "on equal cost the lowest-index (first-inserted) physical expression \
+             must win; got expr_index={} instead",
+        winner.expr_index,
+    );
+}
+
+mod cascaded_derivation;
+mod control;
+mod statistics_control;

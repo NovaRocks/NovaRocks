@@ -898,25 +898,4 @@ pub(crate) struct SubqueryInfo {
 }
 
 #[cfg(test)]
-mod intrinsic_binding_helper_tests {
-    use super::*;
-
-    #[test]
-    fn structural_window_binding_preserves_non_row_boundary() {
-        let binding = test_window_binding("row_number", &[], DataType::Int64, false);
-        assert_eq!(binding.kind, novarocks_functions::FunctionKind::Window);
-        assert_eq!(
-            binding.semantics.intrinsic_row_error,
-            novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated
-        );
-        assert!(
-            binding
-                .semantics
-                .intrinsic_row_error
-                .is_valid_for_kind(binding.kind)
-        );
-    }
-}
-
-#[cfg(test)]
-mod owning_tests;
+mod tests;

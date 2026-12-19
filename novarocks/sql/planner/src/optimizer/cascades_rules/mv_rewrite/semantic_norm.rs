@@ -714,5 +714,4 @@ impl PartialEq for NormExpr {
 }
 
 #[cfg(test)]
-#[path = "semantic_norm_tests.rs"]
 mod tests;

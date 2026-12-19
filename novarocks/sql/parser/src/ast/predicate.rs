@@ -541,7 +541,3 @@ fn eq_option<T: SyntaxEq>(left: &Option<T>, right: &Option<T>) -> bool {
         _ => false,
     }
 }
-
-#[cfg(test)]
-#[path = "predicate_tests.rs"]
-mod tests;

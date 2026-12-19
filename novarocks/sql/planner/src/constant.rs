@@ -66,8 +66,7 @@ pub(crate) fn test_constant_fixture() -> novarocks_constant_types::ConstantPolic
 }
 
 #[cfg(test)]
-#[path = "constant_tests.rs"]
-mod constant_tests;
+mod tests;
 
 fn is_physical_binary(value: &ConstantValue) -> bool {
     let ty = value.value_type();

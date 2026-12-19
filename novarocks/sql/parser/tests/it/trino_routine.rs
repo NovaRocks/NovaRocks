@@ -506,3 +506,31 @@ fn standalone_function_entry_uses_real_eof_and_the_same_parameter_visitor_order(
         assert!(parse_standalone_function(&format!("{standalone}{trailing}")).is_err());
     }
 }
+
+#[test]
+fn external_definition_strips_exactly_the_required_first_line_break() {
+    for (raw, expected) in [
+        ("$$\nbody''\\\n$$", "body''\\\n"),
+        ("$$\r\nbody$$", "body"),
+        ("$$\rbody$$", "body"),
+        ("$$\n$$", ""),
+    ] {
+        let source = format!("FUNCTION f() RETURNS BIGINT AS {raw}");
+        let function = parse_standalone_function(&source).unwrap();
+        let RoutineBody::External { definition, span } = function.body else {
+            panic!("expected external routine: {source:?}")
+        };
+        assert_eq!(definition, expected);
+        assert_eq!(&source[span.start()..span.end()], raw);
+    }
+    for raw in ["$$$$", "$$body$$", "$$ \nbody$$"] {
+        let source = format!("FUNCTION f() RETURNS BIGINT AS {raw}");
+        let ParserError::Parse(ParseError::UnexpectedToken { found, span, .. }) =
+            parse_standalone_function(&source).unwrap_err()
+        else {
+            panic!("expected a rejected dollar string: {source:?}")
+        };
+        assert_eq!(found, raw);
+        assert_eq!(&source[span.start()..span.end()], raw);
+    }
+}

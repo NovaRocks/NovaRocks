@@ -357,5 +357,4 @@ impl SqlFunctionBinding {
 }
 
 #[cfg(test)]
-#[path = "tests.rs"]
 mod tests;

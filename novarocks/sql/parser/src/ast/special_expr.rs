@@ -588,9 +588,6 @@ impl GroupingOperation {
         Ok(())
     }
 }
-#[cfg(test)]
-#[path = "special_expr_tests.rs"]
-mod tests;
 
 impl GroupingOperation {
     /// Apply this node's QualifiedName-to-expression canonical construction.
