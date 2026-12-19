@@ -722,7 +722,10 @@ impl novarocks_worker::TaskPreparationChild for RpcRootPreparationChild {
             }
             RootProducerExitStatus::Unresolved => RootWorkExitProgress::Unresolved,
         };
-        match join_root_exit_progress(pool, self.authority.poll_input_exit(&self.readiness)) {
+        match join_root_exit_progress(
+            pool,
+            self.authority.poll_preparation_input_exit(&self.readiness),
+        ) {
             RootWorkExitProgress::Pending => Exit::Pending,
             // This original producer/input observation does not include this
             // child's own metadata or retained Root data. The outer owner

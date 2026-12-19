@@ -1906,6 +1906,7 @@ use novarocks_memory::attribution::{
     ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES, AttributingAllocator,
     binding::flush_current, future::AttributedFuture,
 };
+use novarocks_memory::lane::RecordRef;
 use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use novarocks_proto::novarocks as wire;
 use novarocks_worker_rpc::root_result_unary::{RpcRootUnaryBody, root_result_unary};
@@ -1941,7 +1942,7 @@ impl UnaryFixture {
 const PHYSICAL_RECORD_CAP: usize = 8;
 #[derive(Clone, Copy, Debug, Default)]
 struct PhysicalAllocation {
-    pointer: usize,
+    pointer: *mut u8,
     bytes: usize,
     align: usize,
     reallocated: bool,
@@ -1949,7 +1950,7 @@ struct PhysicalAllocation {
 }
 impl PhysicalAllocation {
     const EMPTY: Self = Self {
-        pointer: 0,
+        pointer: std::ptr::null_mut(),
         bytes: 0,
         align: 0,
         reallocated: false,
@@ -1978,13 +1979,13 @@ impl PhysicalProbe {
             || self.used == PHYSICAL_RECORD_CAP
             || self.records[..self.used]
                 .iter()
-                .any(|record| record.pointer == pointer as usize && !record.dealloc_returned)
+                .any(|record| record.pointer == pointer && !record.dealloc_returned)
         {
             self.invalid = true;
             return;
         }
         self.records[self.used] = PhysicalAllocation {
-            pointer: pointer as usize,
+            pointer,
             bytes: layout.size(),
             align: layout.align(),
             reallocated: false,
@@ -1995,7 +1996,7 @@ impl PhysicalProbe {
     fn live_pointer(&self, pointer: *mut u8) -> Option<usize> {
         self.records[..self.used]
             .iter()
-            .position(|record| record.pointer == pointer as usize && !record.dealloc_returned)
+            .position(|record| record.pointer == pointer && !record.dealloc_returned)
     }
     fn reallocated(&mut self, pointer: *mut u8, result: *mut u8, layout: Layout, size: usize) {
         let Some(index) = self.live_pointer(pointer) else {
@@ -2006,7 +2007,7 @@ impl PhysicalProbe {
         let record = &mut self.records[index];
         record.reallocated = true;
         if !result.is_null() {
-            record.pointer = result as usize;
+            record.pointer = result;
             record.bytes = size;
             record.align = layout.align();
         }
@@ -2035,15 +2036,16 @@ impl PhysicalProbe {
             "physical oracle overflow or invalid allocation"
         );
         assert!(bytes > 0, "empty alias cannot identify backing");
-        let start = pointer as usize;
+        let start = pointer.addr();
         let end = start.checked_add(bytes).expect("alias address overflow");
         let mut matched = None;
         for (index, record) in self.records[..self.used].iter().enumerate() {
             if !record.dealloc_returned
-                && start >= record.pointer
+                && start >= record.pointer.addr()
                 && end
                     <= record
                         .pointer
+                        .addr()
                         .checked_add(record.bytes)
                         .expect("backing address overflow")
             {
@@ -2572,8 +2574,17 @@ async fn unary_maximum_segment_is_one_copy_without_buffer_growth() {
     let probe = send_snapshot();
     let allocation = probe.live_alias(data.as_ptr(), data.len());
     let backing_bytes = framed_bytes + ATTRIBUTION_TOKEN_BYTES;
-    assert_eq!(probe.records[allocation].bytes, backing_bytes);
-    assert!(service.snapshot().tagged_bytes - service_before >= backing_bytes as i128);
+    let backing = probe.records[allocation];
+    assert_eq!(backing.bytes, backing_bytes);
+    assert_eq!(backing.pointer.cast_const(), data.as_ptr());
+    // SAFETY: DATA holds the original, ungrown allocation live. The probe
+    // retained its allocator pointer and verified the exact tagged layout.
+    let owner = unsafe { RecordRef::read_allocation_owner(backing.pointer.add(framed_bytes)) };
+    let charged = service.snapshot();
+    assert!(charged.records.iter().flatten().any(|lane| {
+        lane.reference == owner && lane.record.tagged_bytes >= backing_bytes as i64
+    }));
+    assert!(charged.tagged_bytes - service_before >= backing_bytes as i128);
     assert_eq!(query.accounted_bytes(), query_before);
     assert_eq!(SEND_ALLOC_COUNT.with(Cell::get), 1);
     assert!(data.len() > RootProfileV1::SEGMENT_BYTES && data.len() <= SEGMENT);
@@ -2599,15 +2610,14 @@ async fn unary_maximum_segment_is_one_copy_without_buffer_growth() {
     drop(body);
     drop(data);
     assert!(!send_snapshot().records[allocation].dealloc_returned);
-    let before_last_alias = service.snapshot().tagged_bytes;
     releasing_task.run(|| drop(last)).unwrap();
     flush_current();
     assert!(SEND_FREED.with(Cell::get));
-    assert_eq!(
-        before_last_alias - service.snapshot().tagged_bytes,
-        backing_bytes as i128
-    );
     assert_eq!(query.accounted_bytes(), query_before);
+    // The last alias also wakes the worker to retire the read. Its bookkeeping
+    // shares the service lanes, so check their balance after joining the worker.
+    drop(fixture);
+    assert_eq!(service.snapshot().tagged_bytes, service_before);
 }
 
 #[tokio::test]

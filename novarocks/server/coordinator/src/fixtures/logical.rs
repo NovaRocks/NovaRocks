@@ -64,7 +64,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Wake, Waker},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(in crate::control_runtime::logical) struct LogicalParts {
@@ -104,6 +104,14 @@ pub(crate) enum ProgressSelection {
     All,
     ExceptLogical(LogicalExecutionActorId),
 }
+
+// A turn bounds the work we drive ourselves. It says nothing about when a
+// worker will report its exit. Use the same wall-clock watchdog as the
+// installed recipe, independent of paused Tokio time and the manual clock.
+pub(in crate::control_runtime::logical) fn progress_deadline() -> Instant {
+    Instant::now() + Duration::from_secs(5)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct ProgressBudget {
     pub(crate) actors: usize,
@@ -274,7 +282,8 @@ impl CoordinatorFixture {
         script: AttemptScript,
     ) -> AttemptCase {
         let mut original = None;
-        for _ in 0..1024 {
+        let deadline = progress_deadline();
+        while Instant::now() < deadline {
             if let Some(loan) = logical.parts.links.borrow(activation) {
                 original = Some(loan);
                 break;
@@ -313,7 +322,8 @@ impl CoordinatorFixture {
         // Startup-ready is not yet LP Running. Wait for the actual Core-issued
         // Run action after SAME activation result consumption; otherwise an
         // early Completed fact is legally ignored while activation is pending.
-        for _ in 0..1024 {
+        let deadline = progress_deadline();
+        while Instant::now() < deadline {
             self.progress(ProgressSelection::All, ProgressBudget::default())
                 .await;
             if logical.script.effects().iter().any(|effect|matches!(effect,
@@ -506,7 +516,8 @@ impl CoordinatorFixture {
                 attempt.close();
             }
         }
-        for _ in 0..1024 {
+        let deadline = progress_deadline();
+        while Instant::now() < deadline {
             for (actor, close) in &mut closes {
                 if let Some(original) = close
                     && let Poll::Ready(result) = original
@@ -662,7 +673,8 @@ async fn shared_original_two_owner_smoke_retires_actual_host_runtime_and_ledger(
         });
     logical.script.run.open();
     let mut completed = false;
-    for _ in 0..1024 {
+    let deadline = progress_deadline();
+    while Instant::now() < deadline {
         fixture
             .progress(ProgressSelection::All, ProgressBudget::default())
             .await;
