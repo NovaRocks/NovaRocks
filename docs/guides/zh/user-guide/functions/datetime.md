@@ -252,6 +252,30 @@ SELECT current_date IS NOT NULL, now() IS NOT NULL, now() = now();
 
 `SELECT week_of_year(DATE '2024-02-29')` 得到 `9`。
 
+### `year_of_week`
+
+<!-- doc:function -->
+
+`year_of_week(date) → bigint`、`year_of_week(timestamp(p)) → bigint`、`year_of_week(timestamp(p) with time zone) → bigint`
+
+取 ISO 周所属的年份。跨年周报应把它与 [week](#week) 配对。2021 年 1 月 1 日仍在 2020 年的第 53 周，1 月 4 日星期一才是 2021 年第 1 周。
+
+```sql
+SELECT d, year(d), year_of_week(d), week(d)
+FROM (VALUES DATE '2021-01-01', DATE '2021-01-04') AS t(d)
+ORDER BY d;
+```
+
+两行的日历年都是 2021。最后两列依次是 `2020, 53` 和 `2021, 1`。使用带区时间戳时，按该时刻在对应时区的日期计算。
+
+### `yow`
+
+<!-- doc:function -->
+
+`yow(date) → bigint`、`yow(timestamp(p)) → bigint`、`yow(timestamp(p) with time zone) → bigint`
+
+[year_of_week](#year_of_week) 的短写。`SELECT yow(TIMESTAMP '2021-01-01 12:00:00')` 得到 `2020`。
+
 ### `hour`
 
 <!-- doc:function -->
@@ -281,6 +305,51 @@ SELECT current_date IS NOT NULL, now() IS NOT NULL, now() = now();
 取整秒分量，秒的小数部分不会进入结果。
 
 `SELECT second(TIME '09:08:07.567')` 得到 `7`。
+
+### `millisecond`
+
+<!-- doc:function -->
+
+`millisecond(interval day to second) → bigint`、`millisecond(time(p)) → bigint`、`millisecond(time(p) with time zone) → bigint`、`millisecond(timestamp(p)) → bigint`、`millisecond(timestamp(p) with time zone) → bigint`
+
+取秒内的毫秒分量。`SELECT millisecond(TIME '23:59:59.123456')` 得到 `123`。日秒区间保留分量的符号，如 `-1.123` 秒的分量为 `-123`，总毫秒数为 `-1123`。
+
+## 解析和显示耗时
+
+```sql
+SELECT to_milliseconds(parse_duration('42.8ms')),
+       millisecond(INTERVAL '-1.123' SECOND),
+       to_milliseconds(INTERVAL '-1.123' SECOND),
+       human_readable_seconds(3661);
+```
+
+前三列分别得到 `43`、`-123`、`-1123`。最后一列是 `1 hour, 1 minute, 1 second`。需要对耗时求和或排序时保留区间或数值，只在展示时转成文字。
+
+### `parse_duration`
+
+<!-- doc:function -->
+
+`parse_duration(varchar(x)) → interval day(9) to second(6)`
+
+将一段非负数值和单位解析为日秒区间，按最近的整毫秒取值。单位可用 `ns`、`us`、`ms`、`s`、`m`、`h` 和 `d`。例如 `SELECT to_milliseconds(parse_duration('1.5 h'))` 得到 `5400000`。返回类型可存微秒，解析已经舍入到毫秒。
+
+未知单位如 `7fortnights` 会报 `INVALID_FUNCTION_ARGUMENT`。清洗字符串时可用 `TRY(parse_duration(elapsed))` 保留该行并将解析失败的值置为 NULL。
+
+### `to_milliseconds`
+
+<!-- doc:function -->
+
+`to_milliseconds(interval day(q) to second(r)) → bigint`
+
+把完整日秒区间换算成毫秒，向零截断不足一毫秒的部分。例如 `SELECT to_milliseconds(INTERVAL '-0.0009' SECOND(1,4))` 得到 `0`。年月区间不匹配该签名，传入 `INTERVAL '1' MONTH` 会报 `FUNCTION_NOT_FOUND`。
+
+### `human_readable_seconds`
+
+<!-- doc:function -->
+
+`human_readable_seconds(double) → varchar`
+
+输入单位为秒。对绝对值四舍五入到整秒，按周、日、小时、分钟、秒输出英文，跳过值为零的部分。`SELECT human_readable_seconds(-0.5), human_readable_seconds(0)` 得到 `'1 second'` 和 `'0 seconds'`。NaN 或无穷值会报 `INVALID_FUNCTION_ARGUMENT`。
 
 ## 文本格式和解析精度
 
@@ -340,6 +409,43 @@ SELECT current_date IS NOT NULL, now() IS NOT NULL, now() = now();
 读取本语句固定的带区时间，精度为毫秒。不能用两次 now 相减测量耗时。
 
 `SELECT now()=now(),typeof(now())` 得到 `[true,"timestamp(3) with time zone"]`。
+
+### `current_timezone`
+
+<!-- doc:function -->
+
+`current_timezone() → varchar`
+
+返回当前语句使用的会话时区。按[设置会话时区](../sql-statements/set-time-zone.md)在同一连接设置 `Asia/Shanghai` 后，`SELECT current_timezone()` 得到 `'Asia/Shanghai'`。用下面的函数单独检查数据值携带的时区。
+
+### `timezone`
+
+<!-- doc:function -->
+
+`timezone(time(p) with time zone) → varchar`、`timezone(timestamp(p) with time zone) → varchar`
+
+带区 TIME 返回固定偏移，带区 TIMESTAMP 返回时区标识。以下两个值都使用零偏移，输出依次为 `'+00:00'` 和 `'UTC'`。
+
+```sql
+SELECT timezone(TIME '00:00:00+00:00'),
+       timezone(TIMESTAMP '2021-01-01 00:00:00 UTC');
+```
+
+### `timezone_hour`
+
+<!-- doc:function -->
+
+`timezone_hour(time(p) with time zone) → bigint`、`timezone_hour(timestamp(p) with time zone) → bigint`
+
+返回相对 UTC 偏移的小时分量。带地区名的时间戳使用该时刻的实际偏移，同一地区在冬夏可能不同。`SELECT timezone_hour(TIME '12:00:00-03:30')` 得到 `-3`。
+
+### `timezone_minute`
+
+<!-- doc:function -->
+
+`timezone_minute(time(p) with time zone) → bigint`、`timezone_minute(timestamp(p) with time zone) → bigint`
+
+返回有符号的分钟分量。`SELECT timezone_minute(TIME '12:00:00-03:30')` 得到 `-30`。计算完整偏移分钟数时使用 `timezone_hour(t) * 60 + timezone_minute(t)`，本例为 `-210`。
 
 ### `with_timezone`
 

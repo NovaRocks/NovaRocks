@@ -90,7 +90,7 @@ mod row_mode;
 #[path = "cast/selected.rs"]
 mod selected;
 mod trino;
-pub(crate) use trino::json_path_double_text;
+pub(crate) use trino::{json_path_double_text, parse_double_text};
 mod trino_array_leaf;
 mod trino_float_text;
 mod trino_temporal;

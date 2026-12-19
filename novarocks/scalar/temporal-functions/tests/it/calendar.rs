@@ -105,6 +105,7 @@ fn compact_day_time_fields_derive_totals_and_components_from_the_start() {
             ("hour", 1),
             ("minute", 2),
             ("second", 3),
+            ("millisecond", 500),
         ],
     );
 
@@ -152,7 +153,11 @@ fn wide_second_truncates_toward_zero_at_the_day_boundary() {
             )
             .unwrap(),
         );
-        check_fields(qualifier, &input, &[("second", second)]);
+        check_fields(
+            qualifier,
+            &input,
+            &[("second", second), ("millisecond", 999)],
+        );
     }
 }
 
@@ -557,6 +562,8 @@ fn fields_and_aliases_follow_the_same_date_and_timestamp() {
         ("day_of_year", 1),
         ("week", 1),
         ("week_of_year", 1),
+        ("year_of_week", 2024),
+        ("yow", 2024),
         ("__extract_year_of_week", 2024),
         ("__extract_timezone_hour", 0),
         ("__extract_timezone_minute", 0),
@@ -816,4 +823,121 @@ fn calendar_endpoints_select_exact_readers_for_every_clock_family() {
         Some(&one),
         &[Value],
     ));
+}
+
+fn check_clock_fields<const N: usize>(
+    catalog: &PureEngineFunctionCatalog,
+    ty: TemporalType,
+    values: [TemporalValue; N],
+    fields: &[(&str, [i64; N])],
+) {
+    let input = temporal_array(values.map(Some), ty);
+    let arguments = argument(temporal_type(ty));
+    let result = FunctionValueType::new(DataType::Int64, true);
+    for (name, expected) in fields {
+        let binding = if name.starts_with("__") {
+            let definition = catalog
+                .metadata()
+                .definition(name, FunctionKind::Scalar)
+                .unwrap();
+            CallBinding::Trusted(definition.binding_declaration().unwrap().function_id())
+        } else {
+            CallBinding::User(name)
+        };
+        let call = CallCase::scalar(name, catalog, binding, &arguments);
+        let output: ArrayRef = Arc::new(Int64Array::from(expected.to_vec()));
+        verify(ScalarCase::new(
+            call,
+            N,
+            &[EvaluatedArgument::Column(&input)],
+            &result,
+            Some(&output),
+            &[const { Value }; N],
+        ));
+    }
+}
+
+#[test]
+fn week_year_and_offset_fields_keep_the_value_zone_at_the_original_instant() {
+    let catalog = installed();
+    let zoned = |instant, name| TemporalValue::TimestampWithTimeZone {
+        instant,
+        zone: TimeZoneKey::parse(name).unwrap(),
+    };
+    for p in [P::DEFAULT, P::NANOSECONDS] {
+        let sunday = instant(2021, 1, 3, 55_800, p);
+        // Accra's -52 seconds move midnight back into Sunday, but truncate to zero minutes.
+        let dates = [
+            zoned(instant(1900, 1, 1, 0, p), "Africa/Accra"),
+            zoned(sunday, "UTC"),
+            zoned(sunday, "Asia/Tokyo"),
+            zoned(instant(2024, 1, 15, 0, p), "America/St_Johns"),
+            zoned(instant(2024, 7, 15, 0, p), "America/St_Johns"),
+        ];
+        let years = [1899, 2020, 2021, 2024, 2024];
+        let hours = [0, 0, 9, -3, -2];
+        let minutes = [0, 0, 0, -30, -30];
+        check_clock_fields(
+            &catalog,
+            T::TimestampWithTimeZone(p),
+            dates,
+            &[
+                ("year_of_week", years),
+                ("yow", years),
+                ("__extract_year_of_week", years),
+                ("timezone_hour", hours),
+                ("__extract_timezone_hour", hours),
+                ("timezone_minute", minutes),
+                ("__extract_timezone_minute", minutes),
+                ("hour", [23, 15, 0, 20, 21]),
+                ("second", [8, 0, 0, 0, 0]),
+            ],
+        );
+    }
+}
+
+#[test]
+fn milliseconds_use_floor_before_the_epoch_and_preserve_subhour_offsets() {
+    use TemporalValue as V;
+    let catalog = installed();
+    for p in [
+        P::WHOLE_SECONDS,
+        P::DEFAULT,
+        P::MICROSECONDS,
+        P::NANOSECONDS,
+        P::PICOSECONDS,
+    ] {
+        let tick = p.picosecond_step();
+        let stamp = TemporalMicros::from_picos(-i128::from(tick)).unwrap();
+        let expected = if p == P::WHOLE_SECONDS { 0 } else { 999 };
+        let picos = PICOS_PER_DAY - tick;
+        for (ty, value) in [
+            (T::Time(p), V::Time(picos)),
+            (T::Timestamp(p), V::Timestamp(stamp)),
+            (
+                T::TimestampWithTimeZone(p),
+                V::TimestampWithTimeZone {
+                    instant: stamp,
+                    zone: TimeZoneKey::UTC,
+                },
+            ),
+        ] {
+            check_clock_fields(&catalog, ty, [value], &[("millisecond", [expected])]);
+        }
+        check_clock_fields(
+            &catalog,
+            T::TimeWithTimeZone(p),
+            [-210, -30, 345].map(|offset_minutes| V::TimeWithTimeZone {
+                picos,
+                offset_minutes,
+            }),
+            &[
+                ("millisecond", [expected; 3]),
+                ("timezone_hour", [-3, 0, 5]),
+                ("__extract_timezone_hour", [-3, 0, 5]),
+                ("timezone_minute", [-30, -30, 45]),
+                ("__extract_timezone_minute", [-30, -30, 45]),
+            ],
+        );
+    }
 }

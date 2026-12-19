@@ -153,6 +153,7 @@
 | [`cume_dist`](window.md#cume_dist) | window | — | `double` |
 | [`current_date`](datetime.md#current_date) | scalar | — | `date` |
 | [`current_groups`](scalar.md#current_groups) | scalar | — | `array(varchar)` |
+| [`current_timezone`](datetime.md#current_timezone) | scalar | — | `varchar` |
 
 ## D
 
@@ -271,6 +272,7 @@
 | [`hour`](datetime.md#hour) | scalar | `time(p) with time zone` | `bigint` |
 | [`hour`](datetime.md#hour) | scalar | `timestamp(p)` | `bigint` |
 | [`hour`](datetime.md#hour) | scalar | `timestamp(p) with time zone` | `bigint` |
+| [`human_readable_seconds`](datetime.md#human_readable_seconds) | scalar | `double` | `varchar` |
 
 ## I
 
@@ -365,6 +367,11 @@
 | [`max`](aggregate.md#max) | aggregate | `T, bigint` | `array(T)` |
 | [`max_by`](aggregate.md#max_by) | aggregate | `V, K` | `V` |
 | [`md5`](binary.md#md5) | scalar | `varbinary` | `varbinary` |
+| [`millisecond`](datetime.md#millisecond) | scalar | `interval day to second` | `bigint` |
+| [`millisecond`](datetime.md#millisecond) | scalar | `time(p)` | `bigint` |
+| [`millisecond`](datetime.md#millisecond) | scalar | `time(p) with time zone` | `bigint` |
+| [`millisecond`](datetime.md#millisecond) | scalar | `timestamp(p)` | `bigint` |
+| [`millisecond`](datetime.md#millisecond) | scalar | `timestamp(p) with time zone` | `bigint` |
 | [`min`](aggregate.md#min) | aggregate | `T` | `T` |
 | [`min`](aggregate.md#min) | aggregate | `T, bigint` | `array(T)` |
 | [`min_by`](aggregate.md#min_by) | aggregate | `V, K` | `V` |
@@ -405,6 +412,7 @@
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
 | [`parse_data_size`](scalar.md#parse_data_size) | scalar | `varchar(x)` | `decimal(38,0)` |
+| [`parse_duration`](datetime.md#parse_duration) | scalar | `varchar(x)` | `interval day(9) to second(6)` |
 | [`parse_presto_data_size`](scalar.md#parse_presto_data_size) | scalar | `varchar(x)` | `decimal(38,0)` |
 | [`percent_rank`](window.md#percent_rank) | window | — | `double` |
 | [`pi`](math.md#pi) | scalar | — | `double` |
@@ -539,6 +547,12 @@
 | [`t_cdf`](math.md#t_cdf) | scalar | `double, double` | `double` |
 | [`t_pdf`](math.md#t_pdf) | scalar | `double, double` | `double` |
 | [`tan`](math.md#tan) | scalar | `double` | `double` |
+| [`timezone`](datetime.md#timezone) | scalar | `time(p) with time zone` | `varchar` |
+| [`timezone`](datetime.md#timezone) | scalar | `timestamp(p) with time zone` | `varchar` |
+| [`timezone_hour`](datetime.md#timezone_hour) | scalar | `time(p) with time zone` | `bigint` |
+| [`timezone_hour`](datetime.md#timezone_hour) | scalar | `timestamp(p) with time zone` | `bigint` |
+| [`timezone_minute`](datetime.md#timezone_minute) | scalar | `time(p) with time zone` | `bigint` |
+| [`timezone_minute`](datetime.md#timezone_minute) | scalar | `timestamp(p) with time zone` | `bigint` |
 | [`title_case`](strings.md#title_case) | scalar | `char(x)` | `char(x)` |
 | [`title_case`](strings.md#title_case) | scalar | `varchar(x)` | `varchar(x)` |
 | [`to_base`](math.md#to_base) | scalar | `bigint, bigint` | `varchar(64)` |
@@ -550,6 +564,7 @@
 | [`to_hex`](binary.md#to_hex) | scalar | `varbinary` | `varchar` |
 | [`to_ieee754_32`](binary.md#to_ieee754_32) | scalar | `real` | `varbinary` |
 | [`to_ieee754_64`](binary.md#to_ieee754_64) | scalar | `double` | `varbinary` |
+| [`to_milliseconds`](datetime.md#to_milliseconds) | scalar | `interval day(q) to second(r)` | `bigint` |
 | [`to_unixtime`](datetime.md#to_unixtime) | scalar | `timestamp(p) with time zone` | `double` |
 | [`to_utf8`](binary.md#to_utf8) | scalar | `char(x)` | `varbinary` |
 | [`to_utf8`](binary.md#to_utf8) | scalar | `varchar(x)` | `varbinary` |
@@ -623,6 +638,12 @@
 | [`year`](datetime.md#year) | scalar | `interval year to month` | `bigint` |
 | [`year`](datetime.md#year) | scalar | `timestamp(p)` | `bigint` |
 | [`year`](datetime.md#year) | scalar | `timestamp(p) with time zone` | `bigint` |
+| [`year_of_week`](datetime.md#year_of_week) | scalar | `date` | `bigint` |
+| [`year_of_week`](datetime.md#year_of_week) | scalar | `timestamp(p)` | `bigint` |
+| [`year_of_week`](datetime.md#year_of_week) | scalar | `timestamp(p) with time zone` | `bigint` |
+| [`yow`](datetime.md#yow) | scalar | `date` | `bigint` |
+| [`yow`](datetime.md#yow) | scalar | `timestamp(p)` | `bigint` |
+| [`yow`](datetime.md#yow) | scalar | `timestamp(p) with time zone` | `bigint` |
 
 ## Z
 
