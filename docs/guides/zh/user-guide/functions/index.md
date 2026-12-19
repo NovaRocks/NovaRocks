@@ -448,9 +448,9 @@
 | `repeat` | scalar | `T, bigint` | `array(T)` |
 | `replace` | scalar | `varchar(x), varchar(y)` | `varchar(x)` |
 | `replace` | scalar | `varchar(x), varchar(y), varchar(z)` | `varchar(x+z*(x+1))` |
-| `reverse` | scalar | `array(T)` | `array(T)` |
-| `reverse` | scalar | `varbinary` | `varbinary` |
-| `reverse` | scalar | `varchar(x)` | `varchar(x)` |
+| [`reverse`](collections.md#reverse-数组) | scalar | `array(T)` | `array(T)` |
+| [`reverse`](binary.md#reverse-字节) | scalar | `varbinary` | `varbinary` |
+| [`reverse`](strings.md#reverse-文本) | scalar | `varchar(x)` | `varchar(x)` |
 | `round` | scalar | `bigint` | `bigint` |
 | `round` | scalar | `bigint, integer` | `bigint` |
 | `round` | scalar | `decimal(p,s)` | `decimal(rp,0)` |

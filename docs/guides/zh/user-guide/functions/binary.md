@@ -79,3 +79,9 @@ SELECT typeof(crc32(X'4142')), typeof(xxhash64(X'4142')),
 | 数据字节、密钥字节 | `hmac_md5`、`hmac_sha1`、`hmac_sha256`、`hmac_sha512` | 字节串，参数顺序见[签名参考](index.md#h) |
 
 查询文本可能出现在历史记录或运维界面。请勿将真实密钥直接写入 SQL。
+
+## `reverse` 字节
+
+<!-- doc:function (varbinary) -->
+
+`reverse(binary)` 将 VARBINARY 的字节倒序，返回 VARBINARY，零字节也保留。`to_hex(reverse(X'0041'))` 得到 `4100`。NULL 返回 NULL。多字节文本应先确定是否要按[字符](strings.md#reverse-文本)处理，反转编码后的字节可能破坏原编码。

@@ -131,3 +131,9 @@ SELECT dot_product(a,b), euclidean_distance(a,b),
 ```
 
 两个向量正交，结果为 0、5、0、1。做比较前先核对两个数组的维数以及各位置的特征含义。
+
+## `reverse` 数组
+
+<!-- doc:function (array(T)) -->
+
+`reverse(array)` 返回元素类型相同的数组，原来的最后一个元素移到第一位。`reverse(ARRAY[1,NULL,3])` 得到 `[3,NULL,1]`。空数组仍为空，整个数组是 NULL 时返回 NULL。嵌套数组只颠倒最外层的次序。

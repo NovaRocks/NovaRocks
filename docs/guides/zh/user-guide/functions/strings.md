@@ -102,3 +102,9 @@ SELECT url_encode('a b+c'), url_decode('a+b%2Bc');
 ```
 
 第一条应分别保留 https、shop.example、8443、/s、q=pen&n=2、pen、top。第二条将 `a b+c` 编码成 `a+b%2Bc`，再解码回原值。
+
+## `reverse` 文本
+
+<!-- doc:function (varchar(x)) -->
+
+`reverse(string)` 按 Unicode 码点倒序，返回与输入长度声明一致的 VARCHAR。`reverse('沪A')` 得到 `A沪`。组合字符的多个码点也会倒序，显示效果可能改变。空串保留，NULL 返回 NULL。按字节处理见[二进制反转](binary.md#reverse-字节)。

@@ -22,7 +22,7 @@
 | `distinct_aggregations_strategy` | varchar | 无执行效果 | — | 内置 | Strategy to use for distinct aggregations.. Possible values: [SINGLE_STEP, MARK_DISTINCT, PRE_AGGREGATE, SPLIT_TO_SUBQUERIES, AUTOMATIC]. Accepted without execution effect |
 | `distributed_sort` | boolean | 无执行效果 | — | 内置 | Parallelize sort across multiple nodes. Accepted without execution effect |
 | `dynamic_row_filtering_selectivity_threshold` | double | 无执行效果 | — | 内置 | Avoid using dynamic row filters when fraction of rows selected is above threshold. Accepted without execution effect |
-| `enable_dynamic_filtering` | boolean | 生效 | `true` | 部署 `enable-dynamic-filtering` | Enable dynamic filtering for joins |
+| [`enable_dynamic_filtering`](lookup.md#enable_dynamic_filtering) | boolean | 生效 | `true` | 部署 `enable-dynamic-filtering` | Enable dynamic filtering for joins |
 | `enable_dynamic_row_filtering` | boolean | 无执行效果 | — | 内置 | Enable fine-grained filtering of rows in the scan operator using dynamic filters. Accepted without execution effect |
 | `enable_intermediate_aggregations` | boolean | 无执行效果 | — | 内置 | Enable the use of intermediate aggregations. Accepted without execution effect |
 | `enable_stats_calculator` | boolean | 无执行效果 | — | 内置 | Enable statistics calculator. Accepted without execution effect |

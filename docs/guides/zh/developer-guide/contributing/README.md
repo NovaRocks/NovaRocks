@@ -19,6 +19,8 @@ under the License.
 
 # 提交改动
 
+[编写和校验参考条目](references.md)
+
 [开发者手册](../README.md) · [选择验证方式](../testing/README.md) · [仓库约定](../../../../../AGENTS.md)
 
 ## 明确改动范围
@@ -27,7 +29,7 @@ under the License.
 
 ## 维护生成资料
 
-下面的命令在仓库根目录运行，沿用[开发环境](../getting-started/README.md)。修改下表任一来源后重新生成。仅检查当前源码和页面是否一致时，直接运行 `check`。
+先按[参考条目说明](references.md#验证一次修改)安装文档工具依赖。下面的命令在仓库根目录运行，沿用[开发环境](../getting-started/README.md)。修改下表任一来源后重新生成。仅检查当前源码和页面是否一致时，直接运行 `check`。
 
 | 发布页面 | 来源 |
 |---|---|

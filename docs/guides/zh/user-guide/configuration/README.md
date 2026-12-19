@@ -19,6 +19,8 @@ under the License.
 
 # 配置文件和 Session 属性
 
+[按文件和键查部署配置](keys.md) · [设置方法与状态](lookup.md)
+
 [用户手册](../README.md) · [Catalog 部署配置](catalogs.md) · [部署配置支持矩阵](config-support.md) · [Session 属性索引](session.md)
 
 部署时先按文件和角色查矩阵。运行中只想改变当前连接的行为时，查 Session 属性。两个列表覆盖不同的入口，名称也可能不同。
