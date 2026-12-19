@@ -110,10 +110,7 @@ pub(super) fn physical_filter(
             activation: RuntimeFilterConsumerActivation::NonBlockingLive {
                 late_apply: LateApplyGranularity::Batch,
             },
-            target: RuntimeFilterConsumerTarget::AggregateTopNScanField {
-                producer: WITNESS,
-                lineage: Box::default(),
-            },
+            target: RuntimeFilterConsumerTarget::AggregateTopNScanField { producer: WITNESS },
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,

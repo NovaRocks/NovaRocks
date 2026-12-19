@@ -148,7 +148,7 @@ impl AuthoredPhysicalAggregateUpdateRequest<'_> {
 /// Preserve logical channels followed by function ORDER BY channels, with
 /// every occurrence authored from its actual expression. Single/Partial only:
 /// a merge state's signature cannot recover the original logical request.
-/// Existing phase, input/domain and sequence laws remain with their mandatory
+/// Existing phase, input and domain checks remain with their mandatory
 /// physical and installed owners. No legacy effects or environment are used.
 ///
 /// The caller owns entry, ordinary/success footer, per-call policy/environment
@@ -208,8 +208,8 @@ pub(crate) fn author_physical_aggregate_update_request_observed<'a>(
     }
     let phase = match source.binding.phase {
         AggregatePhase::Single => Ok(AggregateKernelPhase::Single),
-        AggregatePhase::Partial { .. } => Ok(AggregateKernelPhase::Partial),
-        phase @ (AggregatePhase::Intermediate { .. } | AggregatePhase::Final { .. }) => {
+        AggregatePhase::Partial => Ok(AggregateKernelPhase::Partial),
+        phase @ (AggregatePhase::Intermediate | AggregatePhase::Final) => {
             Err(PhysicalAggregateRequestError::MissingLogicalSource(phase))
         }
     };
@@ -320,7 +320,7 @@ pub(crate) fn author_physical_aggregate_update_request_from_journal_observed<'so
     let source = entry.source();
     let phase = match entry.phase() {
         AggregatePhase::Single => Ok(AggregateKernelPhase::Single),
-        AggregatePhase::Partial { .. } => Ok(AggregateKernelPhase::Partial),
+        AggregatePhase::Partial => Ok(AggregateKernelPhase::Partial),
         phase => Err(PhysicalAggregateRequestError::MissingLogicalSource(phase)),
     };
     work.step()?;
@@ -535,8 +535,8 @@ pub(crate) fn author_physical_aggregate_merge_request_observed<'entry, 'source>(
     use super::lowered_draft::AggregateRuntimeDemand;
     let source = entry.source();
     let phase = match entry.phase() {
-        AggregatePhase::Intermediate { .. } => Ok(AggregateKernelPhase::Intermediate),
-        AggregatePhase::Final { .. } => Ok(AggregateKernelPhase::Final),
+        AggregatePhase::Intermediate => Ok(AggregateKernelPhase::Intermediate),
+        AggregatePhase::Final => Ok(AggregateKernelPhase::Final),
         _ => Err(PhysicalAggregateRequestError::InvalidSource(
             "merge request has an update phase",
         )),
@@ -793,10 +793,10 @@ pub(crate) fn selected_binding_correspondence_observed(
         ));
     };
     work.flush()?;
-    let matching = result
-        .exactly_equals_observed::<PhysicalAggregateRequestError>(&function.result_type, || {
-            work.step().map_err(PhysicalAggregateRequestError::from)
-        })?;
+    let matching = result.exactly_equals_shared_observed::<PhysicalAggregateRequestError>(
+        &function.result_type,
+        || work.step().map_err(PhysicalAggregateRequestError::from),
+    )?;
     work.flush()?;
     if !matching {
         return Err(PhysicalAggregateRequestError::InvalidSource(
@@ -825,7 +825,7 @@ pub(crate) fn selected_binding_correspondence_observed(
     work.flush()?;
     let matching = aggregate
         .intermediate_type
-        .exactly_equals_observed::<PhysicalAggregateRequestError>(
+        .exactly_equals_shared_observed::<PhysicalAggregateRequestError>(
             &binding.intermediate_type,
             || work.step().map_err(PhysicalAggregateRequestError::from),
         )?;

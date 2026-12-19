@@ -132,6 +132,7 @@ pub fn arrow_data_types_exact_with_profile_and_nullability_observed<
 ) -> Result<bool, E> {
     let mut weighted = |_: TypeComparisonStep| observe();
     Walk {
+        fields: None,
         observe: &mut weighted,
         validate: &mut |depth, left: &DataType, right: &DataType| {
             validate_comparison_nodes(depth, profile, left, right)
@@ -155,6 +156,7 @@ pub fn arrow_fields_exact_with_nullability_observed<E>(
 ) -> Result<bool, E> {
     let mut weighted = |_: TypeComparisonStep| observe();
     Walk {
+        fields: None,
         observe: &mut weighted,
         validate: &mut |_, _: &DataType, _: &DataType| Ok(()),
         mode: FieldMode::Exact,
@@ -174,6 +176,7 @@ pub fn arrow_fields_match_execution_carrier_observed<E: From<crate::ValueTypeErr
     mut observe: impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
     Walk {
+        fields: None,
         observe: &mut |_: TypeComparisonStep| observe(),
         validate: &mut |depth, left: &DataType, right: &DataType| {
             validate_comparison_nodes(depth, crate::ArrowTypeProfile::Value, left, right)
@@ -226,6 +229,7 @@ fn compare_types_with_profile<E: From<crate::ValueTypeError>>(
 ) -> Result<bool, E> {
     let mut weighted = |_: TypeComparisonStep| observe();
     Walk {
+        fields: None,
         observe: &mut weighted,
         validate: &mut |depth, left: &DataType, right: &DataType| {
             validate_comparison_nodes(depth, profile, left, right)
@@ -333,6 +337,7 @@ pub fn arrow_fields_exact_observed<E>(
 ) -> Result<bool, E> {
     let mut weighted = |_: TypeComparisonStep| observe();
     Walk {
+        fields: None,
         observe: &mut weighted,
         validate: &mut |_, _: &DataType, _: &DataType| Ok(()),
         mode: FieldMode::Exact,
@@ -377,6 +382,7 @@ fn compare_types_weighted<E>(
     mut validate: impl FnMut(crate::ArrowTypeDepth, &DataType, &DataType) -> Result<(), E>,
 ) -> Result<bool, E> {
     Walk {
+        fields: None,
         observe: &mut observe,
         validate: &mut validate,
         mode,
@@ -428,6 +434,7 @@ pub(crate) fn arrow_validated_byte_projection_observed<E>(
 ) -> Result<bool, E> {
     let mut weighted = |_: TypeComparisonStep| observe();
     Walk {
+        fields: None,
         observe: &mut weighted,
         validate: &mut |_, _: &DataType, _: &DataType| Ok(()),
         mode: FieldMode::Exact,
@@ -454,7 +461,36 @@ pub(crate) enum LayoutProjection {
     ExecutionStringDictionary,
 }
 
+// A state signature borrows two immutable, already admitted layouts. Only
+// this traversal shares sub-comparisons. Other callers still observe every
+// occurrence. Keep depth in the key for physical profile checks.
+type FieldPairs = std::collections::BTreeSet<(*const Field, *const Field, usize, usize, usize)>;
+
+pub(crate) fn compare_shared_layouts<E: From<crate::ValueTypeError>>(
+    left: &DataType,
+    right: &DataType,
+    check_physical: bool,
+    mut observe: impl FnMut() -> Result<(), E>,
+) -> Result<bool, E> {
+    Walk {
+        fields: Some(FieldPairs::new()),
+        observe: &mut |_: TypeComparisonStep| observe(),
+        validate: &mut |depth, a: &DataType, b: &DataType| {
+            if check_physical {
+                validate_comparison_nodes(depth, crate::ArrowTypeProfile::Physical, a, b)?;
+            }
+            Ok(())
+        },
+        mode: FieldMode::Exact,
+        nullability: crate::CarrierNullabilityPolicy::Exact,
+        ignore_field_nullability: false,
+        projection: LayoutProjection::None,
+    }
+    .ty(left, right, crate::ArrowTypeDepth::ROOT)
+}
+
 struct Walk<'a, F, B> {
+    fields: Option<FieldPairs>,
     observe: &'a mut F,
     validate: &'a mut B,
     mode: FieldMode,
@@ -508,6 +544,17 @@ impl<
         depth: crate::ArrowTypeDepth,
     ) -> Result<bool, E> {
         (self.observe)(TypeComparisonStep::Header)?;
+        if let Some(seen) = &mut self.fields
+            && !seen.insert((
+                std::ptr::from_ref(left),
+                std::ptr::from_ref(right),
+                depth.logical(),
+                depth.physical(),
+                depth.encoding_wrappers(),
+            ))
+        {
+            return Ok(true);
+        }
         #[allow(deprecated)]
         let dictionary_equal = match self.mode {
             FieldMode::Exact
@@ -905,6 +952,7 @@ mod tests {
         };
         assert_eq!(
             Walk {
+                fields: None,
                 observe: &mut observe,
                 validate: &mut |_, _: &DataType, _: &DataType| Ok(()),
                 mode: FieldMode::Exact,

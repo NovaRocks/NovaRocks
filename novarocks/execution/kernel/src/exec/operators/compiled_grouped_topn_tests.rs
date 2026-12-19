@@ -44,10 +44,10 @@ use arrow::datatypes::{DataType, TimeUnit};
 use novarocks_expression_types::ExprKind;
 use novarocks_functions::{ConstantPool, PureKernelAbi};
 use novarocks_physical_plan::{
-    AggregateCall, AggregateCallId, AggregateGrouping, AggregatePhase, AggregateSequenceId,
-    ConstantPoolId, ConstantPools, ConstantReference, FragmentId, FragmentSink, NodeId, NodeKind,
-    NullOrdering, OrderingKey, OutputPort, PhysicalNode, PlanVersionId, ResultField, ResultPort,
-    SortDirection, SortExpr, TopNPhase, TopNReduction, TopNSequenceId, ValueOrigin,
+    AggregateCall, AggregateCallId, AggregateGrouping, AggregatePhase, ConstantPoolId,
+    ConstantPools, ConstantReference, FragmentId, FragmentSink, NodeId, NodeKind, NullOrdering,
+    OrderingKey, OutputPort, PhysicalNode, PlanVersionId, ResultField, ResultPort, SortDirection,
+    SortExpr, TopNPhase, TopNReduction, ValueOrigin,
 };
 use novarocks_scalar_types::{CompilePhase, FunctionValueType, ValueLogicalType};
 use std::collections::BTreeMap;
@@ -287,16 +287,13 @@ fn fixture_with_source_parameters(
         let (columns, constants) = declared_values(&mut builder, source, &types, rows);
         (columns, constants, BTreeMap::new())
     };
-    let sequence = |ordinal: usize| AggregateSequenceId::new(41 + ordinal as u32);
     let partial_calls = bounds
         .iter()
         .enumerate()
         .map(|(ordinal, bound)| CallSpec {
             bound,
             id: AggregateCallId::new(10 + ordinal as u32),
-            phase: AggregatePhase::Partial {
-                sequence: sequence(ordinal),
-            },
+            phase: AggregatePhase::Partial,
             distinct: false,
             arguments: if n_lists {
                 let limit_column = groups + 1 + usize::from(independent_n_limits && ordinal == 1);
@@ -351,9 +348,7 @@ fn fixture_with_source_parameters(
     let mut calls = Vec::new();
     for (ordinal, bound) in bounds.iter().enumerate() {
         let id = AggregateCallId::new(20 + ordinal as u32);
-        let phase = AggregatePhase::Intermediate {
-            sequence: sequence(ordinal),
-        };
+        let phase = AggregatePhase::Intermediate;
         let argument = {
             let definition = builder
                 .unit(grouped)
@@ -438,9 +433,7 @@ fn fixture_with_source_parameters(
                     .collect(),
                 limit: limit as u64,
                 offset: 0,
-                phase: TopNPhase::Partial {
-                    sequence: TopNSequenceId::new(42),
-                },
+                phase: TopNPhase::Partial,
                 reduction: TopNReduction::GroupedStates {
                     group_by,
                     calls: calls.into_boxed_slice(),
@@ -455,9 +448,7 @@ fn fixture_with_source_parameters(
         .map(|(ordinal, bound)| CallSpec {
             bound,
             id: AggregateCallId::new(30 + ordinal as u32),
-            phase: AggregatePhase::Final {
-                sequence: sequence(ordinal),
-            },
+            phase: AggregatePhase::Final,
             distinct: false,
             arguments: vec![outputs[ordinal + groups]],
         })
@@ -507,9 +498,7 @@ fn fixture_with_source_parameters(
             order_by,
             limit as u64,
             0,
-            TopNPhase::Final {
-                sequence: TopNSequenceId::new(42),
-            },
+            TopNPhase::Final,
         )
         .unwrap();
     if ordered_scan {
@@ -560,9 +549,7 @@ fn fixture_with_source_parameters(
             partial,
             source,
             grouped,
-            TopNPhase::Partial {
-                sequence: TopNSequenceId::new(42),
-            },
+            TopNPhase::Partial,
             columns[0],
             key_types[0].clone(),
             direction(ranking[0].1),

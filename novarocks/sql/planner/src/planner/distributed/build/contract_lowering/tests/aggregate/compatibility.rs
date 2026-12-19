@@ -131,10 +131,10 @@ fn assert_actual_root_widening(owner: &SqlAuthoredPhysicalPlan, original: &Value
             .logical_identity()
             .same_revision(final_entry.captured().logical_identity())
     );
-    let AggregatePhase::Partial { sequence } = partial.phase() else {
+    let AggregatePhase::Partial = partial.phase() else {
         unreachable!()
     };
-    assert_eq!(final_entry.phase(), AggregatePhase::Final { sequence });
+    assert_eq!(final_entry.phase(), AggregatePhase::Final);
     assert_eq!(
         partial
             .source()
@@ -289,16 +289,9 @@ fn assert_original_root_widening(
     expected_state: &ValueType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ContractLoweringError> {
-    let partial = original_aggregate(
-        view,
-        |phase| matches!(phase, AggregatePhase::Partial { .. }),
-        work,
-    )?;
-    let final_entry = original_aggregate(
-        view,
-        |phase| matches!(phase, AggregatePhase::Final { .. }),
-        work,
-    )?;
+    let partial = original_aggregate(view, |phase| matches!(phase, AggregatePhase::Partial), work)?;
+    let final_entry =
+        original_aggregate(view, |phase| matches!(phase, AggregatePhase::Final), work)?;
     let canonical = partial.canonical();
     let contract =
         novarocks_scalar_types::AggregateStateArgumentContract::ValueRootNullabilityIndependent;
@@ -384,10 +377,10 @@ fn assert_original_root_widening(
             .logical_identity()
             .same_revision(final_entry.captured().logical_identity())
     );
-    let AggregatePhase::Partial { sequence } = partial.entry.phase else {
+    let AggregatePhase::Partial = partial.entry.phase else {
         unreachable!()
     };
-    assert_eq!(final_entry.entry.phase, AggregatePhase::Final { sequence });
+    assert_eq!(final_entry.entry.phase, AggregatePhase::Final);
     assert_eq!(
         partial
             .source
@@ -556,10 +549,10 @@ fn state_compat_any_value_preserves_nominal_json() {
     let owner = authored(&source, &Control::default()).unwrap();
     let partial = entry(&owner, true);
     let final_entry = entry(&owner, false);
-    let AggregatePhase::Partial { sequence } = partial.phase() else {
+    let AggregatePhase::Partial = partial.phase() else {
         unreachable!()
     };
-    assert_eq!(final_entry.phase(), AggregatePhase::Final { sequence });
+    assert_eq!(final_entry.phase(), AggregatePhase::Final);
     assert!(
         partial
             .captured()
@@ -694,7 +687,7 @@ fn mutate_final_binding(
         binding,
     );
 }
-fn require_sequence_refusal(source: &PhysicalPlanNode) {
+fn require_binding_refusal(source: &PhysicalPlanNode) {
     assert!(
         matches!(
             authored(source, &Control::default()),
@@ -707,7 +700,7 @@ fn require_sequence_refusal(source: &PhysicalPlanNode) {
 }
 
 #[test]
-fn state_compat_stateformat_result_logical_count_phase_and_orphan_remain_exact() {
+fn state_compat_stateformat_result_logical_count_and_phase_remain_exact() {
     let good = || chain("count", vec![], vec![], values(vec![], vec![vec![]]));
     let mut format = good();
     mutate_final_binding(&mut format, |binding| {
@@ -715,7 +708,7 @@ fn state_compat_stateformat_result_logical_count_phase_and_orphan_remain_exact()
             novarocks_scalar_types::AggregateStateFormatId::try_new("test.count/foreign-state-v1")
                 .unwrap()
     });
-    require_sequence_refusal(&format);
+    require_binding_refusal(&format);
 
     let mut contract = good();
     mutate_final_binding(&mut contract, |binding| {
@@ -727,7 +720,7 @@ fn state_compat_stateformat_result_logical_count_phase_and_orphan_remain_exact()
             .state_argument_contract =
             novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature;
     });
-    require_sequence_refusal(&contract);
+    require_binding_refusal(&contract);
 
     let mut result = good();
     mutate_final_binding(&mut result, |binding| {
@@ -743,7 +736,7 @@ fn state_compat_stateformat_result_logical_count_phase_and_orphan_remain_exact()
     spec.output_layout = AggregateOutputLayout::new(vec![], vec![output.clone()]);
     spec.output_columns = vec![output.clone()];
     result.output_columns = vec![output];
-    require_sequence_refusal(&result);
+    require_binding_refusal(&result);
 
     let mut logical_count = good();
     mutate_final_binding(&mut logical_count, |binding| {
@@ -765,49 +758,7 @@ fn state_compat_stateformat_result_logical_count_phase_and_orphan_remain_exact()
     assert!(matches!(
         authored(&phase, &Control::default()),
         Err(ContractLoweringError::InvalidAggregate {
-            detail: "local aggregate consumes an intermediate state"
-        })
-    ));
-
-    let mut extra = good();
-    let local = &mut extra.children[0].children[0];
-    let PhysicalPlanKind::HashAggregate(spec) = &mut local.kind else {
-        unreachable!()
-    };
-    spec.aggregates.push(spec.aggregates[0].clone());
-    spec.state_inputs.push(None);
-    let mut output = spec.output_columns[0].clone();
-    output.column_id = ColumnId(93);
-    spec.aggregates[1].output_column_id = output.column_id;
-    spec.output_layout.aggregate_columns.push(output.clone());
-    spec.output_columns.push(output.clone());
-    local.output_columns.push(output.clone());
-    // Carry both actual state outputs through the genuine Gather so the
-    // oracle reaches the Local/Global sequence arity gate, not an unrelated
-    // stale exchange layout rejection.
-    let gather = &mut extra.children[0];
-    let PhysicalPlanKind::Redistribute(spec) = &mut gather.kind else {
-        unreachable!()
-    };
-    spec.output_columns.push(output.clone());
-    gather.output_columns.push(output);
-    let extra_result = authored(&extra, &Control::default());
-    assert!(
-        matches!(
-            extra_result,
-            Err(ContractLoweringError::InvalidAggregate {
-                detail: "Local and Global aggregate call arities differ"
-            })
-        ),
-        "actual extra contribution refusal: {extra_result:?}"
-    );
-
-    let orphan = good().children[0].children[0].clone();
-    assert!(matches!(
-        authored(&orphan, &Control::default()),
-        Err(ContractLoweringError::MissingPlannerFact {
-            node: "HashAggregate",
-            fact: "the exact downstream final sequence for a Local producer"
+            detail: "single or local aggregate consumes an intermediate state"
         })
     ));
 }

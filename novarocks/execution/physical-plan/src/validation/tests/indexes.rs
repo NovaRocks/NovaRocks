@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Check private index reuse, work budgets and diagnostic clipping.
+//! Check private index reuse, and diagnostic clipping.
 
 use super::super::*;
 #[cfg(test)]
@@ -27,8 +27,8 @@ use std::sync::Arc;
 use arrow_schema::DataType;
 
 use crate::{
-    AggregatePhase, Distribution, EdgeId, ExprKind, FragmentCuts, FragmentId, FragmentSink, NodeId,
-    NodeKind, PhysicalNode, RowMultiplicity, ValueId, ValueOrigin, ValueType,
+    Distribution, ExprKind, FragmentCuts, FragmentId, FragmentSink, NodeId, NodeKind, PhysicalNode,
+    RowMultiplicity, ValueId, ValueOrigin, ValueType,
 };
 
 #[test]
@@ -58,44 +58,15 @@ fn occurrence_indexes_preserve_duplicate_mapping_semantics() {
     let other_source = ValueId::new(2);
     let destination = ValueId::new(3);
     let repeated = ValueMappingIndex::from_pairs(&[(source, destination), (source, destination)]);
-    assert_eq!(repeated.resolve(destination, false), None);
-    assert_eq!(repeated.resolve(destination, true), Some(source));
+    assert_eq!(repeated.by_destination[&destination][&Some(source)], 2);
     assert!(repeated.contains(source, destination));
-
     let conflicting =
         ValueMappingIndex::from_pairs(&[(source, destination), (other_source, destination)]);
-    assert_eq!(conflicting.resolve(destination, false), None);
-    assert_eq!(conflicting.resolve(destination, true), None);
+    assert_eq!(conflicting.by_destination[&destination].len(), 2);
 
     let port = ValuePortIndex::new(&[source, source, other_source]);
     assert_eq!(port.occurrences.get(&source), Some(&2));
     assert!(port.contains(&other_source));
-}
-
-#[test]
-fn semantic_trace_mapping_index_is_charged_once_and_each_lookup_is_bounded() {
-    let mapping = (0_u32..1024)
-        .map(|ordinal| (ValueId::new(ordinal), ValueId::new(ordinal + 2048)))
-        .collect::<Vec<_>>();
-    let expected = [mapping[0].1, mapping[512].1, mapping[1023].1];
-    let mut indexes = SemanticTraceIndexes::default();
-    let mut budget = SemanticTraceWorkBudget::new(&PlanLimits::FROZEN);
-    let initial = budget.remaining;
-
-    assert!(
-        indexes
-            .map_edge_values(EdgeId::new(1), &mapping, &expected, false, &mut budget)
-            .is_some()
-    );
-    assert_eq!(initial - budget.remaining, mapping.len() + expected.len());
-
-    let after_first = budget.remaining;
-    assert!(
-        indexes
-            .map_edge_values(EdgeId::new(1), &mapping, &expected, false, &mut budget)
-            .is_some()
-    );
-    assert_eq!(after_first - budget.remaining, expected.len());
 }
 
 #[test]
@@ -170,7 +141,7 @@ fn runtime_filter_indexes_build_one_large_port_and_frontier_per_shared_site() {
         )
         .unwrap();
     let node = fragment.nodes().get(&node).unwrap();
-    let mut indexes = RuntimeFilterLineageIndexes::default();
+    let mut indexes = RuntimeFilterIndexes::default();
 
     assert_eq!(
         indexes.apply_port_contains_all(
@@ -294,24 +265,6 @@ fn wide_identity_project_semantics_remain_valid() {
         .expect("a wide identity project is semantically valid");
     validate_fragment(&fragment, &FragmentCuts::default())
         .expect("independent validation accepts the wide identity project");
-
-    let project_node = fragment.nodes().get(&project).unwrap();
-    let input_node = fragment.nodes().get(&input).unwrap();
-    let mut indexes = SemanticTraceIndexes::default();
-    let mut budget = SemanticTraceWorkBudget::new(&PlanLimits::FROZEN);
-    assert_eq!(
-        indexes
-            .map_project_values(
-                &fragment,
-                project_node,
-                input_node,
-                &expressions,
-                &output_values,
-                &mut budget,
-            )
-            .as_deref(),
-        Some(input_values.as_slice())
-    );
 }
 
 #[test]
@@ -362,88 +315,6 @@ fn wide_hash_distribution_keys_validate_one_exact_colocation_mapping() {
         &partitioning.source,
         &source_keys
     ));
-}
-
-#[test]
-fn aggregate_sequence_index_builds_once_for_many_distinct_lookups_and_ambiguity() {
-    let binding = |sequence| crate::AggregateBinding {
-        function: crate::BoundFunction {
-            legacy_metadata: Some(crate::LegacyBindingMetadata {
-                semantic_parameters: Box::default(),
-                volatility: crate::FunctionVolatility::Immutable,
-                argument_evaluation: crate::FunctionArgumentEvaluation::Eager,
-                failure_behavior: crate::FunctionFailureBehavior::Propagate,
-                intrinsic_row_error:
-                    novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated,
-            }),
-            function_id: crate::FunctionId::try_new("builtin/test_sum/v1").unwrap(),
-            overload: crate::FunctionOverloadId::try_new("i64").unwrap(),
-            kind: crate::FunctionKind::Aggregate,
-            argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
-                crate::FunctionArgumentType::Value(ValueType::new(DataType::Int64, false)),
-            ])),
-            result_type: ValueType::new(DataType::Int64, false),
-        },
-        phase: AggregatePhase::Partial { sequence },
-        logical_argument_count: 1,
-        merge_state: Some(crate::AggregateMergeBinding {
-            state_interpretation: None,
-            state_argument_contract:
-                novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
-            intermediate_type: ValueType::new(DataType::Binary, false),
-            state_format: crate::AggregateStateFormatId::try_new("test_sum/state-v1").unwrap(),
-        }),
-    };
-    let mut calls = (1..=4096)
-        .map(|id| crate::AggregateCall {
-            filter_root: None,
-            id: crate::AggregateCallId::new(id),
-            binding: binding(crate::AggregateSequenceId::new(id)),
-            arguments: Box::default(),
-            distinct: false,
-            order_by: Box::default(),
-            output: ValueId::new(id),
-        })
-        .collect::<Vec<_>>();
-    calls.push(crate::AggregateCall {
-        filter_root: None,
-        id: crate::AggregateCallId::new(4097),
-        binding: binding(crate::AggregateSequenceId::new(4096)),
-        arguments: Box::default(),
-        distinct: false,
-        order_by: Box::default(),
-        output: ValueId::new(4097),
-    });
-    let mut indexes = SemanticTraceIndexes::default();
-    let mut budget = SemanticTraceWorkBudget::new(&PlanLimits::FROZEN);
-    let initial_work = budget.remaining;
-
-    for id in 1..4096 {
-        let call = indexes
-            .aggregate_sequence_call(
-                FragmentId::new(903),
-                NodeId::new(1),
-                &calls,
-                crate::AggregateSequenceId::new(id),
-                &mut budget,
-            )
-            .expect("each unique non-final sequence resolves to its exact call");
-        assert_eq!(call.id, crate::AggregateCallId::new(id));
-    }
-    assert!(
-        indexes
-            .aggregate_sequence_call(
-                FragmentId::new(903),
-                NodeId::new(1),
-                &calls,
-                crate::AggregateSequenceId::new(4096),
-                &mut budget,
-            )
-            .is_none(),
-        "a repeated sequence must remain ambiguous"
-    );
-    assert_eq!(indexes.aggregate_sequences.len(), 1);
-    assert_eq!(initial_work - budget.remaining, calls.len());
 }
 
 #[test]

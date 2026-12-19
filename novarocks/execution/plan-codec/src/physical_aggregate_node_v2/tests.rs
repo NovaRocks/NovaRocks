@@ -268,9 +268,7 @@ fn node() -> p::PhysicalNode {
                 p::AggregateCall {
                     filter_root: None,
                     id: p::AggregateCallId::new(0),
-                    binding: aggregate(p::AggregatePhase::Partial {
-                        sequence: p::AggregateSequenceId::new(0),
-                    }),
+                    binding: aggregate(p::AggregatePhase::Partial),
                     arguments: Box::from([
                         RootOrdinal::new(0),
                         RootOrdinal::new(1),
@@ -294,9 +292,7 @@ fn node() -> p::PhysicalNode {
                 p::AggregateCall {
                     filter_root: None,
                     id: p::AggregateCallId::new(u32::MAX),
-                    binding: aggregate(p::AggregatePhase::Final {
-                        sequence: p::AggregateSequenceId::new(u32::MAX),
-                    }),
+                    binding: aggregate(p::AggregatePhase::Final),
                     arguments: Box::default(),
                     distinct: false,
                     order_by: Box::default(),
@@ -737,15 +733,9 @@ fn aggregate_filter_root_zero_round_trips_as_a_present_reference() {
 fn aggregate_all_phases_grouping_and_intentional_source_aliases_preserve_identity() {
     for phase in [
         p::AggregatePhase::Single,
-        p::AggregatePhase::Partial {
-            sequence: p::AggregateSequenceId::new(0),
-        },
-        p::AggregatePhase::Intermediate {
-            sequence: p::AggregateSequenceId::new(u32::MAX),
-        },
-        p::AggregatePhase::Final {
-            sequence: p::AggregateSequenceId::new(0),
-        },
+        p::AggregatePhase::Partial,
+        p::AggregatePhase::Intermediate,
+        p::AggregatePhase::Final,
     ] {
         let mut n = node();
         calls(&mut n)[0].binding.phase = phase;
@@ -1192,9 +1182,7 @@ fn aggregate_known_container_layouts_precede_nested_quantum_and_late_three_cause
             .map(|i| p::AggregateCall {
                 filter_root: None,
                 id: p::AggregateCallId::new(if i + 1 == COUNT { u32::MAX } else { i as u32 }),
-                binding: aggregate(p::AggregatePhase::Partial {
-                    sequence: p::AggregateSequenceId::new(0),
-                }),
+                binding: aggregate(p::AggregatePhase::Partial),
                 arguments: Box::from([RootOrdinal::new(0)]),
                 distinct: false,
                 order_by: Box::default(),

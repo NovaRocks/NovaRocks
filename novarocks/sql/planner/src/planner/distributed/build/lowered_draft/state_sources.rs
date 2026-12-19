@@ -34,7 +34,6 @@ pub(crate) enum AggregateStateTransport {
     Project,
     Stream(EdgeId),
     UnionAll,
-    PartialTopN,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -438,7 +437,7 @@ fn check_writer_no_contribution_observed<'a, G: StateGraph<'a>>(
         ));
     }
     work.flush()?;
-    let exact = field.ty.exactly_equals_observed(&value.ty, || {
+    let exact = field.ty.exactly_equals_shared_observed(&value.ty, || {
         work.step().map_err(SqlOperationalProjectionError::from)
     });
     let exact = exact.map_err(|error| match error {
@@ -737,7 +736,7 @@ impl<'a> StateGraph<'a> for ImmutableStateGraph<'a> {
                     "Writer state route differs from its actual emission",
                 ))?;
                 let same_output = call.output == endpoint.value
-                    && matches!(call.binding.phase, AggregatePhase::Partial { .. });
+                    && matches!(call.binding.phase, AggregatePhase::Partial);
                 work.step()?;
                 if !same_output {
                     return Err(SqlSourceJournalError::InvalidSource(
@@ -972,8 +971,7 @@ impl<'a> StateGraph<'a> for ConstructionStateGraph<'a> {
                     .partial_aggregates
                     .get(call as usize)
                     .ok_or(SqlSourceJournalError::MissingEntry)?;
-                if c.output != endpoint.value
-                    || !matches!(c.binding.phase, AggregatePhase::Partial { .. })
+                if c.output != endpoint.value || !matches!(c.binding.phase, AggregatePhase::Partial)
                 {
                     return Err(SqlSourceJournalError::InvalidSource(
                         "construction Writer route loans a result or foreign output",

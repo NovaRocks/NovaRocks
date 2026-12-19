@@ -228,7 +228,7 @@ fn merge_reads_named_states_after_project_and_gather_reorder_two_sums() {
     };
     assert_eq!(calls.len(), 2);
     for (index, call) in calls.iter().enumerate() {
-        assert!(matches!(call.binding.phase, AggregatePhase::Final { .. }));
+        assert!(matches!(call.binding.phase, AggregatePhase::Final));
         let argument = fragment
             .root_expression(root.id, call.arguments[0])
             .unwrap();

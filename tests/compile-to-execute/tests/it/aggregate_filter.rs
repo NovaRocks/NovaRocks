@@ -304,10 +304,10 @@ fn partial_calls_filter_original_rows_and_final_merges_the_matching_states() {
         .zip(final_calls)
         .zip(local_partial.iter().zip(local_final))
     {
-        let AggregatePhase::Partial { sequence } = update.binding.phase else {
+        let AggregatePhase::Partial = update.binding.phase else {
             panic!("the producer consumes original rows");
         };
-        assert_eq!(merge.binding.phase, AggregatePhase::Final { sequence });
+        assert_eq!(merge.binding.phase, AggregatePhase::Final);
         assert!(update.filter_root.is_some());
         assert!(local_update.filter_root.is_some());
         assert!(merge.filter_root.is_none());
@@ -323,10 +323,7 @@ fn partial_calls_filter_original_rows_and_final_merges_the_matching_states() {
             (partial_fragment.id(), update.output)
         );
     }
-    assert_ne!(
-        partial[0].binding.phase.sequence(),
-        partial[1].binding.phase.sequence()
-    );
+    assert_ne!(partial[0].output, partial[1].output);
 }
 
 #[test]
@@ -466,18 +463,8 @@ fn assert_approx_distinct_multiple_filtered_partials(explicit_accuracy: bool) {
     else {
         panic!("one Partial and one Final HLL call");
     };
-    assert!(matches!(
-        partial.binding.phase,
-        AggregatePhase::Partial { .. }
-    ));
-    assert!(matches!(
-        final_call.binding.phase,
-        AggregatePhase::Final { .. }
-    ));
-    assert_eq!(
-        partial.binding.phase.sequence(),
-        final_call.binding.phase.sequence()
-    );
+    assert!(matches!(partial.binding.phase, AggregatePhase::Partial));
+    assert!(matches!(final_call.binding.phase, AggregatePhase::Final));
     let partial_state = partial.binding.merge_state.as_ref().unwrap();
     let final_state = final_call.binding.merge_state.as_ref().unwrap();
     assert_eq!(
@@ -624,13 +611,13 @@ fn approx_distinct_explicit_precision_requires_the_original_fixed_value_for_both
             assert_eq!(nodes.len(), 2, "{sql}");
             assert!(
                 nodes.iter().any(|(_, _, calls)| {
-                    matches!(calls[0].binding.phase, AggregatePhase::Partial { .. })
+                    matches!(calls[0].binding.phase, AggregatePhase::Partial)
                 }),
                 "{sql}"
             );
             assert!(
                 nodes.iter().any(|(_, _, calls)| {
-                    matches!(calls[0].binding.phase, AggregatePhase::Final { .. })
+                    matches!(calls[0].binding.phase, AggregatePhase::Final)
                 }),
                 "{sql}"
             );

@@ -159,7 +159,7 @@ fn definition(id: u32, phase: wire::aggregate_phase::Kind) -> wire::AggregateBin
 fn definitions() -> Vec<wire::AggregateBindingDefinition> {
     let mut final_state = definition(
         u32::MAX,
-        wire::aggregate_phase::Kind::FinalSequenceId(u32::MAX),
+        wire::aggregate_phase::Kind::Final(physical_control_v2::Empty {}),
     );
     final_state.intermediate_value_type_id = Some(u32::MAX);
     vec![
@@ -168,8 +168,14 @@ fn definitions() -> Vec<wire::AggregateBindingDefinition> {
             0,
             wire::aggregate_phase::Kind::Single(physical_control_v2::Empty {}),
         ),
-        definition(9, wire::aggregate_phase::Kind::IntermediateSequenceId(0)),
-        definition(5, wire::aggregate_phase::Kind::PartialSequenceId(u32::MAX)),
+        definition(
+            9,
+            wire::aggregate_phase::Kind::Intermediate(physical_control_v2::Empty {}),
+        ),
+        definition(
+            5,
+            wire::aggregate_phase::Kind::Partial(physical_control_v2::Empty {}),
+        ),
     ]
 }
 fn prefixes(call: impl Fn(&Control) -> Result<(), BindingCodecError>, success: bool, all: bool) {
@@ -463,12 +469,18 @@ fn receiving_aggregate_long_state_and_index_have_actual_quantum_without_new_cap(
     let definitions = (0..320)
         .rev()
         .map(|id| {
-            let mut value = definition(id, wire::aggregate_phase::Kind::PartialSequenceId(0));
+            let mut value = definition(
+                id,
+                wire::aggregate_phase::Kind::Partial(physical_control_v2::Empty {}),
+            );
             value.state_format = "s".repeat(384);
             value
         })
         .collect::<Vec<_>>();
-    let mut long_state = definition(0, wire::aggregate_phase::Kind::PartialSequenceId(0));
+    let mut long_state = definition(
+        0,
+        wire::aggregate_phase::Kind::Partial(physical_control_v2::Empty {}),
+    );
     long_state.state_format = "s".repeat(1024);
     let state_control = Control::default();
     check(&[long_state], SOURCE, limits(), &state_control).unwrap();
@@ -772,7 +784,9 @@ fn single_only_headers_require_an_explicit_tag_and_forbid_merge_fields() {
         },
         wire::AggregateBindingDefinition {
             phase: Some(wire::AggregatePhase {
-                kind: Some(wire::aggregate_phase::Kind::PartialSequenceId(0)),
+                kind: Some(wire::aggregate_phase::Kind::Partial(
+                    physical_control_v2::Empty {},
+                )),
             }),
             ..single.clone()
         },

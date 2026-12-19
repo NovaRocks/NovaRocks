@@ -566,9 +566,10 @@ fn push_one_project(
             if !memo
                 .scalars
                 .value_type(key.expr)
-                .exactly_equals_observed::<novarocks_functions::ConstantError>(child_type, || {
-                    work.step().map_err(Into::into)
-                })?
+                .exactly_equals_shared_observed::<novarocks_functions::ConstantError>(
+                    child_type,
+                    || work.step().map_err(Into::into),
+                )?
             {
                 work.finish()?;
                 return Ok(vec![]);
@@ -584,7 +585,7 @@ fn push_one_project(
         phase: topn.phase,
         is_split: topn.is_split,
     });
-    let pushed_group = find_existing_logical_group(memo, &pushed_op, project_children)
+    let pushed_group = find_existing_logical_group(memo, &pushed_op, project_children, control)?
         .unwrap_or_else(|| {
             let pushed_id = memo.next_expr_id();
             memo.new_group(MExpr {
@@ -720,7 +721,9 @@ fn push_one_setop(
         .iter()
         .zip(&branch_topn_ops)
         .all(|(group, op)| {
-            group_starts_with_logical_op(memo, *group, &Operator::LogicalTopN(op.clone()))
+            memo.groups.get(*group)
+                .and_then(|g| g.logical_exprs.first())
+                .is_some_and(|expr| expr.children.len() == 1 && matches!(&expr.op, Operator::LogicalTopN(current) if same_topn(current,op)))
         })
     {
         return Ok(vec![]);
@@ -730,30 +733,30 @@ fn push_one_setop(
     for (branch_group, branch_topn_op) in union_children.iter().zip(branch_topn_ops) {
         let pushed_op = Operator::LogicalTopN(branch_topn_op);
         let pushed_children = vec![*branch_group];
-        let pushed_group = find_existing_logical_group(memo, &pushed_op, &pushed_children)
-            .unwrap_or_else(|| {
-                let pushed_id = memo.next_expr_id();
-                memo.new_group(MExpr {
-                    id: pushed_id,
-                    op: pushed_op,
-                    children: pushed_children,
-                })
-            });
+        let pushed_group =
+            find_existing_logical_group(memo, &pushed_op, &pushed_children, control)?
+                .unwrap_or_else(|| {
+                    let pushed_id = memo.next_expr_id();
+                    memo.new_group(MExpr {
+                        id: pushed_id,
+                        op: pushed_op,
+                        children: pushed_children,
+                    })
+                });
         pushed_branch_groups.push(pushed_group);
     }
 
     let pushed_union_op = Operator::LogicalUnion(union.clone());
     let pushed_union_group =
-        find_existing_logical_group(memo, &pushed_union_op, &pushed_branch_groups).unwrap_or_else(
-            || {
+        find_existing_logical_group(memo, &pushed_union_op, &pushed_branch_groups, control)?
+            .unwrap_or_else(|| {
                 let pushed_id = memo.next_expr_id();
                 memo.new_group(MExpr {
                     id: pushed_id,
                     op: pushed_union_op,
                     children: pushed_branch_groups.clone(),
                 })
-            },
-        );
+            });
     Ok(vec![NewExpr {
         op: Operator::LogicalTopN(topn.clone()),
         children: vec![pushed_union_group],
@@ -839,13 +842,13 @@ fn remap_sort_keys_through_union(
             if branch_output.column_id == crate::column_id::ColumnId::UNSET
                 || !scalars
                     .value_type(item.expr)
-                    .exactly_equals_observed::<novarocks_functions::ConstantError>(
+                    .exactly_equals_shared_observed::<novarocks_functions::ConstantError>(
                         &union_output.value_type,
                         || work.step().map_err(Into::into),
                     )?
                 || !branch_output
                     .value_type
-                    .exactly_equals_observed::<novarocks_functions::ConstantError>(
+                    .exactly_equals_shared_observed::<novarocks_functions::ConstantError>(
                         &union_output.value_type,
                         || work.step().map_err(Into::into),
                     )?
@@ -871,34 +874,85 @@ fn remap_sort_keys_through_union(
         }
         Ok(Some(remapped))
     })();
-    if matches!(
-        result,
-        Err(crate::compiler::SqlCompileError::Cancelled
-            | crate::compiler::SqlCompileError::DeadlineExceeded
-            | crate::compiler::SqlCompileError::ResourceExhausted)
-    ) {
-        return result;
+    work.finish_result(result, Into::into)
+}
+
+fn same_topn(left: &TopNOp, right: &TopNOp) -> bool {
+    left.limit == right.limit
+        && left.offset == right.offset
+        && left.phase == right.phase
+        && left.is_split == right.is_split
+        && left.items == right.items
+}
+
+// Revisiting a rewrite may reuse a group only with the same ordered inputs
+// and exact column declarations. Never render a memo operator to compare it.
+fn find_existing_logical_group(
+    memo: &Memo,
+    op: &Operator,
+    children: &[usize],
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<Option<usize>, crate::compiler::SqlCompileError> {
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
+        control,
+        novarocks_scalar_types::CompilePhase::Validate,
+    )?;
+    for (id, group) in memo.groups.iter().enumerate() {
+        work.step()?;
+        for expr in &group.logical_exprs {
+            work.step()?;
+            if expr.children != children {
+                continue;
+            }
+            let found = match (op, &expr.op) {
+                (Operator::LogicalTopN(a), Operator::LogicalTopN(b)) => same_topn(a, b),
+                (Operator::LogicalUnion(a), Operator::LogicalUnion(b)) => {
+                    same_union(a, b, &mut work)?
+                }
+                _ => false,
+            };
+            if found {
+                work.finish()?;
+                return Ok(Some(id));
+            }
+        }
     }
     work.finish()?;
-    result
+    Ok(None)
 }
 
-fn group_starts_with_logical_op(memo: &Memo, group_id: usize, op: &Operator) -> bool {
-    let op_debug = format!("{op:?}");
-    memo.groups
-        .get(group_id)
-        .and_then(|group| group.logical_exprs.first())
-        .is_some_and(|expr| expr.children.len() == 1 && format!("{:?}", expr.op) == op_debug)
-}
-
-fn find_existing_logical_group(memo: &Memo, op: &Operator, children: &[usize]) -> Option<usize> {
-    let op_debug = format!("{op:?}");
-    memo.groups.iter().position(|group| {
-        group
-            .logical_exprs
-            .iter()
-            .any(|expr| expr.children == children && format!("{:?}", expr.op) == op_debug)
-    })
+fn same_union(
+    a: &UnionOp,
+    b: &UnionOp,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+) -> Result<bool, crate::compiler::SqlCompileError> {
+    if a.all != b.all || a.child_output_columns.len() != b.child_output_columns.len() {
+        return Ok(false);
+    }
+    for (left, right) in std::iter::once((&a.output_columns, &b.output_columns))
+        .chain(a.child_output_columns.iter().zip(&b.child_output_columns))
+    {
+        work.step()?;
+        if left.len() != right.len() {
+            return Ok(false);
+        }
+        for (a, b) in left.iter().zip(right) {
+            work.step()?;
+            if a.column_id != b.column_id
+                || a.name != b.name
+                || a.is_internal != b.is_internal
+                || !a
+                    .value_type
+                    .exactly_equals_shared_observed::<novarocks_functions::ConstantError>(
+                        &b.value_type,
+                        || work.step().map_err(Into::into),
+                    )?
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 fn topn_phase_can_merge(outer: &TopNOp, inner: &TopNOp) -> bool {

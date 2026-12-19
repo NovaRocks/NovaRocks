@@ -67,33 +67,18 @@ impl BoundTableFunction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AggregatePhase {
     Single,
-    Partial {
-        sequence: crate::AggregateSequenceId,
-    },
-    Intermediate {
-        sequence: crate::AggregateSequenceId,
-    },
-    Final {
-        sequence: crate::AggregateSequenceId,
-    },
+    Partial,
+    Intermediate,
+    Final,
 }
 
 impl AggregatePhase {
-    pub const fn sequence(self) -> Option<crate::AggregateSequenceId> {
-        match self {
-            Self::Single => None,
-            Self::Partial { sequence }
-            | Self::Intermediate { sequence }
-            | Self::Final { sequence } => Some(sequence),
-        }
-    }
-
     pub const fn consumes_logical_arguments(self) -> bool {
-        matches!(self, Self::Single | Self::Partial { .. })
+        matches!(self, Self::Single | Self::Partial)
     }
 
     pub const fn produces_final_result(self) -> bool {
-        matches!(self, Self::Single | Self::Final { .. })
+        matches!(self, Self::Single | Self::Final)
     }
 }
 

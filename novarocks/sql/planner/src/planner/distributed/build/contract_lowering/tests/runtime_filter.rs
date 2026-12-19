@@ -163,6 +163,55 @@ fn runtime_filter_wait_cycle_downgrades_only_the_cyclic_consumer() {
 }
 
 #[test]
+fn runtime_filter_selected_equality_ordinal_must_exist() {
+    let left = column(1, "left_key", DataType::Int64, false);
+    let right = column(2, "right_key", DataType::Int64, false);
+    let mut hash_join = hash_join(
+        crate::common::JoinKind::Inner,
+        PhysicalHashJoinBuildSide::Right,
+        SqlJoinDistribution::Singleton,
+        Some(JoinExecutionMode::Singleton),
+        values(vec![left.clone()], vec![vec![literal_int(1)]]),
+        values(vec![right.clone()], vec![vec![literal_int(1)]]),
+        vec![left, right],
+    );
+    attach_singleton_join_runtime_filter(&mut hash_join, 9, false, false);
+
+    let PhysicalPlanKind::HashJoin(join) = &mut hash_join.kind else {
+        unreachable!()
+    };
+    join.build_runtime_filters[0].expr_order = 1;
+    assert!(matches!(
+        finish_for_test(&hash_join),
+        Err(ContractLoweringError::InvalidRuntimeFilter { id: 9, detail })
+            if detail == "selected equality key 1 is absent"
+    ));
+}
+
+#[test]
+fn runtime_filter_rejects_a_conflicting_selected_probe_type() {
+    let left = column(1, "left_key", DataType::Int64, false);
+    let right = column(2, "right_key", DataType::Int64, false);
+    let mut plan = hash_join(
+        crate::common::JoinKind::Inner,
+        PhysicalHashJoinBuildSide::Right,
+        SqlJoinDistribution::Singleton,
+        Some(JoinExecutionMode::Singleton),
+        values(vec![left.clone()], vec![vec![literal_int(1)]]),
+        values(vec![right.clone()], vec![vec![literal_int(1)]]),
+        vec![left, right],
+    );
+    attach_singleton_join_runtime_filter(&mut plan, 9, false, true);
+    let probe = &mut plan.children[0].probe_runtime_filters[0].probe_expr;
+    probe.value_type = probe.value_type.with_nullable(true).unwrap();
+    assert!(matches!(
+        finish_for_test(&plan),
+        Err(ContractLoweringError::InvalidRuntimeFilter { id: 9, detail })
+            if detail == "selected probe type differs from the producer domain"
+    ));
+}
+
+#[test]
 fn runtime_filter_producer_without_probe_witness_fails_before_publication() {
     let left = column(1, "left_key", DataType::Int64, false);
     let right = column(2, "right_key", DataType::Int64, false);

@@ -40,14 +40,13 @@ fn append_count_chain(
     let grouped = NodeId::new(202);
     let final_aggregate = NodeId::new(203);
     let final_topn = NodeId::new(204);
-    let sequence = AggregateSequenceId::new(41);
     let mut input = source;
     let mut prior = None;
     let mut intermediate = None;
     for (node, id, phase) in [
-        (partial, 51, AggregatePhase::Partial { sequence }),
-        (grouped, 52, AggregatePhase::Intermediate { sequence }),
-        (final_aggregate, 53, AggregatePhase::Final { sequence }),
+        (partial, 51, AggregatePhase::Partial),
+        (grouped, 52, AggregatePhase::Intermediate),
+        (final_aggregate, 53, AggregatePhase::Final),
     ] {
         let mut groups = Vec::new();
         for key in keys {
@@ -114,9 +113,7 @@ fn append_count_chain(
                 order_by: order,
                 limit: 2,
                 offset: 0,
-                phase: TopNPhase::Partial {
-                    sequence: TopNSequenceId::new(42),
-                },
+                phase: TopNPhase::Partial,
                 reduction: TopNReduction::GroupedStates {
                     group_by: groups.into_boxed_slice(),
                     calls: Box::from([call]),
@@ -167,16 +164,7 @@ fn append_count_chain(
         })
         .collect::<Box<[_]>>();
     builder
-        .add_top_n(
-            final_topn,
-            final_aggregate,
-            order,
-            2,
-            0,
-            TopNPhase::Final {
-                sequence: TopNSequenceId::new(42),
-            },
-        )
+        .add_top_n(final_topn, final_aggregate, order, 2, 0, TopNPhase::Final)
         .unwrap();
     assert_ne!(intermediate.unwrap(), prior.unwrap());
     final_topn
@@ -299,9 +287,7 @@ fn ordered_scan_plan(
         NodeId::new(201),
         SCAN,
         NodeId::new(202),
-        TopNPhase::Partial {
-            sequence: TopNSequenceId::new(42),
-        },
+        TopNPhase::Partial,
         keys[0],
         ty,
         direction,
@@ -561,10 +547,7 @@ fn grouped_topn_installs_intermediate_scope_independent_roots_and_fresh_state_ch
 
 #[test]
 fn ordered_topn_distinct_count_chain_is_refused_before_compilation() {
-    // The original GroupedStates TopN state-path rejection is proved by
-    // physical-plan's aggregate_sequence_contract::grouped_topn_rejects_missing_contributions_row_budgets_and_binding_drift
-    // for its actual DistinctState input. The COUNT owner refuses the
-    // real DISTINCT preparation before this compiler can receive that plan.
+    // The COUNT owner rejects DISTINCT preparation before this compiler receives the plan.
     let catalog = count_catalog();
     let count = CountStar::bind(&catalog);
     let selected = Arc::new(count.selected.clone());

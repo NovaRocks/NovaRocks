@@ -111,7 +111,7 @@ pub(crate) struct FreshPhysicalAggregateOccurrence {
 /// call effects come only from fresh preparation with the same selected Arc.
 ///
 /// Complete same-snapshot topology/static/all-definition and physical phase/
-/// sequence/output gates remain caller obligations. Caller admission covers
+/// output gates remain caller obligations. Caller admission covers
 /// source backing, temporary argument-use storage, delegated root lookups,
 /// metadata/options/effect clones and retained owner preparation. This is not
 /// a new wallet or a formal MEM request/grant. The caller owns entry and the

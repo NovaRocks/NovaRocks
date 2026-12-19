@@ -916,9 +916,10 @@ impl ContractLoweringVisitor<'_> {
                                 .with_nullable(a.nullable())
                                 .expect("validated root NULL contract");
                             let same_domain = a
-                                .exactly_equals_observed::<ContractLoweringError>(&root, || {
-                                    self.work.step().map_err(ContractLoweringError::from)
-                                })?;
+                                .exactly_equals_shared_observed::<ContractLoweringError>(
+                                    &root,
+                                    || self.work.step().map_err(ContractLoweringError::from),
+                                )?;
                             if same_domain {
                                 *a = a
                                     .with_nullable(a.nullable() || (b.nullable()))

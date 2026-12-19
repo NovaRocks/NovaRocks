@@ -41,9 +41,9 @@ use novarocks_iceberg_functions::{
 };
 use novarocks_local_program::KernelAbiVersion;
 use novarocks_physical_plan::{
-    AggregateBinding, AggregatePhase, AggregateSequenceId, ConstantPool, ConstantPoolId,
-    ConstantReference, PhysicalCallSite, PlanLimits, StaticFunctionArgument, UnpivotConstant,
-    WriterAggregateCall, WriterGroupedUnpivotMapping, WriterGroupedUnpivotSpec,
+    AggregateBinding, AggregatePhase, ConstantPool, ConstantPoolId, ConstantReference,
+    PhysicalCallSite, PlanLimits, StaticFunctionArgument, UnpivotConstant, WriterAggregateCall,
+    WriterGroupedUnpivotMapping, WriterGroupedUnpivotSpec,
 };
 use novarocks_scalar_types::SemanticParameters;
 
@@ -462,9 +462,7 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
             role: WriterRelationFieldRole::Auxiliary,
         });
     }
-    let partial = AggregatePhase::Partial {
-        sequence: AggregateSequenceId::new(1),
-    };
+    let partial = AggregatePhase::Partial;
     let partial_aggregates = (0..2)
         .map(|channel| WriterAggregateCall {
             input: values[channel],
@@ -616,9 +614,7 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
         .unwrap();
     let finish = builder.reserve_node_id().unwrap();
     let outputs = relation_fields(&mut builder, finish, true);
-    let final_phase = AggregatePhase::Final {
-        sequence: AggregateSequenceId::new(1),
-    };
+    let final_phase = AggregatePhase::Final;
     let final_aggregates = (0..2)
         .map(|channel| {
             let binding = theta_binding(&catalog, &inputs()[channel], final_phase);

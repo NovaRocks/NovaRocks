@@ -19,8 +19,7 @@ use crate::planner::physical::runtime_filter::{
     RuntimeFilterBuildIntent, RuntimeFilterProbeIntent,
 };
 use crate::planner::physical::topn_runtime_filter_placement::{
-    AggregateTopNPlacementPolicy, place_aggregate_topn_runtime_filters,
-    place_aggregate_topn_runtime_filters_with_policy,
+    AggregateTopNPlacementPolicy, place_aggregate_topn_runtime_filters_with_policy,
 };
 use crate::planner::physical::{
     JoinDistribution, JoinExecutionMode, PhysicalHashJoinBuildSide, PhysicalHashJoinEqCondition,
@@ -28,6 +27,7 @@ use crate::planner::physical::{
     RedistributeMode,
 };
 use crate::planner::runtime_filter::contract::NullSemantics;
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use std::collections::{HashMap, HashSet};
 
 /// Rule name recognized by `SET disable_optimizer_rules='RuntimeFilterPushDown'`.
@@ -317,9 +317,10 @@ fn rf_key_eligible(eq: &PhysicalHashJoinEqCondition) -> bool {
 }
 
 fn rf_key_types_match(eq: &PhysicalHashJoinEqCondition) -> bool {
-    eq.left.value_type.data_type() == eq.right.value_type.data_type()
-        && eq.left.value_type.same_value_domain(&eq.right.value_type)
-        && novarocks_local_program::is_semantic_filter_key_type(&eq.left.value_type)
+    // A valid join may widen NULL at an outer input. One filter needs
+    // the same declaration on both sides before any probe is placed.
+    novarocks_local_program::is_semantic_filter_key_type(&eq.left.value_type)
+        && eq.left.value_type == eq.right.value_type
 }
 
 #[derive(Clone, Debug)]
@@ -579,18 +580,25 @@ fn distributed_builder_rewrites_probe_output(node: &PhysicalPlanNode) -> bool {
     }
 }
 
+fn bind_probe_member(member: &TypedExpr, columns: &[OutputColumn]) -> Option<TypedExpr> {
+    let bound = bind_expression_to_columns(member, columns)?;
+    // Rebinding a direct input may reveal a wider NULL domain. Decline
+    // this location before publishing an intent for a different type.
+    (bound.value_type == member.value_type).then_some(bound)
+}
+
 fn place_probe(node: &mut PhysicalPlanNode, filter_id: i32, members: &[TypedExpr]) -> bool {
     let bindable: Vec<TypedExpr> = if node.children.is_empty() {
         members
             .iter()
-            .filter_map(|member| bind_expression_to_columns(member, &node.output_columns))
+            .filter_map(|member| bind_probe_member(member, &node.output_columns))
             .collect()
     } else {
         members
             .iter()
             .filter_map(|member| {
                 if let Some(child) = expr_bound_child(node, member) {
-                    bind_expression_to_columns(member, &node.children[child].output_columns)
+                    bind_probe_member(member, &node.children[child].output_columns)
                 } else if distributed_builder_rewrites_probe_output(node)
                     && could_bound(node, member)
                 {
@@ -623,17 +631,18 @@ fn expand_probe_set_across_join(
     join: &PhysicalPlanNode,
     eq_conditions: &[PhysicalHashJoinEqCondition],
     members: &[TypedExpr],
-) -> Vec<TypedExpr> {
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Vec<TypedExpr>, SqlCompileError> {
     let mut expanded = members.to_vec();
     let mut seen: HashSet<ColumnId> = members.iter().filter_map(direct_column_id).collect();
     let output_cols = child_column_set(join);
 
     for eq in eq_conditions {
+        work.step()?;
         // A lower equality on a computed key does not relate the input
         // columns it references. Propagate only one unchanged RF domain.
         if !rf_key_eligible(eq)
             || eq.null_safe
-            || eq.left.value_type != eq.right.value_type
             || !matches!(
                 (
                     expr_bound_child(join, &eq.left),
@@ -650,6 +659,7 @@ fn expand_probe_set_across_join(
             continue;
         };
         for member in members {
+            work.step()?;
             if member.value_type != eq.left.value_type {
                 continue;
             }
@@ -664,7 +674,7 @@ fn expand_probe_set_across_join(
         }
     }
 
-    expanded
+    Ok(expanded)
 }
 
 fn build_gate_passes(distribution: &JoinDistribution, build_size: f64, build_max: f64) -> bool {
@@ -703,8 +713,11 @@ struct ProbePushPolicy<'a> {
 
 /// Unrelated work can be skipped for a rejected row. Row selection,
 /// aggregation and shared or correlated inputs keep their original domains.
-fn can_prune_before(node: &PhysicalPlanNode) -> bool {
-    match &node.kind {
+fn can_prune_before(
+    node: &PhysicalPlanNode,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, SqlCompileError> {
+    Ok(match &node.kind {
         PhysicalPlanKind::Filter(_)
         | PhysicalPlanKind::Scan(_)
         | PhysicalPlanKind::Project(_)
@@ -714,16 +727,20 @@ fn can_prune_before(node: &PhysicalPlanNode) -> bool {
         // Moving a filter below an expression sort can hide errors from
         // evaluating a sort key, even when the probe is a different column.
         PhysicalPlanKind::Sort(sort) => {
-            sort.partition_limit.is_none()
-                && sort.offset.is_none()
-                && sort
-                    .items
-                    .iter()
-                    .all(|item| direct_column_id(&item.expr).is_some())
+            if sort.partition_limit.is_some() || sort.offset.is_some() {
+                return Ok(false);
+            }
+            for item in &sort.items {
+                work.step()?;
+                if direct_column_id(&item.expr).is_none() {
+                    return Ok(false);
+                }
+            }
+            true
         }
         PhysicalPlanKind::HashJoin(join) => !join_is_outer_or_anti_boundary(join.join_type),
         _ => false,
-    }
+    })
 }
 
 /// A correlated scalar result and its cardinality check are siblings.
@@ -775,7 +792,9 @@ fn push_probe_down(
     filter_id: i32,
     members: &[TypedExpr],
     policy: ProbePushPolicy<'_>,
+    work: &mut CompileCheckpoints<'_>,
 ) -> Result<bool, SqlCompileError> {
+    work.step()?;
     // Redistribute carries the same columns on both ports. Check the
     // receiving port here and the sending port on entry to the only child.
     let mut bindable = bindable_members(node, members);
@@ -796,24 +815,27 @@ fn push_probe_down(
         let [child] = node.children.as_mut_slice() else {
             return Ok(false);
         };
-        return push_probe_down(child, filter_id, &bindable, policy);
+        return push_probe_down(child, filter_id, &bindable, policy, work);
     }
 
-    independent_project_probes(node, &mut bindable, policy.effects)?;
+    if matches!(&node.kind, PhysicalPlanKind::Project(_)) {
+        work.flush()?;
+        independent_project_probes(node, &mut bindable, policy.effects)?;
+    }
     if bindable.is_empty() {
         return Ok(false);
     }
     if is_probe_semantic_boundary(node) {
         return Ok(place_probe(node, filter_id, &bindable));
     }
-    if !can_prune_before(node) {
+    if !can_prune_before(node, work)? {
         return Ok(false);
     }
 
     let descend_set = match &node.kind {
         PhysicalPlanKind::HashJoin(join) => {
             let eq_conditions = join.condition.keys();
-            expand_probe_set_across_join(node, eq_conditions, &bindable)
+            expand_probe_set_across_join(node, eq_conditions, &bindable, work)?
         }
         PhysicalPlanKind::Project(project) => bindable
             .iter()
@@ -833,7 +855,7 @@ fn push_probe_down(
 
     let mut placed_in_child = false;
     for child in &mut node.children {
-        if push_probe_down(child, filter_id, &descend_set, policy)? {
+        if push_probe_down(child, filter_id, &descend_set, policy, work)? {
             placed_in_child = true;
         }
     }
@@ -894,33 +916,28 @@ fn place_runtime_filters_with_policy(
     policy: AggregateTopNPlacementPolicy,
     effects: &ScalarEffectQuery<'_>,
 ) -> Result<(), SqlCompileError> {
-    debug_assert!(
-        tree_has_no_runtime_filters(root),
-        "optimizer output must not carry runtime filters; RF placement is a planner-only pass (RFP-1)"
-    );
     let config = RuntimeFilterPlacementConfig::from_session(settings);
-    if !config.enabled {
+    // Debug builds check planner ownership even when placement is disabled.
+    if !config.enabled && !cfg!(debug_assertions) {
         return Ok(());
     }
+    let mut work = CompileCheckpoints::try_new(effects.control, CompilePhase::Validate)?;
     let mut next_filter_id: i32 = 0;
-    place_node_with_effects(root, &config, &mut next_filter_id, effects)?;
-    match policy {
-        AggregateTopNPlacementPolicy::GlobalGroups => {
-            place_aggregate_topn_runtime_filters(root, &mut next_filter_id, config.max_count);
-        }
-        AggregateTopNPlacementPolicy::GlobalAndDirectPartialUtf8 => {
-            place_aggregate_topn_runtime_filters_with_policy(
-                root,
-                &mut next_filter_id,
-                config.max_count,
-                policy,
-            );
-        }
+    place_node_with_effects(root, &config, &mut next_filter_id, effects, &mut work)?;
+    if config.enabled {
+        place_aggregate_topn_runtime_filters_with_policy(
+            root,
+            &mut next_filter_id,
+            config.max_count,
+            policy,
+            &mut work,
+        )?;
     }
+    work.finish()?;
     Ok(())
 }
 
-fn tree_has_no_runtime_filters(node: &PhysicalPlanNode) -> bool {
+fn node_has_no_runtime_filters(node: &PhysicalPlanNode) -> bool {
     if !node.probe_runtime_filters.is_empty() {
         return false;
     }
@@ -934,7 +951,7 @@ fn tree_has_no_runtime_filters(node: &PhysicalPlanNode) -> bool {
     {
         return false;
     }
-    node.children.iter().all(tree_has_no_runtime_filters)
+    true
 }
 
 #[cfg(test)]
@@ -943,7 +960,10 @@ fn place_node(
     config: &RuntimeFilterPlacementConfig,
     next_filter_id: &mut i32,
 ) {
-    place_node_with_effects(node, config, next_filter_id, &test_effect_query()).unwrap()
+    let effects = test_effect_query();
+    let mut work = CompileCheckpoints::try_new(effects.control, CompilePhase::Validate).unwrap();
+    place_node_with_effects(node, config, next_filter_id, &effects, &mut work).unwrap();
+    work.finish().unwrap();
 }
 
 fn place_node_with_effects(
@@ -951,9 +971,15 @@ fn place_node_with_effects(
     config: &RuntimeFilterPlacementConfig,
     next_filter_id: &mut i32,
     effects: &ScalarEffectQuery<'_>,
+    work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), SqlCompileError> {
     walk_plan_mut(node, &mut |node| {
-        place_current_node(node, config, next_filter_id, effects)
+        work.step()?;
+        debug_assert!(
+            node_has_no_runtime_filters(node),
+            "optimizer output must not carry runtime filters; RF placement is a planner-only pass (RFP-1)"
+        );
+        place_current_node(node, config, next_filter_id, effects, work)
     })
 }
 
@@ -972,6 +998,7 @@ fn place_current_node(
     config: &RuntimeFilterPlacementConfig,
     next_filter_id: &mut i32,
     effects: &ScalarEffectQuery<'_>,
+    work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), SqlCompileError> {
     if !config.enabled {
         return Ok(());
@@ -992,7 +1019,7 @@ fn place_current_node(
         if matches!(distribution, JoinDistribution::Unknown) {
             return Ok(());
         }
-        (sides, join.condition.keys().clone(), distribution)
+        (sides, join.condition.keys(), distribution)
     };
 
     let build_size = stats_compute_size(&node.children[sides.build_child].stats);
@@ -1000,6 +1027,7 @@ fn place_current_node(
 
     let mut build_key_columns = HashSet::new();
     for (expr_order, eq) in eq_conditions.iter().enumerate() {
+        work.step()?;
         if let Some(oriented) = orient_rf_key(node, sides, expr_order, eq) {
             build_key_columns.extend(column_id_vec(&oriented.build_expr));
         }
@@ -1025,6 +1053,7 @@ fn place_current_node(
     let mut descs = Vec::new();
 
     for (expr_order, eq) in eq_conditions.iter().enumerate() {
+        work.step()?;
         if !probe_gate_passes(local, build_size, probe_size, build_min, probe_min, min_sel) {
             continue;
         }
@@ -1062,9 +1091,10 @@ fn place_current_node(
             desc.filter_id,
             std::slice::from_ref(&desc.probe_expr),
             policy,
+            work,
         )?;
         if !pushed {
-            let Some(probe_expr) = bind_expression_to_columns(
+            let Some(probe_expr) = bind_probe_member(
                 &desc.probe_expr,
                 &node.children[sides.probe_child].output_columns,
             ) else {

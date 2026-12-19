@@ -17,7 +17,7 @@
 
 use arrow_schema::DataType;
 use novarocks_physical_plan::testkit::aggregate::{
-    BindingDrift, SEQUENCE, add_aggregate, add_connector_scan, properties,
+    BindingDrift, add_aggregate, add_connector_scan, aggregate_binding, properties,
 };
 use novarocks_physical_plan::testkit::plan::{dop, ty};
 use novarocks_physical_plan::testkit::unit_fixture::DefinitionFixture;
@@ -72,7 +72,7 @@ fn global_single_and_final_require_singleton_input() {
     );
     assert!(
         invalid_finalization(
-            AggregatePhase::Final { sequence: SEQUENCE },
+            AggregatePhase::Final,
             &[],
             ty(DataType::Binary, false),
             Distribution::RoundRobin,
@@ -86,7 +86,7 @@ fn global_single_and_final_require_singleton_input() {
 fn grouped_final_rejects_round_robin_input() {
     assert!(
         invalid_finalization(
-            AggregatePhase::Final { sequence: SEQUENCE },
+            AggregatePhase::Final,
             &[ty(DataType::Int64, false)],
             ty(DataType::Binary, false),
             Distribution::RoundRobin,
@@ -98,16 +98,43 @@ fn grouped_final_rejects_round_robin_input() {
 
 #[test]
 fn state_consuming_phase_rejects_distinct() {
-    assert!(
-        invalid_finalization(
-            AggregatePhase::Final { sequence: SEQUENCE },
-            &[],
-            ty(DataType::Binary, false),
-            Distribution::Singleton,
-            true,
-        )
-        .contains("state-consuming aggregate phase cannot apply DISTINCT again")
-    );
+    for phase in [AggregatePhase::Intermediate, AggregatePhase::Final] {
+        assert!(
+            invalid_finalization(
+                phase,
+                &[],
+                ty(DataType::Binary, false),
+                Distribution::Singleton,
+                true,
+            )
+            .contains("state-consuming aggregate phase cannot apply DISTINCT again")
+        );
+    }
+}
+
+#[test]
+fn state_consumers_require_the_selected_function_overload_and_format() {
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
+    let mut work = CompileCheckpoints::try_new(
+        &novarocks_physical_plan::testkit::package::Control,
+        CompilePhase::Validate,
+    )
+    .unwrap();
+    let partial = aggregate_binding(AggregatePhase::Partial, BindingDrift::None);
+    for phase in [AggregatePhase::Intermediate, AggregatePhase::Final] {
+        let consumer = aggregate_binding(phase, BindingDrift::None);
+        assert!(aggregate_bindings_match_observed(&partial, &consumer, &mut work).unwrap());
+        for drift in [
+            BindingDrift::Function,
+            BindingDrift::Overload,
+            BindingDrift::StateFormat,
+        ] {
+            let changed = aggregate_binding(phase, drift);
+            assert_eq!(partial.intermediate_type(), changed.intermediate_type());
+            assert!(!aggregate_bindings_match_observed(&partial, &changed, &mut work).unwrap());
+        }
+    }
+    work.finish().unwrap();
 }
 
 #[test]

@@ -1410,7 +1410,7 @@ pub struct DmlFinalChangeStreamPlan {
 /// frozen. The application supplies their exact facts before lowering.
 pub struct DmlChangeStreamCompletion {
     required_repair_scope:
-        Option<crate::planner::physical::required_repair_scope::RequiredRepairScope>,
+        Option<crate::planner::physical::required_repair_scope::RetainedRepairScope>,
     input_completion: novarocks_physical_plan::FragmentInputCompletion,
     constant_policy: novarocks_functions::ConstantValidation,
     functions: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
@@ -1429,11 +1429,6 @@ impl DmlChangeStreamCompletion {
     ) -> Result<DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
         let (final_context, finalized_targets) = final_write.into_parts();
         let (version, dop_domain, reads) = final_context.into_parts();
-        let required_scope = self
-            .required_repair_scope
-            .as_ref()
-            .map(|claim| claim.validate(&self.physical, control))
-            .transpose()?;
         let mut draft =
             crate::planner::distributed::build::lower_final_change_stream_write_plan_with_scope(
                 &self.physical,
@@ -1446,7 +1441,7 @@ impl DmlChangeStreamCompletion {
                     auxiliary: &self.auxiliary,
                     targets: finalized_targets.0,
                 },
-                required_scope,
+                self.required_repair_scope,
                 self.functions,
                 self.sealed_functions,
                 self.constant_policy,
@@ -1601,9 +1596,11 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
         row_mutation_match,
         &effects,
     )?;
-    if let Some(scope) = &required_repair_scope {
-        scope.validate(&physical, control)?;
-    }
+    let required_repair_scope = required_repair_scope
+        .as_ref()
+        .map(|claim| claim.validate(&physical, control))
+        .transpose()?
+        .map(|scope| scope.retain());
     Ok((
         DmlChangeStreamCompletion {
             required_repair_scope,
@@ -4742,9 +4739,9 @@ mod tests {
                         );
                     }
                     NodeKind::Aggregate { calls, .. }
-                        if calls.iter().all(|call| {
-                            matches!(call.binding.phase, AggregatePhase::Partial { .. })
-                        }) =>
+                        if calls
+                            .iter()
+                            .all(|call| matches!(call.binding.phase, AggregatePhase::Partial)) =>
                     {
                         local += 1;
                         assert_eq!(calls[0].arguments.len(), 1);
@@ -4758,9 +4755,9 @@ mod tests {
                         );
                     }
                     NodeKind::Aggregate { calls, .. }
-                        if calls.iter().all(|call| {
-                            matches!(call.binding.phase, AggregatePhase::Final { .. })
-                        }) =>
+                        if calls
+                            .iter()
+                            .all(|call| matches!(call.binding.phase, AggregatePhase::Final)) =>
                     {
                         global += 1;
                         assert_eq!(calls[0].arguments.len(), 1);

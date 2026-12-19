@@ -36,7 +36,6 @@ mod summary;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use aggregate::*;
 pub use cuts::*;
 pub use error::*;
 pub(crate) use expr::*;
@@ -89,7 +88,11 @@ pub fn validate_fragment(fragment: &Fragment, cuts: &FragmentCuts) -> Result<(),
     if !errors.is_empty() {
         return Err(ValidationErrors::from_collector(errors));
     }
-    validate_fragment_cuts_into(fragment, cuts, &mut errors);
+    let mut work = plain_validation_work();
+    validate_fragment_cuts_into(fragment, cuts, &mut errors, &mut work)
+        .expect("plain validation control cannot refuse");
+    work.finish()
+        .expect("plain validation control cannot refuse");
     validate_fragment_partition_identities(fragment, cuts, &mut errors);
     if errors.is_empty() {
         Ok(())
@@ -161,26 +164,22 @@ pub fn validate_plan_with_limits(
     plan: &PhysicalPlan,
     limits: PlanLimits,
 ) -> Result<(), ValidationErrors> {
-    validate_plan_with_limits_core(plan, limits, &mut PlainPlanWaitValidation)
+    let mut work = plain_validation_work();
+    match validate_plan_with_limits_in(plan, limits, &mut work) {
+        Ok(()) => work
+            .finish()
+            .map_err(|_| unreachable!("plain validation control cannot refuse")),
+        Err(crate::PlanConstructionError::Structure(errors)) => Err(errors),
+        Err(_) => unreachable!("plain structural validation has no bindings or caller control"),
+    }
 }
 
-/// Only the shared wait stage is cooperative inside the legacy structural
-/// traversal. The original caller retains its control and work scope.
-pub(crate) fn validate_plan_with_limits_in(
-    plan: &PhysicalPlan,
-    limits: PlanLimits,
-    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
-) -> Result<(), crate::PlanConstructionError> {
-    validate_plan_with_limits_core(plan, limits, &mut CallerPlanWaitValidation { work })
-}
-
-trait PlanWaitValidation {
-    type Error: From<ValidationErrors>;
-    fn validate(
-        &mut self,
-        plan: &PhysicalPlan,
-        errors: &mut ValidationContext,
-    ) -> Result<(), Self::Error>;
+pub(crate) fn plain_validation_work() -> novarocks_scalar_types::CompileCheckpoints<'static> {
+    novarocks_scalar_types::CompileCheckpoints::try_new(
+        &PlainValidationControl,
+        novarocks_scalar_types::CompilePhase::Validate,
+    )
+    .expect("plain validation control cannot refuse")
 }
 
 // The public plain validator has no caller control. This closed adapter is
@@ -195,48 +194,11 @@ impl novarocks_scalar_types::PureCompileControl for PlainValidationControl {
         Ok(())
     }
 }
-struct PlainPlanWaitValidation;
-impl PlanWaitValidation for PlainPlanWaitValidation {
-    type Error = ValidationErrors;
-    fn validate(
-        &mut self,
-        plan: &PhysicalPlan,
-        errors: &mut ValidationContext,
-    ) -> Result<(), Self::Error> {
-        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
-            &PlainValidationControl,
-            novarocks_scalar_types::CompilePhase::Validate,
-        )
-        .expect("plain validation control cannot refuse");
-        validate_runtime_filter_wait_graph_in(plan, errors, &mut work)
-            .expect("plain validation control cannot refuse");
-        work.finish()
-            .expect("plain validation control cannot refuse");
-        Ok(())
-    }
-}
-
-struct CallerPlanWaitValidation<'work, 'control> {
-    work: &'work mut novarocks_scalar_types::CompileCheckpoints<'control>,
-}
-impl PlanWaitValidation for CallerPlanWaitValidation<'_, '_> {
-    type Error = crate::PlanConstructionError;
-    fn validate(
-        &mut self,
-        plan: &PhysicalPlan,
-        errors: &mut ValidationContext,
-    ) -> Result<(), Self::Error> {
-        validate_runtime_filter_wait_graph_in(plan, errors, self.work)
-            .map_err(crate::ConstantReferenceError::from)?;
-        Ok(())
-    }
-}
-
-fn validate_plan_with_limits_core<V: PlanWaitValidation>(
+pub(crate) fn validate_plan_with_limits_in(
     plan: &PhysicalPlan,
     limits: PlanLimits,
-    waits: &mut V,
-) -> Result<(), V::Error> {
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+) -> Result<(), crate::PlanConstructionError> {
     let mut errors = ValidationContext::with_limits(limits);
     validate_plan_resources(plan, &mut errors);
     if !errors.is_empty() {
@@ -302,6 +264,13 @@ fn validate_plan_with_limits_core<V: PlanWaitValidation>(
         }};
     }
     run_validation_stage!(validate_fragment_graph(plan, &mut errors));
+    if !errors.is_empty() {
+        return Err(ValidationErrors::from_collector(errors).into());
+    }
+    run_validation_stage!(validate_cross_fragment_value_origins(plan, &mut errors));
+    if !errors.is_empty() {
+        return Err(ValidationErrors::from_collector(errors).into());
+    }
     run_validation_stage!(validate_sinks(plan, &mut errors));
     run_validation_stage!(validate_writer_flows(plan, &mut errors));
     for fragment in plan.fragments().values() {
@@ -324,17 +293,17 @@ fn validate_plan_with_limits_core<V: PlanWaitValidation>(
         ));
     }
     run_validation_stage!(validate_result(plan, &mut errors));
-    run_validation_stage!(validate_runtime_filters(plan, &mut errors));
     if errors.is_empty() {
-        run_validation_stage!(waits.validate(plan, &mut errors)?);
+        validate_runtime_filters(plan, &mut errors, work)
+            .map_err(crate::ConstantReferenceError::from)?;
+    }
+    if errors.is_empty() {
+        validate_runtime_filter_wait_graph_in(plan, &mut errors, work)
+            .map_err(crate::ConstantReferenceError::from)?;
     }
     run_validation_stage!(validate_annotations(plan, &mut errors));
-    run_validation_stage!(validate_cross_fragment_value_origins(plan, &mut errors));
-    run_validation_stage!(validate_json_join_key_lineage(plan, &mut errors));
     run_validation_stage!(validate_connector_read_occurrences(plan, &mut errors));
     run_validation_stage!(validate_partition_identities(plan, &mut errors));
-    run_validation_stage!(validate_aggregate_sequences(plan, &mut errors));
-    run_validation_stage!(validate_topn_reductions(plan, &mut errors));
 
     if errors.is_empty() {
         let Some(derivation) = FragmentCutDerivation::new(plan, errors.limits()) else {
@@ -344,7 +313,6 @@ fn validate_plan_with_limits_core<V: PlanWaitValidation>(
             ));
             return Err(ValidationErrors::from_collector(errors).into());
         };
-        run_validation_stage!(limit::validate_limit_pairs(plan, &derivation, &mut errors));
         let mut total_cut_items = 0usize;
         let mut total_cut_bytes = 0usize;
         for fragment in plan.fragments().values() {
@@ -377,7 +345,8 @@ fn validate_plan_with_limits_core<V: PlanWaitValidation>(
                 ));
                 return Err(ValidationErrors::from_collector(errors).into());
             };
-            validate_fragment_cuts_into(fragment, &cuts, &mut errors);
+            validate_fragment_cuts_into(fragment, &cuts, &mut errors, work)
+                .map_err(crate::ConstantReferenceError::from)?;
             validate_fragment_partition_identities(fragment, &cuts, &mut errors);
             if !errors.is_empty() {
                 return Err(ValidationErrors::from_collector(errors).into());

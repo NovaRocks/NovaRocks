@@ -20,7 +20,7 @@
 //! running two drivers; each instance keeps its own top `limit + offset` rows
 //! and a gather stream carries both prefixes to one Final TopN, which
 //! publishes the frozen window. The whole three-fragment plan is validated, so
-//! the sequence pairing is a checked physical fact.
+//! the two phases retain their own local windows.
 //!
 //! The frames travel unmodified through the real compiled stream sinks and
 //! positional receivers, which present each receiver's frozen fields.
@@ -51,8 +51,8 @@ use novarocks_physical_plan::{
     HashDefinition, HashPartitionScheme, LimitPhase, LimitSequenceId, NodeId, NullOrdering,
     PartitionCountDomain, PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId,
     PhysicalPlan, PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
-    ResultField, ResultPort, RowMultiplicity, SortDirection, SortExpr, TopNPhase, TopNSequenceId,
-    ValueId, ValueOrigin, extract_fragment_packages,
+    ResultField, ResultPort, RowMultiplicity, SortDirection, SortExpr, TopNPhase, ValueId,
+    ValueOrigin, extract_fragment_packages,
 };
 use novarocks_scalar_types::EvaluationDemand;
 
@@ -80,7 +80,6 @@ const PARTIAL: FragmentId = FragmentId::new(2);
 const FINAL: FragmentId = FragmentId::new(3);
 const HASH_EDGE: EdgeId = EdgeId::new(5);
 const GATHER_EDGE: EdgeId = EdgeId::new(6);
-const SEQUENCE: TopNSequenceId = TopNSequenceId::new(9);
 /// Drivers of each partial instance before its local reduction.
 const PARTIAL_DOP: usize = 2;
 
@@ -396,7 +395,7 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64) -> PhysicalPlan {
                     order,
                     limit + offset,
                     0,
-                    TopNPhase::Partial { sequence: SEQUENCE },
+                    TopNPhase::Partial,
                 )
                 .unwrap();
         }
@@ -444,7 +443,7 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64) -> PhysicalPlan {
                 order,
                 limit,
                 offset,
-                TopNPhase::Final { sequence: SEQUENCE },
+                TopNPhase::Final,
             )
             .unwrap();
         }

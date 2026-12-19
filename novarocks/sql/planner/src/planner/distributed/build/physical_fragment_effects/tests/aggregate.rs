@@ -235,8 +235,8 @@ fn genuine_sql_partial_final_composer_covers_every_actual_call_from_original_jou
             };
             let source = aggregate_source(&fragment.nodes()[&id], site).unwrap();
             match source.binding.phase {
-                AggregatePhase::Single | AggregatePhase::Partial { .. } => update += 1,
-                AggregatePhase::Intermediate { .. } | AggregatePhase::Final { .. } => merge += 1,
+                AggregatePhase::Single | AggregatePhase::Partial => update += 1,
+                AggregatePhase::Intermediate | AggregatePhase::Final => merge += 1,
             }
             let frozen = &result.calls.entries()[&site];
             assert_eq!(frozen.context, context);
@@ -479,7 +479,7 @@ fn genuine_sql_composer_refuses_direct_merge_reconstruction() {
             author_physical_occurrences_observed(fragment, catalog, &Control::default()).unwrap();
         let (policy, scopes) = source_scopes(&owner, fragment, &occurrences);
         let expressions = pure_node_effects_for_test(fragment);
-        if fragment.nodes().values().any(|node| matches!(&node.kind, NodeKind::Aggregate { calls, .. } if calls.iter().any(|call| matches!(call.binding.phase, AggregatePhase::Final { .. })))) {
+        if fragment.nodes().values().any(|node| matches!(&node.kind, NodeKind::Aggregate { calls, .. } if calls.iter().any(|call| matches!(call.binding.phase, AggregatePhase::Final)))) {
             let result = author_physical_fragment_effects_observed(input(&owner, fragment, &occurrences, policy, &scopes, &expressions), catalog, &Control::default());
             assert!(matches!(result, Err(PhysicalFragmentEffectsError::AggregateRequest(PhysicalAggregateRequestError::MissingLogicalSource(_)))));
             final_seen = true;

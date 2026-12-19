@@ -173,7 +173,7 @@ fn final_entry(owner: &SqlAuthoredPhysicalPlan) -> CheckedAggregateLogicalSource
                 continue;
             };
             for (ordinal, call) in calls.iter().enumerate() {
-                if !matches!(call.binding.phase, AggregatePhase::Final { .. }) {
+                if !matches!(call.binding.phase, AggregatePhase::Final) {
                     continue;
                 }
                 let control = Control::default();
@@ -433,25 +433,6 @@ fn state_sources_count_star_stream_loans_exact_actual_partial_and_final_own_requ
 
 #[test]
 fn state_sources_project_repeated_mapping_keeps_order_without_duplicate_emission_visits() {
-    // The original sequence author refuses a repeated Stream mapping. A real
-    // single-output Project before the Stream preserves that original gate.
-    let rejected = merge(
-        "count",
-        vec![],
-        gather(duplicate_alias(local("count", vec![]))),
-        false,
-    );
-    let Err(ContractLoweringError::Validation(errors)) = authored(&rejected, &Control::default())
-    else {
-        panic!("the original repeated Stream sequence must be refused")
-    };
-    let first = errors.errors().first().unwrap();
-    assert!(first.path().starts_with("aggregate_sequences["));
-    assert_eq!(
-        first.message(),
-        "aggregate state paths do not reduce exactly into their matching final"
-    );
-
     let source = merge(
         "count",
         vec![],
@@ -506,14 +487,13 @@ fn state_sources_union_two_partials_and_intermediate_keep_every_actual_source_in
     assert_eq!(actual.emissions.len(), 3);
     assert!(matches!(
         actual.emissions[0].1,
-        AggregatePhase::Intermediate { .. }
+        AggregatePhase::Intermediate
     ));
     assert!(
         actual.emissions[1..]
             .iter()
             .all(
-                |(_, phase, logical, _)| matches!(phase, AggregatePhase::Partial { .. })
-                    && *logical == 0
+                |(_, phase, logical, _)| matches!(phase, AggregatePhase::Partial) && *logical == 0
             )
     );
     let union = actual

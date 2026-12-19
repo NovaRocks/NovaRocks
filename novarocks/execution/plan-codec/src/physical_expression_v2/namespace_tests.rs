@@ -31,8 +31,7 @@ use arrow::{
 use novarocks_constant_types::{ConstantPolicy, ConstantPool};
 use novarocks_expression_types::BoundFunction;
 use novarocks_physical_plan::{
-    AggregateBinding, AggregatePhase, AggregateSequenceId, ConstantPoolId, ConstantReference,
-    ValueId,
+    AggregateBinding, AggregatePhase, ConstantPoolId, ConstantReference, ValueId,
 };
 use novarocks_scalar_types::{
     AggregateStateFormatId, CompileControlError, FunctionArgumentEvaluation, FunctionArgumentType,
@@ -135,9 +134,7 @@ fn function(kind: FunctionKind) -> BoundFunction {
 fn aggregate(function: &BoundFunction) -> AggregateBinding {
     AggregateBinding {
         function: function.clone(),
-        phase: AggregatePhase::Partial {
-            sequence: AggregateSequenceId::new(u32::MAX),
-        },
+        phase: AggregatePhase::Partial,
         logical_argument_count: 1,
         merge_state: Some(novarocks_physical_plan::AggregateMergeBinding {
             state_interpretation: None,

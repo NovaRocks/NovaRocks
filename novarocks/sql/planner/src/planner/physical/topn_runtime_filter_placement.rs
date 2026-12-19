@@ -21,6 +21,7 @@
 use std::num::NonZeroU32;
 
 use arrow::datatypes::DataType;
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 
 use crate::analysis::{ExprKind, OutputColumn, TypedExpr};
 use crate::planner::physical::runtime_filter::{
@@ -40,21 +41,31 @@ struct PendingSourceProbe<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum AggregateTopNPlacementPolicy {
+    #[cfg(test)]
     GlobalGroups,
     GlobalAndDirectPartialUtf8,
 }
 
-pub(super) fn place_aggregate_topn_runtime_filters(
+#[cfg(test)]
+fn place_aggregate_topn_runtime_filters(
     root: &mut PhysicalPlanNode,
     next_filter_id: &mut i32,
     max_count: usize,
 ) {
+    let mut work = CompileCheckpoints::try_new(
+        crate::optimizer::test_optimizer_control(),
+        novarocks_scalar_types::CompilePhase::Validate,
+    )
+    .unwrap();
     place_aggregate_topn_runtime_filters_with_policy(
         root,
         next_filter_id,
         max_count,
         AggregateTopNPlacementPolicy::GlobalGroups,
-    );
+        &mut work,
+    )
+    .unwrap();
+    work.finish().unwrap();
 }
 
 pub(super) fn place_aggregate_topn_runtime_filters_with_policy(
@@ -62,37 +73,52 @@ pub(super) fn place_aggregate_topn_runtime_filters_with_policy(
     next_filter_id: &mut i32,
     max_count: usize,
     policy: AggregateTopNPlacementPolicy,
-) {
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    work.step()?;
     if !matches!(usize::try_from(*next_filter_id), Ok(id) if id < max_count) {
-        return;
+        return Ok(());
     }
-    if place_topn_candidate(root, *next_filter_id, policy).is_some() {
+    if place_topn_candidate(root, *next_filter_id, policy, work)? {
         *next_filter_id += 1;
     }
     for child in &mut root.children {
-        place_aggregate_topn_runtime_filters_with_policy(child, next_filter_id, max_count, policy);
+        place_aggregate_topn_runtime_filters_with_policy(
+            child,
+            next_filter_id,
+            max_count,
+            policy,
+            work,
+        )?;
     }
+    Ok(())
 }
 
 fn place_topn_candidate(
     topn_node: &mut PhysicalPlanNode,
     filter_id: i32,
     policy: AggregateTopNPlacementPolicy,
-) -> Option<()> {
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, CompileControlError> {
     let PhysicalPlanKind::TopN(topn) = &topn_node.kind else {
-        return None;
+        return Ok(false);
     };
     if topn.phase != TopNPhase::Partial || topn.items.len() != 1 {
-        return None;
+        return Ok(false);
     }
-    let limit = topn.limit.and_then(|limit| u32::try_from(limit).ok())?;
-    let limit = NonZeroU32::new(limit)?;
+    let Some(limit) = topn
+        .limit
+        .and_then(|limit| u32::try_from(limit).ok())
+        .and_then(NonZeroU32::new)
+    else {
+        return Ok(false);
+    };
     if !matches!(topn.offset, None | Some(0)) {
-        return None;
+        return Ok(false);
     }
     let order_expr = &topn.items[0].expr;
     if !novarocks_local_program::is_aggregate_topn_key_type(&order_expr.value_type) {
-        return None;
+        return Ok(false);
     }
     let direction = if topn.items[0].asc {
         SortDirection::Ascending
@@ -105,11 +131,11 @@ fn place_topn_candidate(
         NullOrder::Last
     };
     if topn_node.children.len() != 1 {
-        return None;
+        return Ok(false);
     }
     let aggregate_node = &mut topn_node.children[0];
     let PhysicalPlanKind::HashAggregate(aggregate) = &mut aggregate_node.kind else {
-        return None;
+        return Ok(false);
     };
     let direct_partial = aggregate.mode == AggMode::Local
         && policy == AggregateTopNPlacementPolicy::GlobalAndDirectPartialUtf8;
@@ -118,7 +144,7 @@ fn place_topn_candidate(
         || aggregate.group_by.len() != 1
         || aggregate.output_layout.group_key_columns.len() != 1
     {
-        return None;
+        return Ok(false);
     }
     let group_output = &aggregate.output_layout.group_key_columns[0];
     if !is_exact_column_ref(order_expr, group_output)
@@ -135,14 +161,16 @@ fn place_topn_candidate(
             .count()
             != 1
     {
-        return None;
+        return Ok(false);
     }
-    let group_input = bind_exact_column_ref(
+    let Some(group_input) = bind_exact_column_ref(
         &aggregate.group_by[0],
-        &aggregate_node.children.first()?.output_columns,
-    )?;
+        &aggregate_node.children[0].output_columns,
+    ) else {
+        return Ok(false);
+    };
     if group_input.value_type != group_output.value_type {
-        return None;
+        return Ok(false);
     }
     if direct_partial {
         let scan = &aggregate_node.children[0];
@@ -179,19 +207,21 @@ fn place_topn_candidate(
                     && column.value_type != group_output.value_type
             })
         {
-            return None;
+            return Ok(false);
         }
     }
     let mut probes = Vec::new();
-    collect_source_probes(
-        aggregate_node.children.first_mut()?,
+    if !collect_source_probes(
+        &mut aggregate_node.children[0],
         &group_input,
         &mut probes,
-    )?;
-    if probes.is_empty() {
-        return None;
+        work,
+    )? || probes.is_empty()
+    {
+        return Ok(false);
     }
     for probe in probes {
+        work.step()?;
         probe.intents.push(RuntimeFilterProbeIntent {
             filter_id,
             probe_expr: probe.probe_expr,
@@ -207,18 +237,22 @@ fn place_topn_candidate(
             direction,
             null_order,
         });
-    Some(())
+    Ok(true)
 }
 
 fn collect_source_probes<'a>(
     node: &'a mut PhysicalPlanNode,
     probe_expr: &TypedExpr,
     probes: &mut Vec<PendingSourceProbe<'a>>,
-) -> Option<()> {
-    let probe_expr = bind_exact_column_ref(probe_expr, &node.output_columns)?;
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, CompileControlError> {
+    work.step()?;
+    let Some(probe_expr) = bind_exact_column_ref(probe_expr, &node.output_columns) else {
+        return Ok(false);
+    };
     if node.children.is_empty() {
         if !matches!(node.kind, PhysicalPlanKind::Scan(_)) {
-            return None;
+            return Ok(false);
         }
         if ordered_filter_scan_payload_supported(node) {
             probes.push(PendingSourceProbe {
@@ -226,27 +260,34 @@ fn collect_source_probes<'a>(
                 probe_expr,
             });
         }
-        return Some(());
+        return Ok(true);
     }
     match &node.kind {
         PhysicalPlanKind::Filter(_) | PhysicalPlanKind::Redistribute(_)
             if node.children.len() == 1 =>
         {
-            collect_source_probes(&mut node.children[0], &probe_expr, probes)
+            collect_source_probes(&mut node.children[0], &probe_expr, probes, work)
         }
         PhysicalPlanKind::Project(project) if node.children.len() == 1 => {
             let ExprKind::ColumnRef { column_id, .. } = &probe_expr.kind else {
-                return None;
+                return Ok(false);
             };
-            let item = project
+            let Some(item) = project
                 .items
                 .iter()
-                .find(|item| item.output_column_id == *column_id)?;
-            let input_expr = bind_exact_column_ref(&item.expr, &node.children[0].output_columns)?;
+                .find(|item| item.output_column_id == *column_id)
+            else {
+                return Ok(false);
+            };
+            let Some(input_expr) =
+                bind_exact_column_ref(&item.expr, &node.children[0].output_columns)
+            else {
+                return Ok(false);
+            };
             if !same_column_ref(&probe_expr, &input_expr) {
-                return None;
+                return Ok(false);
             }
-            collect_source_probes(&mut node.children[0], &input_expr, probes)
+            collect_source_probes(&mut node.children[0], &input_expr, probes, work)
         }
         PhysicalPlanKind::HashAggregate(aggregate)
             if aggregate.mode == AggMode::Local
@@ -272,27 +313,37 @@ fn collect_source_probes<'a>(
                     .count()
                     != 1
             {
-                return None;
+                return Ok(false);
             }
-            let input =
-                bind_exact_column_ref(&aggregate.group_by[0], &node.children[0].output_columns)?;
+            let Some(input) =
+                bind_exact_column_ref(&aggregate.group_by[0], &node.children[0].output_columns)
+            else {
+                return Ok(false);
+            };
             if input.value_type != probe_expr.value_type {
-                return None;
+                return Ok(false);
             }
-            collect_source_probes(&mut node.children[0], &input, probes)
+            collect_source_probes(&mut node.children[0], &input, probes, work)
         }
         PhysicalPlanKind::SetOp(set_op)
             if set_op.kind == PlanSetOpKind::UnionAll
                 && set_op.child_output_columns.len() == node.children.len() =>
         {
-            let target_index = node
+            let Some(target_index) = node
                 .output_columns
                 .iter()
-                .position(|column| is_exact_column_ref(&probe_expr, column))?;
+                .position(|column| is_exact_column_ref(&probe_expr, column))
+            else {
+                return Ok(false);
+            };
             for (child_index, child) in node.children.iter_mut().enumerate() {
-                let branch_column = set_op.child_output_columns[child_index].get(target_index)?;
+                let Some(branch_column) =
+                    set_op.child_output_columns[child_index].get(target_index)
+                else {
+                    return Ok(false);
+                };
                 if branch_column.value_type != probe_expr.value_type {
-                    return None;
+                    return Ok(false);
                 }
                 let branch_expr = TypedExpr {
                     kind: ExprKind::ColumnRef {
@@ -302,11 +353,13 @@ fn collect_source_probes<'a>(
                     },
                     value_type: branch_column.value_type.clone(),
                 };
-                collect_source_probes(child, &branch_expr, probes)?;
+                if !collect_source_probes(child, &branch_expr, probes, work)? {
+                    return Ok(false);
+                }
             }
-            Some(())
+            Ok(true)
         }
-        _ => None,
+        _ => Ok(false),
     }
 }
 

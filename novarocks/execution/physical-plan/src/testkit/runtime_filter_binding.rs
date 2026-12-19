@@ -33,7 +33,7 @@ pub const BROADCAST_FRAGMENT: u32 = 412;
 pub fn numbered_plan() -> PhysicalPlan {
     let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let (partitioned, scan_fragment, join_fragment) =
-        crate::testkit::runtime_filter::cross_fragment_scan_lineage_plan(&mut fixture_constants);
+        crate::testkit::runtime_filter::cross_fragment_scan_filter_plan(&mut fixture_constants);
     assert_eq!(
         (scan_fragment.get(), join_fragment.get()),
         (PARTITIONED_CONSUMER_FRAGMENT, PARTITIONED_PRODUCER_FRAGMENT)

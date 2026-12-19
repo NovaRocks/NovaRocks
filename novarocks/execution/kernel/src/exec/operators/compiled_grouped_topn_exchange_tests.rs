@@ -75,13 +75,9 @@ fn expected(staged: bool, limit: usize) -> Vec<Output> {
         .collect()
 }
 
-fn sequence(ordinal: usize) -> AggregateSequenceId {
-    AggregateSequenceId::new(41 + ordinal as u32)
-}
-
 /// Test-only checked physical author. Every new stage reads the immediate
 /// predecessor's state and creates fresh Intermediate identities; all calls
-/// keep their original logical binding/sequence. No computation lives here.
+/// keep their original logical binding. No computation lives here.
 fn grouped_stage(
     builder: &mut crate::exec::operators::family_fixture::constant_sources::FragmentBuilder,
     input: NodeId,
@@ -113,9 +109,7 @@ fn grouped_stage(
     let mut calls = Vec::new();
     for (ordinal, bound) in bounds.iter().enumerate() {
         let id = AggregateCallId::new(call_base + ordinal as u32);
-        let phase = AggregatePhase::Intermediate {
-            sequence: sequence(ordinal),
-        };
+        let phase = AggregatePhase::Intermediate;
         let argument = {
             let definition = builder
                 .unit(node)
@@ -179,9 +173,7 @@ fn grouped_stage(
                 }]),
                 limit: limit as u64,
                 offset: 0,
-                phase: TopNPhase::Partial {
-                    sequence: TopNSequenceId::new(42),
-                },
+                phase: TopNPhase::Partial,
                 reduction: TopNReduction::GroupedStates {
                     group_by: Box::from([(group_key, columns[0])]),
                     calls: calls.into_boxed_slice(),
@@ -205,9 +197,7 @@ fn final_stage(
         .map(|(ordinal, bound)| CallSpec {
             bound,
             id: AggregateCallId::new(30 + ordinal as u32),
-            phase: AggregatePhase::Final {
-                sequence: sequence(ordinal),
-            },
+            phase: AggregatePhase::Final,
             distinct: false,
             arguments: vec![columns[ordinal + 1]],
         })
@@ -247,9 +237,7 @@ fn final_stage(
             }]),
             limit as u64,
             0,
-            TopNPhase::Final {
-                sequence: TopNSequenceId::new(42),
-            },
+            TopNPhase::Final,
         )
         .unwrap();
     node
@@ -342,9 +330,7 @@ fn plan(
         .map(|(ordinal, bound)| CallSpec {
             bound,
             id: AggregateCallId::new(10 + ordinal as u32),
-            phase: AggregatePhase::Partial {
-                sequence: sequence(ordinal),
-            },
+            phase: AggregatePhase::Partial,
             distinct: false,
             arguments: if ordinal == 0 {
                 vec![]

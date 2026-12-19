@@ -360,7 +360,7 @@ mod tests {
                                 fragment,
                                 &fragment.nodes()[&node.inputs[0]],
                             );
-                            if matches!(phase, TopNPhase::Partial { .. }) {
+                            if matches!(phase, TopNPhase::Partial) {
                                 let input = &fragment.nodes()[&node.inputs[0]];
                                 assert!(
                                     matches!(
@@ -379,7 +379,7 @@ mod tests {
                         } => {
                             grouped_states += 1;
                             assert!(has_aggregate_state);
-                            assert!(matches!(phase, TopNPhase::Partial { .. }));
+                            assert!(matches!(phase, TopNPhase::Partial));
                             let input = &fragment.nodes()[&node.inputs[0]];
                             let NodeKind::Aggregate {
                                 grouping: AggregateGrouping::Partial,
@@ -402,14 +402,8 @@ mod tests {
                             assert!(!calls.is_empty());
                             for (call, producer) in calls.iter().zip(producer_calls) {
                                 use novarocks_expression_types::{ExprKind, ValueAddress};
-                                assert!(matches!(
-                                    call.binding.phase,
-                                    AggregatePhase::Intermediate { .. }
-                                ));
-                                assert!(matches!(
-                                    producer.binding.phase,
-                                    AggregatePhase::Partial { .. }
-                                ));
+                                assert!(matches!(call.binding.phase, AggregatePhase::Intermediate));
+                                assert!(matches!(producer.binding.phase, AggregatePhase::Partial));
                                 assert_eq!(call.arguments.len(), 1);
                                 assert_eq!(
                                     fragment

@@ -34,7 +34,7 @@ impl ContractLoweringVisitor<'_> {
         child: &LoweredNode,
         phase: ContractTopNPhase,
     ) -> Result<bool, ContractLoweringError> {
-        if !matches!(phase, ContractTopNPhase::Partial { .. }) {
+        if !matches!(phase, ContractTopNPhase::Partial) {
             return Ok(false);
         }
         self.work.flush()?;
@@ -89,7 +89,7 @@ impl ContractLoweringVisitor<'_> {
         offset: u64,
         phase: ContractTopNPhase,
     ) -> Result<LoweredNode, ContractLoweringError> {
-        if offset != 0 || !matches!(phase, ContractTopNPhase::Partial { .. }) {
+        if offset != 0 || !matches!(phase, ContractTopNPhase::Partial) {
             return Err(grouped_shape(
                 "GroupedStates TopN requires partial phase and zero offset",
             ));
@@ -196,15 +196,11 @@ impl ContractLoweringVisitor<'_> {
         let mut calls = Vec::new();
         for (ordinal, original) in originals.iter().enumerate() {
             self.work.step()?;
-            let sequence = match original.binding.phase {
-                AggregatePhase::Partial { sequence }
-                | AggregatePhase::Intermediate { sequence } => sequence,
-                _ => {
-                    return Err(grouped_shape(
-                        "GroupedStates TopN input contains a final aggregate result",
-                    ));
-                }
-            };
+            if original.binding.phase.produces_final_result() {
+                return Err(grouped_shape(
+                    "GroupedStates TopN input contains a final aggregate result",
+                ));
+            }
             let source_site = PhysicalCallSite::Aggregate {
                 node: child.node,
                 call: u32::try_from(ordinal).map_err(|_| CompileControlError::ResourceExhausted)?,
@@ -258,7 +254,7 @@ impl ContractLoweringVisitor<'_> {
                     detail: "grouped TopN has no merge state",
                 },
             )?;
-            if !ty.exactly_equals_observed::<ContractLoweringError>(state, || {
+            if !ty.exactly_equals_shared_observed::<ContractLoweringError>(state, || {
                 self.work.step().map_err(ContractLoweringError::from)
             })? {
                 return Err(grouped_shape(
@@ -270,7 +266,7 @@ impl ContractLoweringVisitor<'_> {
             let argument_root =
                 self.root_definition(node, argument, EvaluationDemand::Value, RootScope::Port(0))?;
             let id = self.allocate_aggregate_call()?;
-            let phase = AggregatePhase::Intermediate { sequence };
+            let phase = AggregatePhase::Intermediate;
             self.work.flush()?;
             let mut binding = original.binding.clone();
             binding.phase = phase;

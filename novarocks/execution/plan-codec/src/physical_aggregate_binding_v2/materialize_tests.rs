@@ -24,7 +24,7 @@ use crate::{
     physical_type_v2::{TypeProjectionLimits, decode_type_table, encode_type_table},
 };
 use arrow::datatypes::{DataType, Field};
-use novarocks_physical_plan::{AggregatePhase, AggregateSequenceId};
+use novarocks_physical_plan::AggregatePhase;
 use novarocks_proto::{physical_control_v2::Empty, physical_package_v2 as wire};
 use novarocks_scalar_types::{
     AggregateStateArgumentContract, CompileControlError, FunctionArgumentType, ValueLogicalType,
@@ -175,18 +175,15 @@ fn raw_aggregate(id: u32, phase: wire::aggregate_phase::Kind) -> wire::Aggregate
     }
 }
 fn four_phases() -> Vec<wire::AggregateBindingDefinition> {
-    let mut independent = raw_aggregate(0, wire::aggregate_phase::Kind::PartialSequenceId(0));
+    let mut independent = raw_aggregate(0, wire::aggregate_phase::Kind::Partial(Empty {}));
     independent.state_argument_contract =
         novarocks_proto::common::AggregateStateArgumentContract::ValueRootNullabilityIndependent
             as i32;
     vec![
-        raw_aggregate(
-            u32::MAX,
-            wire::aggregate_phase::Kind::FinalSequenceId(u32::MAX),
-        ),
+        raw_aggregate(u32::MAX, wire::aggregate_phase::Kind::Final(Empty {})),
         independent,
         raw_aggregate(9, wire::aggregate_phase::Kind::Single(Empty {})),
-        raw_aggregate(7, wire::aggregate_phase::Kind::IntermediateSequenceId(0)),
+        raw_aggregate(7, wire::aggregate_phase::Kind::Intermediate(Empty {})),
     ]
 }
 fn with_receivers<T>(
@@ -281,16 +278,10 @@ fn aggregate_materialization_all_four_phases_preserve_sparse_order_and_seven_fie
             facts.type_reference_count
         );
         let expected = [
-            AggregatePhase::Final {
-                sequence: AggregateSequenceId::new(u32::MAX),
-            },
-            AggregatePhase::Partial {
-                sequence: AggregateSequenceId::new(0),
-            },
+            AggregatePhase::Final,
+            AggregatePhase::Partial,
             AggregatePhase::Single,
-            AggregatePhase::Intermediate {
-                sequence: AggregateSequenceId::new(0),
-            },
+            AggregatePhase::Intermediate,
         ];
         for (at, (_, binding)) in output.definitions().iter().enumerate() {
             assert_eq!(binding.phase, expected[at]);
@@ -662,7 +653,7 @@ fn aggregate_materialization_original_control_success_and_ordinary_all_prefixes(
 fn aggregate_materialization_wide_actual_320_arguments_and_consumed_emit_prefixes() {
     let raw = [wire::AggregateBindingDefinition {
         logical_argument_count: 320,
-        ..raw_aggregate(u32::MAX, wire::aggregate_phase::Kind::FinalSequenceId(0))
+        ..raw_aggregate(u32::MAX, wire::aggregate_phase::Kind::Final(Empty {}))
     }];
     let baseline = Control::default();
     let prepare_trace = with_receivers(&baseline, &raw, true, |headers, functions| {

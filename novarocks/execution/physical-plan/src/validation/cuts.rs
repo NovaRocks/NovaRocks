@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 
 pub(crate) fn inbound_cut_output_properties(
     cut: &crate::InboundFragmentCut,
@@ -456,7 +457,8 @@ pub(crate) fn validate_fragment_cuts_into(
     fragment: &Fragment,
     cuts: &FragmentCuts,
     errors: &mut ValidationContext,
-) {
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
     let path = format!("fragments[{}].cuts", fragment.id().get());
     bounded_count(
         errors,
@@ -1019,13 +1021,14 @@ pub(crate) fn validate_fragment_cuts_into(
     }
     validate_fragment_writer_results(fragment, cuts, &path, errors);
     validate_fragment_summary_inputs(fragment, cuts, errors);
-    validate_fragment_runtime_filter_cuts(fragment, cuts, &path, errors);
+    validate_fragment_runtime_filter_cuts(fragment, cuts, &path, errors, work)?;
     validate_fragment_runtime_filter_binding_cuts(
         fragment,
         cuts,
         &format!("{path}.runtime_filter_bindings"),
         errors,
     );
+    work.flush()
 }
 
 fn validate_inbound_position_contribution(
@@ -1499,8 +1502,8 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
     cuts: &FragmentCuts,
     path: &str,
     errors: &mut ValidationContext,
-) {
-    let mut parent_proof_work = SemanticTraceWorkBudget::new(errors.limits());
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
     let mut scope_scans = BTreeSet::new();
     let inbound = cuts
         .inbound
@@ -1512,7 +1515,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
         .iter()
         .map(|cut| (cut.edge, cut))
         .collect::<BTreeMap<_, _>>();
-    let mut lineage_indexes = RuntimeFilterLineageIndexes::default();
+    let mut indexes = RuntimeFilterIndexes::default();
     let inbound_edges = cuts
         .inbound
         .iter()
@@ -1541,21 +1544,25 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
         ));
     }
     for filter in &cuts.runtime_filters {
+        work.step()?;
         if !validate_runtime_filter_shape(filter, path, errors) {
             continue;
         }
-        required_scope::validate_local(
-            fragment,
-            filter,
-            &inbound,
-            &outbound,
-            &mut lineage_indexes,
-            &mut parent_proof_work,
-            path,
-            errors,
-        );
+        required_scope::validate_local(fragment, filter, &inbound, &outbound, work, path, errors)?;
+        if let Some(demand) = content_apply::ContentDemand::from_filter(filter) {
+            demand.validate_local(
+                fragment,
+                &inbound,
+                &outbound,
+                &mut indexes,
+                path,
+                errors,
+                work,
+            )?;
+        }
         let witnesses = runtime_filter_witness_index(&filter.equality_witnesses);
         for witness in &filter.equality_witnesses {
+            work.step()?;
             if witness.fragment == fragment.id() {
                 validate_runtime_filter_equality_witness(
                     fragment,
@@ -1568,6 +1575,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
         }
         let mut local_endpoint_count = 0_usize;
         for producer in &filter.producers {
+            work.step()?;
             if producer.endpoint.fragment == fragment.id() {
                 local_endpoint_count += 1;
                 if producer.target != crate::RuntimeFilterProducerTarget::JoinBuildPresence {
@@ -1581,7 +1589,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 }
                 validate_apply_point_in_fragment(
                     fragment,
-                    &mut lineage_indexes,
+                    &mut indexes,
                     &producer.endpoint,
                     producer.apply_point,
                     path,
@@ -1595,31 +1603,21 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                     filter.reduction,
                     path,
                     errors,
-                    &mut parent_proof_work,
-                );
+                    work,
+                )?;
                 validate_runtime_filter_join_coverage(fragment, filter, producer, path, errors);
                 validate_runtime_filter_producer_progress(
                     fragment,
                     producer,
                     &inbound_edges,
-                    &mut lineage_indexes,
+                    &mut indexes,
                     path,
                     errors,
                 );
             }
         }
         for consumer in &filter.consumers {
-            validate_local_runtime_filter_consumer_lineage(
-                fragment,
-                &inbound,
-                &outbound,
-                &witnesses,
-                &filter.producers,
-                consumer,
-                path,
-                &mut lineage_indexes,
-                errors,
-            );
+            work.step()?;
             if consumer.endpoint.fragment == fragment.id() {
                 local_endpoint_count += 1;
                 if matches!(
@@ -1643,7 +1641,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 }
                 validate_apply_point_in_fragment(
                     fragment,
-                    &mut lineage_indexes,
+                    &mut indexes,
                     &consumer.endpoint,
                     consumer.apply_point,
                     path,
@@ -1655,7 +1653,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                     &filter.producers,
                     &filter.domain,
                     consumer,
-                    &mut lineage_indexes,
+                    &mut indexes,
                     path,
                     errors,
                 );
@@ -1668,6 +1666,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
             ));
         }
     }
+    work.flush()
 }
 
 /// Refuse a binding table that is not exactly this fragment's slice of the

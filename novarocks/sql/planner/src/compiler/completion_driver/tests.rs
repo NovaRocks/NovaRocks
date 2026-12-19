@@ -940,7 +940,7 @@ fn metadata_count_uses_unconstrained_scan_and_plan_dop_with_global_gather() {
         match &node.kind {
             NodeKind::Aggregate { calls, .. } => calls
                 .iter()
-                .any(|call| matches!(call.binding.phase, AggregatePhase::Partial { .. })),
+                .any(|call| matches!(call.binding.phase, AggregatePhase::Partial)),
             _ => false,
         }
     }));
@@ -957,7 +957,7 @@ fn metadata_count_uses_unconstrained_scan_and_plan_dop_with_global_gather() {
         match &node.kind {
             NodeKind::Aggregate { calls, .. } => calls
                 .iter()
-                .any(|call| matches!(call.binding.phase, AggregatePhase::Final { .. })),
+                .any(|call| matches!(call.binding.phase, AggregatePhase::Final)),
             _ => false,
         }
     }));
@@ -1822,7 +1822,7 @@ pub(super) fn complete_with_exact_statistics(
 }
 
 // SQL owner regression for a real DISTINCT/Rows TopN compilation refusal.
-// The oracle is the existing complete-group/sequence contract, rather than
+// The oracle is the existing complete-group contract, rather than
 // an optimizer node count. Inputs are the original nullable Int8/Int16
 // columns and DOP 2; row count 30_004 follows the original fixture inserts,
 // while uncollected column metrics remain explicitly Missing. Connector
@@ -1830,7 +1830,7 @@ pub(super) fn complete_with_exact_statistics(
 // resources, needs no cleanup, and runs in the short SQL owner test lane
 // whenever DISTINCT/TopN planning changes. The offset query below is a
 // derived two-column boundary, not the original ten-column query 114.
-fn distinct_rows_topn_sequence_fixture(
+fn distinct_rows_topn_stages_fixture(
     sql: &str,
 ) -> Result<SqlCompileProgress, super::super::SqlCompileProgressError> {
     let columns = vec![
@@ -1922,27 +1922,27 @@ fn distinct_rows_topn_sequence_fixture(
 // The oracle checks new Intermediate state identities, unchanged complete
 // keys/bindings, and the same captured producer request; old Rows fixtures
 // cannot exercise this state lifecycle. The runtime owns actual result/exit proof.
-fn grouped_state_topn_sequence_fixture(
+fn grouped_state_topn_stages_fixture(
     sql: &str,
 ) -> Result<SqlCompileProgress, super::super::SqlCompileProgressError> {
-    grouped_state_topn_sequence_fixture_with_disabled(sql, false)
+    grouped_state_topn_stages_fixture_with_disabled(sql, false)
 }
 
-fn grouped_state_topn_sequence_fixture_with_disabled(
+fn grouped_state_topn_stages_fixture_with_disabled(
     sql: &str,
     disable_preagg: bool,
 ) -> Result<SqlCompileProgress, super::super::SqlCompileProgressError> {
-    grouped_state_topn_sequence_fixture_with_options(sql, disable_preagg, &[])
+    grouped_state_topn_stages_fixture_with_options(sql, disable_preagg, &[])
 }
 
-fn grouped_state_topn_sequence_fixture_with_observed_metrics(
+fn grouped_state_topn_stages_fixture_with_observed_metrics(
     sql: &str,
     additional_metrics: &[(&str, u64, f64, f64)],
 ) -> Result<SqlCompileProgress, super::super::SqlCompileProgressError> {
-    grouped_state_topn_sequence_fixture_with_options(sql, false, additional_metrics)
+    grouped_state_topn_stages_fixture_with_options(sql, false, additional_metrics)
 }
 
-fn grouped_state_topn_sequence_fixture_with_options(
+fn grouped_state_topn_stages_fixture_with_options(
     sql: &str,
     disable_preagg: bool,
     additional_metrics: &[(&str, u64, f64, f64)],
@@ -2151,7 +2151,7 @@ fn ordered_aggregate_topn_compile_preserves_exact_endpoints() {
                 ("original-140", original),
             ] {
                 let progress =
-                    grouped_state_topn_sequence_fixture_with_observed_metrics(sql, metrics)
+                    grouped_state_topn_stages_fixture_with_observed_metrics(sql, metrics)
                         .unwrap_or_else(|error| {
                             panic!("{statistics} compiled {label}: {error:#?}")
                         });
@@ -2234,7 +2234,7 @@ fn ordered_aggregate_topn_compile_preserves_exact_endpoints() {
     }
 }
 
-fn assert_grouped_state_topn_sequence() {
+fn assert_grouped_state_topn_stages() {
     let queries = [
         (
             "inner",
@@ -2247,7 +2247,7 @@ fn assert_grouped_state_topn_sequence() {
     ];
     let mut failures = Vec::new();
     for (label, sql) in queries {
-        match grouped_state_topn_sequence_fixture(sql) {
+        match grouped_state_topn_stages_fixture(sql) {
             Ok(SqlCompileProgress::Complete(completed)) => {
                 let owner = completed.into_plan();
                 if label == "inner" {
@@ -2277,7 +2277,7 @@ fn assert_complete_group_topn_sources(owner: &super::super::SqlAuthoredPhysicalP
             {
                 topn_count += 1;
                 assert!(matches!(reduction, TopNReduction::Rows));
-                if matches!(phase, TopNPhase::Partial { .. }) {
+                if matches!(phase, TopNPhase::Partial) {
                     let input = &fragment.nodes()[&node.inputs[0]];
                     assert!(
                         matches!(
@@ -2339,10 +2339,10 @@ fn assert_grouped_state_topn_sources(owner: &super::super::SqlAuthoredPhysicalPl
             );
             assert_eq!(calls.len(), originals.len());
             for (ordinal, (call, original)) in calls.iter().zip(originals).enumerate() {
-                let AggregatePhase::Intermediate { sequence } = call.binding.phase else {
+                let AggregatePhase::Intermediate = call.binding.phase else {
                     panic!("expected intermediate state reduction");
                 };
-                assert_eq!(Some(sequence), original.binding.phase.sequence());
+                assert_eq!(original.binding.phase, AggregatePhase::Partial);
                 assert_ne!(call.id, original.id);
                 assert_ne!(call.output, original.output);
                 let mut binding = original.binding.clone();
@@ -2396,9 +2396,9 @@ fn assert_grouped_state_topn_sources(owner: &super::super::SqlAuthoredPhysicalPl
 }
 
 #[test]
-fn grouped_state_topn_sequence_respects_user_disable_for_compiled() {
+fn grouped_state_topn_stages_respects_user_disable_for_compiled() {
     {
-        let completed = grouped_state_topn_sequence_fixture_with_disabled(
+        let completed = grouped_state_topn_stages_fixture_with_disabled(
             "SELECT c1,c2,c3,COUNT(*) AS cnt FROM all_t0 GROUP BY c1,c2,c3 ORDER BY c1,c2,c3 LIMIT 100",true,
         ).unwrap().into_complete().expect("all facts are supplied");
         assert_complete_group_topn_sources(&completed.into_plan());
@@ -2406,14 +2406,14 @@ fn grouped_state_topn_sequence_respects_user_disable_for_compiled() {
 }
 
 #[test]
-fn grouped_state_topn_sequence_candidate() {
-    assert_grouped_state_topn_sequence();
+fn grouped_state_topn_stages_candidate() {
+    assert_grouped_state_topn_stages();
 }
 
 #[test]
-fn grouped_state_topn_sequence_multiple_aggregate_sources() {
+fn grouped_state_topn_stages_multiple_aggregate_sources() {
     let sql = "SELECT c1,c2,c3,COUNT(*) AS cnt,SUM(c4) AS total,MIN(c4) AS lo,MAX(c4) AS hi FROM all_t0 GROUP BY c1,c2,c3 ORDER BY c1,c2,c3 LIMIT 100";
-    let SqlCompileProgress::Complete(completed) = grouped_state_topn_sequence_fixture(sql).unwrap()
+    let SqlCompileProgress::Complete(completed) = grouped_state_topn_stages_fixture(sql).unwrap()
     else {
         panic!("expected complete multi-aggregate state reduction");
     };
@@ -2432,7 +2432,7 @@ fn grouped_state_topn_sequence_multiple_aggregate_sources() {
     assert_grouped_state_topn_sources(&owner);
 }
 
-fn assert_distinct_rows_topn_sequence() {
+fn assert_distinct_rows_topn_stages() {
     let mut failures = Vec::new();
     for (sql, offset) in [
         (
@@ -2444,7 +2444,7 @@ fn assert_distinct_rows_topn_sequence() {
             30,
         ),
     ] {
-        match distinct_rows_topn_sequence_fixture(sql) {
+        match distinct_rows_topn_stages_fixture(sql) {
             Ok(SqlCompileProgress::Complete(completed)) => {
                 let plan = completed.plan();
                 let result = plan.result_port().expect("result port");
@@ -2471,7 +2471,7 @@ fn assert_distinct_rows_topn_sequence() {
                     assert!(matches!(
                         root.kind,
                         NodeKind::TopN {
-                            phase: novarocks_physical_plan::TopNPhase::Final { .. },
+                            phase: novarocks_physical_plan::TopNPhase::Final,
                             reduction: novarocks_physical_plan::TopNReduction::Rows,
                             limit: 1,
                             offset: 0,
@@ -2483,7 +2483,7 @@ fn assert_distinct_rows_topn_sequence() {
                             matches!(
                                 node.kind,
                                 NodeKind::TopN {
-                                    phase: novarocks_physical_plan::TopNPhase::Partial { .. },
+                                    phase: novarocks_physical_plan::TopNPhase::Partial,
                                     reduction: novarocks_physical_plan::TopNReduction::Rows,
                                     ..
                                 }
@@ -2514,8 +2514,8 @@ fn assert_distinct_rows_topn_sequence() {
 }
 
 #[test]
-fn distinct_rows_topn_sequence_candidate() {
-    assert_distinct_rows_topn_sequence();
+fn distinct_rows_topn_stages_candidate() {
+    assert_distinct_rows_topn_stages();
 }
 
 pub(super) fn frozen_table_statistics(plan: &novarocks_physical_plan::PhysicalPlan) -> Vec<&str> {

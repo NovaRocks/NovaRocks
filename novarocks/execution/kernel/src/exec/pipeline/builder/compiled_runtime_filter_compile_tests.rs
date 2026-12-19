@@ -377,10 +377,7 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
                 RuntimeFilterArtifactCapability::EmptyDomain,
             ]),
             activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: RuntimeFilterConsumerTarget::ScanField {
-                equality: EQUALITY,
-                lineage: Box::default(),
-            },
+            target: RuntimeFilterConsumerTarget::ScanField { equality: EQUALITY },
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1 << 20,

@@ -238,7 +238,7 @@ fn real_theta_writer_partial_canonical_and_final_original_capture_are_distinct()
         canonical.selected().overload,
         partial.source().binding.function.overload
     );
-    assert!(matches!(partial.phase(), AggregatePhase::Partial { .. }));
+    assert!(matches!(partial.phase(), AggregatePhase::Partial));
     assert_eq!(partial.runtime(), AggregateRuntimeDemand::Update);
     assert_eq!(canonical.request().logical_argument_count, 1);
     assert_argument(&partial.captured().request().arguments[0], false);
@@ -284,7 +284,7 @@ fn real_theta_writer_partial_canonical_and_final_original_capture_are_distinct()
         final_canonical.selected().result_type,
         FunctionResultType::Scalar(final_call.source().binding.function.result_type.clone())
     );
-    assert!(matches!(final_call.phase(), AggregatePhase::Final { .. }));
+    assert!(matches!(final_call.phase(), AggregatePhase::Final));
     assert_eq!(
         final_call.runtime(),
         AggregateRuntimeDemand::WriterState(final_call.source().input)

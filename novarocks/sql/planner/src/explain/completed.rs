@@ -1999,15 +1999,9 @@ fn format_window_bound(bound: &novarocks_physical_plan::WindowBound) -> String {
 fn aggregate_phase(phase: novarocks_physical_plan::AggregatePhase) -> String {
     match phase {
         novarocks_physical_plan::AggregatePhase::Single => "single".to_string(),
-        novarocks_physical_plan::AggregatePhase::Partial { sequence } => {
-            format!("partial(sequence={})", sequence.get())
-        }
-        novarocks_physical_plan::AggregatePhase::Intermediate { sequence } => {
-            format!("intermediate(sequence={})", sequence.get())
-        }
-        novarocks_physical_plan::AggregatePhase::Final { sequence } => {
-            format!("final(sequence={})", sequence.get())
-        }
+        novarocks_physical_plan::AggregatePhase::Partial => "partial".to_string(),
+        novarocks_physical_plan::AggregatePhase::Intermediate => "intermediate".to_string(),
+        novarocks_physical_plan::AggregatePhase::Final => "final".to_string(),
     }
 }
 
@@ -2314,32 +2308,22 @@ impl fmt::Display for RuntimeFilterConsumerTargetDisplay<'_> {
             } => {
                 write!(formatter, "RequiredScopeScan(producer={})", producer.get())
             }
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField {
-                equality,
-                lineage,
-            } => write!(
-                formatter,
-                "ScanField(equality={}, lineage=[{}])",
-                equality.get(),
-                format_runtime_filter_lineage(lineage)
-            ),
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField { equality } => {
+                write!(formatter, "ScanField(equality={})", equality.get(),)
+            }
             novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScanField {
                 producer,
-                lineage,
             } => write!(
                 formatter,
-                "AggregateTopNScanField(producer={}, lineage=[{}])",
+                "AggregateTopNScanField(producer={})",
                 producer.get(),
-                format_runtime_filter_lineage(lineage)
             ),
             novarocks_physical_plan::RuntimeFilterConsumerTarget::ContentDemandScanField {
                 producer,
-                lineage,
             } => write!(
                 formatter,
-                "ContentDemandScanField(producer={}, lineage=[{}])",
+                "ContentDemandScanField(producer={})",
                 producer.get(),
-                format_runtime_filter_lineage(lineage)
             ),
         }
     }
@@ -2450,12 +2434,8 @@ fn null_ordering(ordering: novarocks_physical_plan::NullOrdering) -> &'static st
 fn topn_phase(phase: novarocks_physical_plan::TopNPhase) -> String {
     match phase {
         novarocks_physical_plan::TopNPhase::Single => "single".to_string(),
-        novarocks_physical_plan::TopNPhase::Partial { sequence } => {
-            format!("partial(sequence={})", sequence.get())
-        }
-        novarocks_physical_plan::TopNPhase::Final { sequence } => {
-            format!("final(sequence={})", sequence.get())
-        }
+        novarocks_physical_plan::TopNPhase::Partial => "partial".to_string(),
+        novarocks_physical_plan::TopNPhase::Final => "final".to_string(),
     }
 }
 
@@ -2609,110 +2589,6 @@ impl fmt::Display for EdgeIdsDisplay<'_> {
 
 fn format_edge_ids(edges: &[novarocks_physical_plan::EdgeId]) -> EdgeIdsDisplay<'_> {
     EdgeIdsDisplay(edges)
-}
-
-struct RuntimeFilterLineageDisplay<'a>(&'a [novarocks_physical_plan::RuntimeFilterLineageStep]);
-
-impl fmt::Display for RuntimeFilterLineageDisplay<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, step) in self.0.iter().enumerate() {
-            if index != 0 {
-                formatter.write_str(" -> ")?;
-            }
-            match step {
-                novarocks_physical_plan::RuntimeFilterLineageStep::FilterPassThrough {
-                    fragment,
-                    node,
-                    input_ordinal,
-                } => write!(
-                    formatter,
-                    "filter-pass(f{},n{},input={input_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::SortPassThrough {
-                    fragment,
-                    node,
-                    input_ordinal,
-                } => write!(
-                    formatter,
-                    "sort-pass(f{},n{},input={input_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::ProjectIdentity {
-                    fragment,
-                    node,
-                    output_ordinal,
-                } => write!(
-                    formatter,
-                    "project-identity(f{},n{},output={output_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::JoinOutputPassThrough {
-                    fragment,
-                    node,
-                    input_ordinal,
-                } => write!(
-                    formatter,
-                    "join-pass(f{},n{},input={input_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::JoinEquality {
-                    fragment,
-                    node,
-                    key_ordinal,
-                    source_side,
-                    target_side,
-                } => write!(
-                    formatter,
-                    "join-equality(f{},n{},key={key_ordinal},source={},target={})",
-                    fragment.get(),
-                    node.get(),
-                    join_side(*source_side),
-                    join_side(*target_side)
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::AggregateGroupKey {
-                    fragment,
-                    node,
-                    group_key_ordinal,
-                } => write!(
-                    formatter,
-                    "aggregate-group(f{},n{},key={group_key_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::UnionAllBranch {
-                    fragment,
-                    node,
-                    input_ordinal,
-                    output_ordinal,
-                } => write!(
-                    formatter,
-                    "union-all(f{},n{},input={input_ordinal},output={output_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::ExchangeMapping {
-                    edge,
-                    mapping_ordinal,
-                } => write!(
-                    formatter,
-                    "exchange(edge{},mapping={mapping_ordinal})",
-                    edge.get()
-                )?,
-            }
-        }
-        Ok(())
-    }
-}
-
-fn format_runtime_filter_lineage(
-    lineage: &[novarocks_physical_plan::RuntimeFilterLineageStep],
-) -> RuntimeFilterLineageDisplay<'_> {
-    RuntimeFilterLineageDisplay(lineage)
 }
 
 fn render_nodes_iterative(
@@ -3528,16 +3404,29 @@ fn partition_topn_label(kind: novarocks_physical_plan::PartitionTopNType) -> &'s
     }
 }
 
-fn aggregate_phase_label(calls: &[novarocks_physical_plan::AggregateCall]) -> &'static str {
-    let Some(call) = calls.first() else {
-        return "SINGLE";
+pub(super) fn aggregate_phase_label(
+    calls: &[novarocks_physical_plan::AggregateCall],
+    grouping: novarocks_physical_plan::AggregateGrouping,
+) -> &'static str {
+    use novarocks_physical_plan::{AggregateGrouping, AggregatePhase};
+    let Some(first) = calls.first() else {
+        return match grouping {
+            AggregateGrouping::Partial => "LOCAL",
+            AggregateGrouping::Complete => "DISTINCT_GLOBAL",
+        };
     };
-    match call.binding.phase {
-        novarocks_physical_plan::AggregatePhase::Single => "SINGLE",
-        novarocks_physical_plan::AggregatePhase::Partial { .. } => "LOCAL",
-        novarocks_physical_plan::AggregatePhase::Intermediate { .. } => "INTERMEDIATE",
-        novarocks_physical_plan::AggregatePhase::Final { .. } if call.distinct => "DISTINCT_GLOBAL",
-        novarocks_physical_plan::AggregatePhase::Final { .. } => "GLOBAL",
+    if calls
+        .iter()
+        .any(|call| call.binding.phase != first.binding.phase)
+    {
+        return "MIXED";
+    }
+    match first.binding.phase {
+        AggregatePhase::Single => "SINGLE",
+        AggregatePhase::Partial if grouping == AggregateGrouping::Complete => "DISTINCT_GLOBAL",
+        AggregatePhase::Partial => "LOCAL",
+        AggregatePhase::Intermediate => "INTERMEDIATE",
+        AggregatePhase::Final => "GLOBAL",
     }
 }
 
@@ -3951,10 +3840,12 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
             }
             NodeKind::Filter { .. } => formatter.write_str("FILTER")?,
             NodeKind::Project { .. } => formatter.write_str("PROJECT")?,
-            NodeKind::Aggregate { calls, .. } => write!(
+            NodeKind::Aggregate {
+                calls, grouping, ..
+            } => write!(
                 formatter,
                 "HASH AGGREGATE ({})",
-                aggregate_phase_label(calls)
+                aggregate_phase_label(calls, *grouping)
             )?,
             NodeKind::HashJoin {
                 kind, distribution, ..
@@ -5140,7 +5031,6 @@ mod tests {
                 target:
                     novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScanField {
                         producer: witness,
-                        lineage: Box::default(),
                     },
             }]),
             policy: novarocks_physical_plan::RuntimeFilterPolicy {

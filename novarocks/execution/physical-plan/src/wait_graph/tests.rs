@@ -349,7 +349,6 @@ fn membership_filter(id: u32, producer: OperatorRef, consumer: OperatorRef) -> R
             activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
             target: RuntimeFilterConsumerTarget::ScanField {
                 equality,
-                lineage: Box::default(),
             },
         }]),
         policy: RuntimeFilterPolicy {

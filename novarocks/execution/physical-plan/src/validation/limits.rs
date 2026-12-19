@@ -46,8 +46,6 @@ pub struct PlanLimits {
     pub plan_edges: usize,
     /// Runtime filters in one plan.
     pub plan_runtime_filters: usize,
-    /// Total steps a plan-wide semantic trace may take before it gives up.
-    pub plan_semantic_trace_work: usize,
 
     /// Nodes in one fragment.
     pub fragment_nodes: usize,
@@ -66,8 +64,6 @@ pub struct PlanLimits {
     pub runtime_filter_coverage_nodes: usize,
     /// Nesting depth of one runtime-filter coverage set.
     pub runtime_filter_coverage_depth: usize,
-    /// Steps one runtime-filter lineage walk may take.
-    pub runtime_filter_lineage_steps: usize,
     /// Endpoints one runtime filter may name.
     pub runtime_filter_endpoints: usize,
 
@@ -87,7 +83,6 @@ impl PlanLimits {
         plan_fragments: 16_384,
         plan_edges: 65_536,
         plan_runtime_filters: 65_536,
-        plan_semantic_trace_work: 1 << 20,
 
         fragment_nodes: 4_096,
         fragment_values: 65_536,
@@ -96,7 +91,6 @@ impl PlanLimits {
 
         runtime_filter_coverage_nodes: 16_384,
         runtime_filter_coverage_depth: 256,
-        runtime_filter_lineage_steps: 4_096,
         runtime_filter_endpoints: 4_096,
 
         unpivot_mappings: 4_096,

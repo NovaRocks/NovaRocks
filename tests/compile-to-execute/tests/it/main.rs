@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 mod aggregate_filter;
+mod aggregate_state;
 mod between;
 mod fixtures;
 mod integral_decimal_cast;

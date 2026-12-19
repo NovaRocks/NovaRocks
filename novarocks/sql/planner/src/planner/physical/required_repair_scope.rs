@@ -38,7 +38,7 @@ use super::node::{
 use super::{JoinDistribution, JoinExecutionMode};
 
 /// SQL-owned claim. It can survive optimisation as a detached sidecar,
-/// but only an exact replay can author a scope on the distributed plan.
+/// but must match the final immutable tree before connector completion.
 #[derive(Clone, Debug)]
 pub(crate) struct RequiredRepairScope {
     pub(crate) cte: CteId,
@@ -146,7 +146,6 @@ impl RepairStateCheck {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) struct ValidatedRepairScope<'a> {
     pub(crate) cte: CteId,
     pub(crate) join: &'a PhysicalPlanNode,
@@ -156,6 +155,55 @@ pub(crate) struct ValidatedRepairScope<'a> {
 pub(crate) struct ValidatedRepairScan<'a> {
     pub(crate) scan: &'a PhysicalPlanNode,
     pub(crate) scan_occurrence: ConnectorReadOccurrenceId,
+}
+
+/// Only the immutable tree in DmlChangeStreamCompletion may use these identities.
+/// The checked join is below the CTE anchor, and every checked scan is below that
+/// join. Moving the root preserves their child Vec allocations. We compare addresses
+/// only during lowering, never dereference them or publish them in the package.
+pub(crate) struct RetainedRepairScope {
+    pub(crate) cte: CteId,
+    join: usize,
+    scans: Box<[(usize, ConnectorReadOccurrenceId)]>,
+}
+
+impl ValidatedRepairScope<'_> {
+    pub(crate) fn retain(self) -> RetainedRepairScope {
+        RetainedRepairScope {
+            cte: self.cte,
+            join: std::ptr::from_ref(self.join).addr(),
+            scans: self
+                .scans
+                .iter()
+                .map(|leaf| (std::ptr::from_ref(leaf.scan).addr(), leaf.scan_occurrence))
+                .collect(),
+        }
+    }
+}
+
+impl RetainedRepairScope {
+    pub(crate) fn owns_join(&self, node: &PhysicalPlanNode) -> bool {
+        self.join == std::ptr::from_ref(node).addr()
+    }
+
+    pub(crate) fn scan_count(&self) -> usize {
+        self.scans.len()
+    }
+
+    /// The checked probe is one leaf or a pair of distinct joined leaves.
+    /// Both identities must select the same ordinal, or neither may match.
+    pub(crate) fn scan_ordinal(
+        &self,
+        node: &PhysicalPlanNode,
+        occurrence: ConnectorReadOccurrenceId,
+    ) -> Result<Option<usize>, &'static str> {
+        let address = std::ptr::from_ref(node).addr();
+        let selected = self.scans.iter().position(|(scan, _)| *scan == address);
+        if selected != self.scans.iter().position(|(_, id)| *id == occurrence) {
+            return Err("Required scope To read identity changed during lowering");
+        }
+        Ok(selected)
+    }
 }
 
 fn invalid(reason: &'static str) -> SqlCompileError {
@@ -185,13 +233,19 @@ fn unique<'p>(
 fn walk<'p>(
     root: &'p PhysicalPlanNode,
     work: &mut CompileCheckpoints<'_>,
-    mut visit: impl FnMut(&'p PhysicalPlanNode) -> Result<(), SqlCompileError>,
+    mut visit: impl FnMut(
+        &'p PhysicalPlanNode,
+        &mut CompileCheckpoints<'_>,
+    ) -> Result<(), SqlCompileError>,
 ) -> Result<(), SqlCompileError> {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         work.step()?;
-        visit(node)?;
-        stack.extend(&node.children);
+        visit(node, work)?;
+        for child in &node.children {
+            work.step()?;
+            stack.push(child);
+        }
     }
     Ok(())
 }
@@ -374,8 +428,8 @@ impl RequiredRepairScope {
     ) -> Result<(), SqlCompileError> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
         let mut original_join = None;
-        walk(plan, &mut work, |node| {
-            if self.is_original_join(node) {
+        walk(plan, &mut work, |node, work| {
+            if self.is_original_join(node, work)? {
                 unique(
                     &mut original_join,
                     node,
@@ -394,7 +448,7 @@ impl RequiredRepairScope {
                 let PhysicalPlanKind::HashJoin(join) = &mut node.kind else {
                     unreachable!("collected only hash joins");
                 };
-                self.validate_join_keys(join)?;
+                self.validate_join_keys(join, &mut work)?;
                 let [probe, build] = node.children.as_mut_slice() else {
                     return Err(invalid("the scope join changed arity"));
                 };
@@ -417,14 +471,24 @@ impl RequiredRepairScope {
         Err(invalid("the exact semijoin escaped scope placement"))
     }
 
-    fn is_original_join(&self, node: &PhysicalPlanNode) -> bool {
-        matches!(&node.kind, PhysicalPlanKind::HashJoin(join)
-            if join.condition.keys().iter().any(|key|
-                (column(&key.left), column(&key.right))
-                    == (Some(self.probe_hash), Some(self.build_hash))))
+    fn is_original_join(
+        &self,
+        node: &PhysicalPlanNode,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<bool, SqlCompileError> {
+        if let PhysicalPlanKind::HashJoin(join) = &node.kind {
+            for key in join.condition.keys() {
+                work.step()?;
+                if (column(&key.left), column(&key.right))
+                    == (Some(self.probe_hash), Some(self.build_hash))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn validate<'p>(
         &self,
         plan: &'p PhysicalPlanNode,
@@ -443,7 +507,7 @@ impl RequiredRepairScope {
         let mut anchor = None;
         let mut consumes = Vec::new();
         let mut unions = Vec::new();
-        walk(plan, &mut work, |node| {
+        walk(plan, &mut work, |node, work| {
             match &node.kind {
                 PhysicalPlanKind::Scan(candidate) => {
                     let ScanSource::Sql(source) = &candidate.table.source;
@@ -455,7 +519,7 @@ impl RequiredRepairScope {
                         source_scans.push((node, source));
                     }
                 }
-                PhysicalPlanKind::HashJoin(_) if self.is_original_join(node) => {
+                PhysicalPlanKind::HashJoin(_) if self.is_original_join(node, work)? => {
                     unique(&mut join, node, "the exact semijoin was duplicated")?;
                 }
                 PhysicalPlanKind::CTEProduce(candidate) if candidate.cte_id == self.cte => {
@@ -487,11 +551,11 @@ impl RequiredRepairScope {
         let [probe, build] = join.children.as_slice() else {
             return Err(invalid("the scope join changed arity"));
         };
-        self.validate_join(hash_join)?;
+        self.validate_join(hash_join, &mut work)?;
         let scans = self.validate_probe(probe, &mut work)?;
         self.validate_source_custody(produce, &scans, source_scans, &mut work)?;
 
-        let build_consumer = self.validate_build(build)?;
+        let build_consumer = self.validate_build(build, &mut work)?;
         let [first, second] = consumes.as_slice() else {
             return Err(invalid("the checked CTE must have two actual consumers"));
         };
@@ -514,8 +578,10 @@ impl RequiredRepairScope {
             let [left, right] = union.children.as_slice() else {
                 continue;
             };
-            if (drains_checked(left, checked_consumer) && contains(right, join, &mut work)?)
-                || (drains_checked(right, checked_consumer) && contains(left, join, &mut work)?)
+            if (drains_checked(left, checked_consumer, &mut work)?
+                && contains(right, join, &mut work)?)
+                || (drains_checked(right, checked_consumer, &mut work)?
+                    && contains(left, join, &mut work)?)
             {
                 unique(&mut stitch, union, "the scope has multiple stitch owners")?;
             }
@@ -578,16 +644,24 @@ impl RequiredRepairScope {
         Ok(())
     }
 
-    fn validate_join(&self, join: &PhysicalHashJoinNode) -> Result<(), SqlCompileError> {
+    fn validate_join(
+        &self,
+        join: &PhysicalHashJoinNode,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), SqlCompileError> {
         if join.distribution != JoinDistribution::Singleton
             || join.execution_mode != Some(JoinExecutionMode::Singleton)
         {
             return Err(invalid("the scope join did not retain singleton ownership"));
         }
-        self.validate_join_keys(join)
+        self.validate_join_keys(join, work)
     }
 
-    fn validate_join_keys(&self, join: &PhysicalHashJoinNode) -> Result<(), SqlCompileError> {
+    fn validate_join_keys(
+        &self,
+        join: &PhysicalHashJoinNode,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), SqlCompileError> {
         if join.join_type != JoinKind::LeftSemi
             || join.build_side != PhysicalHashJoinBuildSide::Right
         {
@@ -602,7 +676,8 @@ impl RequiredRepairScope {
                 "the exact scope gained a residual or changed comparison form",
             ));
         };
-        let mut remaining = [self.probe_hash]
+        let mut remaining = std::collections::BTreeSet::new();
+        for pair in [self.probe_hash]
             .into_iter()
             .chain(self.probe_keys.iter().copied())
             .zip(
@@ -610,8 +685,12 @@ impl RequiredRepairScope {
                     .into_iter()
                     .chain(self.build_keys.iter().copied()),
             )
-            .collect::<std::collections::BTreeSet<_>>();
+        {
+            work.step()?;
+            remaining.insert(pair);
+        }
         for key in keys {
+            work.step()?;
             if !key.null_safe
                 || key.match_relation != JoinKeyMatch::Grouping
                 || key.left.value_type != key.right.value_type
@@ -697,27 +776,32 @@ impl RequiredRepairScope {
     fn validate_build<'p>(
         &self,
         mut node: &'p PhysicalPlanNode,
+        work: &mut CompileCheckpoints<'_>,
     ) -> Result<&'p PhysicalPlanNode, SqlCompileError> {
         let mut filtered = false;
         loop {
+            work.step()?;
             match &node.kind {
                 PhysicalPlanKind::CTEConsume(import) if import.cte_id == self.cte && filtered => {
-                    let imports = import
+                    let mut imports = std::collections::BTreeMap::new();
+                    for (output, producer) in import
                         .output_columns
                         .iter()
                         .zip(&import.producer_column_ids)
-                        .map(|(output, producer)| (output.column_id, *producer))
-                        .collect::<std::collections::BTreeMap<_, _>>();
-                    let key_map_matches = self
-                        .build_keys
-                        .iter()
-                        .zip(&self.producer_keys)
-                        .all(|(build, producer)| imports.get(build) == Some(producer));
+                    {
+                        work.step()?;
+                        imports.insert(output.column_id, *producer);
+                    }
                     if imports.get(&self.build_hash) != Some(&self.producer_hash)
                         || imports.get(&self.build_flag) != Some(&self.producer_flag)
-                        || !key_map_matches
                     {
                         return Err(invalid("the scope changed its checked CTE imports"));
+                    }
+                    for (build, producer) in self.build_keys.iter().zip(&self.producer_keys) {
+                        work.step()?;
+                        if imports.get(build) != Some(producer) {
+                            return Err(invalid("the scope changed its checked CTE imports"));
+                        }
                     }
                     return Ok(node);
                 }
@@ -751,20 +835,21 @@ impl RequiredRepairScope {
             return Err(invalid("the checked producer lost its owned input"));
         };
         let mut saw_rows = false;
-        let mut unchecked = self
-            .producer_checked_states
-            .iter()
-            .copied()
-            .map(RepairStateCheck::binding)
-            .collect::<std::collections::BTreeMap<_, _>>();
+        let mut unchecked = std::collections::BTreeMap::new();
+        for state in &self.producer_checked_states {
+            work.step()?;
+            let (column, function) = state.binding();
+            unchecked.insert(column, function);
+        }
         if unchecked.is_empty() || unchecked.len() != self.producer_checked_states.len() {
             return Err(invalid(
                 "the checked producer has an invalid transition list",
             ));
         }
-        walk(input, work, |node| {
+        walk(input, work, |node, work| {
             if let PhysicalPlanKind::Project(project) = &node.kind {
                 for item in &project.items {
+                    work.step()?;
                     let ExprKind::FunctionCall { binding, .. } = &item.expr.kind else {
                         continue;
                     };
@@ -797,25 +882,30 @@ fn contains(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<bool, SqlCompileError> {
     let mut found = false;
-    walk(root, work, |node| {
+    walk(root, work, |node, _| {
         found |= std::ptr::eq(node, target);
         Ok(())
     })?;
     Ok(found)
 }
 
-fn drains_checked(mut node: &PhysicalPlanNode, target: &PhysicalPlanNode) -> bool {
+fn drains_checked(
+    mut node: &PhysicalPlanNode,
+    target: &PhysicalPlanNode,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, SqlCompileError> {
     while !std::ptr::eq(node, target) {
+        work.step()?;
         if !matches!(
             node.kind,
             PhysicalPlanKind::Project(_) | PhysicalPlanKind::Redistribute(_)
         ) {
-            return false;
+            return Ok(false);
         }
         let [child] = node.children.as_slice() else {
-            return false;
+            return Ok(false);
         };
         node = child;
     }
-    true
+    Ok(true)
 }

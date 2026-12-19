@@ -195,14 +195,14 @@ fn all_origins() -> Vec<(p::ValueOrigin, wire::value_origin::Kind)> {
         (
             p::ValueOrigin::AggregateState {
                 call: p::AggregateCallId::new(0),
-                phase: p::AggregatePhase::Final {
-                    sequence: p::AggregateSequenceId::new(u32::MAX),
-                },
+                phase: p::AggregatePhase::Final,
             },
             wire::value_origin::Kind::AggregateState(wire::AggregateStateOrigin {
                 call_id: Some(0),
                 phase: Some(wire::AggregatePhase {
-                    kind: Some(wire::aggregate_phase::Kind::FinalSequenceId(u32::MAX)),
+                    kind: Some(wire::aggregate_phase::Kind::Final(
+                        novarocks_proto::physical_control_v2::Empty {},
+                    )),
                 }),
             }),
         ),

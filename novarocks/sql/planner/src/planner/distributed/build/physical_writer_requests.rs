@@ -197,7 +197,7 @@ pub(crate) fn author_physical_writer_request_observed<'entry, 'source>(
         ));
     }
     let (selected, phase, channels) = match (entry.phase(), entry.runtime()) {
-        (AggregatePhase::Partial { .. }, AggregateRuntimeDemand::Update) => {
+        (AggregatePhase::Partial, AggregateRuntimeDemand::Update) => {
             let canonical = checked_update_observed(entry, work)?;
             work.flush()?;
             let selected = Arc::clone(canonical.selected());
@@ -209,7 +209,7 @@ pub(crate) fn author_physical_writer_request_observed<'entry, 'source>(
                 WriterRequestChannels::Update(canonical),
             )
         }
-        (AggregatePhase::Final { .. }, AggregateRuntimeDemand::WriterState(value))
+        (AggregatePhase::Final, AggregateRuntimeDemand::WriterState(value))
             if value == source.input =>
         {
             let request = if let Some(canonical) = entry.canonical() {
@@ -346,7 +346,7 @@ fn checked_update_observed<'source>(
     entry: &CheckedWriterAggregateLogicalSourceEntry<'source>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<&'source CanonicalAggregateOperationalRequest, PhysicalWriterRequestError> {
-    let update = matches!(entry.phase(), AggregatePhase::Partial { .. })
+    let update = matches!(entry.phase(), AggregatePhase::Partial)
         && entry.runtime() == AggregateRuntimeDemand::Update
         && entry.source().binding.phase == entry.phase();
     work.step()?;

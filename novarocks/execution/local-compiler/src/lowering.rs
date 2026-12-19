@@ -843,7 +843,7 @@ fn lower_with_creation<
         let partial_rows = matches!(
             node.kind,
             NodeKind::TopN {
-                phase: novarocks_physical_plan::TopNPhase::Partial { .. },
+                phase: novarocks_physical_plan::TopNPhase::Partial,
                 ..
             }
         );

@@ -325,13 +325,7 @@ pub fn runtime_filter_content_apply_fixture() -> (Fragment, RuntimeFilter) {
                 RuntimeFilterArtifactCapability::Membership,
                 RuntimeFilterArtifactCapability::EmptyDomain,
             ]),
-            target: RuntimeFilterConsumerTarget::ContentDemandScanField {
-                producer: witness,
-                lineage: Box::new([RuntimeFilterLineageStep::ExchangeMapping {
-                    edge: EdgeId::new(6),
-                    mapping_ordinal: 0,
-                }]),
-            },
+            target: RuntimeFilterConsumerTarget::ContentDemandScanField { producer: witness },
         }]),
         equality_witnesses: Box::default(),
         policy: RuntimeFilterPolicy {

@@ -47,11 +47,60 @@ pub(crate) fn compatible_write_projection<E>(
     allow_fixed_bytes: bool,
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
+    compare_values(left, right, nulls, allow_fixed_bytes, &mut None, observe)
+}
+
+type SemanticPairs = std::collections::BTreeSet<(*const ValueKind, *const ValueKind)>;
+
+pub(super) fn compare_shared_values<E>(
+    left: &ValueTypeRef,
+    right: &ValueTypeRef,
+    nulls: Nullability,
+    observe: &mut impl FnMut() -> Result<(), E>,
+) -> Result<bool, E> {
+    compare_values(
+        left,
+        right,
+        nulls,
+        false,
+        &mut Some(SemanticPairs::new()),
+        observe,
+    )
+}
+
+fn compare_values<E>(
+    left: &ValueTypeRef,
+    right: &ValueTypeRef,
+    nulls: Nullability,
+    allow_fixed_bytes: bool,
+    pairs: &mut Option<SemanticPairs>,
+    observe: &mut impl FnMut() -> Result<(), E>,
+) -> Result<bool, E> {
     observe()?;
     match nulls {
         Nullability::Fits if left.nullable() && !right.nullable() => return Ok(false),
         Nullability::Exact if left.nullable() != right.nullable() => return Ok(false),
         _ => {}
+    }
+    // Both immutable roots outlive the comparison. A failed child ends
+    // the walk immediately, so a revisited pair has already matched. A
+    // relaxed root never authorizes a nested nullability exception.
+    if matches!(nulls, Nullability::Exact)
+        && matches!(
+            left.kind(),
+            ValueKind::List(_)
+                | ValueKind::FixedSizeList { .. }
+                | ValueKind::Struct(_)
+                | ValueKind::Map { .. }
+                | ValueKind::Union(_)
+        )
+        && let Some(seen) = pairs
+        && !seen.insert((
+            std::ptr::from_ref(left.kind()),
+            std::ptr::from_ref(right.kind()),
+        ))
+    {
+        return Ok(true);
     }
     let children = match nulls {
         Nullability::IgnoreRoot => Nullability::Exact,
@@ -91,7 +140,7 @@ pub(crate) fn compatible_write_projection<E>(
             a == b
         }
         (ValueKind::List(a), ValueKind::List(b)) => {
-            compatible_write_projection(a, b, children, allow_fixed_bytes, observe)?
+            compare_values(a, b, children, allow_fixed_bytes, pairs, observe)?
         }
         (
             ValueKind::FixedSizeList {
@@ -104,7 +153,7 @@ pub(crate) fn compatible_write_projection<E>(
             },
         ) => {
             observe()?;
-            al == bl && compatible_write_projection(a, b, children, allow_fixed_bytes, observe)?
+            al == bl && compare_values(a, b, children, allow_fixed_bytes, pairs, observe)?
         }
         (ValueKind::Struct(a), ValueKind::Struct(b)) => {
             observe()?;
@@ -113,11 +162,12 @@ pub(crate) fn compatible_write_projection<E>(
             }
             for (a, b) in a.iter().zip(b) {
                 if !names_equal(a.name(), b.name(), observe)?
-                    || !compatible_write_projection(
+                    || !compare_values(
                         a.value_type(),
                         b.value_type(),
                         children,
                         allow_fixed_bytes,
+                        pairs,
                         observe,
                     )?
                 {
@@ -127,8 +177,8 @@ pub(crate) fn compatible_write_projection<E>(
             true
         }
         (ValueKind::Map { key: ak, value: av }, ValueKind::Map { key: bk, value: bv }) => {
-            compatible_write_projection(ak, bk, children, allow_fixed_bytes, observe)?
-                && compatible_write_projection(av, bv, children, allow_fixed_bytes, observe)?
+            compare_values(ak, bk, children, allow_fixed_bytes, pairs, observe)?
+                && compare_values(av, bv, children, allow_fixed_bytes, pairs, observe)?
         }
         (ValueKind::Union(a), ValueKind::Union(b)) => {
             observe()?;
@@ -139,11 +189,12 @@ pub(crate) fn compatible_write_projection<E>(
                 observe()?;
                 if a.type_id != b.type_id
                     || !names_equal(a.field.name(), b.field.name(), observe)?
-                    || !compatible_write_projection(
+                    || !compare_values(
                         a.field.value_type(),
                         b.field.value_type(),
                         children,
                         allow_fixed_bytes,
+                        pairs,
                         observe,
                     )?
                 {

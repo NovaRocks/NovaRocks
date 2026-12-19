@@ -1068,7 +1068,6 @@ mod tests {
             activation: novarocks_physical_plan::RuntimeFilterConsumerActivation::BlockingSnapshot,
             target: novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField {
                 equality: RuntimeFilterEqualityWitnessId::new(1),
-                lineage: Box::from([]),
             },
         };
         let ty = novarocks_physical_plan::ValueType::new(DataType::Int32, true);

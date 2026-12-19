@@ -428,7 +428,7 @@ impl FragmentBuilder {
         offset: u64,
         phase: crate::TopNPhase,
     ) -> Result<(), BuildError> {
-        let require_singleton = !matches!(phase, crate::TopNPhase::Partial { .. });
+        let require_singleton = !matches!(phase, crate::TopNPhase::Partial);
         if order_by.is_empty() {
             return Err(BuildError::OrderingWithoutKeys(node));
         }

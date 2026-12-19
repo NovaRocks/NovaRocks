@@ -2390,9 +2390,7 @@ fn relational_window_calls_keep_actual_order_frame_addresses_and_optional_aggreg
     function.kind = FunctionKind::Aggregate;
     call.aggregate_binding = Some(Box::new(p::AggregateBinding {
         function,
-        phase: p::AggregatePhase::Partial {
-            sequence: p::AggregateSequenceId::new(u32::MAX),
-        },
+        phase: p::AggregatePhase::Partial,
         logical_argument_count: 3,
         merge_state: Some(novarocks_physical_plan::AggregateMergeBinding {
             intermediate_type: FunctionValueType::new(DataType::Int64, true),

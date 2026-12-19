@@ -22,9 +22,7 @@ use crate::{compile_fragment, topn::lower_topn};
 use arrow_array::{ArrayRef, Int64Array, StringArray, StructArray};
 use novarocks_local_program::{LocalSortMode, ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::NodeKind;
-use novarocks_physical_plan::{
-    NullOrdering, SortDirection, SortExpr, SortMode, TopNPhase, TopNSequenceId,
-};
+use novarocks_physical_plan::{NullOrdering, SortDirection, SortExpr, SortMode, TopNPhase};
 use novarocks_scalar_types::ValueLogicalType;
 
 fn compile(
@@ -97,9 +95,7 @@ fn package(
 ) -> Arc<FragmentPackage> {
     phased(source, keys, tail, limit, offset, TopNPhase::Single)
 }
-/// The same ordinary TopN package with its frozen phase replaced. A partial or
-/// final phase without its pair is a checked single-fragment package; only
-/// whole-plan validation pairs a sequence.
+/// Each independent fragment carries its own local TopN window.
 fn phased(
     source: &ConstantPool,
     keys: usize,
@@ -439,9 +435,7 @@ fn actual_closed_partial_final_topn_package_lowers_both_phases_and_keeps_origina
             ..
         } = &mut node.kind
         {
-            *phase = TopNPhase::Partial {
-                sequence: TopNSequenceId::new(u32::MAX),
-            };
+            *phase = TopNPhase::Partial;
             *limit = 3;
             *offset = 0;
         }
@@ -469,9 +463,7 @@ fn actual_closed_partial_final_topn_package_lowers_both_phases_and_keeps_origina
             }]),
             2,
             1,
-            TopNPhase::Final {
-                sequence: TopNSequenceId::new(u32::MAX),
-            },
+            TopNPhase::Final,
         )
         .unwrap();
     input.result = None;
@@ -646,17 +638,9 @@ fn lowered_window(
 
 #[test]
 fn partial_and_final_topn_lower_to_the_ordinary_window_with_no_phase_state() {
-    let sequence = TopNSequenceId::new(7);
     // Partial: the frozen `final.limit + final.offset` row budget, offset 0.
     let partial = compile(
-        phased(
-            &integer_pool(),
-            2,
-            false,
-            3,
-            0,
-            TopNPhase::Partial { sequence },
-        ),
+        phased(&integer_pool(), 2, false, 3, 0, TopNPhase::Partial),
         &Control::good(),
     )
     .unwrap();
@@ -669,14 +653,7 @@ fn partial_and_final_topn_lower_to_the_ordinary_window_with_no_phase_state() {
     );
     // Final: the frozen window over its gathered Singleton input.
     let fin = compile(
-        phased(
-            &integer_pool(),
-            2,
-            false,
-            2,
-            1,
-            TopNPhase::Final { sequence },
-        ),
+        phased(&integer_pool(), 2, false, 2, 1, TopNPhase::Final),
         &Control::good(),
     )
     .unwrap();
@@ -685,9 +662,9 @@ fn partial_and_final_topn_lower_to_the_ordinary_window_with_no_phase_state() {
     assert_eq!(keys, [(false, true), (true, false)]);
     // Every phase lowers to exactly the Single owner fields of its window.
     for (limit, offset, phase) in [
-        (3, 0, TopNPhase::Partial { sequence }),
-        (2, 1, TopNPhase::Final { sequence }),
-        (0, 0, TopNPhase::Partial { sequence }),
+        (3, 0, TopNPhase::Partial),
+        (2, 1, TopNPhase::Final),
+        (0, 0, TopNPhase::Partial),
     ] {
         let single = compile(
             package(&integer_pool(), 2, false, limit, offset),
@@ -723,15 +700,8 @@ fn partial_and_final_topn_lower_to_the_ordinary_window_with_no_phase_state() {
 
 #[test]
 fn partial_and_final_topn_keep_one_sort_order_root_per_occurrence() {
-    for phase in [
-        TopNPhase::Partial {
-            sequence: TopNSequenceId::new(1),
-        },
-        TopNPhase::Final {
-            sequence: TopNSequenceId::new(1),
-        },
-    ] {
-        let offset = u64::from(matches!(phase, TopNPhase::Final { .. }));
+    for phase in [TopNPhase::Partial, TopNPhase::Final] {
+        let offset = u64::from(matches!(phase, TopNPhase::Final));
         let program = compile(
             phased(&integer_pool(), 3, false, 2, offset, phase),
             &Control::good(),
@@ -773,13 +743,12 @@ fn topn_owner_refuses_a_partial_offset_and_a_grouped_state_reduction() {
         .zip(local)
         .map(|(source, local)| (source.expr, local.expr))
         .collect::<BTreeMap<_, _>>();
-    let sequence = TopNSequenceId::new(3);
     // A partial offset would drop rows the final window needs.
     let mut node = original.clone();
     let NodeKind::TopN { phase, offset, .. } = &mut node.kind else {
         unreachable!()
     };
-    *phase = TopNPhase::Partial { sequence };
+    *phase = TopNPhase::Partial;
     *offset = 1;
     assert!(matches!(
         lower_topn(&node, ProgramNodeId::new(0), layout, &ids, &Control::good()),
@@ -788,7 +757,7 @@ fn topn_owner_refuses_a_partial_offset_and_a_grouped_state_reduction() {
         ))
     ));
     // GroupedStates has a separate lowering owner; it cannot enter row-count lowering.
-    for phase in [TopNPhase::Partial { sequence }, TopNPhase::Single] {
+    for phase in [TopNPhase::Partial, TopNPhase::Single] {
         let mut node = original.clone();
         let NodeKind::TopN {
             phase: actual,
@@ -818,7 +787,7 @@ fn topn_owner_refuses_a_partial_offset_and_a_grouped_state_reduction() {
 /// `SELECT v0, v1 FROM lake ORDER BY v0 DESC NULLS FIRST LIMIT 2 OFFSET 1`
 /// as the planner splits it: a runtime-split connector scan pruned by a
 /// Partial TopN, gathered, and finished by its Final TopN. The whole plan is
-/// validated, so the sequence pairing is a checked fact, and each fragment
+/// validated and each fragment
 /// compiles on its own.
 mod scan_split {
     use super::super::UnitFixture;
@@ -849,7 +818,6 @@ mod scan_split {
     const PARTIAL: NodeId = NodeId::new(11);
     const RECEIVER: NodeId = NodeId::new(20);
     const FINAL: NodeId = NodeId::new(21);
-    const SEQUENCE: TopNSequenceId = TopNSequenceId::new(4);
 
     struct Good;
     impl PureCompileControl for Good {
@@ -1025,7 +993,7 @@ mod scan_split {
                 descending(key),
                 partial_limit,
                 0,
-                TopNPhase::Partial { sequence: SEQUENCE },
+                TopNPhase::Partial,
             )
             .map_err(|error| error.to_string())?;
         let dop = PipelineDopDomain {
@@ -1082,14 +1050,7 @@ mod scan_split {
             )
             .unwrap();
         consumer
-            .add_top_n(
-                FINAL,
-                RECEIVER,
-                descending(key),
-                2,
-                1,
-                TopNPhase::Final { sequence: SEQUENCE },
-            )
+            .add_top_n(FINAL, RECEIVER, descending(key), 2, 1, TopNPhase::Final)
             .map_err(|error| error.to_string())?;
         let consumer = consumer
             .finish_fixture(
@@ -1250,7 +1211,7 @@ mod scan_split {
 
     #[test]
     fn scan_rooted_partial_topn_and_its_gathered_final_compile_as_the_checked_split() {
-        let mut packages = packages(3).expect("the split sequence validates");
+        let mut packages = packages(3).expect("the local windows validate");
         let producer = compile(packages.remove(&PRODUCER).unwrap(), None)
             .expect("a runtime-split scan feeds its partial TopN");
         assert_eq!(producer.graph().nodes().len(), 2);
@@ -1310,11 +1271,10 @@ fn grouped_topn_refuses_invalid_phase_offset_and_empty_keys_before_construction(
     else {
         panic!("direct key")
     };
-    let sequence = TopNSequenceId::new(3);
     for (phase, offset, empty) in [
         (TopNPhase::Single, 0, false),
-        (TopNPhase::Partial { sequence }, 1, false),
-        (TopNPhase::Partial { sequence }, 0, true),
+        (TopNPhase::Partial, 1, false),
+        (TopNPhase::Partial, 0, true),
     ] {
         let mut node = original.clone();
         let NodeKind::TopN {
@@ -1415,9 +1375,7 @@ fn grouped_topn_rejects_a_key_outside_the_partition_domain() {
         comparator,
         &definition.ty
     ));
-    *phase = TopNPhase::Partial {
-        sequence: TopNSequenceId::new(3),
-    };
+    *phase = TopNPhase::Partial;
     *reduction = novarocks_physical_plan::TopNReduction::GroupedStates {
         group_by: Box::from([(expr, value)]),
         calls: Box::default(),

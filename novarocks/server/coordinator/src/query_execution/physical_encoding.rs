@@ -1457,7 +1457,7 @@ mod tests {
                             call.output == projected.value
                                 && call.binding.function.function_id.as_str()
                                     == "builtin.aggregate/count/v1"
-                                && matches!(call.binding.phase, AggregatePhase::Partial { .. })
+                                && matches!(call.binding.phase, AggregatePhase::Partial)
                         }) {
                             assert!(!sent.nullable(), "COUNT partial state stays required");
                             assert!(matches!(
@@ -1475,12 +1475,7 @@ mod tests {
                                 calls.iter().any(|call| {
                                     call.binding.function.function_id
                                         == partial.binding.function.function_id
-                                        && matches!(
-                                            call.binding.phase,
-                                            AggregatePhase::Final { .. }
-                                        )
-                                        && call.binding.phase.sequence()
-                                            == partial.binding.phase.sequence()
+                                        && matches!(call.binding.phase, AggregatePhase::Final)
                                         && call.arguments.len() == 1
                                         && receiver
                                             .fragment()
