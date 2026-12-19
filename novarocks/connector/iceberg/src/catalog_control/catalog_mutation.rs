@@ -744,14 +744,11 @@ fn prepare_table_creation(
         .build()
         .map_err(|error| invalid(format!("build Iceberg schema: {error}")))?;
     crate::schema_capability::admit_schema(&schema)?;
-    let document = crate::schema_mapping::nominal_declaration::from_columns(&schema, columns)
-        .map_err(|error| invalid(error.message().to_string()))?;
-    if !document.is_empty() {
-        properties.insert(
-            crate::schema_mapping::nominal_declaration::PROPERTY.into(),
-            crate::schema_mapping::nominal_declaration::encode(&document)?,
-        );
-    }
+    crate::schema_mapping::nominal_declaration::add_column_declarations(
+        &mut properties,
+        &schema,
+        columns,
+    )?;
     let schema = Arc::new(schema);
     let spec = crate::table_properties::bind_create_table_partitioning(
         schema.clone(),

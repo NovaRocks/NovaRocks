@@ -82,8 +82,26 @@ pub(crate) fn from_metadata_checked<E: From<ConnectorError>>(
     Ok(active)
 }
 
+/// CREATE and CTAS persist the domains of the target schema, not source IDs.
+pub(crate) fn add_column_declarations(
+    properties: &mut BTreeMap<String, String>,
+    schema: &Schema,
+    columns: &[novarocks_connector_types::ConnectorColumnDefinition],
+) -> Result<(), ConnectorError> {
+    let domains = from_columns(schema, columns).map_err(|error| {
+        ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            error.message().to_string(),
+        )
+    })?;
+    if !domains.is_empty() {
+        properties.insert(PROPERTY.into(), encode(&domains)?);
+    }
+    Ok(())
+}
+
 /// Pair each top-level declaration with the actual assigned field ID.
-pub(crate) fn from_columns(
+fn from_columns(
     schema: &Schema,
     columns: &[novarocks_connector_types::ConnectorColumnDefinition],
 ) -> Result<ScalarIntegerDomains, ConnectorError> {

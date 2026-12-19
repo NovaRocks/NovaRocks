@@ -209,7 +209,13 @@ fn prepare_ctas_definition(
         control,
     )?;
     validate_staged_columns(table, columns)?;
-    bind_typed_staged_table(columns, control, storage, None, None, None, false)
+    let mut table = bind_typed_staged_table(columns, control, storage, None, None, None, false)?;
+    crate::schema_mapping::nominal_declaration::add_column_declarations(
+        &mut table.properties,
+        &table.schema,
+        columns,
+    )?;
+    Ok(table)
 }
 
 fn validate_staged_columns(
