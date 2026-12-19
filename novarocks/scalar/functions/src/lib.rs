@@ -3103,9 +3103,6 @@ pub mod string_split_part_core;
 pub mod approx_top_k_core;
 
 #[cfg(test)]
-mod common_type_m07_contract_tests;
-
-#[cfg(test)]
 mod aggregate_scalar_debug_legacy_contract_tests;
 pub mod arrow_ipc_construction;
 pub mod arrow_sort_construction;

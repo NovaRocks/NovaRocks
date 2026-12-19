@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use arrow::datatypes::{DataType, Field, Fields};
+use arrow_schema::{DataType, Field, Fields};
 use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
 use novarocks_scalar_types::arrow_logical_type::{
     LogicalType, field_with_logical_type, logical_type_of_field,

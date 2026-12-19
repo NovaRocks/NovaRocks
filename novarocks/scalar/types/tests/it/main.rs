@@ -24,4 +24,5 @@ mod temporal;
 mod result_render_type;
 
 mod canonical_fact;
+mod coercion;
 mod trino_coercion;

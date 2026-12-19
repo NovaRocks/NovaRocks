@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Isolate the global allocator that traces view table addresses and deallocation.
+
 use arrow_array::{BinaryViewArray, StringViewArray};
 use arrow_buffer::Buffer;
 use novarocks_value_arrays::{

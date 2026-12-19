@@ -452,3 +452,156 @@ fn value_outside_declared_root_port_is_rejected_before_call_claim_correspondence
     parts.requests.clear();
     invalid_message(reconstruct(parts), "value is outside its root input scope");
 }
+
+fn rand_claim(context: ExpressionEffectContext) -> ExpressionCallClaim {
+    let mut result = claim(context, ArgumentControl::OrderedNull);
+    result.effects.null_behavior = FunctionNullBehavior::Strict;
+    result.effects.value_stability = FunctionVolatility::Volatile;
+    result.effects.instance_state = FunctionInstanceState::ScalarInstance;
+    result.effects.observable_effects.rng_sampling = true;
+    result
+}
+
+#[test]
+fn a_frozen_function_call_cannot_be_attached_to_a_physical_nary_intrinsic() {
+    let mut parts = boolean_connective(ControlShape::Conjunction, boolean(true), boolean(true))
+        .unwrap()
+        .into_parts();
+    let root = parts.root_uses[0];
+    let context = parts.control.uses()[&root].context;
+    parts.claims.insert(root, rand_claim(context));
+    invalid_message(
+        reconstruct(parts),
+        "call claims include a foreign or non-call use",
+    );
+}
+
+fn control_call(
+    b: &mut BoundExprSetBuilder,
+    name: &str,
+    shape: ControlShape,
+    arguments: Vec<(ExprId, ValueType)>,
+    result: ValueType,
+) -> ExprId {
+    let (args, types): (Vec<_>, Vec<_>) = arguments
+        .into_iter()
+        .map(|(id, ty)| (id, FunctionArgumentType::Value(ty)))
+        .unzip();
+    let function = function(name, types, result.clone());
+    let request = original_request(&function);
+    let id = b
+        .add(
+            None,
+            result,
+            ExprKind::FunctionCall {
+                function,
+                args: args.into_boxed_slice(),
+            },
+        )
+        .unwrap();
+    b.request(id, request).unwrap();
+    b.definition_control(
+        id,
+        DefinitionControl {
+            shape,
+            temporal_sources: None,
+        },
+    )
+    .unwrap();
+    id
+}
+
+#[test]
+fn frozen_control_claim_cannot_replace_actual_flow_shape() {
+    use arrow_schema::DataType;
+    use novarocks_constant_types::{ConstantPools, ConstantValue};
+    use std::sync::Arc;
+
+    for (name, shape, argument_control) in [
+        ("if", ControlShape::If, ArgumentControl::If),
+        (
+            "coalesce",
+            ControlShape::Coalesce,
+            ArgumentControl::Coalesce,
+        ),
+    ] {
+        let mut b = BoundExprSetBuilder::new(limits());
+        let mut pools = ConstantPools::empty();
+        let control = Control::good();
+        let rng_type = ValueType::new(DataType::Float64, false);
+        let rng = control_call(
+            &mut b,
+            "rand",
+            ControlShape::OrderedNull,
+            vec![],
+            rng_type.clone(),
+        );
+        let ty = ValueType::new(DataType::Float64, true);
+        let field = Arc::new(ty.try_to_field("fixture").unwrap());
+        let (arguments, result) = if shape == ControlShape::If {
+            let value = ConstantValue::from_f64_bits(
+                field,
+                ty.clone(),
+                9.5f64.to_bits(),
+                policy(),
+                CompilePhase::Validate,
+                &control,
+            )
+            .unwrap();
+            let literal = add_literal(&mut b, &mut pools, value);
+            let condition = boolean_literal(&mut b, &mut pools, false);
+            (
+                vec![
+                    (condition, boolean(false)),
+                    (rng, rng_type),
+                    (literal, ty.clone()),
+                ],
+                ty,
+            )
+        } else {
+            let value = ConstantValue::null(
+                field,
+                ty.clone(),
+                policy(),
+                CompilePhase::Validate,
+                &control,
+            )
+            .unwrap();
+            let literal = add_literal(&mut b, &mut pools, value);
+            (vec![(literal, ty), (rng, rng_type.clone())], rng_type)
+        };
+        let parent = control_call(&mut b, name, shape, arguments, result);
+        b.root(parent, EvaluationDemand::Value, RootScope::Port(0))
+            .unwrap();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        let sealed = b
+            .seal(
+                vec![ExprPort {
+                    values: Box::default(),
+                }],
+                &mut work,
+            )
+            .unwrap();
+        let root = sealed.root_use_ids()[0];
+        let invocation = &sealed.uses()[&root];
+        let child = invocation.arguments[1];
+        let claims = std::collections::BTreeMap::from([
+            (root, claim(invocation.context, argument_control)),
+            (child, rand_claim(sealed.uses()[&child].context)),
+        ]);
+        let mut parts = sealed.finish(claims, &mut work).unwrap().into_parts();
+        work.finish().unwrap();
+        parts
+            .claims
+            .get_mut(&root)
+            .unwrap()
+            .effects
+            .argument_control = ArgumentControl::Eager;
+        let error = reconstruct(parts).unwrap_err();
+        assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
+        assert!(
+            matches!(&error, UnitError::Invalid {message,..} if message=="call claim context/control differs from its invocation"),
+            "{error:?}"
+        );
+    }
+}

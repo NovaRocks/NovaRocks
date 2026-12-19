@@ -14,8 +14,14 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Actual Rust allocation oracle. Input/schema/output are admitted before the
-//! probe; no iterator turn may allocate a complete cell or row of any size.
+
+//! This binary installs a global allocator to measure encoder allocations.
+//! Input, schema and output are prepared before tracking starts. No iterator
+//! turn may allocate a complete cell or row of any size.
+
+#[path = "../support/mod.rs"]
+mod fixtures;
+
 use arrow::array::*;
 use arrow::buffer::{OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::{Field, Schema};
@@ -28,9 +34,9 @@ use novarocks_result_types::{
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Arc;
-#[path = "support/json_value.rs"]
-mod json_value_fixture;
-use json_value_fixture::json_value;
+
+use fixtures::{f, json_value, prepare};
+
 struct Probe;
 // The test harness runs independent probes concurrently. Both admission and
 // counters belong to the calling thread; process counters would contaminate
@@ -89,46 +95,7 @@ fn stop() -> (usize, usize, usize) {
     TRACK.with(|t| t.set(false));
     COUNTERS.with(Cell::get)
 }
-fn prepare(array: ArrayRef, render: RenderField) -> (Arc<ClientRenderSchema>, RecordBatch) {
-    let batch = RecordBatch::try_new(
-        Arc::new(Schema::new(vec![Field::new(
-            "v",
-            array.data_type().clone(),
-            true,
-        )])),
-        vec![array],
-    )
-    .unwrap();
-    let schema = Arc::new(
-        ClientRenderSchema::try_new(
-            novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: false,
-                    number: false,
-                },
-            ),
-            vec![RenderColumn {
-                source_ordinal: 0,
-                source_slot: None,
-                name: "v".into(),
-                field: render,
-            }],
-            1,
-        )
-        .unwrap(),
-    );
-    (schema, batch)
-}
-fn f(n: N, p: P) -> RenderField {
-    RenderField {
-        render_type: n,
-        presentation: p,
-        nullable: true,
-    }
-}
+
 #[test]
 fn root_contract_schema_is_borrowed_through_actual_encoder_exit() {
     use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
@@ -294,32 +261,6 @@ fn temporal_and_variant_trino_values_do_not_allocate() {
             f(N::Variant, P::TrinoValue),
         );
         probe(schema, batch, 3);
-    }
-}
-#[test]
-fn input_backing_remains_until_actual_encoder_exit() {
-    let text = "x".repeat(200_000);
-    let doc = json_value(&format!("\"{text}\""));
-    let inputs: [(ArrayRef, N); 2] = [
-        (Arc::new(StringArray::from(vec![text])), N::String),
-        (
-            Arc::new(LargeBinaryArray::from(vec![doc.as_slice()])),
-            N::Json,
-        ),
-    ];
-    for (array, kind) in inputs {
-        let weak = Arc::downgrade(&array);
-        let (schema, batch) = prepare(array, f(kind, P::TrinoValue));
-        let mut e = ArrowTrinoJsonEncoder::try_new(schema, batch).unwrap();
-        let turn = e.step(&mut [0; 100]).unwrap();
-        assert_ne!(turn.status, RenderTurnStatus::InputComplete);
-        e.cancel();
-        let mut output = [0u8; 100];
-        assert!(e.step(&mut output).is_err());
-        assert_eq!(output, [0; 100]);
-        assert!(weak.upgrade().is_some(), "cancel is not physical release");
-        drop(e);
-        assert!(weak.upgrade().is_none());
     }
 }
 

@@ -19,7 +19,6 @@
 // catalogue or the Execution controller's guarded evaluation is complete.
 
 use novarocks_expression::evaluator_view::{UnitStateTemplate, state_template};
-use novarocks_expression_types::UnitError;
 use novarocks_functions::{PureEngineFunctionCatalog, PureKernelAbi, PurePreparationSource};
 use novarocks_local_compiler::testkit::control::*;
 use novarocks_local_program::ProgramNodeKind;
@@ -124,14 +123,4 @@ fn coalesce_compilation_retains_after_null_domain_and_volatile_child_summary() {
         ControlShape::Coalesce,
         ArgumentControl::Coalesce,
     );
-}
-#[test]
-fn frozen_control_claim_cannot_replace_actual_flow_shape() {
-    let functions = catalogue();
-    for name in ["if", "coalesce"] {
-        assert!(matches!(
-            package(&functions, name, Claims::WrongControl),
-            Err(UnitError::Invalid {message,..}) if message=="call claim context/control differs from its invocation"
-        ));
-    }
 }

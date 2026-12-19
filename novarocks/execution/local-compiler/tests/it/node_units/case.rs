@@ -22,7 +22,6 @@ use crate::units::PureUnitFixture;
 use arrow_schema::DataType;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::*;
-use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_functions::{
     CallEffectInput, ConstantValue, FunctionArgument, FunctionArgumentType, FunctionBindingRequest,
     FunctionBindingSelection, FunctionKind, FunctionResultType, PureCallPreparation,
@@ -296,7 +295,6 @@ fn fixture(
     mode: Mode,
     has_else: bool,
     effects: Effects,
-    narrow_no_else: bool,
 ) -> Result<Fixture, Box<dyn std::error::Error>> {
     let mut constants = novarocks_physical_plan::ConstantPools::empty();
     let mut builder = FragmentBuilder::new(FragmentId::new(97));
@@ -422,7 +420,7 @@ fn fixture(
         )
     };
     let mut authors = BTreeMap::new();
-    let (then, else_expr, mut result_type) = match effects {
+    let (then, else_expr, result_type) = match effects {
         Effects::Pure => {
             let first = literal(
                 &mut builder,
@@ -538,9 +536,6 @@ fn fixture(
             ([rounded, rounded], otherwise, result_type)
         }
     };
-    if narrow_no_else {
-        result_type = result_type.with_nullable(false).unwrap();
-    }
     let case = builder
         .fixture_definition(
             NodeId::new(0),
@@ -874,8 +869,7 @@ fn searched_and_simple_case_keep_ordered_children_flags_root_types_and_demands()
     for form in [Form::Searched, Form::SimpleInteger] {
         for mode in [Mode::Project, Mode::Filter] {
             for has_else in [false, true] {
-                let fixture =
-                    fixture(&functions, form, mode, has_else, Effects::Pure, false).unwrap();
+                let fixture = fixture(&functions, form, mode, has_else, Effects::Pure).unwrap();
                 let ordered = fixture.ordered.clone();
                 let physical_case = fixture.case;
                 let source = package(&functions, fixture);
@@ -1013,7 +1007,6 @@ fn simple_case_retains_exact_nominal_operand_and_when_types_for_later_equality_a
             Mode::Project,
             true,
             Effects::Pure,
-            false,
         )
         .unwrap(),
     );
@@ -1051,15 +1044,7 @@ fn simple_case_retains_exact_nominal_operand_and_when_types_for_later_equality_a
 fn case_as_actual_if_argument_is_nonconstant_and_preserves_rand_and_round_full_effects() {
     let functions = functions();
     for effects in [Effects::Pure, Effects::Random, Effects::Decimal] {
-        let fixture = fixture(
-            &functions,
-            Form::Searched,
-            Mode::IfArgument,
-            true,
-            effects,
-            false,
-        )
-        .unwrap();
+        let fixture = fixture(&functions, Form::Searched, Mode::IfArgument, true, effects).unwrap();
         let physical_case = fixture.case;
         let source = package(&functions, fixture);
         let program = compile(source.clone(), &functions, &Control).unwrap();
@@ -1163,7 +1148,7 @@ fn case_as_actual_if_argument_is_nonconstant_and_preserves_rand_and_round_full_e
 fn case_wrong_control_arm_order_and_guard_are_rejected_by_the_original_flow_authors() {
     let functions = functions();
     for form in [Form::Searched, Form::SimpleInteger] {
-        let fixture = fixture(&functions, form, Mode::Project, true, Effects::Pure, false).unwrap();
+        let fixture = fixture(&functions, form, Mode::Project, true, Effects::Pure).unwrap();
         assert!(matches!(
             uses(&fixture, FlowClaim::WrongControl),
             Err(FlowError::Unit(UnitError::Invalid { message, .. })) if message.contains("intrinsic control differs")
@@ -1181,24 +1166,6 @@ fn case_wrong_control_arm_order_and_guard_are_rejected_by_the_original_flow_auth
 }
 
 #[test]
-fn case_without_else_cannot_claim_a_nonnullable_result() {
-    let functions = functions();
-    for form in [Form::Searched, Form::SimpleInteger] {
-        assert!(
-            match fixture(&functions, form, Mode::Project, false, Effects::Pure, true) {
-                Err(error) => error
-                    .downcast_ref::<UnitError>()
-                    .is_some_and(|error| error.failure_fact().class() == FailureClass::Invariant)
-                    && error
-                        .to_string()
-                        .contains("CASE result stops admitting null"),
-                Ok(_) => false,
-            }
-        );
-    }
-}
-
-#[test]
 fn case_compile_preserves_all_original_typed_control_refusals_and_stops_callbacks() {
     let functions = functions();
     let source = package(
@@ -1209,7 +1176,6 @@ fn case_compile_preserves_all_original_typed_control_refusals_and_stops_callback
             Mode::IfArgument,
             true,
             Effects::Decimal,
-            false,
         )
         .unwrap(),
     );

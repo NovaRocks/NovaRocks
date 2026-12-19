@@ -27,9 +27,9 @@ use novarocks_result_types::{
 };
 use novarocks_scalar_types::{CharacterKind, CharacterType};
 use std::sync::Arc;
-#[path = "support/json_value.rs"]
-mod json_value_fixture;
-use json_value_fixture::json_value;
+
+use crate::fixtures::json_value;
+
 fn field(n: N, p: P, nullable: bool) -> RenderField {
     RenderField {
         render_type: n,
