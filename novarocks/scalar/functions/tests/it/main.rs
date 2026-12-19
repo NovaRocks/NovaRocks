@@ -18,6 +18,8 @@
 mod byte_writer;
 mod cast;
 mod comparison;
+mod fixtures;
+mod float_arithmetic;
 mod inlist;
 mod kernel_control;
 mod registration;

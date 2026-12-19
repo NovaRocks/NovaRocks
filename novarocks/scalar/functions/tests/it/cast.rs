@@ -15,19 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-mod largeint_text;
-
+mod binary_text;
+mod calendar_time;
 mod date_float;
-
-mod float_date;
-
 mod decimal_float;
-
 mod decimal_float32;
-
+mod decimal_text;
+mod fixtures;
+mod float64;
+mod float_date;
 mod float_decimal128;
-
+mod largeint_text;
 mod variant;
+
 use arrow_array::ArrayRef;
 use arrow_schema::DataType;
 use novarocks_functions::{

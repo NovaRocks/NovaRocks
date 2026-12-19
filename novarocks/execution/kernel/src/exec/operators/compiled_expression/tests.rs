@@ -19,4 +19,5 @@ mod array_invocation;
 mod dictionary_publication;
 mod input_adapter;
 mod mixed_unit_filter;
+mod project;
 mod required_rows;

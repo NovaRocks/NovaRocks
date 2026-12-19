@@ -112,10 +112,44 @@ impl ScalarCallHost for RuntimeScalarMemoryScope<'_> {
 #[cfg(test)]
 mod tests;
 
-/// Original owner seams for isolated Server allocator integration tests.
+/// Development access to the original execution hosts and query bindings.
 #[cfg(novarocks_dev_controls)]
 pub mod test_support {
+    use super::QueryMemoryBinding;
     pub use crate::exec::operators::compiled_expression::runtime_scalar_memory_test_support::{
-        RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest,
+        RuntimeScalarControlForTest, RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest,
+        task_state as task_state_for_test,
     };
+    use crate::runtime::{
+        ExecutionRuntime,
+        execution_runtime::{component_worker_with_memory, test_memory_manager},
+        function_set::SealedExecutionFunctionSet,
+        node_memory::PoolNotificationPump,
+        query_memory::test_query_memory_binding,
+        runtime_state::RuntimeState,
+    };
+    use novarocks_execution_types::QueryExecutionId;
+    use std::sync::Arc;
+
+    pub fn query_memory_for_test(execution: QueryExecutionId) -> QueryMemoryBinding {
+        test_query_memory_binding(execution, test_memory_manager())
+    }
+
+    pub fn runtime_state_for_test(memory: QueryMemoryBinding) -> RuntimeState {
+        RuntimeState::default().with_query_memory(Some(memory))
+    }
+
+    /// Keep the notification pump alive for the same worker pool as the Task.
+    pub fn worker_memory_for_test(
+        functions: Arc<SealedExecutionFunctionSet>,
+        execution: QueryExecutionId,
+    ) -> (
+        Arc<ExecutionRuntime>,
+        QueryMemoryBinding,
+        PoolNotificationPump,
+    ) {
+        let (runtime, memory, pump) =
+            component_worker_with_memory(functions, test_memory_manager());
+        (runtime, test_query_memory_binding(execution, memory), pump)
+    }
 }

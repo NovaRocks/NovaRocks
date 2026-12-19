@@ -37,7 +37,7 @@ use crate::{
 use novarocks_value_arrays::decode::ValueConversionContext;
 use std::sync::Arc;
 
-pub(crate) struct TestDriver<'a, O: Operator + ?Sized> {
+pub struct TestDriver<'a, O: Operator + ?Sized> {
     operator: &'a mut O,
     control: Arc<RuntimeErrorState>,
     turn: DriverTurn,
@@ -45,7 +45,7 @@ pub(crate) struct TestDriver<'a, O: Operator + ?Sized> {
     failure: Option<ExecutionFailure>,
 }
 impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
-    pub(crate) fn new(operator: &'a mut O, state: &RuntimeState) -> Self {
+    pub fn new(operator: &'a mut O, state: &RuntimeState) -> Self {
         Self::with_control(operator, state.error_state())
     }
     pub(crate) fn with_control(operator: &'a mut O, control: Arc<RuntimeErrorState>) -> Self {
@@ -75,12 +75,15 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         self.operator.on_driver_failure();
         failure
     }
+    #[cfg(test)]
     pub(crate) fn operator(&self) -> &O {
         self.operator
     }
+    #[cfg(test)]
     pub(crate) fn operator_mut(&mut self) -> &mut O {
         self.operator
     }
+    #[cfg(test)]
     pub(crate) fn next(&self) -> &NextStep {
         &self.next
     }
@@ -113,7 +116,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         self.next = result.next.clone();
         Ok(result)
     }
-    pub(crate) fn signal_eos(&mut self) -> ExecutionResult<()> {
+    pub fn signal_eos(&mut self) -> ExecutionResult<()> {
         if let Some(original) = &self.failure {
             return Err(original.clone());
         }
@@ -132,7 +135,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
     /// Return the actual call which produces a payload or reaches a data/wait
     /// boundary. Each runnable continuation takes one work page as needed.
     /// Fixtures that check a page drive it directly and observe each call.
-    pub(crate) fn advance_to_boundary(&mut self) -> ExecutionResult<StepResult> {
+    pub fn advance_to_boundary(&mut self) -> ExecutionResult<StepResult> {
         for _ in 0..100_000 {
             let step = self.drive()?;
             if step.output.is_some() || !matches!(step.next, NextStep::Runnable) {
@@ -145,7 +148,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         if let Some(original) = &self.failure {
             return Err(original.clone());
         }
-        let mut input = RawInput::for_test(chunk);
+        let mut input = RawInput::new(chunk, None);
         let mut accepted = None;
         for _ in 0..100_000 {
             match self.try_push(input) {
@@ -181,6 +184,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
     }
     /// Admit once and expose all future work through drive. Cursor and memory
     /// fixtures use this when the first continuation must remain unexecuted.
+    #[cfg(test)]
     pub(crate) fn accept_without_output(&mut self, chunk: Chunk) -> ExecutionResult<()> {
         let step = self.accept_admissible(chunk)?;
         assert!(
@@ -191,7 +195,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
     }
     /// Complete an admissible blocking-operator input without publishing a
     /// prefix. An accepted input stays with its continuation until it completes.
-    pub(crate) fn input_without_output(&mut self, chunk: Chunk) -> ExecutionResult<()> {
+    pub fn input_without_output(&mut self, chunk: Chunk) -> ExecutionResult<()> {
         let mut step = self.accept_admissible(chunk)?;
 
         loop {
@@ -212,7 +216,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
     }
     /// Collect the published values of one finite synchronous input. Sources,
     /// async admission and root-covered inputs use their explicit calls.
-    pub(crate) fn input_and_collect(&mut self, chunk: Chunk) -> ExecutionResult<Vec<Chunk>> {
+    pub fn input_and_collect(&mut self, chunk: Chunk) -> ExecutionResult<Vec<Chunk>> {
         let mut step = self.accept_admissible(chunk)?;
         let mut output = Vec::new();
         loop {
@@ -228,6 +232,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
     }
     /// The caller already signaled EOS, or owns a finite source with no input.
     /// Collected chunks are published caller values, not operator-side buffering.
+    #[cfg(test)]
     pub(crate) fn collect_until_finished(&mut self) -> ExecutionResult<Vec<Chunk>> {
         let mut output = Vec::new();
         loop {

@@ -216,7 +216,7 @@ impl QueryMemoryBinding {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn test_query_memory_binding(
     execution: QueryExecutionId,
     manager: Arc<LocalMemoryManager>,
