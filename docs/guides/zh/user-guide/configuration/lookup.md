@@ -96,7 +96,9 @@ done
 
 <!-- doc:config node.properties -->
 
-在每个 FE 和 BE 的 `node.properties` 中分别指定稳定的安装标识，例如 `node.id=demo-be1`。同一集群的实例要能区分，重启时继续使用原安装标识。不要把进程 ID 当作安装标识，也不要复制其他实例的整份目录。在上面的预检中核对来源，再在 [workers 列表](../administration/cluster.md)中核对工作节点的身份。放到 `config.properties` 会导致预检失败。
+在每个 FE 和 BE 的 `node.properties` 中分别指定稳定的安装标识，例如 `node.id=demo-be1`。同一集群的实例要能区分，重启时继续使用原安装标识。不要把进程 ID 当作安装标识，也不要复制其他实例的整份目录。在上面的预检中核对来源，再在 [workers 列表](../administration/cluster.md)中核对工作节点的身份。节点 ID 是非空文本。缺省时请核对预检报告中的最终身份，部署时显式设置有利于重启后识别同一节点。
+
+原始矩阵将 `config.properties` 中的同名项标为不支持，实际公共配置会合并来源。实测仅在 `config.properties` 设置也能通过，两个文件都设置时采用 `node.properties` 中的值。放到 `novarocks.properties` 会因未声明的角色属性被拒绝。用预检报告的 `file`、`origin` 和有效值确认实际读取的定义，修改后重启并检查节点列表。
 
 ### `enable_dynamic_filtering`
 
@@ -107,3 +109,19 @@ done
 ### `task.concurrency` 和 `task_concurrency`
 
 前者写进 `config.properties` 会被拒绝。后者是兼容的 Session 属性，允许的值仍需通过校验。新连接中设置为 4 后可在 SHOW SESSION 看到该值，执行并行度保持原设置。设置为 3 会被拒绝。需要研究并行度时，先查[执行计划与资源条件](../performance/profile.md)，避免把接受设置当作调优成功。
+
+### 用错误位置和错误单位检验预检
+
+复制一份练习目录，每次只改一项，运行上方预检后恢复。以下各项都应被拒绝。开始前先在未修改的目录执行一次，确认环境变量和其他文件本来可用。
+
+| 修改 | 预期要查的原因 |
+|---|---|
+| 在 novarocks.properties 增加 `node.id=bad` | 不是此文件声明的角色属性 |
+| 在 BE 的 config.properties 增加 `query.max-concurrent-queries=1` | 选择了不可用的角色 |
+| 在 BE 的 config.properties 增加 `sink.max-buffer-size=1ms` | 要求数据量 |
+| 将 FE 的 `query.max-queued-queries` 设为 0 | 至少需要一个等待名额 |
+| 去掉所有来源的 `node.environment` | 缺少必填环境名 |
+| 在 Iceberg 公共文件设置 `fs.hadoop.enabled=true` | 只允许关闭 |
+| 在 FE 设置 `query.max-memory-per-node=25%` | 协调节点无法提供 worker 池的保护，移到 BE 后重新核验 |
+
+配置预检覆盖文件与值的检查。运行时才会检查的情况还包括端口实际绑定、线程与栈资源、服务能否访问、BE 能否放置和具体的表读写。对照[角色目录](roles.md)验证一次完整启动和查询。

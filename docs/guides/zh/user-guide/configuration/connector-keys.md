@@ -1,0 +1,320 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# Catalog、Iceberg 与扩展选项
+
+[按完整键名查找](keys.md) · [配置预检](roles.md) · [配置总览](README.md)
+
+公共文件放在 `catalog/lake.properties`，同名扩展为 `novarocks/catalog-extensions/lake.properties`，两者随角色启动读取。下列默认值来自当前目录声明，服务端还可能按协议提供目录配置。变更后在各角色预检、重启并核对成员资格。文件系统见[协议和身份](../storage/properties.md)。
+
+## 选择目录和元数据服务
+
+优先阅读 [Iceberg 连接示例](../connectors/iceberg/catalog.md)。两种目录模式不能混写。表中角色表示使用设置的一方，部署时仍需按角色准备同名的完整目录定义。先在 FE 列出目录、Schema 和表，再检查 BE 清单与实际列查询。
+
+### `connector.name`
+
+<!-- doc:config catalog/*.properties -->
+
+公共 Catalog 在此选择 Iceberg。保留的 Paimon 配置使用下方专属文件，不能仅替换这一行。
+
+`catalog/*.properties` · FE、BE · 连接器名字，字面量 · 选用此模式时必填。示例为 `connector.name=iceberg`。
+
+### `iceberg.catalog.type`
+
+<!-- doc:config catalog/*.properties -->
+
+前者用于 REST 目录读写，后者提供 HMS 只读访问。切换类型之前先核对原有元数据、文件位置和对应认证。
+
+`catalog/*.properties` · FE、BE · REST 或 HIVE_METASTORE · 选用此模式时必填。示例为 `iceberg.catalog.type=REST`。
+
+### `iceberg.rest-catalog.uri`
+
+<!-- doc:config catalog/*.properties -->
+
+REST 服务入口。FE 用于目录请求，使用下发凭据的角色还要校验实际接收端。连接错误先核对主机、协议和网络范围。
+
+`catalog/*.properties` · FE、BE · 非空 HTTP(S) 地址 · 选用此模式时必填。示例为 `iceberg.rest-catalog.uri=https://catalog.example`。
+
+### `iceberg.rest-catalog.warehouse`
+
+<!-- doc:config catalog/*.properties -->
+
+REST 初始仓库标识，具体含义由目录服务确定。能访问服务但找不到库时核对这个选择。
+
+`catalog/*.properties` · FE · 文本 · 没有默认值。示例为 `iceberg.rest-catalog.warehouse=warehouse_a`。
+
+### `iceberg.rest-catalog.prefix`
+
+<!-- doc:config catalog/*.properties -->
+
+REST 初始路径前缀，核对服务端期望的表路由，避免将桶路径误写在此处。
+
+`catalog/*.properties` · FE · 文本 · 没有默认值。示例为 `iceberg.rest-catalog.prefix=tenant_a`。
+
+### `iceberg.rest-catalog.session`
+
+<!-- doc:config catalog/*.properties -->
+
+REST 会话模式。目录访问身份取各进程的部署，不能在此启用按终端用户切换身份。
+
+`catalog/*.properties` · FE、BE · 仅 NONE · 默认值为 `NONE`。示例为 `iceberg.rest-catalog.session=NONE`。
+
+### `iceberg.security`
+
+<!-- doc:config catalog/*.properties -->
+
+Iceberg 目录安全模式。使用此值不产生独立的 SQL 授权或对象存储凭据。
+
+`catalog/*.properties` · FE、BE · 仅 ALLOW_ALL · 默认值为 `ALLOW_ALL`。示例为 `iceberg.security=ALLOW_ALL`。
+
+### `hive.metastore.authentication.type`
+
+<!-- doc:config catalog/*.properties -->
+
+HMS 认证模式，不能在此配置 Kerberos。通过只读表查询验证服务身份。
+
+`catalog/*.properties` · FE · 仅 NONE · 默认值为 `NONE`。示例为 `hive.metastore.authentication.type=NONE`。
+
+### `hive.metastore.uri`
+
+<!-- doc:config catalog/*.properties -->
+
+HMS 的服务端点，不能换成文件地址或多个端点。能列举名称后再查 Iceberg 表定义。
+
+`catalog/*.properties` · FE · 一个 Thrift URI · 选用此模式时必填。示例为 `hive.metastore.uri=thrift://metastore.example:9083`。
+
+### `hms.warehouse`
+
+<!-- doc:config novarocks/catalog-extensions/*.properties -->
+
+HMS 同名扩展中的仓库，配合 metastore URI 使用。不要在 REST 模式设置，文件访问仍需单独验证。
+
+`novarocks/catalog-extensions/*.properties` · FE · 仓库位置，非空 · 选用此模式时必填。示例为 `hms.warehouse=s3://example-bucket/warehouse`。
+
+## REST 认证、路由与发布
+
+只在 REST 模式使用。按实际部署选择凭据或令牌。示例变量由进程本地解析，不要在日志或错误报告中输出值。分别验初始请求、表加载与各角色取得文件权限的过程。
+
+### `iceberg.rest-catalog.security`
+
+<!-- doc:config catalog/*.properties -->
+
+REST 客户端选择认证方案，未启用 OAuth2 时不要附加 oauth2 专属键。
+
+`catalog/*.properties` · FE、BE · NONE 或 OAUTH2 · 默认值为 `NONE`。示例为 `iceberg.rest-catalog.security=OAUTH2`。
+
+### `iceberg.rest-catalog.oauth2.credential`
+
+<!-- doc:config catalog/*.properties -->
+
+OAuth2 客户端凭据，用于向令牌服务取令牌。检查变量是否存在与服务端要求的凭据格式。
+
+`catalog/*.properties` · FE、BE · 凭据文本 · 没有默认值。示例为 `iceberg.rest-catalog.oauth2.credential=${ENV:LAKE_REST_CREDENTIAL}`。
+
+### `iceberg.rest-catalog.oauth2.token`
+
+<!-- doc:config catalog/*.properties -->
+
+OAuth2 已发放令牌。直接使用固定令牌时按[认证示例](../connectors/iceberg/catalog.md)配置刷新和交换策略，过期时复核本角色的来源。
+
+`catalog/*.properties` · FE、BE · 令牌文本 · 没有默认值。示例为 `iceberg.rest-catalog.oauth2.token=${ENV:LAKE_REST_TOKEN}`。
+
+### `iceberg.rest-catalog.oauth2.server-uri`
+
+<!-- doc:config catalog/*.properties -->
+
+OAuth2 的服务端点。单独设置时确认目录和令牌服务的信任边界，不能将访问令牌放入地址。
+
+`catalog/*.properties` · FE、BE · 令牌服务地址 · 没有默认值。示例为 `iceberg.rest-catalog.oauth2.server-uri=https://auth.example/token`。
+
+### `iceberg.rest-catalog.oauth2.scope`
+
+<!-- doc:config catalog/*.properties -->
+
+OAuth2 请求的 scope，按服务端允许的范围填写。认证成功但访问受限时核对令牌授予范围。
+
+`catalog/*.properties` · FE、BE · 授权范围文本 · 没有默认值。示例为 `iceberg.rest-catalog.oauth2.scope=catalog`。
+
+### `iceberg.rest-catalog.oauth2.token-refresh-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+是否刷新 OAuth2 令牌。关闭后长任务要另外核实凭据有效期和服务端行为。
+
+`catalog/*.properties` · FE、BE · 布尔 · 默认值为 `true`。示例为 `iceberg.rest-catalog.oauth2.token-refresh-enabled=false`。
+
+### `iceberg.rest-catalog.oauth2.token-exchange-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+是否允许 OAuth2 令牌交换。服务不提供相应流程时核对此项和令牌来源。
+
+`catalog/*.properties` · FE、BE · 布尔 · 默认值为 `true`。示例为 `iceberg.rest-catalog.oauth2.token-exchange-enabled=false`。
+
+### `iceberg.rest-catalog.http-headers`
+
+<!-- doc:config catalog/*.properties -->
+
+在 FE 的初始 REST 请求附加头，名称和值以冒号分隔。不要覆盖协议头或通过这里绕开认证。
+
+`catalog/*.properties` · FE · 逗号分隔的名称和值对 · 没有默认值。示例为 `iceberg.rest-catalog.http-headers=X-Region:demo`。
+
+### `iceberg.rest-catalog.vended-credentials-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+请求 REST 下发短期存储凭据。与显式静态 S3 和 ECS 角色设置冲突。应检查实际访问对象的 BE 获得并能续用凭据。
+
+`catalog/*.properties` · FE、BE · 布尔 · 默认值为 `false`。示例为 `iceberg.rest-catalog.vended-credentials-enabled=true`。
+
+### `iceberg.rest.allowed-credential-origins`
+
+<!-- doc:config novarocks/catalog-extensions/*.properties -->
+
+扩展可接收该角色 REST 凭据的精确来源。只写已授权的协议、主机和端口，不能用通配或任意路径。
+
+`novarocks/catalog-extensions/*.properties` · FE、BE · 逗号分隔的字面 origin · 缺省时不增加接收端。示例为 `iceberg.rest.allowed-credential-origins=https://credentials.example`。
+
+### `iceberg.rest.server-routing-headers`
+
+<!-- doc:config novarocks/catalog-extensions/*.properties -->
+
+允许转交的服务端路由头名称。只列可公开的路由信息，敏感认证信息按角色配置。遇到路由拒绝先核对头的来源。
+
+`novarocks/catalog-extensions/*.properties` · FE · 逗号分隔的头名 · 缺省时不增加转交项。示例为 `iceberg.rest.server-routing-headers=x-region`。
+
+### `novarocks.publication.evidence-timeout-ms`
+
+<!-- doc:config novarocks/catalog-extensions/*.properties -->
+
+REST 发布结果核实的时间预算。到期后仍不确定时按[提交证据](../connectors/iceberg/lake-publication.md)查明原操作，不能直接重提。
+
+`novarocks/catalog-extensions/*.properties` · FE · 1 至 2147483647 毫秒 · 默认值为 `300000`。示例为 `novarocks.publication.evidence-timeout-ms=300000`。
+
+## Iceberg 功能与存储布局
+
+在实际目录名下用 [SHOW SESSION](../sql-statements/show-session.md) 检查可覆盖的初始值。其余值用预检和实际语句核对。参数变更不会重新组织既有表文件。
+
+### `iceberg.rest-catalog.view-endpoints-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+REST 视图端点，需服务实现对应操作。用普通视图的创建、读回和删除单独核实。
+
+`catalog/*.properties` · FE、BE · 布尔 · 默认值为 `true`。示例为 `iceberg.rest-catalog.view-endpoints-enabled=true`。
+
+### `iceberg.rest.view-storage-table.enabled`
+
+<!-- doc:config novarocks/catalog-extensions/*.properties -->
+
+在同名扩展中启用 REST 物化视图存储表能力。先核对服务条件，再按[创建与刷新](../connectors/iceberg/materialized-views.md)验证。
+
+`novarocks/catalog-extensions/*.properties` · FE、BE · 布尔 · 默认值为 `false`。示例为 `iceberg.rest.view-storage-table.enabled=true`。
+
+### `iceberg.add-files-procedure.enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+允许调用 add_files。仅可写 REST 表在满足版本和布局限制后才能登记。先读[表过程](../connectors/iceberg/procedures.md#add_files)。
+
+`catalog/*.properties` · FE · 布尔 · 默认值为 `false`。示例为 `iceberg.add-files-procedure.enabled=true`。
+
+### `iceberg.incremental-refresh-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+增量刷新选择的目录基准。用会话属性 incremental_refresh_enabled 对照。允许后仍要检查源快照、定义和实际刷新方式。
+
+`catalog/*.properties` · FE · 布尔 · 默认值为 `true`。示例为 `iceberg.incremental-refresh-enabled=false`。
+
+### `iceberg.max-partitions-per-writer`
+
+<!-- doc:config catalog/*.properties -->
+
+限制单个 Iceberg 写入器可处理的分区数。超过时核对分区基数和写入布局，不能据此推算全表最大分区数。
+
+`catalog/*.properties` · FE · 正整数，分区数 · 默认值为 `100`。示例为 `iceberg.max-partitions-per-writer=100`。
+
+### `iceberg.target-max-file-size`
+
+<!-- doc:config catalog/*.properties -->
+
+写出数据文件的目标大小。按实际文件清单核对分区、编码和尾文件，目标值不保证每个文件相等。
+
+`catalog/*.properties` · FE · 正数据量 · 默认值为 `1GB`。示例为 `iceberg.target-max-file-size=1GB`。
+
+### `iceberg.expire-snapshots.min-retention`
+
+<!-- doc:config catalog/*.properties -->
+
+expire_snapshots 的最小保留期。提高后调用也要显式给出不低于下限的 retention_threshold。需要清理时先检查各引用。
+
+`catalog/*.properties` · FE · 非负时长 · 默认值为 `7d`。示例为 `iceberg.expire-snapshots.min-retention=14d`。
+
+### `iceberg.remove-orphan-files.min-retention`
+
+<!-- doc:config catalog/*.properties -->
+
+remove_orphan_files 的最小保留期。与快照过期分别约束，检查未结束写入和其他引擎使用的路径。
+
+`catalog/*.properties` · FE · 非负时长 · 默认值为 `7d`。示例为 `iceberg.remove-orphan-files.min-retention=14d`。
+
+### `parquet.max-read-block-row-count`
+
+<!-- doc:config catalog/*.properties -->
+
+Parquet 读取块的行数设置。配合块大小核对宽行、峰值内存与读请求。
+
+`catalog/*.properties` · FE · 正整数，行 · 默认值为 `8192`。示例为 `parquet.max-read-block-row-count=8192`。
+
+### `parquet.max-read-block-size`
+
+<!-- doc:config catalog/*.properties -->
+
+Parquet 读取块大小设置。与分区、文件和网络请求大小分别观察。
+
+`catalog/*.properties` · FE · 正数据量 · 默认值为 `16MB`。示例为 `parquet.max-read-block-size=16MB`。
+
+### `parquet.use-column-index`
+
+<!-- doc:config catalog/*.properties -->
+
+控制 Parquet 列索引的使用。需文件带相应索引和可用过滤条件。用同快照的扫描读数验证。
+
+`catalog/*.properties` · BE · 布尔 · 默认值为 `true`。示例为 `parquet.use-column-index=true`。
+
+## Paimon 保留的目录配置
+
+只用于[保留注册和展示](../connectors/paimon.md)。目录和数据读取仍会拒绝。
+
+### `paimon.catalog.type`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+放在 NovaRocks 专用的目录文件。当前不要在此混入 Iceberg 或通用文件系统键。
+
+`novarocks/catalog/*.properties` · FE、BE · 目录类型 filesystem · 选用此模式时必填。示例为 `paimon.catalog.type=filesystem`。
+
+### `warehouse`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+同一 Paimon 目录中的仓库。预检仅能确认配置被识别，不能用它证明表可读。
+
+`novarocks/catalog/*.properties` · FE、BE · 仓库位置文本 · 选用此模式时必填。示例为 `warehouse=s3://example-bucket/paimon`。
