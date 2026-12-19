@@ -118,20 +118,16 @@ pub fn rpc_root_send_metadata_bytes() -> usize {
         .expect("fixed root reply layout fits usize")
 }
 
-pub fn root_send_metadata_layout_bytes() -> usize {
-    rpc_root_send_metadata_bytes()
-        .checked_add(crate::root_result_unary::rpc_root_unary_metadata_bytes())
-        .expect("original Root read and unary metadata fit usize")
-}
-
 /// A composition handle over the same original Worker Node. The Context
 /// result holder survives Task retirement without a second registry lookup.
 pub struct RpcRootResultReader {
     control: WorkerTaskControl,
     #[cfg(novarocks_dev_controls)]
-    test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
+    test_controls: Option<Arc<novarocks_worker_execution::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
-    observation_controls: Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
+    observation_controls: Option<
+        Arc<novarocks_worker_execution::test_observation_controls::WorkerObservationControls>,
+    >,
 }
 
 impl RpcRootResultReader {
@@ -148,7 +144,7 @@ impl RpcRootResultReader {
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_controls(
         mut self,
-        controls: Option<Arc<crate::test_controls::RpcTestControls>>,
+        controls: Option<Arc<novarocks_worker_execution::test_controls::RpcTestControls>>,
     ) -> Self {
         self.test_controls = controls;
         self
@@ -157,7 +153,9 @@ impl RpcRootResultReader {
     #[cfg(novarocks_dev_controls)]
     pub fn with_observation_controls(
         mut self,
-        controls: Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
+        controls: Option<
+            Arc<novarocks_worker_execution::test_observation_controls::WorkerObservationControls>,
+        >,
     ) -> Self {
         self.observation_controls = controls;
         self
@@ -296,7 +294,8 @@ impl RpcRootResultReader {
                 return false;
             }
         };
-        let original = crate::task_protocol_fault::injected_task_execution_failure();
+        let original =
+            novarocks_worker_execution::execution_fault::injected_task_execution_failure();
         control.report_failure(original.clone());
         let consumed = admitted.accepted_consumed();
         loop {
@@ -307,7 +306,9 @@ impl RpcRootResultReader {
                     .is_some_and(|cause| std::ptr::eq(cause.cause(), original.cause()))
                 {
                     if let Err(error) =
-                        crate::task_protocol_fault::record_task_execution_failure(identity, &claim)
+                        novarocks_worker_execution::execution_fault::record_task_execution_failure(
+                            identity, &claim,
+                        )
                     {
                         control.report_cleanup(&error);
                         return true;
@@ -375,7 +376,15 @@ impl RpcRootResultReader {
         // Encoding buffers belong to the transport.
         let metadata_bytes = rpc_root_send_metadata_bytes().checked_add(transport_metadata_bytes);
         let Some(metadata_bytes) = metadata_bytes else {
-            return refusal(request, RootChannelError::SendGeometry);
+            use novarocks_execution_types::failure::{
+                FailureClass, FailureFact, FailureReason, domain,
+            };
+            let reason = FailureReason::new(domain::RPC, std::num::NonZeroU16::new(9698).unwrap());
+            return RpcRootReadResponse::Refused(Box::new(RootReadRefusal::for_request(
+                request,
+                FailureFact::new(FailureClass::Invariant, reason),
+                SafeDetail::truncating("Root read transport metadata size overflow"),
+            )));
         };
         let metadata = match admitted.try_reserve_send_metadata(metadata_bytes) {
             Ok(metadata) => metadata,
@@ -599,7 +608,7 @@ fn deferred(request: &RootResultRead, reason: RootReadDeferral) -> RpcRootReadRe
 /// manufactures an ACK, Task failure, successful End or resource deferral.
 #[cfg(novarocks_dev_controls)]
 fn write_root_read_fault(
-    controls: Option<&crate::test_controls::RpcTestControls>,
+    controls: Option<&novarocks_worker_execution::test_controls::RpcTestControls>,
     request: &RootResultRead,
     reply: &mut RootResultReply,
 ) -> Result<Option<RootReadRefusal>, String> {
@@ -631,7 +640,7 @@ fn write_root_read_fault(
         claim.record_hit()?;
         return Ok(Some(RootReadRefusal::for_request(
             request,
-            crate::task_protocol_fault::injected_task_execution_failure().failure_fact(),
+            novarocks_worker_execution::execution_fault::injected_task_execution_failure().failure_fact(),
             SafeDetail::truncating("injected write Root read failure before first Data"),
         )));
     }
@@ -669,20 +678,41 @@ fn write_root_read_fault(
     claim.record_hit()?;
     Ok(Some(RootReadRefusal::for_request(
         request,
-        crate::task_protocol_fault::injected_task_execution_failure().failure_fact(),
+        novarocks_worker_execution::execution_fault::injected_task_execution_failure()
+            .failure_fact(),
         SafeDetail::truncating("injected write Root read failure after accepted prefix"),
     )))
+}
+
+/// Supplies the transport footprint without allocating a response body.
+#[cfg(novarocks_dev_controls)]
+#[doc(hidden)]
+pub mod testkit {
+    use super::*;
+
+    pub async fn read_with_transport_metadata(
+        reader: &RpcRootResultReader,
+        request: &RootResultRead,
+        bytes: usize,
+    ) -> RpcRootReadResponse {
+        reader.read_with_transport_metadata(request, bytes).await
+    }
 }
 
 #[cfg(all(test, novarocks_dev_controls))]
 mod write_prefix_tests {
     use super::*;
-    use crate::test_controls::tests::{bind_fixture, controlled, end_fixture, task};
     use novarocks_execution_types::root_result::{RootReadOutcome, RootResultData, RootResultEnd};
     use novarocks_result_types::{InternalResultDomain, RootOutputKind, RootProfileId};
+    use novarocks_worker_execution::test_controls::testkit::{
+        bind_fixture, controlled, end_fixture, task,
+    };
     use std::{num::NonZeroU64, time::Duration};
 
-    fn event_count(fixture: &crate::test_controls::tests::Controlled, event: &str) -> usize {
+    fn event_count(
+        fixture: &novarocks_worker_execution::test_controls::testkit::Controlled,
+        event: &str,
+    ) -> usize {
         fixture
             .role
             .scope()
@@ -693,7 +723,7 @@ mod write_prefix_tests {
     }
 
     fn reply(
-        fixture: &crate::test_controls::tests::Controlled,
+        fixture: &novarocks_worker_execution::test_controls::testkit::Controlled,
         wanted: u64,
         consumed: u64,
     ) -> (RootResultRead, RootResultReply) {
@@ -739,7 +769,8 @@ mod write_prefix_tests {
             .unwrap();
         assert_eq!(
             failure.fact(),
-            crate::task_protocol_fault::injected_task_execution_failure().failure_fact()
+            novarocks_worker_execution::execution_fault::injected_task_execution_failure()
+                .failure_fact()
         );
         assert_eq!(
             failure.detail().as_str(),
@@ -784,7 +815,8 @@ mod write_prefix_tests {
             .unwrap();
         assert_eq!(
             failure.fact(),
-            crate::task_protocol_fault::injected_task_execution_failure().failure_fact()
+            novarocks_worker_execution::execution_fault::injected_task_execution_failure()
+                .failure_fact()
         );
         assert_eq!(
             failure.detail().as_str(),

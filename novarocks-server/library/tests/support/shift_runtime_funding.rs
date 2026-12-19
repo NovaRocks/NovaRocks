@@ -32,18 +32,18 @@ use novarocks_functions::{
     FunctionResultType, InstalledPureKernel, PureEngineFunctionCatalog,
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
-use novarocks_native_adapter::worker_task_execution::node_test_support::RpcNodePreparation;
-use novarocks_native_adapter::worker_task_execution::{
-    CompiledPackageInterpreter, CompiledTaskOptions, PreparedProjectMetadataForTest,
-    ProjectMetadataHost, ProjectMetadataJournal, TypeMaterializationHost,
-    TypeMaterializationJournal, prepare_project_metadata_for_test,
-};
 use novarocks_physical_plan::*;
 use novarocks_plan_codec::{
     physical_package_v2::{encode_fragment_package, test_support::decode_limits},
     resource_preflight_v2::FragmentDecodeResourceModel,
 };
 use novarocks_scalar_types::*;
+use novarocks_worker_execution::worker_task_execution::node_test_support::RpcNodePreparation;
+use novarocks_worker_execution::worker_task_execution::{
+    CompiledPackageInterpreter, CompiledTaskOptions, PreparedProjectMetadataForTest,
+    ProjectMetadataHost, ProjectMetadataJournal, TypeMaterializationHost,
+    TypeMaterializationJournal, prepare_project_metadata_for_test,
+};
 use prost::Message;
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
@@ -312,7 +312,7 @@ pub(super) fn program_for_arguments(
         "shift funding type construction",
     );
     tracker.reject_above(64 << 20);
-    let compiled = novarocks_native_adapter::worker_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
+    let compiled = novarocks_worker_execution::worker_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
             &interpreter,
             &bytes,
             CompiledTaskOptions {

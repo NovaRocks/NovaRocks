@@ -394,8 +394,8 @@ pub struct RpcIngressRuntimeConfig {
 }
 
 impl RpcIngressRuntimeConfig {
-    pub fn message_limits(&self) -> novarocks_native_adapter::TransportMessageLimits {
-        novarocks_native_adapter::TransportMessageLimits {
+    pub fn message_limits(&self) -> novarocks_rpc_codec::TransportMessageLimits {
+        novarocks_rpc_codec::TransportMessageLimits {
             ordinary_request_max_bytes: self.ordinary_request_max_bytes,
             ordinary_response_max_bytes: self.ordinary_response_max_bytes,
             control_request_max_bytes: self.control_request_max_bytes,
@@ -740,7 +740,7 @@ fn validate_result_retained_config(runtime: &RuntimeConfig) -> Result<()> {
 }
 
 fn validate_root_producer_config(runtime: &RuntimeConfig) -> Result<()> {
-    novarocks_native_adapter::root_result_session::RootProducerLimits::try_new(
+    novarocks_worker_execution::root_result_session::RootProducerLimits::try_new(
         runtime.root_result_producer_threads,
         runtime.root_result_producer_positions,
         runtime.root_result_producer_stack_bytes,
@@ -1181,13 +1181,13 @@ impl ExecutionServicesConfig {
 impl RuntimeConfig {
     /// Resolves the exchange structural limits without constructing a runtime.
     pub fn exchange_flow_limits(&self) -> Result<ExchangeFlowLimits> {
-        let unit = novarocks_native_adapter::grantable_delivery_payload_bytes(
+        let unit = novarocks_rpc_codec::exchange_unit_codec::grantable_delivery_payload_bytes(
             self.native_ingress.ordinary_request_max_bytes,
         )
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "runtime.native_ingress.ordinary_request_max_bytes must exceed the exchange delivery envelope of {} bytes",
-                novarocks_native_adapter::max_delivery_non_payload_bytes()
+                novarocks_rpc_codec::exchange_unit_codec::max_delivery_non_payload_bytes()
             )
         })?;
         ExchangeFlowLimits::try_new(

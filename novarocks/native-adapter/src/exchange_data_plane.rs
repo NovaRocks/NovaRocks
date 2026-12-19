@@ -22,12 +22,6 @@ use novarocks_proto as proto;
 use novarocks_worker::{InboundFrameClaim, NormalClosedInbound, TaskInboundCapabilities};
 use std::sync::{Arc, OnceLock};
 
-#[cfg(test)]
-pub(crate) struct ExchangeRouteQuery {
-    pub stream: ExchangeStreamIdentity,
-    pub sender_count: u32,
-}
-
 /// RPC exchange ingress composition.
 ///
 /// This owns only wire-facing ports. Each route authority and the receiver it
@@ -35,7 +29,7 @@ pub(crate) struct ExchangeRouteQuery {
 #[derive(Clone)]
 pub struct RpcExchangeDataPlane {
     #[cfg(novarocks_dev_controls)]
-    pub(crate) controls: Option<Arc<crate::test_controls::RpcTestControls>>,
+    pub(crate) controls: Option<Arc<novarocks_worker_execution::test_controls::RpcTestControls>>,
     receiver_port: Arc<dyn ExchangeReceiverPort>,
     unit_capabilities: Arc<TaskInboundCapabilities>,
     unit_backend: novarocks_cluster_types::WorkerProcessId,
@@ -402,6 +396,40 @@ mod tests {
             frame.stream.destination().worker_process_id(),
         )
     }
+    #[test]
+    fn the_composed_data_plane_admits_a_frame_only_the_task_substrate_holds() {
+        let mut frame = request();
+        let plane = plane(&frame);
+        let stream = frame.stream;
+        let descriptor = crate::exchange_transmitter::tests::unit_frame_descriptor(stream);
+        plane
+            .unit_capabilities
+            .install(Arc::new(descriptor))
+            .unwrap();
+        let caller = stream.source().task().worker_process_id();
+        let deliver = |frame| {
+            let reply = plane
+                .deliver_unit(codec::encode_delivery_request(frame), caller)
+                .unwrap();
+            let proto::novarocks::deliver_exchange_unit_response::Outcome::Refused(refusal) =
+                reply.outcome.unwrap()
+            else {
+                panic!("unavailable or absent receiver must refuse")
+            };
+            refusal
+        };
+        let authorized = deliver(frame.clone());
+        frame.stream = ExchangeStreamIdentity::try_new(
+            stream.source(),
+            stream.destination(),
+            novarocks_cluster_types::UniqueId::new(1, 1),
+            stream.destination_node(),
+        )
+        .unwrap();
+        // Only the authorized route reaches the explicit unavailable receiver.
+        assert_ne!(authorized, deliver(frame));
+    }
+
     #[test]
     fn an_unheld_exact_unit_route_is_refused_before_receiver_delivery() {
         let frame = request();

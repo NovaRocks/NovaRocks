@@ -21,46 +21,28 @@ use super::{
     CoveredSubscriptionIo, CoveredSubscriptionStream, StreamKey, SubscriptionEnd,
     SubscriptionFailureCustody, SubscriptionGeneration, SubscriptionIoFuture, SubscriptionRunError,
 };
+
 use crate::{
-    rpc::{
-        task_transport::wire::subscription_rejection_is_fatal,
-        transport::{ChannelAcquisitionError, Client, is_observed_connection_loss},
-    },
+    rpc::transport::Client,
     task_execution::host::observations::{ObservationError, backing},
 };
 use novarocks_attempt::{
     failure::HostProjectedFailure,
     input::{ObservationFailure, ObservationFailureKind},
 };
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::actor::Actor;
+use novarocks_coordinator_rpc::subscription::StatusStream;
+pub(crate) use novarocks_coordinator_rpc::subscription::SubscriptionFailure as BackendSubscriptionFailure;
 use novarocks_proto::novarocks::TaskStatusStreamEvent;
-use novarocks_rpc_codec::operation::{
-    RevisionStatusSubscription, encode_revision_status_subscription,
-};
-use novarocks_rpc_codec::rpc::RpcMethod;
-use novarocks_rpc_transport::subscription::status_subscription_refusing_process;
+
+use novarocks_rpc_codec::operation::RevisionStatusSubscription;
 use std::{alloc::Layout, future::Future, sync::Arc};
 
-/// The original failure object and the phase that observed it.
-#[derive(Debug)]
-pub(crate) enum BackendSubscriptionFailure {
-    #[allow(
-        dead_code,
-        reason = "The original backend subscription failure retains both process identities."
-    )]
-    WrongClient {
-        expected: WorkerProcessId,
-        actual: WorkerProcessId,
-    },
-    Channel(ChannelAcquisitionError),
-    ForeignProcess(tonic::Status),
-    Open(tonic::Status),
-    Read(tonic::Status),
+pub(super) trait FailureKind {
+    fn kind(&self) -> ObservationFailureKind;
 }
-
-impl BackendSubscriptionFailure {
-    pub(super) fn kind(&self) -> ObservationFailureKind {
+impl FailureKind for BackendSubscriptionFailure {
+    fn kind(&self) -> ObservationFailureKind {
         match self {
             Self::WrongClient { .. } => ObservationFailureKind::ProtocolViolation,
             // The responder refused the request before sending any covered
@@ -71,12 +53,12 @@ impl BackendSubscriptionFailure {
             Self::Channel(error) => ObservationFailureKind::RecoverableTransport {
                 observed_connection_loss: error.observed_connection_loss(),
             },
-            Self::Open(status) | Self::Read(status) if subscription_rejection_is_fatal(status) => {
+            Self::Open(status) | Self::Read(status) if status.rejected() => {
                 ObservationFailureKind::RpcRejected
             }
             Self::Open(status) | Self::Read(status) => {
                 ObservationFailureKind::RecoverableTransport {
-                    observed_connection_loss: is_observed_connection_loss(status),
+                    observed_connection_loss: status.observed_connection_loss(),
                 }
             }
         }
@@ -109,60 +91,14 @@ impl BackendCoveredSubscriptionIo {
             (self.key.node_execution, self.key.generation),
             "the admitted generation supplies its own immutable covered request",
         );
-        let expected = self.key.node_execution.worker_process_id();
-        let actual = self.client.worker_process_id();
-        if actual != expected {
-            return Err(retain(
-                self.failures.as_ref(),
-                self.key,
-                BackendSubscriptionFailure::WrongClient { expected, actual },
-            ));
-        }
-        // First poll is owned by OrderedObservationInput::poll_open. Keep the
-        // opening deadline off the long-lived response body.
+
         let deadline = tokio::time::Instant::now()
             + novarocks_attempt::observation::opening::COVERED_OPENING_BUDGET;
-        let wire = encode_revision_status_subscription(request);
-        let (mut grpc, acquired) = self
+        let stream = self
             .client
-            .grpc_for_covered_subscription_until(deadline)
+            .subscribe(request, deadline)
             .await
-            .map_err(|error| {
-                retain(
-                    self.failures.as_ref(),
-                    self.key,
-                    BackendSubscriptionFailure::Channel(error),
-                )
-            })?;
-        let stream = tokio::time::timeout_at(
-            deadline,
-            grpc.subscribe_task_status(tonic::Request::new(wire)),
-        )
-        .await
-        .map_err(|_| {
-            retain(
-                self.failures.as_ref(),
-                self.key,
-                BackendSubscriptionFailure::Open(tonic::Status::deadline_exceeded(
-                    "covered subscription opening expired",
-                )),
-            )
-        })?
-        .map_err(|error| {
-            let original =
-                if status_subscription_refusing_process(&error).is_some_and(|id| id != expected) {
-                    // A transport reconnect can reach the replacement before
-                    // the Control probe confirms it. Release the exact cached
-                    // channel that occupied a position on the replacement.
-                    self.client
-                        .invalidate_channel_if_current(RpcMethod::SubscribeTaskStatus, &acquired);
-                    BackendSubscriptionFailure::ForeignProcess(error)
-                } else {
-                    BackendSubscriptionFailure::Open(error)
-                };
-            retain(self.failures.as_ref(), self.key, original)
-        })?
-        .into_inner();
+            .map_err(|error| retain(self.failures.as_ref(), self.key, error))?;
         Ok(Box::new(BackendCoveredSubscriptionStream {
             stream,
             key: self.key,
@@ -182,22 +118,17 @@ impl CoveredSubscriptionIo for BackendCoveredSubscriptionIo {
 }
 
 struct BackendCoveredSubscriptionStream {
-    // The original Tonic response body holds its RPC lane stream position
-    // until EOF or actual drop inside the credentialed generation body.
-    stream: tonic::Streaming<TaskStatusStreamEvent>,
+    stream: StatusStream,
     key: StreamKey,
     failures: Arc<dyn BackendSubscriptionFailureCustody>,
 }
 
 impl BackendCoveredSubscriptionStream {
     async fn next_original(&mut self) -> Result<Option<TaskStatusStreamEvent>, ObservationFailure> {
-        self.stream.message().await.map_err(|error| {
-            retain(
-                self.failures.as_ref(),
-                self.key,
-                BackendSubscriptionFailure::Read(error),
-            )
-        })
+        self.stream
+            .message()
+            .await
+            .map_err(|error| retain(self.failures.as_ref(), self.key, error))
     }
 }
 
@@ -267,8 +198,11 @@ pub(in crate::task_execution::host) fn backend_subscription_io_backing_bytes()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::rpc::transport::ChannelAcquisitionError;
     use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
     use crate::task_execution::host::subscriptions::SubscriptionFailureRecord;
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_coordination_types::AttemptActionId;
     use novarocks_execution_types::{AttemptId, NodeExecutionRef, QueryExecutionId, QueryId};
     use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
@@ -284,9 +218,9 @@ mod tests {
         let data_runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let old_client = Client::for_backend(peer.descriptor(old), data_runtime.clone());
         let replacement_client = Client::for_backend(peer.descriptor(replacement), data_runtime);
-        let (_, original) = old_client.grpc_for_covered_subscription().await.unwrap();
+        let (_, original) = old_client.covered_subscription_for_test().await.unwrap();
         let (_, successor) = replacement_client
-            .grpc_for_covered_subscription()
+            .covered_subscription_for_test()
             .await
             .unwrap();
         let query =
@@ -297,7 +231,7 @@ mod tests {
         for (round, foreign_process) in [(1, false), (2, true)] {
             // Rotate to the original slot before each opening.
             for _ in 1..coordinator_lane_connections(CoordinatorRpcLane::Observation) {
-                old_client.grpc_for_covered_subscription().await.unwrap();
+                old_client.covered_subscription_for_test().await.unwrap();
             }
             let expected_kind = if foreign_process {
                 peer.expect_covered_foreign_process(replacement);
@@ -342,15 +276,23 @@ mod tests {
     fn backend_covered_failures_preserve_original_retry_and_connection_evidence() {
         use ObservationFailureKind::{RecoverableTransport, RpcRejected};
 
-        let open = BackendSubscriptionFailure::Open(tonic::Status::failed_precondition(
-            "the covered subscription was rejected",
-        ));
-        let read = BackendSubscriptionFailure::Read(tonic::Status::unavailable(
-            "connection reset is only status text",
-        ));
-        let typed_loss = BackendSubscriptionFailure::Read(tonic::Status::from_error(Box::new(
-            std::io::Error::from(std::io::ErrorKind::ConnectionReset),
-        )));
+        let open = BackendSubscriptionFailure::Open(
+            novarocks_coordinator_rpc::subscription::SubscriptionStatus::from_status_for_test(
+                tonic::Status::failed_precondition("the covered subscription was rejected"),
+            ),
+        );
+        let read = BackendSubscriptionFailure::Read(
+            novarocks_coordinator_rpc::subscription::SubscriptionStatus::from_status_for_test(
+                tonic::Status::unavailable("connection reset is only status text"),
+            ),
+        );
+        let typed_loss = BackendSubscriptionFailure::Read(
+            novarocks_coordinator_rpc::subscription::SubscriptionStatus::from_status_for_test(
+                tonic::Status::from_error(Box::new(std::io::Error::from(
+                    std::io::ErrorKind::ConnectionReset,
+                ))),
+            ),
+        );
         let local_channel = BackendSubscriptionFailure::Channel(ChannelAcquisitionError::fatal(
             "channel acquisition failed before a connection was observed",
         ));

@@ -40,7 +40,7 @@
 //! Design: ADR-0136 (docs/adr/ADR-0136-ordinary-aggregate-statistics-dataflow.md)
 
 use crate::query_execution::internal_result_cpu::InternalResultRetention;
-use novarocks_native_adapter::root_record_assembly::{
+use crate::query_execution::root_record_assembly::{
     RootRecordAssembly, RootRecordAssemblyError, RootRecordDomain,
 };
 use novarocks_result_types::{DeleteVerificationCounts, PerKind, SummaryKind};
@@ -113,35 +113,35 @@ impl From<&str> for RootWriteDecodeFailure {
         message.to_owned().into()
     }
 }
-impl From<novarocks_native_adapter::root_record_assembly::RootRecordFramingError>
+impl From<crate::query_execution::root_record_assembly::RootRecordFramingError>
     for RootWriteDecodeFailure
 {
-    fn from(error: novarocks_native_adapter::root_record_assembly::RootRecordFramingError) -> Self {
+    fn from(error: crate::query_execution::root_record_assembly::RootRecordFramingError) -> Self {
         match error {
-            novarocks_native_adapter::root_record_assembly::RootRecordFramingError::Write(
-                error,
-            ) => Self::source(error),
+            crate::query_execution::root_record_assembly::RootRecordFramingError::Write(error) => {
+                Self::source(error)
+            }
             other => Self::source(other),
         }
     }
 }
 impl
     From<
-        novarocks_native_adapter::root_record_assembly::RootRecordAssemblyError<
+        crate::query_execution::root_record_assembly::RootRecordAssemblyError<
             RootWriteDecodeFailure,
         >,
     > for RootWriteDecodeFailure
 {
     fn from(
-        error: novarocks_native_adapter::root_record_assembly::RootRecordAssemblyError<Self>,
+        error: crate::query_execution::root_record_assembly::RootRecordAssemblyError<Self>,
     ) -> Self {
         match error {
-            novarocks_native_adapter::root_record_assembly::RootRecordAssemblyError::Framing(
+            crate::query_execution::root_record_assembly::RootRecordAssemblyError::Framing(
                 error,
             ) => Self::from(error),
-            novarocks_native_adapter::root_record_assembly::RootRecordAssemblyError::Sink(
-                error,
-            ) => error,
+            crate::query_execution::root_record_assembly::RootRecordAssemblyError::Sink(error) => {
+                error
+            }
         }
     }
 }

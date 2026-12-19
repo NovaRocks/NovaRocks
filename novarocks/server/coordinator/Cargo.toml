@@ -44,7 +44,6 @@ bytes.workspace = true
 chrono.workspace = true
 futures.workspace = true
 hex.workspace = true
-h2.workspace = true
 mime = "0.3"
 novarocks-catalog.workspace = true
 novarocks-connector-types.workspace = true
@@ -68,7 +67,7 @@ novarocks-plan-codec.workspace = true
 novarocks-connector-api.workspace = true
 novarocks-mv.workspace = true
 novarocks-trino-http.workspace = true
-novarocks-native-adapter.workspace = true
+novarocks-coordinator-rpc.workspace = true
 novarocks-table-maintenance.workspace = true
 novarocks-sql.workspace = true
 novarocks-user-error.workspace = true
@@ -79,11 +78,12 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 tokio-stream.workspace = true
-tonic = { workspace = true, features = ["transport"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v7", "serde"] }
 
 [dev-dependencies]
+tonic = { workspace = true, features = ["transport"] }
+h2.workspace = true
 loom.workspace = true
 novarocks-aggregate-functions.workspace = true
 novarocks-collection-functions.workspace = true

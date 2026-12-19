@@ -59,9 +59,9 @@ impl From<crate::query_execution::write_result::RootWriteDecodeFailure> for Inte
 }
 impl From<crate::query_execution::statistics::StatisticsDecodeFailure> for InternalDomainFailure {
     fn from(error: crate::query_execution::statistics::StatisticsDecodeFailure) -> Self {
+        use crate::query_execution::root_record_assembly::RootRecordFramingError;
         use crate::query_execution::statistics::StatisticsDecodeFailure;
         use novarocks_failure_types::SharedFailureCause;
-        use novarocks_native_adapter::root_record_assembly::RootRecordFramingError;
         match error {
             StatisticsDecodeFailure::Connector(source) => Self::from(source),
             StatisticsDecodeFailure::Record(source)

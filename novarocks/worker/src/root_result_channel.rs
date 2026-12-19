@@ -158,7 +158,6 @@ pub enum RootChannelError {
     Record(novarocks_execution_types::root_result::RootResultError),
     Lifetime(novarocks_execution_types::root_lifetime::RootLifetimeError),
     ForeignBuilder,
-    SendGeometry,
     Funding(crate::result_buffer::ResultReservationError),
     Producer,
     Payload,
@@ -263,7 +262,6 @@ impl novarocks_execution_types::failure::FailureProjection for RootChannelError 
             Self::Payload => (FailureClass::Invariant, R::RootPayloadContract),
             Self::MetadataTooSmall { .. } => (FailureClass::Invariant, R::RootMetadataTooSmall),
             Self::ForeignBuilder => (FailureClass::Invariant, R::RootForeignBuilder),
-            Self::SendGeometry => (FailureClass::Invariant, R::RootSendGeometry),
         };
         FailureFact::new(class, reason.reason())
     }
@@ -635,7 +633,6 @@ struct PhysicalOwners {
     changed: Notify,
     writable: Arc<Observable>,
     memory: Option<MemoryTrackingContext>,
-    send_metadata_bytes: usize,
     send_metadata_holders: AtomicUsize,
     // Fixed metadata follows all physical aliases, including End-only sends.
     _fixed_credit: ResultWriteCredit,
@@ -670,24 +667,6 @@ impl RootMetadataReservation {
     pub fn memory_context(&self) -> Option<&MemoryTrackingContext> {
         self.owner.memory.as_ref()
     }
-
-    /// Extend this same finite metadata owner before the actual request. The
-    /// fixed root envelope remains the sole author; no new holder is minted.
-    pub fn try_grow(&mut self, bytes: usize) -> Result<(), RootChannelError> {
-        if bytes == 0 {
-            return Ok(());
-        }
-        let total = self
-            .bytes
-            .checked_add(bytes)
-            .ok_or(RootChannelError::SendGeometry)?;
-        if self.purpose == MetadataPurpose::Send && total > self.owner.send_metadata_bytes {
-            return Err(RootChannelError::SendGeometry);
-        }
-        self.owner.update_metadata(bytes, None)?;
-        self.bytes = total;
-        Ok(())
-    }
 }
 impl Drop for RootMetadataReservation {
     fn drop(&mut self) {
@@ -710,9 +689,9 @@ impl PhysicalOwners {
     fn update_metadata(
         &self,
         bytes: usize,
-        new_holder: Option<MetadataPurpose>,
+        purpose: MetadataPurpose,
     ) -> Result<(), RootChannelError> {
-        let send = new_holder == Some(MetadataPurpose::Send);
+        let send = purpose == MetadataPurpose::Send;
         let _notification = self.notification.lock().unwrap_or_else(|p| p.into_inner());
         if self.closed.load(Ordering::Acquire) {
             return Err(RootChannelError::Closed);
@@ -721,7 +700,7 @@ impl PhysicalOwners {
             + crate::root_result_channel::ROOT_LIVE_SEND_HOLDERS
             + 1) as usize;
         let holders = self.fixed_metadata_holders.load(Ordering::Acquire);
-        if new_holder.is_some() && holders >= positions {
+        if holders >= positions {
             return Err(RootChannelError::Capacity(RootCapacityRefusal::positions(
                 positions, holders,
             )));
@@ -747,10 +726,8 @@ impl PhysicalOwners {
                 ))
             })?;
         self.fixed_metadata_bytes.store(next, Ordering::Release);
-        if new_holder.is_some() {
-            self.fixed_metadata_holders
-                .store(holders + 1, Ordering::Release);
-        }
+        self.fixed_metadata_holders
+            .store(holders + 1, Ordering::Release);
         if send {
             self.send_metadata_holders
                 .store(send_holders + 1, Ordering::Release);
@@ -1224,7 +1201,7 @@ impl RootResultChannel {
         health: Arc<ExecutionHealth>,
         owner_metadata_bytes: usize,
     ) -> Result<Arc<Self>, RootChannelError> {
-        Self::try_open_with_memory(spec, budget, limits, health, owner_metadata_bytes, 0, None)
+        Self::try_open_with_memory(spec, budget, limits, health, owner_metadata_bytes, None)
     }
 
     /// The original Task supplies its memory context when opening Root.
@@ -1236,7 +1213,6 @@ impl RootResultChannel {
         limits: WorkerResultRetainedLimits,
         health: Arc<ExecutionHealth>,
         owner_metadata_bytes: usize,
-        send_metadata_bytes: usize,
         binding: Option<&QueryMemoryBinding>,
     ) -> Result<Arc<Self>, RootChannelError> {
         if binding.is_some_and(|binding| binding.execution() != spec.task.query_execution_id()) {
@@ -1342,7 +1318,6 @@ impl RootResultChannel {
                         .map_err(RootChannelError::Observable)?,
                 ),
                 memory,
-                send_metadata_bytes,
                 send_metadata_holders: AtomicUsize::new(0),
                 _fixed_credit: credit,
                 _budget_owner: Arc::clone(&budget),
@@ -1450,10 +1425,7 @@ impl RootResultChannel {
                 minimum: std::mem::size_of::<RootMetadataReservation>(),
             });
         }
-        if purpose == MetadataPurpose::Send && bytes > self.physical.send_metadata_bytes {
-            return Err(RootChannelError::SendGeometry);
-        }
-        self.physical.update_metadata(bytes, Some(purpose))?;
+        self.physical.update_metadata(bytes, purpose)?;
         drop(state);
         Ok(RootMetadataReservation {
             bytes,
@@ -2750,56 +2722,6 @@ mod tests {
         .unwrap();
         (channel, budget)
     }
-    #[test]
-    fn metadata_growth_uses_one_holder_and_failed_growth_never_mutates_coverage() {
-        let (channel, _) = channel(FrozenRootOutput::CountOnly);
-        let baseline = channel
-            .physical
-            .fixed_metadata_bytes
-            .load(Ordering::Acquire);
-        let bytes = std::mem::size_of::<RootMetadataReservation>();
-        let mut metadata = channel.try_reserve_metadata(bytes).unwrap();
-        for _ in 0..64 {
-            metadata.try_grow(8).unwrap();
-        }
-        assert_eq!(
-            channel
-                .physical
-                .fixed_metadata_holders
-                .load(Ordering::Acquire),
-            1
-        );
-        let covered = channel
-            .physical
-            .fixed_metadata_bytes
-            .load(Ordering::Acquire);
-        assert_eq!(covered, baseline + bytes + 512);
-        assert!(matches!(
-            metadata.try_grow(1024 * 1024),
-            Err(RootChannelError::Capacity(_))
-        ));
-        assert_eq!(
-            channel
-                .physical
-                .fixed_metadata_bytes
-                .load(Ordering::Acquire),
-            covered
-        );
-        channel.close(RootRetentionClose::NodeExecutionAborted);
-        assert!(matches!(
-            metadata.try_grow(1),
-            Err(RootChannelError::Closed)
-        ));
-        drop(metadata);
-        assert_eq!(
-            channel
-                .physical
-                .fixed_metadata_bytes
-                .load(Ordering::Acquire),
-            baseline
-        );
-    }
-
     #[test]
     fn notification_exit_wakes_after_an_early_physical_idle_check() {
         let (channel, _) = channel(FrozenRootOutput::CountOnly);

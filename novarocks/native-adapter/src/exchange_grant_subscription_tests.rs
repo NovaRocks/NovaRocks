@@ -384,7 +384,7 @@ fn feed_publication_uses_the_service_origin_inside_task_memory() {
         }
     }
 
-    let manager = crate::worker_test_support::test_local_memory();
+    let manager = novarocks_worker_execution::execution_test_support::test_local_memory();
     let owner = manager.create_service_observation();
     let expected = owner.explicit_owner().reference().unwrap();
     let query = manager.open_query(ExternalRef::new(33, 54), None).unwrap();
@@ -1010,7 +1010,9 @@ impl crate::task_protocol::TaskExecutionIngress for UnusedIngress {
         unreachable!()
     }
 }
-impl crate::catalog_prune_rpc::CatalogReachabilityAuthority for UnusedIngress {
+impl novarocks_worker_execution::worker_task_execution::CatalogReachabilityAuthority
+    for UnusedIngress
+{
     fn prune_unreachable_catalogs(
         &self,
         _: BTreeSet<novarocks_connector_types::CatalogHandle>,
@@ -1018,10 +1020,12 @@ impl crate::catalog_prune_rpc::CatalogReachabilityAuthority for UnusedIngress {
         unreachable!()
     }
 }
-impl crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelopeIngress for UnusedIngress {
+impl novarocks_worker_execution::runtime_filter_envelope::WorkerRuntimeFilterEnvelopeIngress
+    for UnusedIngress
+{
     fn accept(
         &self,
-        _: crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelope,
+        _: novarocks_worker_execution::runtime_filter_envelope::WorkerRuntimeFilterEnvelope,
     ) -> novarocks_worker::runtime_filter::domain::BackendIngressResult {
         unreachable!()
     }
@@ -1033,8 +1037,8 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
     use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
 
-    let peer_observation =
-        crate::worker_test_support::test_local_memory().create_service_observation();
+    let peer_observation = novarocks_worker_execution::execution_test_support::test_local_memory()
+        .create_service_observation();
     let expected_origin = peer_observation.explicit_owner().reference().unwrap();
     let base = base_stream();
     let stream = ExchangeStreamIdentity::try_new(
@@ -1408,7 +1412,7 @@ pub(crate) struct RealUnitReceiverFixture {
     pub(crate) key: ExchangeReceiverKey,
     registry_key: novarocks_execution::runtime::exchange::ExchangeKey,
     pub(crate) descriptor: Arc<novarocks_execution_types::TaskDescriptor>,
-    _preparation: crate::worker_task_execution::node_test_support::RpcNodePreparation,
+    _preparation: novarocks_worker_execution::worker_task_execution::node_test_support::RpcNodePreparation,
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -1448,7 +1452,7 @@ fn receiver_with_limit(
     .unwrap();
     use novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits;
     let manager = match limit {
-        None => crate::worker_test_support::test_local_memory(),
+        None => novarocks_worker_execution::execution_test_support::test_local_memory(),
         Some(bytes) => Arc::new(
             novarocks_memory::LocalMemoryManager::for_worker(64 << 20, 16 << 20, bytes).unwrap(),
         ),
@@ -1480,12 +1484,12 @@ fn receiver_with_limit(
                 sink_io_worker_threads: 1,
                 sink_io_max_blocking_threads: 1,
             },
-            crate::test_catalogue::execution_function_set(),
+            novarocks_execution_testkit::execution_function_set(),
             manager.clone(), limits,
         )
         .unwrap(),
     );
-    let preparation = crate::worker_task_execution::node_test_support::RpcNodePreparation::new(
+    let preparation = novarocks_worker_execution::worker_task_execution::node_test_support::RpcNodePreparation::new(
         stream.destination(),
     );
     let owner = Arc::new(
@@ -1706,13 +1710,13 @@ fn exchange_grant_window_precedes_two_real_copies_and_only_the_first_enters_cust
 #[cfg(novarocks_dev_controls)]
 #[test]
 fn exchange_grant_claim_returns_window_before_the_last_arrow_alias_refunds_the_wire() {
-    use crate::worker_task_execution::execution_host::tests::encode_declared_exchange_unit;
     use novarocks_execution::exec::chunk::Chunk;
     use novarocks_execution::runtime::exchange::ExchangePopResult;
     use novarocks_execution::runtime::task::io::exchange_unit::{
         ExchangeDemandEntry, ExchangeUnitReceiverFrame,
     };
     use novarocks_execution_types::ExchangeDeliveryRequirement;
+    use novarocks_worker_execution::execution_fixture::encode_declared_exchange_unit;
     let (f, memory) = receiver_with_limit(ExchangeDeliveryRequirement::MustDrain, Some(4 << 20));
     let memory = memory.unwrap();
     let context = &memory.context;
@@ -1895,12 +1899,12 @@ pub(crate) fn start_real_unit_receiver_service(
 #[cfg(novarocks_dev_controls)]
 #[tokio::test]
 async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decoder_failure() {
-    use crate::worker_task_execution::execution_host::tests::{
-        declared_exchange_recipe, encode_declared_exchange_unit,
-    };
     use novarocks_execution::exec::chunk::Chunk;
     use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeAdmissionVerdict;
     use novarocks_execution_types::{ExchangeCloseDisposition, ExchangeDeliveryRequirement};
+    use novarocks_worker_execution::execution_fixture::{
+        declared_exchange_recipe, encode_declared_exchange_unit,
+    };
 
     // If an assertion unwinds, release the actual blocking handler before the
     // RPC server's own Drop joins it. This does not author receiver closure.

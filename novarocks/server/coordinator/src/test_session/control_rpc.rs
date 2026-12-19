@@ -385,3 +385,13 @@ impl ControlRpc {
         }
     }
 }
+
+impl novarocks_coordinator_rpc::data_runtime::ShortReadProbe for ControlRpc {
+    fn before_dial(
+        &self,
+        execution: QueryExecutionId,
+        backend: WorkerProcessId,
+    ) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(self.before_dial(execution, backend))
+    }
+}

@@ -39,6 +39,8 @@ fn owners() -> Vec<(&'static str, &'static [&'static str])> {
         novarocks_coordinator::compiled_test_capabilities(),
         novarocks_query::compiled_test_capabilities(),
         novarocks_node_management::compiled_test_capabilities(),
+        novarocks_worker_execution::compiled_test_capabilities(),
+        novarocks_coordinator_rpc::compiled_test_capabilities(),
         novarocks_native_adapter::compiled_test_capabilities(),
         novarocks_worker::compiled_test_capabilities(),
         novarocks_execution::compiled_test_capabilities(),

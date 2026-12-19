@@ -35,13 +35,13 @@ use crate::workload_lifecycle::{
 use novarocks_connector_api::connector::ConnectorControlRoleBindingFactory;
 use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_mv::service::MvKeyedProductService;
-use novarocks_native_adapter::CoordinatorRpcTransport;
 use novarocks_node_management::management_http::{
     ManagementWork, PrimaryHttpConfig, PrimaryHttpServers,
 };
 use novarocks_node_management::role_stop::RoleStop;
 use novarocks_query::cancellation::QueryCancellationReason;
 use novarocks_query::session::QuerySessionFactory;
+use novarocks_rpc_trust::RpcClientTransport;
 
 use crate::{
     application::{
@@ -69,7 +69,7 @@ pub struct CoordinatorApplicationOpenConfig {
     pub native_trust: Arc<RpcTrust>,
     /// Server-materialized plaintext/TLS transport capability paired with the
     /// deployment trust above.
-    pub rpc_transport: CoordinatorRpcTransport,
+    pub rpc_transport: RpcClientTransport,
 }
 
 /// Inputs for the Coordinator-owned management listener.
@@ -1497,7 +1497,6 @@ mod tests {
         topology::ClusterWorkerOpenConfig,
     };
     use novarocks_catalog::{CatalogAdmission, CatalogDesiredStateSourceInput};
-    use novarocks_native_adapter::CoordinatorRpcTransport;
     use novarocks_node_management::role_stop::role_stop_channel;
     use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
     use novarocks_query::serving_admission::{CoordinatorAdmissionError, CoordinatorServingState};
@@ -1505,6 +1504,7 @@ mod tests {
         QuerySession, QuerySessionFactory, QuerySessionStatement, StatementSessionRequest,
     };
     use novarocks_query::session_error::QueryServiceErrorKind;
+    use novarocks_rpc_trust::RpcClientTransport;
 
     #[tokio::test]
     async fn trino_prepared_headers_validate_before_statement_execution() {
@@ -1596,7 +1596,7 @@ mod tests {
             Vec::new(),
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("open coordinator application host");
@@ -1721,7 +1721,7 @@ mod tests {
             Vec::new(),
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("open coordinator application host");
@@ -1939,7 +1939,7 @@ mod tests {
             vec![Arc::new(EchoingControlRoleFactory)],
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("open coordinator application host");
@@ -2114,7 +2114,7 @@ mod tests {
             Vec::new(),
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("open coordinator application host");
@@ -2185,7 +2185,7 @@ mod tests {
             Vec::new(),
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("open coordinator application host");
@@ -2318,7 +2318,7 @@ mod tests {
             Vec::new(),
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("open coordinator application host");
@@ -2389,7 +2389,7 @@ mod tests {
             Vec::new(),
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("open coordinator application host")
@@ -2758,7 +2758,7 @@ mod tests {
                 Vec::new(),
                 tokio::runtime::Handle::current(),
                 test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
+                RpcClientTransport::plaintext(),
             )
             .await;
             let mut host = match opened {
@@ -2999,7 +2999,7 @@ mod tests {
                 Vec::new(),
                 tokio::runtime::Handle::current(),
                 test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
+                RpcClientTransport::plaintext(),
             )
             .await;
             let mut host = match opened {

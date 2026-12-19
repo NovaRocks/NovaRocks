@@ -217,7 +217,7 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         split_open_control: Option<Arc<crate::test_session::split_open::SplitOpenControl>>,
         control_rpc: Option<Arc<crate::test_session::control_rpc::ControlRpc>>,
     ) -> Self {
-        self.data_runtime.subscription_scope = control_rpc
+        self.data_runtime.calls.subscription_scope = control_rpc
             .as_ref()
             .and_then(|grant| grant.subscription_scope());
         self.data_runtime.control_rpc = control_rpc;

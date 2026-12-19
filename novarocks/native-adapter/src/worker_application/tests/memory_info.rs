@@ -20,7 +20,6 @@
 //! response open without installing a test hook in any production path.
 
 use super::*;
-use crate::worker_task_execution::execution_host::tests::creation_body::Body;
 use futures::FutureExt;
 use novarocks_execution_types::{
     AttemptId, QueryExecutionId, QueryId, StageId, TaskId, task_execution::identity::TaskIdentity,
@@ -33,6 +32,7 @@ use novarocks_rpc_codec::{
     rpc::RpcMethod,
 };
 use novarocks_rpc_trust::{RpcClientAuthInterceptor, RpcProcessIdentity, RpcTrust};
+use novarocks_worker_execution::execution_fixture::creation_body::Body;
 use prost::Message;
 use protocol::{task_operation::Operation, task_operation_verdict::Ack};
 use std::num::NonZeroUsize;

@@ -29,15 +29,19 @@ use novarocks_proto::{catalog, filter, novarocks as proto};
 
 use crate::rpc_ingress::RpcIngressOwnership;
 use crate::{
-    catalog_prune_rpc::{CatalogReachabilityAuthority, handle_prune_catalogs},
+    catalog_prune_rpc::handle_prune_catalogs,
     exchange_data_plane::RpcExchangeDataPlane,
-    runtime_filter_rpc::{WorkerRuntimeFilterEnvelopeIngress, handle_runtime_filter_envelope},
+    runtime_filter_rpc::handle_runtime_filter_envelope,
     task_protocol::{TaskExecutionIngress, TaskIngressTiming, TaskStatusEventStream},
     worker_catalog_manifest::{WorkerCatalogManifestAuthority, authenticate_manifest_coordinator},
     worker_heartbeat::WorkerHeartbeatResponder,
 };
 use novarocks_rpc_transport::generated::worker_service_server::WorkerService;
 use novarocks_worker::TaskInboundCapabilities;
+use novarocks_worker_execution::{
+    runtime_filter_envelope::WorkerRuntimeFilterEnvelopeIngress,
+    worker_task_execution::CatalogReachabilityAuthority,
+};
 
 /// Backend-owned production Tonic service. Domain owners contribute the narrow
 /// ingress ports while this service composes their role-local wire adapters.
@@ -53,7 +57,7 @@ pub struct WorkerRpcService {
     observation: Option<novarocks_memory::LaneShards>,
     runtime_filter_ingress: Arc<dyn WorkerRuntimeFilterEnvelopeIngress>,
     #[cfg(novarocks_dev_controls)]
-    test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
+    test_controls: Option<Arc<novarocks_worker_execution::test_controls::RpcTestControls>>,
 }
 
 impl WorkerRpcService {
@@ -139,7 +143,7 @@ impl WorkerRpcService {
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_controls(
         mut self,
-        controls: Arc<crate::test_controls::RpcTestControls>,
+        controls: Arc<novarocks_worker_execution::test_controls::RpcTestControls>,
     ) -> Self {
         self.exchange_data_plane.controls = Some(Arc::clone(&controls));
         self.test_controls = Some(controls);

@@ -43,7 +43,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         started_at: std::time::Instant::now(),
         #[cfg(novarocks_dev_controls)]
         test_session: None,
-        local_memory: novarocks_native_adapter::worker_test_support::test_local_memory(),
+        local_memory: novarocks_worker_execution::execution_test_support::test_local_memory(),
         bind_host: "127.0.0.1".to_string(),
         grpc_port,
         control_grpc_port,
@@ -66,7 +66,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         },
         native_trust: test_rpc_trust(),
         node_version: novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        function_set: crate::test_catalogue::execution_function_set(),
+        function_set: novarocks_execution_testkit::execution_function_set(),
         rpc_transport: WorkerRpcTransport::Plaintext,
         announce: crate::worker_announce::WorkerAnnounceConfig::prepare(&[])
             .expect("no announcement destinations"),
@@ -77,12 +77,13 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         .expect("valid test result retained-byte limits"),
         termination_timeout:
             novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
-        root_producer_limits: crate::root_result_session::RootProducerLimits::try_new(
-            1,
-            64,
-            1024 * 1024,
-        )
-        .expect("finite test root producer limits"),
+        root_producer_limits:
+            novarocks_worker_execution::root_result_session::RootProducerLimits::try_new(
+                1,
+                64,
+                1024 * 1024,
+            )
+            .expect("finite test root producer limits"),
 
         preparation_limits: novarocks_worker::TaskPreparationLimits::default(),
         execution_runtime_config: ExecutionRuntimeConfig {
@@ -104,7 +105,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         catalog_deployment: None,
         scan_preparation_config: novarocks_worker::ScanPreparationConfig::default(),
         scan_stream_runtime:
-            novarocks_native_adapter::worker_test_support::test_scan_stream_runtime(),
+            novarocks_worker_execution::execution_test_support::test_scan_stream_runtime(),
         execution_role_binding_factories: Vec::new(),
         static_plan_interpreter: crate::worker_application::test_compiled_static_plan(),
         process_memory: novarocks_native_adapter::worker_test_support::test_process_memory(),

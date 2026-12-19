@@ -23,9 +23,10 @@ use crate::{RpcClient, WorkerDataRuntime};
 
 #[cfg(novarocks_dev_controls)]
 pub(crate) struct ExchangeTestHooks {
-    pub(crate) observations:
-        Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
-    pub(crate) faults: Arc<crate::test_controls::RpcTestControls>,
+    pub(crate) observations: Option<
+        Arc<novarocks_worker_execution::test_observation_controls::WorkerObservationControls>,
+    >,
+    pub(crate) faults: Arc<novarocks_worker_execution::test_controls::RpcTestControls>,
 }
 
 pub(crate) fn grpc_exchange_transmitter(
@@ -94,7 +95,7 @@ impl GrpcExchangeFrameTransmitter {
     fn grant_probe(
         &self,
         stream: novarocks_execution_types::ExchangeStreamIdentity,
-    ) -> Result<Option<crate::test_controls::RpcFaultClaim>, String> {
+    ) -> Result<Option<novarocks_worker_execution::test_controls::RpcFaultClaim>, String> {
         self.claim_send_probe(
             stream,
             QueryLifecycleFaultKind::ExchangeDeliverBeforeRpcHold,
@@ -105,7 +106,7 @@ impl GrpcExchangeFrameTransmitter {
         &self,
         stream: novarocks_execution_types::ExchangeStreamIdentity,
         kind: QueryLifecycleFaultKind,
-    ) -> Result<Option<crate::test_controls::RpcFaultClaim>, String> {
+    ) -> Result<Option<novarocks_worker_execution::test_controls::RpcFaultClaim>, String> {
         self.test.as_ref().map_or(Ok(None), |test| {
             let source = stream.source().task();
             test.faults.claim(
@@ -118,7 +119,7 @@ impl GrpcExchangeFrameTransmitter {
     }
 
     fn probe_selector(
-        scope: &crate::test_controls::RpcFaultClaim,
+        scope: &novarocks_worker_execution::test_controls::RpcFaultClaim,
     ) -> Result<Option<[u32; 3]>, String> {
         use novarocks_dev_controls::target_binding::{
             exchange_probe_selector_path, read_exchange_probe_selector,
@@ -136,7 +137,7 @@ impl GrpcExchangeFrameTransmitter {
     fn selected_probe_call_hold(
         &self,
         stream: novarocks_execution_types::ExchangeStreamIdentity,
-    ) -> Result<Option<crate::test_controls::RpcFaultClaim>, String> {
+    ) -> Result<Option<novarocks_worker_execution::test_controls::RpcFaultClaim>, String> {
         let Some(scope) = self.grant_probe(stream)? else {
             return Ok(None);
         };
@@ -276,7 +277,7 @@ fn spawn_exchange_call(
 #[cfg(novarocks_dev_controls)]
 struct RpcSendTestHold {
     runtime: WorkerDataRuntime,
-    scope: crate::test_controls::RpcFaultClaim,
+    scope: novarocks_worker_execution::test_controls::RpcFaultClaim,
     observer: Option<Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>>,
     stream: novarocks_execution_types::ExchangeStreamIdentity,
 }

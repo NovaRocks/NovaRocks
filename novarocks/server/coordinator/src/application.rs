@@ -34,7 +34,7 @@ use workload_progress::CoordinatorWorkloadDeadlineSupervisor;
 
 use crate::query_execution::internal_result_cpu::InternalResultCpu;
 use novarocks_attempt::config::CoordinationBudgets;
-use novarocks_native_adapter::CoordinatorTaskTransportBudget;
+use novarocks_coordinator_rpc::CoordinatorTaskTransportBudget;
 use novarocks_node_management::role_stop::RoleStop;
 use novarocks_query::api::QueryExecutionClient;
 #[cfg(test)]
@@ -83,7 +83,7 @@ use novarocks_catalog::{
     CatalogApplicationService, CatalogDesiredStateSnapshot, CatalogDesiredStateSource,
     CatalogDesiredStateSourceInput, CatalogDesiredStateSourceMode, CatalogMaterializationConfig,
 };
-use novarocks_native_adapter::CoordinatorRpcTransport;
+use novarocks_rpc_trust::RpcClientTransport;
 
 const HOST_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
@@ -1142,7 +1142,7 @@ impl CoordinatorApplicationHost {
         backend: ClusterWorkerOpenConfig,
         data_runtime: Handle,
         native_trust: Arc<RpcTrust>,
-        rpc_transport: CoordinatorRpcTransport,
+        rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
         Self::open_with_role_factories(
             receiving,
@@ -1163,7 +1163,7 @@ impl CoordinatorApplicationHost {
         connector_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
         data_runtime: Handle,
         native_trust: Arc<RpcTrust>,
-        rpc_transport: CoordinatorRpcTransport,
+        rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
         if receiving.is_some() {
             return Err(CoordinatorApplicationError::server(
@@ -1192,7 +1192,7 @@ impl CoordinatorApplicationHost {
         connector_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
         data_runtime: Handle,
         native_trust: Arc<RpcTrust>,
-        rpc_transport: CoordinatorRpcTransport,
+        rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
         let connector_control = Arc::new(
             ConnectorControlHost::with_role_factories(connector_role_factories).map_err(
@@ -1220,7 +1220,7 @@ impl CoordinatorApplicationHost {
         connector_control: Arc<ConnectorControlHost>,
         data_runtime: Handle,
         native_trust: Arc<RpcTrust>,
-        rpc_transport: CoordinatorRpcTransport,
+        rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
         // Prepare the catalog source before startup opens role resources.
         let catalog_source_input = execution.catalog_desired_state_source().clone();
@@ -2258,7 +2258,7 @@ mod tests {
         CoordinatorApplicationHost, CoordinatorExecutionConfig, CoordinatorExecutionRuntimeOwner,
         LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig, test_rpc_trust,
     };
-    use novarocks_native_adapter::CoordinatorRpcTransport;
+    use novarocks_rpc_trust::RpcClientTransport;
 
     #[tokio::test]
     async fn deadline_supervisor_keeps_an_observed_join_terminal_on_shutdown_retry() {
@@ -2458,7 +2458,7 @@ mod tests {
             Vec::new(),
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .unwrap();
@@ -2566,7 +2566,7 @@ mod tests {
             Vec::new(),
             tokio::runtime::Handle::current(),
             test_rpc_trust(),
-            CoordinatorRpcTransport::plaintext(),
+            RpcClientTransport::plaintext(),
         )
         .await
         .expect("host opens with a role-local catalog projection");

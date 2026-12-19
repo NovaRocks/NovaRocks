@@ -17,7 +17,7 @@
 
 //! Composition of actual Coordinator runtime configuration, without a solver profile.
 use super::*;
-use novarocks_native_adapter::CoordinatorTaskTransportBudget;
+use novarocks_coordinator_rpc::CoordinatorTaskTransportBudget;
 
 impl CoordinatorWorkloadCapacityProfile {
     pub fn try_for(

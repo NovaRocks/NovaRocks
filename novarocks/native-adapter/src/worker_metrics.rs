@@ -19,7 +19,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 mod runtime_control;
 
-use crate::worker_task_execution::RpcQueryExecutionResourceSnapshot;
 use novarocks_cluster_types::{ClusterRole, WorkerProcessId};
 use novarocks_memory::attribution::readout::{
     AttributionSnapshot, CLASS_LABELS, PRODUCTION_LABELS,
@@ -34,6 +33,8 @@ use novarocks_node_management::management_http::RoleMetricsRenderer;
 use novarocks_node_management::node_metrics::register_gauge as gauge;
 use novarocks_node_management::node_metrics::{ProcessMemoryMetrics, register_node_info};
 use novarocks_rpc_transport::metrics::RpcTransportMetrics;
+use novarocks_worker_execution::execution_metrics::publish_backend_query_execution_resource;
+use novarocks_worker_execution::worker_task_execution::QueryExecutionResourceSnapshot;
 use once_cell::sync::Lazy;
 use prometheus::{
     HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,
@@ -46,7 +47,7 @@ use prometheus::{
 pub struct WorkerMetricsRegistry {
     registry: Registry,
     rpc_query_resources:
-        Option<std::sync::Arc<dyn Fn() -> RpcQueryExecutionResourceSnapshot + Send + Sync>>,
+        Option<std::sync::Arc<dyn Fn() -> QueryExecutionResourceSnapshot + Send + Sync>>,
     worker_node: Option<novarocks_worker::WorkerTaskControl>,
     worker_node_gauges: IntGaugeVec,
     worker_node_snapshot_available: IntGauge,
@@ -1135,17 +1136,11 @@ impl WorkerMetricsRegistry {
         registry
             .register(Box::new(preparation_snapshot_available.clone()))
             .map_err(|error| format!("register preparation owner availability: {error}"))?;
+        novarocks_worker_execution::execution_metrics::register(&registry)?;
         let collectors = [
-            Box::new(Lazy::force(&BACKEND_QUERY_EXECUTION_RESOURCES).clone())
+            Box::new(Lazy::force(&BACKEND_RPC_AUTHENTICATION_FAILURES).clone())
                 as Box<dyn prometheus::core::Collector>,
-            Box::new(Lazy::force(&BACKEND_TASK_EXECUTION_TASKS_CREATED).clone()),
-            Box::new(Lazy::force(&BACKEND_RPC_AUTHENTICATION_FAILURES).clone()),
             Box::new(Lazy::force(&BACKEND_RPC_TLS_FAILURES).clone()),
-            Box::new(Lazy::force(&BACKEND_CONNECTOR_WRITE_WRITER_OPENS).clone()),
-            Box::new(Lazy::force(&BACKEND_CONNECTOR_WRITE_WRITER_TOTALS).clone()),
-            Box::new(Lazy::force(&BACKEND_CONNECTOR_WRITE_WRITER_ABORTS).clone()),
-            Box::new(Lazy::force(&BACKEND_CONNECTOR_WRITE_ROOT_SET_PEAK).clone()),
-            Box::new(Lazy::force(&BACKEND_TASK_RESULT_TERMINALS).clone()),
             Box::new(Lazy::force(&BACKEND_RPC_INGRESS_SLOTS).clone()),
             Box::new(Lazy::force(&BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE).clone()),
             Box::new(Lazy::force(&BACKEND_RPC_INGRESS_LAST_PROGRESS).clone()),
@@ -1164,12 +1159,6 @@ impl WorkerMetricsRegistry {
                 .register(collector)
                 .map_err(|error| format!("register backend metrics collector: {error}"))?;
         }
-        #[cfg(novarocks_dev_controls)]
-        registry
-            .register(Box::new(
-                Lazy::force(&BACKEND_CONNECTOR_WRITE_DEBUG_FAULTS).clone(),
-            ))
-            .map_err(|error| format!("register backend debug metrics collector: {error}"))?;
         novarocks_execution::runtime::task::io::exchange_metrics::register_exchange_metrics(
             &registry,
         )?;
@@ -1312,7 +1301,7 @@ impl WorkerMetricsRegistry {
 
     pub fn with_rpc_query_resources(
         mut self,
-        observation: std::sync::Arc<dyn Fn() -> RpcQueryExecutionResourceSnapshot + Send + Sync>,
+        observation: std::sync::Arc<dyn Fn() -> QueryExecutionResourceSnapshot + Send + Sync>,
     ) -> Self {
         self.rpc_query_resources = Some(observation);
         self
@@ -1720,17 +1709,6 @@ fn root_ownership_values(
     ]
 }
 
-static BACKEND_QUERY_EXECUTION_RESOURCES: Lazy<IntGaugeVec> = Lazy::new(|| {
-    IntGaugeVec::new(
-        Opts::new(
-            "novarocks_query_execution_resources",
-            "Worker query execution resources as reported by their owning component.",
-        ),
-        &["resource"],
-    )
-    .expect("construct novarocks_query_execution_resources")
-});
-
 static BACKEND_RPC_INGRESS_SLOTS: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
@@ -1866,102 +1844,6 @@ static BACKEND_SATURATION_SOURCE_AVAILABLE: Lazy<IntGaugeVec> = Lazy::new(|| {
     ).expect("construct saturation source availability gauge")
 });
 
-/// Tasks first accepted by the EES task registry in this backend process.
-///
-/// A task is the EES-owned replacement for one admitted fragment. Idempotent
-/// CreateTask replays do not advance this counter.
-static BACKEND_TASK_EXECUTION_TASKS_CREATED: Lazy<IntCounter> = Lazy::new(|| {
-    IntCounter::with_opts(Opts::new(
-        "novarocks_task_execution_tasks_created_total",
-        "Cumulative EES tasks first accepted by this worker.",
-    ))
-    .expect("construct novarocks_task_execution_tasks_created_total")
-});
-
-/// Writer opens attempted by this backend's connector write data plane, by
-/// outcome. One driver opens exactly one writer, so this counts drivers.
-static BACKEND_CONNECTOR_WRITE_WRITER_OPENS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
-    prometheus::IntCounterVec::new(
-        Opts::new(
-            "novarocks_connector_write_writer_opens_total",
-            "Cumulative connector write writer opens on this worker, by outcome.",
-        ),
-        &["outcome"],
-    )
-    .expect("construct novarocks_connector_write_writer_opens_total")
-});
-
-/// Rows accepted by finished connector writers on this worker, and the
-/// commit fragments those writers produced.
-static BACKEND_CONNECTOR_WRITE_WRITER_TOTALS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
-    prometheus::IntCounterVec::new(
-        Opts::new(
-            "novarocks_connector_write_writer_totals",
-            "Cumulative connector write writer rows and commit fragments on this worker.",
-        ),
-        &["unit"],
-    )
-    .expect("construct novarocks_connector_write_writer_totals")
-});
-
-/// Connector writer abort calls completed by this backend, by outcome.
-///
-/// The counter is advanced only after the connector future returns, so
-/// `succeeded` is direct evidence that cancellation crossed the adapter and
-/// settled at the connector boundary rather than merely suppressing commit.
-static BACKEND_CONNECTOR_WRITE_WRITER_ABORTS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
-    prometheus::IntCounterVec::new(
-        Opts::new(
-            "novarocks_connector_write_writer_aborts_total",
-            "Cumulative completed connector writer abort calls on this worker, by outcome.",
-        ),
-        &["outcome"],
-    )
-    .expect("construct novarocks_connector_write_writer_aborts_total")
-});
-
-/// Debug-only write faults that reached their exact execution boundary.
-#[cfg(novarocks_dev_controls)]
-static BACKEND_CONNECTOR_WRITE_DEBUG_FAULTS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
-    prometheus::IntCounterVec::new(
-        Opts::new(
-            "novarocks_connector_write_debug_faults_total",
-            "Cumulative debug-only connector write faults that reached their bound attempt.",
-        ),
-        &["kind"],
-    )
-    .expect("construct novarocks_connector_write_debug_faults_total")
-});
-
-/// Task result sessions that reached one accepted terminal.
-/// `finished` is the owner-side publication of successful Root EOF.
-static BACKEND_TASK_RESULT_TERMINALS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
-    prometheus::IntCounterVec::new(
-        Opts::new(
-            "novarocks_task_result_terminals_total",
-            "Cumulative accepted task result terminals, by terminal.",
-        ),
-        &["terminal"],
-    )
-    .expect("construct novarocks_task_result_terminals_total")
-});
-
-/// High-water mark of the prepared write set observed by a root aggregation on
-/// this backend. Bytes and entries are the two frozen budgets the root bounds.
-static BACKEND_CONNECTOR_WRITE_ROOT_SET_PEAK: Lazy<IntGaugeVec> = Lazy::new(|| {
-    IntGaugeVec::new(
-        Opts::new(
-            "novarocks_connector_write_root_prepared_set_peak",
-            "Peak prepared write set observed by a root aggregation on this worker.",
-        ),
-        &["dimension"],
-    )
-    .expect("construct novarocks_connector_write_root_prepared_set_peak")
-});
-
-static BACKEND_CONNECTOR_WRITE_ROOT_SET_PEAK_BYTES: AtomicU64 = AtomicU64::new(0);
-static BACKEND_CONNECTOR_WRITE_ROOT_SET_PEAK_ENTRIES: AtomicU64 = AtomicU64::new(0);
-
 static BACKEND_RPC_AUTHENTICATION_FAILURES: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
     prometheus::IntCounterVec::new(
         Opts::new(
@@ -1986,76 +1868,6 @@ static BACKEND_RPC_TLS_FAILURES: Lazy<prometheus::IntCounterVec> = Lazy::new(|| 
 
 static BACKEND_RPC_AUTH_FAILURE_LOG_SAMPLE: AtomicU64 = AtomicU64::new(0);
 static BACKEND_RPC_TLS_FAILURE_LOG_SAMPLE: AtomicU64 = AtomicU64::new(0);
-
-/// One driver attempted to open its own connector writer. `outcome` is a
-/// closed vocabulary: `opened` or `failed`.
-pub fn record_connector_write_writer_open(outcome: &'static str) {
-    BACKEND_CONNECTOR_WRITE_WRITER_OPENS
-        .with_label_values(&[outcome])
-        .inc();
-}
-
-pub fn record_task_execution_task_created() {
-    BACKEND_TASK_EXECUTION_TASKS_CREATED.inc();
-}
-
-/// One connector writer finished: it accepted `rows` rows and produced
-/// `fragments` commit fragments.
-pub fn record_connector_write_writer_finished(rows: u64, fragments: u64) {
-    BACKEND_CONNECTOR_WRITE_WRITER_TOTALS
-        .with_label_values(&["rows"])
-        .inc_by(rows);
-    BACKEND_CONNECTOR_WRITE_WRITER_TOTALS
-        .with_label_values(&["commit_fragments"])
-        .inc_by(fragments);
-}
-
-pub fn record_connector_write_writer_abort(outcome: &'static str) {
-    BACKEND_CONNECTOR_WRITE_WRITER_ABORTS
-        .with_label_values(&[outcome])
-        .inc();
-}
-
-#[cfg(novarocks_dev_controls)]
-pub fn record_connector_write_debug_fault(kind: &'static str) {
-    BACKEND_CONNECTOR_WRITE_DEBUG_FAULTS
-        .with_label_values(&[kind])
-        .inc();
-}
-
-pub fn record_task_result_terminal(terminal: &'static str) {
-    BACKEND_TASK_RESULT_TERMINALS
-        .with_label_values(&[terminal])
-        .inc();
-}
-
-/// Publish the prepared write set a root aggregation has accepted so far. The
-/// gauge keeps the process-wide high-water mark, so a later, smaller write
-/// never erases the peak an operator needs in order to size the budgets.
-pub fn publish_connector_write_root_prepared_set_peak(bytes: u64, entries: u64) {
-    for (dimension, value, peak) in [
-        ("bytes", bytes, &BACKEND_CONNECTOR_WRITE_ROOT_SET_PEAK_BYTES),
-        (
-            "entries",
-            entries,
-            &BACKEND_CONNECTOR_WRITE_ROOT_SET_PEAK_ENTRIES,
-        ),
-    ] {
-        let gauge = BACKEND_CONNECTOR_WRITE_ROOT_SET_PEAK.with_label_values(&[dimension]);
-        publish_monotonic_peak(peak, &gauge, value);
-    }
-}
-
-fn publish_monotonic_peak(peak: &AtomicU64, gauge: &prometheus::IntGauge, value: u64) {
-    let value = value.min(i64::MAX as u64);
-    let previous = peak.fetch_max(value, Ordering::AcqRel);
-    if value > previous {
-        // Every successful maximum advance contributes only its delta. Gauge
-        // addition is atomic, so concurrent advances telescope to the largest
-        // observed value regardless of the order in which the winners publish.
-        gauge.add((value - previous) as i64);
-    }
-}
 
 pub fn record_backend_rpc_authentication_failure() {
     BACKEND_RPC_AUTHENTICATION_FAILURES
@@ -2088,14 +1900,6 @@ pub fn record_backend_rpc_tls_handshake_failure() {
             "rejected RPC TLS handshake"
         );
     }
-}
-
-/// Publish a scalar snapshot after its owner has released its own lock. The
-/// metrics layer deliberately holds no execution resource references.
-pub fn publish_backend_query_execution_resource(resource: &'static str, value: usize) {
-    BACKEND_QUERY_EXECUTION_RESOURCES
-        .with_label_values(&[resource])
-        .set(value as i64);
 }
 
 fn unix_time_seconds() -> i64 {
@@ -2238,7 +2042,7 @@ impl RoleMetricsRenderer for WorkerMetricsRegistry {
 }
 
 fn refresh_backend_gauges() {
-    Lazy::force(&BACKEND_QUERY_EXECUTION_RESOURCES);
+    novarocks_worker_execution::execution_metrics::ensure_labels();
     ensure_backend_metric_label_families();
 }
 
@@ -2247,18 +2051,6 @@ fn refresh_backend_gauges() {
 fn ensure_backend_metric_label_families() {
     for source in ["native_ingress", "exchange_slot", "memory_charge"] {
         let _ = BACKEND_SATURATION_SOURCE_AVAILABLE.get_metric_with_label_values(&[source]);
-    }
-    for resource in ["catalog_query_pins", "catalog_handle_pins"] {
-        let _ = BACKEND_QUERY_EXECUTION_RESOURCES.get_metric_with_label_values(&[resource]);
-    }
-    for outcome in ["succeeded", "failed"] {
-        let _ = BACKEND_CONNECTOR_WRITE_WRITER_ABORTS.get_metric_with_label_values(&[outcome]);
-    }
-    #[cfg(debug_assertions)]
-    #[cfg(novarocks_dev_controls)]
-    let _ = BACKEND_CONNECTOR_WRITE_DEBUG_FAULTS.get_metric_with_label_values(&["append_hold"]);
-    for terminal in ["finished", "aborted"] {
-        let _ = BACKEND_TASK_RESULT_TERMINALS.get_metric_with_label_values(&[terminal]);
     }
 }
 

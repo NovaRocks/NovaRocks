@@ -1,0 +1,70 @@
+[package]
+name = "novarocks-worker-execution"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+novarocks-control-runtime.workspace = true
+novarocks-cluster-types.workspace = true
+novarocks-value-arrays.workspace = true
+novarocks-arrow-batch-codec.workspace = true
+novarocks-result-types.workspace = true
+novarocks-result-render.workspace = true
+novarocks-scalar-types.workspace = true
+novarocks-execution.workspace = true
+novarocks-execution-types.workspace = true
+novarocks-local-compiler.workspace = true
+novarocks-local-program.workspace = true
+novarocks-physical-plan.workspace = true
+novarocks-expression-types.workspace = true
+novarocks-connector-types.workspace = true
+novarocks-functions.workspace = true
+novarocks-memory.workspace = true
+novarocks-memory-failure.workspace = true
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-process-stop.workspace = true
+novarocks-observation-markers.workspace = true
+novarocks-plan-codec.workspace = true
+novarocks-rpc-codec.workspace = true
+novarocks-proto.workspace = true
+novarocks-connector-api.workspace = true
+novarocks-worker.workspace = true
+arrow.workspace = true
+arrow-buffer.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+futures.workspace = true
+once_cell.workspace = true
+prometheus.workspace = true
+prost.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tokio-stream.workspace = true
+tracing.workspace = true
+uuid = { workspace = true, features = ["v7"] }
+
+[dev-dependencies]
+libc.workspace = true
+novarocks-execution-testkit.workspace = true
+tokio = { workspace = true, features = ["io-util", "test-util"] }
+novarocks-aggregate-functions.workspace = true
+novarocks-window-functions.workspace = true
+novarocks-iceberg.workspace = true
+novarocks-value-functions.workspace = true
+novarocks-expression.workspace = true
+novarocks-sql-parser.workspace = true
+novarocks-test-support.workspace = true
+novarocks-worker-decisions.workspace = true
+tempfile.workspace = true
+novarocks-sql.workspace = true
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

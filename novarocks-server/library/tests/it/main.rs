@@ -17,5 +17,6 @@
 
 mod deployment_config;
 mod role_catalogs;
+mod role_encoding;
 mod role_environment;
 mod statement_time;

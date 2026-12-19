@@ -19,8 +19,8 @@
 
 mod file_cache;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-use std::sync::{Arc, Barrier};
 
 use prometheus::{IntGauge, Opts, Registry};
 
@@ -53,8 +53,8 @@ fn exchange_json_requires_the_original_runtime_and_reports_its_exact_limits() {
                 sink_io_worker_threads: 1,
                 sink_io_max_blocking_threads: 1,
             },
-            crate::test_catalogue::execution_function_set(),
-            crate::worker_test_support::test_local_memory(),
+            novarocks_execution_testkit::execution_function_set(),
+            novarocks_worker_execution::execution_test_support::test_local_memory(),
             ExchangeFlowLimits::try_new(
                 8 * 1024,
                 std::time::Duration::from_millis(7),
@@ -235,14 +235,19 @@ impl novarocks_worker::TaskExecutionHost for UnusedPreparationHost {
     }
 }
 
-fn preparation_owner() -> crate::worker_task_execution::tests::node_fixture::RpcNodeFixture {
-    use crate::worker_task_execution::tests::node_fixture::{RpcNodeFixture, factory_from_host};
-    RpcNodeFixture::start(
+fn preparation_owner()
+-> novarocks_worker_execution::worker_task_execution::node_test_support::RpcNodeFixture {
+    use novarocks_worker_execution::worker_task_execution::node_test_support::{
+        RpcNodeFixture, factory_from_host,
+    };
+    RpcNodeFixture::start_observed(
         novarocks_cluster_types::testkit::worker_process_id(),
         factory_from_host(Arc::new(UnusedPreparationHost)),
         Arc::new(UnusedPreparationHost),
         Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
         1,
+        None,
+        crate::worker_node_projection::observation_projection(),
     )
 }
 
@@ -406,7 +411,7 @@ fn query_resource_scrape_replaces_stale_gauge() {
     let observed = Arc::clone(&active);
     let backend = WorkerMetricsRegistry::new()
         .expect("construct Backend registry")
-        .with_rpc_query_resources(Arc::new(move || RpcQueryExecutionResourceSnapshot {
+        .with_rpc_query_resources(Arc::new(move || QueryExecutionResourceSnapshot {
             active_contexts: observed.load(AtomicOrdering::Relaxed),
             active_fragments: 0,
         }));
@@ -1221,47 +1226,6 @@ fn worker_metrics_omit_retired_memory_settlement_families() {
     assert!(!metrics.contains("novarocks_memory_settlement_"));
     assert!(!metrics.contains("novarocks_memory_batch_"));
     assert!(metrics.contains("novarocks_memory_bound_threads 2"));
-}
-
-#[test]
-fn prepared_set_peak_is_monotonic_under_concurrent_publication() {
-    let peak = Arc::new(AtomicU64::new(0));
-    let gauge = Arc::new(
-        IntGauge::with_opts(Opts::new(
-            "connector_write_root_peak_concurrency_fixture",
-            "Concurrent peak publication fixture.",
-        ))
-        .expect("construct peak fixture"),
-    );
-    publish_monotonic_peak(&peak, &gauge, 73);
-
-    let values = [72_u64, 1, 37, 1_024, 511, 73, 999, 8];
-    let start = Arc::new(Barrier::new(values.len() + 1));
-    let threads = values
-        .into_iter()
-        .map(|value| {
-            let peak = Arc::clone(&peak);
-            let gauge = Arc::clone(&gauge);
-            let start = Arc::clone(&start);
-            std::thread::spawn(move || {
-                start.wait();
-                publish_monotonic_peak(&peak, &gauge, value);
-            })
-        })
-        .collect::<Vec<_>>();
-    start.wait();
-    for thread in threads {
-        thread.join().expect("peak publisher");
-    }
-
-    assert_eq!(peak.load(Ordering::Acquire), 1_024);
-    assert_eq!(gauge.get(), 1_024);
-    publish_monotonic_peak(&peak, &gauge, 2);
-    assert_eq!(
-        gauge.get(),
-        1_024,
-        "a late lower value must not erase the peak"
-    );
 }
 
 #[test]

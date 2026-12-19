@@ -26,7 +26,6 @@ use super::{
     WorkerApplicationHost, WorkerServerConfig, combine_primary_and_shutdown,
     compose_worker_application_services,
 };
-use crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelopeIngress;
 use novarocks_cluster_types::NodeVersion;
 use novarocks_cluster_types::{AdvertiseEndpoint, RpcEndpoint};
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
@@ -36,6 +35,7 @@ use novarocks_proto::novarocks as protocol;
 use novarocks_proto::novarocks::{HeartbeatRequest, HeartbeatResponse};
 use novarocks_rpc_transport::generated::worker_service_client::WorkerServiceClient;
 use novarocks_worker::{CatalogManagerConfig, WorkerResultRetainedLimits};
+use novarocks_worker_execution::runtime_filter_envelope::WorkerRuntimeFilterEnvelopeIngress;
 
 static LIVE_HOST_TEST: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
@@ -75,20 +75,22 @@ fn test_data_runtime() -> WorkerDataRuntime {
 /// expires the original early abort record and returns its directory entry.
 #[test]
 fn the_production_timer_expires_the_original_early_abort() {
-    use crate::worker_task_execution::tests::node_fixture::{
-        RpcNodeFixture, await_original, factory_from_host,
-    };
     use novarocks_execution_types::{AbortCause, AbortNodeExecution, OperationOutcome};
     use novarocks_execution_types::{QueryExecutionId, QueryId};
     use novarocks_worker::{WorkerAbortDelivery, WorkerControlReplyBody};
+    use novarocks_worker_execution::worker_task_execution::node_test_support::{
+        RpcNodeFixture, await_original, factory_from_host,
+    };
 
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let node = RpcNodeFixture::start(
+    let node = RpcNodeFixture::start_observed(
         backend,
         factory_from_host(Arc::new(UnroutedNodeExecutionHost)),
         Arc::new(UnroutedTaskExecutionHost),
         Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
         1,
+        None,
+        crate::worker_node_projection::observation_projection(),
     );
     let node_execution = NodeExecutionRef::new(
         QueryExecutionId::new(
@@ -167,7 +169,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         started_at: std::time::Instant::now(),
         #[cfg(novarocks_dev_controls)]
         test_session: None,
-        local_memory: novarocks_native_adapter::worker_test_support::test_local_memory(),
+        local_memory: novarocks_worker_execution::execution_test_support::test_local_memory(),
         bind_host: "127.0.0.1".to_string(),
         grpc_port,
         control_grpc_port,
@@ -190,7 +192,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         },
         native_trust: novarocks_native_adapter::worker_test_support::test_backend_rpc_trust(),
         node_version: NodeVersion::try_new("novarocks-test").unwrap(),
-        function_set: crate::test_catalogue::execution_function_set(),
+        function_set: novarocks_execution_testkit::execution_function_set(),
         rpc_transport: WorkerRpcTransport::Plaintext,
         announce: super::WorkerAnnounceConfig::prepare(&[]).expect("no announcement destinations"),
         result_retained_limits: WorkerResultRetainedLimits::try_new(
@@ -215,7 +217,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         )
         .expect("valid scan preparation configuration"),
         scan_stream_runtime:
-            novarocks_native_adapter::worker_test_support::test_scan_stream_runtime(),
+            novarocks_worker_execution::execution_test_support::test_scan_stream_runtime(),
         catalog_manager_config: CatalogManagerConfig::default(),
         catalog_deployment: None,
         execution_role_binding_factories: Vec::new(),
@@ -269,22 +271,22 @@ async fn connect_live_channel(grpc_port: u16) -> tonic::transport::Channel {
 /// simply waits out its whole wait cap and then scans unfiltered.
 #[test]
 fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
-    use crate::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
     use novarocks_execution_types::CredentialUpdate;
     use novarocks_execution_types::task_execution::domain::{
         CodecOwnedContent, CredentialDomainId, CredentialEpoch,
     };
-    use novarocks_native_adapter::runtime_filter_test_support::{
-        delivery_envelope_for_test, participant_execution_id,
-    };
     use novarocks_proto::filter;
     use novarocks_rpc_codec::FieldPath;
-    use novarocks_rpc_codec::catalog::CatalogSet;
+    use novarocks_rpc_codec::catalog::NodeExecutionCatalogAssignment;
     use novarocks_rpc_codec::domain::{WireContent, WireCredential};
     use novarocks_worker::SharedFactsRequest;
     use novarocks_worker::runtime_filter::domain::BackendEnvelopeKind;
     use novarocks_worker::{
         NodeExecutionHostFactory, NodeExecutionMaterializationControl, NodeExecutionWorkTestOwner,
+    };
+    use novarocks_worker_execution::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
+    use novarocks_worker_execution::runtime_filter_test_support::{
+        delivery_envelope_for_test, participant_execution_id,
     };
 
     let exchange_flow_limits = super::ExchangeFlowLimits::try_new(
@@ -296,13 +298,13 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         .expect("unit bound"),
     )
     .expect("explicit exchange configuration is valid");
-    let local_memory = novarocks_native_adapter::worker_test_support::test_local_memory();
+    let local_memory = novarocks_worker_execution::execution_test_support::test_local_memory();
     let services = compose_worker_application_services(
         test_data_runtime(),
         novarocks_cluster_types::testkit::worker_process_id(),
         BackendExecutionRuntimeInput::new(
             execution_runtime_config(),
-            crate::test_catalogue::execution_function_set(),
+            novarocks_execution_testkit::execution_function_set(),
             Arc::clone(&local_memory),
         )
         .with_exchange_flow_limits(exchange_flow_limits),
@@ -327,11 +329,11 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
                 Duration::from_millis(100),
             )
             .expect("valid scan preparation configuration"),
-            novarocks_native_adapter::worker_test_support::test_scan_stream_runtime(),
+            novarocks_worker_execution::execution_test_support::test_scan_stream_runtime(),
             local_memory.create_service_observation(),
         ),
         CatalogManagerConfig::default(),
-        None,
+        Some(super::BackendCatalogDeployment::Static(Vec::new())),
         &[],
         super::test_compiled_static_plan(),
         crate::rpc_server::RpcIngressConfig::default(),
@@ -353,11 +355,8 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         novarocks_cluster_types::testkit::worker_process_id(),
     );
     let catalogs: Arc<dyn CodecOwnedContent> = Arc::new(WireContent::new(
-        b"catalog",
-        CatalogSet::new(Vec::new())
-            .expect("an empty catalog set is legal")
-            .as_proto()
-            .clone(),
+        novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
+        NodeExecutionCatalogAssignment::Static(Vec::new()).into_proto(),
     ));
     let filter: Arc<dyn CodecOwnedContent> = Arc::new(WireContent::new(
         b"contribution",
@@ -406,12 +405,12 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
             &filter,
             &options,
             &credential,
-            &crate::connector_scan_test_support::test_support::operation_identity(),
+            &novarocks_worker_execution::connector_scan_test_support::test_support::operation_identity(),
         ),
         &Active,
     );
 
-    let authority: Arc<dyn crate::runtime_filter_ingress::WorkerRuntimeFilterParticipantAuthority> =
+    let authority: Arc<dyn novarocks_worker_execution::runtime_filter_ingress::WorkerRuntimeFilterParticipantAuthority> =
         services.node_execution_host.clone();
     let ingress = rpc_runtime_filter_envelope_ingress(authority);
     let reason = established.map(|()| {
@@ -601,10 +600,10 @@ fn readiness_failure_stops_and_joins_started_listener() {
 
 #[test]
 fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
-    use crate::worker_task_execution::tests::node_fixture::await_original;
     use novarocks_execution_types::OperationOutcome;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_worker::{WorkerControlReplyBody, WorkerRequestError};
+    use novarocks_worker_execution::worker_task_execution::node_test_support::await_original;
     use std::time::Instant;
 
     let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
@@ -918,8 +917,8 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
     // admission with a small package bound, and a sealed RAND-only subset.
     let mut limits = novarocks_plan_codec::physical_package_v2::test_support::decode_limits();
     limits.wire.max_input_bytes = 64;
-    let metadata = crate::test_catalogue::execution_function_set();
-    let functions = crate::test_catalogue::rand_subset();
+    let metadata = novarocks_execution_testkit::execution_function_set();
+    let functions = novarocks_execution_testkit::rand_subset();
     let connectors =
         PureConnectorProgramCatalog::<std::convert::Infallible>::try_new(&[], vec![], &Unbounded)
             .expect("empty connector catalog");
@@ -930,7 +929,7 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         Arc::new(connectors),
     );
 
-    let local_memory = novarocks_native_adapter::worker_test_support::test_local_memory();
+    let local_memory = novarocks_worker_execution::execution_test_support::test_local_memory();
     let services = compose_worker_application_services(
         test_data_runtime(),
         novarocks_cluster_types::testkit::worker_process_id(),
@@ -960,7 +959,7 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
                 Duration::from_millis(100),
             )
             .expect("valid scan preparation configuration"),
-            novarocks_native_adapter::worker_test_support::test_scan_stream_runtime(),
+            novarocks_worker_execution::execution_test_support::test_scan_stream_runtime(),
             local_memory.create_service_observation(),
         ),
         CatalogManagerConfig::default(),

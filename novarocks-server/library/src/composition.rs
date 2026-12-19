@@ -44,6 +44,7 @@ use novarocks_coordinator::{
     CoordinatorManagementConfig, CoordinatorQueryControlTimeouts, CoordinatorServingConfig,
     CoordinatorWorkloadCapacityProfile,
 };
+use novarocks_coordinator_rpc::CoordinatorTaskTransportBudget;
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
 use novarocks_fs::{
     FsAccessResolver, FsAccessResources, ObjectStoreProviderPool, ObjectStoreProviderPoolOptions,
@@ -54,7 +55,6 @@ use novarocks_iceberg::resources::IcebergExecutionResources;
 use novarocks_iceberg::storage_inspector::{
     IcebergStorageInspector, IcebergStoragePartitionTransform,
 };
-use novarocks_native_adapter::CoordinatorTaskTransportBudget;
 use novarocks_native_adapter::worker_application::{BackendCatalogDeployment, WorkerServerConfig};
 use novarocks_query::coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig};
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
@@ -519,7 +519,7 @@ pub(crate) fn compose_worker_server_config(
         task_client_timeout: Duration::from_millis(runtime_config.task_client_timeout_ms),
         task_info_max_age: Duration::from_millis(runtime_config.task_info_max_age_ms),
         root_producer_limits:
-            novarocks_native_adapter::root_result_session::RootProducerLimits::try_new(
+            novarocks_worker_execution::root_result_session::RootProducerLimits::try_new(
                 runtime_config.root_result_producer_threads,
                 runtime_config.root_result_producer_positions,
                 runtime_config.root_result_producer_stack_bytes,

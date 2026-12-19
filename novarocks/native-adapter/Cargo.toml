@@ -11,6 +11,7 @@ workspace = true
 [features]
 
 [dependencies]
+novarocks-worker-execution.workspace = true
 novarocks-rpc-transport.workspace = true
 novarocks-node-management.workspace = true
 futures.workspace = true
@@ -69,6 +70,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+novarocks-execution-testkit.workspace = true
 novarocks-aggregate-functions.workspace = true
 novarocks-window-functions.workspace = true
 novarocks-iceberg.workspace = true

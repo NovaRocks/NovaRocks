@@ -39,29 +39,14 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 extern crate self as novarocks_native_adapter;
 
 pub mod catalog_prune_rpc;
-pub mod compiled_runtime_filter;
-pub mod compiled_scan_binding;
-pub mod compiled_writer_binding;
-pub mod connector_write_data_plane;
-#[cfg(any(test, novarocks_dev_controls))]
-pub mod connector_write_test_support;
-pub mod descriptor_snapshot;
 pub mod exchange_data_plane;
 mod exchange_grant_subscription;
 pub mod exchange_transmitter;
 
-mod root_producer_pool;
-pub mod root_record_assembly;
 pub mod root_result_reader;
-pub mod root_result_session;
 pub mod root_result_unary;
-pub mod root_statistics_codec;
-pub mod root_write_commit_codec;
 pub mod rpc_client;
 pub mod rpc_fd_capacity;
-pub mod task_instance;
-pub mod task_result_writer;
-pub mod task_submission;
 pub mod worker_announce;
 pub mod worker_application;
 mod worker_catalog_manifest;
@@ -70,39 +55,18 @@ mod worker_memory_info;
 pub mod worker_metrics;
 pub mod worker_readiness;
 pub mod worker_rpc_service;
-pub mod worker_task_execution;
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod worker_test_support;
 pub use rpc_client::RpcClient;
 pub mod rpc_ingress;
-pub mod rpc_query_context;
-#[cfg(test)]
-mod rpc_query_context_tests;
 pub mod rpc_server;
-pub(crate) mod type_construction;
-pub(crate) mod type_decode;
 pub use rpc_server::RpcListener;
-#[cfg(any(test, novarocks_dev_controls))]
-pub mod connector_scan_test_support;
-pub mod established_query_options;
-pub mod query_options;
-pub mod runtime_filter_connector_scan;
-pub mod runtime_filter_feedback;
-pub mod runtime_filter_ingress;
-pub mod runtime_filter_install;
-pub mod runtime_filter_membership;
-pub mod runtime_filter_participant;
 pub mod runtime_filter_rpc;
-pub mod runtime_filter_terminal;
-#[cfg(any(test, novarocks_dev_controls))]
-pub mod runtime_filter_test_support;
 pub mod runtime_filter_transport;
 pub mod static_package_admission;
-pub mod task_execution_observation;
 pub mod task_protocol;
 #[cfg(novarocks_dev_controls)]
 pub mod task_protocol_fault;
-pub mod task_shared_facts;
 pub mod worker_node_ingress;
 mod worker_node_observation;
 mod worker_node_projection;
@@ -112,7 +76,6 @@ use std::future::Future;
 use std::sync::Arc;
 
 use novarocks_cluster_types::RpcEndpoint;
-use novarocks_rpc_codec::TransportBudget;
 pub use novarocks_rpc_codec::TransportMessageLimits;
 pub use novarocks_rpc_codec::exchange_unit_codec::{
     grantable_delivery_payload_bytes, max_delivery_non_payload_bytes,
@@ -144,30 +107,6 @@ impl WorkerRpcTransport {
             Self::Automatic(material) => RpcIncomingAdapter::automatic(material),
             Self::Pem(material) => RpcIncomingAdapter::pem(material),
         }
-    }
-}
-
-pub use novarocks_rpc_trust::RpcClientTransport as CoordinatorRpcTransport;
-
-/// Server-frozen deployment limits for the Coordinator Task transport.
-///
-/// The adapter alone materializes the RPC codec budget consumed by its wire
-/// ports. Coordinator receives the validated value and never owns a second
-/// codec-budget conversion.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CoordinatorTaskTransportBudget(TransportBudget);
-
-impl CoordinatorTaskTransportBudget {
-    pub const DEFAULT: Self = Self(TransportBudget::DEFAULT);
-    pub fn try_new(message_limits: TransportMessageLimits) -> Option<Self> {
-        TransportBudget::new(message_limits).map(Self)
-    }
-    pub const fn message_limits(self) -> TransportMessageLimits {
-        self.0.message_limits()
-    }
-
-    pub const fn into_codec(self) -> TransportBudget {
-        self.0
     }
 }
 
@@ -307,27 +246,6 @@ impl<F: Future> Future for NodeExecutionExitWakeFuture<F> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-
-    use super::CoordinatorTaskTransportBudget;
-
-    #[test]
-    fn coordinator_task_transport_budget_preserves_the_validated_codec_limits() {
-        let limits = super::TransportMessageLimits::DEFAULT;
-        let budget =
-            CoordinatorTaskTransportBudget::try_new(limits).expect("valid transport limits");
-        assert_eq!(budget.message_limits(), limits);
-        assert_eq!(budget.into_codec().message_limits(), limits);
-    }
-}
-
-#[cfg(novarocks_dev_controls)]
-pub mod test_controls;
-
-#[cfg(novarocks_dev_controls)]
-pub mod test_observation_controls;
-
 #[cfg(novarocks_dev_controls)]
 pub mod worker_test_session;
 
@@ -337,54 +255,3 @@ pub mod worker_test_session;
     all(not(novarocks_dev_controls), debug_assertions)
 ))]
 compile_error!("novarocks_dev_controls must match debug_assertions");
-
-#[cfg(test)]
-mod coordinator_selected_origin_tests {
-    use super::CoordinatorRpcTransport;
-    use novarocks_cluster_types::RpcEndpoint;
-    use novarocks_rpc_trust::{
-        AutomaticTlsMaterial, DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust,
-        ValidatedSharedSecret,
-    };
-    use novarocks_secret::SecretValue;
-
-    #[test]
-    fn frozen_coordinator_policy_projects_the_same_origin_as_its_actual_connector_without_io() {
-        let endpoint = RpcEndpoint::from_host_port("SELECTED.example", 443).unwrap();
-        let trust = RpcTrust::new(
-            DeploymentId::parse("coordinator-origin-pure").unwrap(),
-            ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
-                .unwrap(),
-            RpcCallerSubject::parse("fe@localhost:19040").unwrap(),
-            RpcTransportMode::Automatic,
-        );
-        let material = AutomaticTlsMaterial::for_endpoint(trust, endpoint.clone()).unwrap();
-        for (transport, expected) in [
-            (
-                CoordinatorRpcTransport::plaintext(),
-                "http://selected.example:443",
-            ),
-            (material.client_transport(), "https://selected.example"),
-        ] {
-            let projected = transport
-                .selected_network_origin(&endpoint)
-                .unwrap()
-                .into_owned();
-            let connector = transport.connector_for(endpoint.clone()).unwrap();
-            assert_eq!(projected.as_str(), expected);
-            assert_eq!(
-                projected,
-                connector.selected_network_origin().unwrap().into_owned()
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod root_unknown_test;
-
-#[cfg(novarocks_dev_controls)]
-mod join_build_test_control;
-
-#[cfg(test)]
-mod test_catalogue;

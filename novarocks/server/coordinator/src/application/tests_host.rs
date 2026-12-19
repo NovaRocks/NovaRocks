@@ -17,11 +17,11 @@
 
 use super::{CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorExecutionConfig};
 use crate::topology::ClusterWorkerOpenConfig;
-use novarocks_native_adapter::CoordinatorRpcTransport;
 use novarocks_query::view::{
     CreateExternalViewRequest, ResolvedExternalView, ViewColumnDefinition, ViewEngine,
     ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
 };
+use novarocks_rpc_trust::RpcClientTransport;
 use novarocks_rpc_trust::{
     DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
 };
@@ -61,7 +61,7 @@ async fn open_host() -> Result<CoordinatorApplicationHost, CoordinatorApplicatio
         Vec::new(),
         tokio::runtime::Handle::current(),
         test_rpc_trust(),
-        CoordinatorRpcTransport::plaintext(),
+        RpcClientTransport::plaintext(),
     )
     .await
 }
@@ -193,7 +193,7 @@ async fn fe_starts_and_stops_without_state_store() {
         fe_worker_config(),
         tokio::runtime::Handle::current(),
         test_rpc_trust(),
-        CoordinatorRpcTransport::plaintext(),
+        RpcClientTransport::plaintext(),
     )
     .await
     .expect("FE can open without a StateStore");

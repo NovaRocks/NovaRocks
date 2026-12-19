@@ -53,7 +53,7 @@ pub(super) async fn projected(
     intents: Vec<OperationIntent>,
 ) -> Vec<AcknowledgementProjection> {
     let _original = fixture.runtime.apply_send_port().enter().unwrap();
-    let sent = intents.iter().map(SentOperation::of).collect::<Vec<_>>();
+    let sent = intents.iter().map(SentOperation::from).collect::<Vec<_>>();
     let batch = encode_apply_batch(&intents, fixture.runtime.transport_budget()).unwrap();
     let end = batch.expires_at(tokio::time::Instant::now());
     match send_operations(&fixture.client, batch.request, end).await {
@@ -131,7 +131,7 @@ pub(super) async fn send_operations(
     };
     let (mut grpc, acquired) = tokio::time::timeout_at(
         expires_at,
-        client.operation_test_grpc_with_channel_identity(method),
+        client.operation_grpc_with_channel_identity_for_test(method),
     )
     .await
     .map_err(|_| FixtureFailure::Unsent)?

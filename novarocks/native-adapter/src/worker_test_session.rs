@@ -16,16 +16,16 @@
 // under the License.
 
 //! Exact BE role-launch test composition and joined connector cleanup.
-use crate::test_observation_controls::NodeExecutionObservationOutput;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_dev_controls::liveness::{PreparedRoleSession, RoleSessionOwner};
 use novarocks_dev_controls::scope::{ProcessBinding, SessionScope};
 use novarocks_node_management::management_http::{
     MANAGEMENT_RESPONSE_DOMAIN, ManagementResponseObservation,
 };
+use novarocks_worker_execution::test_observation_controls::NodeExecutionObservationOutput;
 use std::sync::Arc;
 
-pub type WriterFragmentPathDigest = fn(&[u8]) -> Option<String>;
+use novarocks_worker_execution::test_observation_controls::WriterFragmentPathDigest;
 pub type ConnectorCloseHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 pub type ConnectorBindHook =
     Arc<dyn Fn(&SessionScope) -> Result<Option<ConnectorCloseHook>, String> + Send + Sync>;
@@ -89,15 +89,17 @@ impl BackendTestSessionConfig {
             _ => return Err("Invalid worker subscription probe authorization".into()),
         };
         let management_response = ManagementResponseObservation::from_scope(scope)?;
-        let rpc_controls = Arc::new(crate::test_controls::RpcTestControls::from_grants(
-            scope.grants_for("native"),
-        )?);
+        let rpc_controls = Arc::new(
+            novarocks_worker_execution::test_controls::RpcTestControls::from_grants(
+                scope.grants_for("native"),
+            )?,
+        );
         let observation_grants = scope.grants_for("execution-observation");
         let observation = if observation_grants.is_empty() {
             None
         } else {
             Some(Arc::new(
-                crate::test_observation_controls::WorkerObservationControls::from_grants(
+                novarocks_worker_execution::test_observation_controls::WorkerObservationControls::from_grants(
                     observation_grants,
                 )?
                 .with_writer_fragment_path_digest(self.writer_fragment_path_digest),
@@ -158,9 +160,10 @@ impl BackendTestSessionConfig {
 pub(crate) struct BackendTestSession {
     role: RoleSessionOwner,
     pub(crate) probe: Option<novarocks_dev_controls::scope::ActionClaim>,
-    pub(crate) rpc_controls: Arc<crate::test_controls::RpcTestControls>,
-    pub(crate) observation:
-        Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
+    pub(crate) rpc_controls: Arc<novarocks_worker_execution::test_controls::RpcTestControls>,
+    pub(crate) observation: Option<
+        Arc<novarocks_worker_execution::test_observation_controls::WorkerObservationControls>,
+    >,
     pub(crate) management_response: Option<ManagementResponseObservation>,
     node_execution_output: Option<NodeExecutionObservationOutput>,
     cleanup: Option<std::thread::JoinHandle<Result<(), String>>>,

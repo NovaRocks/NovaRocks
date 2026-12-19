@@ -37,7 +37,7 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
         backlog, delivery, facts, real_unit_receiver_fixture, real_unit_schema, single_batch,
         start_real_unit_receiver_service, subscription, unit_range,
     };
-    use crate::worker_task_execution::execution_host::tests::encode_declared_exchange_unit;
+    use novarocks_worker_execution::execution_fixture::encode_declared_exchange_unit;
 
     let fixture = real_unit_receiver_fixture(ExchangeDeliveryRequirement::MustDrain);
     let stream = fixture.stream;

@@ -93,3 +93,7 @@ pub(crate) mod control_runtime;
 pub(crate) mod fixtures;
 
 pub mod task_wire;
+
+/// Exercise the FE's actual encoders in cross-role component tests.
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod test_encoding;

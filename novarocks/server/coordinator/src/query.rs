@@ -1832,7 +1832,9 @@ fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> Q
     })
 }
 
-fn mv_write_query_options(query_memory_limit_per_node_bytes: Option<i64>) -> QueryOptions {
+pub(crate) fn mv_write_query_options(
+    query_memory_limit_per_node_bytes: Option<i64>,
+) -> QueryOptions {
     let options = novarocks_execution::runtime::query_options::QueryOptions {
         query_memory_limit_per_node_bytes,
         ..Default::default()
@@ -2046,8 +2048,7 @@ mod tests {
             );
             for _ in 0..2 {
                 let wire = encode_query_options(prepared.runtime_options());
-                let backend = novarocks_native_adapter::query_options::decode_query_options(&wire);
-                assert_eq!(backend.query_memory_limit_per_node_bytes, expected);
+                assert_eq!(wire.query_memory_limit_per_node_bytes, expected);
             }
         }
     }

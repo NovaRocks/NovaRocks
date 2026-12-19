@@ -55,9 +55,11 @@ pub struct WorkerNodeTaskIngress {
     control: WorkerTaskControl,
     wait_caps: novarocks_execution_types::OperationWaitCaps,
     static_package_admission: Arc<StaticPackageAdmission>,
-    node_execution_host: Arc<crate::worker_task_execution::RpcNodeExecutionHost>,
+    node_execution_host:
+        Arc<novarocks_worker_execution::worker_task_execution::WorkerNodeExecutionHost>,
     #[cfg(novarocks_dev_controls)]
-    test_controls: std::sync::OnceLock<Arc<crate::test_controls::RpcTestControls>>,
+    test_controls:
+        std::sync::OnceLock<Arc<novarocks_worker_execution::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
     test_update_host: std::sync::OnceLock<Arc<dyn novarocks_worker::TaskExecutionHost>>,
     #[cfg(novarocks_dev_controls)]
@@ -68,7 +70,9 @@ impl WorkerNodeTaskIngress {
         control: WorkerTaskControl,
         wait_caps: novarocks_execution_types::OperationWaitCaps,
         static_package_admission: Arc<StaticPackageAdmission>,
-        node_execution_host: Arc<crate::worker_task_execution::RpcNodeExecutionHost>,
+        node_execution_host: Arc<
+            novarocks_worker_execution::worker_task_execution::WorkerNodeExecutionHost,
+        >,
     ) -> Arc<Self> {
         Arc::new(Self {
             control,
@@ -86,7 +90,7 @@ impl WorkerNodeTaskIngress {
     #[cfg(novarocks_dev_controls)]
     pub fn install_test_controls(
         &self,
-        controls: Arc<crate::test_controls::RpcTestControls>,
+        controls: Arc<novarocks_worker_execution::test_controls::RpcTestControls>,
         execution: Arc<dyn novarocks_worker::TaskExecutionHost>,
         worker_drain_process: Option<novarocks_cluster_types::WorkerProcessId>,
     ) -> Result<(), String> {
@@ -1085,7 +1089,10 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
             .await
         {
             Ok(evidence) => {
-                let data = crate::task_shared_facts::final_runtime_filter_telemetry(&evidence)
+                let data =
+                    novarocks_worker_execution::task_shared_facts::final_runtime_filter_telemetry(
+                        &evidence,
+                    )
                     .map_err(host_rejection_status)?;
                 encode_final_node_execution_info(
                     node_execution,
@@ -1245,7 +1252,7 @@ fn encode_task_domain(
 /// status snapshot. A plain ACK loss grants no input-consumption authority.
 #[cfg(novarocks_dev_controls)]
 fn drop_task_update_ack(
-    controls: &crate::test_controls::RpcTestControls,
+    controls: &novarocks_worker_execution::test_controls::RpcTestControls,
     task: novarocks_execution_types::TaskIdentity,
     terminal_nonempty: bool,
     original: &WorkerNodeExecutionReplyBody,
@@ -1285,8 +1292,10 @@ fn drop_task_update_ack(
 #[cfg(all(test, novarocks_dev_controls))]
 mod task_update_ack_tests {
     use super::*;
-    use crate::test_controls::tests::{bind_fixture, controlled, controlled_replay, task};
     use novarocks_dev_controls::QueryLifecycleFaultKind;
+    use novarocks_worker_execution::test_controls::testkit::{
+        bind_fixture, controlled, controlled_replay, task,
+    };
 
     fn domain(outcome: OperationOutcome) -> WorkerNodeExecutionReplyBody {
         WorkerNodeExecutionReplyBody::TaskDomain {

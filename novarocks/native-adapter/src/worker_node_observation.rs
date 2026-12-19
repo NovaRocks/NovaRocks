@@ -55,7 +55,7 @@ pub(crate) fn subscribe_task_status(
     deadline: Instant,
     ownership: Option<Arc<RpcIngressOwnership>>,
     #[cfg(novarocks_dev_controls)] test_controls: Option<
-        Arc<crate::test_controls::RpcTestControls>,
+        Arc<novarocks_worker_execution::test_controls::RpcTestControls>,
     >,
 ) -> Result<TaskStatusEventStream, Status> {
     let decoded =
@@ -136,7 +136,7 @@ struct NodeObservationStream {
     diagnostic: ObservationDiagnostic,
     node_execution: novarocks_execution_types::NodeExecutionRef,
     #[cfg(novarocks_dev_controls)]
-    test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
+    test_controls: Option<Arc<novarocks_worker_execution::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
     initial_fault_checked: bool,
 }
@@ -292,7 +292,7 @@ impl NodeObservationStream {
     fn final_counters_hold(
         &mut self,
         frame: &NodeCoveredObservationFrame,
-    ) -> Result<Option<crate::test_controls::RpcFaultClaim>, Status> {
+    ) -> Result<Option<novarocks_worker_execution::test_controls::RpcFaultClaim>, Status> {
         use novarocks_worker::NodeCoveredObservationFact as Fact;
         let Some(controls) = &self.test_controls else {
             return Ok(None);

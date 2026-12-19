@@ -2984,7 +2984,7 @@ mod original_failure_tests {
         CoordinatorDataRuntime::new_with_rpc_trust(
             tokio::runtime::Handle::current(),
             Arc::new(trust),
-            novarocks_native_adapter::CoordinatorRpcTransport::plaintext(),
+            novarocks_rpc_trust::RpcClientTransport::plaintext(),
             novarocks_rpc_codec::TransportBudget::DEFAULT,
         )
         .unwrap()

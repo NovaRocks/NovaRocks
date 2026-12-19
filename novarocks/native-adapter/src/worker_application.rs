@@ -32,19 +32,12 @@ use novarocks_worker::{
 
 // backend application composition and lifecycle owner.
 
-use crate::root_result_session::{RootProducerLimits, RootProducerPool};
-use crate::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
-use crate::runtime_filter_participant::WorkerRuntimeFilterParticipantFactory;
 use crate::static_package_admission::StaticPackageAdmission;
-use crate::task_execution_observation::worker_task_execution_ports;
-use crate::task_result_writer::rpc_result_writer;
 use crate::worker_metrics::WorkerMetricsRegistry;
 use crate::worker_node_ingress::WorkerNodeTaskIngress;
 use crate::worker_rpc_service::WorkerRpcService;
-use crate::worker_task_execution::{CompiledPackageCompiler, CompiledPackageInterpreter};
 use crate::{
     RpcListener, WorkerDataRuntime, WorkerRpcTransport,
-    runtime_filter_rpc::WorkerRuntimeFilterEnvelopeIngress,
     task_protocol::TaskExecutionIngress,
     worker_announce::{WorkerAnnounceConfig, WorkerAnnounceSupervisor},
     worker_heartbeat::WorkerHeartbeatResponder,
@@ -79,6 +72,15 @@ use novarocks_worker::TaskStatusReporter;
 #[cfg(test)]
 use novarocks_worker::{HostRejection, RunnableTask, SharedFactsRequest, TaskExecutionHost};
 use novarocks_worker::{WorkerNodeRuntime, WorkerTaskControl};
+use novarocks_worker_execution::root_result_session::{RootProducerLimits, RootProducerPool};
+use novarocks_worker_execution::runtime_filter_envelope::WorkerRuntimeFilterEnvelopeIngress;
+use novarocks_worker_execution::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
+use novarocks_worker_execution::runtime_filter_participant::WorkerRuntimeFilterParticipantFactory;
+use novarocks_worker_execution::task_execution_observation::worker_task_execution_ports;
+use novarocks_worker_execution::task_result_writer::rpc_result_writer;
+use novarocks_worker_execution::worker_task_execution::{
+    CompiledPackageCompiler, CompiledPackageInterpreter,
+};
 
 const READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct WorkerServerConfig {
@@ -291,7 +293,8 @@ struct WorkerApplicationServices {
     /// The task substrate's runtime-filter participant owner. The RPC ingress
     /// needs it directly, for the same reason: an `NodeExecutionCreationHeader`
     /// install is the only place a task-protocol query's participant exists.
-    node_execution_host: Arc<crate::worker_task_execution::RpcNodeExecutionHost>,
+    node_execution_host:
+        Arc<novarocks_worker_execution::worker_task_execution::WorkerNodeExecutionHost>,
 }
 
 /// What the two unrouted hosts below report.
@@ -583,8 +586,10 @@ fn compose_worker_application_services(
     let catalog_manager = Arc::new(catalog_manager);
     // One task protocol owner per process, on this process's own identity and
     // its monotonic clock, routed to the real execution owners.
-    let runtime_filter_factory = WorkerRuntimeFilterParticipantFactory::new(data_runtime.clone());
-    let queries = crate::rpc_query_context::RpcQueryContextRuntime::new(Arc::clone(&local_memory));
+    let runtime_filter_factory =
+        WorkerRuntimeFilterParticipantFactory::new(Arc::new(data_runtime.clone()));
+    let queries =
+        novarocks_worker_execution::query_resources::QueryResources::new(Arc::clone(&local_memory));
     #[cfg(novarocks_dev_controls)]
     let queries = match test_session {
         Some(session) => queries.with_test_controls(Some(session.rpc_controls.clone())),
@@ -595,17 +600,18 @@ fn compose_worker_application_services(
         Some(observation) => queries.with_observation_controls(Some(observation.clone())),
         None => queries,
     };
-    let rpc_node_execution_host = crate::worker_task_execution::RpcNodeExecutionHost::new(
-        queries.clone(),
-        Arc::clone(&catalog_manager),
-        Arc::clone(&execution_role_binding_factories),
-        Arc::new(move |execution_id, contribution, work| {
-            runtime_filter_factory.install(execution_id, contribution, work)
-        }),
-        data_runtime.clone(),
-        Arc::downgrade(&execution_runtime),
-    )
-    .with_catalog_management_mode(catalog_manifest.as_ref().map(|(mode, _)| *mode));
+    let rpc_node_execution_host =
+        novarocks_worker_execution::worker_task_execution::WorkerNodeExecutionHost::new(
+            queries.clone(),
+            Arc::clone(&catalog_manager),
+            Arc::clone(&execution_role_binding_factories),
+            Arc::new(move |execution_id, contribution, work| {
+                runtime_filter_factory.install(execution_id, contribution, work)
+            }),
+            data_runtime.handle().clone(),
+            Arc::downgrade(&execution_runtime),
+        )
+        .with_catalog_management_mode(catalog_manifest.as_ref().map(|(mode, _)| *mode));
     #[cfg(novarocks_dev_controls)]
     let rpc_node_execution_host = match test_session {
         Some(session) => {
@@ -640,8 +646,6 @@ fn compose_worker_application_services(
         root_producer_limits,
         &root_producer_service,
         execution_runtime.execution_health(),
-        #[cfg(test)]
-        Arc::clone(&result_retained_budget),
     )
     .map_err(|error| {
         WorkerApplicationError::new(
@@ -659,34 +663,37 @@ fn compose_worker_application_services(
         compiler,
         admission,
     } = static_plan_interpreter;
-    let execution_host = crate::worker_task_execution::RpcTaskExecutionHost::new(
-        compiler,
-        queries,
-        Arc::clone(&rpc_node_execution_host)
-            as Arc<dyn crate::worker_task_execution::TaskNodeExecutionFacts>,
-        Arc::clone(&inbound_capabilities),
-        novarocks_native_adapter::exchange_transmitter::grpc_exchange_transmitter(
-            data_runtime.clone(),
-            execution_runtime.exchange_flow_limits().transport_timeout(),
+    let execution_host =
+        novarocks_worker_execution::worker_task_execution::WorkerTaskExecutionHost::new(
+            compiler,
+            queries,
+            Arc::clone(&rpc_node_execution_host)
+                as Arc<
+                    dyn novarocks_worker_execution::worker_task_execution::TaskNodeExecutionFacts,
+                >,
             Arc::clone(&inbound_capabilities),
-            #[cfg(novarocks_dev_controls)]
-            test_session.map(|session| crate::exchange_transmitter::ExchangeTestHooks {
-                observations: session.observation.clone(),
-                faults: Arc::clone(&session.rpc_controls),
-            }),
-        ),
-        rpc_result_writer(
-            Arc::clone(&result_retained_budget),
-            result_retained_limits.per_root(),
-        ),
-        result_retained_budget,
-        result_retained_limits,
-        Arc::clone(&root_producer_pool),
-        Arc::clone(&exchange_receiver_port),
-        Arc::clone(&execution_runtime),
-        scan_stream_host,
-        Arc::clone(&task_completion_supervisor),
-    );
+            novarocks_native_adapter::exchange_transmitter::grpc_exchange_transmitter(
+                data_runtime.clone(),
+                execution_runtime.exchange_flow_limits().transport_timeout(),
+                Arc::clone(&inbound_capabilities),
+                #[cfg(novarocks_dev_controls)]
+                test_session.map(|session| crate::exchange_transmitter::ExchangeTestHooks {
+                    observations: session.observation.clone(),
+                    faults: Arc::clone(&session.rpc_controls),
+                }),
+            ),
+            rpc_result_writer(
+                Arc::clone(&result_retained_budget),
+                result_retained_limits.per_root(),
+            ),
+            result_retained_budget,
+            result_retained_limits,
+            Arc::clone(&root_producer_pool),
+            Arc::clone(&exchange_receiver_port),
+            Arc::clone(&execution_runtime),
+            scan_stream_host,
+            Arc::clone(&task_completion_supervisor),
+        );
     #[cfg(novarocks_dev_controls)]
     let execution_host = match test_session {
         Some(session) => execution_host.with_test_controls(session.rpc_controls.clone()),
@@ -949,7 +956,9 @@ impl WorkerApplicationHost {
         &self,
     ) -> (
         std::time::Instant,
-        Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
+        Option<
+            Arc<novarocks_worker_execution::test_observation_controls::WorkerObservationControls>,
+        >,
     ) {
         (
             self.execution_runtime.node_memory().observation_origin(),
@@ -1329,7 +1338,7 @@ impl WorkerApplicationHost {
             // through the one that installed it, and every intent's participant is
             // installed by the node execution host.
             let runtime_filter_authority: Arc<
-                dyn crate::runtime_filter_ingress::WorkerRuntimeFilterParticipantAuthority,
+                dyn novarocks_worker_execution::runtime_filter_ingress::WorkerRuntimeFilterParticipantAuthority,
             > = services.node_execution_host.clone();
             let runtime_filter_ingress =
                 rpc_runtime_filter_envelope_ingress(runtime_filter_authority);
@@ -1350,7 +1359,7 @@ impl WorkerApplicationHost {
                 Arc::clone(&services.task_execution_ingress),
                 Arc::clone(&services.node_execution_host)
                     as Arc<
-                        dyn novarocks_native_adapter::catalog_prune_rpc::CatalogReachabilityAuthority,
+                        dyn novarocks_worker_execution::worker_task_execution::CatalogReachabilityAuthority,
                     >,
                 runtime_filter_ingress,
                 Arc::clone(&services.exchange_receiver_port),
@@ -1703,8 +1712,9 @@ pub(crate) fn test_compiled_static_plan() -> CompiledStaticPlan {
     let model = Arc::new(FragmentDecodeResourceModel::try_new(&CompositionControl).unwrap());
     CompiledStaticPlan {
         compiler: Arc::new(
-            crate::worker_task_execution::execution_host::tests::compiled_package_host::interpreter(
-            ),
+            novarocks_worker_execution::execution_fixture::interpreter_with_functions(Arc::new(
+                novarocks_execution_testkit::rand_subset(),
+            )),
         ),
         admission: Arc::new(StaticPackageAdmission::new(model, limits.wire)),
     }

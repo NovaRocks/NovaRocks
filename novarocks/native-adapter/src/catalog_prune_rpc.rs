@@ -16,19 +16,10 @@
 // under the License.
 //! RPC catalog-reachability wire projection.
 
-use std::collections::BTreeSet;
-
-use novarocks_connector_types::CatalogHandle;
 use novarocks_proto::catalog;
 use novarocks_rpc_codec::catalog::{PruneCatalogsRequest, PruneCatalogsResponse};
 use novarocks_worker::CatalogPruneResult;
-
-/// The BE-local catalog lease owner. It receives an already wire-valid,
-/// complete reachability snapshot and remains the sole authority that may
-/// revoke a process-local catalog runtime.
-pub trait CatalogReachabilityAuthority: Send + Sync + 'static {
-    fn prune_unreachable_catalogs(&self, reachable: BTreeSet<CatalogHandle>) -> CatalogPruneResult;
-}
+use novarocks_worker_execution::worker_task_execution::CatalogReachabilityAuthority;
 
 const STALE_SNAPSHOT_DETAIL: &str = "catalog reachability snapshot omits one or more live catalogs";
 

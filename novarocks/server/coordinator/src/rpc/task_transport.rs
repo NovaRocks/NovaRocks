@@ -21,31 +21,32 @@
 
 use novarocks_coordination_types::OperationDispatchResult;
 use novarocks_execution_types::{
-    AdvanceNodeExecutionDomain, NodeExecutionCreationHeader, NodeExecutionRef, OperationKind,
-    OperationOutcome, TaskIdentity, TaskOperationId,
+    AdvanceNodeExecutionDomain, NodeExecutionCreationHeader, OperationKind,
 };
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::domain::{stored_credential, stored_message};
 use novarocks_rpc_codec::operation as codec;
 use novarocks_rpc_codec::operation::{
-    CoveredStatusStreamEvent, CoveredStatusStreamFact, ReceiptHeader, RevisionStatusSubscription,
-    decode_receipt_batch, encode_abort_node_execution, encode_advance_node_execution_domain,
+    ReceiptHeader, encode_abort_node_execution, encode_advance_node_execution_domain,
     encode_cancel_task, encode_control_operation_batch_with_response_limit, encode_create_task,
     encode_operation_batch_with_response_limit, encode_release_node_execution, encode_update_task,
 };
 use novarocks_rpc_codec::rpc::RpcMethod;
 use novarocks_rpc_codec::{TransportBudget, domain as codec_domain};
-use std::{fmt, time::Duration};
+use std::time::Duration;
 
-use novarocks_execution::task_execution::operation::NodeExecutionReceipt;
+#[cfg(test)]
+use novarocks_execution_types::{
+    NodeExecutionRef, OperationOutcome, TaskIdentity, TaskOperationId,
+};
+#[cfg(test)]
+use novarocks_rpc_codec::operation::{
+    CoveredStatusStreamEvent, CoveredStatusStreamFact, RevisionStatusSubscription,
+    decode_receipt_batch,
+};
 
 use crate::task_execution::intent::{AckPayload, OperationAcknowledgement, OperationIntent};
-
-pub(crate) struct RpcCallSource {
-    pub(crate) acquired: super::data_runtime::CachedRpcChannel,
-    pub(crate) call: novarocks_rpc_transport::rpc_lane::ReservedRpcCall,
-}
 
 #[cfg(test)]
 pub(crate) mod tests;

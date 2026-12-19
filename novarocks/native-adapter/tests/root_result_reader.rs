@@ -645,7 +645,6 @@ impl Fixture {
             limits,
             Arc::clone(&health),
             0,
-            novarocks_native_adapter::root_result_reader::root_send_metadata_layout_bytes(),
             None,
         )
         .unwrap();
@@ -1080,7 +1079,7 @@ mod root_observation_tests {
         session::{DomainGrant, SessionDeclaration, SessionRole},
     };
     use novarocks_execution::runtime::exchange::TestEventObserver;
-    use novarocks_native_adapter::test_observation_controls::WorkerObservationControls;
+    use novarocks_worker_execution::test_observation_controls::WorkerObservationControls;
     use serde_json::json;
 
     struct Session {
@@ -1565,6 +1564,21 @@ async fn fixed_metadata_refusal_does_not_apply_ack_or_keep_admission() {
         .metadata_bytes;
     let metadata = fixture.root.try_reserve_metadata(FIXED - baseline).unwrap();
     let request = fixture.request(None, 1, 1);
+    #[cfg(novarocks_dev_controls)]
+    {
+        let response =
+            novarocks_native_adapter::root_result_reader::testkit::read_with_transport_metadata(
+                &fixture.reader,
+                &request,
+                usize::MAX,
+            )
+            .await;
+        assert_eq!(
+            refused(response, &request).fact().class(),
+            FailureClass::Invariant
+        );
+        assert_eq!(fixture.root.snapshot().consumed_through, 0);
+    }
     let committed = fixture
         .root
         .try_ownership_snapshot()
@@ -2905,7 +2919,7 @@ mod end_observation {
         session::{DomainGrant, SessionDeclaration, SessionRole},
         target_binding::StatementExecutionBinding,
     };
-    use novarocks_native_adapter::test_observation_controls::WorkerObservationControls;
+    use novarocks_worker_execution::test_observation_controls::WorkerObservationControls;
     use serde_json::json;
 
     struct ObservationSession {

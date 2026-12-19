@@ -3290,6 +3290,7 @@ dependencies = [
  "novarocks-control-runtime-core",
  "novarocks-conversion-functions",
  "novarocks-coordination-types",
+ "novarocks-coordinator-rpc",
  "novarocks-dev-controls",
  "novarocks-execution",
  "novarocks-execution-types",
@@ -3306,7 +3307,6 @@ dependencies = [
  "novarocks-logical-execution",
  "novarocks-memory",
  "novarocks-mv",
- "novarocks-native-adapter",
  "novarocks-node-management",
  "novarocks-numeric-functions",
  "novarocks-observation-markers",
@@ -3347,6 +3347,33 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "novarocks-coordinator-rpc"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures",
+ "h2",
+ "novarocks-cluster-types",
+ "novarocks-coordination-types",
+ "novarocks-dev-controls",
+ "novarocks-execution-types",
+ "novarocks-observation-markers",
+ "novarocks-proto",
+ "novarocks-result-types",
+ "novarocks-rpc-codec",
+ "novarocks-rpc-transport",
+ "novarocks-rpc-trust",
+ "novarocks-secret",
+ "prost 0.13.5",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower 0.5.2",
+ "tracing",
 ]
 
 [[package]]
@@ -3446,6 +3473,15 @@ dependencies = [
  "tracing",
  "uuid",
  "xxhash-rust",
+]
+
+[[package]]
+name = "novarocks-execution-testkit"
+version = "0.1.0"
+dependencies = [
+ "novarocks-execution",
+ "novarocks-functions",
+ "novarocks-numeric-functions",
 ]
 
 [[package]]
@@ -3855,6 +3891,7 @@ dependencies = [
  "novarocks-control-runtime",
  "novarocks-dev-controls",
  "novarocks-execution",
+ "novarocks-execution-testkit",
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
@@ -3889,6 +3926,7 @@ dependencies = [
  "novarocks-window-functions",
  "novarocks-worker",
  "novarocks-worker-decisions",
+ "novarocks-worker-execution",
  "once_cell",
  "prometheus",
  "prost 0.13.5",
@@ -4228,6 +4266,7 @@ dependencies = [
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-coordinator",
+ "novarocks-coordinator-rpc",
  "novarocks-dev-controls",
  "novarocks-execution",
  "novarocks-execution-types",
@@ -4251,6 +4290,7 @@ dependencies = [
  "novarocks-proto",
  "novarocks-query",
  "novarocks-result-types",
+ "novarocks-rpc-codec",
  "novarocks-rpc-transport",
  "novarocks-rpc-trust",
  "novarocks-scalar-types",
@@ -4260,6 +4300,7 @@ dependencies = [
  "novarocks-test-compile-to-execute",
  "novarocks-trino-http",
  "novarocks-worker",
+ "novarocks-worker-execution",
  "novarocks-workload-control",
  "parquet",
  "prost 0.13.5",
@@ -4724,6 +4765,64 @@ version = "0.1.0"
 dependencies = [
  "novarocks-cluster-types",
  "novarocks-execution-types",
+]
+
+[[package]]
+name = "novarocks-worker-execution"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "arrow-buffer",
+ "async-trait",
+ "bytes",
+ "futures",
+ "libc",
+ "novarocks-aggregate-functions",
+ "novarocks-arrow-batch-codec",
+ "novarocks-cluster-types",
+ "novarocks-connector-api",
+ "novarocks-connector-types",
+ "novarocks-control-runtime",
+ "novarocks-dev-controls",
+ "novarocks-execution",
+ "novarocks-execution-testkit",
+ "novarocks-execution-types",
+ "novarocks-expression",
+ "novarocks-expression-types",
+ "novarocks-functions",
+ "novarocks-iceberg",
+ "novarocks-local-compiler",
+ "novarocks-local-program",
+ "novarocks-memory",
+ "novarocks-memory-failure",
+ "novarocks-observation-markers",
+ "novarocks-physical-plan",
+ "novarocks-plan-codec",
+ "novarocks-process-stop",
+ "novarocks-proto",
+ "novarocks-result-render",
+ "novarocks-result-types",
+ "novarocks-rpc-codec",
+ "novarocks-scalar-types",
+ "novarocks-sql",
+ "novarocks-sql-parser",
+ "novarocks-test-support",
+ "novarocks-value-arrays",
+ "novarocks-value-functions",
+ "novarocks-window-functions",
+ "novarocks-worker",
+ "novarocks-worker-decisions",
+ "once_cell",
+ "prometheus",
+ "prost 0.13.5",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

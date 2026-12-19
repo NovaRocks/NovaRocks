@@ -46,7 +46,7 @@ pub(crate) enum WorkerFailureReason {
     RootPayloadContract = 42,
     RootReadIdentity = 43,
     RootForeignBuilder = 44,
-    RootSendGeometry = 45,
+    // 45 is retired and must not be reused.
     RootChannelClosed = 46,
     UnownedStopReport = 47,
     PreparedRootSink = 48,
