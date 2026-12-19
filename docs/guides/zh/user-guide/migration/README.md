@@ -62,6 +62,8 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 
 本版未安装此名称。沿[模式与错误分类](../functions/strings.md#先分清函数名模式和参数错误)区分查找与整串校验。涉及前后查找或反向引用时先核对被消费的字符，无法证明等价时保留在源端。
 
+用[销售月报的两端对照](monthly-report.md)从第 5 笔坏金额和第 6 笔跨月订单定位差异。
+
 ## 如何验收迁移
 
 1. **保留环境。** 记录源端与目标端版本、客户端、身份、时区、Catalog、Schema 和会话覆盖项。按[配置支持矩阵](../configuration/lookup.md)逐键迁移，区分不支持、可以解析但没有执行效果和实际生效。
