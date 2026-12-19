@@ -493,7 +493,7 @@ impl RuntimeState {
         self.query_memory = binding;
         self
     }
-    #[cfg(test)]
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn with_test_query_memory(self) -> Self {
         use novarocks_execution_types::{AttemptId, QueryExecutionId};
 

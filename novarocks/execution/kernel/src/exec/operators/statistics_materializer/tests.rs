@@ -15,52 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::test_support::{actual_factory, covered, finish, permit, push, with_context};
 use super::*;
 use crate::exec::chunk::{ChunkSchema, RootArrayStorageLimits, borrowed_root_chunk_storage};
-use crate::runtime::task::io::{
-    ResultWriteCredit, RootInputAdmission, RootInputAuthority, RootResultWriteSpec,
-};
+use crate::runtime::runtime_state::RuntimeState;
 use novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES;
-use novarocks_execution_types::TaskIdentity;
-use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_local_program::arrow_metadata_owner::{
     ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnedField, MetadataOwnerLimits,
 };
 use novarocks_result_types::{
     FrozenRootOutput, InternalResultDomain, RootOutputContract, RootProfileId,
 };
-
-fn with_context<T>(
-    state: &RuntimeState,
-    action: impl FnOnce(&mut DriverStep<'_>) -> ExecutionResult<T>,
-) -> ExecutionResult<T> {
-    let control = state.error_state();
-    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
-    action(&mut DriverStep::new(
-        &control,
-        &mut work,
-        &mut novarocks_value_arrays::decode::ValueConversionContext::default(),
-    ))
-}
-fn push(step: &mut dyn StepOperator, state: &RuntimeState, chunk: Chunk) -> ExecutionResult<()> {
-    with_context(state, |ctx| {
-        match step.try_push(ctx, RawInput::for_test(chunk)) {
-            InputResult::Accepted(result) => result.map(|_| ()),
-            InputResult::Rejected { failure, .. } => Err(failure),
-            InputResult::Deferred { .. } => panic!("fixture receiver has a live continuation"),
-        }
-    })
-}
-fn finish(step: &mut dyn StepOperator, state: &RuntimeState) -> ExecutionResult<()> {
-    with_context(state, |ctx| step.finish(ctx))
-}
-fn covered(
-    step: &mut dyn StepOperator,
-    state: &RuntimeState,
-    permit: &RootInputPermit,
-) -> ExecutionResult<RootStep> {
-    with_context(state, |ctx| step.drive_with_root_input(ctx, permit))
-}
 
 fn metadata() -> ArrowMetadataOwner {
     ArrowMetadataOwner::try_new(
@@ -240,34 +205,6 @@ fn input(rows: &[&[u8]]) -> (Chunk, std::sync::Weak<BinaryArray>) {
         weak,
     )
 }
-fn permit() -> RootInputPermit {
-    let spec = RootResultWriteSpec {
-        task: TaskIdentity::new(
-            QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
-            StageId::new(1).unwrap(),
-            TaskId::new(1).unwrap(),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        ),
-        contract: Arc::new(RootOutputContract::new(
-            RootProfileId::V1,
-            FrozenRootOutput::InternalFacts(InternalResultDomain::StatisticsArtifactV1),
-        )),
-    };
-    let authority = RootInputAuthority::new(
-        &spec,
-        Arc::new(crate::runtime::execution_health::ExecutionHealth::new()),
-    );
-    let crate::runtime::task::io::RootInputReservationAdmission::Granted(mut reservation) =
-        authority.try_reserve().unwrap()
-    else {
-        panic!("one original reservation");
-    };
-    let mut credit = Some(ResultWriteCredit::new(reservation.required_bytes(), |_| {}));
-    let RootInputAdmission::Granted(permit) = reservation.try_bind(&mut credit).unwrap() else {
-        panic!("one original grant");
-    };
-    permit
-}
 #[test]
 fn bounded_steps_advance_the_same_workspace_under_the_original_grant() {
     let state = RuntimeState::default();
@@ -388,18 +325,6 @@ fn unicode_large_body_continues_without_growth_and_finalizes_on_a_separate_turn(
     assert!(weak.upgrade().is_none());
     assert!(matches!(source.data_next(), NextStep::Finished));
 }
-fn actual_factory(
-    tracker: &Arc<crate::runtime::layout_probe::LayoutProbe>,
-    error: &Arc<crate::runtime::runtime_state::RuntimeErrorState>,
-) -> Arc<dyn InputConstructionFactory> {
-    crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-        crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        tracker.clone(),
-        error.clone(),
-    )
-    .unwrap()
-}
-
 #[test]
 fn compiled_statistics_schema_last_slot_retains_prepare_owner_after_output_exit() {
     let tracker =
