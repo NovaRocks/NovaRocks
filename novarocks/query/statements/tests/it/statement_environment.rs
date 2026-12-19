@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn statement_environment_survives_initial_admission_and_later_topology_rounds() {
     let environment = StatementTimeEnvironment {
+        locale: novarocks_scalar_types::TemporalLocale::Chinese,
         start: StatementStartUtc::try_new(-1, 987_654_321).unwrap(),
         zone: TimeZoneKey::parse("Europe/Warsaw").unwrap(),
     };

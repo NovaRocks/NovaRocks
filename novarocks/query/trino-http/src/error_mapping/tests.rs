@@ -238,7 +238,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.analyze.duplicate_parameter_name" => "DUPLICATE_PARAMETER_NAME",
         "sql.analyze.unsupported_subquery" => "UNSUPPORTED_SUBQUERY",
         "sql.analyze.numeric_out_of_range" => "NUMERIC_VALUE_OUT_OF_RANGE",
-        "sql.analyze.invalid_argument" => "INVALID_ARGUMENTS",
+        "sql.analyze.invalid_argument" | "query.execution.invalid_arguments" => "INVALID_ARGUMENTS",
         "sql.analyze.invalid_type_argument" => "INVALID_FUNCTION_ARGUMENT",
         "sql.analyze.invalid_function_argument" => "INVALID_FUNCTION_ARGUMENT",
         "sql.analyze.missing_argument" => "MISSING_ARGUMENT",

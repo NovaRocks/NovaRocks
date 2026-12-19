@@ -21,7 +21,7 @@ use crate::session_error::QueryServiceError;
 use crate::session_value::{SessionTimeZone, SessionValue, StatementSessionError};
 use novarocks_catalog_types::naming::{DEFAULT_CATALOG, DEFAULT_DATABASE};
 use novarocks_result_types::ClientPresentationFamily;
-use novarocks_scalar_types::StatementTimeEnvironment;
+use novarocks_scalar_types::{StatementTimeEnvironment, TemporalLocale};
 use novarocks_sql::compiler::SessionOptimizerSettings;
 use novarocks_sql::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
 use std::{fmt, sync::Arc, time::Duration};
@@ -32,6 +32,23 @@ use registry::{
     SessionCatalogPropertyPort, SessionPropertyBaseline, SessionPropertyInputs,
     SessionPropertyRegistry,
 };
+
+fn temporal_locale(language: &str) -> TemporalLocale {
+    use TemporalLocale::*;
+    [
+        ("en", English),
+        ("en-US", English),
+        ("zh", Chinese),
+        ("zh-CN", Chinese),
+        ("zh-Hans", Chinese),
+        ("zh-Hans-CN", Chinese),
+        ("fr", French),
+        ("fr-FR", French),
+    ]
+    .into_iter()
+    .find_map(|(tag, locale)| tag.eq_ignore_ascii_case(language).then_some(locale))
+    .unwrap_or(Unsupported)
+}
 
 /// The connection owns input values and the derived execution projection.
 /// Runtime settings never author an explicit property override.
@@ -46,6 +63,7 @@ pub struct SessionSqlState {
     property_inputs: SessionPropertyInputs,
     presentation: Option<ClientPresentationFamily>,
     time_zone: Option<SessionTimeZone>,
+    locale: Option<TemporalLocale>,
     time_zone_override: Option<SessionTimeZone>,
     forced_time_zone: Option<SessionTimeZone>,
     property_baseline: Option<Arc<SessionPropertyBaseline>>,
@@ -122,6 +140,7 @@ impl SessionSqlState {
         StatementTimeEnvironment {
             start: admitted.start,
             zone: self.effective_time_zone(admitted.zone),
+            locale: self.locale.unwrap_or(admitted.locale),
         }
     }
 
@@ -137,6 +156,7 @@ impl SessionSqlState {
             .prepare_header_inputs(&value.properties, catalogs)
             .map_err(session_property_error)?;
         let mut state = Self {
+            locale: value.language().map(temporal_locale),
             current_catalog: value.catalog,
             current_schema: value.schema,
             presentation: Some(value.presentation),

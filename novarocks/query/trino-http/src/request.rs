@@ -348,7 +348,11 @@ impl ParsedStatementRequest {
             self.time_zone.as_deref(),
             ClientPresentationFamily::TrinoJson(self.facts),
         )
-        .map(|value| value.with_prepared_statements(std::mem::take(&mut self.prepared)))
+        .map(|value| {
+            value
+                .with_language(self.observation.language.clone())
+                .with_prepared_statements(std::mem::take(&mut self.prepared))
+        })
         .map_err(RequestSessionError::Session)
     }
 }
@@ -843,7 +847,25 @@ mod tests {
         ));
     }
     #[test]
-    fn capabilities_are_exact_and_observation_does_not_change_the_session() {
+    fn language_header_survives_observation_and_session_projection() {
+        for language in [
+            None,
+            Some("fR-Fr"),
+            Some("zh-Hans-CN"),
+            Some("ar-EG"),
+            Some(""),
+        ] {
+            let mut input = headers();
+            if let Some(tag) = language {
+                input.insert("x-trino-language", HeaderValue::from_static(tag));
+            }
+            let mut request = parse(&input).unwrap();
+            assert_eq!(request.session_value().unwrap().language(), language);
+            assert_eq!(request.observation().language.as_deref(), language);
+        }
+    }
+    #[test]
+    fn capabilities_are_exact_and_observation_remains_available() {
         let mut input = headers();
         input.insert(
             "x-trino-client-capabilities",

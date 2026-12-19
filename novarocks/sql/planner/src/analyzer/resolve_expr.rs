@@ -7711,6 +7711,7 @@ mod tests {
 
         let settings = crate::sql_mode::SqlSemanticSettings::default().with_statement_time(
             StatementTimeEnvironment {
+                locale: novarocks_scalar_types::TemporalLocale::English,
                 start: StatementStartUtc::try_new(1_700_000_000, 0).unwrap(),
                 zone: TimeZoneKey::UTC,
             },
@@ -7969,8 +7970,13 @@ mod tests {
 
         let start = StatementStartUtc::try_new(1_700_000_000, 0).unwrap();
         let zone = TimeZoneKey::UTC;
-        let settings = crate::sql_mode::SqlSemanticSettings::default()
-            .with_statement_time(StatementTimeEnvironment { start, zone });
+        let settings = crate::sql_mode::SqlSemanticSettings::default().with_statement_time(
+            StatementTimeEnvironment {
+                start,
+                zone,
+                locale: novarocks_scalar_types::TemporalLocale::English,
+            },
+        );
         let control = crate::compiler::SqlCompileControl::unbounded();
         for (spelling, syntax) in [
             ("CURRENT_DATE", TemporalSyntax::CurrentDate),
