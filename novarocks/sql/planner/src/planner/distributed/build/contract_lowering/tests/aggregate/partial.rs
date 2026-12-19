@@ -86,7 +86,7 @@ pub(super) fn chain(
                 result_type: result.clone(),
                 output_column_id: output.column_id,
             }],
-            is_merge: vec![true],
+            state_inputs: vec![Some(gather.output_columns[0].column_id)],
             output_layout: AggregateOutputLayout::new(vec![], vec![output.clone()]),
             output_columns: vec![output.clone()],
             topn_runtime_filter_builds: vec![],

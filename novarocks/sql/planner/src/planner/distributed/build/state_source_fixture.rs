@@ -128,7 +128,7 @@ fn aggregate(
                 result_type: output.value_type.clone(),
                 output_column_id: output.column_id,
             }],
-            is_merge: vec![false],
+            state_inputs: vec![None],
             output_layout: AggregateOutputLayout::new(vec![], vec![output.clone()]),
             output_columns: vec![output.clone()],
             topn_runtime_filter_builds: vec![],
@@ -190,7 +190,7 @@ fn merge(
     } else {
         AggMode::Global
     };
-    spec.is_merge = vec![true];
+    spec.state_inputs = vec![Some(result.children[0].output_columns[0].column_id)];
     if intermediate {
         let ty = spec.aggregates[0]
             .source

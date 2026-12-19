@@ -664,7 +664,6 @@ impl NodeExpressionEffects {
 /// call/property publication gate is pending. It is not a completed SQL plan.
 pub(super) struct SqlRelationSourceLoan<'a> {
     fragments: &'a BTreeMap<FragmentId, Fragment>,
-    edges: &'a BTreeMap<EdgeId, Edge>,
     constants: &'a novarocks_physical_plan::ConstantPools,
     parameters: &'a SemanticParameters,
     journal: &'a SqlLogicalSourceJournal,
@@ -673,9 +672,6 @@ pub(super) struct SqlRelationSourceLoan<'a> {
 impl<'a> SqlRelationSourceLoan<'a> {
     pub(super) const fn fragments(&self) -> &'a BTreeMap<FragmentId, Fragment> {
         self.fragments
-    }
-    pub(super) const fn edges(&self) -> &'a BTreeMap<EdgeId, Edge> {
-        self.edges
     }
     pub(super) const fn constants(&self) -> &'a novarocks_physical_plan::ConstantPools {
         self.constants
@@ -2157,8 +2153,8 @@ impl<'a> ContractLoweringVisitor<'a> {
         &mut self,
         links: &mut Vec<AggregateStateLink>,
         source: AggregateStateEndpoint,
-        input_ordinal: usize,
-        mapping_ordinal: usize,
+        _input_ordinal: usize,
+        _mapping_ordinal: usize,
     ) -> Result<bool, ContractLoweringError> {
         let present = self
             .call_sources
@@ -2168,8 +2164,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         if !present {
             return Ok(false);
         }
-        let input_ordinal = checked_ordinal("aggregate state input", input_ordinal)?;
-        let mapping_ordinal = checked_ordinal("aggregate state mapping", mapping_ordinal)?;
         links
             .len()
             .checked_add(1)
@@ -2179,8 +2173,10 @@ impl<'a> ContractLoweringVisitor<'a> {
             .try_reserve(1)
             .map_err(|_| CompileControlError::ResourceExhausted)?;
         links.push(AggregateStateLink {
-            input_ordinal,
-            mapping_ordinal,
+            #[cfg(test)]
+            input_ordinal: checked_ordinal("aggregate state input", _input_ordinal)?,
+            #[cfg(test)]
+            mapping_ordinal: checked_ordinal("aggregate state mapping", _mapping_ordinal)?,
             source,
         });
         self.work.step()?;
@@ -2285,8 +2281,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                     original_emission_test_observer::OriginalEmissionView {
                         fragments: &self.fragments,
                         journal: &self.call_sources,
-                        completions: &self.completions,
-                        edges: &self.edges,
                         constants: self.constant_emission.pools(),
                         parameters: &parameters,
                         functions: &self.functions,
@@ -7318,7 +7312,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         )?;
         if aggregate.group_by.len() != aggregate.output_layout.group_key_columns.len()
             || aggregate.aggregates.len() != aggregate.output_layout.aggregate_columns.len()
-            || aggregate.is_merge.len() != aggregate.aggregates.len()
+            || aggregate.state_inputs.len() != aggregate.aggregates.len()
         {
             return Err(ContractLoweringError::InvalidAggregate {
                 detail: "group/call/merge arities differ from the output layout",
@@ -7327,7 +7321,7 @@ impl<'a> ContractLoweringVisitor<'a> {
 
         let (phases, child) = match aggregate.mode {
             AggMode::Single => {
-                if aggregate.is_merge.iter().any(|merge| *merge) {
+                if aggregate.state_inputs.iter().any(Option::is_some) {
                     return Err(ContractLoweringError::InvalidAggregate {
                         detail: "single aggregate consumes an intermediate state",
                     });
@@ -7350,9 +7344,9 @@ impl<'a> ContractLoweringVisitor<'a> {
                 // merging calls pair with a phase below, so only they take a
                 // sequence.
                 let sequences = aggregate
-                    .is_merge
+                    .state_inputs
                     .iter()
-                    .filter(|merge| **merge)
+                    .filter(|merge| merge.is_some())
                     .map(|_| self.allocate_aggregate_sequence())
                     .collect::<Result<Vec<_>, _>>()?
                     .into_boxed_slice();
@@ -7379,10 +7373,10 @@ impl<'a> ContractLoweringVisitor<'a> {
                 };
                 let mut taken = sequences.iter().copied();
                 let phases = aggregate
-                    .is_merge
+                    .state_inputs
                     .iter()
                     .map(|merge| {
-                        if *merge {
+                        if merge.is_some() {
                             taken
                                 .next()
                                 .map(|sequence| AggregatePhase::Final { sequence })
@@ -7397,7 +7391,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 (phases, child)
             }
             AggMode::Local => {
-                if aggregate.is_merge.iter().any(|merge| *merge) {
+                if aggregate.state_inputs.iter().any(Option::is_some) {
                     return Err(ContractLoweringError::InvalidAggregate {
                         detail: "local aggregate consumes an intermediate state",
                     });
@@ -7444,10 +7438,10 @@ impl<'a> ContractLoweringVisitor<'a> {
                 }
                 self.pending_aggregate_sequence_used = true;
                 let below = aggregate
-                    .is_merge
+                    .state_inputs
                     .iter()
                     .zip(sequences.iter().copied())
-                    .filter_map(|(merge, sequence)| merge.then_some(sequence))
+                    .filter_map(|(merge, sequence)| merge.map(|_| sequence))
                     .collect::<Vec<_>>()
                     .into_boxed_slice();
                 let merges = !below.is_empty();
@@ -7476,11 +7470,11 @@ impl<'a> ContractLoweringVisitor<'a> {
                         child
                     };
                 let phases = aggregate
-                    .is_merge
+                    .state_inputs
                     .iter()
                     .zip(sequences.iter().copied())
                     .map(|(merge, sequence)| {
-                        if *merge {
+                        if merge.is_some() {
                             AggregatePhase::Intermediate { sequence }
                         } else {
                             AggregatePhase::Partial { sequence }
@@ -7570,22 +7564,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             output.push(value);
         }
 
-        // The states this node merges stand at the tail of its child's
-        // columns, after that child's own grouping keys, in the order this
-        // node's merging calls are written. The count is what pairs them: a
-        // child produces exactly one state per merging call above it, which
-        // is also what the sequence threading above relies on. This node's
-        // other calls read values and have no state below them, so its own
-        // call ordinals do not index the child.
-        let merging_calls = aggregate.is_merge.iter().filter(|merge| **merge).count();
-        let state_base = plan.children[0]
-            .output_columns
-            .len()
-            .checked_sub(merging_calls)
-            .ok_or(ContractLoweringError::InvalidAggregate {
-                detail: "state-consuming aggregates outnumber the states in their child",
-            })?;
-        let mut merge_ordinal = 0usize;
         let mut calls = Vec::with_capacity(aggregate.aggregates.len());
         for (call_ordinal, ((call, column), phase)) in aggregate
             .aggregates
@@ -7733,37 +7711,24 @@ impl<'a> ContractLoweringVisitor<'a> {
                     filter_demand = Some(AggregateRuntimeDemand::FilteredUpdate { root, input });
                 }
             } else {
-                // A state-consuming phase reads what the phase before it
-                // produced, not the arguments that phase was given: the
-                // state standing at this aggregate's own ordinal among the
-                // child's aggregate outputs. Ordering was settled while the
-                // values were still there, so a phase that only merges
-                // states cannot carry one. DISTINCT it may still be written
-                // with -- the planner keeps the flag on every phase of a
-                // `count(distinct x)` because it is how the call is named --
-                // and the phase simply does not apply it again.
-                // The retained logical request may include original ORDER
-                // channels. This physical phase consumes only their state.
-                let state_column = plan.children[0]
-                    .output_columns
-                    .get(state_base + merge_ordinal)
-                    .ok_or(ContractLoweringError::InvalidAggregate {
-                        detail: "state-consuming aggregate has no state input in its child",
-                    })?;
-                merge_ordinal += 1;
-                let state = child.columns.get(&state_column.column_id).copied().ok_or(
-                    ContractLoweringError::UnknownColumnReference(state_column.column_id),
+                // Bind the selected intermediate column even when its position
+                // changed in a projection, exchange or set operation.
+                let state_column = aggregate.state_inputs[call_ordinal].ok_or(
+                    ContractLoweringError::InvalidAggregate {
+                        detail: "state-consuming aggregate has no selected input column",
+                    },
                 )?;
+                let state = child
+                    .columns
+                    .get(&state_column)
+                    .copied()
+                    .ok_or(ContractLoweringError::UnknownColumnReference(state_column))?;
                 state_input = Some(AggregateStateEndpoint {
                     fragment: child.fragment,
                     node: child.node,
                     value: state,
                 });
                 let state_type = self.value_declared_type(state)?;
-                // The state must be the one this very aggregate produces, so
-                // an ordinal that lines up against the wrong column is caught
-                // here rather than reaching the backend as a merge of another
-                // aggregate's state.
                 if original_binding
                     .intermediate_type()
                     .is_none_or(|state| state_type.data_type() != state.data_type())

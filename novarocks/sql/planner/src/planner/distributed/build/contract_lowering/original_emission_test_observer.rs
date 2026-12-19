@@ -30,8 +30,6 @@ pub(in crate::planner::distributed::build) trait OriginalEmissionObserver {
 pub(in crate::planner::distributed::build) struct OriginalEmissionView<'source> {
     pub(super) fragments: &'source BTreeMap<FragmentId, FragmentBuilder>,
     pub(super) journal: &'source SqlLogicalSourceJournal,
-    pub(super) completions: &'source BTreeMap<FragmentId, (NodeId, FragmentSink)>,
-    pub(super) edges: &'source BTreeMap<EdgeId, Edge>,
     pub(super) constants: &'source novarocks_physical_plan::ConstantPools,
     pub(super) parameters: &'source SemanticParameters,
     pub(super) functions: &'source Arc<dyn crate::compiler::SqlFunctionCatalog>,
@@ -202,8 +200,6 @@ impl<'source> OriginalEmissionView<'source> {
         super::super::lowered_draft::state_sources::ConstructionStateGraph::borrow(
             self.journal,
             self.fragments,
-            self.completions,
-            self.edges,
         )
     }
     /// Borrow only the actual construction node; no completed Fragment exists.

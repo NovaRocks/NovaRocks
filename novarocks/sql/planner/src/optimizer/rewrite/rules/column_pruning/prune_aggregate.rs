@@ -73,7 +73,7 @@ impl LogicalRewriteRule for PruneAggregateColumns {
         let needed = node.effective_required_outputs(&needed);
 
         node.output_layout
-            .validate_aggregate_calls(&node.aggregates, node.is_merge.len())
+            .validate_aggregate_calls(&node.aggregates, node.state_inputs.len())
             .map_err(|err| format!("PruneAggregateColumns {err}"))
             .map_err(SqlCompileError::Compilation)?;
 
@@ -92,12 +92,12 @@ impl LogicalRewriteRule for PruneAggregateColumns {
             .retain(|column| needed.contains(&column.column_id));
 
         let mut retained_aggregates = Vec::new();
-        let mut retained_is_merge = Vec::new();
+        let mut retained_state_inputs = Vec::new();
         let mut retained_aggregate_columns = Vec::new();
-        for ((aggregate, is_merge), layout_column) in node
+        for ((aggregate, state_inputs), layout_column) in node
             .aggregates
             .into_iter()
-            .zip(node.is_merge)
+            .zip(node.state_inputs)
             .zip(node.output_layout.aggregate_columns)
         {
             if aggregate.output_column_id != layout_column.column_id {
@@ -108,13 +108,13 @@ impl LogicalRewriteRule for PruneAggregateColumns {
             }
             if needed.contains(&aggregate.output_column_id) {
                 retained_aggregate_columns.push(layout_column);
-                retained_is_merge.push(is_merge);
+                retained_state_inputs.push(state_inputs);
                 retained_aggregates.push(aggregate);
             }
         }
 
         node.aggregates = retained_aggregates;
-        node.is_merge = retained_is_merge;
+        node.state_inputs = retained_state_inputs;
         node.output_layout.aggregate_columns = retained_aggregate_columns;
 
         if node.output_columns.is_empty() {
@@ -268,7 +268,7 @@ mod tests {
                 ],
                 layout,
                 vec![group.clone(), sum.clone(), count.clone()],
-                vec![false, false],
+                vec![None, None],
                 false,
             )),
             vec![dummy_input()],
@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(node.output_layout.group_key_columns[0].column_id, id_group);
         assert_eq!(node.output_layout.aggregate_columns.len(), 1);
         assert_eq!(node.output_layout.aggregate_columns[0].column_id, id_sum);
-        assert_eq!(node.is_merge, vec![false]);
+        assert_eq!(node.state_inputs, vec![None]);
     }
 
     #[test]
@@ -410,7 +410,7 @@ mod tests {
                     vec![make_output_column(id_count, "count_b")],
                 ),
                 output_columns: vec![make_output_column(id_sum, "sum_a")],
-                is_merge: vec![false],
+                state_inputs: vec![None],
                 is_split: false,
             }),
             vec![dummy_input()],

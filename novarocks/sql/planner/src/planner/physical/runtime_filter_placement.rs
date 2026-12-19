@@ -390,7 +390,13 @@ fn best_member(members: &[TypedExpr]) -> Option<TypedExpr> {
 fn bindable_members(node: &PhysicalPlanNode, members: &[TypedExpr]) -> Vec<TypedExpr> {
     members
         .iter()
-        .filter(|m| could_bound(node, m))
+        .filter(|member| {
+            direct_column_id(member).is_some_and(|id| {
+                node.output_columns
+                    .iter()
+                    .any(|column| column.column_id == id && column.value_type == member.value_type)
+            })
+        })
         .cloned()
         .collect()
 }
@@ -418,7 +424,9 @@ fn bind_expression_to_columns(
         match &mut bound.kind {
             ExprKind::ColumnRef { column_id, .. } => {
                 let input = columns_by_id.get(column_id)?;
-                if expression.value_type.data_type() != input.value_type.data_type() {
+                if expression.value_type.data_type() != input.value_type.data_type()
+                    || !expression.value_type.same_value_domain(&input.value_type)
+                {
                     return None;
                 }
                 bound.value_type = bound
@@ -606,7 +614,7 @@ fn place_probe(node: &mut PhysicalPlanNode, filter_id: i32, members: &[TypedExpr
 fn direct_column_id(expr: &TypedExpr) -> Option<ColumnId> {
     match &expr.kind {
         ExprKind::ColumnRef { column_id, .. } => Some(*column_id),
-        ExprKind::Nested(inner) => direct_column_id(inner),
+        ExprKind::Nested(inner) if inner.value_type == expr.value_type => direct_column_id(inner),
         _ => None,
     }
 }
@@ -623,7 +631,17 @@ fn expand_probe_set_across_join(
     for eq in eq_conditions {
         // A lower equality on a computed key does not relate the input
         // columns it references. Propagate only one unchanged RF domain.
-        if !rf_key_eligible(eq) || eq.null_safe || eq.left.value_type != eq.right.value_type {
+        if !rf_key_eligible(eq)
+            || eq.null_safe
+            || eq.left.value_type != eq.right.value_type
+            || !matches!(
+                (
+                    expr_bound_child(join, &eq.left),
+                    expr_bound_child(join, &eq.right)
+                ),
+                (Some(0), Some(1)) | (Some(1), Some(0))
+            )
+        {
             continue;
         }
         let (Some(left_col), Some(right_col)) =
@@ -693,7 +711,16 @@ fn can_prune_before(node: &PhysicalPlanNode) -> bool {
         | PhysicalPlanKind::Values(_)
         | PhysicalPlanKind::SystemTable(_)
         | PhysicalPlanKind::GenerateSeries(_) => true,
-        PhysicalPlanKind::Sort(sort) => sort.partition_limit.is_none() && sort.offset.is_none(),
+        // Moving a filter below an expression sort can hide errors from
+        // evaluating a sort key, even when the probe is a different column.
+        PhysicalPlanKind::Sort(sort) => {
+            sort.partition_limit.is_none()
+                && sort.offset.is_none()
+                && sort
+                    .items
+                    .iter()
+                    .all(|item| direct_column_id(&item.expr).is_some())
+        }
         PhysicalPlanKind::HashJoin(join) => !join_is_outer_or_anti_boundary(join.join_type),
         _ => false,
     }
@@ -749,28 +776,29 @@ fn push_probe_down(
     members: &[TypedExpr],
     policy: ProbePushPolicy<'_>,
 ) -> Result<bool, SqlCompileError> {
-    if policy.allow_cross_exchange && distribution_is_crossable(node) {
-        let crossable: Vec<TypedExpr> = match policy.cross_exchange {
-            CrossExchangeMode::Unconditional => members.to_vec(),
-            CrossExchangeMode::KeyAligned => members
-                .iter()
-                .filter(|m| hash_partition_carries_probe_key(node, m))
-                .cloned()
-                .collect(),
-            CrossExchangeMode::Disabled => Vec::new(),
-        };
-        if !crossable.is_empty() {
-            if let Some(child) = node.children.first_mut() {
-                return push_probe_down(child, filter_id, &crossable, policy);
-            }
-            return Ok(false);
-        }
-    }
-    if is_exchange(node) {
+    // Redistribute carries the same columns on both ports. Check the
+    // receiving port here and the sending port on entry to the only child.
+    let mut bindable = bindable_members(node, members);
+    if bindable.is_empty() {
         return Ok(false);
     }
+    if is_exchange(node) {
+        if !policy.allow_cross_exchange || !distribution_is_crossable(node) {
+            return Ok(false);
+        }
+        match policy.cross_exchange {
+            CrossExchangeMode::Unconditional => {}
+            CrossExchangeMode::KeyAligned => {
+                bindable.retain(|m| hash_partition_carries_probe_key(node, m));
+            }
+            CrossExchangeMode::Disabled => return Ok(false),
+        }
+        let [child] = node.children.as_mut_slice() else {
+            return Ok(false);
+        };
+        return push_probe_down(child, filter_id, &bindable, policy);
+    }
 
-    let mut bindable = bindable_members(node, members);
     independent_project_probes(node, &mut bindable, policy.effects)?;
     if bindable.is_empty() {
         return Ok(false);
@@ -790,14 +818,13 @@ fn push_probe_down(
         PhysicalPlanKind::Project(project) => bindable
             .iter()
             .filter(|member| {
-                let ids = column_id_vec(member);
-                !ids.is_empty()
-                    && ids.iter().all(|id| {
-                        project.items.iter().any(|item| {
-                            item.output_column_id == *id
-                                && direct_column_id(&item.expr) == Some(*id)
-                        })
+                direct_column_id(member).is_some_and(|id| {
+                    project.items.iter().any(|item| {
+                        item.output_column_id == id
+                            && direct_column_id(&item.expr) == Some(id)
+                            && item.expr.value_type == member.value_type
                     })
+                })
             })
             .cloned()
             .collect(),

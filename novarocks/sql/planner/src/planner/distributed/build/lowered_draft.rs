@@ -121,7 +121,6 @@ impl SqlAuthoredPhysicalPlan {
     pub(super) fn relational_sources(&self) -> SqlRelationalSourceFacts<'_> {
         SqlRelationalSourceFacts {
             fragments: self.plan.fragments(),
-            edges: self.plan.edges(),
             constants: self.plan.constants(),
             parameters: self.plan.parameters(),
             call_sources: &self.call_sources,
@@ -311,7 +310,6 @@ impl SqlAuthoredPhysicalPlan {
 #[derive(Clone, Copy)]
 pub(super) struct SqlRelationalSourceFacts<'a> {
     fragments: &'a BTreeMap<FragmentId, Fragment>,
-    edges: &'a BTreeMap<novarocks_physical_plan::EdgeId, novarocks_physical_plan::Edge>,
     constants: &'a novarocks_physical_plan::ConstantPools,
     parameters: &'a novarocks_scalar_types::SemanticParameters,
     call_sources: &'a SqlLogicalSourceJournal,
@@ -323,7 +321,6 @@ impl<'a> SqlRelationalSourceFacts<'a> {
     ) -> Self {
         Self {
             fragments: loan.fragments(),
-            edges: loan.edges(),
             constants: loan.constants(),
             parameters: loan.parameters(),
             call_sources: loan.journal(),

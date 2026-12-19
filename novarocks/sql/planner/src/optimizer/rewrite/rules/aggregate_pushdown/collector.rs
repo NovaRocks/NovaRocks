@@ -502,7 +502,7 @@ mod tests {
             agg_specs.clone(),
             output_layout,
             vec![],
-            vec![false; agg_specs.len()],
+            vec![None; agg_specs.len()],
             is_split,
         )
     }
@@ -607,7 +607,7 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        let is_merge = vec![false; agg_specs.len()];
+        let state_inputs = vec![None; agg_specs.len()];
         OptExpr::new(
             Operator::LogicalAggregate(LogicalAggregateOp::staged(
                 AggStage::Single,
@@ -615,7 +615,7 @@ mod tests {
                 agg_specs,
                 output_layout,
                 vec![],
-                is_merge,
+                state_inputs,
                 false,
             )),
             vec![input],

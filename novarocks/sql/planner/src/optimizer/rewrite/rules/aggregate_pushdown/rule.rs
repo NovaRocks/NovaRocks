@@ -335,7 +335,7 @@ mod tests {
                 vec![sum_spec],
                 output_layout,
                 vec![],
-                vec![false],
+                vec![None],
                 true, // is_split = true: already pushed, must not repush
             )),
             vec![join],

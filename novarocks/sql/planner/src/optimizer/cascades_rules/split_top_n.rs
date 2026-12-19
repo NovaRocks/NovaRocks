@@ -23,6 +23,7 @@
 use crate::optimizer::memo::{MExpr, Memo};
 use crate::optimizer::operator::{Operator, TopNOp, TopNPhase};
 use crate::optimizer::rule::{NewExpr, Rule, RuleType};
+use crate::optimizer::topn_proof::TopNWindow;
 
 pub(crate) struct SplitTopN;
 
@@ -53,30 +54,19 @@ impl Rule for SplitTopN {
         let Operator::LogicalTopN(src) = &expr.op else {
             return Ok(vec![]);
         };
-        // Finite limit required; plain ORDER BY without LIMIT is out of scope.
-        let limit = match src.limit {
-            Some(l) if l >= 0 => l,
-            _ => return Ok(vec![]),
+        let Some(window) = TopNWindow::from_limit_offset(src.limit, src.offset) else {
+            return Ok(vec![]);
         };
-        let offset = src.offset.unwrap_or(0).max(0);
-        if offset > 0 {
-            // Standalone execution already preserves LIMIT/OFFSET correctly for
-            // single-stage TopN. Split TopN with a non-zero final offset still
-            // needs tighter parity work in the merging exchange path, so keep
-            // the conservative single-stage plan for semantic correctness.
+        // Only UNION ALL computes a branch prefix for a non-zero offset.
+        if !self.matches(&expr.op) || window.offset != 0 {
             return Ok(vec![]);
         }
-        // Saturating add: if L+O would overflow, cap at i64::MAX (effectively
-        // means "partial passes everything through"; cost search will prefer
-        // single-stage in that corner case).
-        let partial_limit = limit.saturating_add(offset);
 
-        // PARTIAL child: same sort items, larger limit, zero offset.
         let partial_mexpr = MExpr {
             id: memo.next_expr_id(),
             op: Operator::LogicalTopN(TopNOp {
                 items: src.items.clone(),
-                limit: Some(partial_limit),
+                limit: Some(window.limit),
                 offset: Some(0),
                 phase: TopNPhase::Partial,
                 is_split: false,
@@ -182,28 +172,27 @@ mod tests {
     fn does_not_fire_with_non_zero_offset() {
         let mut memo = Memo::new();
         let scan_group = mk_scan_group(&mut memo);
-        let topn_mexpr = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalTopN(TopNOp {
-                items: vec![],
-                limit: Some(100),
-                offset: Some(10),
-                phase: TopNPhase::Final,
-                is_split: false,
-            }),
-            children: vec![scan_group],
-        };
-        let out = SplitTopN
-            .apply(
-                &topn_mexpr,
-                &mut memo,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
-        assert!(
-            out.is_empty(),
-            "non-zero offset should stay single-stage for now"
-        );
+        for offset in [-1, 10, i64::MAX] {
+            let topn_mexpr = MExpr {
+                id: memo.next_expr_id(),
+                op: Operator::LogicalTopN(TopNOp {
+                    items: vec![],
+                    limit: Some(100),
+                    offset: Some(offset),
+                    phase: TopNPhase::Final,
+                    is_split: false,
+                }),
+                children: vec![scan_group],
+            };
+            let out = SplitTopN
+                .apply(
+                    &topn_mexpr,
+                    &mut memo,
+                    &crate::compiler::SqlCompileControl::unbounded(),
+                )
+                .unwrap();
+            assert!(out.is_empty(), "unexpected split with offset {offset}");
+        }
     }
 
     #[test]
@@ -412,11 +401,23 @@ mod tests {
                             assert_eq!(calls.len(), producer_calls.len());
                             assert!(!calls.is_empty());
                             for (call, producer) in calls.iter().zip(producer_calls) {
-                                let AggregatePhase::Intermediate { sequence } = call.binding.phase
-                                else {
-                                    panic!("grouped state budgets author Intermediate reductions");
-                                };
-                                assert_eq!(Some(sequence), producer.binding.phase.sequence());
+                                use novarocks_expression_types::{ExprKind, ValueAddress};
+                                assert!(matches!(
+                                    call.binding.phase,
+                                    AggregatePhase::Intermediate { .. }
+                                ));
+                                assert!(matches!(
+                                    producer.binding.phase,
+                                    AggregatePhase::Partial { .. }
+                                ));
+                                assert_eq!(call.arguments.len(), 1);
+                                assert_eq!(
+                                    fragment
+                                        .root_expression(node.id, call.arguments[0])
+                                        .unwrap()
+                                        .kind,
+                                    ExprKind::Value(ValueAddress::Input(producer.output))
+                                );
                                 assert_ne!(call.id, producer.id);
                                 assert_ne!(call.output, producer.output);
                                 let mut binding = producer.binding.clone();
@@ -427,7 +428,7 @@ mod tests {
                     }
                 }
             }
-            assert!(rows > 0, "the final sequence retains its row quota: {sql}");
+            assert!(rows > 0, "the final TopN retains its row quota: {sql}");
             assert_eq!(
                 grouped_states > 0,
                 has_aggregate_state,

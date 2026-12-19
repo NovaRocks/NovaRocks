@@ -569,9 +569,8 @@ pub(crate) fn author_physical_aggregate_merge_request_observed<'entry, 'source>(
     work.step()?;
     let state = state.ok_or(PhysicalAggregateRequestError::MissingArgument(state_id))?;
     let selected = checked_merge_selected_observed(entry, work)?;
-    // The original source graph lends every actual producer. This validates
-    // each producer against its own request; cross-phase interpretation is
-    // still the aggregate implementation/state owner's separate obligation.
+    // Each update is authored at its own site. The merge needs the selected
+    // producer's state contract, not another reconstruction of its arguments.
     let source_error = |error| match error {
         super::lowered_draft::SqlSourceJournalError::Control(cause) => {
             PhysicalAggregateRequestError::Control(cause)
@@ -598,20 +597,16 @@ pub(crate) fn author_physical_aggregate_merge_request_observed<'entry, 'source>(
                     &producer.source().binding,
                     work,
                 )?;
-                let result = if producer.phase().consumes_logical_arguments() {
-                    author_physical_aggregate_update_request_from_journal_observed(&producer, work)
-                        .map(|_| ())
-                } else {
-                    checked_merge_selected_observed(&producer, work).map(|_| ())
-                };
-                result.map_err(|error| match error {
-                    PhysicalAggregateRequestError::Control(cause) => {
-                        super::lowered_draft::SqlSourceJournalError::Control(cause)
-                    }
-                    _ => super::lowered_draft::SqlSourceJournalError::InvalidSource(
-                        "aggregate state producer differs from its own selected request",
-                    ),
-                })
+                if !novarocks_physical_plan::aggregate_bindings_match_observed(
+                    &source.binding,
+                    &producer.source().binding,
+                    work,
+                )? {
+                    return Err(super::lowered_draft::SqlSourceJournalError::InvalidSource(
+                        "aggregate input state does not match the selected merge binding",
+                    ));
+                }
+                Ok(())
             },
             |_, _, _, _| Ok(()),
         )

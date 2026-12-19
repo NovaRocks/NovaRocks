@@ -69,7 +69,7 @@ fn merge(
     } else {
         AggMode::Global
     };
-    spec.is_merge = vec![true];
+    spec.state_inputs = vec![Some(result.children[0].output_columns[0].column_id)];
     if intermediate {
         let ty = spec.aggregates[0]
             .source

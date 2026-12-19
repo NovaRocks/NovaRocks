@@ -847,6 +847,20 @@ fn misaligned_probe_stops_at_redistribute() {
 }
 
 #[test]
+fn a_hash_partition_key_cannot_replace_the_exchange_output_column() {
+    let child = leaf(vec![out_col(1, "probe_key")]);
+    let mut exchange = hash_redistribute_node(vec![1], child);
+    exchange.output_columns = vec![out_col(2, "different_key")];
+    let policy = ProbePushPolicy {
+        allow_cross_exchange: true,
+        cross_exchange: CrossExchangeMode::KeyAligned,
+        effects: &test_effect_query(),
+    };
+    assert!(!push_probe_down(&mut exchange, 1, &[col_ref(1, "probe_key")], policy).unwrap());
+    assert!(exchange.children[0].probe_runtime_filters.is_empty());
+}
+
+#[test]
 fn outer_boundary_stops_probe_on_outer_join() {
     let boundary_probe = leaf(vec![out_col(1, "outer_probe")]);
     let boundary_build = leaf(vec![out_col(3, "outer_build")]);
@@ -1066,6 +1080,33 @@ fn equivalent_column_expands_to_both_inner_join_sides() {
     );
     assert_probe_filter(&lower_join.children[0], 0, 1);
     assert_probe_filter(&lower_join.children[1], 0, 3);
+}
+
+#[test]
+fn reverse_probe_uses_the_matching_key_on_the_opposite_side() {
+    let mut join = hash_join_node(
+        JoinKind::Inner,
+        JoinDistribution::Unknown,
+        None,
+        vec![
+            eq_cond(col_ref(1, "a"), col_ref(3, "b"), false),
+            eq_cond(col_ref(2, "left_key"), col_ref(4, "right_key"), false),
+        ],
+        vec![
+            leaf(vec![out_col(1, "a"), out_col(2, "left_key")]),
+            leaf(vec![out_col(3, "b"), out_col(4, "right_key")]),
+        ],
+        stats_with_columns(10.0, &[]),
+    );
+    let probe = col_ref(4, "right_key");
+    let policy = ProbePushPolicy {
+        allow_cross_exchange: true,
+        cross_exchange: CrossExchangeMode::Unconditional,
+        effects: &test_effect_query(),
+    };
+    assert!(push_probe_down(&mut join, 7, &[probe], policy).unwrap());
+    assert_probe_filter(&join.children[0], 7, 2);
+    assert_probe_filter(&join.children[1], 7, 4);
 }
 
 #[test]
@@ -1737,6 +1778,44 @@ fn projected_fallible_key_cannot_contribute_width_build_or_probe_equivalence() {
     let expanded =
         expand_probe_set_across_join(&join, hash.condition.keys(), &[col_ref(2, "wide")]);
     assert_eq!(expanded.len(), 1);
+}
+
+#[test]
+fn only_unlimited_sorts_on_unchanged_columns_allow_early_pruning() {
+    let probe = col_ref(1, "key");
+    let other = col_ref(2, "other");
+    let policy = ProbePushPolicy {
+        allow_cross_exchange: true,
+        cross_exchange: CrossExchangeMode::Unconditional,
+        effects: &test_effect_query(),
+    };
+    let output = vec![out_col(1, "key"), out_col(2, "other")];
+    for (key, offset, allowed) in [
+        (other.clone(), None, true),
+        (other.clone(), Some(1), false),
+        (binary_expr(other.clone(), other), None, false),
+    ] {
+        let mut node = leaf(output.clone());
+        node.kind = PhysicalPlanKind::Sort(crate::planner::payload::PlanSortNode {
+            items: vec![sort_item(probe.clone()), sort_item(key)],
+            analytic_partition_by: vec![],
+            output_columns: output.clone(),
+            offset,
+            partition_limit: None,
+            topn_type: None,
+        });
+        node.children = vec![leaf(output.clone())];
+        assert_eq!(
+            push_probe_down(&mut node, 1, std::slice::from_ref(&probe), policy).unwrap(),
+            allowed
+        );
+        assert!(node.probe_runtime_filters.is_empty());
+        if allowed {
+            assert_probe_filter(&node.children[0], 1, 1);
+        } else {
+            assert!(node.children[0].probe_runtime_filters.is_empty());
+        }
+    }
 }
 
 #[test]

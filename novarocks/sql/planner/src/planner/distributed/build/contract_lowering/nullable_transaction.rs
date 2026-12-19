@@ -583,8 +583,6 @@ impl ContractLoweringVisitor<'_> {
             let graph = super::super::lowered_draft::state_sources::ConstructionStateGraph::borrow(
                 &self.call_sources,
                 &self.fragments,
-                &self.completions,
-                &self.edges,
             );
             graph
                 .visit_merge_observed(
@@ -697,8 +695,6 @@ impl ContractLoweringVisitor<'_> {
                     super::super::lowered_draft::state_sources::ConstructionStateGraph::borrow(
                         &self.call_sources,
                         &self.fragments,
-                        &self.completions,
-                        &self.edges,
                     );
                 let mut contributors = Vec::new();
                 let consumer = self

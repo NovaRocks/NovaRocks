@@ -2668,7 +2668,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![], vec![]),
             output_columns: vec![],
-            is_merge: vec![],
+            state_inputs: vec![],
         });
         let child_stats = [&invalid_child_stats];
         let child_outputs = [PhysicalPropertySet::any()];
@@ -2701,7 +2701,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![], vec![]),
             output_columns: vec![],
-            is_merge: vec![],
+            state_inputs: vec![],
         });
         let child_stats = [&mixed_child_stats];
         let child_outputs = [PhysicalPropertySet::any()];
@@ -3673,7 +3673,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![], vec![]),
             output_columns: vec![],
-            is_merge: vec![],
+            state_inputs: vec![],
         });
         let local = Operator::PhysicalHashAggregate(PhysicalHashAggregateOp {
             mode: AggMode::Local,
@@ -3681,7 +3681,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![], vec![]),
             output_columns: vec![],
-            is_merge: vec![],
+            state_inputs: vec![],
         });
 
         let cs = [&input];
@@ -3698,7 +3698,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![], vec![]),
             output_columns: vec![],
-            is_merge: vec![],
+            state_inputs: vec![],
         });
         let local = Operator::PhysicalHashAggregate(PhysicalHashAggregateOp {
             mode: AggMode::Local,
@@ -3706,7 +3706,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![], vec![]),
             output_columns: vec![],
-            is_merge: vec![],
+            state_inputs: vec![],
         });
         let global = Operator::PhysicalHashAggregate(PhysicalHashAggregateOp {
             mode: AggMode::Global,
@@ -3714,7 +3714,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![], vec![]),
             output_columns: vec![],
-            is_merge: vec![],
+            state_inputs: vec![],
         });
         let gather = Operator::PhysicalDistribution(PhysicalDistributionOp {
             spec: DistributionSpec::Gather,

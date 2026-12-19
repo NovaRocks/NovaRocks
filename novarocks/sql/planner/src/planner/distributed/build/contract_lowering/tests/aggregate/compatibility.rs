@@ -761,7 +761,7 @@ fn state_compat_stateformat_result_logical_count_phase_and_orphan_remain_exact()
     let PhysicalPlanKind::HashAggregate(spec) = &mut local.kind else {
         unreachable!()
     };
-    spec.is_merge[0] = true;
+    spec.state_inputs[0] = Some(ColumnId(91));
     assert!(matches!(
         authored(&phase, &Control::default()),
         Err(ContractLoweringError::InvalidAggregate {
@@ -775,7 +775,7 @@ fn state_compat_stateformat_result_logical_count_phase_and_orphan_remain_exact()
         unreachable!()
     };
     spec.aggregates.push(spec.aggregates[0].clone());
-    spec.is_merge.push(false);
+    spec.state_inputs.push(None);
     let mut output = spec.output_columns[0].clone();
     output.column_id = ColumnId(93);
     spec.aggregates[1].output_column_id = output.column_id;

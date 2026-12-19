@@ -1988,7 +1988,7 @@ mod tests {
             aggregates,
             output_layout,
             output_columns,
-            vec![false],
+            vec![None],
             true,
         );
         let expr = MExpr {

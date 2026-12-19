@@ -54,7 +54,8 @@ pub(crate) struct PhysicalHashAggregateNode {
     pub mode: AggMode,
     pub group_by: Vec<TypedExpr>,
     pub aggregates: Vec<AggregateCall>,
-    pub is_merge: Vec<bool>,
+    /// Per call, None reads the original rows and Some names the input state column.
+    pub state_inputs: Vec<Option<ColumnId>>,
     pub output_layout: AggregateOutputLayout,
     pub output_columns: Vec<OutputColumn>,
     pub topn_runtime_filter_builds: Vec<AggregateTopNRuntimeFilterBuildIntent>,

@@ -182,7 +182,7 @@ mod tests {
 
                 is_internal: false,
             }],
-            is_merge: vec![],
+            state_inputs: vec![],
         };
         let props = op.derive_output(&scalars, &[]);
         assert_eq!(props.distribution, DistributionSpec::Gather);
@@ -233,7 +233,7 @@ mod tests {
 
                 is_internal: false,
             }],
-            is_merge: vec![],
+            state_inputs: vec![],
         };
         let props = op.derive_output(&scalars, &[]);
         match &props.distribution {
@@ -277,7 +277,7 @@ mod tests {
                 vec![],
             ),
             output_columns: vec![],
-            is_merge: vec![],
+            state_inputs: vec![],
         };
         let props = op.derive_output(&scalars, &[]);
         match &props.distribution {
@@ -344,7 +344,7 @@ mod tests {
                 vec![],
             ),
             output_columns: vec![],
-            is_merge: vec![],
+            state_inputs: vec![],
         };
         let reqs = op.derive_required(&scalars, &PhysicalPropertySet::any(), 1);
         assert_eq!(reqs.len(), 1);
@@ -365,7 +365,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![], vec![]),
             output_columns: vec![],
-            is_merge: vec![],
+            state_inputs: vec![],
         };
         let scalars = ScalarArena::new();
         let reqs = op.derive_required(&scalars, &PhysicalPropertySet::gather(), 1);
@@ -381,7 +381,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![], vec![]),
             output_columns: vec![],
-            is_merge: vec![],
+            state_inputs: vec![],
         };
         let scalars = ScalarArena::new();
         let props = op.derive_output(&scalars, &[]);
@@ -430,7 +430,7 @@ mod tests {
 
                     is_internal: false,
                 }],
-                is_merge: vec![],
+                state_inputs: vec![],
             };
 
             let props = op.derive_output(&scalars, &[]);
@@ -446,7 +446,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![], vec![]),
             output_columns: vec![],
-            is_merge: vec![],
+            state_inputs: vec![],
         };
         let scalars = ScalarArena::new();
         let out = op.derive_output(&scalars, &[]);
@@ -465,7 +465,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![], vec![]),
             output_columns: vec![],
-            is_merge: vec![],
+            state_inputs: vec![],
         };
         let scalars = ScalarArena::new();
         let out = op.derive_output(&scalars, &[]);

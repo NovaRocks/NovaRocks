@@ -3250,7 +3250,7 @@ fn build_statistics_connector_physical(
                 mode: crate::planner::physical::AggMode::Local,
                 group_by: Vec::new(),
                 aggregates: local_calls,
-                is_merge: vec![false; required.len()],
+                state_inputs: vec![None; required.len()],
                 output_layout: crate::planner::physical::AggregateOutputLayout::new(
                     Vec::new(),
                     partial_columns.clone(),
@@ -3264,6 +3264,10 @@ fn build_statistics_connector_physical(
         stats: stats.clone(),
         probe_runtime_filters: Vec::new(),
     };
+    let state_inputs = partial_columns
+        .iter()
+        .map(|column| Some(column.column_id))
+        .collect();
     let gather = crate::planner::physical::PhysicalPlanNode {
         kind: crate::planner::physical::PhysicalPlanKind::Redistribute(
             crate::planner::physical::RedistributeNode {
@@ -3283,7 +3287,7 @@ fn build_statistics_connector_physical(
                 mode: crate::planner::physical::AggMode::Global,
                 group_by: Vec::new(),
                 aggregates: global_calls,
-                is_merge: vec![true; required.len()],
+                state_inputs,
                 output_layout: crate::planner::physical::AggregateOutputLayout::new(
                     Vec::new(),
                     final_columns.clone(),
@@ -4597,8 +4601,11 @@ mod tests {
             crate::planner::physical::AggMode::Global
         );
         assert_eq!(local_source.mode, crate::planner::physical::AggMode::Local);
-        assert_eq!(global_source.is_merge, [true]);
-        assert_eq!(local_source.is_merge, [false]);
+        assert_eq!(
+            global_source.state_inputs,
+            [Some(local_source.aggregates[0].output_column_id)]
+        );
+        assert_eq!(local_source.state_inputs, [None]);
         let local_call = &local_source.aggregates[0];
         let global_call = &global_source.aggregates[0];
         let (local_args, local_order, local_binding) = local_call

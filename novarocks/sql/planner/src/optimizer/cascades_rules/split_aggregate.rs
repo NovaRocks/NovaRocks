@@ -81,13 +81,18 @@ impl Rule for SplitAggregateRule {
             &agg.output_layout.group_key_columns,
         );
         let global_output_layout = agg.output_layout.clone();
+        let state_inputs = local_output_layout
+            .aggregate_columns
+            .iter()
+            .map(|column| Some(column.column_id))
+            .collect();
         let local = LogicalAggregateOp::staged(
             AggStage::Local,
             agg.group_by.clone(),
             agg.aggregates.clone(),
             local_output_layout,
             local_output_columns,
-            vec![false; agg.aggregates.len()],
+            vec![None; agg.aggregates.len()],
             true,
         );
         let local_op = Operator::LogicalAggregate(local);
@@ -106,7 +111,7 @@ impl Rule for SplitAggregateRule {
             agg.aggregates.clone(),
             global_output_layout,
             agg.output_columns.clone(),
-            vec![true; agg.aggregates.len()],
+            state_inputs,
             true,
         );
         Ok(vec![NewExpr {
@@ -135,7 +140,7 @@ fn is_eligible(
 
     if agg.stage != AggStage::Single
         || agg.is_split
-        || agg.is_merge.iter().any(|flag| *flag)
+        || agg.state_inputs.iter().any(Option::is_some)
         || (agg.aggregates.is_empty() && agg.group_by.is_empty())
     {
         return Ok(false);
@@ -418,7 +423,7 @@ mod tests {
         group_by: Vec<TypedExpr>,
         aggregates: Vec<AggregateCall>,
         output_columns: Vec<OutputColumn>,
-        is_merge: Vec<bool>,
+        state_inputs: Vec<Option<ColumnId>>,
         is_split: bool,
     ) -> LogicalAggregateOp {
         let output_layout = aggregate_output_layout(&group_by, &aggregates, &output_columns);
@@ -440,7 +445,7 @@ mod tests {
             aggregates,
             output_layout,
             output_columns,
-            is_merge,
+            state_inputs,
             is_split,
         )
     }
@@ -515,7 +520,10 @@ mod tests {
             panic!("expected global aggregate");
         };
         assert_eq!(global.stage, AggStage::Global);
-        assert_eq!(global.is_merge, vec![true]);
+        assert_eq!(
+            global.state_inputs,
+            [Some(global.output_layout.aggregate_columns[0].column_id)]
+        );
         assert!(global.is_split);
         assert_eq!(global.group_by.len(), 1);
         assert!(
@@ -531,7 +539,7 @@ mod tests {
             panic!("expected local aggregate child");
         };
         assert_eq!(local.stage, AggStage::Local);
-        assert_eq!(local.is_merge, vec![false]);
+        assert_eq!(local.state_inputs, vec![None]);
         assert!(local.is_split);
         assert_eq!(
             local.output_columns[local.group_by.len()].column_id,
@@ -913,9 +921,23 @@ mod tests {
                 panic!("local aggregate");
             };
             assert_eq!(local.stage, AggStage::Local);
-            assert_eq!(local.is_merge, [false]);
+            assert_eq!(
+                local
+                    .state_inputs
+                    .iter()
+                    .map(Option::is_some)
+                    .collect::<Vec<_>>(),
+                [false]
+            );
             assert_eq!(global.stage, AggStage::Global);
-            assert_eq!(global.is_merge, [true]);
+            assert_eq!(
+                global
+                    .state_inputs
+                    .iter()
+                    .map(Option::is_some)
+                    .collect::<Vec<_>>(),
+                [true]
+            );
             assert_eq!(local.output_layout.aggregate_columns[0].value_type, state);
             assert_eq!(
                 local.output_layout.group_key_columns[0].value_type,
@@ -964,7 +986,10 @@ mod tests {
             panic!("expected global aggregate");
         };
         assert_eq!(global.stage, AggStage::Global);
-        assert_eq!(global.is_merge, vec![true]);
+        assert_eq!(
+            global.state_inputs,
+            [Some(global.output_layout.aggregate_columns[0].column_id)]
+        );
         let local_group_id = out[0].children[0];
         let local_group = &memo.groups[local_group_id];
         let Operator::LogicalAggregate(local) = &local_group.logical_exprs[0].op else {
@@ -1017,7 +1042,7 @@ mod tests {
                 vec![col_ref(1, "k")],
                 vec![count_call(false)],
                 vec![output_column(1, "k"), output_column(3, "count(v)")],
-                vec![false],
+                vec![None],
                 true,
             )),
             children: vec![child],

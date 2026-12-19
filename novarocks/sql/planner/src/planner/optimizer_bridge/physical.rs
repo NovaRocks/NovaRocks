@@ -320,7 +320,7 @@ impl BridgeCtx<'_> {
                             &op.output_layout,
                         ),
                         output_layout: map_aggregate_output_layout(&op.output_layout),
-                        is_merge: op.is_merge.clone(),
+                        state_inputs: op.state_inputs.clone(),
                         output_columns: op.output_columns.clone(),
                         topn_runtime_filter_builds: Vec::new(),
                     },
@@ -1745,7 +1745,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![group_column.clone()], vec![]),
             output_columns: vec![group_column.clone()],
-            is_merge: vec![],
+            state_inputs: vec![],
         }));
         aggregate.children.push(raw_values_node());
         let mut node = base_node(Operator::PhysicalDistribution(PhysicalDistributionOp {
@@ -1803,7 +1803,7 @@ mod tests {
                 vec![],
             ),
             output_columns: vec![map2_column.clone()],
-            is_merge: vec![],
+            state_inputs: vec![],
         }));
         aggregate.output_columns = vec![output_column(1, "stale_visible")];
         aggregate.children.push(raw_values_node());
@@ -1855,7 +1855,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![group_column.clone()], vec![]),
             output_columns: vec![group_column.clone()],
-            is_merge: vec![],
+            state_inputs: vec![],
         }));
         aggregate.children.push(raw_values_node());
         let mut node = base_node(Operator::PhysicalDistribution(PhysicalDistributionOp {

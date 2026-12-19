@@ -31,14 +31,10 @@ use crate::planner::physical::{
 };
 use crate::planner::runtime_filter::contract::{NullOrder, SortDirection};
 
-struct TopNPlacementProof {
-    producer_path: Vec<usize>,
-    build_intent: AggregateTopNRuntimeFilterBuildIntent,
-    probes: Vec<ProvenSourceProbe>,
-}
-
-struct ProvenSourceProbe {
-    node_path: Vec<usize>,
+// Keep only the scan annotations we can publish if the whole candidate
+// qualifies. No paths need replaying and a later branch can still veto it.
+struct PendingSourceProbe<'a> {
+    intents: &'a mut Vec<RuntimeFilterProbeIntent>,
     probe_expr: TypedExpr,
 }
 
@@ -67,82 +63,22 @@ pub(super) fn place_aggregate_topn_runtime_filters_with_policy(
     max_count: usize,
     policy: AggregateTopNPlacementPolicy,
 ) {
-    let mut candidates = Vec::new();
-    collect_topn_candidates(root, &mut Vec::new(), &mut candidates);
-
-    for candidate_path in candidates {
-        let Some(mut proof) = prove_topn_placement(root, &candidate_path, policy) else {
-            continue;
-        };
-        let Ok(filter_id) = usize::try_from(*next_filter_id) else {
-            return;
-        };
-        if filter_id >= max_count {
-            return;
-        }
-        proof.build_intent.filter_id = *next_filter_id;
-        let probe_paths = proof
-            .probes
-            .iter()
-            .map(|probe| {
-                let mut node_path = candidate_path.clone();
-                node_path.extend_from_slice(&probe.node_path);
-                node_path
-            })
-            .collect::<Vec<_>>();
-        let mut producer_path = candidate_path.clone();
-        producer_path.extend_from_slice(&proof.producer_path);
-        if probe_paths
-            .iter()
-            .any(|path| node_at_path(root, path).is_none())
-            || !matches!(
-                node_at_path(root, &producer_path).map(|node| &node.kind),
-                Some(PhysicalPlanKind::HashAggregate(_))
-            )
-        {
-            return;
-        }
-        for (probe, node_path) in proof.probes.iter().zip(probe_paths) {
-            let node = node_at_path_mut(root, &node_path)
-                .expect("validated Aggregate TopN probe path must remain stable");
-            node.probe_runtime_filters.push(RuntimeFilterProbeIntent {
-                filter_id: *next_filter_id,
-                probe_expr: probe.probe_expr.clone(),
-            });
-        }
-        let producer = node_at_path_mut(root, &producer_path)
-            .expect("validated Aggregate TopN producer path must remain stable");
-        let PhysicalPlanKind::HashAggregate(aggregate) = &mut producer.kind else {
-            unreachable!("validated Aggregate TopN producer must remain an aggregate");
-        };
-        aggregate
-            .topn_runtime_filter_builds
-            .push(proof.build_intent);
+    if !matches!(usize::try_from(*next_filter_id), Ok(id) if id < max_count) {
+        return;
+    }
+    if place_topn_candidate(root, *next_filter_id, policy).is_some() {
         *next_filter_id += 1;
     }
-}
-
-fn collect_topn_candidates(
-    node: &PhysicalPlanNode,
-    path: &mut Vec<usize>,
-    out: &mut Vec<Vec<usize>>,
-) {
-    if matches!(node.kind, PhysicalPlanKind::TopN(_)) {
-        out.push(path.clone());
-    }
-    for (index, child) in node.children.iter().enumerate() {
-        path.push(index);
-        collect_topn_candidates(child, path, out);
-        path.pop();
+    for child in &mut root.children {
+        place_aggregate_topn_runtime_filters_with_policy(child, next_filter_id, max_count, policy);
     }
 }
 
-fn prove_topn_placement(
-    root: &PhysicalPlanNode,
-    candidate_path: &[usize],
+fn place_topn_candidate(
+    topn_node: &mut PhysicalPlanNode,
+    filter_id: i32,
     policy: AggregateTopNPlacementPolicy,
-) -> Option<TopNPlacementProof> {
-    let topn_node = node_at_path(root, candidate_path)?;
+) -> Option<()> {
     let PhysicalPlanKind::TopN(topn) = &topn_node.kind else {
         return None;
     };
@@ -171,8 +107,8 @@ fn prove_topn_placement(
     if topn_node.children.len() != 1 {
         return None;
     }
-    let aggregate_node = &topn_node.children[0];
-    let PhysicalPlanKind::HashAggregate(aggregate) = &aggregate_node.kind else {
+    let aggregate_node = &mut topn_node.children[0];
+    let PhysicalPlanKind::HashAggregate(aggregate) = &mut aggregate_node.kind else {
         return None;
     };
     let direct_partial = aggregate.mode == AggMode::Local
@@ -205,14 +141,17 @@ fn prove_topn_placement(
         &aggregate.group_by[0],
         &aggregate_node.children.first()?.output_columns,
     )?;
+    if group_input.value_type != group_output.value_type {
+        return None;
+    }
     if direct_partial {
         let scan = &aggregate_node.children[0];
         // Local lowers to Partial; distribution facts cannot promote it to
         // Complete. The lowered state/parent proof remains mandatory.
         if !topn.is_split
             || aggregate.aggregates.is_empty()
-            || aggregate.is_merge.len() != aggregate.aggregates.len()
-            || aggregate.is_merge.iter().any(|is_merge| *is_merge)
+            || aggregate.state_inputs.len() != aggregate.aggregates.len()
+            || aggregate.state_inputs.iter().any(Option::is_some)
             || aggregate.aggregates.iter().any(|call| call.distinct)
             || !ordered_filter_scan_payload_supported(scan)
             || !matches!(
@@ -222,8 +161,6 @@ fn prove_topn_placement(
             || !novarocks_local_program::is_ordered_filter_flat_payload_type(
                 &group_input.value_type,
             )
-            || group_input.value_type != group_output.value_type
-            || order_expr.value_type != group_output.value_type
             || scan
                 .output_columns
                 .iter()
@@ -245,54 +182,57 @@ fn prove_topn_placement(
             return None;
         }
     }
-    let probes = trace_exact_source_probes(
-        aggregate_node.children.first()?,
+    let mut probes = Vec::new();
+    collect_source_probes(
+        aggregate_node.children.first_mut()?,
         &group_input,
-        &mut vec![0, 0],
+        &mut probes,
     )?;
     if probes.is_empty() {
         return None;
     }
-    Some(TopNPlacementProof {
-        producer_path: vec![0],
-        build_intent: AggregateTopNRuntimeFilterBuildIntent {
-            filter_id: -1,
+    for probe in probes {
+        probe.intents.push(RuntimeFilterProbeIntent {
+            filter_id,
+            probe_expr: probe.probe_expr,
+        });
+    }
+    aggregate
+        .topn_runtime_filter_builds
+        .push(AggregateTopNRuntimeFilterBuildIntent {
+            filter_id,
             group_key_expr: group_input,
             group_key_ordinal: 0,
             limit,
             direction,
             null_order,
-        },
-        probes,
-    })
+        });
+    Some(())
 }
 
-fn trace_exact_source_probes(
-    node: &PhysicalPlanNode,
+fn collect_source_probes<'a>(
+    node: &'a mut PhysicalPlanNode,
     probe_expr: &TypedExpr,
-    node_path: &mut Vec<usize>,
-) -> Option<Vec<ProvenSourceProbe>> {
+    probes: &mut Vec<PendingSourceProbe<'a>>,
+) -> Option<()> {
     let probe_expr = bind_exact_column_ref(probe_expr, &node.output_columns)?;
     if node.children.is_empty() {
         if !matches!(node.kind, PhysicalPlanKind::Scan(_)) {
             return None;
         }
-        if !ordered_filter_scan_payload_supported(node) {
-            return Some(Vec::new());
+        if ordered_filter_scan_payload_supported(node) {
+            probes.push(PendingSourceProbe {
+                intents: &mut node.probe_runtime_filters,
+                probe_expr,
+            });
         }
-        return Some(vec![ProvenSourceProbe {
-            node_path: node_path.clone(),
-            probe_expr,
-        }]);
+        return Some(());
     }
     match &node.kind {
         PhysicalPlanKind::Filter(_) | PhysicalPlanKind::Redistribute(_)
             if node.children.len() == 1 =>
         {
-            node_path.push(0);
-            let probes = trace_exact_source_probes(&node.children[0], &probe_expr, node_path);
-            node_path.pop();
-            probes
+            collect_source_probes(&mut node.children[0], &probe_expr, probes)
         }
         PhysicalPlanKind::Project(project) if node.children.len() == 1 => {
             let ExprKind::ColumnRef { column_id, .. } = &probe_expr.kind else {
@@ -306,10 +246,7 @@ fn trace_exact_source_probes(
             if !same_column_ref(&probe_expr, &input_expr) {
                 return None;
             }
-            node_path.push(0);
-            let probes = trace_exact_source_probes(&node.children[0], &input_expr, node_path);
-            node_path.pop();
-            probes
+            collect_source_probes(&mut node.children[0], &input_expr, probes)
         }
         PhysicalPlanKind::HashAggregate(aggregate)
             if aggregate.mode == AggMode::Local
@@ -342,10 +279,7 @@ fn trace_exact_source_probes(
             if input.value_type != probe_expr.value_type {
                 return None;
             }
-            node_path.push(0);
-            let probes = trace_exact_source_probes(&node.children[0], &input, node_path);
-            node_path.pop();
-            probes
+            collect_source_probes(&mut node.children[0], &input, probes)
         }
         PhysicalPlanKind::SetOp(set_op)
             if set_op.kind == PlanSetOpKind::UnionAll
@@ -355,12 +289,9 @@ fn trace_exact_source_probes(
                 .output_columns
                 .iter()
                 .position(|column| is_exact_column_ref(&probe_expr, column))?;
-            let mut probes = Vec::new();
-            for (child_index, child) in node.children.iter().enumerate() {
+            for (child_index, child) in node.children.iter_mut().enumerate() {
                 let branch_column = set_op.child_output_columns[child_index].get(target_index)?;
-                if branch_column.value_type.data_type() != probe_expr.value_type.data_type()
-                    || branch_column.value_type.nullable() != probe_expr.value_type.nullable()
-                {
+                if branch_column.value_type != probe_expr.value_type {
                     return None;
                 }
                 let branch_expr = TypedExpr {
@@ -371,13 +302,9 @@ fn trace_exact_source_probes(
                     },
                     value_type: branch_column.value_type.clone(),
                 };
-                let branch_expr = bind_exact_column_ref(&branch_expr, &child.output_columns)?;
-                node_path.push(child_index);
-                let branch_probes = trace_exact_source_probes(child, &branch_expr, node_path)?;
-                node_path.pop();
-                probes.extend(branch_probes);
+                collect_source_probes(child, &branch_expr, probes)?;
             }
-            Some(probes)
+            Some(())
         }
         _ => None,
     }
@@ -426,25 +353,6 @@ fn ordered_filter_scan_payload_supported(node: &PhysicalPlanNode) -> bool {
         && node.output_columns.iter().all(|column| {
             novarocks_local_program::is_ordered_filter_flat_payload_type(&column.value_type)
         })
-}
-
-fn node_at_path<'a>(root: &'a PhysicalPlanNode, path: &[usize]) -> Option<&'a PhysicalPlanNode> {
-    let mut node = root;
-    for index in path {
-        node = node.children.get(*index)?;
-    }
-    Some(node)
-}
-
-fn node_at_path_mut<'a>(
-    root: &'a mut PhysicalPlanNode,
-    path: &[usize],
-) -> Option<&'a mut PhysicalPlanNode> {
-    let mut node = root;
-    for index in path {
-        node = node.children.get_mut(*index)?;
-    }
-    Some(node)
 }
 
 #[cfg(test)]
@@ -545,7 +453,7 @@ mod tests {
                 Box::new(|p| {
                     let kind = aggregate_mut(p);
                     kind.aggregates.clear();
-                    kind.is_merge.clear();
+                    kind.state_inputs.clear();
                     kind.output_layout.aggregate_columns.clear();
                     kind.output_columns
                         .retain(|column| column.column_id == ColumnId::new_for_test(1));
@@ -556,10 +464,13 @@ mod tests {
                         .retain(|column| column.column_id == ColumnId::new_for_test(1));
                 }),
             ),
-            ("merge", Box::new(|p| aggregate_mut(p).is_merge[0] = true)),
+            (
+                "merge",
+                Box::new(|p| aggregate_mut(p).state_inputs[0] = Some(ColumnId::new_for_test(2))),
+            ),
             (
                 "absent merge contract",
-                Box::new(|p| aggregate_mut(p).is_merge.clear()),
+                Box::new(|p| aggregate_mut(p).state_inputs.clear()),
             ),
             (
                 "distinct",
@@ -675,7 +586,7 @@ mod tests {
                 ),
                 output_column_id: ColumnId::new_for_test(2),
             });
-        kind.is_merge.push(false);
+        kind.state_inputs.push(None);
         let count = output(2, "cnt", DataType::Int64, false);
         kind.output_layout.aggregate_columns.push(count.clone());
         kind.output_columns.push(count.clone());
@@ -819,7 +730,7 @@ mod tests {
     #[test]
     fn global_ordered_placement_keeps_flat_union_consumer_when_another_is_nested() {
         let mut plan = eligible_topn_plan(DataType::Int64, true, true);
-        let flat = leaf(1, "key", DataType::Int64, false);
+        let flat = leaf(12, "right_key", DataType::Int64, false);
         let mut nested = leaf(1, "key", DataType::Int64, false);
         let payload = output(
             3,
@@ -843,10 +754,19 @@ mod tests {
             logical_type: None,
         });
         nested.output_columns.push(payload);
-        aggregate_child_mut(&mut plan).children[0] = union_all_node(flat, project_node(nested));
+        aggregate_child_mut(&mut plan).children[0] = union_all_with_distinct_column_ids(
+            project_node(nested),
+            flat,
+            output(1, "key", DataType::Int64, false),
+        );
         place_aggregate_topn_runtime_filters(&mut plan, &mut 0, 1024);
         assert_eq!(aggregate_topn_builds(&plan).len(), 1);
-        assert_eq!(source_probes(&plan).len(), 1);
+        let probes = source_probes(&plan);
+        assert_eq!(probes.len(), 1);
+        assert!(is_exact_column_ref(
+            &probes[0].probe_expr,
+            &output(12, "right_key", DataType::Int64, false)
+        ));
     }
 
     #[test]
@@ -909,7 +829,7 @@ mod tests {
                 mode: AggMode::Local,
                 group_by: vec![column(11, "source_key", DataType::Int64, false)],
                 aggregates: Vec::new(),
-                is_merge: Vec::new(),
+                state_inputs: Vec::new(),
                 output_layout: AggregateOutputLayout::new(vec![local_output.clone()], Vec::new()),
                 output_columns: vec![local_output.clone()],
                 topn_runtime_filter_builds: Vec::new(),
@@ -1244,7 +1164,7 @@ mod tests {
                 mode: AggMode::Global,
                 group_by: vec![column(1, "key", data_type.clone(), false)],
                 aggregates: Vec::new(),
-                is_merge: Vec::new(),
+                state_inputs: Vec::new(),
                 output_layout: AggregateOutputLayout::new(vec![key.clone()], Vec::new()),
                 output_columns: vec![key.clone()],
                 topn_runtime_filter_builds: Vec::new(),
