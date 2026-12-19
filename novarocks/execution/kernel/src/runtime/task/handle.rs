@@ -1424,9 +1424,9 @@ mod owner_tests {
         use crate::runtime::task::resources::ResourceKind;
 
         let id = UniqueId::new(84_500, 1);
-        // The existing fixture publishes a real distributed SQL gather package
+        // The fixture builds a single-column physical Gather
         // and compiles its ExchangeSource through the production local compiler.
-        let program = super::compiled_prepare::tests::sql_gather_receiver_program();
+        let program = super::compiled_prepare::tests::gather_receiver_program();
         assert_eq!(program.exchange_inputs().len(), 1);
         let (&compiled_node, input) = program.exchange_inputs().iter().next().unwrap();
         assert!(matches!(

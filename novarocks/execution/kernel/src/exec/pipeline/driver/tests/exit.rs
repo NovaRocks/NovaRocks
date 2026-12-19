@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Exit ordering, error collection and one-shot hook oracles.
-use super::super::operator::{ExitFailure, ExitObservation};
-use super::*;
+use super::super::*;
 use crate::exec::pipeline::operator::OperatorLifecycle;
+use crate::exec::pipeline::operator::{ExitFailure, ExitObservation};
 use std::sync::atomic::AtomicUsize;
 
 struct OwnerResource {
@@ -75,7 +75,7 @@ impl crate::exec::pipeline::shape::SourceKernel for Owner {
     fn poll_output(
         &mut self,
         _: &mut DriverStep<'_>,
-    ) -> ExecutionResult<super::super::step::StepResult> {
+    ) -> ExecutionResult<crate::exec::pipeline::step::StepResult> {
         panic!("exit-only owner has no data work")
     }
 }

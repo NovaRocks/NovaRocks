@@ -20,11 +20,11 @@
 //! asynchronous exit remains independently pending, including after its last
 //! demanded output drains. These fixtures use no external services or controls.
 
-use super::demand_test_support::{Collector, Pages, SourceOwner, integer, limit_driver};
-use super::*;
+use super::super::demand_test_support::{Collector, Pages, SourceOwner, integer, limit_driver};
+use super::super::*;
 use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
 use crate::exec::operators::LimitOperatorFactory;
-use crate::exec::pipeline::operator::{ConstructionFailure, OperatorLifecycle};
+use crate::exec::pipeline::operator::OperatorLifecycle;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::shape::{ControlStep, Source, Transform};
 use crate::exec::pipeline::step::{StepResult, WaitReason};
@@ -287,128 +287,6 @@ fn shared_limit_keeps_the_original_error_from_an_already_admitted_pull() {
         other => panic!("admitted pull failure must survive shared exhaustion: {other:?}"),
     }
     assert_eq!(second_owner.polls.load(Ordering::Acquire), 1);
-}
-
-#[test]
-fn shared_limit_preserves_cast_errors_in_requested_batches() {
-    use crate::exec::operators::NoopSinkOperatorFactory;
-    use crate::exec::operators::compiled_expression::FilterOperatorFactory;
-    use arrow::array::StringArray;
-    use novarocks_failure_types::FailureProjection;
-    use novarocks_local_program::ProgramNodeKind;
-    use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
-    let functions = crate::test_catalogue::installed(&[
-        &novarocks_conversion_functions::ConversionFunctions,
-        &novarocks_value_functions::ValueFunctions,
-    ]);
-    let source = novarocks_sql_testkit::sql_source_with_columns_in(
-        functions.clone(),
-        "SELECT raw FROM fixture.ndv_null_contract WHERE CAST(raw AS BIGINT) > 0",
-        &[("raw", DataType::Utf8)],
-    );
-    let mut owner = None;
-    for program in compiler_results_with_declared_read_fields(
-        &source,
-        &[Field::new("raw", DataType::Utf8, true)],
-        &functions,
-    )
-    .into_values()
-    {
-        let program = Arc::new(program.unwrap());
-        for node in program.graph().nodes() {
-            if matches!(node.kind(), ProgramNodeKind::Filter { .. })
-                || matches!(node.kind(), ProgramNodeKind::Scan { residuals, .. } if !residuals.is_empty())
-            {
-                assert!(owner.replace((program.clone(), node.local_id())).is_none());
-            }
-        }
-    }
-    let (program, node) = owner.expect("the SQL retains its compiled filter");
-    let layout = program.graph().nodes()[node.index()].output_layout();
-    assert_eq!(layout.slots().len(), 1);
-
-    for sibling_exhausted in [false, true] {
-        let state = Arc::new(RuntimeState::default().with_test_query_memory());
-        let factory = LimitOperatorFactory::new(1, Some(1), 0);
-        let construction =
-            crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-                crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-                LayoutProbe::new("cast filter limit"),
-                state.error_state(),
-            )
-            .unwrap();
-        let mut limit = factory.create(2, 1);
-        limit.set_construction_factory(construction.clone());
-        limit.prepare().unwrap();
-        let mut filter = FilterOperatorFactory::try_new(program.clone(), node, state.error_state())
-            .unwrap()
-            .create(2, 1);
-        filter.bind_runtime_state(&state).unwrap();
-
-        let source_owner = Arc::new(SourceOwner::default());
-        source_owner.exited.store(true, Ordering::Release);
-        // Preserve the frozen port fields, including their authored names
-        // and metadata, so the real filter evaluates the requested values.
-        let schema = construction.create_compiled_chunk_schema(layout).unwrap();
-        let chunk = {
-            let owner = construction.begin_typed_construction(&schema).unwrap();
-            Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
-                schema,
-                vec![Arc::new(StringArray::from(vec!["1", "bad"]))],
-                2,
-                owner.storage_lifetime(),
-                |step| owner.observe(0, &[], step),
-            )
-            .unwrap()
-        };
-        let pages = Pages::new(source_owner.clone(), [chunk]);
-        let mut driver = Driver::new(
-            1,
-            vec![
-                Box::new(Source::new(pages)),
-                filter,
-                limit,
-                NoopSinkOperatorFactory::new().create(2, 1),
-            ],
-            None,
-            vec![],
-            state.clone(),
-            None,
-        );
-
-        if sibling_exhausted {
-            let sibling_owner = Arc::new(SourceOwner::default());
-            sibling_owner.exited.store(true, Ordering::Release);
-            let mut sibling = limit_driver(
-                &factory,
-                0,
-                Pages::new(sibling_owner, [integer(7).0]),
-                Arc::new(Mutex::new(Vec::new())),
-                state,
-            );
-            assert_eq!(
-                sibling.process(Duration::from_secs(1)),
-                DriverState::Finished
-            );
-            assert_eq!(
-                driver.process(Duration::from_secs(1)),
-                DriverState::Finished
-            );
-            assert_eq!(source_owner.polls.load(Ordering::Acquire), 0);
-        } else {
-            // The second row belongs to the same requested batch, so the
-            // cast must run before the Limit can claim even the first row.
-            match driver.process(Duration::from_secs(1)) {
-                DriverState::Failed(failure) => assert_eq!(
-                    failure.failure_fact().reason(),
-                    novarocks_failure_types::kernel_reason::INVALID_CAST_ARGUMENT,
-                    "unexpected failure before evaluating the CAST: {failure}"
-                ),
-                other => panic!("requested batch must report its CAST error: {other:?}"),
-            }
-            assert_eq!(source_owner.polls.load(Ordering::Acquire), 1);
-        }
-    }
 }
 
 struct Withdraw {

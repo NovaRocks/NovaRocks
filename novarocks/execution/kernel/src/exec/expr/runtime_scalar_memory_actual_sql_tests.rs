@@ -157,36 +157,3 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
         assert_eq!(values, vec![Some(14); 3]);
     }
 }
-
-/// Actual SQL supplies the installed scalar and its original checked tree.
-/// The RF fixture separately authors a new complete checked occurrence.
-pub(crate) fn scan_shift_source() -> (
-    novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
-    Arc<novarocks_functions::PureEngineFunctionCatalog>,
-) {
-    let functions =
-        crate::test_catalogue::installed(&[&novarocks_numeric_functions::NumericFunctions]);
-    let source = novarocks_sql_testkit::sql_source_with_columns_in(
-        functions.clone(),
-        "SELECT bitwise_left_shift(v,c) AS r FROM fixture.ndv_null_contract",
-        &[("v", DataType::Int64), ("c", DataType::Int32)],
-    );
-    (source, functions)
-}
-
-pub(crate) fn scan_shift_base(
-    source: &novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
-    functions: &novarocks_functions::PureEngineFunctionCatalog,
-) -> (
-    novarocks_physical_plan::FragmentId,
-    Arc<novarocks_local_program::LocalProgram>,
-) {
-    let mut found = None;
-    for (fragment, program) in compiler_results(source, functions) {
-        let program = program.unwrap();
-        if !program.scan_inputs().is_empty() {
-            assert!(found.replace((fragment, Arc::new(program))).is_none());
-        }
-    }
-    found.unwrap()
-}

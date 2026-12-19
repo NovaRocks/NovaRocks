@@ -886,6 +886,9 @@ fn a_gate_open_after_finishing_check_cannot_park_output_owed_by_the_driver() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
+mod demand;
+mod exit;
+mod fanout_exit;
 mod frontier;
 
 #[test]
