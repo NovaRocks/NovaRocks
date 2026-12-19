@@ -96,7 +96,7 @@ AS SELECT order_key, amount FROM ice_rest.analytics.orders;
 查询改写只在候选 MV 的定义、输入与输出版本、列绑定和查询语义都能证明匹配时使用。可以在 session 中开启并用 `EXPLAIN` 检查是否命中：
 
 ```sql
-SET SESSION enable_materialized_view_rewrite = true;
+SET SESSION novarocks_enable_materialized_view_rewrite = true;
 EXPLAIN SELECT region, SUM(amount)
 FROM ice_rest.analytics.orders
 GROUP BY region;

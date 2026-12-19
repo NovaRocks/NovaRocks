@@ -61,6 +61,8 @@ curl -fsS -H 'X-Trino-User: root' "$FE/novarocks/v1/cluster" |
 
 等待三行都符合条件。`demo-be3` 的安装名不变，进程 ID 应与停机前不同。执行 `SELECT 1` 验证新请求。有 Catalog 时还要[读表核对访问权限](../getting-started/first-iceberg-table.md)。演练结束按[正常停机](../deployment/README.md#正常停机)停止 FE 和三个 BE，用每个目录的 `status` 确认实际退出。
 
+故障发生时从[探针、可调度节点和查询 ID](troubleshooting.md)开始排查。
+
 ## 采集与日常维护
 
 在各进程的主监听分别采集指标，以下只列出 FE 和第一台 BE。用 `novarocks_node_info` 区分角色。

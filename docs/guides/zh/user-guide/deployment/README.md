@@ -146,6 +146,18 @@ SELECT node_id, coordinator, state FROM system.runtime.nodes ORDER BY node_id;
 
 [检查成员和读表](../administration/cluster.md)时，先核对[请求身份](../security/README.md)。只有部分 BE 合格时，按[节点缺席演练](../administration/README.md#演练一个计算节点缺席)区分进程存活、集群就绪和成员资格。[角色配置详解](../configuration/roles.md)列出不同主机的参数示例。
 
+## 核对一次部署是否完成
+
+| 检查 | 合格条件 |
+|---|---|
+| 预检 | 对每份角色目录用实际要启动的二进制运行[预检](../configuration/lookup.md#发布静态改动)，每份都返回 `prepared` |
+| 进程 | 在各自的安装目录核对 launcher 状态、日志里的进程 ID 和实际绑定端口 |
+| 集群 | 核对预期安装名和每个 BE 的执行资格。FE 就绪后仍需逐个检查 |
+| SQL | CLI 查询得到预期结果，HTTP 客户端成功消费终页 |
+| 外部表 | 计划使用外部 Catalog 时，从预期的数据文件读取真实列。需要写入时，再用独占 Schema 验证一次追加和清理 |
+
+预期 BE 数量没有恢复、探针不一致或常量查询成功但读表失败时，按[节点与查询排障](../administration/troubleshooting.md)逐项核实。
+
 ## 正常停机
 
 先停止向 FE 转发新连接，在各自所在的主机执行停止命令。本机示例在原终端运行。只启动一个 BE 时省略 be2 和 be3。

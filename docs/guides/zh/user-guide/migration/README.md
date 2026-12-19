@@ -21,10 +21,30 @@ under the License.
 
 [语句索引](../sql-statements/README.md) · [客户端](../clients/README.md)
 
-本文以 Trino 484 方言为参照，核对 NovaRocks 源码版本 `72161071fd`。先用 `novarocks --build-info` 记录自己的版本。能连接客户端、能解析 SQL、能在某个 Catalog 上执行，分别需要验证。
+本文以 Trino 484 方言为参照，核对 NovaRocks 源码版本 `d76fa284cb`。先用 `novarocks --build-info` 记录自己的版本。能连接客户端、能解析 SQL、能在某个 Catalog 上执行，分别需要验证。
+
+## 先复现一个结果差异
+
+```sql
+SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x;
+SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
+```
+
+第一条在当前 NovaRocks 上得到 NULL、1、3。[Trino 484 的排序规则](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/select.md#order-by-clause)默认把 NULL 放在最后。第二条显式要求 NULL 置后，得到 1、3、NULL。若只取前两行，默认位置差异会直接改变入选记录。存在并列值时还要加能唯一定位行的排序键。
+
+## 逐类检查差异
+
+这些条目包括客户端生成的 SQL、其他方言的常见写法和有条件的 Connector 能力。迁移前在目标版本逐项检查。
 
 | 原操作或预期 | NovaRocks 的限制 | 可采用的做法 |
 |---|---|---|
+| `FETCH FIRST`、`WITH TIES` | FETCH FIRST 当前返回 NOT_SUPPORTED | 需要固定行数时用 ORDER BY 和 LIMIT。保留并列边界用 [rank](../functions/window.md) |
+| `INTERSECT ALL`、`EXCEPT ALL` | 当前只支持去重形式 | 重复次数影响结果时，先按键计数核对。不能直接删掉 ALL |
+| `> ALL (...)`、`= ANY (...)` | 当前不支持这组量词比较 | 等值成员判断可先试 IN。遇到空集、空值和相关子查询要单独验证 |
+| 命名窗口、窗口聚合 FILTER | 返回 NOT_SUPPORTED | 将窗口条件写在 OVER 中，条件求和用 [CASE](../functions/window.md) |
+| 单独的 UNNEST、WITH ORDINALITY、直接展开 MAP | 当前有输入关系、参数和序号限制 | 将数组放在左侧关系，映射先转 `map_entries`。依赖位置时先显式提供序号，见[集合示例](../functions/collections.md) |
+| `json_extract_scalar` | 当前返回 FUNCTION_NOT_FOUND | 按[路径与空值](../functions/json.md)改用 JSON_VALUE，检查类型、空路径和转换错误 |
+| `EXPLAIN (TYPE IO)`、`TYPE VALIDATE`、`FORMAT JSON` | 对 SELECT 的这些选项返回 NOT_SUPPORTED | 先看文本计划和实际扫描指标，依赖 JSON 结构的工具需要单独适配 |
 | 用 CREATE OR REPLACE TABLE 替换表 | 返回 NOT_SUPPORTED，CTAS 也一样 | 建新表，校验内容与依赖后再安排切换。分步操作不提供原子替换。 |
 | 在 HMS 连接中写数据 | HMS 仅提供只读兼容访问 | 使用可写的 REST Catalog，按节点部署凭据。 |
 | 在 V2 上 UPDATE、MERGE | 需要 V3 目标表 | 先评估表格式迁移，再验证行级变更。不能直接修改格式版本字段。 |
@@ -34,4 +54,23 @@ under the License.
 | START TRANSACTION 后提交多条语句 | 不支持该事务流程，COMMIT、ROLLBACK 不能建立事务 | 逐条核对提交效果，避免把多条语句当作一次提交。 |
 | 使用 GRANT、REVOKE、CREATE ROLE 等维护权限 | 语句准入不支持这组权限管理命令 | 核实部署的认证和访问控制边界，不假定默认身份具有特定 SQL 角色。 |
 
-先用静态样本比较结果行、排序、NULL 和类型，再对同一快照比较执行计划。测试写入时使用独立命名空间，出现提交结果未知时先[核对外部状态](../connectors/iceberg/lake-publication.md)。
+## 如何验收迁移
+
+1. **保留环境。** 记录源端与目标端版本、客户端、身份、时区、Catalog、Schema 和会话覆盖项。按[配置支持矩阵](../configuration/lookup.md)逐键迁移，区分不支持、可以解析但没有执行效果和实际生效。
+2. **固定输入。** 用相同的快照 ID 或同一组 VALUES。对[日期与时间](../sql-language/types.md)先检查精度和时区，再看客户端显示。比较 DOUBLE 时保留误差说明，金额使用相同的 DECIMAL 类型。
+3. **核对结果。** 先比列名和类型，再比总行数、缺失数和重复次数。无 ORDER BY 时按相同键汇总或排序后比较。用下面这条无外部表查询测试最小数据集。
+4. **复核执行。** 正确性一致后，保留同一输入的[执行计划、执行统计和客户端耗时](../performance/profile.md)。源端的执行选项即使被接受，也应对照目标计划确认。
+
+```sql
+WITH t(id, amount) AS (VALUES (1,100),(1,100),(2,NULL),(3,300))
+SELECT count(*) AS rows_seen, count(DISTINCT id) AS ids,
+       count(amount) AS valid_amounts, sum(amount) AS total
+FROM t;
+```
+
+预期依次为 4、3、3、500。若上游错误地合并两条重复记录，总额会变为 400，去重后的 ID 数仍是 3。还可用[完整月报](../sql-statements/monthly-sales.md)复核月界、零目标和坏值。
+
+## 切换和回退
+
+保留原表和原连接配置。新应用先做只读核对，再验证专用表的[追加、变更和快照](../connectors/iceberg/changes.md)。核对下游依赖和结果后再切换流量。回退前停止新写入，查明最后一次已发布的版本，避免两个系统重复提交同一批数据。
+出现提交结果未知时先[核对外部状态](../connectors/iceberg/lake-publication.md)。

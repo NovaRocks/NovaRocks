@@ -21,6 +21,8 @@ under the License.
 
 [集群运维](README.md) · [安全配置](../security/README.md)
 
+查看当前查询、读取详情与取消前先看[按 ID 排查](troubleshooting.md)。下文说明查询结束后仍可能发生的清理、证据保留与超时。
+
 ## 参与创建、断流和关闭
 
 coordinator 将共享创建头随首次普通 Apply 发给本次实际使用的 worker。每个 Task 单独接管。

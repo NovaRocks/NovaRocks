@@ -69,3 +69,9 @@ BE 通过 `discovery.uri` 向 FE 公告自己的控制地址，FE 再核实该�
 当前可使用 Iceberg。具体操作受表版本、Catalog 类型和存储配置约束。[Paimon](../connectors/paimon.md) 保留配置入口，目录浏览和读取暂停。StarRocks Connector 已退出当前服务的可用数据源。
 
 [第一次运行](../README.md#第一次运行) · [部署集群](../README.md#部署集群) · [查 SQL 和配置](../README.md#查-sql-和配置)
+
+## 接下来选择哪条路径
+
+- 只想验证查询语义时，用[无外部表的 SQL 练习](../sql-statements/README.md)和[函数分类](../functions/README.md)。常量查询可以核实表达式和结果传递。
+- 要决定怎样访问已有表，先选[数据源](../connectors/README.md)，再检查[存储](../storage/README.md)、[表格式版本](../connectors/iceberg/README.md)和[权限](../security/README.md)。需要写 Iceberg 时确认使用可写 REST Catalog。
+- 计划将现有服务切过来，先按[迁移检查](../migration/README.md)对齐结果，再验证[独立进程部署](../deployment/README.md)和[故障定位](../administration/troubleshooting.md)。
