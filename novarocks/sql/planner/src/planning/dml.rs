@@ -1410,7 +1410,7 @@ pub struct DmlFinalChangeStreamPlan {
 /// frozen. The application supplies their exact facts before lowering.
 pub struct DmlChangeStreamCompletion {
     required_repair_scope:
-        Option<crate::planner::physical::required_repair_scope::RequiredRepairScope>,
+        Option<crate::planner::physical::required_repair_scope::RetainedRepairScope>,
     input_completion: novarocks_physical_plan::FragmentInputCompletion,
     constant_policy: novarocks_functions::ConstantValidation,
     functions: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
@@ -1429,11 +1429,6 @@ impl DmlChangeStreamCompletion {
     ) -> Result<DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
         let (final_context, finalized_targets) = final_write.into_parts();
         let (version, dop_domain, reads) = final_context.into_parts();
-        let required_scope = self
-            .required_repair_scope
-            .as_ref()
-            .map(|claim| claim.validate(&self.physical, control))
-            .transpose()?;
         let mut draft =
             crate::planner::distributed::build::lower_final_change_stream_write_plan_with_scope(
                 &self.physical,
@@ -1446,7 +1441,7 @@ impl DmlChangeStreamCompletion {
                     auxiliary: &self.auxiliary,
                     targets: finalized_targets.0,
                 },
-                required_scope,
+                self.required_repair_scope,
                 self.functions,
                 self.sealed_functions,
                 self.constant_policy,
@@ -1601,9 +1596,11 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
         row_mutation_match,
         &effects,
     )?;
-    if let Some(scope) = &required_repair_scope {
-        scope.validate(&physical, control)?;
-    }
+    let required_repair_scope = required_repair_scope
+        .as_ref()
+        .map(|claim| claim.validate(&physical, control))
+        .transpose()?
+        .map(|scope| scope.retain());
     Ok((
         DmlChangeStreamCompletion {
             required_repair_scope,
@@ -3250,7 +3247,7 @@ fn build_statistics_connector_physical(
                 mode: crate::planner::physical::AggMode::Local,
                 group_by: Vec::new(),
                 aggregates: local_calls,
-                is_merge: vec![false; required.len()],
+                state_inputs: vec![None; required.len()],
                 output_layout: crate::planner::physical::AggregateOutputLayout::new(
                     Vec::new(),
                     partial_columns.clone(),
@@ -3264,6 +3261,10 @@ fn build_statistics_connector_physical(
         stats: stats.clone(),
         probe_runtime_filters: Vec::new(),
     };
+    let state_inputs = partial_columns
+        .iter()
+        .map(|column| Some(column.column_id))
+        .collect();
     let gather = crate::planner::physical::PhysicalPlanNode {
         kind: crate::planner::physical::PhysicalPlanKind::Redistribute(
             crate::planner::physical::RedistributeNode {
@@ -3283,7 +3284,7 @@ fn build_statistics_connector_physical(
                 mode: crate::planner::physical::AggMode::Global,
                 group_by: Vec::new(),
                 aggregates: global_calls,
-                is_merge: vec![true; required.len()],
+                state_inputs,
                 output_layout: crate::planner::physical::AggregateOutputLayout::new(
                     Vec::new(),
                     final_columns.clone(),
@@ -4597,8 +4598,11 @@ mod tests {
             crate::planner::physical::AggMode::Global
         );
         assert_eq!(local_source.mode, crate::planner::physical::AggMode::Local);
-        assert_eq!(global_source.is_merge, [true]);
-        assert_eq!(local_source.is_merge, [false]);
+        assert_eq!(
+            global_source.state_inputs,
+            [Some(local_source.aggregates[0].output_column_id)]
+        );
+        assert_eq!(local_source.state_inputs, [None]);
         let local_call = &local_source.aggregates[0];
         let global_call = &global_source.aggregates[0];
         let (local_args, local_order, local_binding) = local_call
@@ -4735,9 +4739,9 @@ mod tests {
                         );
                     }
                     NodeKind::Aggregate { calls, .. }
-                        if calls.iter().all(|call| {
-                            matches!(call.binding.phase, AggregatePhase::Partial { .. })
-                        }) =>
+                        if calls
+                            .iter()
+                            .all(|call| matches!(call.binding.phase, AggregatePhase::Partial)) =>
                     {
                         local += 1;
                         assert_eq!(calls[0].arguments.len(), 1);
@@ -4751,9 +4755,9 @@ mod tests {
                         );
                     }
                     NodeKind::Aggregate { calls, .. }
-                        if calls.iter().all(|call| {
-                            matches!(call.binding.phase, AggregatePhase::Final { .. })
-                        }) =>
+                        if calls
+                            .iter()
+                            .all(|call| matches!(call.binding.phase, AggregatePhase::Final)) =>
                     {
                         global += 1;
                         assert_eq!(calls[0].arguments.len(), 1);

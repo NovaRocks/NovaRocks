@@ -35,9 +35,9 @@ fn check(sum: Option<(i64, i64, i64)>, intermediate: bool) {
             if let NodeKind::Aggregate { calls, .. } = &node.kind {
                 for call in calls {
                     match call.binding.phase {
-                        AggregatePhase::Partial { .. } => partial += 1,
-                        AggregatePhase::Intermediate { .. } => middle += 1,
-                        AggregatePhase::Final { .. } => final_calls += 1,
+                        AggregatePhase::Partial => partial += 1,
+                        AggregatePhase::Intermediate => middle += 1,
+                        AggregatePhase::Final => final_calls += 1,
                         _ => panic!("fixture emitted unexpected phase"),
                     }
                 }

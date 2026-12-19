@@ -164,7 +164,6 @@ fn mixed_phase_program() -> Arc<LocalProgram> {
     let logical = int64(false);
     let sum = bind(&catalog, "sum", std::slice::from_ref(&logical));
     let count = bind(&catalog, "count", &[sum.intermediate_type()]);
-    let sequence = AggregateSequenceId::new(71);
     let fragment = FragmentId::new(71);
     let mut builder =
         crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
@@ -191,7 +190,7 @@ fn mixed_phase_program() -> Arc<LocalProgram> {
             &[],
             &[CallSpec {
                 bound: &sum,
-                phase: AggregatePhase::Partial { sequence },
+                phase: AggregatePhase::Partial,
                 id: AggregateCallId::new(ordinal as u32),
                 arguments: columns,
                 distinct: false,
@@ -238,7 +237,7 @@ fn mixed_phase_program() -> Arc<LocalProgram> {
             },
             CallSpec {
                 bound: &sum,
-                phase: AggregatePhase::Final { sequence },
+                phase: AggregatePhase::Final,
                 id: AggregateCallId::new(3),
                 arguments: vec![state],
                 distinct: false,

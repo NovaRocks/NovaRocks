@@ -133,10 +133,10 @@ fn aggregate_caller_chain_retains_four_phases_full_types_and_actual_namespace_lo
             [0, 7, 9, u32::MAX]
         );
         let phases = [
-            wire::aggregate_phase::Kind::PartialSequenceId(0),
-            wire::aggregate_phase::Kind::IntermediateSequenceId(0),
+            wire::aggregate_phase::Kind::Partial(Empty {}),
+            wire::aggregate_phase::Kind::Intermediate(Empty {}),
             wire::aggregate_phase::Kind::Single(Empty {}),
-            wire::aggregate_phase::Kind::FinalSequenceId(u32::MAX),
+            wire::aggregate_phase::Kind::Final(Empty {}),
         ];
         for (at, raw) in encoded.as_wire().iter().enumerate() {
             assert_eq!(raw.phase.as_ref().unwrap().kind.as_ref(), Some(&phases[at]));
@@ -149,8 +149,7 @@ fn aggregate_caller_chain_retains_four_phases_full_types_and_actual_namespace_lo
                 if at == 0 {
                     novarocks_proto::common::AggregateStateArgumentContract::ValueRootNullabilityIndependent as i32
                 } else {
-                    novarocks_proto::common::AggregateStateArgumentContract::ExactSignature
-                        as i32
+                    novarocks_proto::common::AggregateStateArgumentContract::ExactSignature as i32
                 }
             );
             let loan = encoded
@@ -499,7 +498,7 @@ fn aggregate_wide_real_signature_copies_preserve_order_and_sampled_prefixes() {
     fn wide(c: &Control, stop: Option<(usize, CompileControlError)>) -> Result<(), Error> {
         let raw = [wire::AggregateBindingDefinition {
             logical_argument_count: 320,
-            ..raw_aggregate(u32::MAX, wire::aggregate_phase::Kind::PartialSequenceId(0))
+            ..raw_aggregate(u32::MAX, wire::aggregate_phase::Kind::Partial(Empty {}))
         }];
         with_receivers(c, &raw, true, |headers, functions| {
             c.arm(stop);
@@ -522,12 +521,7 @@ fn aggregate_wide_real_signature_copies_preserve_order_and_sampled_prefixes() {
                 assert_eq!(out.definitions().len(), 1);
                 for (id, binding) in out.definitions() {
                     assert_eq!(*id, u32::MAX);
-                    assert_eq!(
-                        binding.phase,
-                        AggregatePhase::Partial {
-                            sequence: AggregateSequenceId::new(0)
-                        }
-                    );
+                    assert_eq!(binding.phase, AggregatePhase::Partial);
                     assert_eq!(binding.function.argument_types.len(), 320);
                     assert!(binding.function.argument_types.iter().all(|t| matches!(t, FunctionArgumentType::Value(v) if *v == FunctionValueType::new(DataType::Int64,false))));
                 }

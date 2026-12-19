@@ -32,9 +32,8 @@ use arrow::datatypes::DataType;
 use novarocks_cluster_types::UniqueId;
 use novarocks_local_program::{CompiledAggregateGrouping, LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::{
-    AggregateCallId, AggregateGrouping, AggregatePhase, AggregateSequenceId, Distribution, EdgeId,
-    FragmentId, FragmentSink, OutputPort, PhysicalPlan, PlanVersionId, ResultField, ResultPort,
-    ValueId,
+    AggregateCallId, AggregateGrouping, AggregatePhase, Distribution, EdgeId, FragmentId,
+    FragmentSink, OutputPort, PhysicalPlan, PlanVersionId, ResultField, ResultPort, ValueId,
 };
 use novarocks_scalar_types::FunctionValueType;
 
@@ -173,19 +172,16 @@ impl Calls {
         self.0
             .iter()
             .enumerate()
-            .map(|(ordinal, (bound, reads))| {
-                let sequence = AggregateSequenceId::new(u32::try_from(ordinal + 1).unwrap());
-                CallSpec {
-                    bound,
-                    phase: if partial {
-                        AggregatePhase::Partial { sequence }
-                    } else {
-                        AggregatePhase::Single
-                    },
-                    id: AggregateCallId::new(u32::try_from(ordinal + 1).unwrap()),
-                    arguments: if *reads { vec![v] } else { Vec::new() },
-                    distinct: false,
-                }
+            .map(|(ordinal, (bound, reads))| CallSpec {
+                bound,
+                phase: if partial {
+                    AggregatePhase::Partial
+                } else {
+                    AggregatePhase::Single
+                },
+                id: AggregateCallId::new(u32::try_from(ordinal + 1).unwrap()),
+                arguments: if *reads { vec![v] } else { Vec::new() },
+                distinct: false,
             })
             .collect()
     }
@@ -195,9 +191,7 @@ impl Calls {
             .enumerate()
             .map(|(ordinal, (bound, state))| CallSpec {
                 bound,
-                phase: AggregatePhase::Final {
-                    sequence: AggregateSequenceId::new(u32::try_from(ordinal + 1).unwrap()),
-                },
+                phase: AggregatePhase::Final,
                 id: AggregateCallId::new(u32::try_from(ordinal + 11).unwrap()),
                 arguments: vec![*state],
                 distinct: false,

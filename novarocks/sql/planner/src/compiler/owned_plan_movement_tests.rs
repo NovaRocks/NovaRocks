@@ -149,10 +149,10 @@ fn completed_query_parts_move_original_plan_and_logical_journal_together() {
                     crate::constant::test_constant_policy()
                 );
                 match call.binding.phase {
-                    AggregatePhase::Single | AggregatePhase::Partial { .. } => {
+                    AggregatePhase::Single | AggregatePhase::Partial => {
                         assert_eq!(entry.runtime(), AggregateRuntimeDemand::Update);
                     }
-                    AggregatePhase::Final { .. } | AggregatePhase::Intermediate { .. } => {
+                    AggregatePhase::Final | AggregatePhase::Intermediate => {
                         assert_eq!(call.arguments.len(), 1);
                         assert_eq!(
                             entry.runtime(),

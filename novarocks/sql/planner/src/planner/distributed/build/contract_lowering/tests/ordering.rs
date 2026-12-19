@@ -426,7 +426,7 @@ fn lowers_unsplit_final_topn_as_a_single_exact_phase() {
 }
 
 #[test]
-fn split_topn_uses_one_shared_sequence_across_a_gather_edge() {
+fn split_topn_uses_partial_and_final_stages_across_a_gather_edge() {
     let input = column(1, "number", DataType::Int64, false);
     // The planner splits a TopN into two nodes of its own, the way
     // `SplitTopN` does: a partial that prunes and a final above it.
@@ -469,7 +469,7 @@ fn split_topn_uses_one_shared_sequence_across_a_gather_edge() {
     let NodeKind::TopN {
         limit: 10,
         offset: 0,
-        phase: ContractTopNPhase::Partial { sequence: partial },
+        phase: ContractTopNPhase::Partial,
         ..
     } = source.nodes().get(&source.root()).unwrap().kind
     else {
@@ -478,15 +478,12 @@ fn split_topn_uses_one_shared_sequence_across_a_gather_edge() {
     let NodeKind::TopN {
         limit: 10,
         offset: 0,
-        phase: ContractTopNPhase::Final {
-            sequence: final_sequence,
-        },
+        phase: ContractTopNPhase::Final,
         ..
     } = destination.nodes().get(&destination.root()).unwrap().kind
     else {
         panic!("expected final TopN at destination fragment root");
     };
-    assert_eq!(partial, final_sequence);
 }
 
 #[test]

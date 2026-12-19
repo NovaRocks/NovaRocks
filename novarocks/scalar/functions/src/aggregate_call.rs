@@ -39,8 +39,7 @@ use std::sync::Arc;
 mod encoding;
 pub use encoding::AggregateArgumentEncoding;
 
-/// Per-call phase; a node may mix update and merge calls. Sequence identity and
-/// complete/partial responsibility remain in the checked program lineage.
+/// Each call selects its own update or merge lifecycle. A node can mix both.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AggregateKernelPhase {
     Single,

@@ -58,9 +58,9 @@ fn call(
             if let NodeKind::Aggregate { calls, .. } = &node.kind {
                 for (ordinal, source) in calls.iter().enumerate() {
                     let matches = if update {
-                        matches!(source.binding.phase, AggregatePhase::Partial { .. })
+                        matches!(source.binding.phase, AggregatePhase::Partial)
                     } else {
-                        matches!(source.binding.phase, AggregatePhase::Final { .. })
+                        matches!(source.binding.phase, AggregatePhase::Final)
                     };
                     if matches {
                         return (
@@ -385,7 +385,7 @@ fn journal_update_final_phase_refusal_keeps_ordinary_footer_and_every_control_pr
     assert!(matches!(
         run(&entry, &baseline),
         Err(PhysicalAggregateRequestError::MissingLogicalSource(
-            AggregatePhase::Final { .. }
+            AggregatePhase::Final
         ))
     ));
     assert_eq!(

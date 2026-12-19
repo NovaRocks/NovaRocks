@@ -259,9 +259,9 @@ pub(crate) fn bind(
 pub(crate) fn kernel_phase(phase: AggregatePhase) -> AggregateKernelPhase {
     match phase {
         AggregatePhase::Single => AggregateKernelPhase::Single,
-        AggregatePhase::Partial { .. } => AggregateKernelPhase::Partial,
-        AggregatePhase::Intermediate { .. } => AggregateKernelPhase::Intermediate,
-        AggregatePhase::Final { .. } => AggregateKernelPhase::Final,
+        AggregatePhase::Partial => AggregateKernelPhase::Partial,
+        AggregatePhase::Intermediate => AggregateKernelPhase::Intermediate,
+        AggregatePhase::Final => AggregateKernelPhase::Final,
     }
 }
 

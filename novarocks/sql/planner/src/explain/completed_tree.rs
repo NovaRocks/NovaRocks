@@ -1369,7 +1369,7 @@ impl TreeContext<'_> {
                 });
                 out.push(format_args!(
                     "{prefix}HASH AGGREGATE ({}{groups}){stats}",
-                    aggregate_mode(calls, *grouping)
+                    super::completed::aggregate_phase_label(calls, *grouping)
                 ))?;
                 if !calls.is_empty() {
                     let aggregates = joined(calls, ", ", |call, f| {
@@ -1486,7 +1486,7 @@ impl TreeContext<'_> {
                 ..
             } => {
                 let label = match phase {
-                    novarocks_physical_plan::TopNPhase::Partial { .. } => "LOCAL TOP-N",
+                    novarocks_physical_plan::TopNPhase::Partial => "LOCAL TOP-N",
                     _ => "TOP-N",
                 };
                 // Both bounds, always: a top-N that skips nothing says so
@@ -1687,27 +1687,6 @@ impl TreeContext<'_> {
             }
         }
         Ok(())
-    }
-}
-
-/// The name the wire and the reader both know this aggregate phase by.
-fn aggregate_mode(
-    calls: &[novarocks_physical_plan::AggregateCall],
-    grouping: novarocks_physical_plan::AggregateGrouping,
-) -> &'static str {
-    use novarocks_physical_plan::AggregateGrouping;
-
-    let finalizes = calls
-        .iter()
-        .any(|call| call.binding.phase.produces_final_result());
-    let merges = calls
-        .iter()
-        .any(|call| call.binding.phase.sequence().is_some());
-    match (grouping, finalizes) {
-        (_, true) if merges => "GLOBAL",
-        (_, true) => "SINGLE",
-        (AggregateGrouping::Partial, false) => "LOCAL",
-        (AggregateGrouping::Complete, false) => "DISTINCT_GLOBAL",
     }
 }
 

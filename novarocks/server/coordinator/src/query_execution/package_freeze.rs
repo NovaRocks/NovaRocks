@@ -35,7 +35,7 @@ use novarocks_connector_types::ConnectorWriteRecipeDraft;
 use novarocks_physical_plan::FragmentPackageAdmission;
 use novarocks_physical_plan::{
     ConnectorReadOccurrenceId, FragmentId, FragmentPackage, FrozenFragmentPruning, PlanLimits,
-    WriteTargetOrdinal, extract_fragment_packages_input_derived,
+    WriteTargetOrdinal, map_fragment_packages_input_derived,
 };
 #[cfg(test)]
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
@@ -223,23 +223,25 @@ pub(crate) fn freeze_fragment_packages(
 
     control: &dyn PureCompileControl,
 ) -> Result<BTreeMap<FragmentId, Vec<u8>>, PackageFreezeError> {
-    let packages =
-        extract_checked_packages(candidate, encodings, writes, admission.plan_limits, control)?;
     let carrier = CompiledPackageCarrier::new(
         admission.plan_limits,
         Arc::new(FragmentDecodeResourceModel::try_new(control)?),
         PackageDecodeLimits::FROZEN.wire,
     );
-    let mut output = BTreeMap::new();
-    for (id, package) in packages {
-        output.insert(id, encode_checked_package(&package, &carrier, control)?);
-    }
-    Ok(output)
+    map_checked_packages(
+        candidate,
+        encodings,
+        writes,
+        admission.plan_limits,
+        control,
+        |package| encode_checked_package(&package, &carrier, control),
+    )
 }
 
 /// Every fragment's checked v2 package, before encoding. The extraction law
 /// routes each writer's recipe by its target ordinal and refuses a missing or
 /// unused one.
+#[cfg(test)]
 pub(crate) fn extract_checked_packages(
     candidate: &CompletedPhysicalPlanCandidate,
     encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
@@ -247,6 +249,35 @@ pub(crate) fn extract_checked_packages(
     plan_limits: PlanLimits,
     control: &dyn PureCompileControl,
 ) -> Result<BTreeMap<FragmentId, FragmentPackage>, PackageFreezeError> {
+    map_checked_packages(candidate, encodings, writes, plan_limits, control, Ok)
+}
+
+struct PackageProjectionError<E>(E);
+
+impl<E: From<PackageFreezeError>> From<novarocks_physical_plan::FragmentPackageExtractionError>
+    for PackageProjectionError<E>
+{
+    fn from(error: novarocks_physical_plan::FragmentPackageExtractionError) -> Self {
+        Self(
+            match error {
+                novarocks_physical_plan::FragmentPackageExtractionError::Control(cause) => {
+                    PackageFreezeError::Control(cause)
+                }
+                other => PackageFreezeError::Extraction(format!("{other:?}")),
+            }
+            .into(),
+        )
+    }
+}
+
+pub(crate) fn map_checked_packages<T, E: From<PackageFreezeError>>(
+    candidate: &CompletedPhysicalPlanCandidate,
+    encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
+    writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
+    plan_limits: PlanLimits,
+    control: &dyn PureCompileControl,
+    mut project: impl FnMut(FragmentPackage) -> Result<T, E>,
+) -> Result<BTreeMap<FragmentId, T>, E> {
     let plan = candidate.plan();
     let scans = author_frozen_reads(plan, encodings, control)?;
     let mut pruning = BTreeMap::new();
@@ -262,13 +293,16 @@ pub(crate) fn extract_checked_packages(
         })?;
         pruning.insert(id, table);
     }
-    extract_fragment_packages_input_derived(plan, &scans, writes, &pruning, plan_limits, control)
-        .map_err(|error| match error {
-            novarocks_physical_plan::FragmentPackageExtractionError::Control(cause) => {
-                PackageFreezeError::Control(cause)
-            }
-            other => PackageFreezeError::Extraction(format!("{other:?}")),
-        })
+    map_fragment_packages_input_derived(
+        plan,
+        &scans,
+        writes,
+        &pruning,
+        plan_limits,
+        control,
+        |package| project(package).map_err(PackageProjectionError),
+    )
+    .map_err(|error| error.0)
 }
 
 /// The exact wire bytes of one checked package.

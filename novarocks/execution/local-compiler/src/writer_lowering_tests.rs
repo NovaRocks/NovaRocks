@@ -1438,9 +1438,7 @@ fn statistics_fixture() -> StatisticsFixture {
     // Aggregate arguments describe materialized W, independently of the
     // non-NULL source literals above. The connector declares c2 optional.
     let inputs = [ty(DataType::Int64, false), ty(DataType::Utf8, true)];
-    let partial = AggregatePhase::Partial {
-        sequence: AggregateSequenceId::new(1),
-    };
+    let partial = AggregatePhase::Partial;
     let partial_aggregates = (0..2)
         .map(|channel| WriterAggregateCall {
             input: values[channel],
@@ -1579,9 +1577,7 @@ fn statistics_fixture() -> StatisticsFixture {
         .unwrap();
     let finish = builder.reserve_node_id().unwrap();
     let outputs = relation_fields(&mut builder, finish, true);
-    let final_phase = AggregatePhase::Final {
-        sequence: AggregateSequenceId::new(1),
-    };
+    let final_phase = AggregatePhase::Final;
     let final_aggregates = (0..2)
         .map(|channel| {
             let binding = theta_binding(&catalog, &inputs[channel], final_phase);
@@ -2223,11 +2219,7 @@ fn unsupported_writer_statistics_shapes_are_refused_by_name() {
     };
     assert_eq!(
         refuse(
-            &|spec| {
-                spec.final_aggregates[0].binding.phase = AggregatePhase::Partial {
-                    sequence: AggregateSequenceId::new(1),
-                }
-            },
+            &|spec| { spec.final_aggregates[0].binding.phase = AggregatePhase::Partial },
             &mut control
         ),
         "writer final aggregate outside its Final phase"

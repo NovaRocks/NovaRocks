@@ -39,12 +39,10 @@ numeric_id!(NodeId);
 pub use novarocks_constant_types::ConstantPoolId;
 pub use novarocks_expression_types::{ExprId, ValueId};
 numeric_id!(AggregateCallId);
-numeric_id!(AggregateSequenceId);
 numeric_id!(EdgeId);
 numeric_id!(RuntimeFilterId);
 numeric_id!(RuntimeFilterWitnessId);
 numeric_id!(RuntimeFilterEqualityWitnessId);
-numeric_id!(TopNSequenceId);
 numeric_id!(LimitSequenceId);
 numeric_id!(ConnectorReadOccurrenceId);
 

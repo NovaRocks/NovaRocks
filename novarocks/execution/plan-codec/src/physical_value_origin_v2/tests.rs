@@ -201,15 +201,13 @@ fn nonconnector_cases() -> Vec<(physical::ValueOrigin, wire::ValueOrigin)> {
         (
             physical::ValueOrigin::AggregateState {
                 call: physical::AggregateCallId::new(0),
-                phase: physical::AggregatePhase::Partial {
-                    sequence: physical::AggregateSequenceId::new(u32::MAX),
-                },
+                phase: physical::AggregatePhase::Partial,
             },
             wrap(wire::value_origin::Kind::AggregateState(
                 wire::AggregateStateOrigin {
                     call_id: Some(0),
                     phase: Some(wire::AggregatePhase {
-                        kind: Some(wire::aggregate_phase::Kind::PartialSequenceId(u32::MAX)),
+                        kind: Some(wire::aggregate_phase::Kind::Partial(Empty {})),
                     }),
                 },
             )),
@@ -336,22 +334,16 @@ fn value_origin_all_four_aggregate_phases_and_seven_writer_kinds_are_exact() {
             wire::aggregate_phase::Kind::Single(Empty {}),
         ),
         (
-            physical::AggregatePhase::Partial {
-                sequence: physical::AggregateSequenceId::new(0),
-            },
-            wire::aggregate_phase::Kind::PartialSequenceId(0),
+            physical::AggregatePhase::Partial,
+            wire::aggregate_phase::Kind::Partial(Empty {}),
         ),
         (
-            physical::AggregatePhase::Intermediate {
-                sequence: physical::AggregateSequenceId::new(u32::MAX),
-            },
-            wire::aggregate_phase::Kind::IntermediateSequenceId(u32::MAX),
+            physical::AggregatePhase::Intermediate,
+            wire::aggregate_phase::Kind::Intermediate(Empty {}),
         ),
         (
-            physical::AggregatePhase::Final {
-                sequence: physical::AggregateSequenceId::new(0),
-            },
-            wire::aggregate_phase::Kind::FinalSequenceId(0),
+            physical::AggregatePhase::Final,
+            wire::aggregate_phase::Kind::Final(Empty {}),
         ),
     ];
     for (phase, expected_phase) in phases {
@@ -367,18 +359,13 @@ fn value_origin_all_four_aggregate_phases_and_seven_writer_kinds_are_exact() {
                 }),
             },
         ));
-        assert_eq!(
-            encode_value_origin(&source, &encoded, SOURCE, limits())
-                .unwrap()
-                .0,
-            expected
-        );
-        assert_eq!(
-            decode_value_origin(&expected, &decoded, SOURCE, limits())
-                .unwrap()
-                .0,
-            source
-        );
+        let (wire, sent) = encode_value_origin(&source, &encoded, SOURCE, limits()).unwrap();
+        assert_eq!(wire, expected);
+        assert_eq!(sent.reference_count, 1);
+        let (restored, received) =
+            decode_value_origin(&expected, &decoded, SOURCE, limits()).unwrap();
+        assert_eq!(restored, source);
+        assert_eq!(received.reference_count, 1);
     }
     let kinds = [
         physical::WriterDerivedKind::RelationKind,

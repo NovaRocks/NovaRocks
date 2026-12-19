@@ -63,7 +63,7 @@ fn final_call(
         for node in fragment.nodes().values() {
             if let NodeKind::Aggregate { calls, .. } = &node.kind {
                 for (ordinal, call) in calls.iter().enumerate() {
-                    if matches!(call.binding.phase, AggregatePhase::Final { .. }) {
+                    if matches!(call.binding.phase, AggregatePhase::Final) {
                         return (
                             fragment,
                             node,

@@ -24,7 +24,7 @@ use crate::planner::payload::*;
 use novarocks_scalar_types::PureCompileControl;
 
 use super::aggregate::{
-    collect_non_agg_column_refs, dedup_group_by_exprs, expr_column_id, prepare_repeat_input,
+    collect_non_agg_column_refs, dedup_group_by_exprs, prepare_repeat_input,
     project_aggregate_inputs, project_raw_aggregate_group_keys, split_projection_for_aggregate,
 };
 use super::relation::plan_relation_scoped;
@@ -370,7 +370,7 @@ pub(super) fn plan_select_scoped_with_source(
 
     // SELECT DISTINCT → Aggregate on all output columns (deduplication)
     if select.distinct {
-        current = build_distinct(current, &select.projection, factory);
+        current = build_distinct(current, select.projection.len())?;
     }
 
     Ok(current)
@@ -441,23 +441,20 @@ fn transfer_projection_provenance(
 
 /// Build a deduplication Aggregate for SELECT DISTINCT.
 /// Uses all projection columns as GROUP BY keys with no aggregate functions.
-fn build_distinct(
-    input: LogicalPlanNode,
-    projection: &[ProjectItem],
-    factory: &mut ColumnRefFactory,
-) -> LogicalPlanNode {
-    let mut group_by = Vec::new();
-    let mut output_columns = Vec::new();
+fn build_distinct(input: LogicalPlanNode, width: usize) -> Result<LogicalPlanNode, String> {
+    // The project separates repeated aliases and may rewrite window or aggregate
+    // outputs. Each distinct key must address the resulting occurrence.
+    let projection = match (&input.kind, width) {
+        (_, 0) => &[][..],
+        (LogicalPlanKind::Project(project), _) if project.items.len() == width => {
+            &project.items[..]
+        }
+        _ => return Err("DISTINCT requires the complete projected output".into()),
+    };
+    let mut group_by = Vec::with_capacity(width);
+    let mut output_columns = Vec::with_capacity(width);
     for item in projection {
-        // Prefer the pre-assigned output_column_id (e.g. synthetic __match_N
-        // columns from IN/EXISTS subquery rewrites). Falling back to
-        // expr_column_id would mint a fresh id, disconnecting the column from
-        // any downstream reference that already holds the original id.
-        let cid = if item.output_column_id != ColumnId::UNSET {
-            item.output_column_id
-        } else {
-            expr_column_id(&item.expr, &item.output_name, factory)
-        };
+        let cid = item.output_column_id;
         group_by.push(TypedExpr {
             kind: ExprKind::ColumnRef {
                 column_id: cid,
@@ -474,7 +471,7 @@ fn build_distinct(
             is_internal: false,
         });
     }
-    LogicalPlanNode::new(
+    Ok(LogicalPlanNode::new(
         LogicalPlanKind::Aggregate(LogicalAggregateNode {
             group_by,
             aggregates: vec![],
@@ -483,5 +480,5 @@ fn build_distinct(
         }),
         vec![input],
         None,
-    )
+    ))
 }

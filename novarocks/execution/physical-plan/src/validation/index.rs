@@ -17,14 +17,10 @@
 
 use super::*;
 
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::{
-    AggregatePhase, EdgeId, Fragment, FragmentId, NodeId, NodeKind, PhysicalNode, RootOrdinal,
-    ValueId,
-};
+use crate::{EdgeId, Fragment, FragmentId, NodeId, NodeKind, PhysicalNode, ValueId};
 
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ControlOwnedResourceFacts, ControlResourceCounter,
@@ -410,58 +406,11 @@ impl ValueMappingIndex {
             .get(&destination)
             .is_some_and(|sources| sources.contains_key(&Some(source)))
     }
-
-    pub(crate) fn resolve(
-        &self,
-        destination: ValueId,
-        allow_identical_duplicates: bool,
-    ) -> Option<ValueId> {
-        let sources = self.by_destination.get(&destination)?;
-        if sources.len() != 1 {
-            return None;
-        }
-        let (source, occurrences) = sources.first_key_value()?;
-        if !allow_identical_duplicates && *occurrences != 1 {
-            return None;
-        }
-        *source
-    }
-}
-
-pub(crate) struct SemanticTraceWorkBudget {
-    pub(crate) remaining: usize,
-}
-
-impl SemanticTraceWorkBudget {
-    pub(crate) const fn new(limits: &PlanLimits) -> Self {
-        Self {
-            remaining: limits.plan_semantic_trace_work,
-        }
-    }
-
-    pub(crate) fn charge(&mut self, work: usize) -> bool {
-        let Some(remaining) = self.remaining.checked_sub(work) else {
-            return false;
-        };
-        self.remaining = remaining;
-        true
-    }
 }
 
 #[derive(Default)]
-pub(crate) struct SemanticTraceIndexes {
-    pub(crate) ports: BTreeMap<(FragmentId, NodeId), ValuePortIndex>,
-    pub(crate) edges: BTreeMap<EdgeId, ValueMappingIndex>,
-    pub(crate) projects: BTreeMap<(FragmentId, NodeId), ValueMappingIndex>,
-    pub(crate) unions: BTreeMap<(FragmentId, NodeId, usize), ValueMappingIndex>,
-    pub(crate) aggregate_sequences:
-        BTreeMap<(FragmentId, NodeId), BTreeMap<crate::AggregateSequenceId, Option<usize>>>,
-}
-
-#[derive(Default)]
-pub(crate) struct RuntimeFilterLineageIndexes {
+pub(crate) struct RuntimeFilterIndexes {
     pub(crate) parents: BTreeMap<FragmentId, BTreeMap<NodeId, Option<NodeId>>>,
-    pub(crate) ports: BTreeMap<(FragmentId, NodeId), ValuePortIndex>,
     pub(crate) apply_ports:
         BTreeMap<(FragmentId, NodeId, RuntimeFilterApplyPortKey), Option<ValuePortIndex>>,
     pub(crate) scan_connector_ports: BTreeMap<(FragmentId, NodeId), ValuePortIndex>,
@@ -492,7 +441,7 @@ impl From<crate::RuntimeFilterApplyPoint> for RuntimeFilterApplyPortKey {
     }
 }
 
-impl RuntimeFilterLineageIndexes {
+impl RuntimeFilterIndexes {
     pub(crate) fn apply_port_contains_all(
         &mut self,
         fragment: &Fragment,
@@ -568,178 +517,6 @@ impl RuntimeFilterLineageIndexes {
                 let non_build = inbound_edges.difference(&build).copied().collect();
                 RuntimeFilterFrontierIndex { build, non_build }
             })
-    }
-
-    pub(crate) fn port_contains(
-        &mut self,
-        fragment: &Fragment,
-        node: &PhysicalNode,
-        value: ValueId,
-    ) -> bool {
-        self.ports
-            .entry((fragment.id(), node.id))
-            .or_insert_with(|| ValuePortIndex::new(&node.output.columns))
-            .contains(&value)
-    }
-}
-
-impl SemanticTraceIndexes {
-    pub(crate) fn aggregate_sequence_call<'a>(
-        &mut self,
-        fragment: FragmentId,
-        node: NodeId,
-        calls: &'a [crate::AggregateCall],
-        sequence: crate::AggregateSequenceId,
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> Option<&'a crate::AggregateCall> {
-        let key = (fragment, node);
-        if let Entry::Vacant(entry) = self.aggregate_sequences.entry(key) {
-            if !budget.charge(calls.len()) {
-                return None;
-            }
-            let mut by_sequence = BTreeMap::new();
-            for (ordinal, call) in calls.iter().enumerate() {
-                let Some(call_sequence) = call.binding.phase.sequence() else {
-                    continue;
-                };
-                if matches!(call.binding.phase, AggregatePhase::Final { .. }) {
-                    continue;
-                }
-                match by_sequence.entry(call_sequence) {
-                    Entry::Vacant(entry) => {
-                        entry.insert(Some(ordinal));
-                    }
-                    Entry::Occupied(mut entry) => {
-                        entry.insert(None);
-                    }
-                }
-            }
-            entry.insert(by_sequence);
-        }
-        let ordinal = self
-            .aggregate_sequences
-            .get(&key)?
-            .get(&sequence)?
-            .as_ref()?;
-        calls.get(*ordinal)
-    }
-
-    pub(crate) fn ensure_port(
-        &mut self,
-        key: (FragmentId, NodeId),
-        values: &[ValueId],
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> bool {
-        if let Entry::Vacant(entry) = self.ports.entry(key) {
-            if !budget.charge(values.len()) {
-                return false;
-            }
-            entry.insert(ValuePortIndex::new(values));
-        }
-        true
-    }
-
-    pub(crate) fn map_edge_values(
-        &mut self,
-        edge: EdgeId,
-        mapping: &[(ValueId, ValueId)],
-        values: &[ValueId],
-        allow_identical_duplicates: bool,
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> Option<Vec<ValueId>> {
-        if let Entry::Vacant(entry) = self.edges.entry(edge) {
-            if !budget.charge(mapping.len()) {
-                return None;
-            }
-            entry.insert(ValueMappingIndex::from_pairs(mapping));
-        }
-        if !budget.charge(values.len()) {
-            return None;
-        }
-        let index = self.edges.get(&edge)?;
-        values
-            .iter()
-            .map(|value| index.resolve(*value, allow_identical_duplicates))
-            .collect()
-    }
-
-    pub(crate) fn map_union_values(
-        &mut self,
-        fragment: FragmentId,
-        node: NodeId,
-        input_ordinal: usize,
-        outputs: &[ValueId],
-        input: &[ValueId],
-        values: &[ValueId],
-        allow_identical_duplicates: bool,
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> Option<Vec<ValueId>> {
-        if outputs.len() != input.len() {
-            return None;
-        }
-        let key = (fragment, node, input_ordinal);
-        if let Entry::Vacant(entry) = self.unions.entry(key) {
-            if !budget.charge(outputs.len()) {
-                return None;
-            }
-            let mut index = ValueMappingIndex::default();
-            for (destination, source) in outputs.iter().copied().zip(input.iter().copied()) {
-                index.insert(Some(source), destination);
-            }
-            entry.insert(index);
-        }
-        if !budget.charge(values.len()) {
-            return None;
-        }
-        let index = self.unions.get(&key)?;
-        values
-            .iter()
-            .map(|value| index.resolve(*value, allow_identical_duplicates))
-            .collect()
-    }
-
-    pub(crate) fn map_project_values(
-        &mut self,
-        fragment: &Fragment,
-        node: &PhysicalNode,
-        child: &PhysicalNode,
-        expressions: &[(RootOrdinal, ValueId)],
-        values: &[ValueId],
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> Option<Vec<ValueId>> {
-        let child_key = (fragment.id(), child.id);
-        if !self.ensure_port(child_key, &child.output.columns, budget) {
-            return None;
-        }
-        let project_key = (fragment.id(), node.id);
-        if let Entry::Vacant(entry) = self.projects.entry(project_key) {
-            if !budget.charge(expressions.len()) {
-                return None;
-            }
-            let mut index = ValueMappingIndex::default();
-            for (expression, output) in expressions {
-                index.insert(
-                    crate::expression_value(fragment, node.id, *expression),
-                    *output,
-                );
-            }
-            entry.insert(index);
-        }
-        if !budget.charge(values.len()) {
-            return None;
-        }
-        let child_values = self.ports.get(&child_key)?;
-        let expression_sources = self.projects.get(&project_key)?;
-        values
-            .iter()
-            .map(|expected| {
-                if child_values.contains(expected) {
-                    Some(*expected)
-                } else {
-                    expression_sources.resolve(*expected, false)
-                }
-            })
-            .collect()
     }
 }
 

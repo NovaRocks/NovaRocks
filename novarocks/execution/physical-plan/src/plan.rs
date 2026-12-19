@@ -752,8 +752,8 @@ pub enum AggregateGrouping {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TopNPhase {
     Single,
-    Partial { sequence: crate::TopNSequenceId },
-    Final { sequence: crate::TopNSequenceId },
+    Partial,
+    Final,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1884,74 +1884,12 @@ pub enum RuntimeFilterConsumerTarget {
     },
     ScanField {
         equality: crate::RuntimeFilterEqualityWitnessId,
-        lineage: Box<[RuntimeFilterLineageStep]>,
     },
     AggregateTopNScanField {
         producer: crate::RuntimeFilterWitnessId,
-        lineage: Box<[RuntimeFilterLineageStep]>,
     },
     ContentDemandScanField {
         producer: crate::RuntimeFilterWitnessId,
-        lineage: Box<[RuntimeFilterLineageStep]>,
-    },
-}
-
-/// One checked reverse-lineage transition from a join probe key toward an
-/// earlier scan field. Each variant names only information that the validator
-/// can recompute from the immutable plan.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterLineageStep {
-    FilterPassThrough {
-        fragment: FragmentId,
-        node: NodeId,
-        input_ordinal: u32,
-    },
-    SortPassThrough {
-        fragment: FragmentId,
-        node: NodeId,
-        input_ordinal: u32,
-    },
-    ProjectIdentity {
-        fragment: FragmentId,
-        node: NodeId,
-        output_ordinal: u32,
-    },
-    /// Traverse one exact equality key of an inner hash join. `source_side`
-    /// identifies the key currently named by the join output and
-    /// `target_side` identifies the input/key followed by the reverse trace.
-    JoinEquality {
-        fragment: FragmentId,
-        node: NodeId,
-        key_ordinal: u32,
-        source_side: JoinSide,
-        target_side: JoinSide,
-    },
-    /// Follow one input of a join that republishes the value unchanged.
-    ///
-    /// Removing rows from that input can only remove rows from the join's
-    /// output, never add any, and every output row it removes carries the
-    /// value the filter rejected. The exception is an anti join's
-    /// non-preserved side: removing rows there makes more of the other side
-    /// qualify, so the output grows.
-    JoinOutputPassThrough {
-        fragment: FragmentId,
-        node: NodeId,
-        input_ordinal: u32,
-    },
-    AggregateGroupKey {
-        fragment: FragmentId,
-        node: NodeId,
-        group_key_ordinal: u32,
-    },
-    UnionAllBranch {
-        fragment: FragmentId,
-        node: NodeId,
-        input_ordinal: u32,
-        output_ordinal: u32,
-    },
-    ExchangeMapping {
-        edge: EdgeId,
-        mapping_ordinal: u32,
     },
 }
 

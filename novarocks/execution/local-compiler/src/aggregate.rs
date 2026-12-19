@@ -49,14 +49,13 @@ use novarocks_scalar_types::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-/// The local kernel phase of one physical call phase. Sequence identity stays
-/// a checked physical fact; the local owner needs only the lifecycle.
+/// Select the kernel lifecycle of this call. Merge arguments bind by input column.
 pub(crate) const fn kernel_phase(phase: AggregatePhase) -> AggregateKernelPhase {
     match phase {
         AggregatePhase::Single => AggregateKernelPhase::Single,
-        AggregatePhase::Partial { .. } => AggregateKernelPhase::Partial,
-        AggregatePhase::Intermediate { .. } => AggregateKernelPhase::Intermediate,
-        AggregatePhase::Final { .. } => AggregateKernelPhase::Final,
+        AggregatePhase::Partial => AggregateKernelPhase::Partial,
+        AggregatePhase::Intermediate => AggregateKernelPhase::Intermediate,
+        AggregatePhase::Final => AggregateKernelPhase::Final,
     }
 }
 
@@ -565,7 +564,7 @@ fn prepare_call<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
         },
     };
     if matches!(family, AggregateCallFamily::TopNState)
-        && (!matches!(call.binding.phase, AggregatePhase::Intermediate { .. })
+        && (!matches!(call.binding.phase, AggregatePhase::Intermediate)
             || call.arguments.len() != 1
             || call.distinct
             || !call.order_by.is_empty())

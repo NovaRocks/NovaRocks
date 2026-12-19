@@ -24,7 +24,6 @@ use crate::{
     physical_type_v2::{TypeProjectionLimits, encode_type_table_sources},
 };
 use arrow::datatypes::{DataType, Field};
-use novarocks_physical_plan::AggregateSequenceId;
 use novarocks_scalar_types::{
     AggregateStateFormatId, CompileControlError, FunctionArgumentEvaluation, FunctionArgumentType,
     FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError, FunctionOverloadId,
@@ -146,15 +145,9 @@ fn aggregate_emission_preserves_all_phases_sparse_ids_and_original_source_loans(
     .unwrap();
     let phases = [
         AggregatePhase::Single,
-        AggregatePhase::Partial {
-            sequence: AggregateSequenceId::new(0),
-        },
-        AggregatePhase::Intermediate {
-            sequence: AggregateSequenceId::new(u32::MAX),
-        },
-        AggregatePhase::Final {
-            sequence: AggregateSequenceId::new(0),
-        },
+        AggregatePhase::Partial,
+        AggregatePhase::Intermediate,
+        AggregatePhase::Final,
     ];
     let mut sources = phases.map(|phase| aggregate(&function, &values[1].1, phase));
     for source in sources.iter_mut().skip(1).step_by(2) {
@@ -182,9 +175,9 @@ fn aggregate_emission_preserves_all_phases_sparse_ids_and_original_source_loans(
     .unwrap();
     let kinds = [
         wire::aggregate_phase::Kind::Single(physical_control_v2::Empty {}),
-        wire::aggregate_phase::Kind::PartialSequenceId(0),
-        wire::aggregate_phase::Kind::IntermediateSequenceId(u32::MAX),
-        wire::aggregate_phase::Kind::FinalSequenceId(0),
+        wire::aggregate_phase::Kind::Partial(physical_control_v2::Empty {}),
+        wire::aggregate_phase::Kind::Intermediate(physical_control_v2::Empty {}),
+        wire::aggregate_phase::Kind::Final(physical_control_v2::Empty {}),
     ];
     for (ordinal, ((definition, input), kind)) in
         encoded.as_wire().iter().zip(&inputs).zip(kinds).enumerate()
@@ -233,13 +226,7 @@ fn aggregate_signature_checks_complete_phase_format_function_and_nested_type() {
         false,
     );
     let function = function(&ty);
-    let left = aggregate(
-        &function,
-        &ty,
-        AggregatePhase::Partial {
-            sequence: AggregateSequenceId::new(0),
-        },
-    );
+    let left = aggregate(&function, &ty, AggregatePhase::Partial);
     // Compare the actual emitted definition namespaces. The old standalone
     // aggregate comparer belonged to the retired scalar Window bank; current
     // bindings are associated by their actual source, and their full data must
@@ -292,9 +279,7 @@ fn aggregate_signature_checks_complete_phase_format_function_and_nested_type() {
     // Legacy occurrence projections are deliberately outside the definition signature.
     right.function.legacy_metadata.as_mut().unwrap().volatility = FunctionVolatility::Volatile;
     assert!(compare(&right));
-    right.phase = AggregatePhase::Final {
-        sequence: AggregateSequenceId::new(0),
-    };
+    right.phase = AggregatePhase::Final;
     assert!(!compare(&right));
     right = left.clone();
     right.merge_state.as_mut().unwrap().state_argument_contract =

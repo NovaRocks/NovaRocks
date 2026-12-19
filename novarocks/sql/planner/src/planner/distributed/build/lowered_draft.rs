@@ -121,7 +121,6 @@ impl SqlAuthoredPhysicalPlan {
     pub(super) fn relational_sources(&self) -> SqlRelationalSourceFacts<'_> {
         SqlRelationalSourceFacts {
             fragments: self.plan.fragments(),
-            edges: self.plan.edges(),
             constants: self.plan.constants(),
             parameters: self.plan.parameters(),
             call_sources: &self.call_sources,
@@ -311,7 +310,6 @@ impl SqlAuthoredPhysicalPlan {
 #[derive(Clone, Copy)]
 pub(super) struct SqlRelationalSourceFacts<'a> {
     fragments: &'a BTreeMap<FragmentId, Fragment>,
-    edges: &'a BTreeMap<novarocks_physical_plan::EdgeId, novarocks_physical_plan::Edge>,
     constants: &'a novarocks_physical_plan::ConstantPools,
     parameters: &'a novarocks_scalar_types::SemanticParameters,
     call_sources: &'a SqlLogicalSourceJournal,
@@ -323,7 +321,6 @@ impl<'a> SqlRelationalSourceFacts<'a> {
     ) -> Self {
         Self {
             fragments: loan.fragments(),
-            edges: loan.edges(),
             constants: loan.constants(),
             parameters: loan.parameters(),
             call_sources: loan.journal(),
@@ -493,7 +490,7 @@ impl<'a> SqlRelationalSourceFacts<'a> {
             ));
         }
         let expected_state = match entry.phase {
-            AggregatePhase::Single | AggregatePhase::Partial { .. } => match source.filter_root {
+            AggregatePhase::Single | AggregatePhase::Partial => match source.filter_root {
                 Some(root) => {
                     let input = novarocks_physical_plan::expression_value(fragment, node.id, root)
                         .ok_or(SqlSourceJournalError::InvalidSource(
@@ -503,7 +500,7 @@ impl<'a> SqlRelationalSourceFacts<'a> {
                 }
                 None => AggregateRuntimeDemand::Update,
             },
-            AggregatePhase::Intermediate { .. } | AggregatePhase::Final { .. } => {
+            AggregatePhase::Intermediate | AggregatePhase::Final => {
                 if source.arguments.len() != 1
                     || !source.order_by.is_empty()
                     || source.distinct
@@ -588,10 +585,10 @@ impl<'a> SqlRelationalSourceFacts<'a> {
             ));
         }
         let runtime = match (site, entry.phase) {
-            (PhysicalCallSite::WriterPartial { .. }, AggregatePhase::Partial { .. }) => {
+            (PhysicalCallSite::WriterPartial { .. }, AggregatePhase::Partial) => {
                 Ok(AggregateRuntimeDemand::Update)
             }
-            (PhysicalCallSite::WriterFinal { .. }, AggregatePhase::Final { .. }) => {
+            (PhysicalCallSite::WriterFinal { .. }, AggregatePhase::Final) => {
                 Ok(AggregateRuntimeDemand::WriterState(source.input))
             }
             _ => Err(SqlSourceJournalError::InvalidSource(

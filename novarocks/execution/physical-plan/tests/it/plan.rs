@@ -475,6 +475,28 @@ fn complete_plan_preserves_repeated_result_occurrences_and_exact_cuts() {
     assert_eq!(cuts.inbound.len(), 1);
     let all_cuts = derive_fragment_cuts(&plan).unwrap();
     assert_eq!(all_cuts.get(&FragmentId::new(2)), Some(&cuts));
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
+        &novarocks_physical_plan::testkit::package::Control,
+        novarocks_scalar_types::CompilePhase::Validate,
+    )
+    .unwrap();
+    let index = FragmentCutDerivation::try_new_observed(&plan, &mut work)
+        .unwrap()
+        .unwrap();
+    let [incoming] = index.inbound(FragmentId::new(2)) else {
+        panic!("expected one incoming edge")
+    };
+    let [outgoing] = index.outbound(FragmentId::new(1)) else {
+        panic!("expected one outgoing edge")
+    };
+    assert!(std::ptr::eq(*incoming, &plan.edges()[&edge]));
+    assert!(std::ptr::eq(*incoming, *outgoing));
+    for id in [FragmentId::new(2), FragmentId::new(1)] {
+        let local = index.export(id, &mut work).unwrap().unwrap();
+        assert_eq!(local, all_cuts[&id]);
+        validate_fragment(&plan.fragments()[&id], &local).unwrap();
+    }
+    work.finish().unwrap();
     validate_fragment(plan.fragments().get(&FragmentId::new(2)).unwrap(), &cuts).unwrap();
 }
 

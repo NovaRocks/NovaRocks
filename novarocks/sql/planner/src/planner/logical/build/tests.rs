@@ -2016,6 +2016,48 @@ fn intersect_except_output_columns_carry_fresh_set_op_ids() {
     }
 }
 
+#[test]
+fn distinct_keys_follow_separate_outputs_of_one_source_column() {
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
+        "SELECT DISTINCT o_orderkey AS x, o_orderkey AS y FROM orders",
+    )
+    .expect("repeated source column");
+    let LogicalPlanKind::Aggregate(aggregate) = &plan.kind else {
+        panic!("expected DISTINCT aggregate");
+    };
+    let LogicalPlanKind::Project(project) = &plan.unary_input().kind else {
+        panic!("expected projected aliases");
+    };
+    assert_eq!(project.items.len(), 2);
+    assert_eq!(
+        column_ref_id(&project.items[0].expr),
+        column_ref_id(&project.items[1].expr)
+    );
+    let ids = project
+        .items
+        .iter()
+        .map(|item| item.output_column_id)
+        .collect::<Vec<_>>();
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(
+        aggregate
+            .group_by
+            .iter()
+            .map(column_ref_id)
+            .collect::<Vec<_>>(),
+        ids
+    );
+    assert_eq!(
+        aggregate
+            .output_columns
+            .iter()
+            .map(|column| column.column_id)
+            .collect::<Vec<_>>(),
+        ids
+    );
+}
+
 // -----------------------------------------------------------------------
 // Bug B regression: build_distinct must preserve item.output_column_id
 // -----------------------------------------------------------------------

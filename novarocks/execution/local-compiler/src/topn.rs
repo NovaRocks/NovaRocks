@@ -20,12 +20,12 @@
 //! Every phase of a `Rows` reduction lowers to the same local operation: the
 //! rows `[offset, offset + limit)` of this instance's input under the frozen
 //! ordering. The phase is a cross-instance fact the checked physical contract
-//! already discharges, so no phase or sequence identity reaches the program:
+//! already discharges, so the program needs only the local window.
 //!
 //! - `Single` and `Final` read one Singleton, single-copy input, so their
 //!   instance input is the whole relation and the window is the answer.
 //! - `Partial` keeps its input distribution and carries offset 0 with the
-//!   limit `final.limit + final.offset` its sequence trace proves. Each
+//!   checked prefix chosen by the planner. Each
 //!   instance keeps its own top `limit` rows. A row with fewer than `limit`
 //!   rows strictly ahead of it in the relation has fewer in its own instance,
 //!   so that prefix keeps it or an equal-keyed row in its place. The union of
@@ -77,7 +77,7 @@ fn lower_core(
     };
     // A partial prefix is cut before global completion, so an offset there
     // would drop rows the final window may need.
-    let partial_offset = matches!(phase, TopNPhase::Partial { .. }) && *offset != 0;
+    let partial_offset = matches!(phase, TopNPhase::Partial) && *offset != 0;
     let shape = node.inputs.len() == 1
         && !order_by.is_empty()
         && node.output.columns.len() == layout.slots().len();
@@ -128,7 +128,7 @@ pub(crate) fn admit_grouped_topn_shape(node: &PhysicalNode) -> Result<(), Fragme
         ));
     };
     if *offset != 0
-        || !matches!(phase, TopNPhase::Partial { .. })
+        || !matches!(phase, TopNPhase::Partial)
         || group_by.is_empty()
         || node.inputs.len() != 1
     {
@@ -248,7 +248,7 @@ pub(crate) fn lower_grouped_topn_with_creation<H>(
             work.step()?;
             if !matches!(
                 call.binding.phase,
-                novarocks_physical_plan::AggregatePhase::Intermediate { .. }
+                novarocks_physical_plan::AggregatePhase::Intermediate
             ) || call.arguments.len() != 1
                 || call.distinct
                 || !call.order_by.is_empty()

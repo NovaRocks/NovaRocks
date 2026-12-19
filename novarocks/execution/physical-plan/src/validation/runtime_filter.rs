@@ -20,21 +20,25 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use arrow_schema::DataType;
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 
 pub(crate) mod required_scope;
 
 use crate::{
-    EdgeId, Fragment, FragmentId, FragmentSink, NodeId, NodeKind, PhysicalPlan,
-    RuntimeFilterEndpoint, ValueId,
+    EdgeId, Fragment, FragmentId, NodeId, NodeKind, PhysicalPlan, RuntimeFilterEndpoint, ValueId,
 };
 
-pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut ValidationContext) {
-    let mut lineage_indexes = RuntimeFilterLineageIndexes::default();
-    let mut parent_proof_work = SemanticTraceWorkBudget::new(errors.limits());
+pub(crate) fn validate_runtime_filters(
+    plan: &PhysicalPlan,
+    errors: &mut ValidationContext,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    let mut indexes = RuntimeFilterIndexes::default();
     let mut scope_scans = BTreeSet::new();
     let attachments = runtime_filter_attachment_index(plan);
     let inbound_edges = runtime_filter_inbound_edge_index(plan);
     for filter in plan.runtime_filters().values() {
+        work.step()?;
         let path = format!("runtime_filters[{}]", filter.id.get());
         if !validate_runtime_filter_shape(filter, &path, errors) {
             continue;
@@ -43,13 +47,17 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
             plan,
             filter,
             &mut scope_scans,
-            &mut lineage_indexes,
-            &mut parent_proof_work,
+            &mut indexes,
+            work,
             &path,
             errors,
-        );
+        )?;
+        if let Some(demand) = content_apply::ContentDemand::from_filter(filter) {
+            demand.validate_plan(plan, &mut indexes, &path, errors, work)?;
+        }
         let witnesses = runtime_filter_witness_index(&filter.equality_witnesses);
         for witness in &filter.equality_witnesses {
+            work.step()?;
             match plan.fragments().get(&witness.fragment) {
                 Some(fragment) => validate_runtime_filter_equality_witness(
                     fragment,
@@ -65,6 +73,7 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
             }
         }
         for producer in &filter.producers {
+            work.step()?;
             validate_runtime_filter_attachment(
                 plan,
                 &attachments,
@@ -84,7 +93,7 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
             }
             validate_apply_point(
                 plan,
-                &mut lineage_indexes,
+                &mut indexes,
                 &producer.endpoint,
                 producer.apply_point,
                 &path,
@@ -99,8 +108,8 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
                     filter.reduction,
                     &path,
                     errors,
-                    &mut parent_proof_work,
-                );
+                    work,
+                )?;
                 validate_runtime_filter_join_coverage(fragment, filter, producer, &path, errors);
                 validate_runtime_filter_producer_progress(
                     fragment,
@@ -108,13 +117,14 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
                     inbound_edges
                         .get(&fragment.id())
                         .unwrap_or(&BTreeSet::new()),
-                    &mut lineage_indexes,
+                    &mut indexes,
                     &path,
                     errors,
                 );
             }
         }
         for consumer in &filter.consumers {
+            work.step()?;
             validate_runtime_filter_attachment(
                 plan,
                 &attachments,
@@ -137,7 +147,7 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
             }
             validate_apply_point(
                 plan,
-                &mut lineage_indexes,
+                &mut indexes,
                 &consumer.endpoint,
                 consumer.apply_point,
                 &path,
@@ -150,24 +160,16 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
                     &filter.producers,
                     &filter.domain,
                     consumer,
-                    &mut lineage_indexes,
+                    &mut indexes,
                     &path,
                     errors,
                 );
             }
-            validate_runtime_filter_consumer_lineage(
-                plan,
-                &witnesses,
-                &filter.producers,
-                consumer,
-                &path,
-                &mut lineage_indexes,
-                errors,
-            );
         }
     }
     for fragment in plan.fragments().values() {
         for id in fragment.runtime_filters() {
+            work.step()?;
             if !plan.runtime_filters().contains_key(id) {
                 errors.push(ValidationError::new(
                     format!("fragments[{}].runtime_filters", fragment.id().get()),
@@ -176,6 +178,7 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
             }
         }
     }
+    work.flush()
 }
 
 /// Check the actual frozen activations and CTE delivery modes using the same
@@ -309,24 +312,6 @@ pub(crate) fn validate_runtime_filter_shape(
         ));
         return false;
     }
-    let lineage_steps = filter.consumers.iter().fold(0_usize, |total, consumer| {
-        total.saturating_add(match &consumer.target {
-            crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. }
-            | crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => 0,
-            crate::RuntimeFilterConsumerTarget::ScanField { lineage, .. }
-            | crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { lineage, .. }
-            | crate::RuntimeFilterConsumerTarget::ContentDemandScanField { lineage, .. } => {
-                lineage.len()
-            }
-        })
-    });
-    if lineage_steps > errors.limits().runtime_filter_lineage_steps {
-        errors.push(ValidationError::resource_limit(
-            path,
-            "runtime filter lineage exceeds the contract maximum",
-        ));
-        return false;
-    }
     if !matches!(
         (filter.kind, &filter.domain),
         (
@@ -415,7 +400,7 @@ pub(crate) fn validate_runtime_filter_shape(
         .iter()
         .filter_map(|consumer| match &consumer.target {
             crate::RuntimeFilterConsumerTarget::JoinProbeKey { equality }
-            | crate::RuntimeFilterConsumerTarget::ScanField { equality, .. } => Some(*equality),
+            | crate::RuntimeFilterConsumerTarget::ScanField { equality } => Some(*equality),
             crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
             | crate::RuntimeFilterConsumerTarget::ContentDemandScanField { .. }
             | crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => None,
@@ -544,7 +529,8 @@ pub(crate) fn validate_runtime_filter_matrix(
         || !coverage_is_all_of_only(&filter.availability_coverage)
         || !matches!(
             filter.consumers[0].target,
-            crate::RuntimeFilterConsumerTarget::ContentDemandScanField { .. }
+            crate::RuntimeFilterConsumerTarget::ContentDemandScanField { producer }
+                if producer == filter.producers[0].witness
         )
         || filter.producers[0].completion != crate::RuntimeFilterCompletion::ProducerClosed)
     {
@@ -898,7 +884,7 @@ pub(crate) fn validate_runtime_filter_producer_progress(
     fragment: &Fragment,
     producer: &crate::RuntimeFilterProducer,
     inbound_edges: &BTreeSet<EdgeId>,
-    indexes: &mut RuntimeFilterLineageIndexes,
+    indexes: &mut RuntimeFilterIndexes,
     path: &str,
     errors: &mut ValidationContext,
 ) {
@@ -1073,7 +1059,7 @@ pub(crate) fn validate_runtime_filter_endpoint_in_fragment(
 
 pub(crate) fn validate_apply_point(
     plan: &PhysicalPlan,
-    indexes: &mut RuntimeFilterLineageIndexes,
+    indexes: &mut RuntimeFilterIndexes,
     endpoint: &RuntimeFilterEndpoint,
     apply_point: crate::RuntimeFilterApplyPoint,
     path: &str,
@@ -1086,7 +1072,7 @@ pub(crate) fn validate_apply_point(
 
 pub(crate) fn validate_apply_point_in_fragment(
     fragment: &Fragment,
-    indexes: &mut RuntimeFilterLineageIndexes,
+    indexes: &mut RuntimeFilterIndexes,
     endpoint: &RuntimeFilterEndpoint,
     apply_point: crate::RuntimeFilterApplyPoint,
     path: &str,
@@ -1215,8 +1201,8 @@ pub(crate) fn validate_runtime_filter_producer_target(
     reduction: crate::RuntimeFilterReduction,
     path: &str,
     errors: &mut ValidationContext,
-    parent_proof_work: &mut SemanticTraceWorkBudget,
-) {
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
     if matches!(
         producer.target,
         crate::RuntimeFilterProducerTarget::AggregateTopNKey { limit: 0, .. }
@@ -1225,7 +1211,7 @@ pub(crate) fn validate_runtime_filter_producer_target(
             path,
             "runtime filter Aggregate TopN producer has a zero limit",
         ));
-        return;
+        return Ok(());
     }
     let valid = match producer.target {
         crate::RuntimeFilterProducerTarget::JoinBuildPresence => {
@@ -1283,19 +1269,24 @@ pub(crate) fn validate_runtime_filter_producer_target(
         ) && limit > 0 =>
         {
             let Some(aggregate) = fragment.nodes().get(&producer.endpoint.node) else {
-                return;
+                return Ok(());
             };
-            let NodeKind::Aggregate { group_by, .. } = &aggregate.kind else {
-                return errors.push(ValidationError::new(
+            let NodeKind::Aggregate {
+                group_by, grouping, ..
+            } = &aggregate.kind
+            else {
+                errors.push(ValidationError::new(
                     path,
                     "runtime filter Aggregate TopN producer does not belong to an aggregate",
                 ));
+                return Ok(());
             };
             let Some(topn_node) = fragment.nodes().get(&topn) else {
-                return errors.push(ValidationError::new(
+                errors.push(ValidationError::new(
                     path,
                     "runtime filter Aggregate TopN producer references an absent TopN node",
                 ));
+                return Ok(());
             };
             let NodeKind::TopN {
                 order_by,
@@ -1305,10 +1296,11 @@ pub(crate) fn validate_runtime_filter_producer_target(
                 reduction: topn_reduction,
             } = &topn_node.kind
             else {
-                return errors.push(ValidationError::new(
+                errors.push(ValidationError::new(
                     path,
                     "runtime filter Aggregate TopN producer witness is not a TopN node",
                 ));
+                return Ok(());
             };
             let group_key = group_by.get(usize::try_from(group_key_ordinal).unwrap_or(usize::MAX));
             let order_key = order_by.get(usize::try_from(order_key_ordinal).unwrap_or(usize::MAX));
@@ -1317,16 +1309,20 @@ pub(crate) fn validate_runtime_filter_producer_target(
                 crate::RuntimeFilterDomain::Ordered { key, .. }
                     if key.direction == direction && key.null_ordering == null_ordering
             );
-            let parent_matches = match topn_reduction {
-                crate::TopNReduction::Rows => true,
-                crate::TopNReduction::GroupedStates { .. } => {
-                    aggregate::aggregate_topn_grouped_parent_matches(
-                        fragment,
-                        aggregate,
-                        topn_node,
-                        parent_proof_work,
-                    )
-                }
+            let parent_matches = match (grouping, topn_reduction, phase) {
+                (
+                    crate::AggregateGrouping::Complete,
+                    crate::TopNReduction::Rows,
+                    crate::TopNPhase::Single | crate::TopNPhase::Partial,
+                ) => true,
+                (
+                    crate::AggregateGrouping::Partial,
+                    crate::TopNReduction::GroupedStates { .. },
+                    crate::TopNPhase::Partial,
+                ) => aggregate::aggregate_topn_grouped_parent_matches_observed(
+                    fragment, aggregate, topn_node, work,
+                )?,
+                _ => false,
             };
             parent_matches
                 && producer.apply_point
@@ -1336,10 +1332,6 @@ pub(crate) fn validate_runtime_filter_producer_target(
                 && topn_node.inputs.as_ref() == [aggregate.id]
                 && order_by.len() == 1
                 && phase == *actual_phase
-                && matches!(
-                    phase,
-                    crate::TopNPhase::Single | crate::TopNPhase::Partial { .. }
-                )
                 && limit == *actual_limit
                 && offset == *actual_offset
                 && offset == 0
@@ -1377,6 +1369,7 @@ pub(crate) fn validate_runtime_filter_producer_target(
         };
         errors.push(ValidationError::new(path, detail));
     }
+    Ok(())
 }
 
 pub(crate) fn validate_runtime_filter_consumer_semantics(
@@ -1385,7 +1378,7 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
     producers: &[crate::RuntimeFilterProducer],
     domain: &crate::RuntimeFilterDomain,
     consumer: &crate::RuntimeFilterConsumer,
-    indexes: &mut RuntimeFilterLineageIndexes,
+    indexes: &mut RuntimeFilterIndexes,
     path: &str,
     errors: &mut ValidationContext,
 ) {
@@ -1453,7 +1446,7 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
                         .is_some_and(|value| consumer.endpoint.values.as_ref() == [value])
             })
         }
-        crate::RuntimeFilterConsumerTarget::ScanField { equality, .. } => {
+        crate::RuntimeFilterConsumerTarget::ScanField { equality } => {
             runtime_filter_equality_witness(witnesses, *equality).is_some()
                 && consumer.apply_point == crate::RuntimeFilterApplyPoint::ScanSource
                 && fragment
@@ -1468,7 +1461,7 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
                             )
                     })
         }
-        crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { producer, .. } => {
+        crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { producer } => {
             producers.iter().any(|candidate| {
                 candidate.witness == *producer
                     && matches!(
@@ -1488,17 +1481,12 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
                             )
                     })
         }
-        crate::RuntimeFilterConsumerTarget::ContentDemandScanField { producer, lineage } => {
+        crate::RuntimeFilterConsumerTarget::ContentDemandScanField { producer } => {
             producers.iter().any(|candidate| {
                 candidate.witness == *producer
                     && matches!(
-                        (candidate.target, lineage.as_ref()),
-                        (
-                            crate::RuntimeFilterProducerTarget::ContentDemand { content_ordinal },
-                            [crate::RuntimeFilterLineageStep::ExchangeMapping {
-                                mapping_ordinal, ..
-                            }],
-                        ) if content_ordinal == *mapping_ordinal
+                        candidate.target,
+                        crate::RuntimeFilterProducerTarget::ContentDemand { .. }
                     )
             }) && consumer.apply_point == crate::RuntimeFilterApplyPoint::ScanSource
                 && fragment
@@ -1535,685 +1523,30 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
     }
 }
 
-pub(crate) fn validate_runtime_filter_consumer_lineage(
-    plan: &PhysicalPlan,
-    witnesses: &RuntimeFilterWitnessIndex<'_>,
-    producers: &[crate::RuntimeFilterProducer],
-    consumer: &crate::RuntimeFilterConsumer,
-    path: &str,
-    indexes: &mut RuntimeFilterLineageIndexes,
-    errors: &mut ValidationContext,
-) {
-    let (origin, lineage) = match &consumer.target {
-        crate::RuntimeFilterConsumerTarget::ScanField { equality, lineage } => (
-            RuntimeFilterLineageOrigin::Join(*equality),
-            lineage.as_ref(),
-        ),
-        crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { producer, lineage } => (
-            RuntimeFilterLineageOrigin::AggregateTopN(*producer),
-            lineage.as_ref(),
-        ),
-        crate::RuntimeFilterConsumerTarget::ContentDemandScanField { producer, lineage } => (
-            RuntimeFilterLineageOrigin::ContentDemand(*producer),
-            lineage.as_ref(),
-        ),
-        crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. }
-        | crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => return,
-    };
-    if lineage.len() > errors.limits().runtime_filter_lineage_steps
-        || runtime_filter_scan_lineage_is_valid(
-            |id| plan.fragments().get(&id),
-            |id| plan.edges().get(&id),
-            witnesses,
-            producers,
-            consumer,
-            origin,
-            lineage,
-            indexes,
-        )
-        .is_none()
-    {
-        errors.push(ValidationError::new(
-            path,
-            "runtime filter scan consumer is not connected to its exact probe key by a safe lineage",
-        ));
-    }
-}
-
-/// Recheck every locally addressable lineage segment using the whole-plan
-/// rules. Cross-fragment connectivity is FE-owned; no executable peer graph
-/// is materialized to reconstruct it here.
-pub(crate) fn validate_local_runtime_filter_consumer_lineage(
-    fragment: &Fragment,
-    inbound: &BTreeMap<EdgeId, &crate::InboundFragmentCut>,
-    outbound: &BTreeMap<EdgeId, &crate::OutboundFragmentCut>,
-    witnesses: &RuntimeFilterWitnessIndex<'_>,
-    producers: &[crate::RuntimeFilterProducer],
-    consumer: &crate::RuntimeFilterConsumer,
-    path: &str,
-    indexes: &mut RuntimeFilterLineageIndexes,
-    errors: &mut ValidationContext,
-) {
-    let (origin, lineage, origin_fragment) = match &consumer.target {
-        crate::RuntimeFilterConsumerTarget::ScanField { equality, lineage } => {
-            let Some(witness) = runtime_filter_equality_witness(witnesses, *equality) else {
-                return;
-            };
-            (
-                RuntimeFilterLineageOrigin::Join(*equality),
-                lineage.as_ref(),
-                witness.fragment,
-            )
-        }
-        crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { producer, lineage } => {
-            let Some(producer) = producers.iter().find(|item| item.witness == *producer) else {
-                return;
-            };
-            (
-                RuntimeFilterLineageOrigin::AggregateTopN(producer.witness),
-                lineage.as_ref(),
-                producer.endpoint.fragment,
-            )
-        }
-        crate::RuntimeFilterConsumerTarget::ContentDemandScanField { producer, lineage } => {
-            let Some(producer) = producers.iter().find(|item| item.witness == *producer) else {
-                return;
-            };
-            (
-                RuntimeFilterLineageOrigin::ContentDemand(producer.witness),
-                lineage.as_ref(),
-                producer.endpoint.fragment,
-            )
-        }
-        crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. }
-        | crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => return,
-    };
-    if lineage.len() > errors.limits().runtime_filter_lineage_steps {
-        errors.push(ValidationError::resource_limit(
-            path,
-            "runtime-filter lineage exceeds its local work bound",
-        ));
-        return;
-    }
-    let valid = validate_runtime_filter_local_segments(
-        fragment,
-        inbound,
-        outbound,
-        witnesses,
-        producers,
-        consumer,
-        origin,
-        origin_fragment,
-        lineage,
-        indexes,
-    );
-    if valid.is_none() {
-        errors.push(ValidationError::new(path,
-            "runtime filter scan consumer is not connected to its exact probe key by a safe lineage"));
-    }
-}
-
-/// State changes between local and remote only at an exact exchange mapping.
-/// Remote executable facts stay FE-owned; every locally addressable segment
-/// uses the same node/occurrence/adjacency rules as the complete-plan walk.
-fn validate_runtime_filter_local_segments(
-    fragment: &Fragment,
-    inbound: &BTreeMap<EdgeId, &crate::InboundFragmentCut>,
-    outbound: &BTreeMap<EdgeId, &crate::OutboundFragmentCut>,
-    witnesses: &RuntimeFilterWitnessIndex<'_>,
-    producers: &[crate::RuntimeFilterProducer],
-    consumer: &crate::RuntimeFilterConsumer,
-    origin: RuntimeFilterLineageOrigin,
-    origin_fragment: FragmentId,
-    lineage: &[crate::RuntimeFilterLineageStep],
-    indexes: &mut RuntimeFilterLineageIndexes,
-) -> Option<()> {
-    let lookup = |id| (id == fragment.id()).then_some(fragment);
-    let mut local = if origin_fragment == fragment.id() {
-        Some(runtime_filter_lineage_start(
-            lookup, witnesses, producers, origin, indexes,
-        )?)
-    } else {
-        None
-    };
-    // A cut fixes the immediate peer identity even though its executable
-    // nodes remain FE-owned. An unobserved remote exchange loses that fact.
-    let mut known_remote = (origin_fragment != fragment.id()).then_some(origin_fragment);
-    let mut visited = BTreeSet::new();
-    if let Some(position) = local {
-        visited.insert(position);
-    }
-    for step in lineage {
-        match step {
-            crate::RuntimeFilterLineageStep::ExchangeMapping {
-                edge,
-                mapping_ordinal,
-            } => {
-                let ordinal = usize::try_from(*mapping_ordinal).ok()?;
-                if let Some(position) = local {
-                    let cut = inbound.get(edge)?;
-                    let mapping = cut.imports.get(ordinal)?;
-                    let node = fragment.nodes().get(&position.1)?;
-                    let NodeKind::ExchangeSource {
-                        edge: node_edge,
-                        imports,
-                    } = &node.kind
-                    else {
-                        return None;
-                    };
-                    if cut.kind != crate::EdgeKind::Stream
-                        || cut.destination_node != position.1
-                        || mapping.destination != position.2
-                        || *node_edge != *edge
-                        || imports.get(ordinal).copied()
-                            != Some((mapping.source.value, mapping.destination))
-                    {
-                        return None;
-                    }
-                    local = None;
-                    known_remote = Some(cut.source_fragment);
-                } else if let Some(cut) = outbound.get(edge) {
-                    let mapping = cut.destination_imports.get(ordinal)?;
-                    if cut.kind != crate::EdgeKind::Stream
-                        || cut.projection.get(ordinal) != Some(&mapping.source)
-                        || known_remote.is_some_and(|peer| peer != cut.destination_fragment)
-                    {
-                        return None;
-                    }
-                    let position = (fragment.id(), fragment.root(), mapping.source.value);
-                    if !visited.insert(position) {
-                        return None;
-                    }
-                    local = Some(position);
-                    known_remote = None;
-                } else if inbound.contains_key(edge) {
-                    return None;
-                } else {
-                    known_remote = None;
-                }
-            }
-            crate::RuntimeFilterLineageStep::FilterPassThrough { fragment: id, .. }
-            | crate::RuntimeFilterLineageStep::SortPassThrough { fragment: id, .. }
-            | crate::RuntimeFilterLineageStep::ProjectIdentity { fragment: id, .. }
-            | crate::RuntimeFilterLineageStep::JoinEquality { fragment: id, .. }
-            | crate::RuntimeFilterLineageStep::JoinOutputPassThrough { fragment: id, .. }
-            | crate::RuntimeFilterLineageStep::AggregateGroupKey { fragment: id, .. }
-            | crate::RuntimeFilterLineageStep::UnionAllBranch { fragment: id, .. } => {
-                if *id == fragment.id() {
-                    let position = local?;
-                    let next = advance_runtime_filter_lineage_step(
-                        lookup,
-                        |_| None,
-                        position,
-                        step,
-                        indexes,
-                    )?;
-                    if !visited.insert(next) {
-                        return None;
-                    }
-                    local = Some(next);
-                } else if local.is_some() || known_remote.is_some_and(|peer| peer != *id) {
-                    return None;
-                }
-            }
-        }
-    }
-    if consumer.endpoint.fragment == fragment.id() {
-        let position = local?;
-        if position
-            != (
-                fragment.id(),
-                consumer.endpoint.node,
-                *consumer.endpoint.values.first()?,
-            )
-            || consumer.endpoint.values.len() != 1
-            || consumer.apply_point != crate::RuntimeFilterApplyPoint::ScanSource
-        {
-            return None;
-        }
-        let node = fragment.nodes().get(&position.1)?;
-        indexes
-            .scan_connector_contains(fragment, node, position.2)
-            .then_some(())
-    } else {
-        (local.is_none() && known_remote.is_none_or(|peer| peer == consumer.endpoint.fragment))
-            .then_some(())
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum RuntimeFilterLineageOrigin {
-    Join(crate::RuntimeFilterEqualityWitnessId),
-    AggregateTopN(crate::RuntimeFilterWitnessId),
-    ContentDemand(crate::RuntimeFilterWitnessId),
-}
-
-pub(crate) fn runtime_filter_scan_lineage_is_valid<'a>(
-    get_fragment: impl Fn(FragmentId) -> Option<&'a Fragment>,
-    get_edge: impl Fn(EdgeId) -> Option<&'a crate::Edge>,
-    witnesses: &RuntimeFilterWitnessIndex<'_>,
-    producers: &[crate::RuntimeFilterProducer],
-    consumer: &crate::RuntimeFilterConsumer,
-    origin: RuntimeFilterLineageOrigin,
-    lineage: &[crate::RuntimeFilterLineageStep],
-    indexes: &mut RuntimeFilterLineageIndexes,
-) -> Option<()> {
-    let position =
-        runtime_filter_lineage_start(&get_fragment, witnesses, producers, origin, indexes)?;
-    runtime_filter_scan_lineage_from(get_fragment, get_edge, consumer, position, lineage, indexes)
-}
-
-fn runtime_filter_lineage_start<'a>(
-    get_fragment: impl Fn(FragmentId) -> Option<&'a Fragment>,
-    witnesses: &RuntimeFilterWitnessIndex<'_>,
-    producers: &[crate::RuntimeFilterProducer],
-    origin: RuntimeFilterLineageOrigin,
-    indexes: &mut RuntimeFilterLineageIndexes,
-) -> Option<(FragmentId, NodeId, ValueId)> {
-    let position = match origin {
-        RuntimeFilterLineageOrigin::Join(equality) => {
-            let witness = runtime_filter_equality_witness(witnesses, equality)?;
-            let fragment = get_fragment(witness.fragment)?;
-            let join = fragment.nodes().get(&witness.join)?;
-            let probe_side = witness.domain_side.opposite();
-            let probe_value = equality_key_value(fragment, witness, probe_side)?;
-            let probe_input = join
-                .inputs
-                .get(usize::try_from(probe_side.input_ordinal()).ok()?)
-                .copied()?;
-            if !node_has_exact_parent(&mut indexes.parents, fragment, probe_input, witness.join) {
-                return None;
-            }
-            (witness.fragment, probe_input, probe_value)
-        }
-        RuntimeFilterLineageOrigin::AggregateTopN(producer_witness) => {
-            let producer = producers
-                .iter()
-                .find(|producer| producer.witness == producer_witness)?;
-            let crate::RuntimeFilterProducerTarget::AggregateTopNKey { .. } = producer.target
-            else {
-                return None;
-            };
-            let fragment = get_fragment(producer.endpoint.fragment)?;
-            let aggregate = fragment.nodes().get(&producer.endpoint.node)?;
-            let input = *aggregate.inputs.first()?;
-            if aggregate.inputs.len() != 1
-                || !node_has_exact_parent(&mut indexes.parents, fragment, input, aggregate.id)
-            {
-                return None;
-            }
-            (fragment.id(), input, *producer.endpoint.values.first()?)
-        }
-        RuntimeFilterLineageOrigin::ContentDemand(producer_witness) => {
-            let producer = producers
-                .iter()
-                .find(|item| item.witness == producer_witness)?;
-            let crate::RuntimeFilterProducerTarget::ContentDemand { content_ordinal } =
-                producer.target
-            else {
-                return None;
-            };
-            let fragment = get_fragment(producer.endpoint.fragment)?;
-            let application = fragment.nodes().get(&producer.endpoint.node)?;
-            let NodeKind::ContentApply(spec) = &application.kind else {
-                return None;
-            };
-            let input = *application.inputs.get(1)?;
-            if !node_has_exact_parent(&mut indexes.parents, fragment, input, application.id) {
-                return None;
-            }
-            (
-                fragment.id(),
-                input,
-                *spec.target_content.get(content_ordinal as usize)?,
-            )
-        }
-    };
-    Some(position)
-}
-
-fn runtime_filter_scan_lineage_from<'a>(
-    get_fragment: impl Fn(FragmentId) -> Option<&'a Fragment>,
-    get_edge: impl Fn(EdgeId) -> Option<&'a crate::Edge>,
-    consumer: &crate::RuntimeFilterConsumer,
-    mut position: (FragmentId, NodeId, ValueId),
-    lineage: &[crate::RuntimeFilterLineageStep],
-    indexes: &mut RuntimeFilterLineageIndexes,
-) -> Option<()> {
-    let mut visited = BTreeSet::from([position]);
-    for step in lineage {
-        let next =
-            advance_runtime_filter_lineage_step(&get_fragment, &get_edge, position, step, indexes)?;
-        if !visited.insert(next) {
-            return None;
-        }
-        position = next;
-    }
-
-    if position
-        != (
-            consumer.endpoint.fragment,
-            consumer.endpoint.node,
-            *consumer.endpoint.values.first()?,
-        )
-        || consumer.endpoint.values.len() != 1
-        || consumer.apply_point != crate::RuntimeFilterApplyPoint::ScanSource
-    {
-        return None;
-    }
-    let fragment = get_fragment(position.0)?;
-    let node = fragment.nodes().get(&position.1)?;
-    indexes
-        .scan_connector_contains(fragment, node, position.2)
-        .then_some(())
-}
-
-fn advance_runtime_filter_lineage_step<'a>(
-    get_fragment: impl Fn(FragmentId) -> Option<&'a Fragment>,
-    get_edge: impl Fn(EdgeId) -> Option<&'a crate::Edge>,
-    position: (FragmentId, NodeId, ValueId),
-    step: &crate::RuntimeFilterLineageStep,
-    indexes: &mut RuntimeFilterLineageIndexes,
-) -> Option<(FragmentId, NodeId, ValueId)> {
-    let next = match *step {
-        crate::RuntimeFilterLineageStep::FilterPassThrough {
-            fragment,
-            node,
-            input_ordinal,
-        } => {
-            if (fragment, node) != (position.0, position.1) {
-                return None;
-            }
-            let fragment = get_fragment(fragment)?;
-            let node = fragment.nodes().get(&node)?;
-            if !matches!(node.kind, NodeKind::Filter { .. })
-                || node.inputs.len() != 1
-                || input_ordinal != 0
-                || !indexes.port_contains(fragment, node, position.2)
-            {
-                return None;
-            }
-            let child = node.inputs[0];
-            let child_node = fragment.nodes().get(&child)?;
-            if !indexes.port_contains(fragment, child_node, position.2)
-                || !node_has_exact_parent(&mut indexes.parents, fragment, child, node.id)
-            {
-                return None;
-            }
-            (fragment.id(), child, position.2)
-        }
-        crate::RuntimeFilterLineageStep::SortPassThrough {
-            fragment,
-            node,
-            input_ordinal,
-        } => {
-            if (fragment, node) != (position.0, position.1) {
-                return None;
-            }
-            let fragment = get_fragment(fragment)?;
-            let node = fragment.nodes().get(&node)?;
-            let safe_sort = matches!(
-                &node.kind,
-                NodeKind::Sort {
-                    order_by,
-                    mode: crate::SortMode::Global | crate::SortMode::Analytic { .. },
-                } if order_by
-                    .iter()
-                    .all(|item| crate::expression_value(fragment,node.id, item.expr).is_some())
-            );
-            let child = node
-                .inputs
-                .get(usize::try_from(input_ordinal).ok()?)
-                .copied()?;
-            let child_node = fragment.nodes().get(&child)?;
-            if !safe_sort
-                || node.inputs.len() != 1
-                || input_ordinal != 0
-                || !indexes.port_contains(fragment, node, position.2)
-                || !indexes.port_contains(fragment, child_node, position.2)
-                || !node_has_exact_parent(&mut indexes.parents, fragment, child, node.id)
-            {
-                return None;
-            }
-            (fragment.id(), child, position.2)
-        }
-        crate::RuntimeFilterLineageStep::ProjectIdentity {
-            fragment,
-            node,
-            output_ordinal,
-        } => {
-            if (fragment, node) != (position.0, position.1) {
-                return None;
-            }
-            let fragment = get_fragment(fragment)?;
-            let node = fragment.nodes().get(&node)?;
-            let NodeKind::Project { expressions } = &node.kind else {
-                return None;
-            };
-            if node.inputs.len() != 1
-                || node
-                    .output
-                    .columns
-                    .get(usize::try_from(output_ordinal).ok()?)
-                    .copied()
-                    != Some(position.2)
-            {
-                return None;
-            }
-            let child = node.inputs[0];
-            let child_node = fragment.nodes().get(&child)?;
-            let (expression, output) = expressions
-                .get(usize::try_from(output_ordinal).ok()?)
-                .copied()?;
-            if output != position.2 {
-                return None;
-            }
-            let source = crate::expression_value(fragment, node.id, expression)?;
-            if !indexes.port_contains(fragment, child_node, source)
-                || !node_has_exact_parent(&mut indexes.parents, fragment, child, node.id)
-            {
-                return None;
-            }
-            (fragment.id(), child, source)
-        }
-        crate::RuntimeFilterLineageStep::JoinEquality {
-            fragment,
-            node,
-            key_ordinal,
-            source_side,
-            target_side,
-        } => {
-            if (fragment, node) != (position.0, position.1) {
-                return None;
-            }
-            let fragment = get_fragment(fragment)?;
-            let node = fragment.nodes().get(&node)?;
-            let NodeKind::HashJoin {
-                kind, condition, ..
-            } = &node.kind
-            else {
-                return None;
-            };
-            let key = condition.keys().get(usize::try_from(key_ordinal).ok()?)?;
-            if !kind.key_filter_reaches_side(target_side) || key.null_safe || node.inputs.len() != 2
-            {
-                return None;
-            }
-            let key_value = |side: crate::JoinSide| match side {
-                crate::JoinSide::Left => crate::join_key_source_value(fragment, node.id, key.left),
-                crate::JoinSide::Right => {
-                    crate::join_key_source_value(fragment, node.id, key.right)
-                }
-            };
-            if key_value(source_side) != Some(position.2)
-                || !indexes.port_contains(fragment, node, position.2)
-            {
-                return None;
-            }
-            let target_value = key_value(target_side)?;
-            let target_input = node.inputs[usize::try_from(target_side.input_ordinal()).ok()?];
-            let child_node = fragment.nodes().get(&target_input)?;
-            if !indexes.port_contains(fragment, child_node, target_value)
-                || !node_has_exact_parent(&mut indexes.parents, fragment, target_input, node.id)
-            {
-                return None;
-            }
-            (fragment.id(), target_input, target_value)
-        }
-        crate::RuntimeFilterLineageStep::JoinOutputPassThrough {
-            fragment,
-            node,
-            input_ordinal,
-        } => {
-            if (fragment, node) != (position.0, position.1) {
-                return None;
-            }
-            let fragment = get_fragment(fragment)?;
-            let node = fragment.nodes().get(&node)?;
-            let kind = match &node.kind {
-                NodeKind::HashJoin { kind, .. } | NodeKind::NestLoopJoin { kind, .. } => *kind,
-                _ => return None,
-            };
-            let side = match input_ordinal {
-                0 => crate::JoinSide::Left,
-                1 => crate::JoinSide::Right,
-                _ => return None,
-            };
-            if node.inputs.len() != 2
-                || !kind.side_only_loses_rows(side)
-                || !indexes.port_contains(fragment, node, position.2)
-            {
-                return None;
-            }
-            let child = node.inputs[usize::from(input_ordinal != 0)];
-            let child_node = fragment.nodes().get(&child)?;
-            // The value has to be the child's own, republished unchanged:
-            // a null-extended copy is a different value and stops here.
-            if !indexes.port_contains(fragment, child_node, position.2)
-                || !node_has_exact_parent(&mut indexes.parents, fragment, child, node.id)
-            {
-                return None;
-            }
-            (fragment.id(), child, position.2)
-        }
-        crate::RuntimeFilterLineageStep::AggregateGroupKey {
-            fragment,
-            node,
-            group_key_ordinal,
-        } => {
-            if (fragment, node) != (position.0, position.1) {
-                return None;
-            }
-            let fragment = get_fragment(fragment)?;
-            let node = fragment.nodes().get(&node)?;
-            let NodeKind::Aggregate { group_by, .. } = &node.kind else {
-                return None;
-            };
-            let (expression, output) = group_by
-                .get(usize::try_from(group_key_ordinal).ok()?)
-                .copied()?;
-            let source = crate::expression_value(fragment, node.id, expression)?;
-            let child = *node.inputs.first()?;
-            let child_node = fragment.nodes().get(&child)?;
-            if node.inputs.len() != 1
-                || output != position.2
-                || !indexes.port_contains(fragment, child_node, source)
-                || !node_has_exact_parent(&mut indexes.parents, fragment, child, node.id)
-            {
-                return None;
-            }
-            (fragment.id(), child, source)
-        }
-        crate::RuntimeFilterLineageStep::UnionAllBranch {
-            fragment,
-            node,
-            input_ordinal,
-            output_ordinal,
-        } => {
-            if (fragment, node) != (position.0, position.1) {
-                return None;
-            }
-            let fragment = get_fragment(fragment)?;
-            let node = fragment.nodes().get(&node)?;
-            let NodeKind::SetOp {
-                kind: crate::SetOperationKind::UnionAll,
-                input_mappings,
-            } = &node.kind
-            else {
-                return None;
-            };
-            let input_ordinal = usize::try_from(input_ordinal).ok()?;
-            let output_ordinal = usize::try_from(output_ordinal).ok()?;
-            if node.output.columns.get(output_ordinal).copied() != Some(position.2) {
-                return None;
-            }
-            let child = *node.inputs.get(input_ordinal)?;
-            let source = *input_mappings.get(input_ordinal)?.get(output_ordinal)?;
-            let child_node = fragment.nodes().get(&child)?;
-            if !indexes.port_contains(fragment, child_node, source)
-                || !node_has_exact_parent(&mut indexes.parents, fragment, child, node.id)
-            {
-                return None;
-            }
-            (fragment.id(), child, source)
-        }
-        crate::RuntimeFilterLineageStep::ExchangeMapping {
-            edge,
-            mapping_ordinal,
-        } => {
-            let fragment = get_fragment(position.0)?;
-            let node = fragment.nodes().get(&position.1)?;
-            let NodeKind::ExchangeSource {
-                edge: node_edge,
-                imports,
-            } = &node.kind
-            else {
-                return None;
-            };
-            let edge_contract = get_edge(edge)?;
-            let ordinal = usize::try_from(mapping_ordinal).ok()?;
-            let (source, destination) = *edge_contract.destination.receive_mapping.get(ordinal)?;
-            if *node_edge != edge
-                || edge_contract.kind != crate::EdgeKind::Stream
-                || edge_contract.destination.fragment != position.0
-                || edge_contract.destination.node != position.1
-                || destination != position.2
-                || imports.get(ordinal).copied() != Some((source, destination))
-                || edge_contract.source.projection.get(ordinal).copied() != Some(source)
-            {
-                return None;
-            }
-            let source_fragment = get_fragment(edge_contract.source.fragment)?;
-            let source_root = source_fragment.nodes().get(&source_fragment.root())?;
-            if !indexes.port_contains(source_fragment, source_root, source)
-                || !matches!(source_fragment.sink(), FragmentSink::Stream { edge: sink_edge }
-                        if *sink_edge == edge)
-            {
-                return None;
-            }
-            (source_fragment.id(), source_fragment.root(), source)
-        }
-    };
-    Some(next)
-}
-
+/// Each input occurrence counts, including repeated uses by one parent.
 pub(crate) fn node_has_exact_parent(
     indexes: &mut BTreeMap<FragmentId, BTreeMap<NodeId, Option<NodeId>>>,
     fragment: &Fragment,
     child: NodeId,
     expected_parent: NodeId,
-) -> bool {
-    let parents = indexes.entry(fragment.id()).or_insert_with(|| {
-        let mut parents = BTreeMap::new();
-        for node in fragment.nodes().values() {
-            for child in &node.inputs {
-                parents
-                    .entry(*child)
-                    .and_modify(|parent| *parent = None)
-                    .or_insert(Some(node.id));
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, CompileControlError> {
+    let parents = match indexes.entry(fragment.id()) {
+        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            let mut parents = BTreeMap::new();
+            for node in fragment.nodes().values() {
+                work.step()?;
+                for child in &node.inputs {
+                    work.step()?;
+                    parents
+                        .entry(*child)
+                        .and_modify(|parent| *parent = None)
+                        .or_insert(Some(node.id));
+                }
             }
+            entry.insert(parents)
         }
-        parents
-    });
-    parents.get(&child).copied().flatten() == Some(expected_parent)
+    };
+    Ok(parents.get(&child).copied().flatten() == Some(expected_parent))
 }

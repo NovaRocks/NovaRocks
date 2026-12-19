@@ -627,7 +627,6 @@ fn join_filter(
     progress: RuntimeFilterProducerProgress,
     consumer_fragment: FragmentId,
     consumer_value: ValueId,
-    lineage: Box<[RuntimeFilterLineageStep]>,
 ) -> RuntimeFilter {
     let late_apply = LateApplyGranularity::Batch;
     let consumer = match rf.consumer {
@@ -676,10 +675,7 @@ fn join_filter(
                 }
                 _ => RuntimeFilterConsumerActivation::BlockingSnapshot,
             },
-            target: RuntimeFilterConsumerTarget::ScanField {
-                equality: EQUALITY,
-                lineage,
-            },
+            target: RuntimeFilterConsumerTarget::ScanField { equality: EQUALITY },
         },
     };
     let (domain, reduction, contributions, completion, capabilities, coverage) = if rf.ordered {
@@ -903,7 +899,6 @@ pub(super) fn broadcast(rf: Rf) -> Arc<FragmentPackage> {
         },
         PROBE,
         scan[0],
-        Box::default(),
     ))
     .unwrap();
     let plan = plan
@@ -943,7 +938,7 @@ fn result_port(fragment: FragmentId, node: NodeId, output: &[ValueId]) -> Result
 /// `t` hash-partitioned on `v0` and `VALUES (7), (8), (20)` hash-partitioned
 /// on `c0` into a partitioned join fragment that publishes the result. The
 /// join fragment produces the filter; the scan fragment consumes it through
-/// its exact exchange lineage.
+/// its selected scan endpoint.
 fn partitioned() -> (Arc<FragmentPackage>, Arc<FragmentPackage>) {
     let mut builder = FragmentBuilder::new(PROBE);
     let scan = add_scan(&mut builder, Distribution::Unconstrained);
@@ -1030,10 +1025,6 @@ fn partitioned() -> (Arc<FragmentPackage>, Arc<FragmentPackage>) {
         },
         PROBE,
         scan[0],
-        Box::from([RuntimeFilterLineageStep::ExchangeMapping {
-            edge: PROBE_EDGE,
-            mapping_ordinal: 0,
-        }]),
     ))
     .unwrap();
     let plan = plan
@@ -1522,10 +1513,7 @@ fn ordered_filter(
             activation: RuntimeFilterConsumerActivation::NonBlockingLive {
                 late_apply: LateApplyGranularity::Batch,
             },
-            target: RuntimeFilterConsumerTarget::AggregateTopNScanField {
-                producer: WITNESS,
-                lineage: Box::default(),
-            },
+            target: RuntimeFilterConsumerTarget::AggregateTopNScanField { producer: WITNESS },
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
@@ -1893,9 +1881,9 @@ fn freeze_counts(
         });
         let phase = match binding.phase {
             AggregatePhase::Single => AggregateKernelPhase::Single,
-            AggregatePhase::Partial { .. } => AggregateKernelPhase::Partial,
-            AggregatePhase::Intermediate { .. } => AggregateKernelPhase::Intermediate,
-            AggregatePhase::Final { .. } => AggregateKernelPhase::Final,
+            AggregatePhase::Partial => AggregateKernelPhase::Partial,
+            AggregatePhase::Intermediate => AggregateKernelPhase::Intermediate,
+            AggregatePhase::Final => AggregateKernelPhase::Final,
         };
         let state_type;
         let (argument_uses, options) = if phase.consumes_logical_arguments() {
@@ -2002,9 +1990,7 @@ fn count_star_join() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
     builder
         .add_project(PROJECT, JOIN, Box::default(), Box::default())
         .unwrap();
-    let partial = AggregatePhase::Partial {
-        sequence: AggregateSequenceId::new(1),
-    };
+    let partial = AggregatePhase::Partial;
     let state = add_count(
         &mut builder,
         &count,
@@ -2031,9 +2017,7 @@ fn count_star_join() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
         |_| Distribution::Singleton,
         RowMultiplicity::SingleCopy,
     );
-    let final_phase = AggregatePhase::Final {
-        sequence: AggregateSequenceId::new(1),
-    };
+    let final_phase = AggregatePhase::Final;
     let total = add_count(
         &mut gather,
         &count,
@@ -2093,7 +2077,6 @@ fn count_star_join() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
         },
         PROBE,
         scan[0],
-        Box::default(),
     ))
     .unwrap();
     let plan = plan

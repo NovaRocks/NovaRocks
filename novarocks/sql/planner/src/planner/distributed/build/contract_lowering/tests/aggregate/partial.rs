@@ -86,7 +86,7 @@ pub(super) fn chain(
                 result_type: result.clone(),
                 output_column_id: output.column_id,
             }],
-            is_merge: vec![true],
+            state_inputs: vec![Some(gather.output_columns[0].column_id)],
             output_layout: AggregateOutputLayout::new(vec![], vec![output.clone()]),
             output_columns: vec![output.clone()],
             topn_runtime_filter_builds: vec![],
@@ -108,9 +108,9 @@ pub(super) fn entry(
             };
             for (ordinal, call) in calls.iter().enumerate() {
                 let matches = if partial {
-                    matches!(call.binding.phase, AggregatePhase::Partial { .. })
+                    matches!(call.binding.phase, AggregatePhase::Partial)
                 } else {
-                    matches!(call.binding.phase, AggregatePhase::Final { .. })
+                    matches!(call.binding.phase, AggregatePhase::Final)
                 };
                 if !matches {
                     continue;
@@ -173,10 +173,10 @@ fn verify_update_and_final(owner: &SqlAuthoredPhysicalPlan) {
         partial.captured().binding().resolved(),
         final_entry.captured().binding().resolved()
     ));
-    let AggregatePhase::Partial { sequence } = partial.phase() else {
+    let AggregatePhase::Partial = partial.phase() else {
         unreachable!()
     };
-    assert_eq!(final_entry.phase(), AggregatePhase::Final { sequence });
+    assert_eq!(final_entry.phase(), AggregatePhase::Final);
     let final_call = final_entry.source();
     assert_eq!(final_call.arguments.len(), 1);
     assert!(final_call.order_by.is_empty());
@@ -445,13 +445,7 @@ fn partial_array_agg_refuses_original_order_channels() {
             .is_none()
     );
     assert!(matches!(
-        lower_aggregate_binding(
-            &spec.aggregates[0],
-            AggregatePhase::Partial {
-                sequence: novarocks_physical_plan::AggregateSequenceId::new(1)
-            },
-            &mut work
-        ),
+        lower_aggregate_binding(&spec.aggregates[0], AggregatePhase::Partial, &mut work),
         Err(ContractLoweringError::InvalidAggregate {
             detail: "ordered call and aggregate state capability differ"
         })

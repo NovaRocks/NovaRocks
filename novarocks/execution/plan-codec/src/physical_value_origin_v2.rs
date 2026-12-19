@@ -261,15 +261,11 @@ fn required(id: Option<u32>) -> Result<u32, Error> {
 pub(crate) fn encode_phase(phase: physical::AggregatePhase) -> wire::AggregatePhase {
     let kind = match phase {
         physical::AggregatePhase::Single => wire::aggregate_phase::Kind::Single(Empty {}),
-        physical::AggregatePhase::Partial { sequence } => {
-            wire::aggregate_phase::Kind::PartialSequenceId(sequence.get())
+        physical::AggregatePhase::Partial => wire::aggregate_phase::Kind::Partial(Empty {}),
+        physical::AggregatePhase::Intermediate => {
+            wire::aggregate_phase::Kind::Intermediate(Empty {})
         }
-        physical::AggregatePhase::Intermediate { sequence } => {
-            wire::aggregate_phase::Kind::IntermediateSequenceId(sequence.get())
-        }
-        physical::AggregatePhase::Final { sequence } => {
-            wire::aggregate_phase::Kind::FinalSequenceId(sequence.get())
-        }
+        physical::AggregatePhase::Final => wire::aggregate_phase::Kind::Final(Empty {}),
     };
     wire::AggregatePhase { kind: Some(kind) }
 }
@@ -290,21 +286,9 @@ pub(crate) fn decode_phase_with<E>(
             .ok_or_else(|| missing("value origin aggregate phase kind is absent"))?
         {
             wire::aggregate_phase::Kind::Single(_) => physical::AggregatePhase::Single,
-            wire::aggregate_phase::Kind::PartialSequenceId(sequence) => {
-                physical::AggregatePhase::Partial {
-                    sequence: physical::AggregateSequenceId::new(*sequence),
-                }
-            }
-            wire::aggregate_phase::Kind::IntermediateSequenceId(sequence) => {
-                physical::AggregatePhase::Intermediate {
-                    sequence: physical::AggregateSequenceId::new(*sequence),
-                }
-            }
-            wire::aggregate_phase::Kind::FinalSequenceId(sequence) => {
-                physical::AggregatePhase::Final {
-                    sequence: physical::AggregateSequenceId::new(*sequence),
-                }
-            }
+            wire::aggregate_phase::Kind::Partial(_) => physical::AggregatePhase::Partial,
+            wire::aggregate_phase::Kind::Intermediate(_) => physical::AggregatePhase::Intermediate,
+            wire::aggregate_phase::Kind::Final(_) => physical::AggregatePhase::Final,
         },
     )
 }
@@ -345,15 +329,6 @@ fn decode_writer(kind: i32) -> Result<physical::WriterDerivedKind, Error> {
         }
     })
 }
-fn phase_refs(phase: physical::AggregatePhase) -> usize {
-    match phase {
-        physical::AggregatePhase::Single => 1,
-        physical::AggregatePhase::Partial { .. }
-        | physical::AggregatePhase::Intermediate { .. }
-        | physical::AggregatePhase::Final { .. } => 2,
-    }
-}
-
 /// Preserve all nine variants from the actual typed source. ConnectorField
 /// requires its exact original payload owner in this sealed namespace. Aliased
 /// owners emitted under multiple IDs are explicitly ambiguous until a future
@@ -474,7 +449,7 @@ fn encode_core(
                 call_id: Some(call.get()),
                 phase: Some(encode_phase(*phase)),
             }),
-            phase_refs(*phase),
+            1,
         ),
         physical::ValueOrigin::AggregateResult { call } => (
             wire::value_origin::Kind::AggregateResultCallId(call.get()),
@@ -664,10 +639,7 @@ fn decode_decision<'a>(
                     .as_ref()
                     .ok_or_else(|| invalid("value origin aggregate phase is absent"))?,
             )?;
-            (
-                physical::ValueOrigin::AggregateState { call, phase },
-                phase_refs(phase),
-            )
+            (physical::ValueOrigin::AggregateState { call, phase }, 1)
         }
         wire::value_origin::Kind::Summary(field) => (
             physical::ValueOrigin::Summary {

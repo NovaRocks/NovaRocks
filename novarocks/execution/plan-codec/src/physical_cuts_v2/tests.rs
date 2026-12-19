@@ -22,7 +22,7 @@ use std::{alloc::Layout, sync::Mutex};
 const B: usize = 1 << 20;
 
 #[test]
-fn content_demand_keeps_its_zero_ordinal_and_exact_scan_lineage() {
+fn content_demand_keeps_its_zero_ordinal_and_scan_witness() {
     let producer = p::RuntimeFilterProducerTarget::ContentDemand { content_ordinal: 0 };
     assert_eq!(
         read_producer_target(&encode_producer_target(&producer)).unwrap(),
@@ -30,16 +30,9 @@ fn content_demand_keeps_its_zero_ordinal_and_exact_scan_lineage() {
     );
     let consumer = p::RuntimeFilterConsumerTarget::ContentDemandScanField {
         producer: p::RuntimeFilterWitnessId::new(31),
-        lineage: Box::new([p::RuntimeFilterLineageStep::ExchangeMapping {
-            edge: p::EdgeId::new(17),
-            mapping_ordinal: 0,
-        }]),
     };
-    let control = Control::default();
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let wire = encode_consumer_target(&consumer, &mut work).unwrap();
-    assert_eq!(decode_consumer_target(&wire, &mut work).unwrap(), consumer);
-    work.flush().unwrap();
+    let wire = encode_consumer_target(&consumer);
+    assert_eq!(decode_consumer_target(&wire).unwrap(), consumer);
 }
 #[test]
 fn required_scope_wire_preserves_the_fieldless_targets() {
@@ -52,17 +45,9 @@ fn required_scope_wire_preserves_the_fieldless_targets() {
     let consumer = p::RuntimeFilterConsumerTarget::RequiredScopeScan {
         producer: p::RuntimeFilterWitnessId::new(31),
     };
-    let control = Control::default();
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let bytes = encode_consumer_target(&consumer, &mut work)
-        .unwrap()
-        .encode_to_vec();
+    let bytes = encode_consumer_target(&consumer).encode_to_vec();
     let restored = wire::RuntimeFilterConsumerTarget::decode(bytes.as_slice()).unwrap();
-    assert_eq!(
-        decode_consumer_target(&restored, &mut work).unwrap(),
-        consumer
-    );
-    work.flush().unwrap();
+    assert_eq!(decode_consumer_target(&restored).unwrap(), consumer);
 }
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,
@@ -418,54 +403,6 @@ fn endpoint() -> p::RuntimeFilterEndpoint {
         ]),
     }
 }
-fn lineage() -> Box<[p::RuntimeFilterLineageStep]> {
-    let f = p::FragmentId::new(0);
-    let n = p::NodeId::new(u32::MAX);
-    Box::from([
-        p::RuntimeFilterLineageStep::FilterPassThrough {
-            fragment: f,
-            node: n,
-            input_ordinal: 0,
-        },
-        p::RuntimeFilterLineageStep::SortPassThrough {
-            fragment: f,
-            node: n,
-            input_ordinal: 1,
-        },
-        p::RuntimeFilterLineageStep::ProjectIdentity {
-            fragment: f,
-            node: n,
-            output_ordinal: 2,
-        },
-        p::RuntimeFilterLineageStep::JoinEquality {
-            fragment: f,
-            node: n,
-            key_ordinal: 3,
-            source_side: p::JoinSide::Left,
-            target_side: p::JoinSide::Right,
-        },
-        p::RuntimeFilterLineageStep::JoinOutputPassThrough {
-            fragment: f,
-            node: n,
-            input_ordinal: 4,
-        },
-        p::RuntimeFilterLineageStep::AggregateGroupKey {
-            fragment: f,
-            node: n,
-            group_key_ordinal: 5,
-        },
-        p::RuntimeFilterLineageStep::UnionAllBranch {
-            fragment: f,
-            node: n,
-            input_ordinal: 6,
-            output_ordinal: 7,
-        },
-        p::RuntimeFilterLineageStep::ExchangeMapping {
-            edge: p::EdgeId::new(u32::MAX),
-            mapping_ordinal: 8,
-        },
-    ])
-}
 fn filter() -> p::RuntimeFilter {
     p::RuntimeFilter {
         id: p::RuntimeFilterId::new(u32::MAX),
@@ -509,9 +446,7 @@ fn filter() -> p::RuntimeFilter {
             target: p::RuntimeFilterProducerTarget::AggregateTopNKey {
                 group_key_ordinal: 4,
                 topn: p::NodeId::new(u32::MAX),
-                phase: p::TopNPhase::Final {
-                    sequence: p::TopNSequenceId::new(0),
-                },
+                phase: p::TopNPhase::Final,
                 order_key_ordinal: 9,
                 limit: u64::MAX,
                 offset: u64::MAX - 1,
@@ -532,7 +467,6 @@ fn filter() -> p::RuntimeFilter {
             },
             target: p::RuntimeFilterConsumerTarget::AggregateTopNScanField {
                 producer: p::RuntimeFilterWitnessId::new(u32::MAX),
-                lineage: lineage(),
             },
         }]),
         policy: p::RuntimeFilterPolicy {
@@ -544,7 +478,7 @@ fn filter() -> p::RuntimeFilter {
     }
 }
 #[test]
-fn runtime_filter_full_flat_coverage_lineage_and_progress_have_hand_oracles() {
+fn runtime_filter_full_flat_coverage_targets_and_progress_have_hand_oracles() {
     let c = Control::default();
     let src = p::FragmentCuts {
         runtime_filters: Box::from([filter()]),
@@ -578,11 +512,7 @@ fn runtime_filter_full_flat_coverage_lineage_and_progress_have_hand_oracles() {
     else {
         panic!("wrong target")
     };
-    assert_eq!(t.lineage.len(), 8);
-    assert!(matches!(
-        t.lineage[3].kind,
-        Some(wire::runtime_filter_lineage_step::Kind::JoinEquality(_))
-    ));
+    assert_eq!(t.producer_witness_id, Some(u32::MAX));
     let Some(wire::runtime_filter_producer_target::Kind::AggregateTopnKey(t)) =
         &f.producers[0].target.as_ref().unwrap().kind
     else {
@@ -622,7 +552,6 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
             },
             target: p::RuntimeFilterConsumerTarget::ScanField {
                 equality: p::RuntimeFilterEqualityWitnessId::new(0),
-                lineage: lineage(),
             },
             ..base.clone()
         },
@@ -668,12 +597,8 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
     assert_eq!(decode(&raw, &c, limits()).unwrap().0, source);
     for phase in [
         p::TopNPhase::Single,
-        p::TopNPhase::Partial {
-            sequence: p::TopNSequenceId::new(u32::MAX),
-        },
-        p::TopNPhase::Final {
-            sequence: p::TopNSequenceId::new(0),
-        },
+        p::TopNPhase::Partial,
+        p::TopNPhase::Final,
     ] {
         let x = p::RuntimeFilterProducerTarget::AggregateTopNKey {
             group_key_ordinal: 0,

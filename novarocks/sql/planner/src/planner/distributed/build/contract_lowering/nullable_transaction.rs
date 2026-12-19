@@ -583,8 +583,6 @@ impl ContractLoweringVisitor<'_> {
             let graph = super::super::lowered_draft::state_sources::ConstructionStateGraph::borrow(
                 &self.call_sources,
                 &self.fragments,
-                &self.completions,
-                &self.edges,
             );
             graph
                 .visit_merge_observed(
@@ -697,8 +695,6 @@ impl ContractLoweringVisitor<'_> {
                     super::super::lowered_draft::state_sources::ConstructionStateGraph::borrow(
                         &self.call_sources,
                         &self.fragments,
-                        &self.completions,
-                        &self.edges,
                     );
                 let mut contributors = Vec::new();
                 let consumer = self
@@ -920,9 +916,10 @@ impl ContractLoweringVisitor<'_> {
                                 .with_nullable(a.nullable())
                                 .expect("validated root NULL contract");
                             let same_domain = a
-                                .exactly_equals_observed::<ContractLoweringError>(&root, || {
-                                    self.work.step().map_err(ContractLoweringError::from)
-                                })?;
+                                .exactly_equals_shared_observed::<ContractLoweringError>(
+                                    &root,
+                                    || self.work.step().map_err(ContractLoweringError::from),
+                                )?;
                             if same_domain {
                                 *a = a
                                     .with_nullable(a.nullable() || (b.nullable()))

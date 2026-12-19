@@ -542,3 +542,56 @@ fn extraction_preserves_per_occurrence_decimal_policy_and_package_receipt_identi
     );
     assert_no_constant_package_equal(&packages[&fragment.id()], &checked);
 }
+
+#[test]
+fn failed_projection_releases_earlier_outputs_and_restarts_from_the_original_plan() {
+    let mut constants = ConstantFixture::new();
+    let mut builder = PlanBuilder::new(version());
+    for id in [83, 81, 82] {
+        let (fragment, _) = literal_fragment(
+            FragmentId::new(id),
+            FragmentSink::Noop,
+            false,
+            &mut constants,
+        );
+        builder.add_fragment(fragment).unwrap();
+    }
+    let plan = publish_plan(builder, &constants).unwrap();
+    let pruning = fixture_pruning_tables(&plan);
+    let marker = std::rc::Rc::new(());
+    let project = |stop, visited: &mut Vec<_>| {
+        map_fragment_packages_input_derived(
+            &plan,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &pruning,
+            PlanLimits::FROZEN,
+            &Control,
+            |package| {
+                let id = package.fragment().id();
+                visited.push(id);
+                if Some(id) == stop {
+                    return Err(FragmentPackageExtractionError::Control(
+                        CompileControlError::DeadlineExceeded,
+                    ));
+                }
+                Ok(marker.clone())
+            },
+        )
+    };
+    let mut visited = Vec::new();
+    let second = FragmentId::new(82);
+    assert_eq!(
+        project(Some(second), &mut visited).unwrap_err(),
+        FragmentPackageExtractionError::Control(CompileControlError::DeadlineExceeded)
+    );
+    assert_eq!(visited, [FragmentId::new(81), second]);
+    assert_eq!(std::rc::Rc::strong_count(&marker), 1);
+    visited.clear();
+    let projected = project(None, &mut visited).unwrap();
+    assert_eq!(
+        visited,
+        plan.fragments().keys().copied().collect::<Vec<_>>()
+    );
+    assert_eq!(projected.keys().copied().collect::<Vec<_>>(), visited);
+}

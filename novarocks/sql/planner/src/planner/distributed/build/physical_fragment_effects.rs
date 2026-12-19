@@ -486,7 +486,7 @@ fn compose_fragment_effects_observed(
                                 work,
                             )?;
                             match entry.phase() {
-                                AggregatePhase::Single | AggregatePhase::Partial { .. } => {
+                                AggregatePhase::Single | AggregatePhase::Partial => {
                                     let request = author_physical_aggregate_update_request_from_journal_observed(
                                         &entry, work,
                                     )?;
@@ -508,8 +508,7 @@ fn compose_fragment_effects_observed(
                                     )?
                                     .frozen
                                 }
-                                AggregatePhase::Intermediate { .. }
-                                | AggregatePhase::Final { .. } => {
+                                AggregatePhase::Intermediate | AggregatePhase::Final => {
                                     let request = author_physical_aggregate_merge_request_observed(
                                         &entry, work,
                                     )?;

@@ -3567,7 +3567,7 @@ mod tests {
             memo: &mut Memo,
             child_group: usize,
             stage: AggStage,
-            is_merge: Vec<bool>,
+            state_inputs: Vec<Option<ColumnId>>,
             is_split: bool,
         ) -> MExpr {
             let group_by = intern_exprs(
@@ -3592,7 +3592,7 @@ mod tests {
                     aggregates,
                     output_layout,
                     output_columns,
-                    is_merge,
+                    state_inputs,
                     is_split,
                 )),
                 children: vec![child_group],
@@ -3624,10 +3624,21 @@ mod tests {
             )),
             children: vec![child_group],
         };
-        let local = aggregate_expr(&mut memo, child_group, AggStage::Local, vec![false], true);
-        let global = aggregate_expr(&mut memo, child_group, AggStage::Global, vec![true], true);
-        let global_without_split =
-            aggregate_expr(&mut memo, child_group, AggStage::Global, vec![true], false);
+        let local = aggregate_expr(&mut memo, child_group, AggStage::Local, vec![None], true);
+        let global = aggregate_expr(
+            &mut memo,
+            child_group,
+            AggStage::Global,
+            vec![Some(ColumnId(3))],
+            true,
+        );
+        let global_without_split = aggregate_expr(
+            &mut memo,
+            child_group,
+            AggStage::Global,
+            vec![Some(ColumnId(3))],
+            false,
+        );
 
         let table_stats = HashMap::new();
         let single_stats =
@@ -4082,7 +4093,7 @@ mod tests {
                 aggregates: vec![],
                 output_layout: aggregate_output_layout(),
                 output_columns: aggregate_output_columns(),
-                is_merge: vec![],
+                state_inputs: vec![],
             }),
             children: vec![exact_child],
         };
@@ -4094,7 +4105,7 @@ mod tests {
                 aggregates: vec![],
                 output_layout: aggregate_output_layout(),
                 output_columns: aggregate_output_columns(),
-                is_merge: vec![],
+                state_inputs: vec![],
             }),
             children: vec![fallback_child],
         };
@@ -4136,7 +4147,7 @@ mod tests {
                 aggregates: vec![],
                 output_layout: aggregate_output_layout(),
                 output_columns: aggregate_output_columns(),
-                is_merge: vec![],
+                state_inputs: vec![],
             }),
             children: vec![child],
         };
@@ -4193,7 +4204,7 @@ mod tests {
                     vec![],
                 ),
                 output_columns: vec![stats_output_column(4, "count(*)")],
-                is_merge: vec![],
+                state_inputs: vec![],
             }),
             children: vec![child],
         };
@@ -4283,7 +4294,7 @@ mod tests {
                     aggregates: vec![],
                     output_layout: AggregateOutputLayout::new(output_columns.clone(), vec![]),
                     output_columns,
-                    is_merge: vec![],
+                    state_inputs: vec![],
                 }),
                 children: vec![child],
             }

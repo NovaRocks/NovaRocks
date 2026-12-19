@@ -141,7 +141,7 @@ fn aggregate_with_modifiers(
                 result_type: output.value_type.clone(),
                 output_column_id: output.column_id,
             }],
-            is_merge: vec![false],
+            state_inputs: vec![None],
             output_layout: AggregateOutputLayout::new(vec![], vec![output.clone()]),
             output_columns: vec![output.clone()],
             topn_runtime_filter_builds: vec![],

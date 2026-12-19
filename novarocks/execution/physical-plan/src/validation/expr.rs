@@ -146,7 +146,7 @@ pub(crate) fn validate_aggregate_arguments(
         return;
     }
     match binding.phase {
-        AggregatePhase::Single | AggregatePhase::Partial { .. } => {
+        AggregatePhase::Single | AggregatePhase::Partial => {
             let logical_count =
                 usize::try_from(binding.logical_argument_count).unwrap_or(usize::MAX);
             if logical_count != args.len()
@@ -182,7 +182,7 @@ pub(crate) fn validate_aggregate_arguments(
                 );
             }
         }
-        AggregatePhase::Intermediate { .. } | AggregatePhase::Final { .. } => {
+        AggregatePhase::Intermediate | AggregatePhase::Final => {
             if args.len() != 1 || !order_by.is_empty() {
                 errors.push(ValidationError::new(
                     path,

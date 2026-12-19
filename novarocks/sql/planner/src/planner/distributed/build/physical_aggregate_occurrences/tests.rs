@@ -50,11 +50,11 @@ use std::{
 use {
     novarocks_expression_types::{BoundFunction, ExprKind, RootOrdinal, RootScope},
     novarocks_physical_plan::{
-        AggregateBinding, AggregateCallId, AggregateGrouping, AggregatePhase, AggregateSequenceId,
-        ConstantPoolId, ConstantPools, ConstantReference, Distribution, ExprId, FragmentId,
-        FragmentSink, NodeId, NodeKind, NullOrdering, OrderedComparisonAlgorithm, OutputPort,
-        PhysicalProperties, PipelineDopDomain, PlanLimits, RowMultiplicity, SortDirection,
-        SortExpr, TopNPhase, TopNReduction, TopNSequenceId, ValueId, ValueOrigin,
+        AggregateBinding, AggregateCallId, AggregateGrouping, AggregatePhase, ConstantPoolId,
+        ConstantPools, ConstantReference, Distribution, ExprId, FragmentId, FragmentSink, NodeId,
+        NodeKind, NullOrdering, OrderedComparisonAlgorithm, OutputPort, PhysicalProperties,
+        PipelineDopDomain, PlanLimits, RowMultiplicity, SortDirection, SortExpr, TopNPhase,
+        TopNReduction, ValueId, ValueOrigin,
     },
 };
 
@@ -693,12 +693,7 @@ fn request_prefixes<'a>(
 #[test]
 fn aggregate_occurrences_installed_count_min_max_single_partial_keep_complete_selected_state() {
     for name in ["count", "min", "max"] {
-        for phase in [
-            AggregatePhase::Single,
-            AggregatePhase::Partial {
-                sequence: AggregateSequenceId::new(u32::MAX),
-            },
-        ] {
+        for phase in [AggregatePhase::Single, AggregatePhase::Partial] {
             for nullable in [false, true] {
                 let f = Fixture::new(
                     name,
@@ -1186,9 +1181,7 @@ fn aggregate_occurrences_state_format_drift_and_nominal_json_keep_selected_owner
             name,
             t.clone(),
             Source::Value,
-            AggregatePhase::Partial {
-                sequence: AggregateSequenceId::new(0),
-            },
+            AggregatePhase::Partial,
             1,
             0,
             |_| {},
@@ -1294,8 +1287,7 @@ fn aggregate_occurrences_wide_actual_channels_and_contexts_observe_real_quantum(
     );
 }
 
-// This fixture proves the original fragment phase/port contract. It does not
-// claim the full Plan's exactly-one-final aggregate/top-N sequence closure.
+// This fixture exercises the fragment phase and port contract.
 fn merge_fixture(phase: AggregatePhase, topn: bool) -> Fixture {
     let installation = installation![Aggregate];
     let catalog = installation.metadata().clone();
@@ -1321,9 +1313,7 @@ fn merge_fixture(phase: AggregatePhase, topn: bool) -> Fixture {
     let key_expr = b
         .add_expression(partial, key_type.clone(), ExprKind::input(key))
         .unwrap();
-    let partial_phase = AggregatePhase::Partial {
-        sequence: AggregateSequenceId::new(u32::MAX),
-    };
+    let partial_phase = AggregatePhase::Partial;
     let binding = binding(&catalog, "count", None, 0, partial_phase);
     let partial_id = AggregateCallId::new(0);
     let state = b
@@ -1431,9 +1421,7 @@ fn merge_fixture(phase: AggregatePhase, topn: bool) -> Fixture {
                 }]),
                 limit: 3,
                 offset: 0,
-                phase: TopNPhase::Partial {
-                    sequence: TopNSequenceId::new(u32::MAX),
-                },
+                phase: TopNPhase::Partial,
             },
             Box::from([key, output]),
         )
@@ -1474,27 +1462,18 @@ fn merge_fixture(phase: AggregatePhase, topn: bool) -> Fixture {
 #[test]
 fn aggregate_occurrences_actual_merge_and_grouped_topn_require_missing_logical_source_before_expansion()
  {
-    for phase in [
-        AggregatePhase::Intermediate {
-            sequence: AggregateSequenceId::new(u32::MAX),
-        },
-        AggregatePhase::Final {
-            sequence: AggregateSequenceId::new(u32::MAX),
-        },
-    ] {
+    for phase in [AggregatePhase::Intermediate, AggregatePhase::Final] {
         let f = merge_fixture(phase, false);
         assert!(
             matches!(request(&f, 0, &Control::default()), Err(PhysicalAggregateRequestError::MissingLogicalSource(actual)) if actual == phase)
         );
         request_prefixes(|c| request(&f, 0, c), false);
     }
-    let phase = AggregatePhase::Intermediate {
-        sequence: AggregateSequenceId::new(u32::MAX),
-    };
+    let phase = AggregatePhase::Intermediate;
     let f = merge_fixture(phase, true);
     let NodeKind::TopN {
         reduction: TopNReduction::GroupedStates { calls, .. },
-        phase: TopNPhase::Partial { .. },
+        phase: TopNPhase::Partial,
         ..
     } = &f.node().kind
     else {
@@ -1660,12 +1639,7 @@ fn fragment_prefixes(
 fn aggregate_fragment_composer_single_partial_complete_coverage_keeps_real_child_error_and_lifecycle()
  {
     for name in ["count", "min", "max"] {
-        for phase in [
-            AggregatePhase::Single,
-            AggregatePhase::Partial {
-                sequence: AggregateSequenceId::new(11),
-            },
-        ] {
+        for phase in [AggregatePhase::Single, AggregatePhase::Partial] {
             let f = Fixture::new(
                 name,
                 ty(DataType::Int64, true),
@@ -1773,13 +1747,9 @@ fn aggregate_fragment_composer_merge_and_grouped_topn_refuse_missing_logical_sou
     use super::super::physical_fragment_effects::PhysicalFragmentEffectsError;
     for topn in [false, true] {
         let phase = if topn {
-            AggregatePhase::Intermediate {
-                sequence: AggregateSequenceId::new(71),
-            }
+            AggregatePhase::Intermediate
         } else {
-            AggregatePhase::Final {
-                sequence: AggregateSequenceId::new(71),
-            }
+            AggregatePhase::Final
         };
         let f = merge_fixture(phase, topn);
         let o = f.occurrences();

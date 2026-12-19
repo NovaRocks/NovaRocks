@@ -621,7 +621,7 @@ fn approx_distinct_final_local_compiler_refuses_a_nonconstant_frozen_accuracy() 
                 let [call] = calls.as_ref() else {
                     return None;
                 };
-                matches!(call.binding.phase, AggregatePhase::Final { .. }).then_some(
+                matches!(call.binding.phase, AggregatePhase::Final).then_some(
                     PhysicalCallSite::Aggregate {
                         node: node.id,
                         call: 0,

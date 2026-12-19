@@ -321,9 +321,9 @@ fn validate(
         let phase_present = match phase.kind.as_ref() {
             Some(kind) => match kind {
                 wire::aggregate_phase::Kind::Single(_)
-                | wire::aggregate_phase::Kind::PartialSequenceId(_)
-                | wire::aggregate_phase::Kind::IntermediateSequenceId(_)
-                | wire::aggregate_phase::Kind::FinalSequenceId(_) => true,
+                | wire::aggregate_phase::Kind::Partial(_)
+                | wire::aggregate_phase::Kind::Intermediate(_)
+                | wire::aggregate_phase::Kind::Final(_) => true,
             },
             None => false,
         };

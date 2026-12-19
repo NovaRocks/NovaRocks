@@ -178,18 +178,22 @@ message AggregateStateOrderKey {
 }
 
 message AggregatePhase {
+  reserved 2, 3, 4;
+  reserved "partial_sequence_id", "intermediate_sequence_id", "final_sequence_id";
   oneof kind {
     novarocks.physical_control_v2.Empty single = 1;
-    uint32 partial_sequence_id = 2;
-    uint32 intermediate_sequence_id = 3;
-    uint32 final_sequence_id = 4;
+    novarocks.physical_control_v2.Empty partial = 5;
+    novarocks.physical_control_v2.Empty intermediate = 6;
+    novarocks.physical_control_v2.Empty final = 7;
   }
 }
 message TopNPhase {
+  reserved 2, 3;
+  reserved "partial_sequence_id", "final_sequence_id";
   oneof kind {
     novarocks.physical_control_v2.Empty single = 1;
-    uint32 partial_sequence_id = 2;
-    uint32 final_sequence_id = 3;
+    novarocks.physical_control_v2.Empty partial = 4;
+    novarocks.physical_control_v2.Empty final = 5;
   }
 }
 message ConnectorBindingDefinition {
@@ -1488,59 +1492,18 @@ message RuntimeFilterConsumerTarget {
 }
 message RuntimeFilterScanField {
   optional uint32 equality_id = 1;
-  repeated RuntimeFilterLineageStep lineage = 2;
+  reserved 2;
+  reserved "lineage";
 }
 message RuntimeFilterAggregateTopNScanField {
   optional uint32 producer_witness_id = 1;
-  repeated RuntimeFilterLineageStep lineage = 2;
+  reserved 2;
+  reserved "lineage";
 }
 message RuntimeFilterContentDemandScanField {
   optional uint32 producer_witness_id = 1;
-  repeated RuntimeFilterLineageStep lineage = 2;
-}
-message RuntimeFilterLineageStep {
-  oneof kind {
-    FragmentInputLineage filter_pass_through = 1;
-    FragmentInputLineage sort_pass_through = 2;
-    ProjectIdentityLineage project_identity = 3;
-    JoinEqualityLineage join_equality = 4;
-    FragmentInputLineage join_output_pass_through = 5;
-    AggregateGroupKeyLineage aggregate_group_key = 6;
-    UnionAllBranchLineage union_all_branch = 7;
-    ExchangeMappingLineage exchange_mapping = 8;
-  }
-}
-message FragmentInputLineage {
-  optional uint32 fragment_id = 1;
-  optional uint32 node_id = 2;
-  uint32 input_ordinal = 3;
-}
-message ProjectIdentityLineage {
-  optional uint32 fragment_id = 1;
-  optional uint32 node_id = 2;
-  uint32 output_ordinal = 3;
-}
-message JoinEqualityLineage {
-  optional uint32 fragment_id = 1;
-  optional uint32 node_id = 2;
-  uint32 key_ordinal = 3;
-  JoinSide source_side = 4;
-  JoinSide target_side = 5;
-}
-message AggregateGroupKeyLineage {
-  optional uint32 fragment_id = 1;
-  optional uint32 node_id = 2;
-  uint32 group_key_ordinal = 3;
-}
-message UnionAllBranchLineage {
-  optional uint32 fragment_id = 1;
-  optional uint32 node_id = 2;
-  uint32 input_ordinal = 3;
-  uint32 output_ordinal = 4;
-}
-message ExchangeMappingLineage {
-  optional uint32 edge_id = 1;
-  uint32 mapping_ordinal = 2;
+  reserved 2;
+  reserved "lineage";
 }
 message RuntimeFilterEqualityWitness {
   optional uint32 id = 1;

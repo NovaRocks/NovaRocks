@@ -15,7 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_physical_plan::testkit::content_apply::{Shape, build};
+use novarocks_physical_plan::testkit::{
+    aggregate::add_connector_scan,
+    content_apply::{Shape, build, runtime_filter_content_apply_fixture},
+    plan::{dop, hash_properties, singleton},
+    runtime_filter::local_runtime_filter_cuts,
+    unit_fixture::DefinitionFixture,
+};
+use novarocks_physical_plan::*;
 
 #[test]
 fn content_apply_rejects_inexact_content_position_routes_and_summary_authors() {
@@ -29,5 +36,183 @@ fn content_apply_rejects_inexact_content_position_routes_and_summary_authors() {
         Shape::WrongAuthor,
     ] {
         assert!(build(shape).is_err());
+    }
+}
+
+fn stream_partitioning(source: Distribution, destination: Distribution) -> EdgePartitioning {
+    EdgePartitioning {
+        source,
+        destination,
+        source_multiplicity: RowMultiplicity::SingleCopy,
+        destination_multiplicity: RowMultiplicity::SingleCopy,
+        routing_only: Box::default(),
+    }
+}
+
+fn input_cut(fragment: &Fragment, node: NodeId, peer: FragmentId) -> InboundFragmentCut {
+    let NodeKind::ExchangeSource { edge, imports } = &fragment.nodes()[&node].kind else {
+        unreachable!()
+    };
+    InboundFragmentCut {
+        edge: *edge,
+        kind: EdgeKind::Stream,
+        source_fragment: peer,
+        destination_node: node,
+        imports: imports
+            .iter()
+            .map(|&(source, destination)| CutImport {
+                source: CutValue {
+                    value: source,
+                    ty: fragment.values()[&destination].ty.clone(),
+                },
+                destination,
+            })
+            .collect(),
+        partitioning: stream_partitioning(
+            hash_properties(imports[0].0).distribution,
+            hash_properties(imports[0].1).distribution,
+        ),
+        source_port: FragmentOutputPort::Root,
+        payload: ExchangePayloadContract::Relational,
+        delivery: DeliveryRequirement::DemandDriven,
+        order: ExchangeInputOrder::Unordered,
+    }
+}
+
+// Retain the original inputs, content columns and verification summary. A
+// verification-only root needs no writer configuration to test its input cut.
+fn verification_root(fragment: &Fragment, filter: &RuntimeFilter) -> Fragment {
+    let mut apply = fragment.nodes()[&filter.producers[0].endpoint.node].clone();
+    let NodeKind::ContentApply(spec) = &mut apply.kind else {
+        unreachable!()
+    };
+    spec.verify_only = true;
+    let mut builder = FragmentBuilder::new(fragment.id());
+    for node in apply.inputs.iter().copied().chain([apply.id]) {
+        let node = &fragment.nodes()[&node];
+        for value in &node.output.columns {
+            builder
+                .insert_value(fragment.values()[value].clone())
+                .unwrap();
+        }
+        if node.id != apply.id {
+            builder.insert_node_unchecked(node.clone()).unwrap();
+        }
+    }
+    let root = apply.id;
+    builder.insert_node_unchecked(apply).unwrap();
+    builder.set_summaries(
+        fragment
+            .summaries()
+            .iter()
+            .copied()
+            .filter(|summary| summary.kind() == SummaryKind::DeleteVerification)
+            .collect(),
+    );
+    builder.attach_runtime_filter(filter.id).unwrap();
+    builder
+        .finish_fixture_definition(
+            root,
+            FragmentSink::Noop,
+            dop(),
+            StagePlacementPolicy::Singleton,
+        )
+        .unwrap()
+}
+
+fn verification_cut(fragment: &Fragment) -> OutboundFragmentCut {
+    let summary = fragment.summaries()[0];
+    let projection: Box<[_]> = summary
+        .columns
+        .values()
+        .iter()
+        .map(|&value| CutValue {
+            value,
+            ty: fragment.values()[&value].ty.clone(),
+        })
+        .collect();
+    OutboundFragmentCut {
+        edge: summary.edge,
+        kind: EdgeKind::Stream,
+        destination_fragment: FragmentId::new(4),
+        destination_node: NodeId::new(0),
+        destination_imports: projection
+            .iter()
+            .map(|source| CutImport {
+                source: source.clone(),
+                destination: source.value,
+            })
+            .collect(),
+        projection,
+        partitioning: stream_partitioning(Distribution::Singleton, Distribution::Singleton),
+        source_port: FragmentOutputPort::Summary(summary.kind()),
+        payload: ExchangePayloadContract::Summary(SummaryCut {
+            source: summary.columns,
+            destination: summary.columns,
+        }),
+        delivery: DeliveryRequirement::MustDrain,
+    }
+}
+
+#[test]
+fn content_demand_checks_the_same_ordinal_on_both_sides_of_the_target_stream() {
+    let (original, mut filter) = runtime_filter_content_apply_fixture();
+    let apply = verification_root(&original, &filter);
+    let [weighted, target] = apply.nodes()[&apply.root()].inputs.as_ref() else {
+        unreachable!()
+    };
+    let weighted = input_cut(&apply, *weighted, FragmentId::new(2));
+    let target = input_cut(&apply, *target, FragmentId::new(3));
+    let mut builder = FragmentBuilder::new(target.source_fragment);
+    let types: Vec<_> = target
+        .imports
+        .iter()
+        .map(|import| import.source.ty.clone())
+        .collect();
+    let (root, values) = add_connector_scan(&mut builder, &types, singleton());
+    builder.attach_runtime_filter(filter.id).unwrap();
+    let scan = builder
+        .finish_fixture_definition(
+            root,
+            FragmentSink::Stream { edge: target.edge },
+            dop(),
+            StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    filter.consumers[0].endpoint = RuntimeFilterEndpoint {
+        fragment: scan.id(),
+        node: root,
+        values: Box::from([values[0]]),
+    };
+    let mut scan_cuts = local_runtime_filter_cuts(&scan, &filter);
+    scan_cuts.outbound = Box::from([OutboundFragmentCut {
+        edge: target.edge,
+        kind: target.kind,
+        destination_fragment: apply.id(),
+        destination_node: target.destination_node,
+        projection: target
+            .imports
+            .iter()
+            .map(|import| import.source.clone())
+            .collect(),
+        destination_imports: target.imports.clone(),
+        partitioning: target.partitioning.clone(),
+        source_port: target.source_port,
+        payload: target.payload.clone(),
+        delivery: target.delivery,
+    }]);
+    let mut apply_cuts = local_runtime_filter_cuts(&apply, &filter);
+    apply_cuts.inbound = Box::from([weighted, target]);
+    apply_cuts.outbound = Box::from([verification_cut(&apply)]);
+
+    for (fragment, mut cuts) in [(&scan, scan_cuts), (&apply, apply_cuts)] {
+        validate_fragment(fragment, &cuts).unwrap();
+        // Position is also Int64, but cannot stand in for the content key.
+        cuts.runtime_filters[0].consumers[0].endpoint.values[0] = values[2];
+        assert!(validate_fragment(fragment, &cuts).is_err());
+        cuts.runtime_filters[0].consumers[0].endpoint.values[0] = values[0];
+        cuts.runtime_filters[0].producers[0].target =
+            RuntimeFilterProducerTarget::ContentDemand { content_ordinal: 2 };
+        assert!(validate_fragment(fragment, &cuts).is_err());
     }
 }
