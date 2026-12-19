@@ -18,7 +18,7 @@
 use novarocks_sql_parser::keyword::{KEYWORDS, class, lookup};
 use novarocks_sql_parser::lexer::lex;
 use novarocks_sql_parser::token::{Keyword, Symbol, TokenKind, TriviaKind};
-use novarocks_sql_parser::{KeywordClass, LexError, ParserError};
+use novarocks_sql_parser::{KeywordClass, LexError, ParserError, Span};
 
 fn kinds(sql: &str) -> Vec<TokenKind> {
     lex(sql)
@@ -261,4 +261,13 @@ fn keyword_samples_retain_identifier_reservedness() {
     assert_eq!(lookup("STRING"), Some(Keyword::TextString));
     assert_eq!(lookup("UTF16"), Some(Keyword::Utf16));
     assert_eq!(lookup("not_a_keyword"), None);
+}
+
+#[test]
+fn location_uses_one_based_utf8_byte_columns() {
+    let location = Span::new(4, 7).to_user_error_location("aé\nxyz");
+    assert_eq!(location.line(), 2);
+    assert_eq!(location.column(), 1);
+    assert_eq!(location.end_line(), Some(2));
+    assert_eq!(location.end_column(), Some(4));
 }

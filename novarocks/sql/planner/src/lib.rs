@@ -27,6 +27,9 @@
 #[macro_use]
 mod test_catalogue;
 
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;
+
 pub mod admission;
 pub(crate) mod agg_mergeability;
 pub mod analyze_error;
