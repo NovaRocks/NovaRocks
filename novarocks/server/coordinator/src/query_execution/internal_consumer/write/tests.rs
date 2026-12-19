@@ -224,7 +224,7 @@ struct ActualWriteRun {
     storage: Option<Arc<AttemptCredentialStorage>>,
     credential_context: Option<novarocks_connector_api::connector::ConnectorRequestContext>,
     publication_context: Option<novarocks_connector_api::connector::ConnectorRequestContext>,
-    publication_stop: novarocks_connector_api::connector::ConnectorStopOwner,
+    publication_stop: novarocks_resource_api::stop::StopSource,
     requester: Option<novarocks_workload_control::WorkCancellationRequester>,
     stage_scope: novarocks_workload_control::WorkScope,
     plan: novarocks_query::api::PlanSeal,
@@ -1303,7 +1303,7 @@ async fn run_arrival_order_with_summary_source(
     session
         .retain_computation_credentials(&credentials)
         .unwrap();
-    let publication_stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let publication_stop = novarocks_resource_api::stop::StopSource::new();
     let deadline = if order.contains(&CompletionEvent::DeadlineExpired) {
         Instant::now()
     } else {

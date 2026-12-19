@@ -16,8 +16,9 @@
 // under the License.
 
 //! Explicitly permissive owner for publication protocol tests only.
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_types::{CatalogConnectorBinding, CatalogName, ConnectorName};
+use novarocks_resource_api::stop::StopSource;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -507,7 +508,7 @@ pub(crate) async fn publish_ref_change(
     owner.bind_publication_generation(generation).unwrap();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
         64 * 1024,
         1024 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
@@ -742,7 +743,7 @@ pub(crate) async fn publish_catalog_fixture_with_owner(
     };
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
         2 * 1024 * 1024,
         4 * 1024 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
@@ -772,10 +773,11 @@ pub(crate) async fn load_static_fixture_table_with_owner(
     binding: crate::access_binding::IcebergReadBinding,
     ident: &crate::iceberg::TableIdent,
 ) -> crate::iceberg::table::Table {
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_resource_api::stop::StopSource;
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
         2 * 1024 * 1024,
         4 * 1024 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),

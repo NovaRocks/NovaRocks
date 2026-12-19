@@ -228,6 +228,12 @@ SQL client
   identities and contracts both roles must agree on; `execution` owns the
   runtime that runs under them.
 
+- `novarocks/coordination/runtime/src/**` 提供角色协调运行时和独占的 JobScope。
+  `novarocks/resource/api/src/stop.rs` 传播停止。FE 的 `topology/membership.rs` 单写成员状态，
+  `novarocks/rpc/coordinator/src/transport.rs` 把控制首拨与连接驱动交给协调运行时。
+  BE 的 `worker_announce.rs` 逐目的地监督公告。查询回收的轮询和析构仍在原数据运行时。
+  进程按各角色剩余期限保管两类运行时，见 [ADR-0355](docs/adr/ADR-0355-supervise-role-coordination-separately-from-query-execution.md)。
+
 - `novarocks/coordination/types/src/**`
   仅共享 FE owner 之间的准确身份、时间、最终端口消息与被动失败事实；无 Tokio、领域载荷、
   Session、closure、资源 owner 或恢复算法。单次启动与原轮失败裁决在 `logical-execution`，

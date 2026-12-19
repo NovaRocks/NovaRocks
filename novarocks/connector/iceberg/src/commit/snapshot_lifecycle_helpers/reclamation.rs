@@ -1546,7 +1546,7 @@ mod tests {
     #[tokio::test]
     async fn owned_delete_ack_is_recorded_before_stop_wrapper_returns_and_no_work_detaches() {
         use crate::catalog::listing_admission::ListingAdmission;
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),

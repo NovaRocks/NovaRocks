@@ -342,6 +342,8 @@ pub struct RuntimeConfig {
     pub root_result_producer_positions: usize,
     /// Requested stack bytes for each root CPU worker; zero is rejected.
     pub root_result_producer_stack_bytes: usize,
+    /// Already resolved separately for each role, including automatic sizing.
+    pub coordination_runtime_worker_threads: std::num::NonZeroUsize,
     pub data_runtime_worker_threads: usize,
     pub data_runtime_max_blocking_threads: usize,
     /// BE-local runtime for object-store scan I/O. Zero derives a small worker
@@ -1079,6 +1081,8 @@ impl Default for RuntimeConfig {
             root_result_producer_threads: default_root_result_producer_threads(),
             root_result_producer_positions: default_root_result_producer_positions(),
             root_result_producer_stack_bytes: default_root_result_producer_stack_bytes(),
+            coordination_runtime_worker_threads: std::thread::available_parallelism()
+                .unwrap_or(std::num::NonZeroUsize::MIN),
             data_runtime_worker_threads: default_data_runtime_worker_threads(),
             data_runtime_max_blocking_threads: default_data_runtime_max_blocking_threads(),
             scan_io_worker_threads: default_scan_io_worker_threads(),

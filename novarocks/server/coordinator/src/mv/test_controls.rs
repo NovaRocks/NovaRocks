@@ -1907,7 +1907,7 @@ pub(crate) mod tests {
     fn expiry_context() -> novarocks_connector_api::connector::ConnectorRequestContext {
         novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(2),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             1024,
             4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -2079,7 +2079,8 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn document_expiry_planned_barrier_exits_on_original_stop_or_deadline() {
-        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::ConnectorRequestContext;
+        use novarocks_resource_api::stop::StopSource;
 
         let directory = std::env::temp_dir().join(format!("nrmvexpiry-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir(&directory).unwrap();
@@ -2098,7 +2099,7 @@ pub(crate) mod tests {
             let mut claim = controls
                 .claim_document_expiry("ice", "sales", "orders", token)
                 .unwrap();
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + budget,
                 stop.view(),

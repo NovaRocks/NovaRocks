@@ -159,7 +159,6 @@ pub struct DmlExecutionKernel {
     unified_statistics: Arc<UnifiedStatisticsResolver>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     mv_index: novarocks_mv::rewrite_index::RewriteIndex,
-    connector_runtime: Option<tokio::runtime::Handle>,
     dispatch_executor: Option<novarocks_query::cpu::DispatchExecutor>,
     write_runtime: Option<(
         crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
@@ -234,7 +233,6 @@ impl DmlExecutionKernel {
             unified_statistics,
             mv_storage_observation,
             mv_index,
-            connector_runtime: None,
             dispatch_executor: None,
             write_runtime: None,
         }
@@ -301,26 +299,12 @@ impl DmlExecutionKernel {
         )
     }
 
-    pub(crate) fn with_connector_runtime(mut self, runtime: tokio::runtime::Handle) -> Self {
-        self.connector_runtime = Some(runtime);
-        self
-    }
-
     pub(crate) fn connector_request_context_for_execution(
         &self,
         query_options: Option<&novarocks_rpc_codec::lifecycle::QueryOptions>,
         execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
     ) -> Result<novarocks_connector_api::connector::ConnectorRequestContext, String> {
-        match &self.connector_runtime {
-            Some(runtime) => crate::connector::connector_request_context_for_execution_on_runtime(
-                query_options,
-                execution,
-                runtime,
-            ),
-            None => {
-                crate::connector::connector_request_context_for_execution(query_options, execution)
-            }
-        }
+        crate::connector::connector_request_context_for_execution(query_options, execution)
     }
 
     pub(crate) const fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
@@ -789,7 +773,7 @@ mod session_catalog_tests {
         assert!(metadata.identity().is_none());
         assert_eq!(metadata.declarations().count(), 0);
         assert!(resolver.database_exists("information_schema").unwrap());
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let context = crate::connector::connector_request_context(stop.view()).unwrap();
         let (_control, _root, capacity, _positions) =
             crate::query_execution::internal_result_cpu::admitted_internal_fixture();
@@ -852,7 +836,7 @@ mod session_catalog_tests {
             ),
             Arc::new(SystemTableRegistry::try_new([]).unwrap()),
         );
-        let cancellation = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let cancellation = novarocks_resource_api::stop::StopSource::new();
         let request = crate::connector::connector_request_context(cancellation.view())
             .expect("connector request context");
         cancellation.request_stop();

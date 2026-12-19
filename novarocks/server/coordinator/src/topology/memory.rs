@@ -69,7 +69,7 @@ impl CoordinatorNodeManager {
 
     pub(crate) fn memory_members(&self) -> BTreeMap<WorkerProcessId, MemoryMember> {
         self.with_current_state(|state, _| {
-            if state.stopping || state.terminal_error.is_some() {
+            if self.stop.borrow().is_some() || state.terminal_error.is_some() {
                 return BTreeMap::new();
             }
             state
@@ -88,7 +88,7 @@ impl CoordinatorNodeManager {
         members: &BTreeMap<WorkerProcessId, MemoryMember>,
     ) -> bool {
         self.with_current_state(|state, _| {
-            !state.stopping
+            self.stop.borrow().is_none()
                 && state.terminal_error.is_none()
                 && members.iter().all(|(id, expected)| {
                     state

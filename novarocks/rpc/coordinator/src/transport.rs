@@ -5,6 +5,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use super::data_runtime::RpcDialReservation;
+use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
+use tokio::time::Instant as DialDeadline;
 use tonic::Request;
 use tonic::service::interceptor::InterceptedService;
 
@@ -100,6 +103,7 @@ pub type AuthenticatedOperationTestGrpc =
 #[derive(Clone, Debug)]
 pub enum ChannelAcquisitionError {
     Fatal(String),
+    LocalInternal(String),
     RetryableNetwork(ChannelEstablishmentFailure),
 }
 
@@ -111,7 +115,7 @@ impl ChannelAcquisitionError {
             Self::Fatal(_) => {
                 Some(novarocks_coordination_types::OperationDispatchResult::NonWorkerRejected)
             }
-            Self::RetryableNetwork(_) => None,
+            Self::RetryableNetwork(_) | Self::LocalInternal(_) => None,
         }
     }
     pub fn fatal(detail: impl Into<String>) -> Self {
@@ -129,7 +133,7 @@ impl ChannelAcquisitionError {
 impl std::fmt::Display for ChannelAcquisitionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Fatal(detail) => formatter.write_str(detail),
+            Self::Fatal(detail) | Self::LocalInternal(detail) => formatter.write_str(detail),
             Self::RetryableNetwork(error) => formatter.write_str(&error.detail),
         }
     }
@@ -451,7 +455,16 @@ impl Client {
         &self,
         method: RpcMethod,
     ) -> Result<(AuthenticatedWorkerServiceClient, CachedRpcChannel), ChannelAcquisitionError> {
-        let acquired = channel(&self.data_runtime, self.channel_key(method)?).await?;
+        self.grpc_with_channel_identity_until(method, None).await
+    }
+
+    async fn grpc_with_channel_identity_until(
+        &self,
+        method: RpcMethod,
+        deadline: Option<DialDeadline>,
+    ) -> Result<(AuthenticatedWorkerServiceClient, CachedRpcChannel), ChannelAcquisitionError> {
+        let acquired =
+            channel_until(&self.data_runtime, self.channel_key(method)?, deadline).await?;
         let grpc = WorkerServiceClient::with_interceptor(
             acquired.channel().clone(),
             RpcClientAuthInterceptor::new(self.data_runtime.rpc_trust().as_ref().clone()),
@@ -508,7 +521,7 @@ async fn await_current_dial(
         tokio::select! {
             biased;
             _ = &mut changed => continue,
-            result = &mut dial => return result.inspect_err(|failure| reservation.record_failure(failure)),
+            result = &mut dial => return result,
         }
     }
 }
@@ -520,6 +533,19 @@ async fn channel(
     data_runtime: &WorkerCalls,
     key: RpcChannelKey,
 ) -> Result<CachedRpcChannel, ChannelAcquisitionError> {
+    channel_until(data_runtime, key, None).await
+}
+
+async fn channel_until(
+    data_runtime: &WorkerCalls,
+    key: RpcChannelKey,
+    deadline: Option<DialDeadline>,
+) -> Result<CachedRpcChannel, ChannelAcquisitionError> {
+    if deadline.is_some_and(|at| DialDeadline::now() >= at) {
+        return Err(ChannelAcquisitionError::retryable_network(
+            "RPC expired before channel selection",
+        ));
+    }
     let slot = data_runtime
         .select_slot(&key)
         .map_err(ChannelAcquisitionError::retryable_network)?;
@@ -529,25 +555,99 @@ async fn channel(
     let reservation = data_runtime
         .begin_dial(slot)
         .map_err(ChannelAcquisitionError::retryable_network)?;
-    acquire_dial(data_runtime, key, reservation).await
+    acquire_dial(data_runtime, key, reservation, deadline).await
 }
 
 async fn acquire_dial(
     data_runtime: &WorkerCalls,
     key: RpcChannelKey,
-    reservation: super::data_runtime::RpcDialReservation,
+    mut reservation: RpcDialReservation,
+    deadline: Option<DialDeadline>,
 ) -> Result<CachedRpcChannel, ChannelAcquisitionError> {
-    loop {
+    while !reservation.is_leader() {
         let changed = data_runtime.rpc_ready_notified();
         tokio::pin!(changed);
         changed.as_mut().enable();
-        if let Some(channel) = reservation.ready_channel()? {
-            return Ok(channel);
+        if deadline.is_some_and(|at| DialDeadline::now() >= at) {
+            return Err(ChannelAcquisitionError::retryable_network(
+                "RPC expired waiting for dial",
+            ));
         }
-        if reservation.is_leader() {
-            break;
+        match reservation.ready_channel() {
+            Ok(Some(channel)) => return Ok(channel),
+            Ok(None) => changed.await,
+            Err(error) => {
+                let Some(next) = reservation.reselect_after_withdrawal(deadline)? else {
+                    return Err(error);
+                };
+                reservation = next;
+            }
         }
-        changed.await;
+    }
+    if key.lane == CoordinatorRpcLane::LifecycleControl {
+        // No await between election and transfer. The receiver stays in
+        // this future, so dropping the waiter wakes even a stalled dial.
+        let (interest, waiter) = tokio::sync::oneshot::channel();
+        let task =
+            data_runtime
+                .control
+                .spawn_dial(control_dial(reservation, key, deadline, interest));
+        let result = task.await;
+        drop(waiter);
+        return result.map_err(|_| {
+            ChannelAcquisitionError::LocalInternal("control dial task stopped".into())
+        })?;
+    }
+    let result = dial(&reservation, key).await;
+    reservation.finish(result, None)
+}
+
+// Design: ADR-0355 (docs/adr/ADR-0355-supervise-role-coordination-separately-from-query-execution.md)
+async fn control_dial(
+    mut reservation: RpcDialReservation,
+    key: RpcChannelKey,
+    deadline: Option<DialDeadline>,
+    mut interest: tokio::sync::oneshot::Sender<()>,
+) -> Result<CachedRpcChannel, ChannelAcquisitionError> {
+    use futures::FutureExt;
+    use std::panic::AssertUnwindSafe;
+    // The reservation outlives the caught future. A panic must settle
+    // followers here, even if the original caller is never polled again.
+    let attempt = async {
+        let expired = async {
+            match deadline {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = interest.closed() => Err(ChannelAcquisitionError::retryable_network("control dial caller withdrew")),
+            _ = expired => Err(ChannelAcquisitionError::retryable_network("control dial expired")),
+            result = dial(&reservation, key) => result,
+        }
+    };
+    match AssertUnwindSafe(attempt).catch_unwind().await {
+        Ok(result) => reservation.finish(result, Some((&interest, deadline))),
+        Err(_panic) => reservation.finish(
+            Err(ChannelAcquisitionError::LocalInternal(
+                "control dial task panicked".into(),
+            )),
+            None,
+        ),
+    }
+}
+
+async fn dial(
+    reservation: &RpcDialReservation,
+    key: RpcChannelKey,
+) -> Result<RpcLaneChannel, ChannelAcquisitionError> {
+    let data_runtime = reservation.data_runtime();
+    #[cfg(test)]
+    if key.lane == CoordinatorRpcLane::LifecycleControl
+        && let Some(before) = data_runtime.before_control_dial
+    {
+        before();
     }
     #[cfg(novarocks_dev_controls)]
     if key.short_read
@@ -576,6 +676,14 @@ async fn acquire_dial(
         })?,
     )
     .timeout(Duration::from_secs(600));
+    let endpoint = if key.lane == CoordinatorRpcLane::LifecycleControl {
+        let control = data_runtime.control.clone();
+        endpoint.executor(novarocks_rpc_transport::rpc_lane::RpcChannelExecutor(
+            move |driver| control.drive(driver),
+        ))
+    } else {
+        endpoint
+    };
     let subscription =
         key.lane == novarocks_rpc_codec::rpc::CoordinatorRpcLane::Observation && !key.short_read;
     #[cfg(novarocks_dev_controls)]
@@ -604,7 +712,7 @@ async fn acquire_dial(
     } else {
         endpoint
     };
-    let created = await_current_dial(&reservation, async {
+    let created = await_current_dial(reservation, async {
         let holder = data_runtime
             .transport_admission()
             .try_reserve_coordinator_dial(key.lane)
@@ -639,10 +747,7 @@ async fn acquire_dial(
             Some(data_runtime.transport_admission()),
         )
     };
-    let channel = bind(created);
-    reservation
-        .publish(channel)
-        .map_err(ChannelAcquisitionError::retryable_network)
+    Ok(bind(created))
 }
 
 // A failed or cancelled pull must not leave a reconnecting old-process
@@ -679,6 +784,21 @@ impl Drop for RpcChannelAttempt<'_> {
     }
 }
 
+#[derive(Debug)]
+pub enum HeartbeatError {
+    LocalInternal(String),
+    Failed(String),
+}
+
+impl From<ChannelAcquisitionError> for HeartbeatError {
+    fn from(error: ChannelAcquisitionError) -> Self {
+        match error {
+            ChannelAcquisitionError::LocalInternal(detail) => Self::LocalInternal(detail),
+            other => Self::Failed(other.to_string()),
+        }
+    }
+}
+
 pub struct HeartbeatReply {
     pub descriptor: FrozenBackendDescriptor,
     pub reported_state: novarocks_execution_types::WorkerReportedState,
@@ -693,13 +813,18 @@ pub async fn heartbeat(
     timeout: Duration,
     local_version: &NodeVersion,
     require_catalog_manifest: bool,
-) -> Result<HeartbeatReply, String> {
-    tokio::time::timeout(timeout, async {
+) -> Result<HeartbeatReply, HeartbeatError> {
+    let deadline = DialDeadline::now()
+        .checked_add(timeout)
+        .ok_or_else(|| HeartbeatError::LocalInternal("heartbeat deadline overflow".into()))?;
+    let expired =
+        || HeartbeatError::Failed(format!("heartbeat did not complete within {timeout:?}"));
+    let result = tokio::time::timeout_at(deadline, async {
         let method = RpcMethod::Heartbeat;
         let RpcTrafficClass::Coordinator(lane) = method.contract().traffic else {
             unreachable!("heartbeat has a Coordinator RPC lane");
         };
-        let acquired = channel(
+        let acquired = channel_until(
             data_runtime,
             RpcChannelKey {
                 short_read: false,
@@ -707,17 +832,24 @@ pub async fn heartbeat(
                 peer: RpcChannelPeer::Heartbeat(generation),
                 lane,
             },
+            Some(deadline),
         )
-        .await
-        .map_err(|error| error.to_string())?;
+        .await?;
+        if DialDeadline::now() >= deadline {
+            return Err(expired());
+        }
         let mut attempt = HeartbeatRpcAttempt {
             data_runtime,
             acquired,
             completed: false,
         };
-        let response = attempt.send().await?;
+        let response = attempt
+            .send(deadline)
+            .await
+            .map_err(HeartbeatError::Failed)?;
 
-        let mut reply = decode_heartbeat(response, local_version, require_catalog_manifest)?;
+        let mut reply = decode_heartbeat(response, local_version, require_catalog_manifest)
+            .map_err(HeartbeatError::Failed)?;
         reply.channel = {
             let descriptor = &reply.descriptor;
             attempt.completed = descriptor.control_endpoint().rpc_endpoint() == &endpoint
@@ -727,8 +859,11 @@ pub async fn heartbeat(
         };
         Ok(reply)
     })
-    .await
-    .map_err(|_| format!("heartbeat did not complete within {timeout:?}"))?
+    .await;
+    if DialDeadline::now() >= deadline {
+        return Err(expired());
+    }
+    result.map_err(|_| expired())?
 }
 
 fn decode_heartbeat(
@@ -763,20 +898,23 @@ struct HeartbeatRpcAttempt<'a> {
 }
 
 impl HeartbeatRpcAttempt<'_> {
-    async fn send(&self) -> Result<novarocks_proto::novarocks::HeartbeatResponse, String> {
+    async fn send(
+        &self,
+        deadline: DialDeadline,
+    ) -> Result<novarocks_proto::novarocks::HeartbeatResponse, String> {
         if self.acquired.is_heartbeat_retired() {
             return Err("heartbeat channel generation was retired".into());
         }
         let limits = self.data_runtime.task_message_limits();
+        let mut request = Request::new(novarocks_proto::novarocks::HeartbeatRequest {});
+        request.set_timeout(deadline.saturating_duration_since(DialDeadline::now()));
         let response = WorkerServiceClient::with_interceptor(
             self.acquired.channel().clone(),
             RpcClientAuthInterceptor::new(self.data_runtime.rpc_trust().as_ref().clone()),
         )
         .max_encoding_message_size(limits.request_max_bytes(true))
         .max_decoding_message_size(limits.response_max_bytes(true))
-        .heartbeat(Request::new(
-            novarocks_proto::novarocks::HeartbeatRequest {},
-        ))
+        .heartbeat(request)
         .await
         .map_err(|error| format!("heartbeat rpc failed: {error}"))?;
         Ok(response.into_inner())

@@ -1428,7 +1428,7 @@ mod connector_admission_before_shaping_tests {
             || {},
         )
         .unwrap();
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::default();
+        let stop = novarocks_resource_api::stop::StopSource::default();
         let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
             stop.view(),
@@ -1598,7 +1598,7 @@ mod connector_admission_before_shaping_tests {
             )
             .unwrap(),
         };
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::default();
+        let stop = novarocks_resource_api::stop::StopSource::default();
         let context = crate::connector::connector_request_context(stop.view()).unwrap();
         let request = novarocks_connector_api::connector::ConnectorTableRequest {
             table: novarocks_connector_types::ConnectorTableIdentity {

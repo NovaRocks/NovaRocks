@@ -97,16 +97,23 @@ async fn failed_or_cancelled_expansion_reuses_its_slot_without_evicting_the_repl
     let key = long_key();
     let _holders = fill_base(&runtime, &key);
     let a = runtime.open_subscription(key.clone()).unwrap();
-    let SubscriptionRoute::Dial(first, _) = a.route().unwrap() else {
+    let SubscriptionRoute::Dial(mut first, _) = a.route().unwrap() else {
         panic!("full pool")
     };
     let SubscriptionRoute::Dial(join, _) = a.route().unwrap() else {
         panic!("full pool")
     };
     let slot = first.slot.clone();
-    first.record_failure(&ChannelAcquisitionError::retryable_network(
-        "test dial failed",
-    ));
+    assert!(
+        first
+            .finish(
+                Err(ChannelAcquisitionError::retryable_network(
+                    "test dial failed"
+                )),
+                None
+            )
+            .is_err()
+    );
     drop(first);
     assert!(join.ready_channel().is_err());
     let SubscriptionRoute::Dial(redial, _) = a.route().unwrap() else {

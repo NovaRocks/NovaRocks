@@ -1399,7 +1399,7 @@ fn application_document_begin_request(
 pub(crate) fn request_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+        novarocks_resource_api::stop::StopSource::new().view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
@@ -3434,7 +3434,7 @@ fn committed_abort_receives_context_before_its_actual_child_drop_panics() {
 #[test]
 fn cancellation_after_publication_ready_does_not_erase_the_commit() {
     let fixture = publication_fixture();
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
@@ -3495,7 +3495,7 @@ fn reconciliation_keeps_the_original_unknown_until_the_secondary_result_is_stabl
 #[test]
 fn cancellation_between_precheck_and_call_claim_retains_refusal_and_aborts_once() {
     let fixture = publication_fixture();
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),

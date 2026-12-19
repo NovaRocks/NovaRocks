@@ -15,10 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopView};
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_types::{
     ConnectorError, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
 };
+use novarocks_resource_api::stop::StopToken;
 use std::time::{Duration, Instant};
 
 /// One process-local deadline shared by all tasks of the NodeExecution.
@@ -113,7 +114,7 @@ impl QueryOptions {
 
     pub fn connector_request_context(
         &self,
-        stop: ConnectorStopView,
+        stop: StopToken,
         identity: novarocks_connector_types::OperationIdentity,
     ) -> Result<ConnectorRequestContext, ConnectorError> {
         match &self.query_deadline {

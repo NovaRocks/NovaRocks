@@ -444,3 +444,227 @@ async fn a_follower_observes_the_same_typed_tcp_failure_as_the_leader() {
     );
     runtime.close_rpc_outgoing().unwrap();
 }
+
+use super::super::{
+    HeartbeatError, MemoryInfoError, cold_dial::ControlPeer, get_memory_info, heartbeat,
+};
+
+#[derive(Clone, Copy, Debug)]
+enum MemoryLeader {
+    Withdrawn,
+    Expired,
+    Published,
+}
+
+#[tokio::test]
+async fn heartbeat_reselects_only_after_the_control_leader_withdraws_or_expires() {
+    for order in [
+        MemoryLeader::Withdrawn,
+        MemoryLeader::Expired,
+        MemoryLeader::Published,
+    ] {
+        let peer = ControlPeer::new(tokio::runtime::Handle::current()).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let leader_deadline = if matches!(order, MemoryLeader::Expired) {
+            Instant::now() + Duration::from_secs(1)
+        } else {
+            deadline
+        };
+        let mut memory = Box::pin(get_memory_info(
+            &peer.calls,
+            peer.descriptor.control_endpoint(),
+            peer.descriptor.process_id(),
+            leader_deadline.into_std(),
+        ));
+        assert!(futures::poll!(&mut memory).is_pending());
+        let (first, _) = timeout_at(deadline, peer.listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut probe = Box::pin(peer.probe());
+        assert!(futures::poll!(&mut probe).is_pending());
+        // Keep the original memory future unpolled even after its deadline.
+        let mut memory = Some(memory);
+        let socket = match order {
+            MemoryLeader::Published => first,
+            MemoryLeader::Withdrawn | MemoryLeader::Expired => {
+                if matches!(order, MemoryLeader::Expired) {
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_millis(1100)).await;
+                    tokio::time::resume();
+                } else {
+                    drop(memory.take());
+                }
+                let next = tokio::select! {
+                    _ = &mut probe => panic!("withdrawal must not complete the heartbeat"),
+                    accepted = timeout_at(deadline, peer.listener.accept()) => accepted.unwrap().unwrap().0,
+                };
+                let snapshot = peer
+                    .calls
+                    .transport_admission()
+                    .coordinator_outgoing_snapshot()
+                    .unwrap();
+                assert_eq!(
+                    (snapshot.control_connections, snapshot.control_handshakes),
+                    (1, 1)
+                );
+                drop(first);
+                next
+            }
+        };
+        let acquired = tokio::select! {
+            _ = peer.serve(socket, &[RpcMethod::Heartbeat]) => unreachable!(),
+            result = timeout_at(deadline, probe) => result.unwrap(),
+        };
+        if let Some(memory) = memory {
+            if matches!(order, MemoryLeader::Expired) {
+                assert_eq!(memory.await, Err(MemoryInfoError::Timeout));
+            } else {
+                // Published before the original waiter was dropped.
+                drop(memory);
+            }
+        }
+        assert!(
+            acquired.same_generation_for_test(&peer.calls.cached_channel(acquired.slot()).unwrap())
+        );
+        drop(acquired);
+        peer.drain().await;
+    }
+}
+
+#[tokio::test]
+async fn a_heartbeat_follower_timing_out_does_not_retire_the_memory_dial() {
+    let peer = ControlPeer::new(tokio::runtime::Handle::current()).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut memory = Box::pin(get_memory_info(
+        &peer.calls,
+        peer.descriptor.control_endpoint(),
+        peer.descriptor.process_id(),
+        deadline.into_std(),
+    ));
+    assert!(futures::poll!(&mut memory).is_pending());
+    let (socket, _) = timeout_at(deadline, peer.listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::pause();
+    let result = heartbeat(
+        &peer.calls,
+        peer.address(),
+        peer.generation.clone(),
+        Duration::from_millis(50),
+        peer.descriptor.node_version(),
+        false,
+    )
+    .await;
+    tokio::time::resume();
+    assert!(matches!(result, Err(HeartbeatError::Failed(_))));
+    tokio::select! {
+        _ = peer.serve(socket, &[RpcMethod::GetMemoryInfo]) => unreachable!(),
+        result = timeout_at(deadline, memory) => assert_eq!(result.unwrap().unwrap().capacity_bytes, 2048),
+    }
+    peer.drain().await;
+}
+
+#[tokio::test]
+async fn a_control_dial_panic_is_local_for_all_waiters_and_only_a_fresh_call_redials() {
+    let peer = ControlPeer::new(tokio::runtime::Handle::current()).await;
+    let mut fault = peer.calls.clone();
+    fault.before_control_dial = Some(|| panic!("control dial fixture"));
+    let client = Client::for_backend(peer.descriptor.clone(), fault);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut leader = Box::pin(client.ready_apply(RpcMethod::ApplyTaskControlOperations, deadline));
+    assert!(futures::poll!(&mut leader).is_pending());
+    let mut follower = Box::pin(heartbeat(
+        &peer.calls,
+        peer.address(),
+        peer.generation.clone(),
+        Duration::from_secs(5),
+        peer.descriptor.node_version(),
+        false,
+    ));
+    assert!(futures::poll!(&mut follower).is_pending());
+    // The original caller is not polled while the follower observes the
+    // panic. No JoinError handling in that caller can supply its evidence.
+    let Err(HeartbeatError::LocalInternal(detail)) = follower.await else {
+        panic!("heartbeat lost the local failure");
+    };
+    let error = leader.await.err().expect("the leader observed the panic");
+    assert!(matches!(&error, ChannelAcquisitionError::LocalInternal(reason) if reason == &detail));
+    assert!(!error.observed_connection_loss());
+    assert_eq!(error.apply_rejection(), None);
+    assert!(futures::poll!(Box::pin(peer.listener.accept())).is_pending());
+    let fresh = async {
+        let (socket, _) = peer.listener.accept().await.unwrap();
+        peer.serve(socket, &[RpcMethod::Heartbeat]).await;
+    };
+    tokio::select! {
+        _ = fresh => unreachable!(),
+        result = timeout_at(deadline, peer.probe()) => drop(result.unwrap()),
+    }
+    peer.drain().await;
+}
+
+#[tokio::test]
+async fn a_shared_control_connection_refusal_preserves_the_original_tcp_failure() {
+    let calls = WorkerCalls::new(tokio::runtime::Handle::current());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
+    let generation = super::super::HeartbeatChannelGeneration::new();
+    calls.register_heartbeat_channel(&address, &generation);
+    let client = Client::for_endpoint(
+        address,
+        RpcEndpointDomain::WorkerControl,
+        worker_process_id(),
+        calls.clone(),
+    );
+    drop(listener);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut leader = Box::pin(client.ready_call(RpcMethod::GetMemoryInfo, deadline));
+    assert!(futures::poll!(&mut leader).is_pending());
+    let mut follower =
+        Box::pin(client.ready_apply(RpcMethod::ApplyTaskControlOperations, deadline));
+    assert!(futures::poll!(&mut follower).is_pending());
+    let failure = leader.await.err().unwrap();
+    let observed = follower.await.err().unwrap();
+    assert!(failure.observed_connection_loss() && observed.observed_connection_loss());
+    assert_eq!(failure.to_string(), observed.to_string());
+    assert_eq!(observed.apply_rejection(), None);
+    calls
+        .drain_rpc_outgoing_until(deadline.into_std())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn retirement_or_close_ends_all_control_waiters_without_reselection() {
+    for close in [true, false] {
+        let peer = ControlPeer::new(tokio::runtime::Handle::current()).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let client = Client::for_backend(peer.descriptor.clone(), peer.calls.clone());
+        let mut leader =
+            Box::pin(client.ready_apply(RpcMethod::ApplyTaskControlOperations, deadline));
+        assert!(futures::poll!(&mut leader).is_pending());
+        let (socket, _) = timeout_at(deadline, peer.listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut follower = Box::pin(client.ready_call(RpcMethod::GetMemoryInfo, deadline));
+        assert!(futures::poll!(&mut follower).is_pending());
+        if close {
+            peer.calls.close_rpc_outgoing().unwrap();
+        } else {
+            peer.calls
+                .invalidate_heartbeat_channel(peer.generation.clone(), true);
+            peer.calls.register_heartbeat_channel(
+                &peer.address(),
+                &super::super::HeartbeatChannelGeneration::new(),
+            );
+        }
+        assert!(follower.await.is_err());
+        assert!(leader.await.is_err());
+        assert!(futures::poll!(Box::pin(peer.listener.accept())).is_pending());
+        drop(socket);
+        peer.drain().await;
+    }
+}

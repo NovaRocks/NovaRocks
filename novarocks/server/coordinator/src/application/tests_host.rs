@@ -17,6 +17,7 @@
 
 use super::{CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorExecutionConfig};
 use crate::topology::ClusterWorkerOpenConfig;
+use novarocks_query::reclaim::QueryReclaimer;
 use novarocks_query::view::{
     CreateExternalViewRequest, ResolvedExternalView, ViewColumnDefinition, ViewEngine,
     ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
@@ -60,6 +61,9 @@ async fn open_host() -> Result<CoordinatorApplicationHost, CoordinatorApplicatio
         worker_config(),
         Vec::new(),
         tokio::runtime::Handle::current(),
+        novarocks_coordination_runtime::CoordinationExecutor::for_test(
+            tokio::runtime::Handle::current(),
+        ),
         test_rpc_trust(),
         RpcClientTransport::plaintext(),
     )
@@ -151,7 +155,7 @@ fn view_context() -> ViewRequestContext<'static> {
     let connector_context = CONTEXT.get_or_init(|| {
         novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + Duration::from_secs(300),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -192,6 +196,9 @@ async fn fe_starts_and_stops_without_state_store() {
         execution_config(),
         fe_worker_config(),
         tokio::runtime::Handle::current(),
+        novarocks_coordination_runtime::CoordinationExecutor::for_test(
+            tokio::runtime::Handle::current(),
+        ),
         test_rpc_trust(),
         RpcClientTransport::plaintext(),
     )

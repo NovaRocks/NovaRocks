@@ -1428,6 +1428,9 @@ fn manual_process_with_observation_budget(
         reclaimer: Arc::new(crate::query_reaper::QueryReaper::new(
             data.clone(),
             termination.clone(),
+            &novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
         )),
         termination,
         registration_open: Mutex::new(true),

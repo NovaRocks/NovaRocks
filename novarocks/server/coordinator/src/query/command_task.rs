@@ -67,7 +67,7 @@ impl CoordinatorQuerySession {
             };
             pending = true;
             let novarocks_query::session_control::SessionOrigin::ClientStatement(id) = &self.origin;
-            let query_id = Arc::from(id.as_str());
+            let query_id: Arc<str> = Arc::from(id.as_str());
             let decision = decision.clone();
             let observer = self
                 .service
@@ -76,7 +76,8 @@ impl CoordinatorQuerySession {
                 .expect("execution cleanup owner")
                 .clone();
             let local = Clock::now();
-            drop(self.service.command_runtime.spawn(async move {
+            let observed = query_id.clone();
+            let monitor = async move {
                 let info = |at: Clock| DetachedQuery {
                     query_id,
                     kind: QueryWorkKind::Blocking,
@@ -93,7 +94,10 @@ impl CoordinatorQuerySession {
                     },
                     at = decision.cleanup_due(local) => observer.continue_cleanup(info(at), work),
                 }
-            }));
+            };
+            self.service
+                .query_reaper
+                .monitor(observed, QueryWorkKind::Blocking, monitor);
         }
         pending
     }
@@ -106,12 +110,36 @@ impl CoordinatorQuerySession {
         let control = &self.service.query_control;
         let reclaimer = control.reclaimer().expect("coordinator owns query cleanup");
         let returned = decision.start_command();
-        let mut join = self.service.command_runtime.spawn(async move {
-            let _returned = returned;
-            command.await
+        let custody = reclaimer.clone();
+        let original = decision.clone();
+        let mut command_job = novarocks_coordination_runtime::JobScope::new(move |jobs| {
+            custody.retain(
+                DetachedQuery {
+                    query_id: original.query_id().clone(),
+                    kind: QueryWorkKind::Statement,
+                    waited: original
+                        .first()
+                        .map_or(std::time::Duration::ZERO, |first| first.at.elapsed()),
+                    effects: original.facts(),
+                },
+                Box::new(jobs),
+            );
         });
+        assert!(
+            command_job
+                .spawn(
+                    &self.service.query_reaper.data,
+                    decision.token(),
+                    async move {
+                        let _returned = returned;
+                        command.await
+                    }
+                )
+                .is_ok(),
+            "fresh command scope is open"
+        );
         let ready = tokio::select! {
-            result = &mut join => Some(result),
+            result = command_job.next() => Some(result.expect("one original command").1),
             _ = decision.due() => None,
         };
         let joined = match ready {
@@ -126,7 +154,8 @@ impl CoordinatorQuerySession {
                     let completion = decision.clone();
                     let original_control = control.clone();
                     let tail: RemainingQueryWork = Box::pin(async move {
-                        let result = match join.await {
+                        let result = match command_job.next().await.expect("one original command").1
+                        {
                             Ok(Ok(value)) => {
                                 drop(value);
                                 "returned"
@@ -145,14 +174,30 @@ impl CoordinatorQuerySession {
                         // The executor still owns this work. Its waiting
                         // command must not contribute a second gauge.
                         let observer = reclaimer.clone();
-                        let query_id = Arc::from(id.as_str());
-                        drop(self.service.command_runtime.spawn(async move {
-                              match tail.await {
-                                 Ok("returned") => (),
-                                 Ok(outcome) => tracing::warn!(%query_id, outcome, "Late command failed after CPU detachment"),
-                                 Err(original) => observer.retain(DetachedQuery {query_id,kind:QueryWorkKind::Blocking, waited:cut.first.at.elapsed(),effects:cut.facts},original),
-                              }
-                         }));
+                        let query_id: Arc<str> = Arc::from(id.as_str());
+                        let observed = query_id.clone();
+                        let monitor = async move {
+                            match tail.await {
+                                Ok("returned") => (),
+                                Ok(outcome) => tracing::warn!(
+                                    %query_id, outcome, "Late command failed after CPU detachment"
+                                ),
+                                Err(original) => observer.retain(
+                                    DetachedQuery {
+                                        query_id,
+                                        kind: QueryWorkKind::Blocking,
+                                        waited: cut.first.at.elapsed(),
+                                        effects: cut.facts,
+                                    },
+                                    original,
+                                ),
+                            }
+                        };
+                        self.service.query_reaper.monitor(
+                            observed,
+                            QueryWorkKind::Blocking,
+                            monitor,
+                        );
                     } else {
                         reclaimer.continue_cleanup(
                             DetachedQuery {
@@ -166,7 +211,7 @@ impl CoordinatorQuerySession {
                     }
                     return Err(decision.terminal_error());
                 }
-                join.await
+                command_job.next().await.expect("one original command").1
             }
         };
         self.observe_command_exits(&decision);

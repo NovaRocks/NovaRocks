@@ -256,7 +256,7 @@ fn fake_source_metadata() -> TableMetadata {
 fn test_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+        novarocks_resource_api::stop::StopSource::new().view(),
         1024,
         4096,
         novarocks_connector_types::testkit::statement_operation_identity(),
@@ -267,7 +267,7 @@ fn test_context() -> ConnectorRequestContext {
 pub(super) fn table_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+        novarocks_resource_api::stop::StopSource::new().view(),
         64 * 1024,
         256 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
@@ -890,8 +890,7 @@ fn unknown_outcome_reconciliation_uses_a_fresh_owner_after_client_cancellation()
             "main",
         ))
         .expect("plan");
-    let original_cancellation =
-        Arc::new(novarocks_connector_api::connector::ConnectorStopOwner::new());
+    let original_cancellation = Arc::new(novarocks_resource_api::stop::StopSource::new());
     let original_context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         original_cancellation.view(),
@@ -1076,7 +1075,7 @@ fn admission_runtime(
 fn admission_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+        novarocks_resource_api::stop::StopSource::new().view(),
         1024,
         4096,
         novarocks_connector_types::testkit::statement_operation_identity(),

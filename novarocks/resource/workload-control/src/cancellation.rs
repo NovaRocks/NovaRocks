@@ -117,6 +117,7 @@ impl DeadlineBinding {
 pub(crate) struct Cancellation {
     state: Mutex<State>,
     changed: Notify,
+    stop: novarocks_resource_api::stop::StopSource,
     deadline: OnceLock<Option<WorkDeadline>>,
     parent: Option<ParentLink>,
     #[cfg(test)]
@@ -133,6 +134,7 @@ impl Cancellation {
         Arc::new(Self {
             state: Mutex::new(State::default()),
             changed: Notify::new(),
+            stop: Default::default(),
             deadline: deadline.slot(),
             parent: None,
             #[cfg(test)]
@@ -154,6 +156,7 @@ impl Cancellation {
         let child = Arc::new(Self {
             state: Mutex::new(State::default()),
             changed: Notify::new(),
+            stop: Default::default(),
             deadline: DeadlineBinding::Fixed(deadline).slot(),
             parent: Some(ParentLink {
                 parent: Arc::clone(self),
@@ -277,6 +280,7 @@ impl Cancellation {
         // Idempotent notification also completes a decision already recorded
         // by the process batch owner. Repeated requests can help a first caller
         // paused before notification; cached/negative/sealed reads stay silent.
+        self.stop.request_stop();
         self.changed.notify_waiters();
         // Each cursor retains its ancestor path through strong parent links.
         // Children remain weak; this does not retain any Work or completion right.
@@ -284,6 +288,9 @@ impl Cancellation {
         let mut current = self.next_child_after(None).map(|child| (child, effective));
         while let Some((node, inherited)) = current.take() {
             let (decision, effective) = node.record_request(inherited);
+            if effective.is_some() {
+                node.stop.request_stop();
+            }
             if decision == CancellationRequestOutcome::Requested {
                 node.changed.notify_waiters();
             }
@@ -402,8 +409,14 @@ impl Cancellation {
     fn ancestor_reason(&self) -> Option<CancellationReason> {
         let mut ancestor = self.parent.as_ref().map(|link| Arc::clone(&link.parent));
         while let Some(node) = ancestor {
-            if let Some(reason) = node.state.lock().unwrap().reason.clone() {
-                return Some(reason);
+            {
+                let state = node.state.lock().unwrap();
+                if state.success_sealed {
+                    return None;
+                }
+                if let Some(reason) = &state.reason {
+                    return Some(reason.clone());
+                }
             }
             ancestor = node.parent.as_ref().map(|link| Arc::clone(&link.parent));
         }
@@ -593,6 +606,18 @@ impl CancellationView {
             .copied()
             .flatten()?
             .configured_timeout
+    }
+
+    /// Each node notifies only after its own decision, so a sealed child
+    /// remains independent of later stops higher in the work tree.
+    pub fn stop_token(&self) -> novarocks_resource_api::stop::StopToken {
+        let cell = self.cancellation();
+        if self.reason().is_some() {
+            // A newly registered child can inherit a previously recorded
+            // reason before it has any subscribers. Help delivery here too.
+            cell.stop.request_stop();
+        }
+        cell.stop.view()
     }
 
     pub async fn cancelled(&self) -> CancellationReason {
@@ -900,8 +925,11 @@ mod tests {
             CancellationRequestOutcome::Requested
         );
         assert!(sealed.state.lock().unwrap().reason.is_none());
-        // Inspect the propagation fact without triggering lazy ancestor pulls.
         assert!(grandchild.state.lock().unwrap().reason.is_none());
+        // A late observer must respect the same seal as the delivery walk.
+        assert!(!grandchild.view_for_test().stop_token().is_stopped());
+        assert!(!sealed.view_for_test().stop_token().is_stopped());
+        assert!(sibling.view_for_test().stop_token().is_stopped());
         assert_eq!(
             sibling.state.lock().unwrap().reason.clone(),
             Some(CancellationReason::ServerShutdown)

@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
-use crate::connector::connector_request_context_for_execution_on_runtime;
+use crate::connector::connector_request_context_for_execution;
 use crate::mv::service::MvRewritePorts;
 use crate::query_execution::compiler::query_catalog_service_snapshot;
 use crate::query_execution::completion::PreparedQueryOperation;
@@ -313,11 +313,7 @@ impl CoordinatorQueryCompiler {
         options: Option<&QueryOptions>,
         io: Arc<dyn ConnectorIoAdmissionPort>,
     ) -> Result<ConnectorPlanningContext, CoordinatorQueryCompilerError> {
-        let request = connector_request_context_for_execution_on_runtime(
-            options,
-            execution,
-            self.connector_blocking_io.runtime(),
-        )?;
+        let request = connector_request_context_for_execution(options, execution)?;
         ConnectorPlanningContext::try_from_request(request.with_io_admission(io))
             .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))
     }

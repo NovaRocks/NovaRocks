@@ -24,7 +24,7 @@ fn operation_for_test(
 ) -> crate::iceberg::Result<super::operation::IcebergCommitOperation> {
     let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+        novarocks_resource_api::stop::StopSource::new().view(),
         2 * 1024 * 1024,
         4 * 1024 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
@@ -408,7 +408,7 @@ mod keyed_publication_trace_tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             2 * 1024 * 1024,
             4 * 1024 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),

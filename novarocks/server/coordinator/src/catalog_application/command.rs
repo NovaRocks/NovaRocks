@@ -997,9 +997,10 @@ mod tests {
                 },
             ],
         };
-        let context =
-            crate::connector::connector_request_context(spi::ConnectorStopOwner::new().view())
-                .unwrap();
+        let context = crate::connector::connector_request_context(
+            novarocks_resource_api::stop::StopSource::new().view(),
+        )
+        .unwrap();
         (
             SwitchingSchemaAlterResolver {
                 bindings,

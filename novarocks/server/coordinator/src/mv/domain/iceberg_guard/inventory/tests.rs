@@ -60,13 +60,13 @@ fn paged_inventory_allows_empty_progress_but_rejects_cycles_and_duplicate_names(
 
 use super::super::context_tests::{guard_documents_lease, observed_guard_fixture};
 use novarocks_connector_api::connector::{
-    ConnectorStopOwner, ConnectorViewMetadata, ConnectorViewRequest,
-    read_stack::ConnectorReadSchemaCreation,
+    ConnectorViewMetadata, ConnectorViewRequest, read_stack::ConnectorReadSchemaCreation,
 };
 use novarocks_connector_types::{
     CatalogConnectorBinding, ConnectorMvInventoryTablePage, ConnectorObjectKind,
     ConnectorViewMetadataValue, LocalConnectorBindingEpoch, PureConnectorCompileError,
 };
+use novarocks_resource_api::stop::StopSource;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 struct StateOwnerInventory {
@@ -182,7 +182,7 @@ async fn deleting_an_earlier_table_cannot_hide_the_only_owner_of_private_state()
         .unwrap();
     let (pin, _) = guard_documents_lease(binding, Ok(view.clone()));
     let lease = pin.derive_document_storage_lease().unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         stop.view(),

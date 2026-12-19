@@ -2224,7 +2224,7 @@ mod original_stage_tests {
         use novarocks_connector_types::ConnectorDataType;
         use novarocks_connector_types::DdlPropertyValue;
 
-        let stop = ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
@@ -2414,7 +2414,7 @@ mod original_stage_tests {
                 properties: Arc::from([]),
             },
         };
-        let stop = ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
@@ -2533,7 +2533,7 @@ mod original_stage_tests {
                 properties: Arc::from([]),
             },
         };
-        let stop = ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
@@ -2659,7 +2659,7 @@ mod original_stage_tests {
             let window = capacity.try_window_alias().unwrap();
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(5),
-                ConnectorStopOwner::new().view(),
+                novarocks_resource_api::stop::StopSource::new().view(),
                 4096,
                 65536,
                 novarocks_connector_types::testkit::statement_operation_identity(),

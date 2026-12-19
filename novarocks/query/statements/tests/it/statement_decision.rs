@@ -15,39 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_cluster_types::CoordinatorProcessId;
+use super::fixtures::governed_control;
 use novarocks_query::{
     cancellation::QueryCancellationReason,
     identity::StatementIdentity,
     query_control::QueryApplicationControl,
     session_control::{
         GovernedStatementFinishOutcome, GovernedStatementVisibilitySealOutcome, QueryCancelOutcome,
-        QueryControlPort, QueryControlService, SessionIdentity, SessionToken,
+        QueryControlPort, SessionIdentity, SessionToken,
     },
 };
-use novarocks_workload_control::{CancellationReason, WorkloadConfig, WorkloadControl};
+use novarocks_workload_control::CancellationReason;
 use std::sync::Arc;
-
-fn governed_control() -> (
-    Arc<QueryApplicationControl>,
-    QueryControlService,
-    WorkloadControl,
-) {
-    let process = CoordinatorProcessId::try_from_bytes([
-        0, 0, 0, 0, 0, 1, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1,
-    ])
-    .unwrap();
-    let control = Arc::new(QueryApplicationControl::new(process));
-    let service = QueryControlService::new(control.clone());
-    let workload = WorkloadControl::try_new_counted(WorkloadConfig {
-        query_concurrency_limit: 1,
-        ..Default::default()
-    })
-    .unwrap()
-    .owner;
-    workload.mark_ready().unwrap();
-    (control, service, workload)
-}
 
 fn register(control: &QueryApplicationControl, principal: &str) -> SessionToken {
     control
@@ -77,6 +56,7 @@ async fn final_error_competes_with_cancellation_and_preserves_its_original_clock
             .unwrap();
         let decision = owner.decision().clone();
         let at = tokio::time::Instant::now();
+        let token = owner.query_cancellation().stop_token();
         let cancel = || {
             control
                 .cancel_session_statement(session, QueryCancellationReason::ClientCancelRequested)
@@ -89,6 +69,7 @@ async fn final_error_competes_with_cancellation_and_preserves_its_original_clock
             assert_eq!(cancel(), QueryCancelOutcome::Requested);
         }
         assert_eq!(decision.fail(failure.clone()), !cancel_first);
+        assert!(token.is_stopped());
         assert!(matches!(cancel(), QueryCancelOutcome::AlreadyRequested(_)));
         tokio::time::advance(std::time::Duration::from_millis(3)).await;
         let until = at + std::time::Duration::from_millis(7);
@@ -120,18 +101,21 @@ async fn sealed_statement_accepts_only_real_delivery_failure() {
         .begin_queued_governed_query_statement(
             session,
             &workload.root_admission(),
-            None,
+            Some(tokio::time::Instant::now() + std::time::Duration::from_millis(5)),
             None,
             None,
         )
         .await
         .unwrap();
     let decision = owner.decision().clone();
+    let token = owner.query_cancellation().stop_token();
     let operation = decision.operation().unwrap();
     assert_eq!(
         owner.seal_success_visibility(),
         GovernedStatementVisibilitySealOutcome::Sealed
     );
+    tokio::time::advance(std::time::Duration::from_millis(6)).await;
+    assert!(!token.is_stopped());
     assert!(!operation.authorize());
     let error = QueryServiceError::new(QueryServiceErrorKind::Internal, "failed encoding");
     assert!(!decision.fail(error.clone()));
@@ -246,43 +230,12 @@ async fn due_cut_releases_generation_and_concurrency_while_execution_is_on_loan(
 
 #[tokio::test(start_paused = true)]
 async fn final_business_error_prevents_a_management_receipt_before_execution_exits() {
-    use novarocks_query::query_control::{
-        ClientQueryStart, ClientQueryTime, ManagementCancellationRequest,
-    };
+    use novarocks_query::query_control::{ClientQueryTime, ManagementCancellationRequest};
     use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
 
     let (_, service, workload) = governed_control();
-    let user = StatementIdentity::declared("guest").unwrap();
-    let registration = service
-        .register_client_query(
-            service.mint_client_query_id(),
-            user.clone(),
-            None,
-            None,
-            ClientQueryTime::now(),
-        )
-        .unwrap();
-    let ClientQueryStart::Claimed(claim) =
-        service.claim_client_query(&registration, ClientQueryTime::now())
-    else {
-        panic!("claim")
-    };
-    let lease = service
-        .register_claimed_session(
-            SessionIdentity::client_statement(registration.id().clone(), user),
-            claim,
-        )
-        .unwrap();
-    let mut statement = service
-        .begin_queued_governed_query_statement(
-            lease.token(),
-            &workload.root_admission(),
-            None,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
+    let (registration, _lease, mut statement) =
+        super::fixtures::active_client_statement(&service, &workload).await;
     let decision = registration.decision().unwrap();
     assert!(Arc::ptr_eq(&decision, statement.decision()));
     let original = statement.take_execution_owner().unwrap();
@@ -309,4 +262,34 @@ async fn final_business_error_prevents_a_management_receipt_before_execution_exi
     original.complete();
     assert_eq!(decision.first(), Some(cut.first));
     assert_eq!(statement.finish(), GovernedStatementFinishOutcome::Stale);
+}
+
+#[tokio::test(start_paused = true)]
+async fn statement_supervision_wakes_the_original_token_at_the_bound_deadline() {
+    let (control, service, workload) = governed_control();
+    let session = register(&control, "root");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let owner = service
+        .begin_queued_governed_query_statement(
+            session,
+            &workload.root_admission(),
+            Some(deadline),
+            Some(5000),
+            None,
+        )
+        .await
+        .unwrap();
+    let token = owner.query_cancellation().stop_token();
+    assert!(!token.is_stopped());
+    tokio::select! {
+        biased;
+        _ = token.stopped() => (),
+        _ = owner.decision().due() => panic!("deadline must propagate before the cleanup cut"),
+    }
+    assert_eq!(tokio::time::Instant::now(), deadline);
+    assert_eq!(
+        owner.cancellation().reason(),
+        Some(CancellationReason::DeadlineExceeded)
+    );
+    owner.finish();
 }

@@ -255,8 +255,7 @@ pub(super) async fn publish_outcome(run: &mut ActualStatisticsRun, case: Publica
         observation: observation.clone(),
     };
     run.publication = Some(OriginalStatisticsPublication::new(Box::new(session), ready));
-    let context = crate::connector::connector_request_context_for_query_on_runtime(
-        &tokio::runtime::Handle::current(),
+    let context = crate::connector::statement_request_context(
         QueryCancellationView::governed(
             run.typed
                 .as_ref()

@@ -35,8 +35,8 @@ use novarocks_rpc_codec::catalog_manifest::{
 };
 
 use super::{
-    CoordinatorNodeManager, Registration, advance_if_membership_changed, revision_members,
-    update_endpoint_owner,
+    CoordinatorNodeManager, Event, Membership, Registration, advance_if_membership_changed,
+    revision_members, update_endpoint_owner,
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 
@@ -46,6 +46,13 @@ pub(super) struct CatalogManifestFetchLimits {
 }
 
 impl CatalogManifestFetchLimits {
+    #[cfg(test)]
+    pub(super) fn test() -> Self {
+        Self {
+            response_bytes: NonZeroUsize::new(96).unwrap(),
+        }
+    }
+
     pub(super) fn from_runtime(runtime: &CoordinatorDataRuntime) -> Result<Self, String> {
         let response_bytes = NonZeroUsize::new(
             novarocks_execution_types::result_support::NONROOT_WIRE_LOGICAL_BYTES
@@ -57,15 +64,15 @@ impl CatalogManifestFetchLimits {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct ManifestSource {
+pub(super) struct ManifestSource {
     registration_id: u64,
-    process_id: WorkerProcessId,
+    pub(super) process_id: WorkerProcessId,
     endpoint: RuntimeEndpoint,
     commitment: CatalogManifestCommitment,
 }
 
 impl ManifestSource {
-    fn from_registration(row: &Registration) -> Option<Self> {
+    pub(super) fn from_registration(row: &Registration) -> Option<Self> {
         let facts = row.process.as_ref()?;
         if !facts.can_fetch_manifest() || facts.catalog_manifest.is_some() {
             return None;
@@ -81,44 +88,37 @@ impl ManifestSource {
 
 impl CoordinatorNodeManager {
     pub(super) async fn run_catalog_manifest_collector<Fetch, Read>(
-        self: Arc<Self>,
+        &self,
+        instance: u64,
         limits: CatalogManifestFetchLimits,
         fetch: Fetch,
     ) where
         Fetch: Fn(RuntimeEndpoint, CatalogManifestPageRequest, Instant) -> Read + Send + Sync,
         Read: Future<Output = Result<CatalogManifestPageResponse, String>> + Send,
     {
+        let mut targets = self.manifest_targets.subscribe();
         let mut active = BTreeMap::<RpcEndpoint, (ManifestSource, AbortHandle)>::new();
         let mut fetches = FuturesUnordered::new();
         // Retry failed pulls at the role's existing observation cadence.
         // A failure cannot synchronously spin or consume the heartbeat round.
-        let mut failed = BTreeSet::new();
+        let mut completed = BTreeSet::new();
         let mut retry = tokio::time::interval(self.heartbeat_interval);
         retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            if self.heartbeat_is_stopping() {
-                return;
-            }
-            let candidates = self.with_current_state(|state, _| {
-                for (endpoint, (source, abort)) in &active {
-                    let current = state
-                        .registrations
-                        .get(endpoint)
-                        .and_then(ManifestSource::from_registration);
-                    if current.as_ref() != Some(source) {
-                        abort.abort();
-                    }
+            let current = targets.borrow_and_update().clone();
+            for (endpoint, (source, abort)) in &active {
+                if current.get(endpoint) != Some(source) {
+                    abort.abort();
                 }
-                state
-                    .registrations
-                    .values()
-                    .filter_map(ManifestSource::from_registration)
-                    .filter(|source| {
-                        !active.contains_key(source.endpoint.rpc_endpoint())
-                            && !failed.contains(&(source.registration_id, source.process_id))
-                    })
-                    .collect::<Vec<_>>()
-            });
+            }
+            let candidates = current
+                .values()
+                .filter(|source| {
+                    !active.contains_key(source.endpoint.rpc_endpoint())
+                        && !completed.contains(&(source.registration_id, source.process_id))
+                })
+                .cloned()
+                .collect::<Vec<_>>();
 
             for source in candidates {
                 let (abort, registration) = AbortHandle::new_pair();
@@ -144,89 +144,62 @@ impl CoordinatorNodeManager {
             }
 
             tokio::select! {
-                _ = self.catalog_manifest_wake.notified() => {},
+                _ = targets.changed() => {},
                 _ = retry.tick() => {
-                    failed.clear();
+                    completed.clear();
                 }
                 Some((source, result)) = fetches.next(), if !fetches.is_empty() => {
                     active.remove(source.endpoint.rpc_endpoint());
                     if let Ok(result) = result {
-                        match result {
-                            Ok(manifest) => self.publish_catalog_manifest(&source, manifest),
-                            Err(error) => {
-                                failed.insert((source.registration_id, source.process_id));
-                                tracing::debug!(process_id = %source.process_id, %error,
-                                    "backend catalog manifest pull did not complete");
-                            }
-                        }
+                        // Do not issue a duplicate first page while the
+                        // membership writer is consuming this completion.
+                        completed.insert((source.registration_id, source.process_id));
+                        if !self.report(Event::Manifest {instance, source, result}) {return;}
                     }
                 }
             }
         }
     }
 
+    #[cfg(test)]
     fn publish_catalog_manifest(&self, source: &ManifestSource, manifest: VerifiedCatalogManifest) {
-        let changed = self.with_current_state(|state, _| {
-            if state.stopping || state.terminal_error.is_some() {
-                return None;
-            }
-            let before = revision_members(state);
-            let row = state
-                .registrations
-                .get_mut(source.endpoint.rpc_endpoint())?;
-            if ManifestSource::from_registration(row).as_ref() != Some(source)
-                || manifest.process_id() != source.process_id
-                || manifest.root() != source.commitment.root()
-                || (source.commitment.mode() == CatalogManagementMode::DevMemory
-                    && !manifest.handles().is_empty())
-            {
-                return None;
-            }
-            let process = row.process.as_mut().expect("validated manifest source");
-            process.catalog_manifest = Some(Arc::new(manifest));
-            update_endpoint_owner(
-                &mut state.endpoint_owners,
-                source.endpoint.rpc_endpoint(),
-                process,
-            );
-            row.publish_process_observation();
-            row.refresh_memory_membership();
-            Some(advance_if_membership_changed(state, before).unwrap_or(false))
-        });
-        if let Some(changed) = changed {
-            if changed {
-                self.memory_changes.send_replace(());
-            }
-            self.publish_observation(changed, false);
-        }
+        Membership::new(self).publish_catalog_manifest(source, manifest);
     }
+}
 
-    pub(super) async fn join_catalog_manifest_collector_until(
-        &self,
-        deadline: Instant,
-    ) -> Result<(), String> {
-        loop {
-            let terminal = {
-                let mut owner = self.catalog_manifest_task.lock().map_err(|_| {
-                    "lock coordinator catalog manifest collector failed".to_string()
-                })?;
-                match owner.as_ref() {
-                    Some(task) if task.is_finished() => owner.take(),
-                    Some(_) => None,
-                    None => return Ok(()),
-                }
-            };
-            if let Some(task) = terminal {
-                return task.await.map_err(|error| {
-                    format!("coordinator catalog manifest collector failed: {error}")
-                });
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return Err("coordinator catalog manifest collector did not stop before the shared shutdown deadline".into());
-            }
-            tokio::time::sleep(Duration::from_millis(10).min(deadline.duration_since(now))).await;
+impl Membership<'_> {
+    pub(super) fn publish_catalog_manifest(
+        &mut self,
+        source: &ManifestSource,
+        manifest: VerifiedCatalogManifest,
+    ) {
+        let state = &mut self.state;
+        if state.terminal_error.is_some() {
+            return;
         }
+        let before = revision_members(state);
+        let Some(row) = state.registrations.get_mut(source.endpoint.rpc_endpoint()) else {
+            return;
+        };
+        if ManifestSource::from_registration(row).as_ref() != Some(source)
+            || manifest.process_id() != source.process_id
+            || manifest.root() != source.commitment.root()
+            || (source.commitment.mode() == CatalogManagementMode::DevMemory
+                && !manifest.handles().is_empty())
+        {
+            return;
+        }
+        let process = row.process.as_mut().expect("validated manifest source");
+        process.catalog_manifest = Some(Arc::new(manifest));
+        update_endpoint_owner(
+            &mut state.endpoint_owners,
+            source.endpoint.rpc_endpoint(),
+            process,
+        );
+        row.publish_process_observation();
+        row.refresh_memory_membership();
+        let changed = advance_if_membership_changed(state, before).unwrap_or(false);
+        self.publish(false, changed);
     }
 }
 

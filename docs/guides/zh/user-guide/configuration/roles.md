@@ -46,6 +46,12 @@ NovaRocks worker  +  NovaRocks worker  +  ...
 | `coordinator` | 接收客户端语句，解析 SQL，优化计划，调度 fragment 到后端 | 主 HTTP 或 HTTPS，同时接收 SQL 和公告 |
 | `worker` | 执行 coordinator 下发的 fragment，处理 exchange、结果回传和 lifecycle control | Data gRPC：`novarocks.internal-communication.port`；Control gRPC：`novarocks.internal-communication.control-port`；worker 主 HTTP：`http-server.http.port` |
 
+两个角色分别从自己的 `novarocks.properties` 读取
+`novarocks.runtime.coordination-runtime-worker-threads`。省略或填 `0` 时，按本进程可用的
+CPU 并行度设置线程数，系统无法报告并行度时使用 1 个线程。填正整数可指定该角色的线程数。
+coordinator 的成员管理、心跳、清单读取、控制连接与查询回收监督使用这个独立运行时，
+worker 用它向各个发现地址发送公告。两端的线程数可以不同。
+
 ## 前提条件
 
 - coordinator 和 worker 使用同一发布版本的 NovaRocks。发布方应确保每个生产标签只对应一份发布内容。
@@ -112,7 +118,9 @@ RPC ingress 的 worker 容量按 listener 生效。worker 的 `config.properties
 `exchange.max-buffer-size` 设置每个接收实例的线路字节窗口，`sink.max-buffer-size` 设置每个输出缓冲
 的发送留存软阈值，两项默认均为 `32MB`。空窗口可为首个完整 Unit 授信，即使该 Unit 大于配置窗口。
 发送留存达到阈值时，生产者等留存释放后再开始下一次编码。数据消息仍受 ordinary request 上限约束。
-Control 使用独立的 Tokio 运行时和线程。普通入口的运行与等待限制只约束普通请求。
+Control 监听使用独立的 Tokio 运行时。`novarocks.runtime.internal-communication-ingress.control-worker-threads`
+同时设置 Control 监听和四类 worker 执行器各自的线程数，分别用于节点执行物化、节点执行清理、
+建立清理和生命周期处理。该配置与协调线程数相互独立。普通入口的运行与等待限制只约束普通请求。
 
 RPC endpoint 由唯一的 RPC method manifest 决定，认证后在读取 request body 和调用
 handler 前拒绝错误域，不转发到另一条 listener：
