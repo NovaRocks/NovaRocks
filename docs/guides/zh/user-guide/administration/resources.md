@@ -201,6 +201,19 @@ unsafe 的地址、别名和生命周期要求继续由模型/Miri 与静态复�
 
 [由角色配置复算节点池](../deployment/sizing.md)包含单机共享与四机部署的输入、预检和指标。
 
+## 按拒绝原因复核内存
+
+先留终页原文、查询 ID、节点 UUID 和时间窗。每次只沿一类原因查，避免因同名错误直接提高单条查询预算。
+
+| 看到的证据 | 先查什么 | 如何确认恢复 |
+| --- | --- | --- |
+| 131079，`Query exceeded per-node memory limit` | 单个 BE 上同一查询的 Task 合计。对照部署值、语句覆盖、Allocated、Delta 和 Top Consumers | 撤销低限额，在相同输入上复核结果，观察其他查询是否正常。已[实跑等值 Join](../performance/join-memory.md) |
+| 131079，`Worker process reached its memory limit` | 同机所有负载、进程界限和回收后的驻留量。即便单查询还没触顶也可能被选中 | 先减轻同机压力，复查驻留、回收与保护次数。参见[进程保护场景](../../../../../tests/system-test-runner/src/scenarios/execution_failure/process_memory.rs) |
+| 131073，`EXCEEDED_GLOBAL_MEMORY_LIMIT` | 比较同一查询跨 BE 的用户、总量两条线。核对 FE 部署和语句覆盖，保留错误所指的具体项 | 在原并发和原投影复核两条总量与结果 |
+| 131076，`CLUSTER_OUT_OF_MEMORY` | 查 FE 看到的 Worker 报告时间、满池与有效容量，以及并发查询消耗 | 节点报告齐全、压力解除且原工作负载能推进。与上一行分别见[集群限额与压力场景](../../../../../tests/system-test-runner/src/scenarios/execution_failure/cluster_memory.rs) |
+
+后三类据现有实现和原生场景说明，本轮没有主动触发。错误信息不足时按原 ID 查阶段、任务、进程和同窗监控，暂不确定责任层。
+
 ## Worker 内存配置
 
 Worker 用进程内存上界 P 解释 `memory.heap-headroom-per-node` 与
