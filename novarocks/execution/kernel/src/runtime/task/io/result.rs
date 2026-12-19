@@ -329,10 +329,15 @@ struct RootInputAuthorityInner {
     state: std::sync::Mutex<RootInputPosition>,
     records: [std::sync::Mutex<RootInputExitRecord>; ROOT_EXIT_RECORDS],
     notification: std::sync::Mutex<RootInputNotification>,
-    receipt_observer: std::sync::Mutex<RootInputReceiptObserver>,
+    // A refused submit drains the stopped sink while preparation still owns
+    // rollback. Each can wait on the same notification tail with its own Waker.
+    preparation_receipt: std::sync::Mutex<RootInputReceiptObserver>,
+    runtime_receipt: std::sync::Mutex<RootInputReceiptObserver>,
     notifying: std::sync::atomic::AtomicBool,
     notify_pending: std::sync::atomic::AtomicBool,
     unresolved: std::sync::atomic::AtomicBool,
+    // A fault at either endpoint closes admission. The other observer must
+    // still receive its own physical exit notification.
     receipt_failed: std::sync::atomic::AtomicBool,
     observable: Arc<Observable>,
 }
@@ -789,6 +794,7 @@ impl RootInputAuthorityInner {
     }
     fn receipt_fault(
         self: &Arc<Self>,
+        slot: &std::sync::Mutex<RootInputReceiptObserver>,
         phase: RootInputReceiptPhase,
         payload: Option<RootInputPanic>,
         changed: bool,
@@ -797,11 +803,11 @@ impl RootInputAuthorityInner {
         use crate::runtime::{execution_health::ExecutionExitOrigin, task::ExecutionReason};
         use novarocks_failure_types::{FailureClass, FailureFact};
         let index = phase as usize;
-        self.receipt_failed
-            .store(true, std::sync::atomic::Ordering::Release);
         {
-            let mut observer = self.receipt_observer.lock().unwrap();
+            let mut observer = slot.lock().unwrap();
             observer.failed = true;
+            self.receipt_failed
+                .store(true, std::sync::atomic::Ordering::Release);
             if let Some(publishing) = publishing {
                 observer.publishing = Some(publishing);
             }
@@ -829,31 +835,31 @@ impl RootInputAuthorityInner {
         // The primary was addressable before publication. This same original
         // synchronous continuation now owns its one disposal; it cannot await
         // or unwind a raw payload through another foreign operation.
-        let mut primary = self.receipt_observer.lock().unwrap().primary[index].take();
+        let mut primary = slot.lock().unwrap().primary[index].take();
         if primary.is_some() {
             let disposed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
                 std::mem::ManuallyDrop::drop(primary.as_mut().unwrap());
             }));
             unsafe { std::ptr::write(&mut primary, None) };
             if let Err(secondary) = disposed {
-                self.receipt_observer.lock().unwrap().secondary[index] =
+                slot.lock().unwrap().secondary[index] =
                     Some(std::mem::ManuallyDrop::new(secondary));
             }
         }
         // A metadata endpoint failure never rewrites a physical body receipt.
     }
-    fn poll_receipt(self: &Arc<Self>, waker: &std::task::Waker) -> RootWorkExitProgress {
+    fn poll_receipt(
+        self: &Arc<Self>,
+        slot: &std::sync::Mutex<RootInputReceiptObserver>,
+        waker: &std::task::Waker,
+    ) -> RootWorkExitProgress {
         let progress = self.progress();
         if progress != RootWorkExitProgress::Pending {
             return progress;
         }
         let clone = {
-            let mut observer = self.receipt_observer.lock().unwrap();
-            if observer.failed
-                || self
-                    .receipt_failed
-                    .load(std::sync::atomic::Ordering::Acquire)
-            {
+            let mut observer = slot.lock().unwrap();
+            if observer.failed {
                 return progress;
             }
             if observer.registering {
@@ -874,7 +880,7 @@ impl RootInputAuthorityInner {
                         gate.entered.send(()).unwrap();
                         gate.release.lock().unwrap().recv().unwrap();
                     }
-                    self.receipt_fault(RootInputReceiptPhase::Clone, None, true, None);
+                    self.receipt_fault(slot, RootInputReceiptPhase::Clone, None, true, None);
                     return self.progress();
                 }
                 false
@@ -886,34 +892,40 @@ impl RootInputAuthorityInner {
         if clone {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.clone())) {
                 Ok(cloned) => {
-                    let mut observer = self.receipt_observer.lock().unwrap();
+                    let mut observer = slot.lock().unwrap();
                     observer.registered = Some(std::mem::ManuallyDrop::new(cloned));
                     observer.registering = false;
                 }
                 Err(payload) => {
-                    self.receipt_fault(RootInputReceiptPhase::Clone, Some(payload), false, None);
-                    self.receipt_observer.lock().unwrap().registering = false;
+                    self.receipt_fault(
+                        slot,
+                        RootInputReceiptPhase::Clone,
+                        Some(payload),
+                        false,
+                        None,
+                    );
+                    slot.lock().unwrap().registering = false;
                 }
             }
         }
         let progress = self.progress();
         if progress != RootWorkExitProgress::Pending {
-            self.publish_receipt();
+            self.publish_to(slot);
         }
         progress
     }
     fn publish_receipt(self: &Arc<Self>) {
+        self.publish_to(&self.runtime_receipt);
+        self.publish_to(&self.preparation_receipt);
+    }
+    fn publish_to(self: &Arc<Self>, slot: &std::sync::Mutex<RootInputReceiptObserver>) {
         loop {
             if self.progress() == RootWorkExitProgress::Pending {
                 return;
             }
             let mut publishing = {
-                let mut observer = self.receipt_observer.lock().unwrap();
-                if observer.failed
-                    || self
-                        .receipt_failed
-                        .load(std::sync::atomic::Ordering::Acquire)
-                {
+                let mut observer = slot.lock().unwrap();
+                if observer.failed {
                     return;
                 }
                 if observer.active || observer.registering {
@@ -935,12 +947,13 @@ impl RootInputAuthorityInner {
             }));
             if let Err(payload) = woke {
                 self.receipt_fault(
+                    slot,
                     RootInputReceiptPhase::Wake,
                     Some(payload),
                     false,
                     publishing.take(),
                 );
-                self.receipt_observer.lock().unwrap().active = false;
+                slot.lock().unwrap().active = false;
                 return;
             }
             let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
@@ -950,11 +963,17 @@ impl RootInputAuthorityInner {
             // any further publication; moving a dropped Box/Waker is forbidden.
             unsafe { std::ptr::write(&mut publishing, None) };
             if let Err(payload) = dropped {
-                self.receipt_fault(RootInputReceiptPhase::Drop, Some(payload), false, None);
-                self.receipt_observer.lock().unwrap().active = false;
+                self.receipt_fault(
+                    slot,
+                    RootInputReceiptPhase::Drop,
+                    Some(payload),
+                    false,
+                    None,
+                );
+                slot.lock().unwrap().active = false;
                 return;
             }
-            let mut observer = self.receipt_observer.lock().unwrap();
+            let mut observer = slot.lock().unwrap();
             observer.active = false;
             if !observer.again {
                 return;
@@ -1025,7 +1044,8 @@ impl RootInputAuthority {
                     std::sync::Mutex::new(RootInputExitRecord::default())
                 }),
                 notification: std::sync::Mutex::new(RootInputNotification::default()),
-                receipt_observer: std::sync::Mutex::new(RootInputReceiptObserver::default()),
+                preparation_receipt: Default::default(),
+                runtime_receipt: Default::default(),
                 notifying: std::sync::atomic::AtomicBool::new(false),
                 notify_pending: std::sync::atomic::AtomicBool::new(false),
                 unresolved: std::sync::atomic::AtomicBool::new(false),
@@ -1035,7 +1055,8 @@ impl RootInputAuthority {
         };
         drop(authority.inner.state.lock().unwrap());
         drop(authority.inner.notification.lock().unwrap());
-        drop(authority.inner.receipt_observer.lock().unwrap());
+        drop(authority.inner.preparation_receipt.lock().unwrap());
+        drop(authority.inner.runtime_receipt.lock().unwrap());
         for record in &authority.inner.records {
             drop(record.lock().unwrap());
         }
@@ -1138,7 +1159,13 @@ impl RootInputAuthority {
     /// Its clone/wake/drop failure is an independent supervision incident and
     /// never rolls back a body receipt already established before publication.
     pub fn poll_input_exit(&self, waker: &std::task::Waker) -> RootWorkExitProgress {
-        self.inner.poll_receipt(waker)
+        self.inner.poll_receipt(&self.inner.runtime_receipt, waker)
+    }
+    /// The original preparation owner can observe rollback concurrently with
+    /// the sink factory. Its metadata Waker has the same lifetime restrictions.
+    pub fn poll_preparation_input_exit(&self, waker: &std::task::Waker) -> RootWorkExitProgress {
+        self.inner
+            .poll_receipt(&self.inner.preparation_receipt, waker)
     }
     pub fn close(&self) {
         {
@@ -2497,7 +2524,7 @@ mod root_input_tests {
         let mut gate = ReleaseGate(Some(release_send));
         authority
             .inner
-            .receipt_observer
+            .runtime_receipt
             .lock()
             .unwrap()
             .mismatch_gate = Some(Arc::new(RootInputReceiptMismatchGate {
