@@ -19,13 +19,13 @@ under the License.
 
 # SQL correctness entrypoint
 
-原生 runner 仅发现 `tests/sql/correctness/`。当前阶段只维护功能与数据正确性，SQL benchmark binary、专用 workload、比较/采样协议及隐藏参数已退出；普通 elapsed 输出是运行说明。资产准入、失败保留和批准例外见 [测试治理](../../docs/zh/developer-guide/testing/test-governance.md)，suite 覆盖见 [correctness map](correctness/README.md)。
+原生 runner 仅发现 `tests/sql/correctness/`。当前阶段只维护功能与数据正确性，SQL benchmark binary、专用 workload、比较/采样协议及隐藏参数已退出；普通 elapsed 输出是运行说明。资产准入、失败保留和批准例外见 [测试治理](../../docs/guides/zh/developer-guide/testing/test-governance.md)，suite 覆盖见 [correctness map](correctness/README.md)。
 
 ## 原生运行与输入
 
 生产验收使用 cross-process 1FE+3BE。runner 从仓库的 [FE 和 BE 角色模板](../../tools/ci/fixtures/system-scenarios-base/) 为本次运行生成角色目录，通过显式 `NOVAROCKS_BIN` 启动 Server。角色目录接收本次准入的 catalog 文件与各角色的运行参数。`--config` 指定 SQL runner 及其 fixture 输入。`all-in-one` 只作 smoke。原生 owner 为实际选中有限动作建立准确授权并拥有 spawn、READY、执行和实际 shutdown。标准 dev 的能力由实际 cfg 编入，能力不授予控制权。
 
-先用规范 [dev-test.sh](../../tools/ci/dev-test.sh) 同次准备 workspace tests/bins，真实 Cargo JSON 绑定路径、自报和 hash。CLI 保留原 `tests/sql/runner/Cargo.toml` 与包身份，库位于其子目录；裸 `cargo run --manifest-path tests/sql/runner/Cargo.toml -- ...` 仍明确运行 SQL CLI。日常/CI 使用已准备程序，退出次级构建。完整合同见 [构建选择](../../docs/zh/developer-guide/testing/test-governance.md#构建选择与控制授权)。
+先用规范 [dev-test.sh](../../tools/ci/dev-test.sh) 同次准备 workspace tests/bins，真实 Cargo JSON 绑定路径、自报和 hash。CLI 保留原 `tests/sql/runner/Cargo.toml` 与包身份，库位于其子目录；裸 `cargo run --manifest-path tests/sql/runner/Cargo.toml -- ...` 仍明确运行 SQL CLI。日常/CI 使用已准备程序，退出次级构建。完整合同见 [构建选择](../../docs/guides/zh/developer-guide/testing/test-governance.md#构建选择与控制授权)。
 
 按 [共享 Compose 说明](../../docker/iceberg-rest/README.md) 启动服务，再读取本工作树配置。
 
@@ -74,7 +74,7 @@ HMS 的 `iceberg-hms` suite 使用封闭的 `hms-read-only-compatibility-v1` 输
 
 `-- @tags=test-capability:mv-index-first-scan-hold` 仅用于本用例明确重启的 FE。runner 在该代启动前授权，首轮在读取目录名单前等待。把标签放在需要冷索引或独占前台故障的首、末步骤上，单步只标一次。该代最后一个标记步骤后释放，下一代须独立声明。自动发现和后台发布顺序由 System 场景验证。
 
-能力需求来自 merge/过滤后真正选中的有限步骤、已有指令与原生 capability tag；普通 SQL 仍使用同一主产物，内部断言不能因缺测试产物而跳过。feature 编入、profile、suite 名或旧环境不授予控制，裸测试 CALL 也没有自动权限。`test-capability:mv-document-observation` 只声明非破坏观察，不授予 wipe；未知 `test-capability:` 值明确拒绝。`mv_storage_contract_shared_document_revisions.sql` query 5/6 已就近声明此 tag，并保留原六个普通标签；两步只请求非破坏观察，SQL/expected/oracle 不变。G2 的完整 storage-contract 十个 case 已通过，验证范围与未运行项见 [G2 验证记录](../../docs/zh/developer-guide/testing/history/tst-g2-validation-status.md)。
+能力需求来自 merge/过滤后真正选中的有限步骤、已有指令与原生 capability tag；普通 SQL 仍使用同一主产物，内部断言不能因缺测试产物而跳过。feature 编入、profile、suite 名或旧环境不授予控制，裸测试 CALL 也没有自动权限。`test-capability:mv-document-observation` 只声明非破坏观察，不授予 wipe；未知 `test-capability:` 值明确拒绝。`mv_storage_contract_shared_document_revisions.sql` query 5/6 已就近声明此 tag，并保留原六个普通标签；两步只请求非破坏观察，SQL/expected/oracle 不变。G2 的完整 storage-contract 十个 case 已通过，验证范围与未运行项见 [G2 验证记录](../../docs/guides/zh/developer-guide/testing/history/tst-g2-validation-status.md)。
 
 每次 FE/BE launch/restart 在 spawn 前读真实产物自报，保存原双流、实际退出和角色映射；会话绑定实际 Process 与准确 statement/动作目标。自报的 profile 声明、binary cfg、package 局部事实及 null/unknown 分列，明确不作发布认证。缺授权、错误产物、原期限到期和实际资源/进程清理失败都保留原始失败，不能用未命中注入的正常结果代替通过。
 
@@ -249,7 +249,7 @@ U 只在迁移账中标 `NOT_EXECUTED`，保留 authoring 的完整实际结果�
 
 ## 开发选择与逐 case 证据
 
-开发入口按功能与自有输入选择。多个 `--feature <id>` 与 `--member sql-case:<suite>/<stem>` 可取并集，列举和执行使用同一选择。源文件与规范 golden 是成员输入，suite 配置和钩子是容器输入。删除仍由存活成员使用的 golden 会留下验证义务。显式重项、暂停、不稳定和已知失败各有独立语义。 [开发声明格式与入口](../../docs/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口) · [处置登记](../../tools/ci/baselines/dispositions.json)
+开发入口按功能与自有输入选择。多个 `--feature <id>` 与 `--member sql-case:<suite>/<stem>` 可取并集，列举和执行使用同一选择。源文件与规范 golden 是成员输入，suite 配置和钩子是容器输入。删除仍由存活成员使用的 golden 会留下验证义务。显式重项、暂停、不稳定和已知失败各有独立语义。 [开发声明格式与入口](../../docs/guides/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口) · [处置登记](../../tools/ci/baselines/dispositions.json)
 
 `--check-run-inputs` 使用执行选择和配置，只读校验可在启动前确认的 profile、拓扑、fixture、数据集和参考输入。实际运行只有一次原生调用，按所选成员的 profile 和 fixture 条件分批。各操作使用自身期限。旧的 `--suite/--only` 仍用于具名执行或直接诊断。
 

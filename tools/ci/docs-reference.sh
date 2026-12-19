@@ -41,6 +41,6 @@ publish() {
     fi
 }
 
-publish docs/guides/deployment/config-support.md
-publish docs/zh/user-guide/configuration/session.md
-publish docs/zh/user-guide/functions/index.md
+publish docs/guides/zh/user-guide/configuration/config-support.md
+publish docs/guides/zh/user-guide/configuration/session.md
+publish docs/guides/zh/user-guide/functions/index.md

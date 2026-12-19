@@ -80,7 +80,7 @@ pub(crate) fn with_variant_statistics_hint_for_history(
 ) -> String {
     if has_variant_history {
         format!(
-            "{message}; hint: this table has had Variant columns, and NovaRocks cannot read Variant column statistics written by other engines yet, which may be related (docs/guides/iceberg-v3/variant.md)"
+            "{message}; hint: this table has had Variant columns, and NovaRocks cannot read Variant column statistics written by other engines yet, which may be related (docs/guides/zh/user-guide/connectors/iceberg/variant.md)"
         )
     } else {
         message

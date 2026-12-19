@@ -105,7 +105,7 @@ fn rejects_iceberg_in_the_novarocks_catalog_directory() {
     let error = format!("{error:#}");
     assert!(error.contains("a.properties"));
     assert!(error.contains("require a Trino-format definition"));
-    assert!(error.contains("docs/guides/deployment/catalogs.md"));
+    assert!(error.contains("docs/guides/zh/user-guide/configuration/catalogs.md"));
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn rejects_absent_and_hadoop_catalog_types_in_trino_definitions() {
         let error = format!("{error:#}");
         assert!(error.contains("iceberg.catalog.type"));
         assert!(error.contains("REST or HIVE_METASTORE"));
-        assert!(error.contains("docs/guides/deployment/catalogs.md"));
+        assert!(error.contains("docs/guides/zh/user-guide/configuration/catalogs.md"));
     }
 }
 

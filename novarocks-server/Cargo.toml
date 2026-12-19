@@ -27,5 +27,5 @@ serde_json.workspace = true
 tempfile.workspace = true
 
 [package.metadata.novarocks.test]
-runtime-inputs = ["docs/guides/deployment/config-support.md", "target/debug/novarocks"]
+runtime-inputs = ["docs/guides/zh/user-guide/configuration/config-support.md", "target/debug/novarocks"]
 env-inputs = []
