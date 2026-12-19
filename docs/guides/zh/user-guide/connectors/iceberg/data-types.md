@@ -98,3 +98,5 @@ FROM lake.demo_shop.events;
 DROP TABLE lake.demo_shop.events;
 DROP TABLE lake.demo_shop.supply;
 ```
+
+按[订单结算月对照](../../functions/datetime.md#比较-utc-分区与上海营业月)比较同一日分区中相差一微秒的两笔订单。
