@@ -30,9 +30,9 @@ use novarocks_functions::{
     CheckedPureInstallation, EngineFunctionCatalog, EngineFunctionCatalogBuilder,
     PureEngineFunctionCatalog, validate_installed_operator_functions,
 };
-use novarocks_native_adapter::worker_application::CompiledStaticPlan;
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
 use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
+use novarocks_worker_server::worker_application::CompiledStaticPlan;
 
 use crate::connector_manifest::ConnectorManifest;
 use crate::static_plan::CompositionControl;

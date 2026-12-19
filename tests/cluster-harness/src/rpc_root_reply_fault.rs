@@ -58,8 +58,8 @@ pub use exchange_fault::{
     ExchangeFaultSelector, ExchangeFaultTarget, ExchangeSubscriptionStreamState,
 };
 
-const ROOT_PATH: &str = "/novarocks.NovaRocksGrpc/FetchRootResult";
-const COVERED_STATUS_PATH: &str = "/novarocks.NovaRocksGrpc/SubscribeTaskStatus";
+const ROOT_PATH: &str = "/novarocks.WorkerService/FetchRootResult";
+const COVERED_STATUS_PATH: &str = "/novarocks.WorkerService/SubscribeTaskStatus";
 const REQUEST_BYTES: usize = RootProfileV1::ENVELOPE_BYTES;
 const RESPONSE_BYTES: usize = RootProfileV1::SEGMENT_BYTES + RootProfileV1::ENVELOPE_BYTES;
 const FRAME_BYTES: usize = 16 * 1024;

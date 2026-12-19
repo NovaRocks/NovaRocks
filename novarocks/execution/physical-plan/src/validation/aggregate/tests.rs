@@ -41,9 +41,7 @@ fn binding(ty: crate::ValueType) -> crate::AggregateBinding {
                 semantic_parameters: Box::default(),
             }),
         },
-        phase: crate::AggregatePhase::Final {
-            sequence: crate::AggregateSequenceId::new(9),
-        },
+        phase: crate::AggregatePhase::Final,
         logical_argument_count: 1,
         merge_state: Some(crate::AggregateMergeBinding {
             state_interpretation: None,
@@ -58,11 +56,8 @@ fn binding(ty: crate::ValueType) -> crate::AggregateBinding {
     }
 }
 fn matches(a: &crate::AggregateBinding, b: &crate::AggregateBinding) -> bool {
-    aggregate_bindings_match(
-        a,
-        b,
-        &mut SemanticTraceWorkBudget::new(&crate::PlanLimits::default()),
-    )
+    let mut work = super::super::plain_validation_work();
+    aggregate_bindings_match_observed(a, b, &mut work).unwrap()
 }
 fn argument(binding: &crate::AggregateBinding) -> &crate::ValueType {
     let FunctionArgumentType::Value(value) = &binding.function.argument_types[0] else {
@@ -167,9 +162,9 @@ fn state_contract_only_relaxes_logical_value_root_nullability() {
             }
             3 => changed.logical_argument_count = 0,
             4 => {
-                changed.phase = crate::AggregatePhase::Final {
-                    sequence: crate::AggregateSequenceId::new(10),
-                }
+                changed.merge_state.as_mut().unwrap().state_format =
+                    novarocks_scalar_types::AggregateStateFormatId::try_new("test/other-format")
+                        .unwrap()
             }
             5 => {
                 changed.function.overload =
@@ -182,7 +177,7 @@ fn state_contract_only_relaxes_logical_value_root_nullability() {
 }
 
 #[test]
-fn state_contract_preserves_nested_semantics_and_charges_actual_type_work() {
+fn state_contract_preserves_nested_semantics_and_field_metadata() {
     use arrow_schema::{DataType, Field};
     let fields: Vec<_> = (0..320)
         .map(|index| {
@@ -203,20 +198,7 @@ fn state_contract_preserves_nested_semantics_and_charges_actual_type_work() {
     let mut b = a.clone();
     let nullable = argument(&b).with_nullable(true).unwrap();
     set_argument(&mut b, nullable);
-    let mut wide_budget = SemanticTraceWorkBudget { remaining: 1 << 20 };
-    assert!(aggregate_bindings_match(&a, &b, &mut wide_budget));
-    let charged = (1 << 20) - wide_budget.remaining;
-    assert!(
-        charged > 960,
-        "actual semantic fields/names and physical layout were observed"
-    );
-    let mut short_budget = SemanticTraceWorkBudget {
-        remaining: charged - 1,
-    };
-    assert!(!aggregate_bindings_match(&a, &b, &mut short_budget));
-    let mut exact_budget = SemanticTraceWorkBudget { remaining: charged };
-    assert!(aggregate_bindings_match(&a, &b, &mut exact_budget));
-    assert_eq!(exact_budget.remaining, 0);
+    assert!(matches(&a, &b));
     for (index, field) in fields.iter().enumerate() {
         for mutation in 0..2 {
             let mut changed = fields.clone();
@@ -410,29 +392,73 @@ fn variant_count_distinct_state_binding_cannot_cross_a_shared_binary_carrier() {
     assert!(!matches(&variant, &foreign_source));
 }
 
+fn shared_state_type(depth: usize, leaf_nullable: bool) -> crate::ValueType {
+    use arrow_schema::{DataType, Field};
+    use novarocks_scalar_types::{
+        ValueField, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
+    };
+    let storage = ValueTypeStorageLifetime::pure();
+    let mut layout = DataType::Int64;
+    let mut value = ValueTypeRef::try_new(
+        ValueKind::Scalar(layout.clone()),
+        leaf_nullable,
+        storage.clone(),
+    )
+    .unwrap();
+    for _ in 0..depth {
+        let mut children = Vec::new();
+        let mut fields = Vec::new();
+        for name in ["left", "right"] {
+            fields.push(Arc::new(Field::new(name, layout.clone(), value.nullable())));
+            children.push(ValueField::new(name, value.clone(), storage.clone()));
+        }
+        value = ValueTypeRef::try_new(
+            ValueKind::Struct(children.into_boxed_slice()),
+            false,
+            storage.clone(),
+        )
+        .unwrap();
+        layout = DataType::Struct(fields.into());
+    }
+    crate::ValueType::try_from_value(
+        value,
+        ValueLayout::try_from_normalized_arrow(layout, storage).unwrap(),
+    )
+    .unwrap()
+}
+
 #[test]
-fn json_group_representative_requires_every_ordered_state_key() {
-    let [first, second, state, wrong_state] = [1, 2, 3, 4].map(ValueId::new);
-    let produced = [first, second, state];
-    assert!(aggregate_outputs_reduce_into(&produced, &produced, true));
-    assert!(!aggregate_outputs_reduce_into(
-        &produced,
-        &[second, first, state],
-        true
-    ));
-    assert!(!aggregate_outputs_reduce_into(
-        &produced,
-        &[first, state],
-        true
-    ));
-    assert!(!aggregate_outputs_reduce_into(
-        &produced,
-        &[first, second, wrong_state],
-        true
-    ));
-    assert!(aggregate_outputs_reduce_into(
-        &produced,
-        &[first, state],
-        false
-    ));
+fn independent_shared_signatures_preserve_nested_nullability_and_first_refusal() {
+    use novarocks_scalar_types::{
+        CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Stop(CompileControlError, AtomicBool);
+    impl PureCompileControl for Stop {
+        fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            assert!(!self.1.load(Ordering::Relaxed));
+            if units == 0 {
+                return Ok(());
+            }
+            self.1.store(true, Ordering::Relaxed);
+            Err(self.0.clone())
+        }
+    }
+    let a = binding(shared_state_type(8, false));
+    let b = binding(shared_state_type(8, false));
+    let different = binding(shared_state_type(8, true));
+    for failure in [
+        CompileControlError::Cancelled,
+        CompileControlError::DeadlineExceeded,
+        CompileControlError::ResourceExhausted,
+    ] {
+        let stop = Stop(failure.clone(), AtomicBool::new(false));
+        let mut work = CompileCheckpoints::try_new(&stop, CompilePhase::Validate).unwrap();
+        assert_eq!(
+            aggregate_bindings_match_observed(&a, &b, &mut work),
+            Err(failure)
+        );
+        assert!(matches(&a, &b));
+        assert!(!matches(&a, &different));
+    }
 }

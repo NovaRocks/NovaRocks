@@ -23,6 +23,7 @@
 //! FE/BE execution conversion remain outside this package.
 // Design: ADR-0106 (docs/adr/ADR-0106-native-wire-layering-and-terminal-content-identity.md)
 pub mod error;
+pub mod runtime_filter;
 pub use error::{FieldPath, FieldPathSegment, ProtocolError, ProtocolErrorKind};
 
 /// Validated catalog identity, materialization, and reachability carriers.
@@ -89,3 +90,6 @@ pub(crate) fn inconsistent(path: FieldPath, detail: impl Into<String>) -> Protoc
 pub(crate) fn duplicate(path: FieldPath, detail: impl Into<String>) -> ProtocolError {
     ProtocolError::new(path, ProtocolErrorKind::DuplicateField, detail)
 }
+
+pub mod root_statistics_codec;
+pub mod root_write_commit_codec;

@@ -24,18 +24,6 @@ fn governed_channel(
     Arc<ResultRetainedBudget>,
     QueryMemoryBinding,
 ) {
-    governed_channel_with_send(retained, cap, 0)
-}
-
-fn governed_channel_with_send(
-    retained: u64,
-    cap: u64,
-    send_bytes: usize,
-) -> (
-    Arc<RootResultChannel>,
-    Arc<ResultRetainedBudget>,
-    QueryMemoryBinding,
-) {
     let task = task();
     let execution = task.query_execution_id();
     let query_id = execution.query_id();
@@ -63,7 +51,6 @@ fn governed_channel_with_send(
         limits,
         Arc::new(ExecutionHealth::default()),
         0,
-        send_bytes,
         Some(&binding),
     )
     .unwrap();
@@ -105,7 +92,7 @@ async fn root_ack_accepts_send_metadata_after_its_attempt_reaches_the_limit() {
     use std::alloc::{GlobalAlloc, Layout, System};
 
     let send_bytes = 512;
-    let (channel, _, binding) = governed_channel_with_send(4 << 20, 512, send_bytes);
+    let (channel, _, binding) = governed_channel(4 << 20, 512);
     let scope = binding.memory_context();
     publish(&channel, b"a", false);
     let fetch = channel.begin_read(&read(&channel, Some(1), 0)).unwrap();
@@ -127,8 +114,7 @@ async fn root_ack_accepts_send_metadata_after_its_attempt_reaches_the_limit() {
     ));
     assert!(scope.check_limit().is_err());
     let admitted = channel.begin_read(&read(&channel, None, 1)).unwrap();
-    let mut metadata = admitted.try_reserve_send_metadata(send_bytes).unwrap();
-    assert_eq!(metadata.try_grow(1), Err(RootChannelError::SendGeometry));
+    let metadata = admitted.try_reserve_send_metadata(send_bytes).unwrap();
     assert_eq!(scope.accounted_bytes(), 0);
     assert_eq!(admitted.apply_consumed().unwrap(), 1);
     assert_eq!(scope.accounted_bytes(), 0);
@@ -182,7 +168,7 @@ async fn governed_root_blocked_and_late_ack_keep_the_same_segment_position() {
 async fn full_pool_does_not_block_the_original_root_window() {
     let fixed = ROOT_FIXED_BYTES;
     let segment = ROOT_SEGMENT_BACKING_BYTES;
-    let (first, budget, binding) = governed_channel_with_send(fixed + segment, 32 << 20, 512);
+    let (first, budget, binding) = governed_channel(fixed + segment, 32 << 20);
     let spec = first.spec().clone();
     let limits = first.limits;
     first.close(RootRetentionClose::NodeExecutionReleased);
@@ -199,7 +185,6 @@ async fn full_pool_does_not_block_the_original_root_window() {
         limits,
         Arc::new(ExecutionHealth::default()),
         0,
-        512,
         Some(&binding),
     )
     .expect("a full pool does not deny a retained window");
@@ -307,10 +292,9 @@ fn governed_root_retained_growth_refuses_finishing_and_end_before_visibility() {
 }
 
 #[test]
-fn ordinary_and_send_metadata_keep_separate_positions_through_growth() {
+fn ordinary_and_send_metadata_keep_separate_positions_and_refund_on_drop() {
     let size = std::mem::size_of::<RootMetadataReservation>();
-    let send_limit = size + 8;
-    let (channel, budget, binding) = governed_channel_with_send(2 << 20, 1, send_limit);
+    let (channel, budget, binding) = governed_channel(2 << 20, 1);
     let initial = channel
         .physical
         .fixed_metadata_bytes
@@ -333,26 +317,18 @@ fn ordinary_and_send_metadata_keep_separate_positions_through_growth() {
         )
     };
     let read = channel.begin_read(&read(&channel, None, 0)).unwrap();
-    assert!(matches!(
-        read.try_reserve_send_metadata(send_limit + 1),
-        Err(RootChannelError::SendGeometry)
-    ));
     assert_eq!(counts(), (0, 0, 0));
-    let mut ordinary = channel.try_reserve_metadata(size).unwrap();
-    let mut first = read.try_reserve_send_metadata(size).unwrap();
+    let ordinary = channel.try_reserve_metadata(size).unwrap();
+    let first = read.try_reserve_send_metadata(size).unwrap();
     let second = read.try_reserve_send_metadata(size).unwrap();
     assert_eq!(counts(), (3 * size, 3, 2));
-    first.try_grow(8).unwrap();
-    ordinary.try_grow(9).unwrap();
-    assert_eq!(counts(), (3 * size + 17, 3, 2));
     drop(ordinary);
-    assert_eq!(counts(), (2 * size + 8, 2, 2));
-    assert_eq!(first.try_grow(1), Err(RootChannelError::SendGeometry));
+    assert_eq!(counts(), (2 * size, 2, 2));
     assert!(matches!(
         read.try_reserve_send_metadata(size),
         Err(RootChannelError::Capacity(_))
     ));
-    assert_eq!(counts(), (2 * size + 8, 2, 2));
+    assert_eq!(counts(), (2 * size, 2, 2));
     drop(first);
     let replacement = read.try_reserve_send_metadata(size).unwrap();
     assert_eq!(counts(), (2 * size, 2, 2));
@@ -385,7 +361,6 @@ fn opening_the_exact_metadata_layout_does_not_preallocate_future_sends() {
         limits,
         Arc::new(ExecutionHealth::default()),
         fixed - core + 1,
-        fixed / 2,
         None,
     );
     assert!(matches!(over,Err(RootChannelError::Capacity(ref refusal))
@@ -401,7 +376,6 @@ fn opening_the_exact_metadata_layout_does_not_preallocate_future_sends() {
         limits,
         Arc::new(ExecutionHealth::default()),
         fixed - core,
-        fixed / 2,
         None,
     )
     .unwrap();
@@ -414,10 +388,6 @@ fn opening_the_exact_metadata_layout_does_not_preallocate_future_sends() {
     );
     channel.mark_node_execution_owned().unwrap();
     let read = channel.begin_read(&read(&channel, None, 0)).unwrap();
-    assert!(matches!(
-        read.try_reserve_send_metadata(fixed / 2 + 1),
-        Err(RootChannelError::SendGeometry)
-    ));
     assert!(matches!(
         read.try_reserve_send_metadata(fixed / 2),
         Err(RootChannelError::Capacity(_))

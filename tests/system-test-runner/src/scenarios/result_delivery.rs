@@ -251,7 +251,7 @@ impl Scenario for RootReadRefusal {
                     == "root read was refused by its owning channel"
                 && !manifest.identity_refusal.ack_receipt
                 && !manifest.identity_refusal.resource_facts
-                && manifest.path == "/novarocks.NovaRocksGrpc/FetchRootResult",
+                && manifest.path == "/novarocks.WorkerService/FetchRootResult",
             "unsupported root refusal manifest"
         );
         let epoch = Instant::now();

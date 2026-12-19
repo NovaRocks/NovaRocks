@@ -83,9 +83,9 @@ impl ApplySend {
         let client = self.client.clone();
         let running = GatedWork::new(exit, self, handoff, panic).run(
             generation,
-            async move { client.ready_call(wire::apply_method(true), deadline).await },
+            async move { client.ready_apply(wire::apply_method(true), deadline).await },
             |send, ready| async move {
-                let (call, acquired) = match ready {
+                let call = match ready {
                     Ok(value) => value,
                     Err(error) => {
                         let mut receipts = send.receipts();
@@ -96,7 +96,7 @@ impl ApplySend {
                         return BodyOutcome::ReceiptsRecorded;
                     }
                 };
-                send.dispatch(crate::rpc::task_transport::RpcCallSource { call, acquired })
+                send.dispatch(call)
                     .await
             },
         );
@@ -113,12 +113,12 @@ impl ApplySend {
             .zip(self.keys.iter())
             .map(|(intent, key)| PendingReceipt {
                 key: *key,
-                sent: SentOperation::of(intent),
+                sent: SentOperation::from(intent),
             })
             .collect();
         AcceptedReceipts::new(pending, self.reports.clone())
     }
-    async fn dispatch(mut self, call: crate::rpc::task_transport::RpcCallSource) -> BodyOutcome {
+    async fn dispatch(mut self, call: novarocks_coordinator_rpc::apply::ReadyApply) -> BodyOutcome {
         let mut receipts = self.receipts();
         let Some(remaining) = self
             .deadline
@@ -139,26 +139,6 @@ impl ApplySend {
                 return BodyOutcome::ReceiptsRecorded;
             }
         };
-        let control = matches!(request.request, wire::EncodedMethodRequest::Control(_));
-        let max = self
-            .client
-            .method_message_limits(wire::apply_method(control))
-            .1;
-        if request.items != self.operations.len()
-            || request.request.response_max_bytes() != max as u64
-        {
-            receipts.uniform(OperationDispatchResult::ApplyReplyContractViolation);
-            return BodyOutcome::ReceiptsRecorded;
-        }
-        let Ok(plan) =
-            novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan::for_response(
-                request.items,
-                max,
-            )
-        else {
-            receipts.uniform(OperationDispatchResult::ApplyReplyContractViolation);
-            return BodyOutcome::ReceiptsRecorded;
-        };
         let now = Instant::now();
         if now >= self.deadline {
             receipts.uniform(OperationDispatchResult::NonWorkerRejected);
@@ -175,14 +155,14 @@ impl ApplySend {
             }
         }
         if let Err(dispatch) = super::execute::send_operations_in(
+            #[cfg(novarocks_dev_controls)]
             &self.client,
             request.request,
             deadline,
             &mut receipts,
             self.clock.as_ref(),
             self.lifecycle.as_ref(),
-            &mut Some(call),
-            Some(plan),
+            call,
         )
         .await
         {
@@ -233,7 +213,7 @@ pub(crate) async fn run(job: SendJob) {
 }
 
 struct ReadyAction {
-    call: crate::rpc::task_transport::RpcCallSource,
+    call: novarocks_coordinator_rpc::apply::ReadyApply,
     _active: Option<crate::rpc::apply_send_owner::ActiveSend>,
 }
 struct PreparationInput {
@@ -274,13 +254,13 @@ async fn prepare_input(
                 .map_err(super::prepare::PreparationFailure::WorkloadAdmission)?,
         )
     };
-    let (call, acquired) = input
+    let call = input
         .client
-        .ready_call(input.method, input.deadline)
+        .ready_apply(input.method, input.deadline)
         .await
         .map_err(super::prepare::PreparationFailure::Channel)?;
     Ok(ReadyAction {
-        call: crate::rpc::task_transport::RpcCallSource { call, acquired },
+        call,
         _active: active,
     })
 }

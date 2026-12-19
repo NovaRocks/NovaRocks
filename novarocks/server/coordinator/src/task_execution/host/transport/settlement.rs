@@ -27,8 +27,7 @@ use crate::{
     },
 };
 use novarocks_coordination_types::MonotonicClock;
-use novarocks_execution_types::OperationOutcome;
-use novarocks_proto::novarocks as proto;
+use novarocks_coordinator_rpc::apply::ApplyReply;
 use std::collections::VecDeque;
 
 pub(crate) struct PendingReceipt {
@@ -108,27 +107,26 @@ impl AcceptedReceipts {
             );
         }
     }
+    pub(super) fn len(&self) -> usize {
+        self.pending.len()
+    }
     pub(super) fn response(
         &mut self,
-        response: proto::ApplyTaskOperationsResponse,
+        response: ApplyReply,
         #[cfg(novarocks_dev_controls)] probe: Option<&crate::test_session::control_rpc::ControlRpc>,
-        on_identity_mismatch: impl FnOnce(),
     ) {
         let sent = self
             .pending
             .iter()
             .map(|item| item.sent)
             .collect::<Vec<_>>();
-        let mut on_identity_mismatch = Some(on_identity_mismatch);
-        for projection in wire::project_apply_response(&sent, &response) {
+        for projection in response
+            .project(&sent)
+            .into_iter()
+            .map(wire::project_receipt)
+        {
             if let Some(detail) = projection.unreadable_ack.as_ref() {
                 tracing::warn!(detail=%detail,"task operation acknowledgement is unreadable");
-            }
-            if projection.acknowledgement.worker_outcome()
-                == Some(OperationOutcome::IdentityMismatch)
-                && let Some(retire) = on_identity_mismatch.take()
-            {
-                retire();
             }
             #[cfg(novarocks_dev_controls)]
             if let Some(probe) = probe

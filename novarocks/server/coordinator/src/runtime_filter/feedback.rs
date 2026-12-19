@@ -10,7 +10,7 @@ use novarocks_connector_api::connector::read_stack::{
 use novarocks_connector_types::{Bound, ConnectorValue, Domain, Range, TupleDomain, ValueSet};
 use novarocks_execution::runtime_filter::contribution::MembershipValues;
 use novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain;
-use novarocks_execution_types::QueryId;
+
 use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
@@ -359,18 +359,18 @@ impl RuntimeFilterFeedbackState {
         publisher_process: WorkerProcessId,
         publisher: Option<TaskIdentity>,
     ) -> Result<RuntimeFilterFeedbackAdmission, String> {
-        if feedback.query_id != self.execution_id.query_id() {
+        if feedback.query_id() != self.execution_id.query_id() {
             return Ok(RuntimeFilterFeedbackAdmission::IgnoredForeignQuery);
         }
         self.admit_terminal(
             &TerminalFeedbackFacts {
-                channel_id: feedback.channel_id,
-                deployment_epoch: feedback.deployment_epoch,
-                contract_digest: &feedback.contract_digest,
+                channel_id: feedback.channel_id(),
+                deployment_epoch: feedback.deployment_epoch(),
+                contract_digest: feedback.contract_digest(),
                 publisher_process,
                 publisher,
             },
-            match &feedback.outcome {
+            match feedback.outcome() {
                 TaskFeedbackOutcome::CanonicalDomain(encoded) => {
                     TerminalFeedback::CanonicalDomain(encoded.as_slice())
                 }
@@ -492,89 +492,8 @@ enum TerminalFeedback<'a> {
     Unavailable,
 }
 
-/// What one publisher reported for one channel, as the task carrier delivers it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum TaskFeedbackOutcome {
-    CanonicalDomain(Vec<u8>),
-    /// This publisher will never produce a usable domain for this channel.
-    Unavailable,
-}
-
-/// One channel's terminal feedback, recovered from a task's dynamic filter
-/// domain.
-///
-/// This is the read side of what a backend advertises through its task status
-/// and retains for a `FetchTaskDynamicFilters`. It is parsed here, beside the
-/// admission that consumes it, so the wire shape has exactly one reader.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TaskRuntimeFilterFeedback {
-    query_id: QueryId,
-    channel_id: u32,
-    deployment_epoch: u64,
-    contract_digest: [u8; 32],
-    outcome: TaskFeedbackOutcome,
-}
-
-impl TaskRuntimeFilterFeedback {
-    /// Recovers one channel's feedback from the envelope a task advertised.
-    ///
-    /// Every field is required. A kind this carrier does not use, a digest of
-    /// the wrong width, or a canonical domain with no payload is refused rather
-    /// than read as an empty or default statement: an unusable envelope is a
-    /// disagreement about the carrier, not a channel that reported nothing.
-    pub(crate) fn parse(
-        envelope: &novarocks_proto::filter::RuntimeFilterEnvelope,
-    ) -> Result<Self, String> {
-        use novarocks_proto::filter::RuntimeFilterEnvelopeKind;
-
-        let kind = RuntimeFilterEnvelopeKind::try_from(envelope.kind).map_err(|_| {
-            format!(
-                "task runtime filter feedback kind {} is unknown",
-                envelope.kind
-            )
-        })?;
-        let outcome = match kind {
-            RuntimeFilterEnvelopeKind::DegradedLogical => {
-                if envelope.payload.is_empty() {
-                    return Err(
-                        "task runtime filter feedback claims a canonical domain but carries no \
-                         payload"
-                            .into(),
-                    );
-                }
-                TaskFeedbackOutcome::CanonicalDomain(envelope.payload.clone())
-            }
-            RuntimeFilterEnvelopeKind::Unavailable => TaskFeedbackOutcome::Unavailable,
-            other => {
-                return Err(format!(
-                    "task runtime filter feedback carries envelope kind {other:?}, which is not a \
-                     terminal logical outcome"
-                ));
-            }
-        };
-        let query_id = envelope
-            .query_id
-            .as_ref()
-            .map(|id| QueryId::new(id.hi, id.lo))
-            .ok_or("task runtime filter feedback carries no query id")?;
-        let contract_digest: [u8; 32] = envelope
-            .schema_digest
-            .as_slice()
-            .try_into()
-            .map_err(|_| "task runtime filter feedback contract digest is not 32 bytes")?;
-        Ok(Self {
-            query_id,
-            channel_id: envelope.channel_id,
-            deployment_epoch: envelope.deployment_epoch,
-            contract_digest,
-            outcome,
-        })
-    }
-
-    pub(crate) const fn channel_id(&self) -> u32 {
-        self.channel_id
-    }
-}
+use novarocks_coordinator_rpc::reads::TaskFeedbackOutcome;
+pub use novarocks_coordinator_rpc::reads::TaskRuntimeFilterFeedback;
 
 fn channel_states(
     declaration: CoordinatorRuntimeFilterFeedbackDeclaration,

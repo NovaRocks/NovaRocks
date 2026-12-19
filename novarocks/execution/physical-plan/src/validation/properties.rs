@@ -1598,17 +1598,15 @@ fn derive_node_output_properties_from(
             let required = node.required_inputs.first();
             let expected_ordering = derive_ordering(fragment, node.id, &[], order_by);
             let expected = crate::PhysicalProperties {
-                distribution: if matches!(
-                    phase,
-                    crate::TopNPhase::Single | crate::TopNPhase::Final { .. }
-                ) {
+                distribution: if matches!(phase, crate::TopNPhase::Single | crate::TopNPhase::Final)
+                {
                     Distribution::Singleton
                 } else {
                     input.distribution.clone()
                 },
                 row_multiplicity: if matches!(
                     phase,
-                    crate::TopNPhase::Single | crate::TopNPhase::Final { .. }
+                    crate::TopNPhase::Single | crate::TopNPhase::Final
                 ) {
                     RowMultiplicity::SingleCopy
                 } else {
@@ -1618,27 +1616,27 @@ fn derive_node_output_properties_from(
             };
             let actual = target.actual(node, &expected);
             let distribution_valid = match phase {
-                crate::TopNPhase::Single | crate::TopNPhase::Final { .. } => {
+                crate::TopNPhase::Single | crate::TopNPhase::Final => {
                     required.is_some_and(|required| {
                         required.distribution == Distribution::Singleton
                             && required.ordering.is_empty()
                     }) && input.distribution == Distribution::Singleton
                         && actual.distribution == Distribution::Singleton
                 }
-                crate::TopNPhase::Partial { .. } => {
+                crate::TopNPhase::Partial => {
                     required.is_some_and(|required| {
                         required.distribution == input.distribution && required.ordering.is_empty()
                     }) && actual.distribution == input.distribution
                 }
             };
             let multiplicity_valid = match phase {
-                crate::TopNPhase::Single | crate::TopNPhase::Final { .. } => {
+                crate::TopNPhase::Single | crate::TopNPhase::Final => {
                     required.is_some_and(|required| {
                         required.row_multiplicity == RowMultiplicity::SingleCopy
                     }) && input.row_multiplicity == RowMultiplicity::SingleCopy
                         && actual.row_multiplicity == RowMultiplicity::SingleCopy
                 }
-                crate::TopNPhase::Partial { .. } => {
+                crate::TopNPhase::Partial => {
                     required
                         .is_some_and(|required| required.row_multiplicity == input.row_multiplicity)
                         && actual.row_multiplicity == input.row_multiplicity

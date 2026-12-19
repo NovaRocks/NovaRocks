@@ -144,7 +144,7 @@ fn publish(root: &Path, key: &str, body: serde_json::Value) -> Result<()> {
 }
 struct Body {
     index: usize,
-    stream: tonic::Streaming<proto::TaskStatusStreamEvent>,
+    stream: novarocks_coordinator_rpc::subscription::StatusStream,
     channel: CachedRpcChannel,
 }
 impl Body {
@@ -152,7 +152,8 @@ impl Body {
         let event = self
             .stream
             .message()
-            .await?
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?
             .context("held subscription ended")?;
         Ok(decode_revision_status_event(&event, FieldPath::root("held_status"))?.fact)
     }
@@ -195,11 +196,14 @@ async fn subscribe_one(
         generation: 1,
         resume_revision: 0,
     };
-    let (mut grpc, channel) = client
-        .grpc_for_covered_subscription_until(deadline)
+    let request = novarocks_rpc_codec::operation::decode_revision_status_subscription(
+        &request,
+        FieldPath::root("probe_subscription"),
+    )?;
+    let (stream, channel) = client
+        .probe_status(request, deadline)
         .await
-        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    let stream = grpc.subscribe_task_status(request).await?.into_inner();
+        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
     let mut body = Body {
         index,
         channel,
@@ -219,10 +223,10 @@ async fn run(
     deadline: Instant,
 ) -> Result<()> {
     use serde_json::json;
-    let slots = novarocks_native_adapter::rpc_lane::coordinator_lane_connections(
+    let slots = novarocks_rpc_transport::rpc_lane::coordinator_lane_connections(
         CoordinatorRpcLane::Observation,
     );
-    let streams = novarocks_native_adapter::rpc_lane::RpcLaneChannel::probe_streams();
+    let streams = novarocks_rpc_transport::rpc_lane::RpcLaneChannel::probe_streams();
     let capacity = slots * streams;
     publish(
         root,
@@ -248,9 +252,9 @@ async fn run(
     let mut bodies = subscribe(client, process, &ids, 0..capacity, deadline, slots).await?;
     let mut counts = BTreeMap::new();
     for body in &bodies {
-        let socket = body.channel.channel();
+        let (limit, available) = body.channel.probe_usage();
         ensure!(
-            socket.stream_limit() == streams && socket.available_streams() == 0,
+            limit == streams && available == 0,
             "subscription channel not full"
         );
         *counts.entry(body.channel.probe_slot()).or_insert(0usize) += 1;
@@ -273,13 +277,13 @@ async fn run(
     ensure!(
         extra.iter().all(|b| b.channel.probe_slot() >= slots
             && b.channel.same_generation_for_test(&extra[0].channel)
-            && b.channel.channel().available_streams() == 0),
+            && b.channel.probe_usage().1 == 0),
         "missing independent subscription extension"
     );
     ensure!(
         bodies
             .iter()
-            .all(|b| !b.channel.is_retired() && b.channel.channel().available_streams() == 0),
+            .all(|b| !b.channel.is_retired() && b.channel.probe_usage().1 == 0),
         "an original stream retired during expansion"
     );
     publish(

@@ -100,7 +100,6 @@ fn complete_fixture_with_types(
             Arc::from("v0"),
         )],
     );
-    let sequence = |ordinal: usize| AggregateSequenceId::new(41 + ordinal as u32);
     let (input, calls) = match mode {
         CompleteMode::ZeroCalls => (source, vec![]),
         CompleteMode::Single => (
@@ -127,9 +126,7 @@ fn complete_fixture_with_types(
                 .enumerate()
                 .map(|(ordinal, bound)| CallSpec {
                     bound,
-                    phase: AggregatePhase::Partial {
-                        sequence: sequence(ordinal),
-                    },
+                    phase: AggregatePhase::Partial,
                     id: AggregateCallId::new(10 + ordinal as u32),
                     arguments: if ordinal == 0 {
                         vec![]
@@ -153,9 +150,7 @@ fn complete_fixture_with_types(
                     .enumerate()
                     .map(|(ordinal, bound)| CallSpec {
                         bound,
-                        phase: AggregatePhase::Final {
-                            sequence: sequence(ordinal),
-                        },
+                        phase: AggregatePhase::Final,
                         id: AggregateCallId::new(20 + ordinal as u32),
                         arguments: vec![states[ordinal + 1]],
                         distinct: false,
@@ -224,7 +219,7 @@ fn complete_fixture_with_types(
             ty: definition.values()[value].ty.clone(),
         })
         .collect();
-    let mut filter = physical_filter(
+    let filter = physical_filter(
         fragment,
         producer,
         source,
@@ -236,16 +231,6 @@ fn complete_fixture_with_types(
         NullOrdering::First,
         2,
     );
-    if matches!(mode, CompleteMode::FinalMerge) {
-        filter.consumers[0].target = RuntimeFilterConsumerTarget::AggregateTopNScanField {
-            producer: filter.producers[0].witness,
-            lineage: Box::from([RuntimeFilterLineageStep::AggregateGroupKey {
-                fragment,
-                node: input,
-                group_key_ordinal: 0,
-            }]),
-        };
-    }
     let mut plan = crate::exec::operators::family_fixture::constant_sources::PlanBuilder::new(
         PlanVersionId::try_new([122; 16]).unwrap(),
         &fixture_sources,

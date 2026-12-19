@@ -35,9 +35,9 @@ use novarocks_rpc_codec::exchange_unit_codec::{
 };
 use std::num::NonZeroU64;
 
-const DELIVER: &str = "/novarocks.NovaRocksGrpc/DeliverExchangeUnit";
-const DEMAND: &str = "/novarocks.NovaRocksGrpc/RegisterExchangeDemand";
-const GRANTS: &str = "/novarocks.NovaRocksGrpc/SubscribeExchangeGrants";
+const DELIVER: &str = "/novarocks.WorkerService/DeliverExchangeUnit";
+const DEMAND: &str = "/novarocks.WorkerService/RegisterExchangeDemand";
+const GRANTS: &str = "/novarocks.WorkerService/SubscribeExchangeGrants";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum ExchangeFaultAction {

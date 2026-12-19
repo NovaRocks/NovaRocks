@@ -19,7 +19,7 @@ use super::*;
 use crate::physical_binding_v2::finish;
 use arrow::datatypes::{DataType, Field};
 use novarocks_expression_types::{BoundFunction, LegacyBindingMetadata};
-use novarocks_physical_plan::{AggregatePhase, AggregateSequenceId};
+use novarocks_physical_plan::AggregatePhase;
 use novarocks_scalar_types::{
     AggregateStateArgumentContract, CompileControlError, CompilePhase, FunctionArgumentEvaluation,
     FunctionArgumentType, FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError,
@@ -180,27 +180,12 @@ fn prefixes(source: &AggregateBinding, emit: bool, successful: bool) {
 }
 
 #[test]
-fn aggregate_copy_preserves_four_phases_sparse_sequences_and_full_owned_types() {
+fn aggregate_copy_preserves_four_phases_and_full_owned_types() {
     let phases = [
         AggregatePhase::Single,
-        AggregatePhase::Partial {
-            sequence: AggregateSequenceId::new(0),
-        },
-        AggregatePhase::Partial {
-            sequence: AggregateSequenceId::new(u32::MAX),
-        },
-        AggregatePhase::Intermediate {
-            sequence: AggregateSequenceId::new(0),
-        },
-        AggregatePhase::Intermediate {
-            sequence: AggregateSequenceId::new(u32::MAX),
-        },
-        AggregatePhase::Final {
-            sequence: AggregateSequenceId::new(0),
-        },
-        AggregatePhase::Final {
-            sequence: AggregateSequenceId::new(u32::MAX),
-        },
+        AggregatePhase::Partial,
+        AggregatePhase::Intermediate,
+        AggregatePhase::Final,
     ];
     for phase in phases {
         for contract in [
@@ -439,9 +424,7 @@ fn aggregate_copy_success_and_ordinary_errors_preserve_every_original_callback_p
 
 #[test]
 fn wide_aggregate_copy_has_real_prepare_quantum_and_sampled_emit_prefixes() {
-    let mut source = fixture(AggregatePhase::Partial {
-        sequence: AggregateSequenceId::new(u32::MAX),
-    });
+    let mut source = fixture(AggregatePhase::Partial);
     source.function.argument_types = novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
         (0..320)
             .map(|i| {

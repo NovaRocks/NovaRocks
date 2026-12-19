@@ -17,8 +17,8 @@
 
 //! Worker-local samples and attempts, visible only through their original grants.
 use super::*;
-use novarocks_native_adapter::test_observation_controls::WorkerObservationControls;
 use novarocks_worker::ProcessMemoryTarget;
+use novarocks_worker_execution::test_observation_controls::WorkerObservationControls;
 use serde_json::{Value, json};
 
 fn readings(s: &PressureSample) -> Value {

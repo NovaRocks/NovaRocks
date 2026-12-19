@@ -163,14 +163,14 @@ where
     work.step().map_err(E::from)?;
     match (left, right) {
         (FunctionArgumentType::Value(left), FunctionArgumentType::Value(right)) => {
-            left.exactly_equals_observed(right, || work.step().map_err(E::from))
+            left.exactly_equals_shared_observed(right, || work.step().map_err(E::from))
         }
         (
             FunctionArgumentType::CandidateGroup { element_type: left },
             FunctionArgumentType::CandidateGroup {
                 element_type: right,
             },
-        ) => left.exactly_equals_observed(right, || work.step().map_err(E::from)),
+        ) => left.exactly_equals_shared_observed(right, || work.step().map_err(E::from)),
         (
             FunctionArgumentType::Lambda {
                 parameter_types: left,
@@ -187,11 +187,12 @@ where
                 return Ok(false);
             }
             for (left, right) in left.iter().zip(right) {
-                if !left.exactly_equals_observed(right, || work.step().map_err(E::from))? {
+                if !left.exactly_equals_shared_observed(right, || work.step().map_err(E::from))? {
                     return Ok(false);
                 }
             }
-            left_result.exactly_equals_observed(right_result, || work.step().map_err(E::from))
+            left_result
+                .exactly_equals_shared_observed(right_result, || work.step().map_err(E::from))
         }
         _ => Ok(false),
     }

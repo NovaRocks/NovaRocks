@@ -31,10 +31,9 @@ use novarocks_scalar_types::{
 };
 
 use crate::{
-    AnnotationSubject, ConnectorReadOccurrenceId, Fragment, FragmentCuts, FragmentId,
-    FrozenCallError, FrozenFragmentCalls, FrozenFragmentPruning, FrozenPruningError, NodeId,
-    PhysicalPlan, PlanAnnotation, PlanVersionId, ResultPort, ValidationErrors,
-    derive_fragment_cuts,
+    AnnotationSubject, ConnectorReadOccurrenceId, Fragment, FragmentCutDerivation, FragmentCuts,
+    FragmentId, FrozenCallError, FrozenFragmentCalls, FrozenFragmentPruning, FrozenPruningError,
+    NodeId, PhysicalPlan, PlanAnnotation, PlanVersionId, ResultPort, ValidationErrors,
 };
 
 /// An owned input for the same checked constructor on FE and BE. It contains
@@ -904,6 +903,7 @@ pub fn extract_fragment_packages(
         pruning,
         |id| admissions.get(&id).copied().map(Into::into),
         control,
+        Ok,
     )
 }
 
@@ -917,21 +917,44 @@ pub fn extract_fragment_packages_input_derived(
     limits: crate::PlanLimits,
     control: &dyn PureCompileControl,
 ) -> Result<BTreeMap<FragmentId, FragmentPackage>, FragmentPackageExtractionError> {
+    map_fragment_packages_input_derived(plan, scans, writes, pruning, limits, control, Ok)
+}
+
+/// Project each checked package before building the next one. The caller's
+/// outputs stay private until every occurrence and parameter has been consumed.
+pub fn map_fragment_packages_input_derived<T, E: From<FragmentPackageExtractionError>>(
+    plan: &PhysicalPlan,
+    scans: &BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
+    writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
+    pruning: &BTreeMap<FragmentId, FrozenFragmentPruning>,
+    limits: crate::PlanLimits,
+    control: &dyn PureCompileControl,
+    project: impl FnMut(FragmentPackage) -> Result<T, E>,
+) -> Result<BTreeMap<FragmentId, T>, E> {
     control
         .checkpoint(CompilePhase::Validate, 0)
         .map_err(FragmentPackageExtractionError::Control)?;
     let profile = PackageValidationProfile::input_derived(limits);
-    extract_fragment_packages_observed(plan, scans, writes, pruning, |_| Some(profile), control)
+    extract_fragment_packages_observed(
+        plan,
+        scans,
+        writes,
+        pruning,
+        |_| Some(profile),
+        control,
+        project,
+    )
 }
 
-fn extract_fragment_packages_observed(
+fn extract_fragment_packages_observed<T, E: From<FragmentPackageExtractionError>>(
     plan: &PhysicalPlan,
     scans: &BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
     pruning: &BTreeMap<FragmentId, FrozenFragmentPruning>,
     mut validation: impl FnMut(FragmentId) -> Option<PackageValidationProfile>,
     control: &dyn PureCompileControl,
-) -> Result<BTreeMap<FragmentId, FragmentPackage>, FragmentPackageExtractionError> {
+    mut project: impl FnMut(FragmentPackage) -> Result<T, E>,
+) -> Result<BTreeMap<FragmentId, T>, E> {
     crate::constants::validate_plan_constants_observed(plan, control).map_err(
         |error| match error {
             crate::ConstantReferenceError::Control(error) => {
@@ -940,12 +963,19 @@ fn extract_fragment_packages_observed(
             error => FragmentPackageExtractionError::Local(FragmentPackageError::Constant(error)),
         },
     )?;
-    let mut cuts =
-        derive_fragment_cuts(plan).ok_or(FragmentPackageExtractionError::BoundaryDerivation)?;
+    let mut indexing = CompileCheckpoints::try_new(control, CompilePhase::Validate)
+        .map_err(FragmentPackageExtractionError::Control)?;
+    let cuts = FragmentCutDerivation::try_new_observed(plan, &mut indexing)
+        .map_err(FragmentPackageExtractionError::Control)?
+        .ok_or(FragmentPackageExtractionError::BoundaryDerivation)?;
+    let mut total = crate::validation::CutTotals::default();
     // Display/statistics annotations for the whole plan remain FE-owned. Index
     // local subjects once so unrelated peer statistics cannot grow a package.
-    let mut annotations_by_fragment: BTreeMap<FragmentId, Vec<PlanAnnotation>> = BTreeMap::new();
+    let mut annotations_by_fragment: BTreeMap<FragmentId, Vec<&PlanAnnotation>> = BTreeMap::new();
     for annotation in plan.annotations() {
+        indexing
+            .step()
+            .map_err(FragmentPackageExtractionError::Control)?;
         let id = match annotation.subject {
             AnnotationSubject::Plan => continue,
             AnnotationSubject::Fragment(id)
@@ -955,8 +985,11 @@ fn extract_fragment_packages_observed(
         annotations_by_fragment
             .entry(id)
             .or_default()
-            .push(annotation.clone());
+            .push(annotation);
     }
+    indexing
+        .finish()
+        .map_err(FragmentPackageExtractionError::Control)?;
     let mut outputs = BTreeMap::new();
     let mut consumed = std::collections::BTreeSet::new();
     let mut consumed_writes = std::collections::BTreeSet::new();
@@ -965,9 +998,18 @@ fn extract_fragment_packages_observed(
         let profile = validation(fragment.id()).ok_or(
             FragmentPackageExtractionError::MissingAdmission(fragment.id()),
         )?;
+        let mut boundary = CompileCheckpoints::try_new(control, CompilePhase::Validate)
+            .map_err(FragmentPackageExtractionError::Control)?;
+        let local_cuts = cuts
+            .export_counted(fragment.id(), &mut total, &mut boundary)
+            .map_err(FragmentPackageExtractionError::Control)?
+            .ok_or(FragmentPackageExtractionError::BoundaryDerivation)?;
         let mut local_scans = BTreeMap::new();
         let mut local_writes = BTreeMap::new();
         for node in fragment.nodes().values() {
+            boundary
+                .step()
+                .map_err(FragmentPackageExtractionError::Control)?;
             if let crate::NodeKind::Scan { occurrence, .. } = &node.kind {
                 let fact = scans
                     .get(occurrence)
@@ -977,6 +1019,9 @@ fn extract_fragment_packages_observed(
             }
         }
         for node in fragment.nodes().values() {
+            boundary
+                .step()
+                .map_err(FragmentPackageExtractionError::Control)?;
             if let crate::NodeKind::TableWriter { target } = &node.kind {
                 let fact = writes.get(&target.write_target_ordinal).ok_or(
                     FragmentPackageExtractionError::MissingWrite(target.write_target_ordinal),
@@ -985,10 +1030,20 @@ fn extract_fragment_packages_observed(
                 local_writes.insert(node.id, fact.clone());
             }
         }
-        let annotations = annotations_by_fragment
+        let local = annotations_by_fragment
             .remove(&fragment.id())
-            .unwrap_or_default()
-            .into_boxed_slice();
+            .unwrap_or_default();
+        let mut annotations = Vec::with_capacity(local.len());
+        for annotation in local {
+            boundary
+                .step()
+                .map_err(FragmentPackageExtractionError::Control)?;
+            annotations.push(annotation.clone());
+        }
+        let annotations = annotations.into_boxed_slice();
+        boundary
+            .finish()
+            .map_err(FragmentPackageExtractionError::Control)?;
         let counts = visit_fragment_parameter_references(fragment, control, |_| {})
             .map_err(extraction_parameter_error)?;
         // The complete plan has no ownership of the external frozen call
@@ -1026,7 +1081,7 @@ fn extract_fragment_packages_observed(
         );
         let projected = match projected {
             Err(crate::ConstantReferenceError::Control(error)) => {
-                return Err(FragmentPackageExtractionError::Control(error));
+                return Err(FragmentPackageExtractionError::Control(error).into());
             }
             other => {
                 constant_work
@@ -1049,9 +1104,7 @@ fn extract_fragment_packages_observed(
                         fragment.id(),
                     ))?
                     .clone(),
-                cuts: cuts
-                    .remove(&fragment.id())
-                    .ok_or(FragmentPackageExtractionError::BoundaryDerivation)?,
+                cuts: local_cuts,
                 result: plan
                     .result_port()
                     .filter(|result| result.fragment == fragment.id())
@@ -1073,20 +1126,24 @@ fn extract_fragment_packages_observed(
             FragmentPackageError::Control(error) => FragmentPackageExtractionError::Control(error),
             error => FragmentPackageExtractionError::Local(error),
         })?;
-        outputs.insert(fragment.id(), package);
+        outputs.insert(fragment.id(), project(package)?);
     }
     if consumed_parameters.len() != plan.parameters().entries().len() {
-        return Err(FragmentPackageExtractionError::UnusedParameters);
+        return Err(FragmentPackageExtractionError::UnusedParameters.into());
     }
     if consumed.len() != scans.len() {
-        return Err(FragmentPackageExtractionError::UnusedScan);
+        return Err(FragmentPackageExtractionError::UnusedScan.into());
     }
     if consumed_writes.len() != writes.len() {
-        return Err(FragmentPackageExtractionError::UnusedWrite);
+        return Err(FragmentPackageExtractionError::UnusedWrite.into());
     }
-    if pruning.len() != outputs.len() || pruning.keys().any(|id| !outputs.contains_key(id)) {
-        return Err(FragmentPackageExtractionError::UnusedPruning);
+    // Every projected fragment consumed its exact entry.
+    if pruning.len() != outputs.len() {
+        return Err(FragmentPackageExtractionError::UnusedPruning.into());
     }
+    control
+        .checkpoint(CompilePhase::Validate, 0)
+        .map_err(FragmentPackageExtractionError::Control)?;
     Ok(outputs)
 }
 

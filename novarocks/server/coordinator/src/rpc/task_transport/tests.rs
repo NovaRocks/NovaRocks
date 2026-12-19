@@ -55,8 +55,8 @@ use novarocks_rpc_codec::operation::{
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
-use novarocks_native_adapter::generated::nova_rocks_grpc_server::{
-    NovaRocksGrpc, NovaRocksGrpcServer,
+use novarocks_rpc_transport::generated::worker_service_server::{
+    WorkerService, WorkerServiceServer,
 };
 
 use super::*;
@@ -1126,18 +1126,7 @@ impl TaskWirePeer {
 type StatusStream = ReceiverStream<Result<proto::TaskStatusStreamEvent, Status>>;
 
 #[tonic::async_trait]
-impl NovaRocksGrpc for TaskWirePeer {
-    type ExchangeStream = tokio_stream::Empty<Result<proto::ExchangeResponse, tonic::Status>>;
-
-    async fn exchange(
-        &self,
-        _request: tonic::Request<tonic::Streaming<proto::ExchangeRequest>>,
-    ) -> Result<tonic::Response<Self::ExchangeStream>, tonic::Status> {
-        Err(tonic::Status::unimplemented(
-            "Exchange is retired; use DeliverExchangeUnit",
-        ))
-    }
-
+impl WorkerService for TaskWirePeer {
     type SubscribeExchangeGrantsStream = std::pin::Pin<
         Box<
             dyn tokio_stream::Stream<Item = Result<proto::ExchangeGrantBatch, tonic::Status>>
@@ -1294,7 +1283,7 @@ impl NovaRocksGrpc for TaskWirePeer {
             }
             SubscribeAnswer::ForeignProcess(actual) => {
                 return Err(
-                    novarocks_native_adapter::task_protocol::status_subscription_foreign_process(
+                    novarocks_rpc_transport::subscription::status_subscription_foreign_process(
                         actual,
                     ),
                 );
@@ -1419,13 +1408,6 @@ impl NovaRocksGrpc for TaskWirePeer {
                 novarocks_rpc_codec::status::encode_final_task_info(&info),
             )),
         }))
-    }
-
-    async fn fetch_task_result(
-        &self,
-        _request: Request<proto::FetchTaskResultRequest>,
-    ) -> Result<Response<proto::FetchResultResponse>, Status> {
-        Err(Self::rejected("FetchTaskResult"))
     }
 
     async fn fetch_root_result(
@@ -1598,13 +1580,6 @@ impl NovaRocksGrpc for TaskWirePeer {
         Err(Self::rejected("TransmitRuntimeFilterEnvelope"))
     }
 
-    async fn fetch_result(
-        &self,
-        _request: Request<proto::FetchResultRequest>,
-    ) -> Result<Response<proto::FetchResultResponse>, Status> {
-        Err(Self::rejected("FetchResult"))
-    }
-
     async fn prune_catalogs(
         &self,
         _request: Request<catalog::PruneCatalogsRequest>,
@@ -1744,7 +1719,7 @@ impl Loopback {
         let served = tokio::spawn(async move {
             tonic::transport::Server::builder()
                 .add_service(
-                    NovaRocksGrpcServer::new(peer)
+                    WorkerServiceServer::new(peer)
                         .max_decoding_message_size(128 * 1024 * 1024)
                         .max_encoding_message_size(128 * 1024 * 1024),
                 )
@@ -2222,46 +2197,28 @@ impl Loopback {
         let _original = runtime.apply_send_port().enter().unwrap();
         let method = RpcMethod::ApplyTaskOperations;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        let (call, acquired) = client.ready_call(method, deadline).await.unwrap();
+        let call = client.ready_apply(method, deadline).await.unwrap();
         let submitted = std::sync::atomic::AtomicBool::new(false);
-        let mut grpc = client.grpc_for_submission(call, &acquired, method, deadline, || {
-            submitted.store(true, std::sync::atomic::Ordering::SeqCst)
-        });
         let intent = update_intent(1, backend, 1);
-        let sent = SentOperation::of(&intent);
+        let sent = SentOperation::from(&intent);
         let batch = encode_apply_batch(&[intent], runtime.transport_budget()).unwrap();
-        let EncodedMethodRequest::Ordinary(request) = batch.request else {
-            panic!("expected ordinary update")
-        };
-        let encoding =
-            novarocks_native_adapter::rpc_codec::UnaryEncodingPlan::for_original_operation(
-                prost::Message::encoded_len(&request),
-            )
-            .unwrap();
-        let plan = novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan::for_response(
-            1,
-            client.method_message_limits(method).1,
-        )
-        .unwrap();
         self.peer.expect_apply(ApplyAnswer::Outcomes(vec![
             OperationOutcome::ResourceExhausted,
         ]));
-        grpc.ready().await.unwrap();
-        let response = grpc.unary(
-            tonic::Request::new(request),
-            tonic::codegen::http::uri::PathAndQuery::from_static(method.contract().path),
-            novarocks_native_adapter::rpc_codec::RpcProstCodec::with_original_operation_plans(
-                plan, encoding,
-            ),
-        );
+        let response = call.submit(batch.request, 1, deadline, || {
+            submitted.store(true, std::sync::atomic::Ordering::SeqCst)
+        });
         assert!(!submitted.load(std::sync::atomic::Ordering::SeqCst));
         let response = tokio::time::timeout_at(deadline, response)
             .await
             .unwrap()
-            .unwrap()
-            .into_inner();
+            .unwrap();
         assert!(submitted.load(std::sync::atomic::Ordering::SeqCst));
-        let items = project_apply_response(&[sent], &response);
+        let items = response
+            .project(&[sent])
+            .into_iter()
+            .map(project_receipt)
+            .collect::<Vec<_>>();
         assert_eq!(
             items[0].acknowledgement.worker_outcome(),
             Some(OperationOutcome::ResourceExhausted)
@@ -2532,7 +2489,7 @@ async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_socke
         backend,
         fixture.runtime.clone(),
     )
-    .grpc_with_channel_error(RpcMethod::ApplyTaskOperations)
+    .grpc_with_channel_error_for_test(RpcMethod::ApplyTaskOperations)
     .await
     .unwrap();
     let error = data
@@ -2549,7 +2506,7 @@ async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_socke
         backend,
         fixture.runtime.clone(),
     )
-    .grpc_with_channel_error(RpcMethod::ApplyTaskControlOperations)
+    .grpc_with_channel_error_for_test(RpcMethod::ApplyTaskControlOperations)
     .await
     .unwrap();
     let error = control
@@ -2572,7 +2529,7 @@ fn install_heartbeat_fixture(
     loopback: &Loopback,
     descriptor: proto::WorkerProcessDescriptor,
 ) {
-    let trust = Arc::clone(runtime.native_trust());
+    let trust = Arc::clone(runtime.rpc_trust());
     trust
         .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Coordinator(
             novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -2591,7 +2548,7 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
         backend,
         loopback.endpoint.clone(),
         loopback.control_endpoint.clone(),
-        runtime.native_trust().deployment_id().as_str(),
+        runtime.rpc_trust().deployment_id().as_str(),
         "task-wire-test",
         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
@@ -2632,7 +2589,7 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
         runtime.clone(),
     );
     let (_client, _acquired) = exact
-        .grpc_with_channel_identity(RpcMethod::FetchCatalogManifestPage)
+        .grpc_with_channel_identity_for_test(RpcMethod::FetchCatalogManifestPage)
         .await
         .unwrap();
     assert_eq!(
@@ -2650,7 +2607,7 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
         backend,
         runtime,
     )
-    .grpc_with_channel_error(RpcMethod::ApplyTaskOperations)
+    .grpc_with_channel_error_for_test(RpcMethod::ApplyTaskOperations)
     .await
     .unwrap();
     assert_eq!(
@@ -2669,9 +2626,9 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
     use novarocks_execution_types::{
         CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
     };
-    use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
     use novarocks_query::api::HeartbeatOutcome;
     use novarocks_rpc_codec::membership::WorkerProcessDescriptor as WireDescriptor;
+    use novarocks_rpc_transport::generated::worker_service_client::WorkerServiceClient;
 
     let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut loopback = Loopback::start().await;
@@ -2682,7 +2639,7 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
         process_id,
         loopback.endpoint.clone(),
         loopback.control_endpoint.clone(),
-        runtime.native_trust().deployment_id().as_str(),
+        runtime.rpc_trust().deployment_id().as_str(),
         "worker-test-build",
         local_version.clone(),
         Some(novarocks_cluster_types::InstallationNodeId::try_new("Worker-west_4").unwrap()),
@@ -2704,7 +2661,7 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
         .connect()
         .await
         .unwrap();
-    let mut no_auth = NovaRocksGrpcClient::new(channel);
+    let mut no_auth = WorkerServiceClient::new(channel);
     let error = no_auth
         .heartbeat(proto::HeartbeatRequest {})
         .await
@@ -3232,7 +3189,7 @@ async fn goaway_loopback(
             Some((accepted, listener))
         });
         tonic::transport::Server::builder()
-            .add_service(NovaRocksGrpcServer::new(healthy))
+            .add_service(WorkerServiceServer::new(healthy))
             .serve_with_incoming_shutdown(incoming, async {
                 let _ = stopped.await;
             })
@@ -3277,7 +3234,7 @@ async fn real_goaway_conformance_case(reason: h2::Reason) -> anyhow::Result<()> 
     let client = &fixture.client;
     let operation = tokio::time::timeout(Duration::from_secs(5), async {
         let method = RpcMethod::ApplyTaskOperations;
-        let (mut grpc, acquired) = client.operation_test_grpc_with_channel_identity(method).await.map_err(|error| anyhow::anyhow!("{error}"))?;
+        let (mut grpc, acquired) = client.operation_grpc_with_channel_identity_for_test(method).await.map_err(|error| anyhow::anyhow!("{error}"))?;
         let response = fixture_apply_request(&mut grpc, Request::new(wire.clone()), method, wire.operations.len(), client.method_message_limits(method).1).await;
         let proof = proof.await?;
         anyhow::ensure!(proof.stream_id > proof.last_stream_id && proof.last_stream_id == 0, "actual stream did not exceed actual GOAWAY last id");
@@ -3296,7 +3253,7 @@ async fn real_goaway_conformance_case(reason: h2::Reason) -> anyhow::Result<()> 
                 drop(status);
                 if reason == h2::Reason::NO_ERROR && classified == OperationDispatchResult::TransportUnknown {
                     client.invalidate_channel_if_current(method, &acquired);
-                    let (mut grpc, _) = client.operation_test_grpc_with_channel_identity(method).await.map_err(|error| anyhow::anyhow!("{error}"))?;
+                    let (mut grpc, _) = client.operation_grpc_with_channel_identity_for_test(method).await.map_err(|error| anyhow::anyhow!("{error}"))?;
                     receipt = Some(fixture_apply_request(&mut grpc, Request::new(wire.clone()), method, wire.operations.len(), client.method_message_limits(method).1).await?.into_inner());
                 }
                 (Some(code), observed, Some(classified))
@@ -3393,7 +3350,7 @@ async fn real_network_remote_internal_same_literal_has_no_h2_source_and_is_rejec
     let operation = tokio::time::timeout(Duration::from_secs(5), async {
         let client = &fixture.client;
         let (mut grpc, _) = client
-            .grpc_with_channel_identity(RpcMethod::ApplyTaskOperations)
+            .grpc_with_channel_identity_for_test(RpcMethod::ApplyTaskOperations)
             .await
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         let result = grpc.apply_task_operations(Request::new(request)).await;
@@ -3913,12 +3870,18 @@ fn owner_failure_never_consumes_a_success_or_closure_acknowledgement() {
 
 #[test]
 fn owner_failed_subscription_rejection_is_fatal_but_network_loss_can_resubscribe() {
-    assert!(subscription_rejection_is_fatal(
-        &tonic::Status::failed_precondition("the node execution protocol owner failed",)
-    ));
-    assert!(!subscription_rejection_is_fatal(
-        &tonic::Status::unavailable("connection closed",)
-    ));
+    assert!(
+        novarocks_coordinator_rpc::subscription::SubscriptionStatus::from_status_for_test(
+            tonic::Status::failed_precondition("the node execution protocol owner failed")
+        )
+        .rejected()
+    );
+    assert!(
+        !novarocks_coordinator_rpc::subscription::SubscriptionStatus::from_status_for_test(
+            tonic::Status::unavailable("connection closed")
+        )
+        .rejected()
+    );
 }
 
 #[tokio::test]
@@ -4143,8 +4106,8 @@ fn a_missing_or_rejected_header_cannot_erase_an_accepted_sibling() {
 fn duplicate_apply_receipts_do_not_resolve_the_ambiguous_operation() {
     use novarocks_execution_types::operation::OperationResult;
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let a = SentOperation::of(&cancel_intent(1, backend));
-    let b = SentOperation::of(&cancel_intent(2, backend));
+    let a = SentOperation::from(&cancel_intent(1, backend));
+    let b = SentOperation::from(&cancel_intent(2, backend));
     let receipt = |sent: SentOperation, outcome| {
         codec::encode_receipt(
             sent.operation_id,
@@ -4176,4 +4139,35 @@ fn duplicate_apply_receipts_do_not_resolve_the_ambiguous_operation() {
         projected[1].acknowledgement.worker_outcome(),
         Some(OperationOutcome::Accepted)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn apply_refuses_an_unmatched_original_receipt_count_before_local_submission() {
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let fixture = wire_fixture(Loopback::start().await, backend);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    {
+        let _active = fixture.runtime.apply_send_port().enter().unwrap();
+        let call = fixture
+            .client
+            .ready_apply(RpcMethod::ApplyTaskOperations, deadline)
+            .await
+            .unwrap();
+        let request = encode_apply_batch(
+            &[update_intent(1, backend, 1)],
+            fixture.runtime.transport_budget(),
+        )
+        .unwrap();
+        let result = call
+            .submit(request.request, 2, deadline, || {
+                panic!("mismatched receipt count must not submit")
+            })
+            .await;
+        assert!(matches!(
+            result,
+            Err(OperationDispatchResult::ApplyReplyContractViolation)
+        ));
+        assert!(fixture.loopback.applied_requests().is_empty());
+    }
+    message_limits::close(fixture).await;
 }

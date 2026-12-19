@@ -15,36 +15,26 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Author the required presence channel from one replayed build and its exact scan roster.
+//! Author the required presence channel from one selected build and its exact scan roster.
 
 use super::*;
-use crate::planner::physical::required_repair_scope::ValidatedRepairScope;
+use crate::planner::physical::required_repair_scope::RetainedRepairScope;
 
 type NodeAddress = (FragmentId, NodeId);
 
-pub(super) struct RequiredRepairEmission<'p> {
-    proof: ValidatedRepairScope<'p>,
+pub(super) struct RequiredRepairEmission {
+    proof: RetainedRepairScope,
     join: Option<NodeAddress>,
     scans: BTreeMap<usize, NodeAddress>,
-    scan_by_occurrence: BTreeMap<ConnectorReadOccurrenceId, usize>,
-    scan_by_node: BTreeMap<usize, usize>,
     filter: Option<RuntimeFilterId>,
 }
 
-impl<'p> RequiredRepairEmission<'p> {
-    pub(super) fn new(proof: ValidatedRepairScope<'p>) -> Self {
-        let mut scan_by_occurrence = BTreeMap::new();
-        let mut scan_by_node = BTreeMap::new();
-        for (ordinal, scan) in proof.scans.iter().enumerate() {
-            scan_by_occurrence.insert(scan.scan_occurrence, ordinal);
-            scan_by_node.insert(std::ptr::from_ref(scan.scan).addr(), ordinal);
-        }
+impl RequiredRepairEmission {
+    pub(super) fn new(proof: RetainedRepairScope) -> Self {
         Self {
             proof,
             join: None,
             scans: BTreeMap::new(),
-            scan_by_occurrence,
-            scan_by_node,
             filter: None,
         }
     }
@@ -62,7 +52,7 @@ impl<'p> RequiredRepairEmission<'p> {
         physical: &PhysicalPlanNode,
         address: NodeAddress,
     ) -> Result<bool, ContractLoweringError> {
-        if !std::ptr::eq(physical, self.proof.join) {
+        if !self.proof.owns_join(physical) {
             return Ok(false);
         }
         if self.join.replace(address).is_some() {
@@ -79,13 +69,10 @@ impl<'p> RequiredRepairEmission<'p> {
         occurrence: ConnectorReadOccurrenceId,
         address: NodeAddress,
     ) -> Result<(), ContractLoweringError> {
-        let selected = self.scan_by_node.get(&std::ptr::from_ref(physical).addr());
-        if selected != self.scan_by_occurrence.get(&occurrence) {
-            return Err(invalid_write(
-                "Required scope To read identity changed during lowering".into(),
-            ));
-        }
-        if let Some(&ordinal) = selected
+        if let Some(ordinal) = self
+            .proof
+            .scan_ordinal(physical, occurrence)
+            .map_err(|detail| invalid_write(detail.into()))?
             && self.scans.insert(ordinal, address).is_some()
         {
             return Err(invalid_write(
@@ -118,10 +105,8 @@ impl<'p> RequiredRepairEmission<'p> {
         let join = self
             .join
             .ok_or_else(|| invalid_write("Required scope failed to emit its exact join".into()))?;
-        let count = self.proof.scans.len();
+        let count = self.proof.scan_count();
         if count == 0
-            || self.scan_by_occurrence.len() != count
-            || self.scan_by_node.len() != count
             || self.scans.len() != count
             || self.scans.values().collect::<BTreeSet<_>>().len() != count
         {

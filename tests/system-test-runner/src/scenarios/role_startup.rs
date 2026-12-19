@@ -319,9 +319,6 @@ fn exercise_role(
     label: &str,
     startup_first: bool,
 ) -> Result<()> {
-    let deadline = context
-        .deadline()
-        .min(Instant::now() + Duration::from_secs(30));
     let ordering = if startup_first {
         "startup-first"
     } else {
@@ -331,6 +328,22 @@ fn exercise_role(
     fs::create_dir(&root)?;
     let root = root.canonicalize()?;
     let fe = role == SessionRole::Coordinator;
+    let owner = if fe {
+        "novarocks-coordinator"
+    } else {
+        "novarocks-worker-server"
+    };
+    novarocks_cluster_harness::test_sessions::check_binary(
+        context.primary_binary(),
+        true,
+        &["novarocks-server", owner, "novarocks-node-management"]
+            .map(|name| (name.into(), "test-controls".into())),
+        context.deadline(),
+        &root.join("role-build-info.json"),
+    )?;
+    let deadline = context
+        .deadline()
+        .min(Instant::now() + Duration::from_secs(30));
     let http = ReservedTcpPort::new()?;
     let worker_ports = (!fe)
         .then(|| {

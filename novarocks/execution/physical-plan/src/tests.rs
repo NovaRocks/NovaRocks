@@ -22,7 +22,6 @@ use crate::*;
 use arrow_schema::DataType;
 use novarocks_connector_types::*;
 
-mod aggregate_sequence_contract;
 pub(crate) mod content_apply_contract;
 mod contract_regressions;
 mod guarantee_admission;

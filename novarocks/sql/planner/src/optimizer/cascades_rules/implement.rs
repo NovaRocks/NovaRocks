@@ -989,7 +989,7 @@ impl Rule for AggToHashAgg {
                 aggregates: op.aggregates.clone(),
                 output_layout: op.output_layout.clone(),
                 output_columns: op.output_columns.clone(),
-                is_merge: op.is_merge.clone(),
+                state_inputs: op.state_inputs.clone(),
             }),
             children: expr.children.clone(),
         }])
@@ -2387,7 +2387,7 @@ mod two_phase_agg_tests {
         group_by: Vec<TypedExpr>,
         aggregates: Vec<AggregateCall>,
         output_columns: Vec<OutputColumn>,
-        is_merge: Vec<bool>,
+        state_inputs: Vec<Option<ColumnId>>,
         is_split: bool,
     ) -> LogicalAggregateOp {
         let group_by = intern_exprs(
@@ -2420,7 +2420,7 @@ mod two_phase_agg_tests {
             aggregates,
             output_layout,
             output_columns,
-            is_merge,
+            state_inputs,
             is_split,
         )
     }
@@ -2464,7 +2464,7 @@ mod two_phase_agg_tests {
             panic!("expected physical hash aggregate");
         };
         assert_eq!(op.mode, AggMode::Single);
-        assert_eq!(op.is_merge, vec![false]);
+        assert_eq!(op.state_inputs, vec![None]);
         assert_eq!(out[0].children, vec![child_group]);
     }
 
@@ -2480,7 +2480,7 @@ mod two_phase_agg_tests {
                 vec![col("k")],
                 vec![count_call("v", false)],
                 vec![output_column(1, "k"), output_column(3, "count(v)")],
-                vec![false],
+                vec![None],
                 true,
             )),
             children: vec![child_group],
@@ -2497,7 +2497,7 @@ mod two_phase_agg_tests {
             panic!("expected local physical aggregate");
         };
         assert_eq!(local.mode, AggMode::Local);
-        assert_eq!(local.is_merge, vec![false]);
+        assert_eq!(local.state_inputs, vec![None]);
         assert_eq!(local_out[0].children, vec![child_group]);
 
         let local_group = values_group(&mut memo);
@@ -2509,7 +2509,7 @@ mod two_phase_agg_tests {
                 vec![col("k")],
                 vec![count_call("v", false)],
                 vec![output_column(1, "k"), output_column(3, "count(v)")],
-                vec![true],
+                vec![Some(ColumnId(3))],
                 true,
             )),
             children: vec![local_group],
@@ -2526,7 +2526,7 @@ mod two_phase_agg_tests {
             panic!("expected global physical aggregate");
         };
         assert_eq!(global.mode, AggMode::Global);
-        assert_eq!(global.is_merge, vec![true]);
+        assert_eq!(global.state_inputs, vec![Some(ColumnId(3))]);
         assert_eq!(global_out[0].children, vec![local_group]);
     }
 

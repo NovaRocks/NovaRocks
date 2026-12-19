@@ -25,7 +25,7 @@ use crate::topn::lower_topn;
 use crate::{FragmentCompileError, compile_fragment};
 
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
-use novarocks_physical_plan::{FragmentPackage, NodeId, NodeKind, TopNPhase, TopNSequenceId};
+use novarocks_physical_plan::{FragmentPackage, NodeId, NodeKind, TopNPhase};
 use novarocks_scalar_types::{CompileControlError, PureCompileControl, ValueLogicalType};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -138,13 +138,12 @@ fn topn_owner_refuses_a_partial_offset_and_a_grouped_state_reduction() {
         .zip(local)
         .map(|(source, local)| (source.expr, local.expr))
         .collect::<BTreeMap<_, _>>();
-    let sequence = TopNSequenceId::new(3);
     // A partial offset would drop rows the final window needs.
     let mut node = original.clone();
     let NodeKind::TopN { phase, offset, .. } = &mut node.kind else {
         unreachable!()
     };
-    *phase = TopNPhase::Partial { sequence };
+    *phase = TopNPhase::Partial;
     *offset = 1;
     assert!(matches!(
         lower_topn(&node, ProgramNodeId::new(0), layout, &ids, &Control::good()),
@@ -153,7 +152,7 @@ fn topn_owner_refuses_a_partial_offset_and_a_grouped_state_reduction() {
         ))
     ));
     // GroupedStates has a separate lowering owner; it cannot enter row-count lowering.
-    for phase in [TopNPhase::Partial { sequence }, TopNPhase::Single] {
+    for phase in [TopNPhase::Partial, TopNPhase::Single] {
         let mut node = original.clone();
         let NodeKind::TopN {
             phase: actual,
@@ -197,11 +196,10 @@ fn grouped_topn_refuses_invalid_phase_offset_and_empty_keys_before_construction(
     else {
         panic!("direct key")
     };
-    let sequence = TopNSequenceId::new(3);
     for (phase, offset, empty) in [
         (TopNPhase::Single, 0, false),
-        (TopNPhase::Partial { sequence }, 1, false),
-        (TopNPhase::Partial { sequence }, 0, true),
+        (TopNPhase::Partial, 1, false),
+        (TopNPhase::Partial, 0, true),
     ] {
         let mut node = original.clone();
         let NodeKind::TopN {
@@ -302,9 +300,7 @@ fn grouped_topn_rejects_a_key_outside_the_partition_domain() {
         comparator,
         &definition.ty
     ));
-    *phase = TopNPhase::Partial {
-        sequence: TopNSequenceId::new(3),
-    };
+    *phase = TopNPhase::Partial;
     *reduction = novarocks_physical_plan::TopNReduction::GroupedStates {
         group_by: Box::from([(expr, value)]),
         calls: Box::default(),

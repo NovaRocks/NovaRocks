@@ -34,12 +34,13 @@ pub(crate) enum AggregateStateTransport {
     Project,
     Stream(EdgeId),
     UnionAll,
-    PartialTopN,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AggregateStateLink {
+    #[cfg(test)]
     pub input_ordinal: u32,
+    #[cfg(test)]
     pub mapping_ordinal: u32,
     pub source: AggregateStateEndpoint,
 }
@@ -374,7 +375,8 @@ fn visit_state_graph_observed<'a, G: StateGraph<'a>>(
                 no_contribution(endpoint, work)?;
             }
             StateOrigin::Transport(kind, links) => {
-                check_transport_observed(graph, endpoint, *kind, links, work)?;
+                // The journal records the actual mapping as the operator is emitted.
+                // Follow the selected sources without replaying the operator.
                 transport(endpoint, *kind, links, work)?;
                 for link in links.iter().rev() {
                     enqueue_observed(sources, link.source, &mut queued, &mut pending, work)?;
@@ -435,7 +437,7 @@ fn check_writer_no_contribution_observed<'a, G: StateGraph<'a>>(
         ));
     }
     work.flush()?;
-    let exact = field.ty.exactly_equals_observed(&value.ty, || {
+    let exact = field.ty.exactly_equals_shared_observed(&value.ty, || {
         work.step().map_err(SqlOperationalProjectionError::from)
     });
     let exact = exact.map_err(|error| match error {
@@ -484,104 +486,6 @@ fn check_writer_no_contribution_observed<'a, G: StateGraph<'a>>(
         return Err(SqlSourceJournalError::InvalidSource(
             "Writer non-contribution is an actual Partial output",
         ));
-    }
-    Ok(())
-}
-
-/// Check the retained record against this immutable emission, not against a
-/// separately inferred state grammar or implementation compatibility rule.
-fn check_transport_observed<'a, G: StateGraph<'a>>(
-    graph: &G,
-    endpoint: AggregateStateEndpoint,
-    kind: AggregateStateTransport,
-    links: &[AggregateStateLink],
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), SqlSourceJournalError> {
-    work.flush()?;
-    let node = graph.node(endpoint.fragment, endpoint.node);
-    work.step()?;
-    let node = node.ok_or(SqlSourceJournalError::MissingEntry)?;
-    let edge = if let AggregateStateTransport::Stream(id) = kind {
-        work.flush()?;
-        let edge = graph.edge(id);
-        work.step()?;
-        Some(edge.ok_or(SqlSourceJournalError::MissingEntry)?)
-    } else {
-        None
-    };
-    for link in links {
-        let ordinal = link.mapping_ordinal as usize;
-        let local_input = link.source.fragment == endpoint.fragment
-            && node.inputs.get(link.input_ordinal as usize) == Some(&link.source.node);
-        let output = node.output.columns.get(ordinal) == Some(&endpoint.value);
-        let same = match (&node.kind, kind) {
-            (NodeKind::Project { expressions }, AggregateStateTransport::Project) => {
-                let pair = expressions.get(ordinal).copied();
-                work.step()?;
-                work.flush()?;
-                let expression = pair.and_then(|(expression, _)| {
-                    graph
-                        .unit(endpoint.fragment, endpoint.node)
-                        .and_then(|unit| unit.root_definition(expression))
-                });
-                // The actual node unit is borrowed on the original meter.
-                work.step()?;
-                local_input
-                    && output
-                    && pair.is_some_and(|(_, value)| value == endpoint.value)
-                    && expression
-                        .is_some_and(|expr| expr.kind.input_value() == Some(link.source.value))
-            }
-            (
-                NodeKind::SetOp {
-                    kind: novarocks_physical_plan::SetOperationKind::UnionAll,
-                    input_mappings,
-                },
-                AggregateStateTransport::UnionAll,
-            ) => {
-                local_input
-                    && output
-                    && input_mappings
-                        .get(link.input_ordinal as usize)
-                        .and_then(|mapping| mapping.get(ordinal))
-                        == Some(&link.source.value)
-            }
-            (
-                NodeKind::TopN {
-                    phase: novarocks_physical_plan::TopNPhase::Partial { .. },
-                    reduction: novarocks_physical_plan::TopNReduction::Rows,
-                    ..
-                },
-                AggregateStateTransport::PartialTopN,
-            ) => local_input && output && link.source.value == endpoint.value,
-            (
-                NodeKind::ExchangeSource { edge: id, .. },
-                AggregateStateTransport::Stream(expected),
-            ) => {
-                let edge = edge.ok_or(SqlSourceJournalError::MissingEntry)?;
-                work.flush()?;
-                let sender = graph.root(link.source.fragment);
-                work.step()?;
-                *id == expected
-                    && edge.kind == novarocks_physical_plan::EdgeKind::Stream
-                    && edge.destination.fragment == endpoint.fragment
-                    && edge.destination.node == endpoint.node
-                    && edge.source.fragment == link.source.fragment
-                    && sender == Some(link.source.node)
-                    && link.input_ordinal == 0
-                    && output
-                    && edge.source.projection.get(ordinal) == Some(&link.source.value)
-                    && edge.destination.receive_mapping.get(ordinal)
-                        == Some(&(link.source.value, endpoint.value))
-            }
-            _ => false,
-        };
-        work.step()?;
-        if !same {
-            return Err(SqlSourceJournalError::InvalidSource(
-                "aggregate state transport differs from its original mapping",
-            ));
-        }
     }
     Ok(())
 }
@@ -779,11 +683,6 @@ trait StateGraph<'a> {
         fragment: FragmentId,
         value: ValueId,
     ) -> Option<&'a novarocks_physical_plan::ValueDef>;
-    fn edge(
-        &self,
-        edge: novarocks_physical_plan::EdgeId,
-    ) -> Option<&'a novarocks_physical_plan::Edge>;
-    fn root(&self, fragment: FragmentId) -> Option<NodeId>;
     fn emission(
         &self,
         endpoint: AggregateStateEndpoint,
@@ -811,15 +710,6 @@ impl<'a> StateGraph<'a> for ImmutableStateGraph<'a> {
     fn value(&self, f: FragmentId, v: ValueId) -> Option<&'a novarocks_physical_plan::ValueDef> {
         self.0.fragments.get(&f)?.values().get(&v)
     }
-    fn edge(
-        &self,
-        e: novarocks_physical_plan::EdgeId,
-    ) -> Option<&'a novarocks_physical_plan::Edge> {
-        self.0.edges.get(&e)
-    }
-    fn root(&self, f: FragmentId) -> Option<NodeId> {
-        Some(self.0.fragments.get(&f)?.root())
-    }
     fn emission(
         &self,
         endpoint: AggregateStateEndpoint,
@@ -846,7 +736,7 @@ impl<'a> StateGraph<'a> for ImmutableStateGraph<'a> {
                     "Writer state route differs from its actual emission",
                 ))?;
                 let same_output = call.output == endpoint.value
-                    && matches!(call.binding.phase, AggregatePhase::Partial { .. });
+                    && matches!(call.binding.phase, AggregatePhase::Partial);
                 work.step()?;
                 if !same_output {
                     return Err(SqlSourceJournalError::InvalidSource(
@@ -902,8 +792,6 @@ impl<'a> StateGraph<'a> for ImmutableStateGraph<'a> {
 pub(in crate::planner::distributed::build) struct ConstructionStateGraph<'a> {
     journal: &'a super::SqlLogicalSourceJournal,
     fragments: &'a BTreeMap<FragmentId, novarocks_physical_plan::FragmentBuilder>,
-    completions: &'a BTreeMap<FragmentId, (NodeId, novarocks_physical_plan::FragmentSink)>,
-    edges: &'a BTreeMap<novarocks_physical_plan::EdgeId, novarocks_physical_plan::Edge>,
 }
 pub(in crate::planner::distributed::build) struct ConstructionStateEmission<'a> {
     pub(in crate::planner::distributed::build) site: PhysicalCallSite,
@@ -916,15 +804,8 @@ impl<'a> ConstructionStateGraph<'a> {
     pub(in crate::planner::distributed::build) fn borrow(
         journal: &'a super::SqlLogicalSourceJournal,
         fragments: &'a BTreeMap<FragmentId, novarocks_physical_plan::FragmentBuilder>,
-        completions: &'a BTreeMap<FragmentId, (NodeId, novarocks_physical_plan::FragmentSink)>,
-        edges: &'a BTreeMap<novarocks_physical_plan::EdgeId, novarocks_physical_plan::Edge>,
     ) -> Self {
-        Self {
-            journal,
-            fragments,
-            completions,
-            edges,
-        }
+        Self { journal, fragments }
     }
     pub(in crate::planner::distributed::build) fn visit_merge_observed(
         &self,
@@ -1040,15 +921,6 @@ impl<'a> StateGraph<'a> for ConstructionStateGraph<'a> {
     fn value(&self, f: FragmentId, v: ValueId) -> Option<&'a novarocks_physical_plan::ValueDef> {
         self.fragments.get(&f)?.value(v)
     }
-    fn edge(
-        &self,
-        e: novarocks_physical_plan::EdgeId,
-    ) -> Option<&'a novarocks_physical_plan::Edge> {
-        self.edges.get(&e)
-    }
-    fn root(&self, f: FragmentId) -> Option<NodeId> {
-        self.completions.get(&f).map(|pair| pair.0)
-    }
     fn emission(
         &self,
         endpoint: AggregateStateEndpoint,
@@ -1099,8 +971,7 @@ impl<'a> StateGraph<'a> for ConstructionStateGraph<'a> {
                     .partial_aggregates
                     .get(call as usize)
                     .ok_or(SqlSourceJournalError::MissingEntry)?;
-                if c.output != endpoint.value
-                    || !matches!(c.binding.phase, AggregatePhase::Partial { .. })
+                if c.output != endpoint.value || !matches!(c.binding.phase, AggregatePhase::Partial)
                 {
                     return Err(SqlSourceJournalError::InvalidSource(
                         "construction Writer route loans a result or foreign output",

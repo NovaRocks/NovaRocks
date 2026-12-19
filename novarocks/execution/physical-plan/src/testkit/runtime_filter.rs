@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Create the same scan lineage and original identities for filter, binding and package checks.
+//! Share scan endpoints and equality witnesses across filter, binding and package checks.
 
 use crate::testkit::plan::{
     connector_binding, dop, encoded, metadata_relation, single_fragment_runtime_filter_bindings,
@@ -129,7 +129,7 @@ pub fn append_literal_with_distribution(
     (node, value)
 }
 
-pub fn scan_lineage_filter(
+pub fn scan_filter(
     through_filter: bool,
     through_project: bool,
     through_inner_join: bool,
@@ -204,7 +204,7 @@ pub fn scan_lineage_filter(
         })
         .unwrap();
 
-    let (lineage_input, lineage_value, mut lineage) = if through_filter {
+    let project_input = if through_filter {
         let filter = builder.reserve_node_id().unwrap();
         let predicate = builder
             .define(
@@ -235,26 +235,18 @@ pub fn scan_lineage_filter(
                 },
             })
             .unwrap();
-        (
-            filter,
-            scan_values[0],
-            vec![RuntimeFilterLineageStep::FilterPassThrough {
-                fragment: fragment_id,
-                node: filter,
-                input_ordinal: 0,
-            }],
-        )
+        filter
     } else {
-        (scan, scan_values[0], Vec::new())
+        scan
     };
 
-    let (mut probe_node, probe_value, mut lineage) = if through_project {
+    let (mut probe_node, probe_value) = if through_project {
         let project = builder.reserve_node_id().unwrap();
         let identity = builder
             .define(
                 project,
                 ty(DataType::Int64, false),
-                ExprKind::input(lineage_value),
+                ExprKind::input(scan_values[0]),
             )
             .unwrap();
         let identity = builder.root_definition(
@@ -304,7 +296,7 @@ pub fn scan_lineage_filter(
             .insert_node_unchecked(PhysicalNode {
                 expressions: None,
                 id: project,
-                inputs: Box::from([lineage_input]),
+                inputs: Box::from([project_input]),
                 required_inputs: Box::from([unconstrained()]),
                 output_properties: unconstrained(),
                 output: OutputPort {
@@ -320,17 +312,9 @@ pub fn scan_lineage_filter(
                 },
             })
             .unwrap();
-        lineage.insert(
-            0,
-            RuntimeFilterLineageStep::ProjectIdentity {
-                fragment: fragment_id,
-                node: project,
-                output_ordinal: 0,
-            },
-        );
-        (project, projected, lineage)
+        (project, projected)
     } else {
-        (lineage_input, lineage_value, lineage)
+        (project_input, scan_values[0])
     };
 
     if through_inner_join {
@@ -402,16 +386,6 @@ pub fn scan_lineage_filter(
                 },
             })
             .unwrap();
-        lineage.insert(
-            0,
-            RuntimeFilterLineageStep::JoinEquality {
-                fragment: fragment_id,
-                node: inner_join,
-                key_ordinal: 0,
-                source_side: JoinSide::Left,
-                target_side: JoinSide::Left,
-            },
-        );
         probe_node = inner_join;
     }
 
@@ -546,10 +520,7 @@ pub fn scan_lineage_filter(
             activation: RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
                 late_apply: LateApplyGranularity::Batch,
             },
-            target: RuntimeFilterConsumerTarget::ScanField {
-                equality,
-                lineage: lineage.into_boxed_slice(),
-            },
+            target: RuntimeFilterConsumerTarget::ScanField { equality },
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
@@ -561,11 +532,10 @@ pub fn scan_lineage_filter(
     (fragment, filter, scan_values.get(1).copied())
 }
 
-pub fn cross_fragment_scan_lineage_plan(
+pub fn cross_fragment_scan_filter_plan(
     fixture_constants: &mut crate::testkit::constant_fixture::ConstantFixture,
 ) -> (PhysicalPlan, FragmentId, FragmentId) {
-    let (original, mut filter, _) =
-        scan_lineage_filter(true, true, false, false, fixture_constants);
+    let (original, mut filter, _) = scan_filter(true, true, false, false, fixture_constants);
     let destination_id = original.id();
     let source_id = FragmentId::new(900);
     let edge_id = EdgeId::new(900);
@@ -631,23 +601,6 @@ pub fn cross_fragment_scan_lineage_plan(
     source.attach_runtime_filter(filter.id).unwrap();
     destination.attach_runtime_filter(filter.id).unwrap();
     filter.consumers[0].endpoint.fragment = source_id;
-    let RuntimeFilterConsumerTarget::ScanField { lineage, .. } = &mut filter.consumers[0].target
-    else {
-        unreachable!()
-    };
-    let mut steps = vec![RuntimeFilterLineageStep::ExchangeMapping {
-        edge: edge_id,
-        mapping_ordinal: 0,
-    }];
-    for mut step in lineage.iter().cloned() {
-        match &mut step {
-            RuntimeFilterLineageStep::FilterPassThrough { fragment, .. }
-            | RuntimeFilterLineageStep::ProjectIdentity { fragment, .. } => *fragment = source_id,
-            _ => unreachable!(),
-        }
-        steps.push(step);
-    }
-    *lineage = steps.into_boxed_slice();
     filter.producers[0].progress.non_build_edges = Box::from([edge_id]);
     let source = source
         .finish_fixture_definition(
@@ -712,7 +665,66 @@ pub fn local_runtime_filter_cuts(fragment: &Fragment, filter: &RuntimeFilter) ->
     }
 }
 
+fn append_topn(builder: &mut FragmentBuilder, input: NodeId, scan_value: ValueId) -> NodeId {
+    let topn = builder.reserve_node_id().unwrap();
+    let order_key = builder
+        .define(
+            topn,
+            ty(DataType::Int64, false),
+            ExprKind::input(scan_value),
+        )
+        .unwrap();
+    let order_key = builder.root_definition(
+        topn,
+        order_key,
+        novarocks_scalar_types::EvaluationDemand::Value,
+        novarocks_expression_types::RootScope::Port(0),
+    );
+    builder
+        .insert_node_unchecked(PhysicalNode {
+            expressions: None,
+            id: topn,
+            inputs: Box::from([input]),
+            required_inputs: Box::from([singleton()]),
+            output_properties: PhysicalProperties {
+                distribution: Distribution::Singleton,
+                row_multiplicity: RowMultiplicity::SingleCopy,
+                ordering: Box::from([OrderingKey {
+                    value: scan_value,
+                    direction: SortDirection::Ascending,
+                    null_ordering: NullOrdering::Last,
+                }]),
+            },
+            output: OutputPort {
+                node: topn,
+                columns: Box::from([scan_value]),
+            },
+            kind: NodeKind::TopN {
+                reduction: crate::TopNReduction::Rows,
+                order_by: Box::from([SortExpr {
+                    expr: order_key,
+                    direction: SortDirection::Ascending,
+                    null_ordering: NullOrdering::Last,
+                }]),
+                limit: 5,
+                offset: 0,
+                phase: TopNPhase::Single,
+            },
+        })
+        .unwrap();
+    topn
+}
+
 pub fn aggregate_topn_filter() -> (Fragment, RuntimeFilter) {
+    aggregate_topn_filter_fixture(false)
+}
+
+/// A second TopN has the same order and limit, but is not the direct parent.
+pub fn indirect_aggregate_topn_filter() -> (Fragment, RuntimeFilter) {
+    aggregate_topn_filter_fixture(true)
+}
+
+fn aggregate_topn_filter_fixture(indirect: bool) -> (Fragment, RuntimeFilter) {
     let fragment_id = FragmentId::new(105);
     let binding = connector_binding();
     let column = ConnectorColumnReference {
@@ -785,52 +797,12 @@ pub fn aggregate_topn_filter() -> (Fragment, RuntimeFilter) {
             },
         })
         .unwrap();
-    let topn = builder.reserve_node_id().unwrap();
-    let order_key = builder
-        .define(
-            topn,
-            ty(DataType::Int64, false),
-            ExprKind::input(scan_value),
-        )
-        .unwrap();
-    let order_key = builder.root_definition(
-        topn,
-        order_key,
-        novarocks_scalar_types::EvaluationDemand::Value,
-        novarocks_expression_types::RootScope::Port(0),
-    );
-    builder
-        .insert_node_unchecked(PhysicalNode {
-            expressions: None,
-            id: topn,
-            inputs: Box::from([aggregate]),
-            required_inputs: Box::from([singleton()]),
-            output_properties: PhysicalProperties {
-                distribution: Distribution::Singleton,
-                row_multiplicity: RowMultiplicity::SingleCopy,
-                ordering: Box::from([OrderingKey {
-                    value: scan_value,
-                    direction: SortDirection::Ascending,
-                    null_ordering: NullOrdering::Last,
-                }]),
-            },
-            output: OutputPort {
-                node: topn,
-                columns: Box::from([scan_value]),
-            },
-            kind: NodeKind::TopN {
-                reduction: crate::TopNReduction::Rows,
-                order_by: Box::from([SortExpr {
-                    expr: order_key,
-                    direction: SortDirection::Ascending,
-                    null_ordering: NullOrdering::Last,
-                }]),
-                limit: 5,
-                offset: 0,
-                phase: TopNPhase::Single,
-            },
-        })
-        .unwrap();
+    let input = if indirect {
+        append_topn(&mut builder, aggregate, scan_value)
+    } else {
+        aggregate
+    };
+    let topn = append_topn(&mut builder, input, scan_value);
     let filter_id = RuntimeFilterId::new(105);
     builder.attach_runtime_filter(filter_id).unwrap();
     let fragment = builder
@@ -898,10 +870,7 @@ pub fn aggregate_topn_filter() -> (Fragment, RuntimeFilter) {
             activation: RuntimeFilterConsumerActivation::NonBlockingLive {
                 late_apply: LateApplyGranularity::Batch,
             },
-            target: RuntimeFilterConsumerTarget::AggregateTopNScanField {
-                producer: witness,
-                lineage: Box::default(),
-            },
+            target: RuntimeFilterConsumerTarget::AggregateTopNScanField { producer: witness },
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,

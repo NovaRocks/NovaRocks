@@ -345,16 +345,12 @@ fn writer_calls() -> Box<[p::WriterAggregateCall]> {
     Box::from([
         p::WriterAggregateCall {
             input: p::ValueId::new(0),
-            binding: aggregate(p::AggregatePhase::Partial {
-                sequence: p::AggregateSequenceId::new(0),
-            }),
+            binding: aggregate(p::AggregatePhase::Partial),
             output: p::ValueId::new(u32::MAX),
         },
         p::WriterAggregateCall {
             input: p::ValueId::new(u32::MAX),
-            binding: aggregate(p::AggregatePhase::Final {
-                sequence: p::AggregateSequenceId::new(u32::MAX),
-            }),
+            binding: aggregate(p::AggregatePhase::Final),
             output: p::ValueId::new(0),
         },
     ])
@@ -1245,15 +1241,9 @@ fn table_write_inline_aggregate_copies_preserve_four_phases_lambda_dictionary_an
     let c = Control::default();
     for phase in [
         p::AggregatePhase::Single,
-        p::AggregatePhase::Partial {
-            sequence: p::AggregateSequenceId::new(0),
-        },
-        p::AggregatePhase::Intermediate {
-            sequence: p::AggregateSequenceId::new(u32::MAX),
-        },
-        p::AggregatePhase::Final {
-            sequence: p::AggregateSequenceId::new(0),
-        },
+        p::AggregatePhase::Partial,
+        p::AggregatePhase::Intermediate,
+        p::AggregatePhase::Final,
     ] {
         let mut n = writer();
         let t = target(&mut n);
@@ -1795,9 +1785,7 @@ fn table_write_wide_real_fields_and_group_constants_sample_quantum_and_numeric_p
     target(&mut n).partial_aggregates = (0..320)
         .map(|i| p::WriterAggregateCall {
             input: p::ValueId::new(if i % 2 == 0 { 0 } else { u32::MAX }),
-            binding: aggregate(p::AggregatePhase::Partial {
-                sequence: p::AggregateSequenceId::new(i as u32),
-            }),
+            binding: aggregate(p::AggregatePhase::Partial),
             output: p::ValueId::new(if i % 2 == 0 { u32::MAX } else { 0 }),
         })
         .collect::<Vec<_>>()
@@ -1829,7 +1817,9 @@ fn table_write_wide_real_fields_and_group_constants_sample_quantum_and_numeric_p
         let calls=&target(&mut owned).partial_aggregates;
         assert_eq!(calls.len(),320);
         for (i,call) in calls.iter().enumerate(){
-            assert_eq!(call.binding.phase,p::AggregatePhase::Partial{sequence:p::AggregateSequenceId::new(i as u32)});
+            assert_eq!(call.binding.phase,p::AggregatePhase::Partial);
+            assert_eq!(call.input,p::ValueId::new(if i%2==0{0}else{u32::MAX}));
+            assert_eq!(call.output,p::ValueId::new(if i%2==0{u32::MAX}else{0}));
             assert_eq!(call.binding.logical_argument_count,1);
             assert_eq!(call.binding.merge_state.as_ref().unwrap().intermediate_type,dictionary());
             assert_eq!(call.binding.function.result_type,nested());

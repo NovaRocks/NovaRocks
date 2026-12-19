@@ -592,7 +592,6 @@ pub fn join_filter(
     progress: RuntimeFilterProducerProgress,
     consumer_fragment: FragmentId,
     consumer_value: ValueId,
-    lineage: Box<[RuntimeFilterLineageStep]>,
 ) -> RuntimeFilter {
     let late_apply = LateApplyGranularity::Batch;
     let consumer = match rf.consumer {
@@ -641,10 +640,7 @@ pub fn join_filter(
                 }
                 _ => RuntimeFilterConsumerActivation::BlockingSnapshot,
             },
-            target: RuntimeFilterConsumerTarget::ScanField {
-                equality: EQUALITY,
-                lineage,
-            },
+            target: RuntimeFilterConsumerTarget::ScanField { equality: EQUALITY },
         },
     };
     let (domain, reduction, contributions, completion, capabilities, coverage) = if rf.ordered {
@@ -868,7 +864,6 @@ pub fn broadcast(rf: Rf) -> Arc<FragmentPackage> {
         },
         PROBE,
         scan[0],
-        Box::default(),
     ))
     .unwrap();
     let plan = plan
@@ -908,7 +903,7 @@ pub fn result_port(fragment: FragmentId, node: NodeId, output: &[ValueId]) -> Re
 /// `t` hash-partitioned on `v0` and `VALUES (7), (8), (20)` hash-partitioned
 /// on `c0` into a partitioned join fragment that publishes the result. The
 /// join fragment produces the filter; the scan fragment consumes it through
-/// its exact exchange lineage.
+/// its selected scan endpoint.
 /// `SELECT v0 FROM t GROUP BY v0 ORDER BY v0 LIMIT 5` whose aggregate
 /// produces an ordered bound its scan consumes.
 pub fn ordered_filter(
@@ -988,10 +983,7 @@ pub fn ordered_filter(
             activation: RuntimeFilterConsumerActivation::NonBlockingLive {
                 late_apply: LateApplyGranularity::Batch,
             },
-            target: RuntimeFilterConsumerTarget::AggregateTopNScanField {
-                producer: WITNESS,
-                lineage: Box::default(),
-            },
+            target: RuntimeFilterConsumerTarget::AggregateTopNScanField { producer: WITNESS },
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,

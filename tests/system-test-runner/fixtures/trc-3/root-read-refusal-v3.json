@@ -2,7 +2,7 @@
   "schema_version": 3,
   "topology": "1FE+3BE",
   "scope": "Same seven original authenticated Native Root request/refusal cases and exact originating fact. Follow-up uses the unchanged SUM(generate_series) SQL through Trino and an independent declared BIGINT total=5050 oracle; historical MySQL row-wire SHA is retired.",
-  "path": "/novarocks.NovaRocksGrpc/FetchRootResult",
+  "path": "/novarocks.WorkerService/FetchRootResult",
   "cases": [
     {
       "name": "valid-v1-foreign-process",

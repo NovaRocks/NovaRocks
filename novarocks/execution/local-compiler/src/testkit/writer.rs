@@ -1039,9 +1039,7 @@ pub fn statistics_fixture(
     // Aggregate arguments describe materialized W, independently of the
     // non-NULL source literals above. The connector declares c2 optional.
     let inputs = [ty(DataType::Int64, false), ty(DataType::Utf8, true)];
-    let partial = AggregatePhase::Partial {
-        sequence: AggregateSequenceId::new(1),
-    };
+    let partial = AggregatePhase::Partial;
     let partial_aggregates = (0..2)
         .map(|channel| WriterAggregateCall {
             input: values[channel],
@@ -1180,9 +1178,7 @@ pub fn statistics_fixture(
         .unwrap();
     let finish = builder.reserve_node_id().unwrap();
     let outputs = relation_fields(&mut builder, finish, true);
-    let final_phase = AggregatePhase::Final {
-        sequence: AggregateSequenceId::new(1),
-    };
+    let final_phase = AggregatePhase::Final;
     let final_aggregates = (0..2)
         .map(|channel| {
             let binding = theta_binding(name, &catalog, &inputs[channel], final_phase);

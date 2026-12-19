@@ -19,7 +19,7 @@
 
 use crate::testkit::plan::{dop, encoded, ty, unconstrained, version, write_target_ordinal};
 use crate::testkit::runtime_filter::{aggregate_topn_filter, local_runtime_filter_cuts};
-use crate::testkit::runtime_filter::{append_literal, scan_lineage_filter};
+use crate::testkit::runtime_filter::{append_literal, scan_filter};
 use crate::testkit::unit_fixture::DefinitionFixture;
 use crate::*;
 use arrow_schema::DataType;
@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 
 fn local_required_scope_fixture() -> (Fragment, RuntimeFilter, NodeId) {
     let mut constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter, _) = scan_lineage_filter(true, true, false, false, &mut constants);
+    let (fragment, mut filter, _) = scan_filter(true, true, false, false, &mut constants);
     let mut parts = fragment.into_parts();
     let producer = &mut filter.producers[0];
     let join = parts.nodes.get_mut(&producer.endpoint.node).unwrap();
@@ -100,20 +100,26 @@ fn local_required_scope_fixture() -> (Fragment, RuntimeFilter, NodeId) {
     (parts.into(), filter, probe)
 }
 
+fn scope_cut_errors(fragment: &Fragment, cuts: &FragmentCuts) -> Vec<ValidationError> {
+    let mut errors = crate::validation::ValidationContext::new();
+    let mut work = crate::validation::plain_validation_work();
+    crate::validation::validate_fragment_runtime_filter_cuts(
+        fragment,
+        cuts,
+        "scope",
+        &mut errors,
+        &mut work,
+    )
+    .unwrap();
+    work.finish().unwrap();
+    errors.into_vec()
+}
+
 #[test]
 fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
-    use crate::validation::{ValidationContext, validate_fragment_runtime_filter_cuts};
-
     let (fragment, filter, probe) = local_required_scope_fixture();
     let diagnostics = |fragment: &Fragment, filter: &RuntimeFilter| {
-        let mut errors = ValidationContext::new();
-        validate_fragment_runtime_filter_cuts(
-            fragment,
-            &local_runtime_filter_cuts(fragment, filter),
-            "scope",
-            &mut errors,
-        );
-        errors.into_vec()
+        scope_cut_errors(fragment, &local_runtime_filter_cuts(fragment, filter))
     };
     assert!(diagnostics(&fragment, &filter).is_empty());
     let consumer = &filter.consumers[0];
@@ -123,7 +129,6 @@ fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
     let mut ordinary_column = consumer.clone();
     ordinary_column.target = RuntimeFilterConsumerTarget::ScanField {
         equality: RuntimeFilterEqualityWitnessId::new(101),
-        lineage: Box::default(),
     };
     // An ordinary malformed zero-width consumer must reach the original
     // width check; the predicate is about its authored target, not its width.
@@ -152,6 +157,12 @@ fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
     join.inputs[1] = probe;
     let shared: Fragment = shared.into();
     assert!(!diagnostics(&shared, &filter).is_empty());
+    // The FE also rejects the shared probe before deriving local cuts.
+    assert!(!scope_filter_is_valid(&scope_plan(
+        BTreeMap::from([(shared.id(), shared.clone())]),
+        BTreeMap::new(),
+        filter.clone(),
+    )));
     let mut graph = crate::wait_graph::WaitGraph::build(
         &std::collections::BTreeMap::from([(shared.id(), shared)]),
         &std::collections::BTreeMap::new(),
@@ -302,7 +313,9 @@ fn scope_plan(
 
 fn scope_filter_is_valid(plan: &PhysicalPlan) -> bool {
     let mut errors = crate::validation::ValidationContext::new();
-    crate::validation::validate_runtime_filters(plan, &mut errors);
+    let mut work = crate::validation::plain_validation_work();
+    crate::validation::validate_runtime_filters(plan, &mut errors, &mut work).unwrap();
+    work.finish().unwrap();
     errors.into_vec().is_empty()
 }
 
@@ -335,16 +348,27 @@ fn required_scope_covers_exact_local_and_adjacent_join_probe_leaves() {
             assert!(scope_filter_is_valid(&plan));
 
             for fragment in plan.fragments().values() {
-                let cuts = crate::validation::fragment_cuts(&plan, fragment.id()).unwrap();
-                let mut errors = crate::validation::ValidationContext::new();
-                crate::validation::validate_fragment_runtime_filter_cuts(
-                    fragment,
-                    &cuts,
-                    "scope",
-                    &mut errors,
-                );
-                let diagnostics = errors.into_vec();
+                let mut cuts = crate::validation::fragment_cuts(&plan, fragment.id()).unwrap();
+                let diagnostics = scope_cut_errors(fragment, &cuts);
                 assert!(diagnostics.is_empty(), "{diagnostics:?}");
+                if fragment.id() == filter.producers[0].endpoint.fragment {
+                    assert_eq!(cuts.inbound.len(), adjacent_count);
+                    if adjacent_count == 0 {
+                        continue;
+                    }
+                    cuts.inbound[0].source_port =
+                        FragmentOutputPort::Summary(SummaryKind::WriteCounts);
+                } else {
+                    assert_eq!(cuts.outbound.len(), 1);
+                    cuts.outbound[0].destination_fragment = fragment.id();
+                }
+                let diagnostics = scope_cut_errors(fragment, &cuts);
+                assert!(
+                    diagnostics
+                        .iter()
+                        .any(|error| error.message().contains("adjacent root stream")),
+                    "{diagnostics:?}"
+                );
             }
 
             for bad_leaves in [
@@ -926,9 +950,7 @@ fn grouped_writer_fragment_with_sources(
                 },
                 result_type: ty(DataType::Binary, true),
             },
-            phase: AggregatePhase::Final {
-                sequence: AggregateSequenceId::new(1),
-            },
+            phase: AggregatePhase::Final,
             logical_argument_count: if matches!(fixture, GroupedWriterFixture::MultiArgumentBinding)
             {
                 2
@@ -1767,25 +1789,18 @@ fn package_parameter_closure_includes_writer_final_state_calls() {
     );
 }
 
-// RF owner-local proof regressions: reuse the original complete aggregate
-// sequence and validate both real publication boundaries. These tests own no
-// service/input fixture and run with the existing short RF owner lane.
+// Authenticate the same direct Partial -> grouped TopN used by ordering tests.
 fn grouped_runtime_filter_parent_fixture(nullable: bool) -> (Fragment, RuntimeFilter) {
+    use crate::testkit::aggregate::{GroupedTopNFixture, grouped_topn_structure};
     let fragment =
-        super::aggregate_sequence_contract::runtime_filter_grouped_utf8_fragment(nullable);
-    let grouped = fragment
-        .nodes()
-        .values()
-        .find(|n| {
-            matches!(
-                n.kind,
-                NodeKind::TopN {
-                    reduction: TopNReduction::GroupedStates { .. },
-                    ..
-                }
-            )
-        })
-        .unwrap();
+        grouped_topn_structure(ty(DataType::Utf8, nullable), GroupedTopNFixture::Valid).unwrap();
+    let fragment = crate::tests::original_call_requests::with_original_relational_requests(
+        fragment,
+        &GroupedConstantControl,
+    );
+    let fragment = crate::testkit::unit_fixture::with_immutable_relation_claims(fragment);
+    crate::validate_fragment_definition(&fragment).unwrap();
+    let grouped = &fragment.nodes()[&fragment.root()];
     let aggregate = &fragment.nodes()[&grouped.inputs[0]];
     let scan = &fragment.nodes()[&aggregate.inputs[0]];
     assert!(matches!(scan.kind, NodeKind::Scan { .. }));
@@ -1812,25 +1827,14 @@ fn grouped_runtime_filter_parent_fixture(nullable: bool) -> (Fragment, RuntimeFi
     else {
         unreachable!()
     };
-    let AggregatePhase::Partial { sequence } = calls[0].binding.phase else {
-        unreachable!()
-    };
+    assert_eq!(calls[0].binding.phase, AggregatePhase::Partial);
+    assert_eq!(merged_calls[0].binding.phase, AggregatePhase::Intermediate);
     assert_eq!(
-        merged_calls[0].binding.phase,
-        AggregatePhase::Intermediate { sequence }
+        crate::expression_value(&fragment, grouped.id, merged_calls[0].arguments[0]),
+        Some(calls[0].output)
     );
     assert_ne!(merged_calls[0].output, calls[0].output);
-    let TopNPhase::Partial {
-        sequence: topn_sequence,
-    } = phase
-    else {
-        unreachable!()
-    };
-    assert_ne!(
-        sequence.get(),
-        topn_sequence.get(),
-        "separate identity domains"
-    );
+    assert_eq!(*phase, TopNPhase::Partial);
     let (_, mut filter) = aggregate_topn_filter();
     let RuntimeFilterDomain::Ordered { key, .. } = &mut filter.domain else {
         unreachable!()
@@ -1864,7 +1868,7 @@ fn grouped_runtime_filter_parent_fixture(nullable: bool) -> (Fragment, RuntimeFi
 }
 
 #[test]
-fn runtime_filter_grouped_parent_accepts_exact_sequence_at_both_boundaries() {
+fn runtime_filter_grouped_parent_accepts_exact_state_at_both_boundaries() {
     for nullable in [false, true] {
         let (fragment, filter) = grouped_runtime_filter_parent_fixture(nullable);
         let cuts = local_runtime_filter_cuts(&fragment, &filter);
@@ -1909,8 +1913,7 @@ fn runtime_filter_grouped_parent_preserves_the_exact_frozen_witness_at_both_boun
 }
 
 #[test]
-fn runtime_filter_grouped_parent_reuses_complete_type_state_and_work_proofs() {
-    use crate::validation::{SemanticTraceWorkBudget, aggregate_topn_grouped_parent_matches};
+fn runtime_filter_grouped_parent_requires_exact_state_type_and_direct_input() {
     let (fragment, filter) = grouped_runtime_filter_parent_fixture(true);
     let aggregate = &fragment.nodes()[&filter.producers[0].endpoint.node];
     let RuntimeFilterProducerTarget::AggregateTopNKey { topn, .. } = filter.producers[0].target
@@ -1918,31 +1921,16 @@ fn runtime_filter_grouped_parent_reuses_complete_type_state_and_work_proofs() {
         unreachable!()
     };
     let grouped = &fragment.nodes()[&topn];
-    let mut budget = SemanticTraceWorkBudget::new(&PlanLimits::FROZEN);
-    let initial = budget.remaining;
-    assert!(aggregate_topn_grouped_parent_matches(
-        &fragment,
-        aggregate,
-        grouped,
-        &mut budget
-    ));
-    let used = initial - budget.remaining;
-    assert!(used > 0);
-    let mut exact = SemanticTraceWorkBudget { remaining: used };
-    assert!(aggregate_topn_grouped_parent_matches(
-        &fragment, aggregate, grouped, &mut exact
-    ));
-    assert_eq!(exact.remaining, 0);
-    assert!(
-        !aggregate_topn_grouped_parent_matches(&fragment, aggregate, grouped, &mut exact),
-        "same caller budget cannot reset for another producer"
-    );
-    let mut short = SemanticTraceWorkBudget {
-        remaining: used - 1,
+    let matches = |fragment: &Fragment, candidate: &PhysicalNode| {
+        let mut work = crate::validation::plain_validation_work();
+        let valid = crate::aggregate_topn_grouped_parent_matches_observed(
+            fragment, aggregate, candidate, &mut work,
+        )
+        .unwrap();
+        work.finish().unwrap();
+        valid
     };
-    assert!(!aggregate_topn_grouped_parent_matches(
-        &fragment, aggregate, grouped, &mut short
-    ));
+    assert!(matches(&fragment, grouped));
     let mut wrong_state = grouped.clone();
     let NodeKind::TopN {
         reduction: TopNReduction::GroupedStates { calls, .. },
@@ -1951,19 +1939,12 @@ fn runtime_filter_grouped_parent_reuses_complete_type_state_and_work_proofs() {
     else {
         unreachable!()
     };
-    calls[0].binding.phase = AggregatePhase::Intermediate {
-        sequence: AggregateSequenceId::new(999),
-    };
+    calls[0].binding.merge_state.as_mut().unwrap().state_format =
+        AggregateStateFormatId::try_new("test_count/state-v2").unwrap();
     let mut wrong_parent = grouped.clone();
     wrong_parent.inputs = aggregate.inputs.clone();
     for invalid in [wrong_state, wrong_parent] {
-        let mut budget = SemanticTraceWorkBudget::new(&PlanLimits::FROZEN);
-        assert!(!aggregate_topn_grouped_parent_matches(
-            &fragment,
-            aggregate,
-            &invalid,
-            &mut budget
-        ));
+        assert!(!matches(&fragment, &invalid));
     }
     let NodeKind::Aggregate { group_by, .. } = &aggregate.kind else {
         unreachable!()
@@ -1972,9 +1953,8 @@ fn runtime_filter_grouped_parent_reuses_complete_type_state_and_work_proofs() {
     let definition = parts.values.get_mut(&group_by[0].1).unwrap();
     definition.ty = definition.ty.with_nullable(false).unwrap();
     let changed: Fragment = parts.into();
-    let mut budget = SemanticTraceWorkBudget::new(&PlanLimits::FROZEN);
     assert!(
-        !aggregate_topn_grouped_parent_matches(&changed, aggregate, grouped, &mut budget),
+        !matches(&changed, grouped),
         "exact key nullability is not a physical layout guess"
     );
 }

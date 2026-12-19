@@ -5,6 +5,10 @@ domain: [backend-architecture]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0353
+    scope: "Separate the wire adapter and listener from the execution host. Preserve domain ownership."
+    link: "ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md"
 date: 2026-08-20
 provenance:
   - "discussion: 2026-08-20 Backend domain-first module ownership"

@@ -413,11 +413,11 @@ fn target_layouts_follow_real_hash_maps_bytes_and_automatic_recursive_boxing() {
         assert!(matches!(field.rust.storage, Storage::Bytes));
         actual_field(&field.rust, value);
     }
-    let result = novarocks::FetchResultResponse::default();
-    let field = field_named(actual_object(&result), "result_arrow_ipc");
-    let _: &Bytes = &result.result_arrow_ipc;
+    let result = novarocks::result::RootData::default();
+    let field = field_named(actual_object(&result), "body");
+    let _: &Bytes = &result.body;
     assert!(matches!(field.rust.storage, Storage::Bytes));
-    actual_field(&field.rust, &result.result_arrow_ipc);
+    actual_field(&field.rust, &result.body);
 
     let field = plan::ArrowPhysicalField::default();
     let field_layout = actual_object(&field);

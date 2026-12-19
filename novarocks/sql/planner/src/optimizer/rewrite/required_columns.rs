@@ -427,8 +427,12 @@ fn tag_aggregate(
         for &gb in &node.group_by {
             required_inputs.extend(collect_scalar_column_id_refs(arena, gb));
         }
-        for agg in &node.aggregates {
+        for (agg, state) in node.aggregates.iter().zip(&node.state_inputs) {
             if needed.contains(&agg.output_column_id) {
+                if let Some(column) = state {
+                    required_inputs.insert(*column);
+                    continue;
+                }
                 required_inputs.extend(agg.source.filter_input());
                 for (ordinal, &arg) in agg.source.arguments().iter().enumerate() {
                     if let Some(column) = agg.source.projected_argument(ordinal) {

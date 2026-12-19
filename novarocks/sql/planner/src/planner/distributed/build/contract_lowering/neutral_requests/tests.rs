@@ -475,7 +475,7 @@ fn neutral_sql_partial_final_own_literal_requests_survive_fragment_pool_projecti
                     request
                 } else {
                     final_calls += 1;
-                    assert!(matches!(source.binding.phase, AggregatePhase::Final { .. }));
+                    assert!(matches!(source.binding.phase, AggregatePhase::Final));
                     let canonical = entry.canonical().unwrap();
                     assert!(canonical.belongs_to(entry.captured()));
                     // The independent logical capture keeps its original SQL

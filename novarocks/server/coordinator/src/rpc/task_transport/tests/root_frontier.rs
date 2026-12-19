@@ -206,18 +206,18 @@ async fn cancelled_root_read_keeps_its_shared_result_connection() {
         fixture.original.loopback.descriptor(backend),
         fixture.original.runtime.clone(),
     );
-    let positions = novarocks_native_adapter::rpc_lane::coordinator_lane_connections(
+    let positions = novarocks_rpc_transport::rpc_lane::coordinator_lane_connections(
         novarocks_rpc_codec::rpc::CoordinatorRpcLane::ResultData,
     );
     // Fill the round-robin pool. The read below returns to the first channel
     // while this alias keeps that original generation alive.
     let (_, shared) = client
-        .root_result_grpc_with_channel_identity()
+        .root_result_grpc_with_channel_identity_for_test()
         .await
         .unwrap();
     for _ in 1..positions {
         client
-            .root_result_grpc_with_channel_identity()
+            .root_result_grpc_with_channel_identity_for_test()
             .await
             .unwrap();
     }
@@ -238,12 +238,12 @@ async fn cancelled_root_read_keeps_its_shared_result_connection() {
     // acquires that exact generation.
     for _ in 1..positions {
         client
-            .root_result_grpc_with_channel_identity()
+            .root_result_grpc_with_channel_identity_for_test()
             .await
             .unwrap();
     }
     let (_, reused) = client
-        .root_result_grpc_with_channel_identity()
+        .root_result_grpc_with_channel_identity_for_test()
         .await
         .unwrap();
     assert!(reused.same_generation_for_test(&shared));

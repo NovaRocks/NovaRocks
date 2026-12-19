@@ -189,7 +189,7 @@ fn route<H>(
         (
             AggregateGrouping::Partial,
             Some(NodeKind::TopN {
-                phase: novarocks_physical_plan::TopNPhase::Partial { .. },
+                phase: novarocks_physical_plan::TopNPhase::Partial,
                 reduction: novarocks_physical_plan::TopNReduction::GroupedStates { .. },
                 ..
             }),
@@ -202,7 +202,7 @@ fn route<H>(
             }),
         ) => matches!(
             phase,
-            novarocks_physical_plan::TopNPhase::Partial { .. }
+            novarocks_physical_plan::TopNPhase::Partial
                 | novarocks_physical_plan::TopNPhase::Single
         ),
         _ => false,

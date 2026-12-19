@@ -19,12 +19,12 @@
 
 use std::time::{Duration, Instant};
 
-use novarocks_native_adapter::WorkerDataRuntime;
-use novarocks_native_adapter::worker_application::{
+use novarocks_worker_rpc::WorkerDataRuntime;
+use novarocks_worker_server::worker_application::{
     WorkerApplicationError, WorkerApplicationErrorKind, WorkerApplicationHost, WorkerServerConfig,
 };
 
-use novarocks_native_adapter::role_stop::{RoleStop, role_stop_channel};
+use novarocks_node_management::role_stop::{RoleStop, role_stop_channel};
 
 use crate::scan_io::ScanIoServices;
 
@@ -32,18 +32,25 @@ mod memory_pressure;
 
 const SUPERVISION_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+pub(crate) struct WorkerShutdown {
+    pub(crate) signal: RoleStop,
+    pub(crate) activity: Option<novarocks_worker::WorkerLocalActivity>,
+}
+
 /// Runs one already-composed Backend role until its process owner requests
 /// shutdown or one of the host-owned listeners reports a failure.
 #[expect(
     clippy::disallowed_methods,
     reason = "The role supervisor owns the original BE startup and shutdown joins."
 )]
-pub async fn run_until_shutdown(
+pub(crate) async fn run_until_shutdown(
     config: WorkerServerConfig,
     data_runtime: WorkerDataRuntime,
     scan_io: ScanIoServices,
-    shutdown: &RoleStop,
+    stop: &mut WorkerShutdown,
+    events: &crate::supervisor::RoleEvents,
 ) -> Result<(), WorkerApplicationError> {
+    let shutdown = &mut stop.signal;
     let management_stop = shutdown.clone();
     let local_memory = config.local_memory.clone();
     let pressure = config.process_memory.pressure.clone().ok_or_else(|| {
@@ -63,6 +70,9 @@ pub async fn run_until_shutdown(
         )
     })??;
 
+    let activity = host.local_activity();
+    events.observe_worker(shutdown, activity.clone());
+    stop.activity = Some(activity);
     let pressure = memory_pressure::install(shutdown, &host, local_memory, pressure);
     supervise(host, pressure, scan_io, shutdown, Duration::from_secs(30)).await
 }
@@ -84,7 +94,7 @@ async fn supervise(
         .map(|pump| tokio::spawn(async move { pump.run_until(memory_stop.wait()).await }));
     #[cfg(novarocks_dev_controls)]
     let ready = host
-        .hold_role_test_point(novarocks_native_adapter::role_test_control::BEFORE_READY)
+        .hold_role_test_point(novarocks_node_management::role_test_control::BEFORE_READY)
         .await
         .and_then(|()| decide_ready(&mut host, shutdown));
     #[cfg(not(novarocks_dev_controls))]
@@ -144,11 +154,9 @@ async fn supervise(
     pressure.stop();
     let activity = host.local_activity();
     let report = |until, failure| {
-        shutdown.begin_final(novarocks_native_adapter::role_stop::FinalStop {
+        shutdown.begin_final(novarocks_node_management::role_stop::FinalStop {
             deadline: until,
             failure,
-            termination: activity.termination().clone(),
-            activity: Some(activity.clone()),
         })
     };
 
@@ -159,7 +167,7 @@ async fn supervise(
     let drain = match drain {
         Ok(()) => {
             host.hold_role_test_point(
-                novarocks_native_adapter::role_test_control::AFTER_WORKER_DRAIN,
+                novarocks_node_management::role_test_control::AFTER_WORKER_DRAIN,
             )
             .await
         }

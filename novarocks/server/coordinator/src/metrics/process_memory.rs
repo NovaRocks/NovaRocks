@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use novarocks_memory::observe::PhysicalMemoryReading;
-use novarocks_native_adapter::node_metrics::ProcessMemoryMetrics;
+use novarocks_node_management::node_metrics::ProcessMemoryMetrics;
 use prometheus::Registry;
 
 /// The process memory sampler installed on the coordinator.

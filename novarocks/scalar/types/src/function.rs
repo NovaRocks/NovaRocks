@@ -507,6 +507,60 @@ impl FunctionValueType {
             .exactly_equals_observed(&other.binding, observe)
     }
 
+    /// Exact binding comparison with caller-local scratch for shared subtrees.
+    /// Use the occurrence-based API when observation itself measures a source.
+    pub fn exactly_equals_shared_observed<E: From<crate::ValueTypeError>>(
+        &self,
+        other: &Self,
+        observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        self.state_signature_matches_observed(other, false, observe)
+    }
+
+    /// Compare semantic domains, preserving every child nullability.
+    pub fn same_shared_value_domain_observed<E>(
+        &self,
+        other: &Self,
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        typed_value::compare_shared_values(
+            self.value_type(),
+            other.value_type(),
+            typed_value::Nullability::IgnoreRoot,
+            &mut observe,
+        )
+    }
+
+    /// Compare an immutable aggregate signature once per shared child pair.
+    /// Only a logical state argument may relax root nullability. The physical
+    /// comparison retains its original profile in that case.
+    pub fn state_signature_matches_observed<E: From<crate::ValueTypeError>>(
+        &self,
+        other: &Self,
+        ignore_root_nullability: bool,
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let nulls = if ignore_root_nullability {
+            typed_value::Nullability::IgnoreRoot
+        } else {
+            typed_value::Nullability::Exact
+        };
+        if !typed_value::compare_shared_values(
+            self.value_type(),
+            other.value_type(),
+            nulls,
+            &mut observe,
+        )? {
+            return Ok(false);
+        }
+        crate::schema::compare_shared_layouts(
+            self.data_type(),
+            other.data_type(),
+            ignore_root_nullability,
+            observe,
+        )
+    }
+
     /// Compare complete already validated immutable semantics and exact layout.
     /// Replay exposes only the caller's original observation error.
     pub fn exactly_equals_checked_observed<E>(

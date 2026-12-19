@@ -1128,8 +1128,7 @@ fn build_recursive_node(
             // so one driver holds each partition whole. Single and Final read a Singleton
             // input, so the instance input is the relation. A row-count Partial keeps
             // its input distribution and declares its order keys as its
-            // output ordering, which the TopN sequence trace matches against
-            // the Final; one gathered driver is what makes the instance's
+            // output ordering. One gathered driver makes the instance's
             // output one stream in that order. A per-driver partial would
             // still merge correctly at the Final, but it would emit DOP
             // interleaved runs the declared ordering does not describe, and

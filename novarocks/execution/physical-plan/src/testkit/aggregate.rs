@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Build the same aggregate phases and source bindings before local and sequence checks.
+//! Build local aggregate calls and grouped TopN reductions with explicit state inputs.
 
 use crate::testkit::plan::{connector_binding, encoded, metadata_relation, ty};
 use crate::testkit::unit_fixture::DefinitionFixture;
@@ -23,8 +23,6 @@ use crate::*;
 use arrow_schema::DataType;
 use novarocks_connector_types::ConnectorCodecCategory;
 use novarocks_expression_types::{BoundFunction, ExprKind};
-
-pub const SEQUENCE: AggregateSequenceId = AggregateSequenceId::new(71);
 
 #[derive(Clone, Copy)]
 pub enum BindingDrift {
@@ -295,4 +293,165 @@ pub fn add_aggregate_with_grouping(
         })
         .unwrap();
     (node, columns)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupedTopNFixture {
+    Valid,
+    MissingState,
+    ReusedState,
+    DuplicateState,
+    RepeatedPort,
+    RankState,
+    WrongPhase,
+    Distinct,
+    Offset,
+}
+
+/// Construct a real Partial producer and a direct grouped TopN. Publication
+/// tests attach their original requests and effects to the checked structure.
+pub fn grouped_topn_structure(
+    key_type: ValueType,
+    case: GroupedTopNFixture,
+) -> Result<Fragment, ValidationErrors> {
+    use novarocks_expression_types::RootScope;
+    use novarocks_scalar_types::EvaluationDemand;
+    let mut builder = FragmentBuilder::new(FragmentId::new(811));
+    let singleton = properties(Distribution::Singleton);
+    let (scan, columns) = add_connector_scan(
+        &mut builder,
+        &[key_type.clone(), ty(DataType::Int64, false)],
+        singleton.clone(),
+    );
+    let (mut partial, outputs) = add_aggregate(
+        &mut builder,
+        scan,
+        &columns[..1],
+        columns[1],
+        AggregatePhase::Partial,
+        BindingDrift::None,
+        false,
+        AggregateCallId::new(811),
+        singleton.clone(),
+    );
+    let key = outputs[0];
+    let state = outputs[1];
+    let state_type = ty(DataType::Binary, false);
+    if case == GroupedTopNFixture::RepeatedPort {
+        let projection = builder.reserve_node_id().unwrap();
+        let pairs = [key, state].map(|id| {
+            let ty = builder.value(id).unwrap().ty.clone();
+            let expr = builder.define(projection, ty, ExprKind::input(id)).unwrap();
+            (
+                builder.root_definition(
+                    projection,
+                    expr,
+                    EvaluationDemand::Value,
+                    RootScope::Port(0),
+                ),
+                id,
+            )
+        });
+        builder
+            .add_project(
+                projection,
+                partial,
+                Box::new(pairs),
+                Box::new([key, state, state]),
+            )
+            .unwrap();
+        partial = projection;
+    }
+    let topn = builder.reserve_node_id().unwrap();
+    let key_expr = builder
+        .define(topn, key_type, ExprKind::input(key))
+        .unwrap();
+    let mut columns = vec![key];
+    let mut calls = Vec::new();
+    let mut ordered = (key, key_expr);
+    if case != GroupedTopNFixture::MissingState {
+        let expr = builder
+            .define(topn, state_type.clone(), ExprKind::input(state))
+            .unwrap();
+        if case == GroupedTopNFixture::RankState {
+            ordered = (state, expr);
+        }
+        let phase = if case == GroupedTopNFixture::WrongPhase {
+            AggregatePhase::Partial
+        } else {
+            AggregatePhase::Intermediate
+        };
+        for index in 0..=u32::from(case == GroupedTopNFixture::DuplicateState) {
+            let id = AggregateCallId::new(812 + index);
+            let output = if case == GroupedTopNFixture::ReusedState {
+                state
+            } else {
+                builder
+                    .add_value(
+                        state_type.clone(),
+                        ValueOrigin::AggregateState { call: id, phase },
+                    )
+                    .unwrap()
+            };
+            let argument =
+                builder.root_definition(topn, expr, EvaluationDemand::Value, RootScope::Port(0));
+            calls.push(AggregateCall {
+                filter_root: None,
+                id,
+                binding: aggregate_binding(phase, BindingDrift::None),
+                arguments: Box::new([argument]),
+                distinct: case == GroupedTopNFixture::Distinct,
+                order_by: Box::default(),
+                output,
+            });
+            columns.push(output);
+        }
+    }
+    let group =
+        builder.root_definition(topn, key_expr, EvaluationDemand::Value, RootScope::Port(0));
+    let order =
+        builder.root_definition(topn, ordered.1, EvaluationDemand::Value, RootScope::Port(0));
+    let direction = SortDirection::Ascending;
+    let null_ordering = NullOrdering::Last;
+    builder
+        .insert_node_unchecked(PhysicalNode {
+            expressions: None,
+            id: topn,
+            inputs: Box::new([partial]),
+            required_inputs: Box::new([singleton.clone()]),
+            output_properties: PhysicalProperties {
+                ordering: Box::new([OrderingKey {
+                    value: ordered.0,
+                    direction,
+                    null_ordering,
+                }]),
+                ..singleton
+            },
+            output: OutputPort {
+                node: topn,
+                columns: columns.into_boxed_slice(),
+            },
+            kind: NodeKind::TopN {
+                order_by: Box::new([SortExpr {
+                    expr: order,
+                    direction,
+                    null_ordering,
+                }]),
+                limit: 1,
+                offset: u64::from(case == GroupedTopNFixture::Offset),
+                phase: TopNPhase::Partial,
+                reduction: TopNReduction::GroupedStates {
+                    group_by: Box::new([(group, key)]),
+                    calls: calls.into_boxed_slice(),
+                    comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
+                },
+            },
+        })
+        .unwrap();
+    builder.finish_fixture_structure(
+        topn,
+        FragmentSink::Noop,
+        crate::testkit::plan::dop(),
+        StagePlacementPolicy::Singleton,
+    )
 }

@@ -424,7 +424,7 @@ fn observe_prepared_status(
             sender = sender.ready().await?;
             let headers = http::Request::builder()
                 .method("POST")
-                .uri("/novarocks.NovaRocksGrpc/SubscribeTaskStatus")
+                .uri("/novarocks.WorkerService/SubscribeTaskStatus")
                 .header(http::header::CONTENT_TYPE, "application/grpc")
                 .header("te", "trailers")
                 .header(http::header::AUTHORIZATION, &session.authorization)
@@ -752,7 +752,7 @@ mod node_execution_owner_panic {
         );
         for (key, value) in [
             ("", "INFO"),
-            ("novarocks_native_adapter::worker_application", "DEBUG"),
+            ("novarocks_worker_server::worker_application", "DEBUG"),
             ("novarocks_worker::control_runtime::node_bootstrap", "DEBUG"),
             ("novarocks_worker::control_runtime::node", "DEBUG"),
             ("novarocks_worker::control_runtime::task", "DEBUG"),
@@ -1738,7 +1738,7 @@ mod node_execution_owner_panic {
     ) -> Result<proto::TaskOperationReceipt> {
         let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> = raw_unary_response(
             &session.control_connector,
-            "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations",
+            "/novarocks.WorkerService/ApplyTaskControlOperations",
             &session.authorization,
             proto::ApplyTaskControlOperationsRequest {
                 response_max_bytes: crate::scenarios::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,

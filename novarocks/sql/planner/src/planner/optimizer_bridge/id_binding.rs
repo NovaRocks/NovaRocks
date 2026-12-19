@@ -242,14 +242,16 @@ fn verify_hash_aggregate(
         verify_expr(expr, input, "PhysicalHashAggregate group-by")?;
     }
     op.output_layout
-        .validate_aggregate_calls(&op.aggregates, op.is_merge.len())
+        .validate_aggregate_calls(&op.aggregates, op.state_inputs.len())
         .map_err(|err| format!("PhysicalHashAggregate layout contract: {err}"))?;
     op.output_layout
         .validate_visible_outputs(&op.output_columns)
         .map_err(|err| format!("PhysicalHashAggregate visible outputs contract: {err}"))?;
     let aggregates = materialize_aggregate_calls(scalars, &op.aggregates, &op.output_layout);
     for (idx, aggregate) in aggregates.iter().enumerate() {
-        if !op.is_merge.get(idx).copied().unwrap_or(false) {
+        if let Some(state) = op.state_inputs[idx] {
+            verify_input_id(state, input, "PhysicalHashAggregate state")?;
+        } else {
             if let Some(column) = aggregate.source.filter_input() {
                 verify_input_id(column, input, "PhysicalHashAggregate aggregate filter")?;
             }
@@ -818,7 +820,7 @@ mod tests {
                     vec![int_col(aggregate_output_id, "sum(a)")],
                 ),
                 output_columns: vec![int_col(aggregate_output_id, "sum(a)")],
-                is_merge: vec![false],
+                state_inputs: vec![None],
             }),
             children: vec![child],
             stats: Statistics::default(),
@@ -962,7 +964,7 @@ mod tests {
                     vec![int_col(aggregate_output_id, "sum(a)")],
                 ),
                 output_columns: vec![int_col(aggregate_output_id, "sum(a)")],
-                is_merge: vec![false],
+                state_inputs: vec![None],
             }),
             children: vec![child],
             stats: Statistics::default(),
@@ -1038,7 +1040,7 @@ mod tests {
                 aggregates: vec![],
                 output_layout: AggregateOutputLayout::new(aggregate_output_columns.clone(), vec![]),
                 output_columns: aggregate_output_columns,
-                is_merge: vec![],
+                state_inputs: vec![],
             }),
             children: vec![distribution],
             stats: Statistics::default(),

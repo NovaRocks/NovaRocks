@@ -44,6 +44,8 @@ pub(super) mod original_emission_test_observer;
 #[cfg(test)]
 pub(super) use neutral_requests::transfer_component_request_for_test;
 
+// Design: ADR-0353 (docs/adr/ADR-0353-check-rewrite-semantics-at-plan-construction.md)
+
 use crate::column_value_type::ColumnValueType;
 use novarocks_expression_types::{RootOrdinal, RootScope};
 use novarocks_scalar_types::EvaluationDemand;
@@ -70,12 +72,11 @@ use {
     novarocks_expression_types::{BoundFunction, ExprKind as ContractExprKind},
     novarocks_physical_plan::{
         AggregateBinding, AggregateCall as ContractAggregateCall, AggregateCallId,
-        AggregateGrouping, AggregatePhase, AggregateSequenceId, BoundTableFunction,
-        BucketOrdinalDomainProof, BuildError, ChangeEventSpec,
-        ChangeStreamRoute as ContractChangeStreamRoute, ConnectorReadReference, DataRelation,
-        Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
-        ExprId, Fragment, FragmentBuilder, FragmentId, FragmentSink, FunctionArgumentType,
-        GroupingOutput, HashDefinition, HashPartitionScheme,
+        AggregateGrouping, AggregatePhase, BoundTableFunction, BucketOrdinalDomainProof,
+        BuildError, ChangeEventSpec, ChangeStreamRoute as ContractChangeStreamRoute,
+        ConnectorReadReference, DataRelation, Distribution, Edge, EdgeDestination, EdgeId,
+        EdgeKind, EdgePartitioning, EdgeSource, ExprId, Fragment, FragmentBuilder, FragmentId,
+        FragmentSink, FunctionArgumentType, GroupingOutput, HashDefinition, HashPartitionScheme,
         JoinDistribution as ContractJoinDistribution, JoinKey, JoinKind as ContractJoinKind,
         JoinSide as ContractJoinSide, LimitPhase, LimitSequenceId, MetadataRelation,
         MetadataRelationKind, NestLoopJoinDistribution, NodeId, NodeKind, NullOrdering,
@@ -89,18 +90,17 @@ use {
         RuntimeFilterContributionKind, RuntimeFilterCoverage, RuntimeFilterCoverageNode,
         RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterEqualityWitness,
         RuntimeFilterEqualityWitnessId, RuntimeFilterId, RuntimeFilterKind, RuntimeFilterLifecycle,
-        RuntimeFilterLineageStep, RuntimeFilterNullSemantics, RuntimeFilterOrderKey,
-        RuntimeFilterPolicy, RuntimeFilterProducer, RuntimeFilterProducerProgress,
-        RuntimeFilterProducerTarget, RuntimeFilterReduction, RuntimeFilterWitnessId,
-        SetOperationKind, SortDirection, SortExpr, SortMode, TableFunctionOutput,
-        TopNPhase as ContractTopNPhase, TopNSequenceId, UnpivotConstant as ContractUnpivotConstant,
-        UnpivotSpec, UnpivotValueMapping, ValidationErrorCategory, ValidationErrors, ValueId,
-        ValueOrigin, ValueType, WRITER_MULTIPLEX_SCHEMA_REVISION,
-        WindowBound as ContractWindowBound, WindowCallSpec, WindowFrame as ContractWindowFrame,
-        WindowFrameExclusion, WindowFrameUnits, WindowSpec, WriterAggregateCall, WriterDerivedKind,
-        WriterFinishSpec, WriterGroupedUnpivotMapping, WriterGroupedUnpivotSpec,
-        WriterRelationField, WriterRelationFieldRole, WriterRelationSchema, WriterTarget,
-        WriterTargetField,
+        RuntimeFilterNullSemantics, RuntimeFilterOrderKey, RuntimeFilterPolicy,
+        RuntimeFilterProducer, RuntimeFilterProducerProgress, RuntimeFilterProducerTarget,
+        RuntimeFilterReduction, RuntimeFilterWitnessId, SetOperationKind, SortDirection, SortExpr,
+        SortMode, TableFunctionOutput, TopNPhase as ContractTopNPhase,
+        UnpivotConstant as ContractUnpivotConstant, UnpivotSpec, UnpivotValueMapping,
+        ValidationErrorCategory, ValidationErrors, ValueId, ValueOrigin, ValueType,
+        WRITER_MULTIPLEX_SCHEMA_REVISION, WindowBound as ContractWindowBound, WindowCallSpec,
+        WindowFrame as ContractWindowFrame, WindowFrameExclusion, WindowFrameUnits, WindowSpec,
+        WriterAggregateCall, WriterDerivedKind, WriterFinishSpec, WriterGroupedUnpivotMapping,
+        WriterGroupedUnpivotSpec, WriterRelationField, WriterRelationFieldRole,
+        WriterRelationSchema, WriterTarget, WriterTargetField,
     },
 };
 
@@ -263,7 +263,6 @@ fn drive_ordinary_write_emission(
     // the plan cannot say anything exact about.
     visitor.unstatable_runtime_filters = unstatable_runtime_filters(plan, &mut visitor.work)?;
     let source = visitor.lower_node(plan)?;
-    let sequences = visitor.allocate_writer_aggregate_sequences(auxiliary)?;
     let finish_count_mode = write.finish_count_mode;
     let (source, write) = visitor.lower_ordinary_write_layout(source, write)?;
     // Ordinary writers consume each row once without a relational distribution
@@ -274,17 +273,10 @@ fn drive_ordinary_write_emission(
         write,
         write_target_ordinal,
         auxiliary,
-        &sequences,
         targets.take(write_target_ordinal).map_err(invalid_write)?,
     )?;
     targets.ensure_consumed().map_err(invalid_write)?;
-    visitor.lower_single_writer_finish(
-        writer,
-        write_target_ordinal,
-        auxiliary,
-        &sequences,
-        finish_count_mode,
-    )
+    visitor.lower_single_writer_finish(writer, write_target_ordinal, auxiliary, finish_count_mode)
 }
 
 pub(crate) struct FinalChangeStreamWriteLowering<'a> {
@@ -323,7 +315,7 @@ pub(crate) fn lower_final_change_stream_write_plan_with_scope<'p>(
     version: PlanVersionId,
     dop_domain: PipelineDopDomain,
     input: FinalChangeStreamWriteLowering<'_>,
-    required: Option<crate::planner::physical::required_repair_scope::ValidatedRepairScope<'p>>,
+    required: Option<crate::planner::physical::required_repair_scope::RetainedRepairScope>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_constant_types::ConstantValidation,
@@ -358,18 +350,16 @@ pub(crate) fn lower_final_change_stream_write_plan_with_scope<'p>(
     // the plan cannot say anything exact about.
     visitor.unstatable_runtime_filters = unstatable_runtime_filters(plan, &mut visitor.work)?;
     let source = visitor.lower_node(plan)?;
-    let sequences = visitor.allocate_writer_aggregate_sequences(auxiliary)?;
     let LoweredChangeStreamWriters {
         writers,
         target_ordinals: ordinals,
         summary,
-    } = visitor.lower_change_stream_writers(source, dag, auxiliary, &sequences, &mut targets)?;
+    } = visitor.lower_change_stream_writers(source, dag, auxiliary, &mut targets)?;
     targets.ensure_consumed().map_err(invalid_write)?;
     visitor.lower_writer_finish(
         writers,
         ordinals,
         auxiliary,
-        &sequences,
         Some(summary),
         novarocks_physical_plan::FinishCountMode::LogicalChanges,
     )
@@ -539,7 +529,7 @@ struct ContractLoweringVisitor<'a> {
     control: &'a dyn PureCompileControl,
     work: CompileCheckpoints<'a>,
     current_fragment: FragmentId,
-    required_repair: Option<RequiredRepairEmission<'a>>,
+    required_repair: Option<RequiredRepairEmission>,
     delete_verification: Option<(FragmentId, novarocks_physical_plan::SummaryOutput)>,
     input_completion: novarocks_physical_plan::FragmentInputCompletion,
     next_fragment: u32,
@@ -547,19 +537,10 @@ struct ContractLoweringVisitor<'a> {
     /// The one hash partition space each destination fragment receives in.
     exchange_hash_schemes: BTreeMap<FragmentId, HashPartitionScheme>,
     write_stage_placements: BTreeMap<FragmentId, novarocks_physical_plan::StagePlacementPolicy>,
-    next_topn_sequence: u32,
     next_limit_sequence: u32,
-    next_aggregate_sequence: u32,
     next_aggregate_call: u32,
-    pending_aggregate_sequences: Option<Box<[AggregateSequenceId]>>,
-    pending_aggregate_sequence_used: bool,
-    /// The sequence a final TopN offers to a partial one below it.
-    ///
-    /// A split the planner performed itself -- a partial TopN that prunes an
-    /// aggregate's groups before they are shuffled -- reaches the lowering as
-    /// two nodes rather than one, and they are paired here.
-    pending_topn_sequence: Option<TopNSequenceId>,
-    pending_topn_sequence_used: bool,
+    /// Whether the innermost final TopN actually received local pruning.
+    pending_topn: Option<bool>,
     /// Runtime filters this plan cannot state, decided once before anything
     /// is lowered so that a filter's producer and its consumer make the same
     /// decision wherever each of them is reached.
@@ -664,7 +645,6 @@ impl NodeExpressionEffects {
 /// call/property publication gate is pending. It is not a completed SQL plan.
 pub(super) struct SqlRelationSourceLoan<'a> {
     fragments: &'a BTreeMap<FragmentId, Fragment>,
-    edges: &'a BTreeMap<EdgeId, Edge>,
     constants: &'a novarocks_physical_plan::ConstantPools,
     parameters: &'a SemanticParameters,
     journal: &'a SqlLogicalSourceJournal,
@@ -673,9 +653,6 @@ pub(super) struct SqlRelationSourceLoan<'a> {
 impl<'a> SqlRelationSourceLoan<'a> {
     pub(super) const fn fragments(&self) -> &'a BTreeMap<FragmentId, Fragment> {
         self.fragments
-    }
-    pub(super) const fn edges(&self) -> &'a BTreeMap<EdgeId, Edge> {
-        self.edges
     }
     pub(super) const fn constants(&self) -> &'a novarocks_physical_plan::ConstantPools {
         self.constants
@@ -724,7 +701,6 @@ enum PendingRuntimeFilterBuild {
         node: NodeId,
         content_ordinal: u32,
         weighted: ValueId,
-        target_edge: EdgeId,
     },
 }
 
@@ -888,338 +864,12 @@ fn direct_expression_value(
     novarocks_physical_plan::expression_value(fragment, node, root)
 }
 
-/// Following one input of a join that republishes the value unchanged.
-///
-/// Sound where removing rows from that input can only remove rows from the
-/// join's output: every output row it removes carries the value the filter
-/// rejected, so the filter would have removed it anyway.
-fn join_output_pass_through(
-    fragment: &Fragment,
-    node: &novarocks_physical_plan::PhysicalNode,
-    position: (FragmentId, NodeId, ValueId),
-    kind: novarocks_physical_plan::JoinKind,
-) -> impl Iterator<Item = (RuntimeFilterLineageStep, (FragmentId, NodeId, ValueId))> {
-    [ContractJoinSide::Left, ContractJoinSide::Right]
-        .into_iter()
-        .filter(move |side| kind.side_only_loses_rows(*side))
-        .filter_map(move |side| {
-            let ordinal = side.input_ordinal();
-            let input = *node.inputs.get(usize::try_from(ordinal).ok()?)?;
-            fragment
-                .nodes()
-                .get(&input)?
-                .output
-                .columns
-                .contains(&position.2)
-                .then_some((
-                    RuntimeFilterLineageStep::JoinOutputPassThrough {
-                        fragment: position.0,
-                        node: position.1,
-                        input_ordinal: ordinal,
-                    },
-                    (position.0, input, position.2),
-                ))
-        })
-}
-
-/// What one lowered node is called, for a message that names it.
-const fn lowered_node_kind_name(kind: &NodeKind) -> &'static str {
-    match kind {
-        NodeKind::Scan { .. } => "Scan",
-        NodeKind::Values { .. } => "Values",
-        NodeKind::SystemRelation { .. } => "SystemRelation",
-        NodeKind::Filter { .. } => "Filter",
-        NodeKind::Project { .. } => "Project",
-        NodeKind::Aggregate { .. } => "Aggregate",
-        NodeKind::Sort { .. } => "Sort",
-        NodeKind::TopN { .. } => "TopN",
-        NodeKind::Limit { .. } => "Limit",
-        NodeKind::Window(_) => "Window",
-        NodeKind::Repeat { .. } => "Repeat",
-        NodeKind::Unpivot { .. } => "Unpivot",
-        NodeKind::GenerateSeries { .. } => "GenerateSeries",
-        NodeKind::TableFunction { .. } => "TableFunction",
-        NodeKind::HashJoin { .. } => "HashJoin",
-        NodeKind::NestLoopJoin { .. } => "NestLoopJoin",
-        NodeKind::SetOp { .. } => "SetOp",
-        NodeKind::AssertOneRow(_) => "AssertOneRow",
-        NodeKind::ExchangeSource { .. } => "ExchangeSource",
-        NodeKind::TableWriter { .. } => "TableWriter",
-        NodeKind::TableFinish(_) => "TableFinish",
-        NodeKind::ChangeEventExpand { .. } => "ChangeEventExpand",
-        NodeKind::ContentApply(_) => "ContentApply",
-        NodeKind::PositionShard(_) => "PositionShard",
-        NodeKind::WriteLayoutKey { .. } => "WriteLayoutKey",
-        NodeKind::PersistentGroupingHash { .. } => "PersistentGroupingHash",
-    }
-}
-
-/// Where a lineage walk ran out, so a refusal can say what stopped it.
-///
-/// The walk is a search, so "where it stopped" is the deepest node it reached
-/// that carries the value no further -- that is the node a filter would have
-/// to be pushed past, and naming it is the whole diagnosis.
-struct LineageDeadEnd {
-    fragment: FragmentId,
-    node: NodeId,
-    kind: String,
-    depth: usize,
-}
-
-fn runtime_filter_scan_lineage(
-    fragments: &BTreeMap<FragmentId, Fragment>,
-    edges: &BTreeMap<EdgeId, Edge>,
-    start: (FragmentId, NodeId, ValueId),
-    target: (FragmentId, NodeId, ValueId),
-    dead_end: &mut Option<LineageDeadEnd>,
-) -> Option<Box<[RuntimeFilterLineageStep]>> {
-    fn walk(
-        fragments: &BTreeMap<FragmentId, Fragment>,
-        edges: &BTreeMap<EdgeId, Edge>,
-        position: (FragmentId, NodeId, ValueId),
-        target: (FragmentId, NodeId, ValueId),
-        visited: &mut BTreeSet<(FragmentId, NodeId, ValueId)>,
-        depth: usize,
-        dead_end: &mut Option<LineageDeadEnd>,
-    ) -> Option<Vec<RuntimeFilterLineageStep>> {
-        if position == target {
-            return Some(Vec::new());
-        }
-        if !visited.insert(position) {
-            return None;
-        }
-        let fragment = fragments.get(&position.0)?;
-        let node = fragment.nodes().get(&position.1)?;
-        let candidates = match &node.kind {
-            NodeKind::Filter { .. } if node.inputs.len() == 1 => vec![(
-                RuntimeFilterLineageStep::FilterPassThrough {
-                    fragment: position.0,
-                    node: position.1,
-                    input_ordinal: 0,
-                },
-                (position.0, node.inputs[0], position.2),
-            )],
-            NodeKind::Sort {
-                mode: SortMode::Global | SortMode::Analytic { .. },
-                ..
-            } if node.inputs.len() == 1 => vec![(
-                RuntimeFilterLineageStep::SortPassThrough {
-                    fragment: position.0,
-                    node: position.1,
-                    input_ordinal: 0,
-                },
-                (position.0, node.inputs[0], position.2),
-            )],
-            NodeKind::Project { expressions } if node.inputs.len() == 1 => node
-                .output
-                .columns
-                .iter()
-                .enumerate()
-                .filter(|(_, output)| **output == position.2)
-                .filter_map(|(ordinal, _)| {
-                    let (expression, output) = expressions.get(ordinal)?;
-                    if *output != position.2 {
-                        return None;
-                    }
-                    let source = direct_expression_value(fragment, node.id, *expression)?;
-                    Some((
-                        RuntimeFilterLineageStep::ProjectIdentity {
-                            fragment: position.0,
-                            node: position.1,
-                            output_ordinal: u32::try_from(ordinal).ok()?,
-                        },
-                        (position.0, node.inputs[0], source),
-                    ))
-                })
-                .collect(),
-            NodeKind::HashJoin {
-                kind, condition, ..
-            } if node.inputs.len() == 2
-                && (kind.key_filter_reaches_side(ContractJoinSide::Left)
-                    || kind.key_filter_reaches_side(ContractJoinSide::Right)) =>
-            {
-                let into_left = kind.key_filter_reaches_side(ContractJoinSide::Left);
-                let into_right = kind.key_filter_reaches_side(ContractJoinSide::Right);
-                condition
-                    .keys()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, key)| !key.null_safe)
-                    .flat_map(move |(ordinal, key)| {
-                        let left = novarocks_physical_plan::join_key_source_value(
-                            fragment, node.id, key.left,
-                        );
-                        let right = novarocks_physical_plan::join_key_source_value(
-                            fragment, node.id, key.right,
-                        );
-                        [
-                            (ContractJoinSide::Left, left),
-                            (ContractJoinSide::Right, right),
-                        ]
-                        .into_iter()
-                        .filter(move |(_, value)| *value == Some(position.2))
-                        .flat_map(move |(source_side, _)| {
-                            [
-                                (ContractJoinSide::Left, left),
-                                (ContractJoinSide::Right, right),
-                            ]
-                            .into_iter()
-                            .filter(move |(target_side, _)| match target_side {
-                                ContractJoinSide::Left => into_left,
-                                ContractJoinSide::Right => into_right,
-                            })
-                            .filter_map(
-                                move |(target_side, target_value)| {
-                                    Some((
-                                        RuntimeFilterLineageStep::JoinEquality {
-                                            fragment: position.0,
-                                            node: position.1,
-                                            key_ordinal: u32::try_from(ordinal).ok()?,
-                                            source_side,
-                                            target_side,
-                                        },
-                                        (
-                                            position.0,
-                                            node.inputs[usize::try_from(
-                                                target_side.input_ordinal(),
-                                            )
-                                            .ok()?],
-                                            target_value?,
-                                        ),
-                                    ))
-                                },
-                            )
-                        })
-                    })
-                    .chain(join_output_pass_through(fragment, node, position, *kind))
-                    .collect()
-            }
-            // A join that admits no key filter still republishes its inputs'
-            // values, and following one of those is a weaker claim.
-            NodeKind::HashJoin { kind, .. } | NodeKind::NestLoopJoin { kind, .. }
-                if node.inputs.len() == 2 =>
-            {
-                join_output_pass_through(fragment, node, position, *kind).collect()
-            }
-            NodeKind::Aggregate { group_by, .. } if node.inputs.len() == 1 => group_by
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, output))| *output == position.2)
-                .filter_map(|(ordinal, (expression, _))| {
-                    Some((
-                        RuntimeFilterLineageStep::AggregateGroupKey {
-                            fragment: position.0,
-                            node: position.1,
-                            group_key_ordinal: u32::try_from(ordinal).ok()?,
-                        },
-                        (
-                            position.0,
-                            node.inputs[0],
-                            direct_expression_value(fragment, node.id, *expression)?,
-                        ),
-                    ))
-                })
-                .collect(),
-            NodeKind::SetOp {
-                kind: SetOperationKind::UnionAll,
-                input_mappings,
-            } => node
-                .output
-                .columns
-                .iter()
-                .enumerate()
-                .filter(|(_, output)| **output == position.2)
-                .flat_map(|(output_ordinal, _)| {
-                    node.inputs
-                        .iter()
-                        .zip(input_mappings)
-                        .enumerate()
-                        .filter_map(move |(input_ordinal, (input, mapping))| {
-                            Some((
-                                RuntimeFilterLineageStep::UnionAllBranch {
-                                    fragment: position.0,
-                                    node: position.1,
-                                    input_ordinal: u32::try_from(input_ordinal).ok()?,
-                                    output_ordinal: u32::try_from(output_ordinal).ok()?,
-                                },
-                                (position.0, *input, *mapping.get(output_ordinal)?),
-                            ))
-                        })
-                })
-                .collect(),
-            NodeKind::ExchangeSource { edge, imports } => imports
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, destination))| *destination == position.2)
-                .filter_map(|(ordinal, (source, _))| {
-                    let edge_contract = edges.get(edge)?;
-                    let source_fragment = fragments.get(&edge_contract.source.fragment)?;
-                    Some((
-                        RuntimeFilterLineageStep::ExchangeMapping {
-                            edge: *edge,
-                            mapping_ordinal: u32::try_from(ordinal).ok()?,
-                        },
-                        (source_fragment.id(), source_fragment.root(), *source),
-                    ))
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        if candidates.is_empty()
-            && dead_end
-                .as_ref()
-                .is_none_or(|deepest| depth > deepest.depth)
-        {
-            *dead_end = Some(LineageDeadEnd {
-                fragment: position.0,
-                node: position.1,
-                kind: match &node.kind {
-                    // A join's kind is what decides whether a filter may be
-                    // carried past it, so the message says which one.
-                    NodeKind::HashJoin { kind, .. } | NodeKind::NestLoopJoin { kind, .. } => {
-                        format!("{} {kind:?}", lowered_node_kind_name(&node.kind))
-                    }
-                    other => lowered_node_kind_name(other).to_string(),
-                },
-                depth,
-            });
-        }
-        for (step, next) in candidates {
-            let mut candidate_visited = visited.clone();
-            if let Some(mut suffix) = walk(
-                fragments,
-                edges,
-                next,
-                target,
-                &mut candidate_visited,
-                depth + 1,
-                dead_end,
-            ) {
-                suffix.insert(0, step);
-                return Some(suffix);
-            }
-        }
-        None
-    }
-
-    walk(
-        fragments,
-        edges,
-        start,
-        target,
-        &mut BTreeSet::new(),
-        0,
-        dead_end,
-    )
-    .map(Vec::into_boxed_slice)
-}
-
 fn materialize_runtime_filter(
     legacy_id: i32,
     build: &PendingRuntimeFilterBuild,
     probes: &[PendingRuntimeFilterProbe],
     fragments: &BTreeMap<FragmentId, Fragment>,
-    edges: &BTreeMap<EdgeId, Edge>,
+    parents: &BTreeMap<(FragmentId, NodeId), NodeId>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<RuntimeFilter, ContractLoweringError> {
     let id = runtime_filter_id(legacy_id)?;
@@ -1242,7 +892,6 @@ fn materialize_runtime_filter(
             node,
             content_ordinal,
             weighted,
-            target_edge,
         } => {
             let [PendingRuntimeFilterConsumerPlacement::Scan(target)] =
                 placement.consumers.as_slice()
@@ -1308,10 +957,6 @@ fn materialize_runtime_filter(
                     activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
                     target: RuntimeFilterConsumerTarget::ContentDemandScanField {
                         producer: witness,
-                        lineage: Box::new([RuntimeFilterLineageStep::ExchangeMapping {
-                            edge: *target_edge,
-                            mapping_ordinal: *content_ordinal,
-                        }]),
                     },
                 }]),
                 policy,
@@ -1335,8 +980,6 @@ fn materialize_runtime_filter(
                 .get(node)
                 .ok_or_else(|| invalid("producer join is absent".to_string()))?;
             let build_root = join.inputs[usize::try_from(build_side.input_ordinal()).unwrap()];
-            let probe_root =
-                join.inputs[usize::try_from(build_side.opposite().input_ordinal()).unwrap()];
             let build_edges = subtree_inbound_edges(producer_fragment, build_root);
             let non_build_edges = fragment_inbound_edges(producer_fragment)
                 .difference(&build_edges)
@@ -1349,25 +992,7 @@ fn materialize_runtime_filter(
                 let PendingRuntimeFilterConsumerPlacement::Scan(probe) = consumer else {
                     continue;
                 };
-                let mut dead_end = None;
-                let lineage = runtime_filter_scan_lineage(
-                    fragments,
-                    edges,
-                    (*fragment, probe_root, *probe_value),
-                    (probe.fragment, probe.node, probe.value),
-                    &mut dead_end,
-                )
-                .ok_or_else(|| {
-                    invalid(match dead_end {
-                        Some(stop) => format!(
-                            "scan probe lacks an exact ValueId lineage: it stops at fragment {} node {} ({})",
-                            stop.fragment.get(),
-                            stop.node.get(),
-                            stop.kind
-                        ),
-                        None => "scan probe lacks an exact ValueId lineage".to_string(),
-                    })
-                })?;
+                work.step()?;
                 consumers.push(RuntimeFilterConsumer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: probe.fragment,
@@ -1380,7 +1005,7 @@ fn materialize_runtime_filter(
                         RuntimeFilterArtifactCapability::EmptyDomain,
                     ]),
                     activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    target: RuntimeFilterConsumerTarget::ScanField { equality, lineage },
+                    target: RuntimeFilterConsumerTarget::ScanField { equality },
                 });
             }
             if placement.consumers.iter().any(|consumer| {
@@ -1476,52 +1101,55 @@ fn materialize_runtime_filter(
                 .get(usize::try_from(*group_key_ordinal).unwrap_or(usize::MAX))
                 .map(|(_, output)| *output)
                 .ok_or_else(|| invalid("producer aggregate group key is absent".to_string()))?;
-            let mut matching_topn = Vec::new();
-            for candidate in producer_fragment.nodes().values() {
-                work.step()?;
-                let NodeKind::TopN {
-                    order_by,
-                    limit: frozen_limit,
-                    offset,
-                    phase,
-                    reduction,
-                } = &candidate.kind
-                else {
-                    continue;
-                };
-                if candidate.inputs.as_ref() != [*node]
-                    || !matches!(phase, ContractTopNPhase::Partial { .. })
-                    || order_by.len() != 1
-                    || direct_expression_value(producer_fragment, candidate.id, order_by[0].expr)
-                        != Some(group_output)
-                    || *frozen_limit != u64::from(*limit)
-                    || *offset != 0
-                    || order_by[0].direction != *direction
-                    || order_by[0].null_ordering != *null_ordering
-                {
-                    continue;
-                }
-                let parent_matches = match reduction {
-                    novarocks_physical_plan::TopNReduction::Rows => true,
-                    novarocks_physical_plan::TopNReduction::GroupedStates { .. } => {
-                        novarocks_physical_plan::aggregate_topn_grouped_parent_matches_observed(
-                            producer_fragment,
-                            aggregate,
-                            candidate,
-                            work,
-                        )?
-                    }
-                };
-                if parent_matches {
-                    matching_topn.push((candidate.id, *phase));
-                }
-            }
-            work.flush()?;
-            let [(topn, phase)] = matching_topn.as_slice() else {
+            let candidate = parents
+                .get(&(*fragment, *node))
+                .and_then(|id| producer_fragment.nodes().get(id))
+                .ok_or_else(|| {
+                    invalid("Aggregate TopN producer lacks a partial TopN parent".into())
+                })?;
+            let NodeKind::TopN {
+                order_by,
+                limit: frozen_limit,
+                offset,
+                phase,
+                reduction,
+            } = &candidate.kind
+            else {
                 return Err(invalid(
-                    "Aggregate TopN producer lacks one exact partial TopN parent".to_string(),
+                    "Aggregate TopN parent differs from its producer".into(),
                 ));
             };
+            if candidate.inputs.as_ref() != [*node]
+                || !matches!(phase, ContractTopNPhase::Partial)
+                || order_by.len() != 1
+                || direct_expression_value(producer_fragment, candidate.id, order_by[0].expr)
+                    != Some(group_output)
+                || *frozen_limit != u64::from(*limit)
+                || *offset != 0
+                || order_by[0].direction != *direction
+                || order_by[0].null_ordering != *null_ordering
+            {
+                return Err(invalid(
+                    "Aggregate TopN parent differs from its producer".into(),
+                ));
+            }
+            let parent_matches = match reduction {
+                novarocks_physical_plan::TopNReduction::Rows => true,
+                novarocks_physical_plan::TopNReduction::GroupedStates { .. } => {
+                    novarocks_physical_plan::aggregate_topn_grouped_parent_matches_observed(
+                        producer_fragment,
+                        aggregate,
+                        candidate,
+                        work,
+                    )?
+                }
+            };
+            if !parent_matches {
+                return Err(invalid(
+                    "Aggregate TopN parent has different group states".into(),
+                ));
+            }
+            work.flush()?;
             let input_root = *aggregate
                 .inputs
                 .first()
@@ -1532,25 +1160,7 @@ fn materialize_runtime_filter(
                 let PendingRuntimeFilterConsumerPlacement::Scan(probe) = consumer else {
                     unreachable!("Aggregate TopN placement accepts only scan endpoints")
                 };
-                let mut dead_end = None;
-                let lineage = runtime_filter_scan_lineage(
-                    fragments,
-                    edges,
-                    (*fragment, input_root, *input_value),
-                    (probe.fragment, probe.node, probe.value),
-                    &mut dead_end,
-                )
-                .ok_or_else(|| {
-                    invalid(match dead_end {
-                        Some(stop) => format!(
-                            "Aggregate TopN probe lacks exact ValueId lineage: it stops at fragment {} node {} ({})",
-                            stop.fragment.get(),
-                            stop.node.get(),
-                            stop.kind
-                        ),
-                        None => "Aggregate TopN probe lacks exact ValueId lineage".to_string(),
-                    })
-                })?;
+                work.step()?;
                 consumers.push(RuntimeFilterConsumer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: probe.fragment,
@@ -1564,7 +1174,6 @@ fn materialize_runtime_filter(
                     },
                     target: RuntimeFilterConsumerTarget::AggregateTopNScanField {
                         producer: witness,
-                        lineage,
                     },
                 });
             }
@@ -1612,7 +1221,7 @@ fn materialize_runtime_filter(
                     },
                     target: RuntimeFilterProducerTarget::AggregateTopNKey {
                         group_key_ordinal: *group_key_ordinal,
-                        topn: *topn,
+                        topn: candidate.id,
                         phase: *phase,
                         order_key_ordinal: 0,
                         limit: u64::from(*limit),
@@ -1767,14 +1376,9 @@ impl<'a> ContractLoweringVisitor<'a> {
             constant_emission: constant_emission::SqlConstantEmission::new(),
             exchange_hash_schemes: BTreeMap::new(),
             write_stage_placements: BTreeMap::new(),
-            next_topn_sequence: 1,
             next_limit_sequence: 1,
-            next_aggregate_sequence: 1,
             next_aggregate_call: 0,
-            pending_aggregate_sequences: None,
-            pending_aggregate_sequence_used: false,
-            pending_topn_sequence: None,
-            pending_topn_sequence_used: false,
+            pending_topn: None,
             required_repair: None,
             unstatable_runtime_filters: BTreeSet::new(),
             lambda_scope: Vec::new(),
@@ -2157,8 +1761,8 @@ impl<'a> ContractLoweringVisitor<'a> {
         &mut self,
         links: &mut Vec<AggregateStateLink>,
         source: AggregateStateEndpoint,
-        input_ordinal: usize,
-        mapping_ordinal: usize,
+        _input_ordinal: usize,
+        _mapping_ordinal: usize,
     ) -> Result<bool, ContractLoweringError> {
         let present = self
             .call_sources
@@ -2168,8 +1772,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         if !present {
             return Ok(false);
         }
-        let input_ordinal = checked_ordinal("aggregate state input", input_ordinal)?;
-        let mapping_ordinal = checked_ordinal("aggregate state mapping", mapping_ordinal)?;
         links
             .len()
             .checked_add(1)
@@ -2179,8 +1781,10 @@ impl<'a> ContractLoweringVisitor<'a> {
             .try_reserve(1)
             .map_err(|_| CompileControlError::ResourceExhausted)?;
         links.push(AggregateStateLink {
-            input_ordinal,
-            mapping_ordinal,
+            #[cfg(test)]
+            input_ordinal: checked_ordinal("aggregate state input", _input_ordinal)?,
+            #[cfg(test)]
+            mapping_ordinal: checked_ordinal("aggregate state mapping", _mapping_ordinal)?,
             source,
         });
         self.work.step()?;
@@ -2285,8 +1889,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                     original_emission_test_observer::OriginalEmissionView {
                         fragments: &self.fragments,
                         journal: &self.call_sources,
-                        completions: &self.completions,
-                        edges: &self.edges,
                         constants: self.constant_emission.pools(),
                         parameters: &parameters,
                         functions: &self.functions,
@@ -2425,7 +2027,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             }
             // The sole physical call visitor proves exact source-journal coverage
             // before the immutable draft can escape. Missing/extra sources are not
-            // repaired from a selected signature or an aggregate sequence.
+            // repaired from a selected signature.
             let mut source_count = 0usize;
             for fragment in finished_fragments.values() {
                 novarocks_physical_plan::visit_relational_calls_observed(
@@ -2573,6 +2175,31 @@ impl<'a> ContractLoweringVisitor<'a> {
                 });
             }
         }
+        let mut parents = BTreeMap::new();
+        if self
+            .runtime_filter_builds
+            .values()
+            .any(|build| matches!(build, PendingRuntimeFilterBuild::AggregateTopN { .. }))
+        {
+            for (fragment, plan) in fragments {
+                for node in plan.nodes().values() {
+                    self.work.step()?;
+                    if let (
+                        NodeKind::TopN {
+                            phase: ContractTopNPhase::Partial,
+                            ..
+                        },
+                        [input],
+                    ) = (&node.kind, node.inputs.as_ref())
+                        && parents.insert((*fragment, *input), node.id).is_some()
+                    {
+                        return Err(ContractLoweringError::UnsupportedTopNShape {
+                            detail: "ambiguous partial TopN parent",
+                        });
+                    }
+                }
+            }
+        }
         let mut filters = self
             .runtime_filter_builds
             .iter()
@@ -2588,7 +2215,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     build,
                     probes,
                     fragments,
-                    &self.edges,
+                    &parents,
                     &mut self.work,
                 )
             })
@@ -2975,17 +2602,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                     "content demand ordinal exceeds the visible layout".into(),
                 ));
             }
-            let value = self.fragment_mut().value(target.output[ordinal]).ok_or(
-                ContractLoweringError::IdentitySpaceExhausted("content target value"),
-            )?;
-            let ValueOrigin::ExchangeImport {
-                edge: target_edge, ..
-            } = value.origin
-            else {
-                return Err(invalid_write(
-                    "content demand target requires its original exchange".into(),
-                ));
-            };
             let filter_id = self
                 .runtime_filter_builds
                 .last_key_value()
@@ -3000,7 +2616,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                     node,
                     content_ordinal,
                     weighted: weighted.output[ordinal],
-                    target_edge,
                 },
             );
             self.runtime_filter_probes.insert(
@@ -3579,14 +3194,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         Ok(scheme)
     }
 
-    fn allocate_topn_sequence(&mut self) -> Result<TopNSequenceId, ContractLoweringError> {
-        let sequence = TopNSequenceId::new(self.next_topn_sequence);
-        self.next_topn_sequence = self.next_topn_sequence.checked_add(1).ok_or(
-            ContractLoweringError::IdentitySpaceExhausted("TopN sequence"),
-        )?;
-        Ok(sequence)
-    }
-
     fn lower_scan(
         &mut self,
         plan: &PhysicalPlanNode,
@@ -3864,39 +3471,12 @@ impl<'a> ContractLoweringVisitor<'a> {
         })
     }
 
-    fn allocate_aggregate_sequence(
-        &mut self,
-    ) -> Result<AggregateSequenceId, ContractLoweringError> {
-        let sequence = AggregateSequenceId::new(self.next_aggregate_sequence);
-        self.next_aggregate_sequence = self.next_aggregate_sequence.checked_add(1).ok_or(
-            ContractLoweringError::IdentitySpaceExhausted("aggregate sequence"),
-        )?;
-        Ok(sequence)
-    }
-
     fn allocate_aggregate_call(&mut self) -> Result<AggregateCallId, ContractLoweringError> {
         let call = AggregateCallId::new(self.next_aggregate_call);
         self.next_aggregate_call = self.next_aggregate_call.checked_add(1).ok_or(
             ContractLoweringError::IdentitySpaceExhausted("aggregate call"),
         )?;
         Ok(call)
-    }
-
-    fn allocate_writer_aggregate_sequences(
-        &mut self,
-        auxiliary: &WriterAuxiliaryPlan,
-    ) -> Result<BTreeMap<u32, AggregateSequenceId>, ContractLoweringError> {
-        auxiliary
-            .final_plan()
-            .calls()
-            .iter()
-            .map(|call| {
-                Ok((
-                    call.intermediate_input_slot_id(),
-                    self.allocate_aggregate_sequence()?,
-                ))
-            })
-            .collect()
     }
 
     fn lower_ordinary_write_layout(
@@ -4083,7 +3663,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         write: SqlWritePlanInput,
         ordinal: WriteTargetOrdinal,
         auxiliary: &WriterAuxiliaryPlan,
-        sequences: &BTreeMap<u32, AggregateSequenceId>,
         handle: novarocks_connector_types::ConnectorEncodedPayload,
     ) -> Result<LoweredNode, ContractLoweringError> {
         if source.fragment != self.current_fragment {
@@ -4195,11 +3774,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     .ok_or_else(|| {
                         invalid_write("writer aggregate output slot is unknown".into())
                     })?;
-                let sequence = sequences
-                    .get(&call.intermediate_slot_id())
-                    .copied()
-                    .ok_or_else(|| invalid_write("writer aggregate sequence is missing".into()))?;
-                let phase = AggregatePhase::Partial { sequence };
+                let phase = AggregatePhase::Partial;
                 let logical = self.capture_aggregate_source(&call.source)?;
                 let captured = logical
                     .captured()
@@ -4218,9 +3793,10 @@ impl<'a> ContractLoweringVisitor<'a> {
                 let state = binding
                     .intermediate_type()
                     .ok_or_else(|| invalid_write("writer aggregate has no state".into()))?;
-                let domain_matches = state.same_value_domain_observed(&output_type, || {
-                    self.work.step().map_err(ContractLoweringError::from)
-                })?;
+                let domain_matches = state
+                    .same_shared_value_domain_observed(&output_type, || {
+                        self.work.step().map_err(ContractLoweringError::from)
+                    })?;
                 let nullable_matches = !state.nullable() || output_type.nullable();
                 self.work.step()?;
                 if !domain_matches || !nullable_matches {
@@ -4832,7 +4408,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         source: LoweredNode,
         dag: ChangeStreamWriteDagSpec,
         auxiliary: &WriterAuxiliaryPlan,
-        sequences: &BTreeMap<u32, AggregateSequenceId>,
         targets: &mut FinalizedWriteTargetSet,
     ) -> Result<LoweredChangeStreamWriters, ContractLoweringError> {
         let effect = source
@@ -5208,7 +4783,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                 route.sink,
                 ordinal,
                 auxiliary,
-                sequences,
                 handle,
             )?;
             writers.insert(ordinal, writer);
@@ -5223,7 +4797,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                 group.writer,
                 ordinal,
                 auxiliary,
-                sequences,
                 handle,
             )?;
             writers.insert(ordinal, writer);
@@ -5278,14 +4851,12 @@ impl<'a> ContractLoweringVisitor<'a> {
         writer: LoweredNode,
         ordinal: WriteTargetOrdinal,
         auxiliary: &WriterAuxiliaryPlan,
-        sequences: &BTreeMap<u32, AggregateSequenceId>,
         count_mode: novarocks_physical_plan::FinishCountMode,
     ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
         self.lower_writer_finish(
             vec![writer],
             Box::from([ordinal]),
             auxiliary,
-            sequences,
             None,
             count_mode,
         )
@@ -5406,7 +4977,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         writers: Vec<LoweredNode>,
         ordinals: Box<[WriteTargetOrdinal]>,
         auxiliary: &WriterAuxiliaryPlan,
-        sequences: &BTreeMap<u32, AggregateSequenceId>,
         summary: Option<(FragmentId, novarocks_physical_plan::SummaryOutput)>,
         count_mode: novarocks_physical_plan::FinishCountMode,
     ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
@@ -5640,11 +5210,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                         "final aggregate output slot is duplicated".into(),
                     ));
                 }
-                let sequence = sequences
-                    .get(&call.intermediate_input_slot_id())
-                    .copied()
-                    .ok_or_else(|| invalid_write("final aggregate sequence is missing".into()))?;
-                let phase = AggregatePhase::Final { sequence };
+                let phase = AggregatePhase::Final;
                 let binding = lower_writer_aggregate_binding(call.resolved(), phase)?;
                 let logical = self.capture_aggregate_source(&call.source)?;
                 let site = novarocks_physical_plan::PhysicalCallSite::WriterFinal {
@@ -7318,177 +6884,41 @@ impl<'a> ContractLoweringVisitor<'a> {
         )?;
         if aggregate.group_by.len() != aggregate.output_layout.group_key_columns.len()
             || aggregate.aggregates.len() != aggregate.output_layout.aggregate_columns.len()
-            || aggregate.is_merge.len() != aggregate.aggregates.len()
+            || aggregate.state_inputs.len() != aggregate.aggregates.len()
         {
             return Err(ContractLoweringError::InvalidAggregate {
                 detail: "group/call/merge arities differ from the output layout",
             });
         }
 
-        let (phases, child) = match aggregate.mode {
-            AggMode::Single => {
-                if aggregate.is_merge.iter().any(|merge| *merge) {
-                    return Err(ContractLoweringError::InvalidAggregate {
-                        detail: "single aggregate consumes an intermediate state",
-                    });
-                }
-                let child = self.lower_node(&plan.children[0])?;
-                let child = if aggregate.group_by.is_empty() {
-                    self.ensure_singleton(child, &plan.children[0].output_columns)?
-                } else {
-                    child
-                };
-                (
-                    vec![AggregatePhase::Single; aggregate.aggregates.len()],
-                    child,
-                )
-            }
-            AggMode::Global => {
-                // A node that finishes its groups need not be merging every
-                // call: `count(distinct x), sum(y)` splits into one that merges
-                // the sum's state while it still reads x's values. Only the
-                // merging calls pair with a phase below, so only they take a
-                // sequence.
-                let sequences = aggregate
-                    .is_merge
-                    .iter()
-                    .filter(|merge| **merge)
-                    .map(|_| self.allocate_aggregate_sequence())
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_boxed_slice();
-                let merges = !sequences.is_empty();
-                let previous_sequences =
-                    self.pending_aggregate_sequences.replace(sequences.clone());
-                let previous_used =
-                    std::mem::replace(&mut self.pending_aggregate_sequence_used, false);
-                let child_result = self.lower_node(&plan.children[0]);
-                let used = self.pending_aggregate_sequence_used;
-                self.pending_aggregate_sequences = previous_sequences;
-                self.pending_aggregate_sequence_used = previous_used;
-                let child = child_result?;
-                if merges && !used {
-                    return Err(ContractLoweringError::MissingPlannerFact {
-                        node: "HashAggregate",
-                        fact: "a structurally connected Local producer for every Global call",
-                    });
-                }
-                let child = if aggregate.group_by.is_empty() {
-                    self.ensure_singleton(child, &plan.children[0].output_columns)?
-                } else {
-                    child
-                };
-                let mut taken = sequences.iter().copied();
-                let phases = aggregate
-                    .is_merge
-                    .iter()
-                    .map(|merge| {
-                        if *merge {
-                            taken
-                                .next()
-                                .map(|sequence| AggregatePhase::Final { sequence })
-                                .ok_or(ContractLoweringError::InvalidAggregate {
-                                    detail: "global aggregate has more merging calls than sequences",
-                                })
-                        } else {
-                            Ok(AggregatePhase::Single)
-                        }
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                (phases, child)
-            }
-            AggMode::Local => {
-                if aggregate.is_merge.iter().any(|merge| *merge) {
-                    return Err(ContractLoweringError::InvalidAggregate {
-                        detail: "local aggregate consumes an intermediate state",
-                    });
-                }
-                let sequences = self.pending_aggregate_sequences.clone().ok_or(
-                    ContractLoweringError::MissingPlannerFact {
-                        node: "HashAggregate",
-                        fact: "the exact downstream final sequence for a Local producer",
-                    },
-                )?;
-                if sequences.len() != aggregate.aggregates.len() {
-                    return Err(ContractLoweringError::InvalidAggregate {
-                        detail: "Local and Global aggregate call arities differ",
-                    });
-                }
-                self.pending_aggregate_sequence_used = true;
-                let child = self.lower_node(&plan.children[0])?;
-                (
-                    sequences
-                        .iter()
-                        .copied()
-                        .map(|sequence| AggregatePhase::Partial { sequence })
-                        .collect(),
-                    child,
-                )
-            }
-            AggMode::DistinctGlobal | AggMode::DistinctLocal => {
-                // A dedup phase, and the per-instance rollup that reads it,
-                // stand in the middle of a chain: no call here finishes, so
-                // every one either merges the state below it or starts the
-                // state above it. The sequences are the ones the finishing
-                // node allocated, one per call, and this node keeps its own
-                // while handing the merging half further down.
-                let sequences = self.pending_aggregate_sequences.clone().ok_or(
-                    ContractLoweringError::MissingPlannerFact {
-                        node: "HashAggregate",
-                        fact: "the exact downstream final sequence for a DISTINCT producer",
-                    },
-                )?;
-                if sequences.len() != aggregate.aggregates.len() {
-                    return Err(ContractLoweringError::InvalidAggregate {
-                        detail: "DISTINCT and downstream aggregate call arities differ",
-                    });
-                }
-                self.pending_aggregate_sequence_used = true;
-                let below = aggregate
-                    .is_merge
-                    .iter()
-                    .zip(sequences.iter().copied())
-                    .filter_map(|(merge, sequence)| merge.then_some(sequence))
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice();
-                let merges = !below.is_empty();
-                let previous_sequences = self.pending_aggregate_sequences.replace(below);
-                let previous_used =
-                    std::mem::replace(&mut self.pending_aggregate_sequence_used, false);
-                let child_result = self.lower_node(&plan.children[0]);
-                let used = self.pending_aggregate_sequence_used;
-                self.pending_aggregate_sequences = previous_sequences;
-                self.pending_aggregate_sequence_used = previous_used;
-                let child = child_result?;
-                if merges && !used {
-                    return Err(ContractLoweringError::MissingPlannerFact {
-                        node: "HashAggregate",
-                        fact: "a structurally connected producer for every merging DISTINCT call",
-                    });
-                }
-                // The dedup phase reads a shuffle on its own keys and so
-                // finishes them; the rollup above it is per instance. Only
-                // the one that finishes its groups needs them gathered when
-                // it groups by nothing at all.
-                let child =
-                    if aggregate.mode == AggMode::DistinctGlobal && aggregate.group_by.is_empty() {
-                        self.ensure_singleton(child, &plan.children[0].output_columns)?
-                    } else {
-                        child
-                    };
-                let phases = aggregate
-                    .is_merge
-                    .iter()
-                    .zip(sequences.iter().copied())
-                    .map(|(merge, sequence)| {
-                        if *merge {
-                            AggregatePhase::Intermediate { sequence }
-                        } else {
-                            AggregatePhase::Partial { sequence }
-                        }
-                    })
-                    .collect();
-                (phases, child)
-            }
+        // DISTINCT rollups can update and merge different calls in one node.
+        // The selected input, not the position of the call, determines its action.
+        let phases = aggregate
+            .state_inputs
+            .iter()
+            .map(|input| {
+                Ok(match (aggregate.mode, input) {
+                    (AggMode::Single, None) | (AggMode::Global, None) => AggregatePhase::Single,
+                    (AggMode::Local | AggMode::DistinctGlobal | AggMode::DistinctLocal, None) => {
+                        AggregatePhase::Partial
+                    }
+                    (AggMode::Global, Some(_)) => AggregatePhase::Final,
+                    (AggMode::DistinctGlobal | AggMode::DistinctLocal, Some(_)) => {
+                        AggregatePhase::Intermediate
+                    }
+                    (AggMode::Single | AggMode::Local, Some(_)) => {
+                        return Err(ContractLoweringError::InvalidAggregate {
+                            detail: "single or local aggregate consumes an intermediate state",
+                        });
+                    }
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let child = self.lower_node(&plan.children[0])?;
+        let child = if mode_completes_groups(aggregate.mode) && aggregate.group_by.is_empty() {
+            self.ensure_singleton(child, &plan.children[0].output_columns)?
+        } else {
+            child
         };
         if child.fragment != self.current_fragment {
             return Err(ContractLoweringError::UnexpectedFragment {
@@ -7570,22 +7000,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             output.push(value);
         }
 
-        // The states this node merges stand at the tail of its child's
-        // columns, after that child's own grouping keys, in the order this
-        // node's merging calls are written. The count is what pairs them: a
-        // child produces exactly one state per merging call above it, which
-        // is also what the sequence threading above relies on. This node's
-        // other calls read values and have no state below them, so its own
-        // call ordinals do not index the child.
-        let merging_calls = aggregate.is_merge.iter().filter(|merge| **merge).count();
-        let state_base = plan.children[0]
-            .output_columns
-            .len()
-            .checked_sub(merging_calls)
-            .ok_or(ContractLoweringError::InvalidAggregate {
-                detail: "state-consuming aggregates outnumber the states in their child",
-            })?;
-        let mut merge_ordinal = 0usize;
         let mut calls = Vec::with_capacity(aggregate.aggregates.len());
         for (call_ordinal, ((call, column), phase)) in aggregate
             .aggregates
@@ -7733,37 +7147,24 @@ impl<'a> ContractLoweringVisitor<'a> {
                     filter_demand = Some(AggregateRuntimeDemand::FilteredUpdate { root, input });
                 }
             } else {
-                // A state-consuming phase reads what the phase before it
-                // produced, not the arguments that phase was given: the
-                // state standing at this aggregate's own ordinal among the
-                // child's aggregate outputs. Ordering was settled while the
-                // values were still there, so a phase that only merges
-                // states cannot carry one. DISTINCT it may still be written
-                // with -- the planner keeps the flag on every phase of a
-                // `count(distinct x)` because it is how the call is named --
-                // and the phase simply does not apply it again.
-                // The retained logical request may include original ORDER
-                // channels. This physical phase consumes only their state.
-                let state_column = plan.children[0]
-                    .output_columns
-                    .get(state_base + merge_ordinal)
-                    .ok_or(ContractLoweringError::InvalidAggregate {
-                        detail: "state-consuming aggregate has no state input in its child",
-                    })?;
-                merge_ordinal += 1;
-                let state = child.columns.get(&state_column.column_id).copied().ok_or(
-                    ContractLoweringError::UnknownColumnReference(state_column.column_id),
+                // Bind the selected intermediate column even when its position
+                // changed in a projection, exchange or set operation.
+                let state_column = aggregate.state_inputs[call_ordinal].ok_or(
+                    ContractLoweringError::InvalidAggregate {
+                        detail: "state-consuming aggregate has no selected input column",
+                    },
                 )?;
+                let state = child
+                    .columns
+                    .get(&state_column)
+                    .copied()
+                    .ok_or(ContractLoweringError::UnknownColumnReference(state_column))?;
                 state_input = Some(AggregateStateEndpoint {
                     fragment: child.fragment,
                     node: child.node,
                     value: state,
                 });
                 let state_type = self.value_declared_type(state)?;
-                // The state must be the one this very aggregate produces, so
-                // an ordinal that lines up against the wrong column is caught
-                // here rather than reaching the backend as a merge of another
-                // aggregate's state.
                 if original_binding
                     .intermediate_type()
                     .is_none_or(|state| state_type.data_type() != state.data_type())
@@ -7834,7 +7235,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 let published = published_value_type(&original_output_type, &expected_output_type);
                 self.work.flush()?;
                 if !expected_output_type
-                    .exactly_equals_observed::<ContractLoweringError>(&published, || {
+                    .exactly_equals_shared_observed::<ContractLoweringError>(&published, || {
                         self.work.step().map_err(ContractLoweringError::from)
                     })?
                 {
@@ -9250,13 +8651,11 @@ impl<'a> ContractLoweringVisitor<'a> {
             return Err(ContractLoweringError::EmptyOrdering { node: "TopN" });
         }
         if topn.phase == SqlTopNPhase::Partial {
-            // One half of a split the planner performed itself. Its final half
-            // is already lowering above it and left the sequence that pairs
-            // them here.
-            let sequence =
-                self.pending_topn_sequence
+            let used =
+                self.pending_topn
+                    .as_mut()
                     .ok_or(ContractLoweringError::UnsupportedTopNShape {
-                        detail: "partial TopN lacks a final-contract TopN sequence identity",
+                        detail: "partial TopN has no enclosing final TopN",
                     })?;
             let limit = topn
                 .limit
@@ -9271,15 +8670,9 @@ impl<'a> ContractLoweringVisitor<'a> {
                     detail: "partial TopN carries an offset",
                 });
             }
-            self.pending_topn_sequence_used = true;
+            *used = true;
             let child = self.lower_node(&plan.children[0])?;
-            return self.append_topn(
-                child,
-                &topn.items,
-                limit,
-                0,
-                ContractTopNPhase::Partial { sequence },
-            );
+            return self.append_topn(child, &topn.items, limit, 0, ContractTopNPhase::Partial);
         }
         let limit = topn
             .limit
@@ -9298,28 +8691,21 @@ impl<'a> ContractLoweringVisitor<'a> {
             .checked_add(offset)
             .ok_or(ContractLoweringError::RowCountOverflow { node: "TopN" })?;
 
-        // A final TopN pairs with the partial one the planner placed below it,
-        // wherever that is: directly under it when the split was of this TopN
-        // itself, and further down when the partial was pushed past an
-        // aggregate to prune its groups. The sequence offered here is what
-        // pairs them; a TopN nothing takes it from is the only one there is.
+        // Adjacency determines the Gather. A non-adjacent partial can also
+        // prune groups below an aggregate in this scope.
         let adjacent_partial = matches!(
             &plan.children[0].kind,
             PhysicalPlanKind::TopN(child) if child.phase == SqlTopNPhase::Partial
         );
-        let sequence = self.allocate_topn_sequence()?;
         let destination = self.current_fragment;
         if adjacent_partial {
             // The partial prunes in its own fragment and this final finishes
             // what that fragment gathers.
             self.current_fragment = self.allocate_fragment()?;
         }
-        let previous_sequence = self.pending_topn_sequence.replace(sequence);
-        let previous_used = std::mem::replace(&mut self.pending_topn_sequence_used, false);
+        let outer = self.pending_topn.replace(false);
         let child_result = self.lower_node(&plan.children[0]);
-        let used = self.pending_topn_sequence_used;
-        self.pending_topn_sequence = previous_sequence;
-        self.pending_topn_sequence_used = previous_used;
+        let used = std::mem::replace(&mut self.pending_topn, outer) == Some(true);
         self.current_fragment = destination;
         let child = child_result?;
         if !used {
@@ -9331,13 +8717,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         } else {
             child
         };
-        self.append_topn(
-            child,
-            &topn.items,
-            limit,
-            offset,
-            ContractTopNPhase::Final { sequence },
-        )
+        self.append_topn(child, &topn.items, limit, offset, ContractTopNPhase::Final)
     }
 
     fn append_topn(
@@ -9355,49 +8735,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         } = self.lower_ordering(node, items, &child.columns)?;
         if self.requires_grouped_topn(&child, phase)? {
             return self.append_grouped_topn(node, child, order_by, limit, offset, phase);
-        }
-        if matches!(phase, ContractTopNPhase::Partial { .. }) {
-            let mut grouped: BTreeMap<ValueId, Vec<AggregateStateLink>> = BTreeMap::new();
-            for (ordinal, value) in child.output.iter().enumerate() {
-                let source_endpoint = AggregateStateEndpoint {
-                    fragment: child.fragment,
-                    node: child.node,
-                    value: *value,
-                };
-                if !self
-                    .call_sources
-                    .state_sources
-                    .contains_observed(source_endpoint, &mut self.work)
-                    .map_err(Self::state_source_error)?
-                {
-                    continue;
-                }
-                self.work.flush()?;
-                let links = grouped.entry(*value).or_default();
-                self.work.step()?;
-                self.record_state_link(
-                    links,
-                    AggregateStateEndpoint {
-                        fragment: child.fragment,
-                        node: child.node,
-                        value: *value,
-                    },
-                    0,
-                    ordinal,
-                )?;
-            }
-            for (value, links) in grouped {
-                let endpoint = self.state_endpoint(node, value);
-                self.call_sources
-                    .state_sources
-                    .transport_observed(
-                        endpoint,
-                        AggregateStateTransport::PartialTopN,
-                        links,
-                        &mut self.work,
-                    )
-                    .map_err(Self::state_source_error)?;
-            }
         }
         self.fragment_mut()
             .add_top_n(node, child.node, order_by, limit, offset, phase)?;
@@ -13389,20 +12726,25 @@ fn unstatable_runtime_filters(
         if let PhysicalPlanKind::HashJoin(join) = &node.kind {
             for intent in &join.build_runtime_filters {
                 work.step()?;
-                let stated = if let Some(condition) = join
+                let condition = join
                     .condition
                     .keys()
                     .get(intent.expr_order)
-                    .filter(|condition| {
-                        condition.facts.runtime_filter_eligible
-                            && identity_column_ref(&condition.left).is_some()
-                            && identity_column_ref(&condition.right).is_some()
-                    }) {
+                    .ok_or_else(|| ContractLoweringError::InvalidRuntimeFilter {
+                        id: intent.filter_id,
+                        detail: format!("selected equality key {} is absent", intent.expr_order),
+                    })?;
+                let stated = if condition.facts.runtime_filter_eligible
+                    && identity_column_ref(&condition.left).is_some()
+                    && identity_column_ref(&condition.right).is_some()
+                {
                     let left = &condition.left.value_type;
                     let right = &condition.right.value_type;
-                    if left.exactly_equals_observed::<ContractLoweringError>(right, || {
-                        work.step().map_err(ContractLoweringError::from)
-                    })? {
+                    if left
+                        .exactly_equals_shared_observed::<ContractLoweringError>(right, || {
+                            work.step().map_err(ContractLoweringError::from)
+                        })?
+                    {
                         Some(left.clone())
                     } else {
                         None
@@ -13434,11 +12776,15 @@ fn unstatable_runtime_filters(
     for (filter_id, probe_type) in probes {
         work.step()?;
         if let Some(built) = built_types.get(&filter_id)
-            && !built.exactly_equals_observed::<ContractLoweringError>(&probe_type, || {
-                work.step().map_err(ContractLoweringError::from)
-            })?
+            && !built
+                .exactly_equals_shared_observed::<ContractLoweringError>(&probe_type, || {
+                    work.step().map_err(ContractLoweringError::from)
+                })?
         {
-            unstatable.insert(filter_id);
+            return Err(ContractLoweringError::InvalidRuntimeFilter {
+                id: filter_id,
+                detail: "selected probe type differs from the producer domain".into(),
+            });
         }
     }
     Ok(unstatable)

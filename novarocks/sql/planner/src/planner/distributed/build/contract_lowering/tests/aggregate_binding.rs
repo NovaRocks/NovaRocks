@@ -74,7 +74,7 @@ fn lowers_single_aggregate_with_exact_result_binding() {
                 mode: AggMode::Single,
                 group_by: Vec::new(),
                 aggregates: vec![aggregate_call(column_ref(&input), output.column_id)],
-                is_merge: vec![false],
+                state_inputs: vec![None],
                 output_layout: crate::planner::physical::AggregateOutputLayout::new(
                     Vec::new(),
                     vec![output.clone()],
@@ -108,106 +108,141 @@ fn lowers_single_aggregate_with_exact_result_binding() {
 }
 
 #[test]
-fn local_and_global_aggregate_share_exact_per_call_sequence() {
-    let input = column(1, "number", DataType::Int64, true);
-    let resolved = crate::functions::test_resolved_aggregate("sum", &[DataType::Int64], false);
-    let aggregate_selection = resolved.selected.aggregate.as_ref().unwrap();
-    let state = column(
-        2,
-        "sum_state",
-        aggregate_selection.intermediate_type.data_type().clone(),
-        aggregate_selection.intermediate_type.nullable(),
-    );
-    let novarocks_functions::FunctionResultType::Scalar(result) = &resolved.selected.result_type
-    else {
-        unreachable!();
+fn merge_reads_named_states_after_project_and_gather_reorder_two_sums() {
+    use crate::analysis::ProjectItem;
+    use crate::planner::payload::PlanProjectNode;
+    use crate::planner::physical::{AggregateOutputLayout, PhysicalHashAggregateNode};
+    let inputs = [
+        column(1, "a", DataType::Int64, true),
+        column(2, "b", DataType::Int64, true),
+    ];
+    let mut sums = vec![
+        aggregate_call(column_ref(&inputs[0]), ColumnId(3)),
+        aggregate_call(column_ref(&inputs[1]), ColumnId(4)),
+    ];
+    let state_ty = &sums[0]
+        .source
+        .binding()
+        .selected
+        .aggregate
+        .as_ref()
+        .unwrap()
+        .intermediate_type;
+    let states = sums
+        .iter()
+        .map(|sum| {
+            let mut state = column(
+                sum.output_column_id.0,
+                "state",
+                state_ty.data_type().clone(),
+                state_ty.nullable(),
+            );
+            state.value_type = state_ty.clone();
+            state
+        })
+        .collect::<Vec<_>>();
+    let row = |a, b| {
+        [a, b]
+            .into_iter()
+            .map(|v| TypedExpr {
+                kind: ExprKind::Literal(LiteralValue::Int(v)),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
+            })
+            .collect()
     };
-    let output = column(3, "total", result.data_type().clone(), result.nullable());
     let local = PhysicalPlanNode {
-        kind: PhysicalPlanKind::HashAggregate(Box::new(
-            crate::planner::physical::PhysicalHashAggregateNode {
-                mode: AggMode::Local,
-                group_by: Vec::new(),
-                aggregates: vec![aggregate_call(column_ref(&input), state.column_id)],
-                is_merge: vec![false],
-                output_layout: crate::planner::physical::AggregateOutputLayout::new(
-                    Vec::new(),
-                    vec![state.clone()],
-                ),
-                output_columns: vec![state.clone()],
-                topn_runtime_filter_builds: Vec::new(),
-            },
-        )),
-        children: vec![values(
-            vec![input],
-            vec![vec![TypedExpr {
-                kind: ExprKind::Literal(LiteralValue::Null),
-                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-            }]],
-        )],
-        output_columns: vec![state.clone()],
+        kind: PhysicalPlanKind::HashAggregate(Box::new(PhysicalHashAggregateNode {
+            mode: AggMode::Local,
+            group_by: vec![],
+            aggregates: sums.clone(),
+            state_inputs: vec![None, None],
+            output_layout: AggregateOutputLayout::new(vec![], states.clone()),
+            output_columns: states.clone(),
+            topn_runtime_filter_builds: vec![],
+        })),
+        children: vec![values(inputs.to_vec(), vec![row(1, 10), row(2, 20)])],
+        output_columns: states.clone(),
         stats: stats(),
-        probe_runtime_filters: Vec::new(),
+        probe_runtime_filters: vec![],
     };
-    let PhysicalPlanKind::HashAggregate(local_spec) = &local.kind else {
-        unreachable!()
+    let mut aliases = vec![states[1].clone(), states[0].clone()];
+    aliases[0].column_id = ColumnId(5);
+    aliases[1].column_id = ColumnId(6);
+    let project = PhysicalPlanNode {
+        kind: PhysicalPlanKind::Project(PlanProjectNode {
+            items: states
+                .iter()
+                .rev()
+                .zip(&aliases)
+                .map(|(input, output)| ProjectItem {
+                    expr: column_ref(input),
+                    output_name: output.name.clone(),
+                    output_column_id: output.column_id,
+                })
+                .collect(),
+            output_qualifier: None,
+        }),
+        children: vec![local],
+        output_columns: aliases.clone(),
+        stats: stats(),
+        probe_runtime_filters: vec![],
     };
-    let original_source = local_spec.aggregates[0].source.clone();
     let gather = PhysicalPlanNode {
         kind: PhysicalPlanKind::Redistribute(crate::planner::physical::RedistributeNode {
             mode: RedistributeMode::Gather,
-            partition_exprs: Vec::new(),
-            output_columns: vec![state.clone()],
+            partition_exprs: vec![],
+            output_columns: aliases.clone(),
         }),
-        children: vec![local],
-        output_columns: vec![state.clone()],
+        children: vec![project],
+        output_columns: aliases,
         stats: stats(),
-        probe_runtime_filters: Vec::new(),
+        probe_runtime_filters: vec![],
     };
-    let global = PhysicalPlanNode {
-        kind: PhysicalPlanKind::HashAggregate(Box::new(
-            crate::planner::physical::PhysicalHashAggregateNode {
-                mode: AggMode::Global,
-                group_by: Vec::new(),
-                aggregates: vec![crate::planner::payload::AggregateCall {
-                    name: "sum".into(),
-                    source: original_source,
-                    distinct: false,
-                    result_type: output.value_type.clone(),
-                    output_column_id: output.column_id,
-                }],
-                is_merge: vec![true],
-                output_layout: crate::planner::physical::AggregateOutputLayout::new(
-                    Vec::new(),
-                    vec![output.clone()],
-                ),
-                output_columns: vec![output.clone()],
-                topn_runtime_filter_builds: Vec::new(),
-            },
-        )),
+    let mut outputs = inputs.to_vec();
+    for (i, (sum, output)) in sums.iter_mut().zip(&mut outputs).enumerate() {
+        sum.output_column_id = ColumnId(7 + i as u32);
+        output.column_id = sum.output_column_id;
+        output.value_type = sum.result_type.clone();
+    }
+    let mut global = PhysicalPlanNode {
+        kind: PhysicalPlanKind::HashAggregate(Box::new(PhysicalHashAggregateNode {
+            mode: AggMode::Global,
+            group_by: vec![],
+            aggregates: sums,
+            state_inputs: vec![Some(ColumnId(6)), Some(ColumnId(5))],
+            output_layout: AggregateOutputLayout::new(vec![], outputs.clone()),
+            output_columns: outputs.clone(),
+            topn_runtime_filter_builds: vec![],
+        })),
         children: vec![gather],
-        output_columns: vec![output],
+        output_columns: outputs,
         stats: stats(),
-        probe_runtime_filters: Vec::new(),
+        probe_runtime_filters: vec![],
     };
-    let final_plan = finish_for_test(&global).unwrap();
-    let phases = final_plan
-        .fragments()
-        .values()
-        .flat_map(|fragment| fragment.nodes().values())
-        .filter_map(|node| match &node.kind {
-            NodeKind::Aggregate { calls, .. } => Some(calls[0].binding.phase),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let partial = phases.iter().find_map(|phase| match phase {
-        AggregatePhase::Partial { sequence } => Some(*sequence),
-        _ => None,
-    });
-    let final_sequence = phases.iter().find_map(|phase| match phase {
-        AggregatePhase::Final { sequence } => Some(*sequence),
-        _ => None,
-    });
-    assert_eq!(partial, final_sequence);
-    assert!(partial.is_some());
+    let plan = finish_for_test(&global).unwrap();
+    let edge = plan.edges().values().next().unwrap();
+    let fragment = &plan.fragments()[&edge.destination.fragment];
+    let root = &fragment.nodes()[&fragment.root()];
+    let NodeKind::Aggregate { calls, .. } = &root.kind else {
+        panic!("expected merge")
+    };
+    assert_eq!(calls.len(), 2);
+    for (index, call) in calls.iter().enumerate() {
+        assert!(matches!(call.binding.phase, AggregatePhase::Final));
+        let argument = fragment
+            .root_expression(root.id, call.arguments[0])
+            .unwrap();
+        assert_eq!(
+            argument.kind.input_value(),
+            Some(edge.destination.receive_mapping[1 - index].1)
+        );
+    }
+    let PhysicalPlanKind::HashAggregate(spec) = &mut global.kind else {
+        unreachable!()
+    };
+    spec.state_inputs[0] = Some(ColumnId(99));
+    assert!(matches!(
+        finish_for_test(&global),
+        Err(ContractLoweringError::UnknownColumnReference(ColumnId(99)))
+    ));
 }

@@ -662,31 +662,6 @@ fn count_endpoint(
     }
     Ok(())
 }
-fn count_lineage(
-    c: &mut Count,
-    p: Option<&[p::RuntimeFilterLineageStep]>,
-    raw: Option<&Vec<wire::RuntimeFilterLineageStep>>,
-    w: &mut CompileCheckpoints<'_>,
-) -> Result<(), E> {
-    if let Some(p) = p {
-        c.list::<p::RuntimeFilterLineageStep, wire::RuntimeFilterLineageStep>(p.len(), p.len(), w)?;
-        for _ in p {
-            c.id(w)?;
-        }
-    } else {
-        let p = req(raw)?;
-        c.list::<p::RuntimeFilterLineageStep, wire::RuntimeFilterLineageStep>(
-            p.len(),
-            p.capacity(),
-            w,
-        )?;
-        for x in p {
-            validate_lineage(x, w)?;
-            c.id(w)?;
-        }
-    }
-    Ok(())
-}
 fn count_filters(
     c: &mut Count,
     p: Option<&[p::RuntimeFilter]>,
@@ -738,15 +713,6 @@ fn count_filters(
                     p.capabilities.len(),
                     w,
                 )?;
-                match &p.target {
-                    p::RuntimeFilterConsumerTarget::JoinProbeKey { .. }
-                    | p::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => (),
-                    p::RuntimeFilterConsumerTarget::ScanField { lineage, .. }
-                    | p::RuntimeFilterConsumerTarget::AggregateTopNScanField { lineage, .. }
-                    | p::RuntimeFilterConsumerTarget::ContentDemandScanField { lineage, .. } => {
-                        count_lineage(c, Some(lineage), None, w)?
-                    }
-                }
             }
             w.step()?;
         }
@@ -841,15 +807,12 @@ fn count_filters(
                     T::JoinProbeEqualityId(_) | T::RequiredScopeScanWitnessId(_) => (),
                     T::ScanField(t) => {
                         req(t.equality_id)?;
-                        count_lineage(c, None, Some(&t.lineage), w)?;
                     }
                     T::AggregateTopnScanField(t) => {
                         req(t.producer_witness_id)?;
-                        count_lineage(c, None, Some(&t.lineage), w)?;
                     }
                     T::ContentDemandScanField(t) => {
                         req(t.producer_witness_id)?;
-                        count_lineage(c, None, Some(&t.lineage), w)?;
                     }
                 }
             }
@@ -1736,151 +1699,9 @@ fn read_producer_target(
         },
     })
 }
-fn encode_lineage(p: &p::RuntimeFilterLineageStep) -> wire::RuntimeFilterLineageStep {
-    use wire::runtime_filter_lineage_step::Kind as K;
-    wire::RuntimeFilterLineageStep {
-        kind: Some(match *p {
-            p::RuntimeFilterLineageStep::FilterPassThrough {
-                fragment,
-                node,
-                input_ordinal,
-            } => K::FilterPassThrough(wire::FragmentInputLineage {
-                fragment_id: Some(fragment.get()),
-                node_id: Some(node.get()),
-                input_ordinal,
-            }),
-            p::RuntimeFilterLineageStep::SortPassThrough {
-                fragment,
-                node,
-                input_ordinal,
-            } => K::SortPassThrough(wire::FragmentInputLineage {
-                fragment_id: Some(fragment.get()),
-                node_id: Some(node.get()),
-                input_ordinal,
-            }),
-            p::RuntimeFilterLineageStep::JoinOutputPassThrough {
-                fragment,
-                node,
-                input_ordinal,
-            } => K::JoinOutputPassThrough(wire::FragmentInputLineage {
-                fragment_id: Some(fragment.get()),
-                node_id: Some(node.get()),
-                input_ordinal,
-            }),
-            p::RuntimeFilterLineageStep::ProjectIdentity {
-                fragment,
-                node,
-                output_ordinal,
-            } => K::ProjectIdentity(wire::ProjectIdentityLineage {
-                fragment_id: Some(fragment.get()),
-                node_id: Some(node.get()),
-                output_ordinal,
-            }),
-            p::RuntimeFilterLineageStep::AggregateGroupKey {
-                fragment,
-                node,
-                group_key_ordinal,
-            } => K::AggregateGroupKey(wire::AggregateGroupKeyLineage {
-                fragment_id: Some(fragment.get()),
-                node_id: Some(node.get()),
-                group_key_ordinal,
-            }),
-            p::RuntimeFilterLineageStep::UnionAllBranch {
-                fragment,
-                node,
-                input_ordinal,
-                output_ordinal,
-            } => K::UnionAllBranch(wire::UnionAllBranchLineage {
-                fragment_id: Some(fragment.get()),
-                node_id: Some(node.get()),
-                input_ordinal,
-                output_ordinal,
-            }),
-            p::RuntimeFilterLineageStep::JoinEquality {
-                fragment,
-                node,
-                key_ordinal,
-                source_side,
-                target_side,
-            } => K::JoinEquality(wire::JoinEqualityLineage {
-                fragment_id: Some(fragment.get()),
-                node_id: Some(node.get()),
-                key_ordinal,
-                source_side: encode_join_side(source_side),
-                target_side: encode_join_side(target_side),
-            }),
-            p::RuntimeFilterLineageStep::ExchangeMapping {
-                edge,
-                mapping_ordinal,
-            } => K::ExchangeMapping(wire::ExchangeMappingLineage {
-                edge_id: Some(edge.get()),
-                mapping_ordinal,
-            }),
-        }),
-    }
-}
-fn read_lineage(
-    p: &wire::RuntimeFilterLineageStep,
-    w: &mut CompileCheckpoints<'_>,
-) -> Result<p::RuntimeFilterLineageStep, E> {
-    use wire::runtime_filter_lineage_step::Kind as K;
-    Ok(match req(p.kind.as_ref())? {
-        K::FilterPassThrough(p) => p::RuntimeFilterLineageStep::FilterPassThrough {
-            fragment: p::FragmentId::new(req(p.fragment_id)?),
-            node: p::NodeId::new(req(p.node_id)?),
-            input_ordinal: p.input_ordinal,
-        },
-        K::SortPassThrough(p) => p::RuntimeFilterLineageStep::SortPassThrough {
-            fragment: p::FragmentId::new(req(p.fragment_id)?),
-            node: p::NodeId::new(req(p.node_id)?),
-            input_ordinal: p.input_ordinal,
-        },
-        K::JoinOutputPassThrough(p) => p::RuntimeFilterLineageStep::JoinOutputPassThrough {
-            fragment: p::FragmentId::new(req(p.fragment_id)?),
-            node: p::NodeId::new(req(p.node_id)?),
-            input_ordinal: p.input_ordinal,
-        },
-        K::ProjectIdentity(p) => p::RuntimeFilterLineageStep::ProjectIdentity {
-            fragment: p::FragmentId::new(req(p.fragment_id)?),
-            node: p::NodeId::new(req(p.node_id)?),
-            output_ordinal: p.output_ordinal,
-        },
-        K::AggregateGroupKey(p) => p::RuntimeFilterLineageStep::AggregateGroupKey {
-            fragment: p::FragmentId::new(req(p.fragment_id)?),
-            node: p::NodeId::new(req(p.node_id)?),
-            group_key_ordinal: p.group_key_ordinal,
-        },
-        K::UnionAllBranch(p) => p::RuntimeFilterLineageStep::UnionAllBranch {
-            fragment: p::FragmentId::new(req(p.fragment_id)?),
-            node: p::NodeId::new(req(p.node_id)?),
-            input_ordinal: p.input_ordinal,
-            output_ordinal: p.output_ordinal,
-        },
-        K::JoinEquality(p) => p::RuntimeFilterLineageStep::JoinEquality {
-            fragment: p::FragmentId::new(req(p.fragment_id)?),
-            node: p::NodeId::new(req(p.node_id)?),
-            key_ordinal: p.key_ordinal,
-            source_side: decode_join_side(p.source_side, w)?,
-            target_side: decode_join_side(p.target_side, w)?,
-        },
-        K::ExchangeMapping(p) => p::RuntimeFilterLineageStep::ExchangeMapping {
-            edge: p::EdgeId::new(req(p.edge_id)?),
-            mapping_ordinal: p.mapping_ordinal,
-        },
-    })
-}
-fn validate_lineage(
-    p: &wire::RuntimeFilterLineageStep,
-    w: &mut CompileCheckpoints<'_>,
-) -> Result<(), E> {
-    read_lineage(p, w).map(|_| ())
-}
-fn encode_consumer_target(
-    p: &p::RuntimeFilterConsumerTarget,
-    w: &mut CompileCheckpoints<'_>,
-) -> Result<wire::RuntimeFilterConsumerTarget, E> {
+fn encode_consumer_target(p: &p::RuntimeFilterConsumerTarget) -> wire::RuntimeFilterConsumerTarget {
     use wire::runtime_filter_consumer_target::Kind as K;
-    Ok(wire::RuntimeFilterConsumerTarget {
+    wire::RuntimeFilterConsumerTarget {
         kind: Some(match p {
             p::RuntimeFilterConsumerTarget::RequiredScopeScan { producer } => {
                 K::RequiredScopeScanWitnessId(producer.get())
@@ -1888,30 +1709,26 @@ fn encode_consumer_target(
             p::RuntimeFilterConsumerTarget::JoinProbeKey { equality } => {
                 K::JoinProbeEqualityId(equality.get())
             }
-            p::RuntimeFilterConsumerTarget::ScanField { equality, lineage } => {
+            p::RuntimeFilterConsumerTarget::ScanField { equality } => {
                 K::ScanField(wire::RuntimeFilterScanField {
                     equality_id: Some(equality.get()),
-                    lineage: vec_map(lineage, w, |p, _| Ok(encode_lineage(p)))?,
                 })
             }
-            p::RuntimeFilterConsumerTarget::AggregateTopNScanField { producer, lineage } => {
+            p::RuntimeFilterConsumerTarget::AggregateTopNScanField { producer } => {
                 K::AggregateTopnScanField(wire::RuntimeFilterAggregateTopNScanField {
                     producer_witness_id: Some(producer.get()),
-                    lineage: vec_map(lineage, w, |p, _| Ok(encode_lineage(p)))?,
                 })
             }
-            p::RuntimeFilterConsumerTarget::ContentDemandScanField { producer, lineage } => {
+            p::RuntimeFilterConsumerTarget::ContentDemandScanField { producer } => {
                 K::ContentDemandScanField(wire::RuntimeFilterContentDemandScanField {
                     producer_witness_id: Some(producer.get()),
-                    lineage: vec_map(lineage, w, |p, _| Ok(encode_lineage(p)))?,
                 })
             }
         }),
-    })
+    }
 }
 fn decode_consumer_target(
     p: &wire::RuntimeFilterConsumerTarget,
-    w: &mut CompileCheckpoints<'_>,
 ) -> Result<p::RuntimeFilterConsumerTarget, E> {
     use wire::runtime_filter_consumer_target::Kind as K;
     Ok(match req(p.kind.as_ref())? {
@@ -1923,15 +1740,12 @@ fn decode_consumer_target(
         },
         K::ScanField(p) => p::RuntimeFilterConsumerTarget::ScanField {
             equality: p::RuntimeFilterEqualityWitnessId::new(req(p.equality_id)?),
-            lineage: box_map(&p.lineage, w, read_lineage)?,
         },
         K::AggregateTopnScanField(p) => p::RuntimeFilterConsumerTarget::AggregateTopNScanField {
             producer: p::RuntimeFilterWitnessId::new(req(p.producer_witness_id)?),
-            lineage: box_map(&p.lineage, w, read_lineage)?,
         },
         K::ContentDemandScanField(p) => p::RuntimeFilterConsumerTarget::ContentDemandScanField {
             producer: p::RuntimeFilterWitnessId::new(req(p.producer_witness_id)?),
-            lineage: box_map(&p.lineage, w, read_lineage)?,
         },
     })
 }
@@ -2005,7 +1819,7 @@ fn encode_filter(
                 apply_point: Some(encode_apply(p.apply_point)),
                 capabilities: vec_map(&p.capabilities, w, |k, _| Ok(capability(*k)))?,
                 activation: Some(encode_activation(p.activation)),
-                target: Some(encode_consumer_target(&p.target, w)?),
+                target: Some(encode_consumer_target(&p.target)),
             })
         })?,
         policy: Some(wire::RuntimeFilterPolicy {
@@ -2113,7 +1927,7 @@ fn decode_filter(
                 apply_point: read_apply(req(p.apply_point.as_ref())?)?,
                 capabilities: box_map(&p.capabilities, w, |k, _| read_capability(*k))?,
                 activation: read_activation(req(p.activation.as_ref())?)?,
-                target: decode_consumer_target(req(p.target.as_ref())?, w)?,
+                target: decode_consumer_target(req(p.target.as_ref())?)?,
             })
         })?,
         policy: p::RuntimeFilterPolicy {

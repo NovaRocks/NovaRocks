@@ -29,16 +29,16 @@ use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_memory::lane::{RecordRef, global_store};
 use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-use novarocks_native_adapter::worker_task_execution::node_test_support::{
-    PreparationStop, RpcNodePreparation,
-};
-use novarocks_native_adapter::worker_task_execution::{
-    TypeMaterializationJournal, TypeMaterializationRefusal, materialize_package_types_for_test,
-};
 use novarocks_plan_codec::host_projection_v2::ProjectionFailure;
 use novarocks_plan_codec::physical_package_v2::test_support::types_projection_limits;
 use novarocks_proto::{physical_package_v2 as package, physical_type_v2 as wire, plan};
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_worker_execution::worker_task_execution::node_test_support::{
+    PreparationStop, RpcNodePreparation,
+};
+use novarocks_worker_execution::worker_task_execution::{
+    TypeMaterializationJournal, TypeMaterializationRefusal, materialize_package_types_for_test,
+};
 use std::sync::Arc;
 
 struct Control;

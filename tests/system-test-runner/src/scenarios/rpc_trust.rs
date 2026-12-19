@@ -57,9 +57,9 @@ use std::time::Instant;
 const REQUIRED_BACKENDS: usize = 3;
 const GRPC_UNAUTHENTICATED: u16 = 16;
 const GRPC_UNIMPLEMENTED: u16 = 12;
-const UNKNOWN_RPC_PATH: &str = "/novarocks.NovaRocksGrpc/Nwt3Unknown";
-const HEARTBEAT_PATH: &str = "/novarocks.NovaRocksGrpc/Heartbeat";
-const APPLY_TASK_OPERATIONS_PATH: &str = "/novarocks.NovaRocksGrpc/ApplyTaskOperations";
+const UNKNOWN_RPC_PATH: &str = "/novarocks.WorkerService/Nwt3Unknown";
+const HEARTBEAT_PATH: &str = "/novarocks.WorkerService/Heartbeat";
+const APPLY_TASK_OPERATIONS_PATH: &str = "/novarocks.WorkerService/ApplyTaskOperations";
 const AUTOMATIC_ENCODED_IP: &str = "rpc-trust/automatic-encoded-ip";
 const PEM_ENCODED_IP: &str = "rpc-trust/pem-encoded-ip";
 const ENVIRONMENT_BLOCK: &str = "abcdefghijklmnopqrstuvwxyz0123456789_abcdefghijklmnopqrstuvwxyz0";
@@ -127,7 +127,7 @@ struct RpcTrustPositive {
 
 impl Scenario for RpcTrustPositive {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.trust")
+        ScenarioFeatures::primary("rpc.trust")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -391,7 +391,7 @@ impl RpcTrustNegative {
 
 impl Scenario for RpcTrustNegative {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.trust")
+        ScenarioFeatures::primary("rpc.trust")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -508,7 +508,7 @@ impl VendedCredentialTransportParity {
 impl Scenario for VendedCredentialTransportParity {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures {
-            primary: "native.trust",
+            primary: "rpc.trust",
             secondary: &["iceberg.rest"],
         }
     }

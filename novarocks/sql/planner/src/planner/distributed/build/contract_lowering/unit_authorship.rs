@@ -478,7 +478,6 @@ impl ContractLoweringVisitor<'_> {
         use novarocks_physical_plan::PhysicalCallSite;
         let loan = SqlRelationSourceLoan {
             fragments,
-            edges: &self.edges,
             constants: self.constant_emission.pools(),
             parameters,
             journal: &self.call_sources,

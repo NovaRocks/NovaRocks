@@ -29,7 +29,6 @@ use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{
     ConstantPools, FragmentId, NodeId, NullOrdering, SortDirection, SortExpr, SortMode, TopNPhase,
-    TopNSequenceId,
 };
 use novarocks_scalar_types::EvaluationDemand;
 
@@ -445,9 +444,7 @@ fn partial_topn_runs_as_its_instance_prefix() {
             Box::from([sort_expr(key, A_ASC_NULLS_FIRST)]),
             3,
             0,
-            TopNPhase::Partial {
-                sequence: TopNSequenceId::new(1),
-            },
+            TopNPhase::Partial,
         )
         .unwrap();
     let program = try_compile(package(builder, topn, ConstantPools::empty(), 1), 1)

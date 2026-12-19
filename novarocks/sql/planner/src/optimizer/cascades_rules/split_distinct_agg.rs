@@ -476,6 +476,11 @@ fn apply_three_phase(
             .collect(),
     );
 
+    let partial_states: Vec<_> = partial_output_layout
+        .aggregate_columns
+        .iter()
+        .map(|column| Some(column.column_id))
+        .collect();
     // LOCAL: group_by = g + x evaluated over the child; non_distinct aggs
     // computed with update semantics.
     let local_id = memo.next_expr_id();
@@ -487,7 +492,7 @@ fn apply_three_phase(
             aggregates: non_distinct.to_vec(),
             output_layout: partial_output_layout.clone(),
             output_columns: partial_output_columns.clone(),
-            is_merge: vec![false; non_distinct.len()],
+            state_inputs: vec![None; non_distinct.len()],
         }),
         children: expr.children.clone(),
     };
@@ -515,7 +520,7 @@ fn apply_three_phase(
             aggregates: non_distinct.to_vec(),
             output_layout: partial_output_layout,
             output_columns: partial_output_columns,
-            is_merge: vec![true; non_distinct.len()],
+            state_inputs: partial_states.clone(),
         }),
         children: vec![local_group],
     };
@@ -525,10 +530,7 @@ fn apply_three_phase(
     // non_distinct merged, then remaining DISTINCT updates].
     //
     // Preserve every original distinct aggregate call so that
-    // agg_call_display_name matches what the PROJECT node expects. Keep the
-    // non-DISTINCT merge calls immediately after the first DISTINCT call: the
-    // fragment builder maps merge inputs by aggregate index and this ordering
-    // aligns them with the DISTINCT_GLOBAL output slots.
+    // agg_call_display_name matches what the PROJECT node expects.
     let distinct_indices = distinct_aggregate_indices(&agg.aggregates);
     let distinct_aggs: Vec<ScalarAggregateSpec> = distinct_indices
         .iter()
@@ -547,10 +549,10 @@ fn apply_three_phase(
     global_indices.extend(non_distinct_indices.iter().copied());
     global_indices.extend(distinct_indices.iter().skip(1).copied());
     let mut global_merge = Vec::with_capacity(global_aggs.len());
-    global_merge.push(false); // DISTINCT aggs are updates in the GLOBAL phase
-    global_merge.extend(std::iter::repeat_n(true, non_distinct.len()));
+    global_merge.push(None); // DISTINCT aggs are updates in the GLOBAL phase
+    global_merge.extend(partial_states);
     global_merge.extend(std::iter::repeat_n(
-        false,
+        None,
         distinct_aggs.len().saturating_sub(1),
     ));
     let global_group_columns: Vec<OutputColumn> = agg
@@ -587,7 +589,7 @@ fn apply_three_phase(
             aggregates: global_aggs,
             output_layout: global_output_layout,
             output_columns: agg.output_columns.clone(),
-            is_merge: global_merge,
+            state_inputs: global_merge,
         }),
         children: vec![dg_group],
     }])
@@ -630,6 +632,11 @@ fn apply_four_phase(
             .collect(),
     );
 
+    let partial_states: Vec<_> = partial_output_layout
+        .aggregate_columns
+        .iter()
+        .map(|column| Some(column.column_id))
+        .collect();
     // LOCAL: group_by = [x]; non_distinct aggs with update semantics.
     let local_id = memo.next_expr_id();
     let local = MExpr {
@@ -640,7 +647,7 @@ fn apply_four_phase(
             aggregates: non_distinct.to_vec(),
             output_layout: partial_output_layout.clone(),
             output_columns: partial_output_columns.clone(),
-            is_merge: vec![false; non_distinct.len()],
+            state_inputs: vec![None; non_distinct.len()],
         }),
         children: expr.children.clone(),
     };
@@ -656,7 +663,7 @@ fn apply_four_phase(
             aggregates: non_distinct.to_vec(),
             output_layout: partial_output_layout,
             output_columns: partial_output_columns,
-            is_merge: vec![true; non_distinct.len()],
+            state_inputs: partial_states.clone(),
         }),
         children: vec![local_group],
     };
@@ -664,8 +671,6 @@ fn apply_four_phase(
 
     // Build the phase-boundary aggregate list shared by DISTINCT_LOCAL and GLOBAL:
     // [first DISTINCT first, then each non_distinct, then remaining DISTINCT].
-    // Fragment builder applies
-    // per-call is_merge dispatch from op.is_merge.
     //
     // Use the original distinct aggregate calls so their display names match
     // what the PROJECT node expects.
@@ -689,10 +694,10 @@ fn apply_four_phase(
 
     // DISTINCT_LOCAL: scalar; [DISTINCT update, non_distinct merge..., DISTINCT update...].
     let mut dl_merge = Vec::with_capacity(phase_aggs.len());
-    dl_merge.push(false);
-    dl_merge.extend(std::iter::repeat_n(true, non_distinct.len()));
+    dl_merge.push(None);
+    dl_merge.extend(partial_states);
     dl_merge.extend(std::iter::repeat_n(
-        false,
+        None,
         distinct_aggs.len().saturating_sub(1),
     ));
     let dl_id = memo.next_expr_id();
@@ -704,6 +709,10 @@ fn apply_four_phase(
         PhaseOutput::State,
     );
     let dl_output_layout = AggregateOutputLayout::new(vec![], dl_output_columns.clone());
+    let global_merge = dl_output_columns
+        .iter()
+        .map(|column| Some(column.column_id))
+        .collect();
     let dl = MExpr {
         id: dl_id,
         op: Operator::PhysicalHashAggregate(PhysicalHashAggregateOp {
@@ -712,7 +721,7 @@ fn apply_four_phase(
             aggregates: phase_aggs.clone(),
             output_layout: dl_output_layout,
             output_columns: dl_output_columns,
-            is_merge: dl_merge,
+            state_inputs: dl_merge,
         }),
         children: vec![dg_group],
     };
@@ -724,7 +733,6 @@ fn apply_four_phase(
     // DISTINCT_GLOBAL has already reduced matchable keys across destinations.
     // The Variant state also carries each independent occurrence through
     // DISTINCT_LOCAL and adds its count during the final merge.
-    let global_merge = vec![true; phase_aggs.len()];
     let global_aggregate_columns = aggregate_output_columns(
         &memo.scalars,
         agg,
@@ -741,7 +749,7 @@ fn apply_four_phase(
             aggregates: phase_aggs.clone(),
             output_layout: global_output_layout,
             output_columns: agg.output_columns.clone(),
-            is_merge: global_merge,
+            state_inputs: global_merge,
         }),
         children: vec![dl_group],
     }])
@@ -1198,7 +1206,13 @@ mod tests {
             panic!("expected GLOBAL aggregate");
         };
         assert_eq!(global.mode, AggMode::Global);
-        assert_eq!(global.is_merge, [true, true]);
+        assert_eq!(
+            global.state_inputs,
+            [
+                Some(global.output_layout.aggregate_columns[0].column_id),
+                Some(global.output_layout.aggregate_columns[1].column_id)
+            ]
+        );
         assert_eq!(global.output_columns.len(), original_outputs.len());
         for (actual, expected) in global.output_columns.iter().zip(&original_outputs) {
             assert_eq!(actual.column_id, expected.column_id);
@@ -1221,7 +1235,13 @@ mod tests {
             panic!("expected DISTINCT_LOCAL aggregate");
         };
         assert_eq!(distinct_local.mode, AggMode::DistinctLocal);
-        assert_eq!(distinct_local.is_merge, [false, true]);
+        assert_eq!(
+            distinct_local.state_inputs,
+            [
+                None,
+                Some(distinct_local.output_layout.aggregate_columns[1].column_id)
+            ]
+        );
         assert_count(distinct_local);
         let [key_ref] = distinct_local.aggregates[0].source.arguments() else {
             panic!("expected one DISTINCT_LOCAL update key");
@@ -1613,7 +1633,10 @@ mod tests {
         assert_eq!(top.aggregates[0].name, "count");
         // distinct=true is preserved so the display name matches what PROJECT looks up.
         assert!(top.aggregates[0].distinct);
-        assert_eq!(top.is_merge, vec![false, true]);
+        assert_eq!(
+            top.state_inputs,
+            [None, Some(top.output_layout.aggregate_columns[1].column_id)]
+        );
 
         let Operator::LogicalAggregate(original) = &mexpr.op else {
             unreachable!();
@@ -1648,7 +1671,10 @@ mod tests {
         assert!(matches!(dg.mode, AggMode::DistinctGlobal));
         assert_eq!(dg.group_by.len(), 2, "DG group_by is [g, x]");
         assert_eq!(dg.aggregates.len(), 1); // only sum(a); count(distinct x) is folded into grouping
-        assert_eq!(dg.is_merge, vec![true]);
+        assert_eq!(
+            dg.state_inputs,
+            [Some(dg.output_layout.aggregate_columns[0].column_id)]
+        );
         assert_eq!(dg_group.physical_exprs[0].children.len(), 1);
 
         let local_group = &memo.groups[dg_group.physical_exprs[0].children[0]];
@@ -1659,7 +1685,7 @@ mod tests {
         assert!(matches!(local.mode, AggMode::Local));
         assert_eq!(local.group_by.len(), 2, "LOCAL group_by is [g, x]");
         assert_eq!(local.aggregates.len(), 1);
-        assert_eq!(local.is_merge, vec![false]);
+        assert_eq!(local.state_inputs, [None]);
         assert_eq!(local_group.physical_exprs[0].children, vec![sg]);
     }
 
@@ -2029,7 +2055,14 @@ mod tests {
         assert!(!top.aggregates[1].distinct);
         assert_eq!(top.aggregates[2].name, "count");
         assert!(top.aggregates[2].distinct);
-        assert_eq!(top.is_merge, vec![false, true, false]);
+        assert_eq!(
+            top.state_inputs,
+            [
+                None,
+                Some(top.output_layout.aggregate_columns[1].column_id),
+                None
+            ]
+        );
         assert_hash_aggregate_layout(&memo, top);
     }
 
@@ -2253,7 +2286,13 @@ mod tests {
         assert!(matches!(top.mode, AggMode::Global));
         assert_eq!(top.group_by.len(), 0);
         assert_eq!(top.aggregates.len(), 2);
-        assert_eq!(top.is_merge, vec![true, true]);
+        assert_eq!(
+            top.state_inputs,
+            [
+                Some(top.output_layout.aggregate_columns[0].column_id),
+                Some(top.output_layout.aggregate_columns[1].column_id)
+            ]
+        );
 
         let Operator::LogicalAggregate(original) = &mexpr.op else {
             unreachable!();
@@ -2286,7 +2325,10 @@ mod tests {
         };
         assert!(matches!(dl.mode, AggMode::DistinctLocal));
         assert_eq!(dl.group_by.len(), 0);
-        assert_eq!(dl.is_merge, vec![false, true]);
+        assert_eq!(
+            dl.state_inputs,
+            [None, Some(dl.output_layout.aggregate_columns[1].column_id)]
+        );
 
         // DISTINCT_GLOBAL: group_by=[x], [sum(a) merge]
         let dg_group = &memo.groups[dl_group.physical_exprs[0].children[0]];
@@ -2296,7 +2338,10 @@ mod tests {
         };
         assert!(matches!(dg.mode, AggMode::DistinctGlobal));
         assert_eq!(dg.group_by.len(), 1);
-        assert_eq!(dg.is_merge, vec![true]);
+        assert_eq!(
+            dg.state_inputs,
+            [Some(dg.output_layout.aggregate_columns[0].column_id)]
+        );
 
         // LOCAL: group_by=[x], [sum(a) update]
         let local_group = &memo.groups[dg_group.physical_exprs[0].children[0]];
@@ -2306,7 +2351,7 @@ mod tests {
         };
         assert!(matches!(local.mode, AggMode::Local));
         assert_eq!(local.group_by.len(), 1);
-        assert_eq!(local.is_merge, vec![false]);
+        assert_eq!(local.state_inputs, [None]);
         assert_eq!(local_group.physical_exprs[0].children, vec![sg]);
     }
 
@@ -2512,7 +2557,14 @@ mod tests {
             other => panic!("expected GLOBAL, got {:?}", other),
         };
         assert!(matches!(top.mode, AggMode::Global));
-        assert_eq!(top.is_merge, vec![true, true, true]);
+        assert_eq!(
+            top.state_inputs,
+            [
+                Some(top.output_layout.aggregate_columns[0].column_id),
+                Some(top.output_layout.aggregate_columns[1].column_id),
+                Some(top.output_layout.aggregate_columns[2].column_id)
+            ]
+        );
         assert_hash_aggregate_layout(&memo, top);
         assert_eq!(
             aggregate_call_output_ids(&memo, top),

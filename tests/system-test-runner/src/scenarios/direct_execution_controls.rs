@@ -226,7 +226,7 @@ impl DirectIntentOwner {
                 plan.authorize_launch(
                     &reference,
                     grants,
-                    vec![("novarocks-native-adapter".into(), "test-controls".into())],
+                    vec![("novarocks-worker-server".into(), "test-controls".into())],
                 )?;
                 references.insert(index, reference);
             } else {

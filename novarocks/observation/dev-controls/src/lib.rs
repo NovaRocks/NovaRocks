@@ -921,3 +921,8 @@ pub const HOLD_REST_HANDOFF: &str = "rest-handoff";
 pub const HOLD_COMMITTED_CLEANUP: &str = "committed-cleanup";
 #[cfg(feature = "typed")]
 pub mod statement_work;
+
+#[cfg(all(novarocks_dev_controls, feature = "typed"))]
+pub mod observation_binding;
+#[cfg(all(novarocks_dev_controls, feature = "typed"))]
+pub mod rpc_binding;

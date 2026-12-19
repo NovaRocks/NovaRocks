@@ -993,7 +993,7 @@ impl TaskManifestBinding {
     #[cfg(test)]
     pub(crate) fn selected_network_origins<'a>(
         &'a self,
-        transport: &'a novarocks_native_adapter::CoordinatorRpcTransport,
+        transport: &'a novarocks_rpc_trust::RpcClientTransport,
     ) -> impl Iterator<
         Item = Result<
             novarocks_resource_api::SelectedNetworkOrigin<'a>,
@@ -2502,7 +2502,7 @@ mod tests {
                 .worker_process_id(),
             process
         );
-        let transport = novarocks_native_adapter::CoordinatorRpcTransport::plaintext();
+        let transport = novarocks_rpc_trust::RpcClientTransport::plaintext();
         let selected = manifest
             .selected_network_origins(&transport)
             .map(|origin| origin.unwrap().into_owned().as_str().to_owned())
@@ -3192,7 +3192,7 @@ mod tests {
 
     #[test]
     fn actual_participant_domain_projection_preserves_data_control_and_tls_policy_without_io() {
-        use novarocks_native_adapter::CoordinatorRpcTransport;
+        use novarocks_rpc_trust::RpcClientTransport;
         use novarocks_rpc_trust::{
             AutomaticTlsMaterial, DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust,
             ValidatedSharedSecret,
@@ -3247,7 +3247,7 @@ mod tests {
         let material = AutomaticTlsMaterial::for_endpoint(trust, endpoint.clone()).unwrap();
         for (transport, expected) in [
             (
-                CoordinatorRpcTransport::plaintext(),
+                RpcClientTransport::plaintext(),
                 ["http://[2001:db8::1]:443", "http://control.example:443"],
             ),
             (

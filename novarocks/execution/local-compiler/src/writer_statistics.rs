@@ -134,7 +134,7 @@ pub(crate) fn admit_partial_calls(
 ) -> Result<(), FragmentCompileError> {
     for call in target.partial_aggregates.iter() {
         work.step()?;
-        if !matches!(call.binding.phase, AggregatePhase::Partial { .. }) {
+        if !matches!(call.binding.phase, AggregatePhase::Partial) {
             return Err(unsupported(
                 node,
                 "writer partial aggregate outside its Partial phase",
@@ -174,7 +174,7 @@ pub(crate) fn admit_finish_statistics(
 ) -> Result<(), FragmentCompileError> {
     for call in spec.final_aggregates.iter() {
         work.step()?;
-        if !matches!(call.binding.phase, AggregatePhase::Final { .. }) {
+        if !matches!(call.binding.phase, AggregatePhase::Final) {
             return Err(unsupported(
                 node,
                 "writer final aggregate outside its Final phase",

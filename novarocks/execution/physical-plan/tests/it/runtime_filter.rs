@@ -19,14 +19,14 @@ use arrow_schema::DataType;
 
 use novarocks_expression_types::ExprKind;
 use novarocks_physical_plan::testkit::plan::{
-    dop, hash_scheme, literal_fragment, singleton, ty, unconstrained, version,
+    dop, literal_fragment, singleton, ty, unconstrained, version,
 };
 use novarocks_physical_plan::testkit::runtime_filter::{
-    aggregate_topn_filter, local_runtime_filter_cuts,
+    aggregate_topn_filter, indirect_aggregate_topn_filter, local_runtime_filter_cuts,
 };
 use novarocks_physical_plan::testkit::runtime_filter::{
-    append_literal, append_literal_with_distribution, coverage, cross_fragment_scan_lineage_plan,
-    scan_lineage_filter,
+    append_literal, append_literal_with_distribution, coverage, cross_fragment_scan_filter_plan,
+    scan_filter,
 };
 use novarocks_physical_plan::testkit::unit_fixture::DefinitionFixture;
 use novarocks_physical_plan::*;
@@ -357,22 +357,48 @@ fn aggregate_topn_runtime_filter_requires_a_positive_frozen_limit() {
 }
 
 #[test]
-fn aggregate_topn_runtime_filter_recomputes_the_exact_topn_witness() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter) = aggregate_topn_filter();
-    let RuntimeFilterProducerTarget::AggregateTopNKey { direction, .. } =
-        &mut filter.producers[0].target
-    else {
-        unreachable!();
-    };
-    *direction = SortDirection::Descending;
+fn aggregate_topn_runtime_filter_requires_the_direct_parent_and_exact_ordering() {
+    let mut constants = novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
+    let expected =
+        "runtime filter Aggregate TopN producer target does not match its exact group key";
+    let (indirect, filter) = indirect_aggregate_topn_filter();
     assert_local_runtime_filter_rejected_at_both_boundaries(
-        fragment,
+        indirect,
         filter,
-        "runtime filter Aggregate TopN producer target does not match its exact group key",
-        &mut fixture_constants,
+        expected,
+        &mut constants,
     );
+
+    let (fragment, original) = aggregate_topn_filter();
+    for change in 0..6 {
+        let mut filter = original.clone();
+        let RuntimeFilterProducerTarget::AggregateTopNKey {
+            group_key_ordinal,
+            order_key_ordinal,
+            direction,
+            null_ordering,
+            offset,
+            phase,
+            ..
+        } = &mut filter.producers[0].target
+        else {
+            unreachable!()
+        };
+        match change {
+            0 => *direction = SortDirection::Descending,
+            1 => *null_ordering = NullOrdering::First,
+            2 => *phase = TopNPhase::Partial,
+            3 => *offset = 1,
+            4 => *group_key_ordinal = 1,
+            _ => *order_key_ordinal = 1,
+        }
+        assert_local_runtime_filter_rejected_at_both_boundaries(
+            fragment.clone(),
+            filter,
+            expected,
+            &mut constants,
+        );
+    }
 }
 
 #[test]
@@ -380,7 +406,7 @@ fn aggregate_topn_runtime_filter_consumer_requires_its_exact_producer_witness() 
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let (fragment, mut filter) = aggregate_topn_filter();
-    let RuntimeFilterConsumerTarget::AggregateTopNScanField { producer, .. } =
+    let RuntimeFilterConsumerTarget::AggregateTopNScanField { producer } =
         &mut filter.consumers[0].target
     else {
         unreachable!();
@@ -413,244 +439,89 @@ fn aggregate_topn_monotonic_updates_require_live_activation() {
 }
 
 #[test]
-fn runtime_filter_scan_field_accepts_direct_and_identity_project_lineage() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    for (through_filter, through_project) in
-        [(false, false), (false, true), (true, false), (true, true)]
-    {
-        let (fragment, filter, _) = scan_lineage_filter(
+fn scan_filter_preserves_the_selected_connector_endpoint() {
+    for (through_filter, through_project, through_join) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (false, false, true),
+    ] {
+        let mut constants =
+            novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
+        let (fragment, filter, _) = scan_filter(
             through_filter,
             through_project,
+            through_join,
             false,
-            false,
-            &mut fixture_constants,
+            &mut constants,
         );
-        assert_runtime_filter_plan_accepted(fragment, filter, &mut fixture_constants);
-    }
-}
-
-#[test]
-fn remote_labels_cannot_bypass_local_runtime_filter_lineage() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, filter, _) =
-        scan_lineage_filter(true, true, false, false, &mut fixture_constants);
-    for mutation in 0..3 {
-        let mut malformed = filter.clone();
-        let RuntimeFilterConsumerTarget::ScanField { lineage, .. } =
-            &mut malformed.consumers[0].target
+        let endpoint = &filter.consumers[0].endpoint;
+        let NodeKind::Scan {
+            connector_outputs, ..
+        } = &fragment.nodes()[&endpoint.node].kind
         else {
-            unreachable!()
+            unreachable!();
         };
-        let mut steps = lineage.to_vec();
-        match mutation {
-            0 => steps.insert(
-                0,
-                RuntimeFilterLineageStep::ExchangeMapping {
-                    edge: EdgeId::new(900_001),
-                    mapping_ordinal: 0,
-                },
-            ),
-            1 => {
-                let RuntimeFilterLineageStep::ProjectIdentity { fragment: id, .. } = &mut steps[0]
-                else {
-                    unreachable!()
-                };
-                *id = FragmentId::new(900_001);
-            }
-            _ => {
-                let RuntimeFilterLineageStep::FilterPassThrough { input_ordinal, .. } =
-                    &mut steps[1]
-                else {
-                    unreachable!()
-                };
-                *input_ordinal = 1;
-                steps.insert(
-                    0,
-                    RuntimeFilterLineageStep::ExchangeMapping {
-                        edge: EdgeId::new(900_001),
-                        mapping_ordinal: 0,
-                    },
-                );
-            }
-        }
-        *lineage = steps.into_boxed_slice();
-        assert_local_runtime_filter_rejected_at_both_boundaries(
-            fragment.clone(),
-            malformed,
-            "runtime filter scan consumer is not connected to its exact probe key by a safe lineage",
-            &mut fixture_constants,
-        );
+        assert_eq!(endpoint.values.as_ref(), [connector_outputs[0].1]);
+        assert_runtime_filter_plan_accepted(fragment, filter, &mut constants);
     }
 }
 
 #[test]
-fn cross_fragment_runtime_filter_validates_local_prefix_and_suffix() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (plan, source_id, destination_id) =
-        cross_fragment_scan_lineage_plan(&mut fixture_constants);
+fn scan_filter_rejects_a_missing_equality_key_or_foreign_apply_value() {
+    let mut constants = novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
+    let (fragment, filter, _) = scan_filter(true, true, false, false, &mut constants);
+    let mut missing = filter.clone();
+    missing.equality_witnesses[0].key_ordinal = 1;
+    assert_local_runtime_filter_rejected_at_both_boundaries(
+        fragment.clone(),
+        missing,
+        "runtime filter equality witness does not prove a safe hash-join key direction",
+        &mut constants,
+    );
+    let mut foreign = filter;
+    foreign.consumers[0].endpoint.values = foreign.producers[0].endpoint.values.clone();
+    assert_local_runtime_filter_rejected_at_both_boundaries(
+        fragment,
+        foreign,
+        "runtime filter endpoint value is absent from its exact apply port",
+        &mut constants,
+    );
+}
+
+#[test]
+fn cross_fragment_scan_filter_checks_the_local_endpoint_on_each_side() {
+    let mut constants = novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
+    let (plan, source_id, destination_id) = cross_fragment_scan_filter_plan(&mut constants);
     for id in [source_id, destination_id] {
         let fragment = &plan.fragments()[&id];
-        let cuts = fragment_cuts(&plan, id).unwrap();
+        let mut cuts = fragment_cuts(&plan, id).unwrap();
         validate_fragment(fragment, &cuts).unwrap();
-        for mutation in 0..5 {
-            let mut malformed = cuts.clone();
-            let RuntimeFilterConsumerTarget::ScanField { lineage, .. } =
-                &mut malformed.runtime_filters[0].consumers[0].target
-            else {
-                unreachable!()
-            };
-            match mutation {
-                0 => {
-                    let RuntimeFilterLineageStep::ExchangeMapping {
-                        mapping_ordinal, ..
-                    } = &mut lineage[0]
-                    else {
-                        unreachable!()
-                    };
-                    *mapping_ordinal = 2; // The other projected value cannot reach the requested connector field.
-                }
-                1 => {
-                    let RuntimeFilterLineageStep::ProjectIdentity { output_ordinal, .. } =
-                        &mut lineage[1]
-                    else {
-                        unreachable!()
-                    };
-                    *output_ordinal = 2;
-                }
-                2 => {
-                    let RuntimeFilterLineageStep::FilterPassThrough { input_ordinal, .. } =
-                        &mut lineage[2]
-                    else {
-                        unreachable!()
-                    };
-                    *input_ordinal = 1;
-                }
-                3 => {
-                    let RuntimeFilterLineageStep::ExchangeMapping { edge, .. } = &mut lineage[0]
-                    else {
-                        unreachable!()
-                    };
-                    *edge = EdgeId::new(900_001);
-                }
-                _ => {
-                    let RuntimeFilterLineageStep::ProjectIdentity { fragment, .. } =
-                        &mut lineage[1]
-                    else {
-                        unreachable!()
-                    };
-                    *fragment = FragmentId::new(900_001);
-                }
-            }
-            // Remote suffix mistakes remain FE-owned at the producer. Both
-            // ends must still refuse an unknown or inconsistent local cut.
-            if id == source_id || mutation == 0 || mutation == 3 || mutation == 4 {
-                assert!(
-                    validate_fragment(fragment, &malformed).is_err(),
-                    "accepted mutation {mutation} at fragment {}",
-                    id.get()
-                );
-            }
-        }
+        let filter = &mut cuts.runtime_filters[0];
+        assert_eq!(filter.consumers[0].endpoint.fragment, source_id);
+        assert_eq!(filter.producers[0].endpoint.fragment, destination_id);
+        // The projected value exists on both sides of the stream. It is
+        // neither the connector output nor the join's build input.
+        let root = &fragment.nodes()[&fragment.root()];
+        let (endpoint, projected) = if id == source_id {
+            (&mut filter.consumers[0].endpoint, root.output.columns[0])
+        } else {
+            (
+                &mut filter.producers[0].endpoint,
+                fragment.nodes()[&root.inputs[0]].output.columns[0],
+            )
+        };
+        assert_ne!(endpoint.values[0], projected);
+        endpoint.values[0] = projected;
+        let error = validate_fragment(fragment, &cuts).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("runtime filter endpoint value is absent from its exact apply port"),
+            "{error}"
+        );
     }
-}
-
-#[test]
-fn runtime_filter_scan_field_rejects_filter_lineage_drift() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter, _) =
-        scan_lineage_filter(true, false, false, false, &mut fixture_constants);
-    let RuntimeFilterConsumerTarget::ScanField { lineage, .. } = &mut filter.consumers[0].target
-    else {
-        unreachable!();
-    };
-    let RuntimeFilterLineageStep::FilterPassThrough { input_ordinal, .. } = &mut lineage[0] else {
-        unreachable!();
-    };
-    *input_ordinal = 1;
-
-    let cuts = local_runtime_filter_cuts(&fragment, &filter);
-    let independent = validate_fragment(&fragment, &cuts).unwrap_err();
-    assert!(independent.to_string().contains(
-        "runtime filter scan consumer is not connected to its exact probe key by a safe lineage"
-    ));
-}
-
-#[test]
-fn runtime_filter_project_identity_uses_the_exact_output_occurrence() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter, _) =
-        scan_lineage_filter(false, true, false, false, &mut fixture_constants);
-    assert_runtime_filter_plan_accepted(fragment.clone(), filter.clone(), &mut fixture_constants);
-
-    let RuntimeFilterConsumerTarget::ScanField { lineage, .. } = &mut filter.consumers[0].target
-    else {
-        unreachable!();
-    };
-    let RuntimeFilterLineageStep::ProjectIdentity { output_ordinal, .. } = &mut lineage[0] else {
-        unreachable!();
-    };
-    *output_ordinal = 2;
-    assert_local_runtime_filter_rejected_at_both_boundaries(
-        fragment,
-        filter,
-        "runtime filter scan consumer is not connected to its exact probe key by a safe lineage",
-        &mut fixture_constants,
-    );
-}
-
-#[test]
-fn runtime_filter_join_equality_lineage_recomputes_inner_key_direction() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter, _) =
-        scan_lineage_filter(false, false, true, false, &mut fixture_constants);
-    assert_runtime_filter_plan_accepted(fragment.clone(), filter.clone(), &mut fixture_constants);
-
-    let RuntimeFilterConsumerTarget::ScanField { lineage, .. } = &mut filter.consumers[0].target
-    else {
-        unreachable!();
-    };
-    let RuntimeFilterLineageStep::JoinEquality { target_side, .. } = &mut lineage[0] else {
-        unreachable!();
-    };
-    *target_side = JoinSide::Right;
-    assert_local_runtime_filter_rejected_at_both_boundaries(
-        fragment,
-        filter,
-        "runtime filter scan consumer is not connected to its exact probe key by a safe lineage",
-        &mut fixture_constants,
-    );
-}
-
-#[test]
-fn runtime_filter_scan_field_rejects_a_same_typed_non_key_connector_field() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter, second) =
-        scan_lineage_filter(false, false, false, true, &mut fixture_constants);
-    filter.consumers[0].endpoint.values = Box::from([second.unwrap()]);
-
-    let cuts = local_runtime_filter_cuts(&fragment, &filter);
-    let independent = validate_fragment(&fragment, &cuts).unwrap_err();
-    assert!(independent.to_string().contains(
-        "runtime filter scan consumer is not connected to its exact probe key by a safe lineage"
-    ));
-    let mut builder = PlanBuilder::new(version());
-    builder.add_fragment(fragment).unwrap();
-    builder.add_runtime_filter(filter).unwrap();
-    let error = novarocks_physical_plan::testkit::constant_fixture::publish_plan(
-        builder,
-        &fixture_constants,
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains(
-        "runtime filter scan consumer is not connected to its exact probe key by a safe lineage"
-    ));
 }
 
 #[test]
@@ -721,7 +592,7 @@ fn runtime_filter_consumer_requires_a_producer_for_its_exact_equality_witness() 
     filter.equality_witnesses = Box::from([filter.equality_witnesses[0], second]);
     match &mut filter.consumers[0].target {
         RuntimeFilterConsumerTarget::JoinProbeKey { equality }
-        | RuntimeFilterConsumerTarget::ScanField { equality, .. } => *equality = second.id,
+        | RuntimeFilterConsumerTarget::ScanField { equality } => *equality = second.id,
         RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
         | RuntimeFilterConsumerTarget::ContentDemandScanField { .. }
         | RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => {
@@ -855,83 +726,15 @@ fn membership_filter_rejects_each_contribution_and_completion_matrix_drift() {
     );
 }
 
-fn ordered_join_filter() -> (Fragment, RuntimeFilter) {
+fn ordered_join_filter(
+    constants: &mut novarocks_physical_plan::testkit::constant_fixture::ConstantFixture,
+) -> (Fragment, RuntimeFilter) {
     let fragment_id = FragmentId::new(104);
     let mut builder = FragmentBuilder::new(fragment_id);
-    let scheme = hash_scheme(104);
-    let (probe, probe_value) = append_hash_exchange_source(
-        &mut builder,
-        EdgeId::new(1040),
-        ValueId::new(1040),
-        scheme.clone(),
-    );
-    let (aggregate_input, aggregate_value) = append_hash_exchange_source(
-        &mut builder,
-        EdgeId::new(1041),
-        ValueId::new(1041),
-        scheme.clone(),
-    );
-    let aggregate = builder.reserve_node_id().unwrap();
-    let group_key = builder
-        .define(
-            aggregate,
-            ty(DataType::Int64, false),
-            ExprKind::input(aggregate_value),
-        )
-        .unwrap();
-    let group_key = builder.root_definition(
-        aggregate,
-        group_key,
-        novarocks_scalar_types::EvaluationDemand::Value,
-        novarocks_expression_types::RootScope::Port(0),
-    );
-    builder
-        .insert_node_unchecked(PhysicalNode {
-            expressions: None,
-            id: aggregate,
-            inputs: Box::from([aggregate_input]),
-            required_inputs: Box::from([PhysicalProperties {
-                distribution: Distribution::Hash {
-                    keys: Box::from([aggregate_value]),
-                    scheme: scheme.clone(),
-                },
-                row_multiplicity: RowMultiplicity::SingleCopy,
-                ordering: Box::default(),
-            }]),
-            output_properties: PhysicalProperties {
-                distribution: Distribution::Hash {
-                    keys: Box::from([aggregate_value]),
-                    scheme: scheme.clone(),
-                },
-                row_multiplicity: RowMultiplicity::SingleCopy,
-                ordering: Box::default(),
-            },
-            output: OutputPort {
-                node: aggregate,
-                columns: Box::from([aggregate_value]),
-            },
-            kind: NodeKind::Aggregate {
-                group_by: Box::from([(group_key, aggregate_value)]),
-                calls: Box::default(),
-                grouping: novarocks_physical_plan::AggregateGrouping::Complete,
-            },
-        })
-        .unwrap();
-    let hash = |value| PhysicalProperties {
-        distribution: Distribution::Hash {
-            keys: Box::from([value]),
-            scheme: scheme.clone(),
-        },
-        row_multiplicity: RowMultiplicity::SingleCopy,
-        ordering: Box::default(),
-    };
-    let join = append_partitioned_inner_join(
-        &mut builder,
-        (probe, probe_value),
-        (aggregate, aggregate_value),
-        hash(probe_value),
-        hash(aggregate_value),
-    );
+    let (probe, probe_value) = append_literal(&mut builder, false, constants);
+    let (build, aggregate_value) = append_literal(&mut builder, false, constants);
+    let join =
+        append_singleton_inner_join(&mut builder, (probe, probe_value), (build, aggregate_value));
     let filter_id = RuntimeFilterId::new(104);
     builder.attach_runtime_filter(filter_id).unwrap();
     let fragment = builder
@@ -1010,52 +813,10 @@ fn ordered_join_filter() -> (Fragment, RuntimeFilter) {
     (fragment, filter)
 }
 
-fn append_hash_exchange_source(
-    builder: &mut FragmentBuilder,
-    edge: EdgeId,
-    source_value: ValueId,
-    scheme: HashPartitionScheme,
-) -> (NodeId, ValueId) {
-    let node = builder.reserve_node_id().unwrap();
-    let value = builder
-        .add_value(
-            ty(DataType::Int64, false),
-            ValueOrigin::ExchangeImport { edge, source_value },
-        )
-        .unwrap();
-    builder
-        .insert_node_unchecked(PhysicalNode {
-            expressions: None,
-            id: node,
-            inputs: Box::default(),
-            required_inputs: Box::default(),
-            output_properties: PhysicalProperties {
-                distribution: Distribution::Hash {
-                    keys: Box::from([value]),
-                    scheme,
-                },
-                row_multiplicity: RowMultiplicity::SingleCopy,
-                ordering: Box::default(),
-            },
-            output: OutputPort {
-                node,
-                columns: Box::from([value]),
-            },
-            kind: NodeKind::ExchangeSource {
-                edge,
-                imports: Box::from([(source_value, value)]),
-            },
-        })
-        .unwrap();
-    (node, value)
-}
-
-fn append_partitioned_inner_join(
+fn append_singleton_inner_join(
     builder: &mut FragmentBuilder,
     left: (NodeId, ValueId),
     right: (NodeId, ValueId),
-    left_properties: PhysicalProperties,
-    right_properties: PhysicalProperties,
 ) -> NodeId {
     let node = builder.reserve_node_id().unwrap();
     let value_type = ty(DataType::Int64, false);
@@ -1082,8 +843,8 @@ fn append_partitioned_inner_join(
             expressions: None,
             id: node,
             inputs: Box::from([left.0, right.0]),
-            required_inputs: Box::from([left_properties.clone(), right_properties]),
-            output_properties: left_properties,
+            required_inputs: Box::from([singleton(), singleton()]),
+            output_properties: singleton(),
             output: OutputPort {
                 node,
                 columns: Box::from([left.1, right.1]),
@@ -1100,7 +861,7 @@ fn append_partitioned_inner_join(
                     }]),
                     residual: None,
                 },
-                distribution: JoinDistribution::Partitioned,
+                distribution: JoinDistribution::Singleton,
                 null_extended: Box::default(),
             },
         })
@@ -1112,7 +873,7 @@ fn append_partitioned_inner_join(
 fn runtime_filter_producer_target_must_match_its_reduction() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter) = ordered_join_filter();
+    let (fragment, mut filter) = ordered_join_filter(&mut fixture_constants);
     filter.producers[0].apply_point = RuntimeFilterApplyPoint::NodeOutput;
 
     assert_local_runtime_filter_rejected_at_both_boundaries(
@@ -1127,7 +888,7 @@ fn runtime_filter_producer_target_must_match_its_reduction() {
 fn ordered_runtime_filter_rejects_an_unfrozen_comparison_domain() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter) = ordered_join_filter();
+    let (fragment, mut filter) = ordered_join_filter(&mut fixture_constants);
     let RuntimeFilterDomain::Ordered { key, .. } = &mut filter.domain else {
         panic!("ordered fixture must have an ordered domain");
     };
@@ -1145,7 +906,7 @@ fn ordered_runtime_filter_rejects_an_unfrozen_comparison_domain() {
 fn runtime_filter_safety_must_match_the_exact_consumer_join_semantics() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter) = ordered_join_filter();
+    let (fragment, mut filter) = ordered_join_filter(&mut fixture_constants);
     filter.consumers[0].target = RuntimeFilterConsumerTarget::JoinProbeKey {
         equality: RuntimeFilterEqualityWitnessId::new(999),
     };

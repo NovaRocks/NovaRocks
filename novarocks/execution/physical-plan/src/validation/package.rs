@@ -204,7 +204,8 @@ fn validate_package_core(
             ValidationErrors::from_collector(errors),
         ));
     }
-    validate_fragment_cuts_into(fragment, &input.cuts, &mut errors);
+    validate_fragment_cuts_into(fragment, &input.cuts, &mut errors, work)
+        .map_err(crate::FragmentPackageError::Control)?;
     validate_fragment_partition_identities(fragment, &input.cuts, &mut errors);
     match (fragment.sink(), &input.result) {
         (FragmentSink::Result | FragmentSink::RootResult(_), Some(result)) => {

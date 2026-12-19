@@ -21,13 +21,13 @@ use super::*;
 pub struct CoordinatorWorkloadCapacityProfile {
     pub(super) inputs: CoordinatorCapacityInputs,
     pub(super) workload: WorkloadConfig,
-    pub(super) transport_budget: Option<novarocks_native_adapter::CoordinatorTaskTransportBudget>,
+    pub(super) transport_budget: Option<novarocks_coordinator_rpc::CoordinatorTaskTransportBudget>,
 }
 impl CoordinatorWorkloadCapacityProfile {
     pub(super) fn from_configuration(
         inputs: CoordinatorCapacityInputs,
         workload: &WorkloadConfig,
-        transport_budget: Option<novarocks_native_adapter::CoordinatorTaskTransportBudget>,
+        transport_budget: Option<novarocks_coordinator_rpc::CoordinatorTaskTransportBudget>,
     ) -> Result<Self, WorkError> {
         workload.validate()?;
         inputs.validate_pool_declarations(workload, inputs.cpu_capacity())?;

@@ -44,6 +44,7 @@ use novarocks_coordinator::{
     CoordinatorManagementConfig, CoordinatorQueryControlTimeouts, CoordinatorServingConfig,
     CoordinatorWorkloadCapacityProfile,
 };
+use novarocks_coordinator_rpc::CoordinatorTaskTransportBudget;
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
 use novarocks_fs::{
     FsAccessResolver, FsAccessResources, ObjectStoreProviderPool, ObjectStoreProviderPoolOptions,
@@ -54,10 +55,9 @@ use novarocks_iceberg::resources::IcebergExecutionResources;
 use novarocks_iceberg::storage_inspector::{
     IcebergStorageInspector, IcebergStoragePartitionTransform,
 };
-use novarocks_native_adapter::CoordinatorTaskTransportBudget;
-use novarocks_native_adapter::worker_application::{BackendCatalogDeployment, WorkerServerConfig};
 use novarocks_query::coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig};
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
+use novarocks_worker_server::worker_application::{BackendCatalogDeployment, WorkerServerConfig};
 
 use novarocks_cluster_types::NodeVersion;
 use novarocks_execution_types::OperationWaitCaps;
@@ -418,7 +418,7 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
 pub(crate) fn compose_worker_server_config(
     config: &NovaRocksConfig,
     build: &crate::build_information::BuildInformation,
-    native_trust: &RpcTrustSnapshot,
+    rpc_trust: &RpcTrustSnapshot,
     http: &crate::launch::RoleHttpConfig,
     discovery_announce_urls: &[url::Url],
     listeners: &crate::launch::WorkerRpcListeners,
@@ -442,7 +442,7 @@ pub(crate) fn compose_worker_server_config(
         filesystem,
         file_cache,
     } = worker;
-    let worker_trust = native_trust
+    let worker_trust = rpc_trust
         .worker()
         .ok_or_else(|| anyhow!("BE RPC trust snapshot requires worker listener material"))?;
     let control_endpoint = worker_trust.control_advertised_endpoint();
@@ -457,7 +457,7 @@ pub(crate) fn compose_worker_server_config(
         port: worker_trust.advertised_endpoint().port(),
     };
     let announce =
-        novarocks_native_adapter::worker_announce::WorkerAnnounceConfig::prepare_with_root(
+        novarocks_worker_server::worker_announce::WorkerAnnounceConfig::prepare_with_root(
             discovery_announce_urls,
             http.tls.as_ref().and_then(|tls| tls.automatic_root()),
         )
@@ -484,7 +484,7 @@ pub(crate) fn compose_worker_server_config(
         #[cfg(novarocks_dev_controls)]
         test_session: test_session.map(|prepared| {
             let slots = test_slots.clone();
-            novarocks_native_adapter::worker_test_session::BackendTestSessionConfig::new(prepared)
+            novarocks_worker_server::worker_test_session::BackendTestSessionConfig::new(prepared)
                 .with_connector_bind(std::sync::Arc::new(move |scope| slots.bind_backend(scope)))
                 .with_writer_fragment_path_digest(
                     novarocks_iceberg::test_observation::data_file_path_digest,
@@ -502,7 +502,7 @@ pub(crate) fn compose_worker_server_config(
         environment: http.environment.clone(),
         advertise_endpoint,
         advertise_control_endpoint,
-        native_trust: std::sync::Arc::clone(native_trust.trust()),
+        rpc_trust: std::sync::Arc::clone(rpc_trust.trust()),
         node_version,
         function_set,
         local_memory: std::sync::Arc::clone(&local_memory),
@@ -519,7 +519,7 @@ pub(crate) fn compose_worker_server_config(
         task_client_timeout: Duration::from_millis(runtime_config.task_client_timeout_ms),
         task_info_max_age: Duration::from_millis(runtime_config.task_info_max_age_ms),
         root_producer_limits:
-            novarocks_native_adapter::root_result_session::RootProducerLimits::try_new(
+            novarocks_worker_execution::root_result_session::RootProducerLimits::try_new(
                 runtime_config.root_result_producer_threads,
                 runtime_config.root_result_producer_positions,
                 runtime_config.root_result_producer_stack_bytes,
@@ -582,7 +582,7 @@ fn worker_process_memory_observation(
     local_memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
     file_cache: Option<file_cache::WorkerFileCache>,
     layout: novarocks_memory::protection::WorkerMemoryLayout,
-) -> novarocks_native_adapter::worker_metrics::ProcessMemoryObservation {
+) -> novarocks_worker_server::worker_metrics::ProcessMemoryObservation {
     // An unreadable jemalloc configuration was already logged at start-up;
     // its settings are then not exported rather than guessed.
     let allocator_settings = match crate::memory_observation::jemalloc_configuration() {
@@ -596,9 +596,9 @@ fn worker_process_memory_observation(
         ],
         Ok(None) | Err(_) => Vec::new(),
     };
-    novarocks_native_adapter::worker_metrics::ProcessMemoryObservation {
+    novarocks_worker_server::worker_metrics::ProcessMemoryObservation {
         pressure: Some(
-            novarocks_native_adapter::worker_metrics::WorkerPressureObservation::new(
+            novarocks_worker_server::worker_metrics::WorkerPressureObservation::new(
                 layout,
                 file_cache
                     .as_ref()
@@ -608,7 +608,7 @@ fn worker_process_memory_observation(
         memory_pool: Some(local_memory.clone()),
         file_cache: std::sync::Arc::new(move || {
             file_cache.as_ref().map_or(
-                novarocks_native_adapter::worker_metrics::FileCacheSnapshot::Disabled,
+                novarocks_worker_server::worker_metrics::FileCacheSnapshot::Disabled,
                 file_cache::WorkerFileCache::snapshot,
             )
         }),
@@ -644,7 +644,7 @@ fn coordinator_process_memory_observation()
 )]
 pub(crate) fn compose_coordinator_role_config(
     config: &NovaRocksConfig,
-    native_trust: &RpcTrustSnapshot,
+    rpc_trust: &RpcTrustSnapshot,
     http: &crate::launch::RoleHttpConfig,
     started_at: std::time::Instant,
     node_version: NodeVersion,
@@ -794,8 +794,8 @@ pub(crate) fn compose_coordinator_role_config(
                 #[cfg(novarocks_dev_controls)]
                 &test_slots,
             )?,
-            native_trust: std::sync::Arc::clone(native_trust.trust()),
-            rpc_transport: native_trust
+            rpc_trust: std::sync::Arc::clone(rpc_trust.trust()),
+            rpc_transport: rpc_trust
                 .client_transport()
                 .context("prepared coordinator RPC client transport")?
                 .clone(),
@@ -830,7 +830,7 @@ pub(crate) fn compose_coordinator_role_config(
             trino_service,
             client_query_history: Some(runtime_config.coordinator_workload.query_history),
             #[cfg(novarocks_dev_controls)]
-            native_trust: std::sync::Arc::clone(native_trust.trust()),
+            rpc_trust: std::sync::Arc::clone(rpc_trust.trust()),
         },
         mv_storage_observation: std::sync::Arc::new(IcebergMvStorageObservationAdapter::default()),
     })
@@ -924,14 +924,14 @@ fn compose_task_execution_budgets(
 
 fn backend_rpc_transport(
     transport: &RpcTrustTransport,
-) -> novarocks_native_adapter::WorkerRpcTransport {
+) -> novarocks_worker_rpc::WorkerRpcTransport {
     match transport {
-        RpcTrustTransport::Plaintext => novarocks_native_adapter::WorkerRpcTransport::Plaintext,
+        RpcTrustTransport::Plaintext => novarocks_worker_rpc::WorkerRpcTransport::Plaintext,
         RpcTrustTransport::Automatic(material) => {
-            novarocks_native_adapter::WorkerRpcTransport::Automatic(material.clone())
+            novarocks_worker_rpc::WorkerRpcTransport::Automatic(material.clone())
         }
         RpcTrustTransport::Pem(material) => {
-            novarocks_native_adapter::WorkerRpcTransport::Pem(material.clone())
+            novarocks_worker_rpc::WorkerRpcTransport::Pem(material.clone())
         }
     }
 }
@@ -1167,8 +1167,8 @@ impl crate::launch::RoleHttpConfig {
     fn primary(
         &self,
         observation: Option<novarocks_memory::LaneShards>,
-    ) -> novarocks_native_adapter::management_http::PrimaryHttpConfig {
-        novarocks_native_adapter::management_http::PrimaryHttpConfig {
+    ) -> novarocks_node_management::management_http::PrimaryHttpConfig {
+        novarocks_node_management::management_http::PrimaryHttpConfig {
             bind_ip: self.bind_ip,
             observation,
             http_port: self.http_port,

@@ -198,15 +198,16 @@ impl AggregateOutputLayout {
     pub(crate) fn validate_aggregate_calls(
         &self,
         aggregates: &[ScalarAggregateSpec],
-        is_merge_len: usize,
+        state_inputs_len: usize,
     ) -> Result<(), String> {
-        if self.aggregate_columns.len() != aggregates.len() || is_merge_len != aggregates.len() {
+        if self.aggregate_columns.len() != aggregates.len() || state_inputs_len != aggregates.len()
+        {
             return Err(format!(
-                "AggregateOutputLayout arity mismatch: group_keys={}, aggregate_columns={}, aggregates={}, is_merge={}",
+                "AggregateOutputLayout arity mismatch: group_keys={}, aggregate_columns={}, aggregates={}, state_inputs={}",
                 self.group_key_columns.len(),
                 self.aggregate_columns.len(),
                 aggregates.len(),
-                is_merge_len
+                state_inputs_len
             ));
         }
         let mut seen_specs = HashSet::new();
@@ -302,7 +303,8 @@ pub(crate) struct LogicalAggregateOp {
     pub aggregates: Vec<ScalarAggregateSpec>,
     pub output_layout: AggregateOutputLayout,
     pub output_columns: Vec<OutputColumn>,
-    pub is_merge: Vec<bool>,
+    /// Per call, None reads the original rows and Some names the input state column.
+    pub state_inputs: Vec<Option<ColumnId>>,
     pub is_split: bool,
 }
 
@@ -313,9 +315,9 @@ impl LogicalAggregateOp {
         output_layout: AggregateOutputLayout,
         output_columns: Vec<OutputColumn>,
     ) -> Self {
-        let is_merge = vec![false; aggregates.len()];
+        let state_inputs = vec![None; aggregates.len()];
         output_layout
-            .validate_aggregate_calls(&aggregates, is_merge.len())
+            .validate_aggregate_calls(&aggregates, state_inputs.len())
             .expect("LogicalAggregateOp::single aggregate layout contract");
         output_layout
             .validate_visible_outputs(&output_columns)
@@ -326,7 +328,7 @@ impl LogicalAggregateOp {
             aggregates,
             output_layout,
             output_columns,
-            is_merge,
+            state_inputs,
             is_split: false,
         }
     }
@@ -337,11 +339,11 @@ impl LogicalAggregateOp {
         aggregates: Vec<ScalarAggregateSpec>,
         output_layout: AggregateOutputLayout,
         output_columns: Vec<OutputColumn>,
-        is_merge: Vec<bool>,
+        state_inputs: Vec<Option<ColumnId>>,
         is_split: bool,
     ) -> Self {
         output_layout
-            .validate_aggregate_calls(&aggregates, is_merge.len())
+            .validate_aggregate_calls(&aggregates, state_inputs.len())
             .expect("LogicalAggregateOp::staged aggregate layout contract");
         output_layout
             .validate_visible_outputs(&output_columns)
@@ -352,7 +354,7 @@ impl LogicalAggregateOp {
             aggregates,
             output_layout,
             output_columns,
-            is_merge,
+            state_inputs,
             is_split,
         }
     }
@@ -684,7 +686,8 @@ pub(crate) struct PhysicalHashAggregateOp {
     /// merge function over an intermediate state slot from the child; `false`
     /// → this phase applies the update function over raw args from the child
     /// scope. Length must equal `aggregates.len()`.
-    pub is_merge: Vec<bool>,
+    /// Per call, None reads the original rows and Some names the input state column.
+    pub state_inputs: Vec<Option<ColumnId>>,
 }
 
 /// Distribution enforcer node.
@@ -935,12 +938,12 @@ mod aggregate_stage_tests {
         let op = LogicalAggregateOp::single(group_by, aggregates, output_layout, output_columns);
         assert_eq!(op.stage, AggStage::Single);
         assert_eq!(op.stage.to_physical_mode(), AggMode::Single);
-        assert_eq!(op.is_merge, vec![false]);
+        assert_eq!(op.state_inputs, vec![None]);
         assert!(!op.is_split);
     }
 
     #[test]
-    fn staged_constructor_preserves_merge_flags_and_split_marker() {
+    fn staged_constructor_preserves_state_inputs_and_split_marker() {
         assert_eq!(AggStage::Local.to_physical_mode(), AggMode::Local);
 
         let mut arena = ScalarArena::new();
@@ -965,12 +968,12 @@ mod aggregate_stage_tests {
             aggregates,
             output_layout,
             output_columns,
-            vec![true],
+            vec![Some(ColumnId(3))],
             true,
         );
         assert_eq!(op.stage, AggStage::Global);
         assert_eq!(op.stage.to_physical_mode(), AggMode::Global);
-        assert_eq!(op.is_merge, vec![true]);
+        assert_eq!(op.state_inputs, vec![Some(ColumnId(3))]);
         assert!(op.is_split);
     }
 

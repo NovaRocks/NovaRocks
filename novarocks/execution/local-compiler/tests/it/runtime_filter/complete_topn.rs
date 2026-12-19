@@ -270,20 +270,8 @@ fn complete_cross_fragment() -> (Arc<FragmentPackage>, Arc<FragmentPackage>) {
     filter.producers[0].progress.build_edges = Box::from([EDGE]);
     filter.consumers[0].endpoint.fragment = PROBE;
     filter.consumers[0].endpoint.values = Box::from([keys[0]]);
-    filter.consumers[0].target = RuntimeFilterConsumerTarget::AggregateTopNScanField {
-        producer: WITNESS,
-        lineage: Box::from([
-            RuntimeFilterLineageStep::ExchangeMapping {
-                edge: EDGE,
-                mapping_ordinal: 0,
-            },
-            RuntimeFilterLineageStep::ProjectIdentity {
-                fragment: PROBE,
-                node: PROJECT,
-                output_ordinal: 0,
-            },
-        ]),
-    };
+    filter.consumers[0].target =
+        RuntimeFilterConsumerTarget::AggregateTopNScanField { producer: WITNESS };
     let mut plan = PlanBuilder::new(PlanVersionId::try_new([7; 16]).unwrap());
     plan.add_fragment(scan_fragment).unwrap();
     plan.add_fragment(aggregate_fragment).unwrap();
@@ -314,7 +302,7 @@ fn complete_cross_fragment() -> (Arc<FragmentPackage>, Arc<FragmentPackage>) {
 }
 
 #[test]
-fn complete_ordered_foreign_producer_uses_validated_exchange_identity_lineage() {
+fn complete_ordered_foreign_producer_uses_selected_scan_endpoint() {
     let (scan_package, aggregate_package) = complete_cross_fragment();
     assert!(!scan_package.fragment().nodes().contains_key(&AGGREGATE));
     let consumer_program = compile(&scan_package, None).unwrap();
@@ -501,24 +489,7 @@ fn complete_multi_scan_union(local_groups: bool) -> Arc<FragmentPackage> {
         let mut consumer = filter.consumers[0].clone();
         consumer.endpoint.node = node;
         consumer.endpoint.values = Box::from([scan_keys[ordinal]]);
-        let mut lineage = Vec::new();
-        if local_groups {
-            lineage.push(RuntimeFilterLineageStep::AggregateGroupKey {
-                fragment: PROBE,
-                node: local,
-                group_key_ordinal: 0,
-            });
-        }
-        lineage.push(RuntimeFilterLineageStep::UnionAllBranch {
-            fragment: PROBE,
-            node: union,
-            input_ordinal: ordinal as u32,
-            output_ordinal: 0,
-        });
-        consumer.target = RuntimeFilterConsumerTarget::AggregateTopNScanField {
-            producer: WITNESS,
-            lineage: lineage.into_boxed_slice(),
-        };
+        consumer.target = RuntimeFilterConsumerTarget::AggregateTopNScanField { producer: WITNESS };
         consumers.push(consumer);
     }
     filter.consumers = consumers.into_boxed_slice();
@@ -550,7 +521,7 @@ fn complete_multi_scan_union(local_groups: bool) -> Arc<FragmentPackage> {
 }
 
 #[test]
-fn complete_ordered_union_branches_and_local_group_lineage_keep_all_scan_endpoints() {
+fn complete_ordered_union_branches_and_local_groups_keep_all_scan_endpoints() {
     for local in [false, true] {
         let package = complete_multi_scan_union(local);
         let program = compile(&package, Some(1)).unwrap();

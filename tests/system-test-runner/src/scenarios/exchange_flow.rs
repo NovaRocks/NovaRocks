@@ -2098,7 +2098,7 @@ fn require_unknown_route_refusal(
     });
     let response: proto::DeliverExchangeUnitResponse = raw_unary(
         connector,
-        "/novarocks.NovaRocksGrpc/DeliverExchangeUnit",
+        "/novarocks.WorkerService/DeliverExchangeUnit",
         &authorization,
         exchange,
         context.deadline(),

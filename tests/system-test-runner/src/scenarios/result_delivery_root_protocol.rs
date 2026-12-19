@@ -44,7 +44,7 @@ use std::time::Instant;
 const CREATED_MARKER: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
 const REQUEST_CAP: usize = 4096;
 const RESPONSE_CAP: usize = 1048576 + 4096;
-const ROOT_PATH: &str = "/novarocks.NovaRocksGrpc/FetchRootResult";
+const ROOT_PATH: &str = "/novarocks.WorkerService/FetchRootResult";
 const CANDIDATE_CAP: usize = 8;
 
 /// Resolve the sole new task, rather than infer a stage or task from SQL shape.

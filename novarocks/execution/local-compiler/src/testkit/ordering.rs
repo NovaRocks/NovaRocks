@@ -235,9 +235,7 @@ pub fn package(
 ) -> Arc<FragmentPackage> {
     phased(source, keys, tail, limit, offset, TopNPhase::Single)
 }
-/// The same ordinary TopN package with its frozen phase replaced. A partial or
-/// final phase without its pair is a checked single-fragment package; only
-/// whole-plan validation pairs a sequence.
+/// Each independent fragment carries its own local TopN window.
 pub fn phased(
     source: &ConstantPool,
     keys: usize,

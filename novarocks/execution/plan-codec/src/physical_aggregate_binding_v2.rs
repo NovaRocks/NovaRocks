@@ -16,7 +16,7 @@
 // under the License.
 
 //! Aggregate definitions borrowed from the same type and function emissions.
-//! Occurrence effects, sequence closure and whole-package coverage remain with
+//! Occurrence effects and whole-package coverage remain with
 //! their existing owners. Numerical envelopes are not formal MEM grants.
 
 use crate::physical_binding_v2::owner_admission::{Admit, Policy};

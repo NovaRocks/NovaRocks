@@ -198,7 +198,7 @@ pub(crate) fn validate_value(
                 if actual == phase
                     && matches!(
                         phase,
-                        AggregatePhase::Partial { .. } | AggregatePhase::Intermediate { .. }
+                        AggregatePhase::Partial | AggregatePhase::Intermediate
                     ) => {}
             Some(_) => errors.push(ValidationError::new(
                 &path,
@@ -210,7 +210,7 @@ pub(crate) fn validate_value(
             )),
         },
         ValueOrigin::AggregateResult { call } => match aggregate_calls.get(call) {
-            Some(AggregatePhase::Single | AggregatePhase::Final { .. }) => {}
+            Some(AggregatePhase::Single | AggregatePhase::Final) => {}
             Some(_) => errors.push(ValidationError::new(
                 &path,
                 "aggregate result origin references an intermediate-state call",
@@ -1305,7 +1305,7 @@ pub(crate) fn validate_node_semantics(
                     "TopN limit and offset overflow the row-count domain",
                 ));
             }
-            if matches!(phase, crate::TopNPhase::Partial { .. }) && *offset != 0 {
+            if matches!(phase, crate::TopNPhase::Partial) && *offset != 0 {
                 errors.push(ValidationError::new(
                     path,
                     "partial TopN cannot apply an offset before global completion",
@@ -2673,7 +2673,7 @@ pub(crate) fn validate_writer_aggregates(
             continue;
         }
         let expected_input = match call.binding.phase {
-            AggregatePhase::Single | AggregatePhase::Partial { .. } => {
+            AggregatePhase::Single | AggregatePhase::Partial => {
                 match call.binding.function.argument_types.first() {
                     Some(crate::FunctionArgumentType::Value(value)) => Some(value),
                     Some(
@@ -2689,7 +2689,7 @@ pub(crate) fn validate_writer_aggregates(
                     }
                 }
             }
-            AggregatePhase::Intermediate { .. } | AggregatePhase::Final { .. } => {
+            AggregatePhase::Intermediate | AggregatePhase::Final => {
                 call.binding.intermediate_type()
             }
         };
@@ -3602,7 +3602,7 @@ fn validate_aggregate_contract(
     if calls.iter().any(|call| {
         matches!(
             call.binding.phase,
-            crate::AggregatePhase::Single | crate::AggregatePhase::Final { .. }
+            crate::AggregatePhase::Single | crate::AggregatePhase::Final
         )
     }) && grouping != crate::AggregateGrouping::Complete
     {
@@ -3734,11 +3734,11 @@ fn validate_aggregate_contract(
                 ));
             }
             let expected_origin = match call.binding.phase {
-                AggregatePhase::Single | AggregatePhase::Final { .. } => matches!(
+                AggregatePhase::Single | AggregatePhase::Final => matches!(
                     output.origin,
                     ValueOrigin::AggregateResult { call: id } if id == call.id
                 ),
-                AggregatePhase::Partial { .. } | AggregatePhase::Intermediate { .. } => {
+                AggregatePhase::Partial | AggregatePhase::Intermediate => {
                     matches!(
                         output.origin,
                         ValueOrigin::AggregateState { call: id, phase }
@@ -3768,7 +3768,7 @@ fn validate_grouped_topn(
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    if offset != 0 || !matches!(phase, crate::TopNPhase::Partial { .. }) || group_by.is_empty() {
+    if offset != 0 || !matches!(phase, crate::TopNPhase::Partial) || group_by.is_empty() {
         errors.push(ValidationError::new(
             path,
             "grouped TopN requires nonempty complete keys, partial phase and zero offset",
@@ -3801,7 +3801,7 @@ fn validate_grouped_topn(
     }
     let mut consumed = keys;
     for call in calls {
-        if !matches!(call.binding.phase, AggregatePhase::Intermediate { .. })
+        if !matches!(call.binding.phase, AggregatePhase::Intermediate)
             || call.distinct
             || call.filter_root.is_some()
             || !call.order_by.is_empty()

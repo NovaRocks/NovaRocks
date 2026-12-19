@@ -45,7 +45,7 @@ use axum::routing::post;
 use novarocks_query::serving_admission::CoordinatorServingState;
 
 use novarocks_memory::LocalMemoryManager;
-use novarocks_native_adapter::management_http::ManagementWork;
+use novarocks_node_management::management_http::ManagementWork;
 
 use super::CoordinatorMetricsRegistry;
 
@@ -583,7 +583,7 @@ mod tests {
         CATALOG_ACTIVITY_PATH, CLUSTER_PATH, HttpAccess, MEMORY_AUTHORITY_PATH, WORKERS_PATH,
     };
     use novarocks_memory::LocalMemoryManager;
-    use novarocks_native_adapter::management_http::ManagementWork;
+    use novarocks_node_management::management_http::ManagementWork;
     use tower::ServiceExt;
 
     use super::{CoordinatorMetricsRegistry, coordinator_management_router_with_readers};
@@ -820,7 +820,7 @@ mod tests {
 
     #[test]
     fn backend_management_does_not_serve_coordinator_topology() {
-        use novarocks_native_adapter::management_http::{MetricsHttpServer, RoleMetricsRenderer};
+        use novarocks_node_management::management_http::{MetricsHttpServer, RoleMetricsRenderer};
         use std::io::{Read, Write};
         use std::net::TcpStream;
         use std::time::Duration;

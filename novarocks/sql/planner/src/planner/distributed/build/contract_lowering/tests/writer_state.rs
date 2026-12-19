@@ -620,9 +620,15 @@ fn writer_state_repeated_and_sparse_overlapping_channels_have_real_non_contribut
         finish_spec.final_aggregates[0].input,
         finish_spec.final_aggregates[1].input
     );
+    assert!(
+        finish_spec
+            .final_aggregates
+            .iter()
+            .all(|call| call.binding.phase == AggregatePhase::Final)
+    );
     assert_ne!(
-        finish_spec.final_aggregates[0].binding.phase,
-        finish_spec.final_aggregates[1].binding.phase
+        finish_spec.final_aggregates[0].output,
+        finish_spec.final_aggregates[1].output
     );
     let no = events
         .iter()

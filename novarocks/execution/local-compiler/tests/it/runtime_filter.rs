@@ -144,10 +144,6 @@ fn partitioned() -> (Arc<FragmentPackage>, Arc<FragmentPackage>) {
         },
         PROBE,
         scan[0],
-        Box::from([RuntimeFilterLineageStep::ExchangeMapping {
-            edge: PROBE_EDGE,
-            mapping_ordinal: 0,
-        }]),
     ))
     .unwrap();
     let plan = plan
@@ -817,9 +813,9 @@ fn freeze_counts(
         });
         let phase = match binding.phase {
             AggregatePhase::Single => AggregateKernelPhase::Single,
-            AggregatePhase::Partial { .. } => AggregateKernelPhase::Partial,
-            AggregatePhase::Intermediate { .. } => AggregateKernelPhase::Intermediate,
-            AggregatePhase::Final { .. } => AggregateKernelPhase::Final,
+            AggregatePhase::Partial => AggregateKernelPhase::Partial,
+            AggregatePhase::Intermediate => AggregateKernelPhase::Intermediate,
+            AggregatePhase::Final => AggregateKernelPhase::Final,
         };
         let state_type;
         let (argument_uses, options) = if phase.consumes_logical_arguments() {
@@ -926,9 +922,7 @@ fn count_star_join() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
     builder
         .add_project(PROJECT, JOIN, Box::default(), Box::default())
         .unwrap();
-    let partial = AggregatePhase::Partial {
-        sequence: AggregateSequenceId::new(1),
-    };
+    let partial = AggregatePhase::Partial;
     let state = add_count(
         &mut builder,
         &count,
@@ -955,9 +949,7 @@ fn count_star_join() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
         |_| Distribution::Singleton,
         RowMultiplicity::SingleCopy,
     );
-    let final_phase = AggregatePhase::Final {
-        sequence: AggregateSequenceId::new(1),
-    };
+    let final_phase = AggregatePhase::Final;
     let total = add_count(
         &mut gather,
         &count,
@@ -1017,7 +1009,6 @@ fn count_star_join() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
         },
         PROBE,
         scan[0],
-        Box::default(),
     ))
     .unwrap();
     let plan = plan

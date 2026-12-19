@@ -242,7 +242,7 @@ pub(crate) fn rewrite(
         .map(|(spec, _)| spec)
         .collect();
 
-    let is_merge_partial = vec![false; partial_specs.len()];
+    let state_inputs_partial = vec![None; partial_specs.len()];
     let partial_aggregate = OptExpr::new(
         Operator::LogicalAggregate(LogicalAggregateOp::staged(
             AggStage::Single,
@@ -250,7 +250,7 @@ pub(crate) fn rewrite(
             partial_specs,
             partial_output_layout,
             partial_output_cols,
-            is_merge_partial,
+            state_inputs_partial,
             false, // partial isn't itself a final
         )),
         vec![target_subtree],
@@ -346,7 +346,7 @@ pub(crate) fn rewrite(
         spec.output_column_id = output_col.column_id;
     }
 
-    let is_merge_final = vec![false; final_specs.len()];
+    let state_inputs_final = vec![None; final_specs.len()];
     let final_output_layout =
         AggregateOutputLayout::new(final_group_output_cols, final_agg_output_cols);
     let final_output_cols = final_output_layout.full_output_columns();
@@ -357,7 +357,7 @@ pub(crate) fn rewrite(
             final_specs.clone(),
             final_output_layout,
             final_output_cols.clone(),
-            is_merge_final,
+            state_inputs_final,
             true, // is_split = true marks as already-pushed
         )),
         vec![new_input],
@@ -675,7 +675,7 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        let is_merge = vec![false; agg_specs.len()];
+        let state_inputs = vec![None; agg_specs.len()];
         let output_layout = AggregateOutputLayout::new(group_key_columns, aggregate_columns);
         LogicalAggregateOp::staged(
             AggStage::Single,
@@ -683,7 +683,7 @@ mod tests {
             agg_specs,
             output_layout,
             output_columns,
-            is_merge,
+            state_inputs,
             false,
         )
     }
@@ -1218,7 +1218,7 @@ mod tests {
             vec![sum.clone()],
             original_output_layout,
             original_output_columns,
-            vec![false],
+            vec![None],
             false,
         );
         let push = PushPlan {
@@ -1382,7 +1382,7 @@ mod tests {
             vec![sum.clone()],
             original_output_layout,
             original_output_columns,
-            vec![false],
+            vec![None],
             false,
         );
         let sold_date_id = intern_typed(
@@ -1523,7 +1523,7 @@ mod tests {
             vec![count_spec.clone()],
             original_output_layout,
             vec![],
-            vec![false],
+            vec![None],
             false,
         );
         let push = PushPlan {

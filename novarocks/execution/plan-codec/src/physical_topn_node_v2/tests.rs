@@ -262,9 +262,7 @@ fn node() -> p::PhysicalNode {
             order_by: keys(),
             limit: u64::MAX,
             offset: 0,
-            phase: p::TopNPhase::Partial {
-                sequence: p::TopNSequenceId::new(0),
-            },
+            phase: p::TopNPhase::Partial,
             reduction: p::TopNReduction::GroupedStates {
                 group_by: Box::from([
                     (RootOrdinal::new(1), p::ValueId::new(0)),
@@ -275,9 +273,7 @@ fn node() -> p::PhysicalNode {
                     p::AggregateCall {
                         filter_root: None,
                         id: p::AggregateCallId::new(0),
-                        binding: aggregate(p::AggregatePhase::Intermediate {
-                            sequence: p::AggregateSequenceId::new(0),
-                        }),
+                        binding: aggregate(p::AggregatePhase::Intermediate),
                         arguments: Box::from([
                             RootOrdinal::new(0),
                             RootOrdinal::new(1),
@@ -301,9 +297,7 @@ fn node() -> p::PhysicalNode {
                     p::AggregateCall {
                         filter_root: None,
                         id: p::AggregateCallId::new(u32::MAX),
-                        binding: aggregate(p::AggregatePhase::Intermediate {
-                            sequence: p::AggregateSequenceId::new(u32::MAX),
-                        }),
+                        binding: aggregate(p::AggregatePhase::Intermediate),
                         arguments: Box::default(),
                         distinct: false,
                         order_by: Box::default(),
@@ -397,7 +391,7 @@ fn expected() -> wire::PhysicalNode {
             limit: u64::MAX,
             offset: 0,
             phase: Some(wire::TopNPhase {
-                kind: Some(wire::top_n_phase::Kind::PartialSequenceId(0)),
+                kind: Some(wire::top_n_phase::Kind::Partial(Empty {})),
             }),
             reduction: Some(wire::TopNReduction {
                 kind: Some(wire::top_n_reduction::Kind::GroupedStates(
@@ -796,16 +790,12 @@ fn topn_rows_three_phases_preserve_header_ordered_keys_and_raw_bounds() {
             wire::top_n_phase::Kind::Single(Empty {}),
         ),
         (
-            p::TopNPhase::Partial {
-                sequence: p::TopNSequenceId::new(0),
-            },
-            wire::top_n_phase::Kind::PartialSequenceId(0),
+            p::TopNPhase::Partial,
+            wire::top_n_phase::Kind::Partial(Empty {}),
         ),
         (
-            p::TopNPhase::Final {
-                sequence: p::TopNSequenceId::new(u32::MAX),
-            },
-            wire::top_n_phase::Kind::FinalSequenceId(u32::MAX),
+            p::TopNPhase::Final,
+            wire::top_n_phase::Kind::Final(Empty {}),
         ),
     ] {
         for (limit, offset) in [(0, 0), (u64::MAX, 0), (0, u64::MAX), (u64::MAX, u64::MAX)] {
@@ -855,12 +845,7 @@ fn topn_grouped_states_preserve_complete_independent_wire_and_owned_payloads() {
         let (owned, _) = decode_topn_node(&expected(), d, a, SOURCE, limits()).unwrap();
         assert_eq!(owned, n);
         let (_, _, _, phase, reduction) = physical(&owned).unwrap();
-        assert_eq!(
-            phase,
-            p::TopNPhase::Partial {
-                sequence: p::TopNSequenceId::new(0)
-            }
-        );
+        assert_eq!(phase, p::TopNPhase::Partial);
         let (groups, calls) = physical_collections(reduction);
         assert_eq!(groups.len(), 3);
         assert_eq!(
@@ -888,15 +873,10 @@ fn topn_grouped_states_preserve_complete_independent_wire_and_owned_payloads() {
                 .as_str(),
             "state/v1"
         );
-        assert_eq!(
-            calls[1].binding.phase,
-            p::AggregatePhase::Intermediate {
-                sequence: p::AggregateSequenceId::new(u32::MAX)
-            }
-        );
+        assert_eq!(calls[1].binding.phase, p::AggregatePhase::Intermediate);
     });
-    // Repeated grouping outputs, DISTINCT/ORDER, type domains and sequence
-    // relations deliberately exercise representation, not a lawful Package.
+    // Repeated grouping outputs, DISTINCT/ORDER and type domains
+    // exercise the representation independently of package validation.
 }
 
 #[test]

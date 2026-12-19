@@ -23,7 +23,7 @@
 use super::host::HostRegistry;
 use novarocks_control_runtime::{actor_turn::Clock, observation::RuntimeObservation};
 use novarocks_control_runtime_core::identity::Tick;
-use novarocks_native_adapter::node_metrics::ControlRuntimeMetrics;
+use novarocks_node_management::node_metrics::ControlRuntimeMetrics;
 use prometheus::{IntGaugeVec, Opts, Registry};
 use std::sync::{
     Arc,

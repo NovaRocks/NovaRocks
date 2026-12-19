@@ -20,7 +20,7 @@ use super::{
     Duration, Instant, RoleStop, WorkerApplicationError, WorkerApplicationErrorKind,
     role_stop_channel,
 };
-use novarocks_native_adapter::role_stop::RoleStopRequest;
+use novarocks_node_management::role_stop::RoleStopRequest;
 use tokio::task::JoinHandle;
 
 const PERIOD: Duration = Duration::from_millis(100);
@@ -225,7 +225,7 @@ impl Controller {
     }
 }
 
-use novarocks_native_adapter::worker_metrics::WorkerPressureObservation;
+use novarocks_worker_server::worker_metrics::WorkerPressureObservation;
 
 pub(super) fn install(
     role: &RoleStop,

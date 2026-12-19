@@ -182,11 +182,7 @@ fn unsupported_writer_statistics_shapes_are_refused_by_name() {
     };
     assert_eq!(
         refuse(
-            &|spec| {
-                spec.final_aggregates[0].binding.phase = AggregatePhase::Partial {
-                    sequence: AggregateSequenceId::new(1),
-                }
-            },
+            &|spec| spec.final_aggregates[0].binding.phase = AggregatePhase::Partial,
             &mut control
         ),
         "writer final aggregate outside its Final phase"

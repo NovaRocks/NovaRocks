@@ -44,6 +44,5 @@ mod set_operation;
 mod sink;
 mod structure_input;
 mod table_writer;
-mod topn;
 mod unpivot;
 mod wait_graph;

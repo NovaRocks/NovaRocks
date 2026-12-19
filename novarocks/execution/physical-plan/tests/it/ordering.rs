@@ -156,8 +156,6 @@ fn finish_topn(
 }
 
 fn finish_topn_reduction(
-    partial_sequence: TopNSequenceId,
-    final_sequence: Option<TopNSequenceId>,
     partial_limit: u64,
     partial_offset: u64,
     final_limit: u64,
@@ -250,9 +248,7 @@ fn finish_topn_reduction(
                 order_by: Box::from([sort_expr(partial_order, NullOrdering::Last)]),
                 limit: partial_limit,
                 offset: partial_offset,
-                phase: TopNPhase::Partial {
-                    sequence: partial_sequence,
-                },
+                phase: TopNPhase::Partial,
             },
         })
         .unwrap();
@@ -335,8 +331,7 @@ fn finish_topn_reduction(
                 order_by: Box::from([sort_expr(final_order, NullOrdering::Last)]),
                 limit: final_limit,
                 offset: final_offset,
-                phase: final_sequence
-                    .map_or(TopNPhase::Single, |sequence| TopNPhase::Final { sequence }),
+                phase: TopNPhase::Final,
             },
         })
         .unwrap();
@@ -465,72 +460,106 @@ fn topn_phase_contract_separates_global_and_partial_completion() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     finish_topn(SourceDistribution::Singleton, TopNPhase::Single).unwrap();
-    let sequence = TopNSequenceId::new(1);
-    finish_topn_reduction(
-        sequence,
-        Some(sequence),
-        15,
-        0,
-        10,
-        5,
-        &mut fixture_constants,
-    )
-    .unwrap();
-
+    finish_topn_reduction(15, 0, 10, 5, &mut fixture_constants).unwrap();
     assert!(contains_error(
-        finish_topn(SourceDistribution::Hash(74), TopNPhase::Final { sequence }),
+        finish_topn(SourceDistribution::Hash(74), TopNPhase::Final),
         "TopN phase lacks its exact distribution contract"
     ));
-    finish_topn(
-        SourceDistribution::Singleton,
-        TopNPhase::Partial { sequence },
-    )
-    .unwrap();
-
-    let orphan =
-        finish_topn_reduction(sequence, None, 10, 0, 10, 0, &mut fixture_constants).unwrap_err();
-    assert!(orphan.contains("TopN sequence must have exactly one final node"));
-
-    let mismatch = finish_topn_reduction(
-        sequence,
-        Some(TopNSequenceId::new(2)),
-        10,
-        0,
-        10,
-        0,
-        &mut fixture_constants,
-    )
-    .unwrap_err();
-    assert!(mismatch.contains("TopN sequence must have exactly one final node"));
-
-    let partial_offset = finish_topn_reduction(
-        sequence,
-        Some(sequence),
-        15,
-        1,
-        10,
-        5,
-        &mut fixture_constants,
-    )
-    .unwrap_err();
+    finish_topn(SourceDistribution::Singleton, TopNPhase::Partial).unwrap();
+    let partial_offset = finish_topn_reduction(15, 1, 10, 5, &mut fixture_constants).unwrap_err();
     assert!(
         partial_offset.contains("partial TopN cannot apply an offset before global completion")
     );
-
-    let undersized_partial = finish_topn_reduction(
-        sequence,
-        Some(sequence),
-        10,
-        0,
-        10,
-        5,
-        &mut fixture_constants,
-    )
-    .unwrap_err();
+    let overflow =
+        finish_topn_reduction(u64::MAX, 0, u64::MAX, 1, &mut fixture_constants).unwrap_err();
     assert!(
-        undersized_partial
-            .contains("TopN partial paths do not reduce exactly into their matching final")
+        overflow.contains("TopN limit and offset overflow the row-count domain"),
+        "{overflow}"
     );
+}
+
+#[test]
+fn grouped_topn_consumes_a_direct_state_and_emits_a_new_intermediate() {
+    use novarocks_physical_plan::testkit::aggregate::{GroupedTopNFixture, grouped_topn_structure};
+    let large_int = ValueType::try_with_logical_type(
+        DataType::FixedSizeBinary(16),
+        false,
+        novarocks_scalar_types::ValueLogicalType::LargeInt,
+    )
+    .unwrap();
+    for key in [
+        ty(DataType::Int64, false),
+        large_int,
+        ty(DataType::Utf8, true),
+    ] {
+        let fragment = grouped_topn_structure(key, GroupedTopNFixture::Valid).unwrap();
+        let topn = &fragment.nodes()[&fragment.root()];
+        let NodeKind::TopN {
+            phase: TopNPhase::Partial,
+            reduction:
+                TopNReduction::GroupedStates {
+                    calls, group_by, ..
+                },
+            ..
+        } = &topn.kind
+        else {
+            panic!("expected grouped partial TopN")
+        };
+        let producer = &fragment.nodes()[&topn.inputs[0]];
+        let NodeKind::Aggregate {
+            calls: inputs,
+            group_by: keys,
+            ..
+        } = &producer.kind
+        else {
+            panic!("expected direct aggregate")
+        };
+        assert_eq!(group_by[0].1, keys[0].1);
+        assert_eq!(inputs[0].binding.phase, AggregatePhase::Partial);
+        assert_eq!(calls[0].binding.phase, AggregatePhase::Intermediate);
+        assert_eq!(
+            fragment
+                .root_expression(topn.id, calls[0].arguments[0])
+                .unwrap()
+                .kind
+                .input_value(),
+            Some(inputs[0].output)
+        );
+        assert_ne!(calls[0].id, inputs[0].id);
+        assert_ne!(calls[0].output, inputs[0].output);
+    }
+}
+
+#[test]
+fn grouped_topn_requires_complete_keys_and_one_merge_per_state_input() {
+    use novarocks_physical_plan::testkit::aggregate::{
+        GroupedTopNFixture as Case, grouped_topn_structure,
+    };
+    for (case, reason) in [
+        (Case::MissingState, "merge every input state channel"),
+        (Case::RepeatedPort, "merge every input state channel"),
+        (Case::ReusedState, "state input must be direct"),
+        (Case::DuplicateState, "state input must be direct"),
+        (Case::RankState, "order must cover every complete key"),
+        (Case::WrongPhase, "must merge exact intermediate states"),
+        (Case::Distinct, "must merge exact intermediate states"),
+        (Case::Offset, "partial phase and zero offset"),
+    ] {
+        let error = grouped_topn_structure(ty(DataType::Int64, false), case).unwrap_err();
+        assert!(
+            error
+                .errors()
+                .iter()
+                .any(|item| item.message().contains(reason)),
+            "{case:?}: {error}"
+        );
+    }
+    for key in [DataType::Float64, DataType::FixedSizeBinary(16)] {
+        assert!(contains_error(
+            grouped_topn_structure(ty(key, false), Case::Valid),
+            "grouped TopN key lacks exact direct grouping"
+        ));
+    }
 }
 
 #[test]
@@ -602,7 +631,6 @@ fn limit_pair_fixture(
     bound: u64,
     final_count: u64,
     final_offset: u64,
-    final_sequence: Option<LimitSequenceId>,
     filter_between: bool,
     delivery: DeliveryRequirement,
 ) -> (
@@ -710,9 +738,9 @@ fn limit_pair_fixture(
             input,
             Some(final_count),
             final_offset,
-            final_sequence.map_or(LimitPhase::Single, |sequence| LimitPhase::Final {
-                sequence,
-            }),
+            LimitPhase::Final {
+                sequence: LimitSequenceId::new(0),
+            },
         )
         .unwrap();
     let consumer = consumer
@@ -765,15 +793,8 @@ fn publish_limit_fixture(
 
 #[test]
 fn limit_pair_checks_exact_gather_in_both_the_complete_plan_and_local_cuts() {
-    let sequence = Some(LimitSequenceId::new(0));
-    let (producer, consumer, gather, mut constants) = limit_pair_fixture(
-        15,
-        10,
-        5,
-        sequence,
-        false,
-        DeliveryRequirement::DemandDriven,
-    );
+    let (producer, consumer, gather, mut constants) =
+        limit_pair_fixture(15, 10, 5, false, DeliveryRequirement::DemandDriven);
     let plan =
         publish_limit_fixture(producer.clone(), consumer.clone(), gather, &mut constants).unwrap();
     let mut producer_cuts = fragment_cuts(&plan, producer.id()).unwrap();
@@ -805,8 +826,7 @@ fn limit_pair_checks_exact_gather_in_both_the_complete_plan_and_local_cuts() {
             .contains("partial limit")
     );
 
-    let (_, filtered, _, _) =
-        limit_pair_fixture(1, 1, 0, sequence, true, DeliveryRequirement::DemandDriven);
+    let (_, filtered, _, _) = limit_pair_fixture(1, 1, 0, true, DeliveryRequirement::DemandDriven);
     assert!(
         validate_fragment(&filtered, &consumer_cuts)
             .unwrap_err()
@@ -814,55 +834,15 @@ fn limit_pair_checks_exact_gather_in_both_the_complete_plan_and_local_cuts() {
             .contains("final limit must directly")
     );
 
-    for (bound, count, offset, sequence, filter, delivery, expected) in [
+    for (filter, delivery, expected) in [
         (
-            1,
-            1,
-            0,
-            sequence,
             true,
             DeliveryRequirement::DemandDriven,
-            "directly paired",
+            "final limit must directly",
         ),
-        (
-            15,
-            10,
-            5,
-            sequence,
-            false,
-            DeliveryRequirement::MustDrain,
-            "demand-driven gather",
-        ),
-        (
-            14,
-            10,
-            5,
-            sequence,
-            false,
-            DeliveryRequirement::DemandDriven,
-            "matching bounds",
-        ),
-        (
-            15,
-            10,
-            5,
-            None,
-            false,
-            DeliveryRequirement::DemandDriven,
-            "one partial and one final",
-        ),
-        (
-            15,
-            10,
-            5,
-            Some(LimitSequenceId::new(1)),
-            false,
-            DeliveryRequirement::DemandDriven,
-            "one partial and one final",
-        ),
+        (false, DeliveryRequirement::MustDrain, "demand-driven"),
     ] {
-        let (source, receiver, edge, mut constants) =
-            limit_pair_fixture(bound, count, offset, sequence, filter, delivery);
+        let (source, receiver, edge, mut constants) = limit_pair_fixture(1, 1, 0, filter, delivery);
         let error = publish_limit_fixture(source, receiver, edge, &mut constants).unwrap_err();
         assert!(error.contains(expected), "{error}");
     }

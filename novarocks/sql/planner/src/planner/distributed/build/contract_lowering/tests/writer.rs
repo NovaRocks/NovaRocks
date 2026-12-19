@@ -253,7 +253,7 @@ fn ordinary_writer_does_not_require_the_hash_layout_of_a_grouped_source() {
             mode: AggMode::Single,
             group_by: vec![column_ref(&key)],
             aggregates: Vec::new(),
-            is_merge: Vec::new(),
+            state_inputs: Vec::new(),
             output_layout: AggregateOutputLayout::new(vec![key.clone()], Vec::new()),
             output_columns: vec![key.clone()],
             topn_runtime_filter_builds: Vec::new(),

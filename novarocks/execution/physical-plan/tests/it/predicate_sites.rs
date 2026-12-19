@@ -241,8 +241,7 @@ fn aggregate_filter(
 
 #[test]
 fn aggregate_filter_root_reads_the_original_boolean_input_only_on_update() {
-    let sequence = AggregateSequenceId::new(0);
-    for phase in [AggregatePhase::Single, AggregatePhase::Partial { sequence }] {
+    for phase in [AggregatePhase::Single, AggregatePhase::Partial] {
         let fragment = aggregate_filter(phase, AggregateFilterDefinition::BooleanInput).unwrap();
         let node = &fragment.nodes()[&fragment.root()];
         let NodeKind::Aggregate { calls, .. } = &node.kind else {
@@ -255,10 +254,7 @@ fn aggregate_filter_root_reads_the_original_boolean_input_only_on_update() {
         assert_eq!(expression.kind.input_value(), Some(filter_value));
         assert_eq!(expression.ty, boolean(true));
     }
-    for phase in [
-        AggregatePhase::Intermediate { sequence },
-        AggregatePhase::Final { sequence },
-    ] {
+    for phase in [AggregatePhase::Intermediate, AggregatePhase::Final] {
         let error = aggregate_filter(phase, AggregateFilterDefinition::BooleanInput).unwrap_err();
         assert!(
             error

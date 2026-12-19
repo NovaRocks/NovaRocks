@@ -31,7 +31,7 @@ delete, and split-claim behavior is verified in its connector and Worker tests;
 
 | 来源 | 实际 owner 与投影 | 定向验证 |
 | --- | --- | --- |
-| BE Task | `RpcTaskExecutionHost` 在准备前创建 Task `ConnectorStopOwner`；`BackendRunnableTask` 的首次 stand-down 和准备失败回滚发布停止。 | RPC adapter `execution_host::tests`；Worker Task registry 既有状态转移测试。 |
+| BE Task | `WorkerTaskExecutionHost` 在准备前创建 Task `ConnectorStopOwner`；`BackendRunnableTask` 的首次 stand-down 和准备失败回滚发布停止。 | Worker Execution `execution_host::tests`；Worker Task registry 既有状态转移测试。 |
 | FE 查询与统计任务 | FE 将已有 `QueryCancellationView::cancelled()` 经请求生命周期内的 relay 投影成只读 `ConnectorStopView`；请求克隆及外部效果后的上下文保留 relay。 | Frontend connector application、statistics、execution 定向测试。 |
 | FE 维护尝试 | 独立维护 fence 使用 `ConnectorStopOwner`；请求视图与 fence 以 `any_of` 组合，保留原绝对 deadline。 | Frontend maintenance 定向测试。 |
 | Connector 读写 | Iceberg、Paimon 的生产请求检查消费同一具体视图；Paimon 文件控制保留请求视图。StarRocks 参考实现的测试也使用该契约。 | 各 Connector 的取消与生命周期测试。 |

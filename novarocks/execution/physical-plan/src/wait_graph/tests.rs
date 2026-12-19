@@ -347,10 +347,7 @@ fn membership_filter(id: u32, producer: OperatorRef, consumer: OperatorRef) -> R
             apply_point: RuntimeFilterApplyPoint::NodeOutput,
             capabilities: Box::from([RuntimeFilterArtifactCapability::Membership]),
             activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: RuntimeFilterConsumerTarget::ScanField {
-                equality,
-                lineage: Box::default(),
-            },
+            target: RuntimeFilterConsumerTarget::ScanField { equality },
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 4096,

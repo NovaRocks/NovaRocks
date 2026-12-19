@@ -156,7 +156,7 @@ fn a_lost_handoff_counts_but_a_stale_selection_does_not_reset_spacing() {
 #[tokio::test]
 async fn a_blocking_purge_cannot_renew_the_drain_deadline_or_start_more_work() {
     use novarocks_execution::runtime::termination::Termination;
-    use novarocks_native_adapter::role_stop::FinalStop;
+    use novarocks_node_management::role_stop::FinalStop;
     for release_early in [true, false] {
         let (request, role) = role_stop_channel();
         let (entered, entered_rx) = tokio::sync::oneshot::channel();
@@ -193,8 +193,6 @@ async fn a_blocking_purge_cannot_renew_the_drain_deadline_or_start_more_work() {
             role.begin_final(FinalStop {
                 deadline,
                 failure: false,
-                termination: termination.clone(),
-                activity: None,
             })
         };
         let window = if release_early {
@@ -370,7 +368,7 @@ async fn worker_drain_and_deadline_do_not_wait_for_reclamation() {
         let pool = config.local_memory.pool_handle().unwrap();
         let data = WorkerDataRuntime::new(
             runtime.clone(),
-            config.native_trust.clone(),
+            config.rpc_trust.clone(),
             config.rpc_transport.clone(),
             config.rpc_ingress.message_limits(),
         )
@@ -387,7 +385,8 @@ async fn worker_drain_and_deadline_do_not_wait_for_reclamation() {
         .unwrap();
         #[cfg(novarocks_dev_controls)]
         let wait = host.memory_notification_for_test().unwrap();
-        let timeout = host.local_activity().termination().timeout();
+        let activity = host.local_activity();
+        let timeout = activity.termination().timeout();
         let (held, started) = tokio::sync::oneshot::channel();
         let mut held = Some(held);
         let (release, barrier) = mpsc::channel();
@@ -445,13 +444,13 @@ async fn worker_drain_and_deadline_do_not_wait_for_reclamation() {
             }
             let first = reports.recv().await.unwrap();
             let tightened = reports.recv().await.unwrap();
-            assert!(first.activity.is_some());
+
             assert_eq!(first.failure, mode == "readiness_failure");
             if let Some(at) = shutdown.requested_at() {
                 assert_eq!(first.deadline, at + timeout + window);
             }
             assert!(tightened.deadline < first.deadline);
-            assert!(!tightened.activity.unwrap().has_active_local_work());
+            assert!(!activity.has_active_local_work());
             assert!(physical.try_recv().is_err());
             if mode == "expired" {
                 tokio::time::sleep_until(tightened.deadline.into()).await;

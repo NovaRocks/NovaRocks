@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use std::collections::{BTreeMap, HashSet};
+
 use crate::column_id::ColumnId;
 use crate::common::OutputColumn;
 use crate::optimizer::binder::Binding;
@@ -162,30 +164,14 @@ fn rewrite_topn_preagg(
     {
         return Ok(Vec::new());
     }
-    for aggregate in [global, local] {
-        let Some(keys) = group_key_outputs(aggregate) else {
-            return Ok(Vec::new());
-        };
-        if keys.iter().any(|key| {
-            !novarocks_physical_plan::grouped_state_topn_key_supported(
-                novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
-                &key.value_type,
-            )
-        }) {
-            return Ok(Vec::new());
-        }
-    }
-    if !order_by_covers_group_by(&topn.items, global, &memo.scalars) {
-        return Ok(Vec::new());
-    }
-    let Some(partial_items) = partial_order_by_for_local_group_by(
-        &topn.items,
-        global,
-        local,
-        &mut memo.scalars,
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-    )?
-    else {
+        novarocks_scalar_types::CompilePhase::Validate,
+    )?;
+    let partial_items =
+        partial_order_by_for_local_group_by(&topn.items, global, local, &memo.scalars, &mut work)?;
+    work.finish()?;
+    let Some(partial_items) = partial_items else {
         return Ok(Vec::new());
     };
 
@@ -231,88 +217,101 @@ fn rewrite_topn_preagg(
     }])
 }
 
-fn order_by_covers_group_by(
-    items: &[SortKey],
-    global: &LogicalAggregateOp,
-    arena: &ScalarArena,
-) -> bool {
-    if items.is_empty() {
-        return false;
-    }
-    let Some(global_group_outputs) = group_key_outputs(global) else {
-        return false;
-    };
-
-    if items.len() != global_group_outputs.len() {
-        return false;
-    }
-
-    let mut item_columns = Vec::with_capacity(items.len());
-    for item in items {
-        let ScalarNode::ColumnRef(column_id) = arena.node(item.expr) else {
-            return false;
-        };
-        if !global_group_outputs
-            .iter()
-            .any(|column| column.column_id == *column_id)
-        {
-            return false;
-        }
-        item_columns.push(*column_id);
-    }
-
-    global_group_outputs
-        .iter()
-        .all(|column| item_columns.contains(&column.column_id))
-}
-
 fn partial_order_by_for_local_group_by(
     items: &[SortKey],
     global: &LogicalAggregateOp,
     local: &LogicalAggregateOp,
-    arena: &mut ScalarArena,
-    control: &dyn novarocks_scalar_types::PureCompileControl,
+    arena: &ScalarArena,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<Option<Vec<SortKey>>, crate::compiler::SqlCompileError> {
-    if items.is_empty() {
+    if items.is_empty()
+        || items.len() != global.group_by.len()
+        || items.len() != local.group_by.len()
+    {
         return Ok(None);
     }
-    if global.group_by.len() != local.group_by.len() {
-        return Ok(None);
-    }
-    let Some(global_group_outputs) = group_key_outputs(global) else {
+
+    let Some(local_outputs) = group_key_outputs(local) else {
         return Ok(None);
     };
-    let Some(local_group_outputs) = group_key_outputs(local) else {
+    let Some(global_outputs) = group_key_outputs(global) else {
         return Ok(None);
     };
 
-    let mut local_outputs_for_items = Vec::with_capacity(items.len());
-    for item in items {
-        let global_column_id = match arena.node(item.expr) {
-            ScalarNode::ColumnRef(column_id) => *column_id,
-            _ => return Ok(None),
-        };
-        let position = global_group_outputs
-            .iter()
-            .position(|column| column.column_id == global_column_id);
-        let Some(position) = position else {
+    // A global key may reference any local key. Consume each identity once
+    // so two different aliases of one key cannot hide a missing key.
+    let mut local_keys = BTreeMap::new();
+    let mut original_keys = HashSet::new();
+    for (output, &expr) in local_outputs.iter().zip(&local.group_by) {
+        work.step()?;
+        if !original_keys.insert(expr)
+            || local_keys.insert(output.column_id, output).is_some()
+            || !novarocks_physical_plan::grouped_state_topn_key_supported(
+                novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
+                &output.value_type,
+            )
+            || !arena
+                .value_type(expr)
+                .exactly_equals_observed::<novarocks_functions::ConstantError>(
+                    &output.value_type,
+                    || work.step().map_err(Into::into),
+                )?
+        {
+            return Ok(None);
+        }
+    }
+    let mut global_keys = BTreeMap::new();
+    for (output, &expr) in global_outputs.iter().zip(&global.group_by) {
+        work.step()?;
+        let ScalarNode::ColumnRef(id) = arena.node(expr) else {
             return Ok(None);
         };
-        local_outputs_for_items.push(&local_group_outputs[position]);
+        let Some(input) = local_keys.remove(id) else {
+            return Ok(None);
+        };
+        if !arena
+            .value_type(expr)
+            .exactly_equals_observed::<novarocks_functions::ConstantError>(
+                &input.value_type,
+                || work.step().map_err(Into::into),
+            )?
+            || !output
+                .value_type
+                .exactly_equals_observed::<novarocks_functions::ConstantError>(
+                    &input.value_type,
+                    || work.step().map_err(Into::into),
+                )?
+            || global_keys
+                .insert(output.column_id, (expr, input))
+                .is_some()
+        {
+            return Ok(None);
+        }
     }
 
     let mut remapped = Vec::with_capacity(items.len());
-    for (item, local_output) in items.iter().zip(local_outputs_for_items) {
-        let local_expr = arena.intern_observed(
-            ScalarNode::ColumnRef(local_output.column_id),
-            local_output.value_type.clone(),
-            control,
-        )?;
+    for item in items {
+        work.step()?;
+        let ScalarNode::ColumnRef(id) = arena.node(item.expr) else {
+            return Ok(None);
+        };
+        let Some((expr, input)) = global_keys.remove(id) else {
+            return Ok(None);
+        };
+        if !arena
+            .value_type(item.expr)
+            .exactly_equals_observed::<novarocks_functions::ConstantError>(
+                &input.value_type,
+                || work.step().map_err(Into::into),
+            )?
+        {
+            return Ok(None);
+        }
         remapped.push(SortKey {
-            expr: local_expr,
+            expr,
             asc: item.asc,
             nulls_first: item.nulls_first,
-            display: Some(ColumnDisplay::new(None, local_output.name.clone())),
+            display: Some(ColumnDisplay::new(None, input.name.clone())),
         });
     }
     Ok(Some(remapped))
@@ -415,7 +414,7 @@ mod tests {
             aggregates,
             output_layout,
             output_columns,
-            vec![true],
+            vec![Some(ColumnId(201))],
             true,
         )
     }
@@ -461,7 +460,7 @@ mod tests {
                 local_aggregates,
                 local_output_layout,
                 local_output_columns,
-                vec![false],
+                vec![None],
                 true,
             )),
             children: vec![values_group],
@@ -481,7 +480,7 @@ mod tests {
                 global_aggregates,
                 global_output_layout,
                 global_output_columns,
-                vec![true],
+                vec![Some(ColumnId(201))],
                 true,
             )),
             children: vec![local_group],
@@ -595,13 +594,70 @@ mod tests {
         partial_group
     }
 
+    fn remap_keys(
+        items: &[SortKey],
+        global: &LogicalAggregateOp,
+        arena: &mut ScalarArena,
+    ) -> Option<Vec<SortKey>> {
+        let mut local = global.clone();
+        local.stage = AggStage::Local;
+        // The local input has two distinct keys, independent of the global aliases.
+        for (index, id) in [1, 2].into_iter().enumerate() {
+            local.group_by[index] = col_ref(arena, id);
+        }
+        local.state_inputs = vec![None];
+        local.output_columns = vec![
+            output_column(1, "k1"),
+            output_column(2, "k2"),
+            output_column(201, "sum_v"),
+        ];
+        local.output_layout = full_aggregate_layout(local.group_by.len(), &local.output_columns);
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
+            crate::optimizer::test_optimizer_control(),
+            novarocks_scalar_types::CompilePhase::Validate,
+        )
+        .unwrap();
+        let remapped =
+            partial_order_by_for_local_group_by(items, global, &local, arena, &mut work).unwrap();
+        work.finish().unwrap();
+        remapped
+    }
+
+    #[test]
+    fn local_sort_follows_original_group_keys_and_rejects_duplicate_aliases() {
+        let mut arena = ScalarArena::new();
+        let mut global = global_agg(&mut arena);
+        global.group_by.swap(0, 1);
+        let items = vec![
+            SortKey {
+                asc: false,
+                nulls_first: false,
+                ..sort_key(&mut arena, 101)
+            },
+            sort_key(&mut arena, 102),
+        ];
+        let remapped = remap_keys(&items, &global, &mut arena).unwrap();
+        for ((key, expected), id) in remapped.iter().zip(&items).zip([2, 1]) {
+            assert!(
+                matches!(arena.node(key.expr), ScalarNode::ColumnRef(actual) if *actual == ColumnId(id))
+            );
+            assert_eq!(
+                (key.asc, key.nulls_first),
+                (expected.asc, expected.nulls_first)
+            );
+        }
+        assert!(remap_keys(&[items[0].clone(), items[0].clone()], &global, &mut arena).is_none());
+        global.group_by[1] = global.group_by[0];
+        assert!(remap_keys(&items, &global, &mut arena).is_none());
+    }
+
     #[test]
     fn order_by_group_keys_cover_all_group_by() {
         let mut arena = ScalarArena::new();
         let global = global_agg(&mut arena);
         let items = vec![sort_key(&mut arena, 101), sort_key(&mut arena, 102)];
 
-        assert!(order_by_covers_group_by(&items, &global, &arena));
+        assert!(remap_keys(&items, &global, &mut arena).is_some());
     }
 
     #[test]
@@ -616,7 +672,7 @@ mod tests {
                 panic!("expected aggregate");
             };
             aggregate.aggregates.clear();
-            aggregate.is_merge.clear();
+            aggregate.state_inputs.clear();
             aggregate.output_columns.truncate(aggregate.group_by.len());
             aggregate.output_layout =
                 AggregateOutputLayout::new(aggregate.output_columns.clone(), Vec::new());
@@ -630,7 +686,7 @@ mod tests {
         let global = global_agg(&mut arena);
         let items = vec![sort_key(&mut arena, 101)];
 
-        assert!(!order_by_covers_group_by(&items, &global, &arena));
+        assert!(remap_keys(&items, &global, &mut arena).is_none());
     }
 
     #[test]
@@ -639,7 +695,7 @@ mod tests {
         let global = global_agg(&mut arena);
         let items = vec![sort_key(&mut arena, 201)];
 
-        assert!(!order_by_covers_group_by(&items, &global, &arena));
+        assert!(remap_keys(&items, &global, &mut arena).is_none());
     }
 
     #[test]
@@ -650,9 +706,9 @@ mod tests {
             .output_layout
             .group_key_columns
             .truncate(global.group_by.len() - 1);
-        let items = vec![sort_key(&mut arena, 101)];
+        let items = vec![sort_key(&mut arena, 101), sort_key(&mut arena, 102)];
 
-        assert!(!order_by_covers_group_by(&items, &global, &arena));
+        assert!(remap_keys(&items, &global, &mut arena).is_none());
     }
 
     #[test]
@@ -660,9 +716,9 @@ mod tests {
         let mut arena = ScalarArena::new();
         let mut global = global_agg(&mut arena);
         global.output_layout.group_key_columns[0] = output_column_with_id(ColumnId::UNSET, "bad");
-        let items = vec![sort_key(&mut arena, 102)];
+        let items = vec![sort_key(&mut arena, 101), sort_key(&mut arena, 102)];
 
-        assert!(!order_by_covers_group_by(&items, &global, &arena));
+        assert!(remap_keys(&items, &global, &mut arena).is_none());
     }
 
     #[test]
@@ -841,7 +897,7 @@ mod tests {
                 local_aggregates,
                 local_output_layout,
                 local_output_columns,
-                vec![false],
+                vec![None],
                 true,
             )),
             children: vec![values_group],
@@ -865,7 +921,7 @@ mod tests {
                 global_aggregates,
                 global_output_layout,
                 global_output_columns,
-                vec![true],
+                vec![Some(ColumnId(201))],
                 true,
             )),
             children: vec![local_group],

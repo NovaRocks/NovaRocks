@@ -1155,10 +1155,8 @@ fn rewrite_aggregate(
         return Ok(());
     };
     let mut roots = aggregate.group_by.clone();
-    for (index, spec) in aggregate.aggregates.iter().enumerate() {
-        if aggregate.is_merge.get(index).copied().unwrap_or(false)
-            || spec.source.has_projected_inputs()
-        {
+    for (spec, state) in aggregate.aggregates.iter().zip(&aggregate.state_inputs) {
+        if state.is_some() || spec.source.has_projected_inputs() {
             continue;
         }
         roots.extend(spec.source.arguments().iter().copied());
@@ -1182,9 +1180,8 @@ fn rewrite_aggregate(
     for group_by in &mut aggregate.group_by {
         *group_by = substitution.apply(scalars, *group_by)?;
     }
-    let is_merge = aggregate.is_merge.clone();
-    for (index, spec) in aggregate.aggregates.iter_mut().enumerate() {
-        if is_merge.get(index).copied().unwrap_or(false) || spec.source.has_projected_inputs() {
+    for (spec, state) in aggregate.aggregates.iter_mut().zip(&aggregate.state_inputs) {
+        if state.is_some() || spec.source.has_projected_inputs() {
             continue;
         }
         spec.source.rewrite_channels(|arguments, order_by| {
@@ -3087,7 +3084,7 @@ mod tests {
                     vec![output_column(201, "sum_ab"), output_column(202, "avg_ab")],
                 ),
                 output_columns: vec![output_column(201, "sum_ab"), output_column(202, "avg_ab")],
-                is_merge: vec![false, false],
+                state_inputs: vec![None, None],
             }),
             children: vec![child],
             stats: Statistics::default(),
@@ -3208,7 +3205,7 @@ mod tests {
                     vec![output_column(201, "sum_ab"), output_column(202, "avg_ab")],
                 ),
                 output_columns: vec![output_column(201, "sum_ab"), output_column(202, "avg_ab")],
-                is_merge: vec![false, false],
+                state_inputs: vec![None, None],
             }),
             children: vec![distribution],
             stats: Statistics::default(),
@@ -3297,7 +3294,7 @@ mod tests {
                     vec![output_column(201, "sum_ab"), output_column(202, "avg_ab")],
                 ),
                 output_columns: vec![output_column(201, "sum_ab"), output_column(202, "avg_ab")],
-                is_merge: vec![true, true],
+                state_inputs: vec![Some(ColumnId(1)), Some(ColumnId(2))],
             }),
             children: vec![child],
             stats: Statistics::default(),
@@ -3377,7 +3374,7 @@ mod tests {
                     output_column(201, "ordered_a"),
                     output_column(202, "ordered_b"),
                 ],
-                is_merge: vec![false, false],
+                state_inputs: vec![None, None],
             }),
             children: vec![child],
             stats: Statistics::default(),

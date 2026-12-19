@@ -85,7 +85,15 @@ fn covered_connection_evidence_requires_typed_loss_and_resets_only_on_liveness()
     {
         let n = u64::try_from(n).unwrap() + 1;
         retry.begin_generation(generation(n)).unwrap();
-        let loss = original_loss(n, BackendSubscriptionFailure::Open(status), false);
+        let loss = original_loss(
+            n,
+            BackendSubscriptionFailure::Open(
+                novarocks_coordinator_rpc::subscription::SubscriptionStatus::from_status_for_test(
+                    status,
+                ),
+            ),
+            false,
+        );
         assert!(matches!(
             retry.failed(generation(n), now(), loss),
             RetryDisposition::Backoff { .. }
@@ -101,7 +109,15 @@ fn covered_connection_evidence_requires_typed_loss_and_resets_only_on_liveness()
             std::io::ErrorKind::ConnectionReset,
         )))
     };
-    let loss = original_loss(4, BackendSubscriptionFailure::Open(reset()), true);
+    let loss = original_loss(
+        4,
+        BackendSubscriptionFailure::Open(
+            novarocks_coordinator_rpc::subscription::SubscriptionStatus::from_status_for_test(
+                reset(),
+            ),
+        ),
+        true,
+    );
     retry.begin_generation(generation(3)).unwrap();
     assert!(matches!(
         retry.failed(generation(3), now(), loss),
@@ -125,7 +141,15 @@ fn covered_connection_evidence_requires_typed_loss_and_resets_only_on_liveness()
     retry.failed(
         generation(6),
         now(),
-        original_loss(5, BackendSubscriptionFailure::Read(reset()), true),
+        original_loss(
+            5,
+            BackendSubscriptionFailure::Read(
+                novarocks_coordinator_rpc::subscription::SubscriptionStatus::from_status_for_test(
+                    reset(),
+                ),
+            ),
+            true,
+        ),
     );
     assert!(retry.typed_connection_loss());
     // Preserve both exact old exhausted classifications using the production

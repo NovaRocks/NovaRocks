@@ -47,7 +47,7 @@ fn exchange_flow_defaults_resolve_to_the_execution_limits() {
         fallback.receive_window_bytes()
     );
     assert_eq!(resolved.transport_timeout(), fallback.transport_timeout());
-    let envelope = novarocks_native_adapter::max_delivery_non_payload_bytes();
+    let envelope = novarocks_rpc_codec::exchange_unit_codec::max_delivery_non_payload_bytes();
     assert_eq!(
         resolved.max_unit_payload_bytes(),
         novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES - envelope
@@ -459,7 +459,7 @@ fn rpc_ingress_capacity_defaults_match_the_adapter() {
     let defaults = RpcIngressRuntimeConfig::default();
     assert_eq!(
         defaults.to_adapter_config(),
-        novarocks_native_adapter::rpc_server::RpcIngressConfig::default()
+        novarocks_worker_rpc::rpc_server::RpcIngressConfig::default()
     );
     defaults.validate().expect("default RPC ingress capacity");
 }

@@ -2771,13 +2771,13 @@ mod compiled_fixture {
     };
     use novarocks_local_program::{KernelAbiVersion, LocalProgram};
     use novarocks_physical_plan::{
-        AggregateBinding, AggregatePhase, AggregateSequenceId, ConstantPool, ConstantPoolId,
-        ConstantReference, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning,
-        EdgeSource, FragmentId, FragmentPackageAdmission, FragmentSink, FrozenFragmentPruning,
-        NodeId, NodeKind, OutputPort, PhysicalCallSite, PhysicalNode, PhysicalPlan,
-        PhysicalProperties, PipelineDopDomain, PlanLimits, PlanVersionId,
-        PropertyProofProjectionLimits, ROOT_WRITE_RESULT_SCHEMA_REVISION, ResultField, ResultPort,
-        RowMultiplicity, SetOperationKind, StaticFunctionArgument, UnpivotConstant, ValueOrigin,
+        AggregateBinding, AggregatePhase, ConstantPool, ConstantPoolId, ConstantReference,
+        Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
+        FragmentId, FragmentPackageAdmission, FragmentSink, FrozenFragmentPruning, NodeId,
+        NodeKind, OutputPort, PhysicalCallSite, PhysicalNode, PhysicalPlan, PhysicalProperties,
+        PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
+        ROOT_WRITE_RESULT_SCHEMA_REVISION, ResultField, ResultPort, RowMultiplicity,
+        SetOperationKind, StaticFunctionArgument, UnpivotConstant, ValueOrigin,
         WRITER_MULTIPLEX_SCHEMA_REVISION, WriterAggregateCall, WriterDerivedKind, WriterFinishSpec,
         WriterGroupedUnpivotMapping, WriterGroupedUnpivotSpec, WriterRelationField,
         WriterRelationFieldRole, WriterRelationSchema, WriterTarget, WriterTargetField,
@@ -3229,9 +3229,7 @@ mod compiled_fixture {
                     role: WriterRelationFieldRole::Auxiliary,
                 });
             }
-            let phase = AggregatePhase::Partial {
-                sequence: AggregateSequenceId::new(1),
-            };
+            let phase = AggregatePhase::Partial;
             let partial = (0..channel_count)
                 .map(|channel| WriterAggregateCall {
                     input: input[channel],
@@ -3458,9 +3456,7 @@ mod compiled_fixture {
         };
         let finish = consumer.reserve_node_id().unwrap();
         let outputs = relation_fields(&mut consumer, finish, true);
-        let phase = AggregatePhase::Final {
-            sequence: AggregateSequenceId::new(1),
-        };
+        let phase = AggregatePhase::Final;
         let finals = (0..channel_count)
             .map(|channel| {
                 let binding = any_value_binding(&catalog, &ty(DataType::Binary, true), phase);

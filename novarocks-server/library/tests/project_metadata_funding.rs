@@ -39,18 +39,18 @@ use novarocks_memory::{
     AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
     lane::{RecordRef, global_store},
 };
-use novarocks_native_adapter::worker_task_execution::node_test_support::RpcNodePreparation;
-use novarocks_native_adapter::worker_task_execution::{
-    CompiledPackageInterpreter, CompiledTaskOptions, CompiledTaskProgram,
-    PreparedProjectMetadataForTest, ProjectMetadataHost, ProjectMetadataJournal,
-    TypeMaterializationHost, TypeMaterializationJournal, prepare_project_metadata_for_test,
-};
 use novarocks_physical_plan::*;
 use novarocks_plan_codec::{
     physical_package_v2::{encode_fragment_package, test_support::decode_limits},
     resource_preflight_v2::FragmentDecodeResourceModel,
 };
 use novarocks_scalar_types::*;
+use novarocks_worker_execution::worker_task_execution::node_test_support::RpcNodePreparation;
+use novarocks_worker_execution::worker_task_execution::{
+    CompiledPackageInterpreter, CompiledTaskOptions, CompiledTaskProgram,
+    PreparedProjectMetadataForTest, ProjectMetadataHost, ProjectMetadataJournal,
+    TypeMaterializationHost, TypeMaterializationJournal, prepare_project_metadata_for_test,
+};
 use prost::Message;
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
@@ -290,7 +290,7 @@ fn compile(
     let mut project_host = ProjectMetadataHost::new(preparation, journal);
     let interpreter = interpreter();
     let program = binding.run_attributed(|| {
-        novarocks_native_adapter::worker_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
+        novarocks_worker_execution::worker_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
             &interpreter,
             bytes,
             CompiledTaskOptions {
@@ -437,7 +437,7 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
     };
     use novarocks_execution_types::{ExchangeEdgeId, FragmentNodeId};
     use novarocks_execution_types::{StageId, TaskId};
-    use novarocks_native_adapter::worker_task_execution::observe_original_native_preparation;
+    use novarocks_worker_execution::worker_task_execution::observe_original_worker_preparation;
     let _allocator = novarocks_server_application::memory_observation::snapshot();
     const LIMIT: u64 = 8 << 10;
     use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
@@ -508,7 +508,7 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
         .node_memory()
         .attach_pool(manager.pool_handle().unwrap())
         .unwrap();
-    let result = observe_original_native_preparation(
+    let result = observe_original_worker_preparation(
         &binding,
         manager.clone(),
         runtime.clone(),

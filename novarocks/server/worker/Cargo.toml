@@ -1,0 +1,60 @@
+[package]
+name = "novarocks-worker-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+novarocks-worker-rpc.workspace = true
+novarocks-worker-execution.workspace = true
+novarocks-rpc-transport.workspace = true
+novarocks-node-management.workspace = true
+novarocks-cluster-types.workspace = true
+novarocks-http-access.workspace = true
+novarocks-rpc-trust.workspace = true
+novarocks-execution.workspace = true
+novarocks-execution-types.workspace = true
+novarocks-connector-types.workspace = true
+novarocks-functions.workspace = true
+novarocks-memory.workspace = true
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-process-stop.workspace = true
+novarocks-observation-markers.workspace = true
+novarocks-plan-codec.workspace = true
+novarocks-rpc-codec.workspace = true
+novarocks-connector-api.workspace = true
+novarocks-worker.workspace = true
+bytes.workspace = true
+prometheus.workspace = true
+reqwest = { workspace = true, features = ["rustls-tls-manual-roots"] }
+rustls = { workspace = true, features = ["ring"] }
+rustls-native-certs = "0.8"
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tracing.workspace = true
+uuid = { workspace = true, features = ["v7"] }
+
+[dev-dependencies]
+tower = { workspace = true, features = ["util"] }
+tonic = { workspace = true, features = ["transport"] }
+prost.workspace = true
+hyper = { workspace = true, features = ["http1"] }
+axum.workspace = true
+novarocks-proto.workspace = true
+novarocks-scalar-types.workspace = true
+novarocks-result-types.workspace = true
+futures.workspace = true
+novarocks-execution-testkit.workspace = true
+rcgen.workspace = true
+tokio = { workspace = true, features = ["io-util", "test-util"] }
+h2.workspace = true
+novarocks-secret.workspace = true
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

@@ -27,8 +27,8 @@ use novarocks_connector_api::connector::read_stack::negotiation::ReadPushdownDis
 use novarocks_connector_types::{Bound, ConnectorValue, ValueSet};
 use novarocks_expression_types::{ExprId, RootOrdinal};
 use novarocks_physical_plan::{
-    AnnotationSubject, Edge, Fragment, FragmentCuts, FragmentId, FragmentSink, NodeId, NodeKind,
-    PhysicalNode, PhysicalPlan, PlanAnnotation, PlanVersionId, SortExpr, ValueId,
+    AnnotationSubject, Edge, Fragment, FragmentCutDerivation, FragmentId, FragmentSink, NodeId,
+    NodeKind, PhysicalNode, PhysicalPlan, PlanAnnotation, PlanVersionId, SortExpr, ValueId,
     WriteTargetOrdinal, WriterGroupedUnpivotSpec,
 };
 use sha2::{Digest, Sha256};
@@ -807,11 +807,16 @@ pub fn render_completed_plan(
     budget: ExplainRenderBudget,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<String>, SqlCompileError> {
-    let mut context = RenderContext::new(plan, level, profile)?;
-    context.connector_filters = display_annotations
-        .iter()
-        .find_map(SqlDisplayAnnotation::connector_filters);
     let mut lines = ExplainRenderOutput::new_observed(budget, control)?;
+    lines.ensure_prefix_fits("PHYSICAL PLAN version=".len())?;
+    let mut context = RenderContext::new(plan, level, profile, &mut lines)?;
+    for annotation in display_annotations {
+        lines.observe()?;
+        if let Some(filters) = annotation.connector_filters() {
+            context.connector_filters = Some(filters);
+            break;
+        }
+    }
     lines.push(format_args!(
         "PHYSICAL PLAN version={}",
         format_hex(plan.version().as_bytes())
@@ -889,7 +894,10 @@ struct AnnotationIndex<'a> {
 }
 
 impl<'a> AnnotationIndex<'a> {
-    fn new(plan: &'a PhysicalPlan) -> Self {
+    fn new(
+        plan: &'a PhysicalPlan,
+        lines: &mut ExplainRenderOutput<'_>,
+    ) -> Result<Self, SqlCompileError> {
         let mut index = Self {
             plan: Vec::new(),
             fragments: BTreeMap::new(),
@@ -901,6 +909,7 @@ impl<'a> AnnotationIndex<'a> {
             value_values: BTreeMap::new(),
         };
         for annotation in plan.annotations() {
+            lines.observe()?;
             match annotation.subject {
                 AnnotationSubject::Plan => {
                     index.plan.push(annotation);
@@ -950,7 +959,7 @@ impl<'a> AnnotationIndex<'a> {
                 }
             }
         }
-        index
+        Ok(index)
     }
 
     fn get(&self, subject: AnnotationSubject) -> &[&'a PlanAnnotation] {
@@ -1011,9 +1020,7 @@ struct RenderContext<'a> {
     profile: Option<&'a SqlCompletedExplainProfile>,
     annotations: AnnotationIndex<'a>,
     connector_filters: Option<&'a ConnectorFilterDisplays>,
-    inbound_edges: BTreeMap<FragmentId, Vec<&'a Edge>>,
-    outbound_edges: BTreeMap<FragmentId, Vec<&'a Edge>>,
-    cuts: BTreeMap<FragmentId, FragmentCuts>,
+    cuts: FragmentCutDerivation<'a>,
 }
 
 impl<'a> RenderContext<'a> {
@@ -1021,30 +1028,24 @@ impl<'a> RenderContext<'a> {
         plan: &'a PhysicalPlan,
         level: ExplainLevel,
         profile: Option<&'a SqlCompletedExplainProfile>,
+        lines: &mut ExplainRenderOutput<'_>,
     ) -> Result<Self, SqlCompileError> {
-        let mut inbound_edges: BTreeMap<FragmentId, Vec<&Edge>> = BTreeMap::new();
-        let mut outbound_edges: BTreeMap<FragmentId, Vec<&Edge>> = BTreeMap::new();
-        for edge in plan.edges().values() {
-            inbound_edges
-                .entry(edge.destination.fragment)
-                .or_default()
-                .push(edge);
-            outbound_edges
-                .entry(edge.source.fragment)
-                .or_default()
-                .push(edge);
-        }
-        let cuts = novarocks_physical_plan::derive_fragment_cuts(plan).ok_or_else(|| {
-            invalid_request("completed physical plan cannot derive fragment cut contracts")
+        let cuts = FragmentCutDerivation::try_new_observed(
+            plan,
+            lines
+                .work
+                .as_mut()
+                .expect("completed plan rendering owns its control"),
+        )?
+        .ok_or_else(|| {
+            invalid_request("completed physical plan cannot index fragment boundaries")
         })?;
         Ok(Self {
             plan,
             level,
             profile,
-            annotations: AnnotationIndex::new(plan),
+            annotations: AnnotationIndex::new(plan, lines)?,
             connector_filters: None,
-            inbound_edges,
-            outbound_edges,
             cuts,
         })
     }
@@ -1127,16 +1128,8 @@ fn render_cut_attachments(
     fragment_id: FragmentId,
     lines: &mut ExplainRenderOutput,
 ) -> Result<(), SqlCompileError> {
-    let inbound = context
-        .inbound_edges
-        .get(&fragment_id)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let outbound = context
-        .outbound_edges
-        .get(&fragment_id)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let inbound = context.cuts.inbound(fragment_id);
+    let outbound = context.cuts.outbound(fragment_id);
     lines.push(format_args!(
         "  CUT ATTACHMENTS inbound=[{}], outbound=[{}]",
         joined(
@@ -1154,45 +1147,65 @@ fn render_cut_attachments(
             }
         )
     ))?;
-    let cuts = context.cuts.get(&fragment_id).ok_or_else(|| {
-        invalid_request("completed physical plan omitted a derived fragment cut contract")
-    })?;
-    for cut in &cuts.inbound {
+    for cut in inbound {
+        let source = context
+            .plan
+            .fragments()
+            .get(&cut.source.fragment)
+            .ok_or_else(|| invalid_request("missing inbound source fragment"))?;
         lines.push(format_args!(
             "    inbound edge{} kind={} source=f{} destination=n{} imports=[{}] source-distribution={} source-multiplicity={} destination-distribution={} destination-multiplicity={} change-stream-writer={} writer-result={}",
-            cut.edge.get(),
+            cut.id.get(),
             edge_kind(cut.kind),
-            cut.source_fragment.get(),
-            cut.destination_node.get(),
-            joined(&cut.imports, ",", |import: &novarocks_physical_plan::CutImport, output: &mut fmt::Formatter<'_>| write!(output, "v{}:{}->v{}", import.source.value.get(), format_value_type(&import.source.ty), import.destination.get())),
-            format_distribution_complete(context, cut.source_fragment, &cut.partitioning.source),
+            cut.source.fragment.get(),
+            cut.destination.node.get(),
+            render_imports(source,cut),
+            format_distribution_complete(context, cut.source.fragment, &cut.partitioning.source),
             row_multiplicity(cut.partitioning.source_multiplicity),
             format_distribution_complete(context, fragment_id, &cut.partitioning.destination),
             row_multiplicity(cut.partitioning.destination_multiplicity),
-            ChangeStreamWriterCutDisplay(cut.change_stream_writer()),
-            WriterResultCutDisplay(cut.writer_result())
+            ChangeStreamWriterCutDisplay(context.cuts.change_stream_writer(cut.id)),
+            WriterResultCutDisplay(context.cuts.writer_result(cut.id))
         ))?;
     }
-    for cut in &cuts.outbound {
+    for cut in outbound {
         lines.push(format_args!(
             "    outbound edge{} kind={} destination=f{} projection=[{}] destination-imports=[{}] source-distribution={} source-multiplicity={} destination-distribution={} destination-multiplicity={} change-stream-writer={} writer-result={}",
-            cut.edge.get(),
+            cut.id.get(),
             edge_kind(cut.kind),
-            cut.destination_fragment.get(),
-            joined(&cut.projection, ",", |value: &novarocks_physical_plan::CutValue, output: &mut fmt::Formatter<'_>| write!(output, "v{}:{}", value.value.get(), format_value_type(&value.ty))),
-            joined(&cut.destination_imports, ",", |import: &novarocks_physical_plan::CutImport, output: &mut fmt::Formatter<'_>| write!(output, "v{}:{}->v{}", import.source.value.get(), format_value_type(&import.source.ty), import.destination.get())),
+            cut.destination.fragment.get(),
+            joined(&cut.source.projection,",", |value: &ValueId, output: &mut fmt::Formatter<'_>| write!(output,"v{}:{}",value.get(),format_value_type(&context.plan.fragments()[&fragment_id].values()[value].ty))),
+            render_imports(&context.plan.fragments()[&fragment_id],cut),
             format_distribution_complete(context, fragment_id, &cut.partitioning.source),
             row_multiplicity(cut.partitioning.source_multiplicity),
-            format_distribution_complete(context, cut.destination_fragment, &cut.partitioning.destination),
+            format_distribution_complete(context, cut.destination.fragment, &cut.partitioning.destination),
             row_multiplicity(cut.partitioning.destination_multiplicity),
-            ChangeStreamWriterCutDisplay(cut.change_stream_writer()),
-            WriterResultCutDisplay(cut.writer_result())
+            ChangeStreamWriterCutDisplay(context.cuts.change_stream_writer(cut.id)),
+            WriterResultCutDisplay(context.cuts.writer_result(cut.id))
         ))?;
     }
     Ok(())
 }
 
-struct ChangeStreamWriterCutDisplay<'a>(Option<&'a novarocks_physical_plan::ChangeStreamWriterCut>);
+fn render_imports<'a>(source: &'a Fragment, edge: &'a Edge) -> impl fmt::Display + 'a {
+    joined(
+        &edge.destination.receive_mapping,
+        ",",
+        move |&(value, destination): &(ValueId, ValueId), output: &mut fmt::Formatter<'_>| {
+            write!(
+                output,
+                "v{}:{}->v{}",
+                value.get(),
+                format_value_type(&source.values()[&value].ty),
+                destination.get()
+            )
+        },
+    )
+}
+
+struct ChangeStreamWriterCutDisplay<'a>(
+    Option<novarocks_physical_plan::ChangeStreamWriterCutRef<'a>>,
+);
 
 impl fmt::Display for ChangeStreamWriterCutDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1201,26 +1214,27 @@ impl fmt::Display for ChangeStreamWriterCutDisplay<'_> {
         };
         write!(
             formatter,
-            "{{route={}, target={}, fields=[{}]}}",
+            "{{route={}, target={}, fields=[",
             format_hex(&proof.route_id.to_bytes()),
-            proof.write_target_ordinal.get(),
-            joined(
-                &proof.fields,
-                ",",
-                |field: &novarocks_physical_plan::ChangeStreamWriterCutField,
-                 output: &mut fmt::Formatter<'_>| write!(
-                    output,
-                    "{}:v{}->v{}",
-                    format_hex(&field.token.to_bytes()),
-                    field.source.get(),
-                    field.destination.get()
-                )
-            )
-        )
+            proof.write_target_ordinal.get()
+        )?;
+        for (i, field) in proof.fields().enumerate() {
+            if i != 0 {
+                formatter.write_str(",")?;
+            }
+            write!(
+                formatter,
+                "{}:v{}->v{}",
+                format_hex(&field.token.to_bytes()),
+                field.source.get(),
+                field.destination.get()
+            )?;
+        }
+        formatter.write_str("]}")
     }
 }
 
-struct WriterResultCutDisplay<'a>(Option<&'a novarocks_physical_plan::WriterResultCut>);
+struct WriterResultCutDisplay<'a>(Option<novarocks_physical_plan::WriterResultCutRef<'a>>);
 
 impl fmt::Display for WriterResultCutDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1229,24 +1243,25 @@ impl fmt::Display for WriterResultCutDisplay<'_> {
         };
         write!(
             formatter,
-            "{{target={}, schema-revision={}, fields=[{}]}}",
+            "{{target={}, schema-revision={}, fields=[",
             proof.write_target_ordinal.get(),
-            proof.schema_revision,
-            joined(
-                &proof.fields,
-                ";",
-                |field: &novarocks_physical_plan::WriterResultCutField,
-                 output: &mut fmt::Formatter<'_>| write!(
-                    output,
-                    "v{}->v{}:{}:{}:{}",
-                    field.source.get(),
-                    field.destination.get(),
-                    quote_text(&field.name),
-                    format_value_type(&field.ty),
-                    writer_relation_field_role(field.role)
-                )
-            )
-        )
+            proof.schema_revision
+        )?;
+        for (i, field) in proof.fields().enumerate() {
+            if i != 0 {
+                formatter.write_str(";")?;
+            }
+            write!(
+                formatter,
+                "v{}->v{}:{}:{}:{}",
+                field.source.get(),
+                field.destination.get(),
+                quote_text(field.name),
+                format_value_type(field.ty),
+                writer_relation_field_role(field.role)
+            )?;
+        }
+        formatter.write_str("]}")
     }
 }
 
@@ -1999,15 +2014,9 @@ fn format_window_bound(bound: &novarocks_physical_plan::WindowBound) -> String {
 fn aggregate_phase(phase: novarocks_physical_plan::AggregatePhase) -> String {
     match phase {
         novarocks_physical_plan::AggregatePhase::Single => "single".to_string(),
-        novarocks_physical_plan::AggregatePhase::Partial { sequence } => {
-            format!("partial(sequence={})", sequence.get())
-        }
-        novarocks_physical_plan::AggregatePhase::Intermediate { sequence } => {
-            format!("intermediate(sequence={})", sequence.get())
-        }
-        novarocks_physical_plan::AggregatePhase::Final { sequence } => {
-            format!("final(sequence={})", sequence.get())
-        }
+        novarocks_physical_plan::AggregatePhase::Partial => "partial".to_string(),
+        novarocks_physical_plan::AggregatePhase::Intermediate => "intermediate".to_string(),
+        novarocks_physical_plan::AggregatePhase::Final => "final".to_string(),
     }
 }
 
@@ -2314,32 +2323,22 @@ impl fmt::Display for RuntimeFilterConsumerTargetDisplay<'_> {
             } => {
                 write!(formatter, "RequiredScopeScan(producer={})", producer.get())
             }
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField {
-                equality,
-                lineage,
-            } => write!(
-                formatter,
-                "ScanField(equality={}, lineage=[{}])",
-                equality.get(),
-                format_runtime_filter_lineage(lineage)
-            ),
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField { equality } => {
+                write!(formatter, "ScanField(equality={})", equality.get(),)
+            }
             novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScanField {
                 producer,
-                lineage,
             } => write!(
                 formatter,
-                "AggregateTopNScanField(producer={}, lineage=[{}])",
+                "AggregateTopNScanField(producer={})",
                 producer.get(),
-                format_runtime_filter_lineage(lineage)
             ),
             novarocks_physical_plan::RuntimeFilterConsumerTarget::ContentDemandScanField {
                 producer,
-                lineage,
             } => write!(
                 formatter,
-                "ContentDemandScanField(producer={}, lineage=[{}])",
+                "ContentDemandScanField(producer={})",
                 producer.get(),
-                format_runtime_filter_lineage(lineage)
             ),
         }
     }
@@ -2450,12 +2449,8 @@ fn null_ordering(ordering: novarocks_physical_plan::NullOrdering) -> &'static st
 fn topn_phase(phase: novarocks_physical_plan::TopNPhase) -> String {
     match phase {
         novarocks_physical_plan::TopNPhase::Single => "single".to_string(),
-        novarocks_physical_plan::TopNPhase::Partial { sequence } => {
-            format!("partial(sequence={})", sequence.get())
-        }
-        novarocks_physical_plan::TopNPhase::Final { sequence } => {
-            format!("final(sequence={})", sequence.get())
-        }
+        novarocks_physical_plan::TopNPhase::Partial => "partial".to_string(),
+        novarocks_physical_plan::TopNPhase::Final => "final".to_string(),
     }
 }
 
@@ -2609,110 +2604,6 @@ impl fmt::Display for EdgeIdsDisplay<'_> {
 
 fn format_edge_ids(edges: &[novarocks_physical_plan::EdgeId]) -> EdgeIdsDisplay<'_> {
     EdgeIdsDisplay(edges)
-}
-
-struct RuntimeFilterLineageDisplay<'a>(&'a [novarocks_physical_plan::RuntimeFilterLineageStep]);
-
-impl fmt::Display for RuntimeFilterLineageDisplay<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, step) in self.0.iter().enumerate() {
-            if index != 0 {
-                formatter.write_str(" -> ")?;
-            }
-            match step {
-                novarocks_physical_plan::RuntimeFilterLineageStep::FilterPassThrough {
-                    fragment,
-                    node,
-                    input_ordinal,
-                } => write!(
-                    formatter,
-                    "filter-pass(f{},n{},input={input_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::SortPassThrough {
-                    fragment,
-                    node,
-                    input_ordinal,
-                } => write!(
-                    formatter,
-                    "sort-pass(f{},n{},input={input_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::ProjectIdentity {
-                    fragment,
-                    node,
-                    output_ordinal,
-                } => write!(
-                    formatter,
-                    "project-identity(f{},n{},output={output_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::JoinOutputPassThrough {
-                    fragment,
-                    node,
-                    input_ordinal,
-                } => write!(
-                    formatter,
-                    "join-pass(f{},n{},input={input_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::JoinEquality {
-                    fragment,
-                    node,
-                    key_ordinal,
-                    source_side,
-                    target_side,
-                } => write!(
-                    formatter,
-                    "join-equality(f{},n{},key={key_ordinal},source={},target={})",
-                    fragment.get(),
-                    node.get(),
-                    join_side(*source_side),
-                    join_side(*target_side)
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::AggregateGroupKey {
-                    fragment,
-                    node,
-                    group_key_ordinal,
-                } => write!(
-                    formatter,
-                    "aggregate-group(f{},n{},key={group_key_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::UnionAllBranch {
-                    fragment,
-                    node,
-                    input_ordinal,
-                    output_ordinal,
-                } => write!(
-                    formatter,
-                    "union-all(f{},n{},input={input_ordinal},output={output_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::ExchangeMapping {
-                    edge,
-                    mapping_ordinal,
-                } => write!(
-                    formatter,
-                    "exchange(edge{},mapping={mapping_ordinal})",
-                    edge.get()
-                )?,
-            }
-        }
-        Ok(())
-    }
-}
-
-fn format_runtime_filter_lineage(
-    lineage: &[novarocks_physical_plan::RuntimeFilterLineageStep],
-) -> RuntimeFilterLineageDisplay<'_> {
-    RuntimeFilterLineageDisplay(lineage)
 }
 
 fn render_nodes_iterative(
@@ -3528,16 +3419,29 @@ fn partition_topn_label(kind: novarocks_physical_plan::PartitionTopNType) -> &'s
     }
 }
 
-fn aggregate_phase_label(calls: &[novarocks_physical_plan::AggregateCall]) -> &'static str {
-    let Some(call) = calls.first() else {
-        return "SINGLE";
+pub(super) fn aggregate_phase_label(
+    calls: &[novarocks_physical_plan::AggregateCall],
+    grouping: novarocks_physical_plan::AggregateGrouping,
+) -> &'static str {
+    use novarocks_physical_plan::{AggregateGrouping, AggregatePhase};
+    let Some(first) = calls.first() else {
+        return match grouping {
+            AggregateGrouping::Partial => "LOCAL",
+            AggregateGrouping::Complete => "DISTINCT_GLOBAL",
+        };
     };
-    match call.binding.phase {
-        novarocks_physical_plan::AggregatePhase::Single => "SINGLE",
-        novarocks_physical_plan::AggregatePhase::Partial { .. } => "LOCAL",
-        novarocks_physical_plan::AggregatePhase::Intermediate { .. } => "INTERMEDIATE",
-        novarocks_physical_plan::AggregatePhase::Final { .. } if call.distinct => "DISTINCT_GLOBAL",
-        novarocks_physical_plan::AggregatePhase::Final { .. } => "GLOBAL",
+    if calls
+        .iter()
+        .any(|call| call.binding.phase != first.binding.phase)
+    {
+        return "MIXED";
+    }
+    match first.binding.phase {
+        AggregatePhase::Single => "SINGLE",
+        AggregatePhase::Partial if grouping == AggregateGrouping::Complete => "DISTINCT_GLOBAL",
+        AggregatePhase::Partial => "LOCAL",
+        AggregatePhase::Intermediate => "INTERMEDIATE",
+        AggregatePhase::Final => "GLOBAL",
     }
 }
 
@@ -3951,10 +3855,12 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
             }
             NodeKind::Filter { .. } => formatter.write_str("FILTER")?,
             NodeKind::Project { .. } => formatter.write_str("PROJECT")?,
-            NodeKind::Aggregate { calls, .. } => write!(
+            NodeKind::Aggregate {
+                calls, grouping, ..
+            } => write!(
                 formatter,
                 "HASH AGGREGATE ({})",
-                aggregate_phase_label(calls)
+                aggregate_phase_label(calls, *grouping)
             )?,
             NodeKind::HashJoin {
                 kind, distribution, ..
@@ -5140,7 +5046,6 @@ mod tests {
                 target:
                     novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScanField {
                         producer: witness,
-                        lineage: Box::default(),
                     },
             }]),
             policy: novarocks_physical_plan::RuntimeFilterPolicy {
@@ -5150,10 +5055,11 @@ mod tests {
                 max_retries: 1,
             },
         };
-        let context = RenderContext::new(completed.plan(), ExplainLevel::Verbose, None)
-            .expect("render context");
-        let mut lines = ExplainRenderOutput::new(ExplainRenderBudget::default());
-
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let mut lines =
+            ExplainRenderOutput::new_observed(ExplainRenderBudget::default(), &control).unwrap();
+        let context =
+            RenderContext::new(completed.plan(), ExplainLevel::Verbose, None, &mut lines).unwrap();
         render_runtime_filter(&context, &filter, &mut lines).expect("runtime filter");
         let rendered = lines.finish().join("\n");
 
@@ -5176,9 +5082,11 @@ mod tests {
             "{rendered}"
         );
 
-        let analyze = RenderContext::new(completed.plan(), ExplainLevel::Analyze, None)
-            .expect("analyze render context");
-        let mut lines = ExplainRenderOutput::new(ExplainRenderBudget::default());
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let mut lines =
+            ExplainRenderOutput::new_observed(ExplainRenderBudget::default(), &control).unwrap();
+        let analyze =
+            RenderContext::new(completed.plan(), ExplainLevel::Analyze, None, &mut lines).unwrap();
         render_runtime_filter(&analyze, &filter, &mut lines).expect("runtime filter");
         let analyzed = lines.finish().join("\n");
         assert!(

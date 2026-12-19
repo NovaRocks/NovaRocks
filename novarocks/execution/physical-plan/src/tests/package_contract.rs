@@ -332,7 +332,7 @@ fn package_control_checks_correspondence_without_claiming_literal_content_identi
 #[test]
 fn duplicate_scan_payloads_keep_runtime_filter_assignment_occurrences() {
     let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, filter, second) = crate::testkit::runtime_filter::scan_lineage_filter(
+    let (fragment, filter, second) = crate::testkit::runtime_filter::scan_filter(
         false,
         false,
         false,
