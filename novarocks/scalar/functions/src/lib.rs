@@ -3069,10 +3069,8 @@ pub use window_invocation_data::WindowInvocationScope;
 
 pub mod array_backing_geometry;
 #[cfg(test)]
-mod source_custody_direct_tests;
+mod fixtures;
 mod source_custody_resources;
-#[cfg(test)]
-mod source_custody_resources_tests;
 pub use arrow_result_custody::{
     PreparedSourceCustody, SourceBackingOwner, custody_type_metadata_upper_bound,
     preflight_buffer_adoption_structure, retain_source_backing,

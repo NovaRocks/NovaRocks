@@ -17,7 +17,7 @@
 
 //! Observe original invocation geometry without entering an instance or funding a request.
 use super::*;
-use crate::source_custody_resources_tests::measured;
+use crate::fixtures::requests::measured;
 use arrow_array::{Array, ArrayRef, Int64Array, LargeListArray, new_empty_array};
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType, Field};
@@ -802,7 +802,7 @@ fn invocation_scalar_resources_body_and_contract_error_stay_within_actual_reques
     ];
     for arguments in inputs {
         let selection = Selection::all(1);
-        let control = crate::source_custody_direct_tests::Control::default();
+        let control = crate::testkit::custody::Control::default();
         let mut resources = crate::json_object_resources::JsonObjectBatchResources::default();
         let (bound, preparation) = measured(|| {
             resources.add_row(arguments.as_slice(), 0, 0, &control)?;

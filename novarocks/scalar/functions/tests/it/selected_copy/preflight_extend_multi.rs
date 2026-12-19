@@ -16,13 +16,18 @@
 // under the License.
 
 //! Real Arrow multi-source constructor/copy evidence, including complete backing.
-use super::*;
-use arrow_array::types::Int8Type;
-use arrow_array::{DictionaryArray, Int8Array, Int16Array, StringArray, StringViewArray};
+use arrow_array::types::{Int8Type, Int16Type};
+use arrow_array::{
+    Array, ArrayRef, DictionaryArray, FixedSizeListArray, GenericListArray, Int8Array, Int16Array,
+    MapArray, RunArray, StringArray, StringViewArray, StructArray, UnionArray, make_array,
+};
 use arrow_buffer::{Buffer, NullBuffer, OffsetBuffer};
 use arrow_data::transform::MutableArrayData;
-use arrow_schema::Field;
+use arrow_schema::{DataType, Field};
+use novarocks_functions::selected_copy::{CopyError, ExtendSegment, preflight_extend_multi};
+use novarocks_functions::{KernelDiagnostic, KernelFailure};
 use std::sync::Arc;
+
 fn segment(source: usize, start: usize, len: usize) -> ExtendSegment {
     ExtendSegment {
         source,
@@ -32,6 +37,7 @@ fn segment(source: usize, start: usize, len: usize) -> ExtendSegment {
         nulls: 0,
     }
 }
+
 fn observed_copy(sources: &[ArrayRef], segments: &[ExtendSegment], capacity: usize) -> ArrayRef {
     let refs = sources.iter().map(|a| a.as_ref()).collect::<Vec<_>>();
     preflight_extend_multi(&refs, segments, capacity, |_| Ok(())).unwrap();
@@ -51,9 +57,11 @@ fn observed_copy(sources: &[ArrayRef], segments: &[ExtendSegment], capacity: usi
     }
     make_array(mutable.freeze())
 }
+
 fn dictionary(values: ArrayRef, keys: Vec<i8>) -> ArrayRef {
     Arc::new(DictionaryArray::<Int8Type>::try_new(Int8Array::from(keys), values).unwrap())
 }
+
 fn list(values: ArrayRef, offsets: Vec<i32>, valid: Option<Vec<bool>>) -> ArrayRef {
     Arc::new(GenericListArray::<i32>::new(
         Arc::new(Field::new("item", values.data_type().clone(), true)),
@@ -62,6 +70,7 @@ fn list(values: ArrayRef, offsets: Vec<i32>, valid: Option<Vec<bool>>) -> ArrayR
         valid.map(NullBuffer::from),
     ))
 }
+
 #[test]
 fn multi_extend_actual_byte_offsets_include_null_payload_and_ordered_padding() {
     let a: ArrayRef = Arc::new(StringArray::new(
@@ -86,6 +95,7 @@ fn multi_extend_actual_byte_offsets_include_null_payload_and_ordered_padding() {
         vec![None, Some("é"), None, Some("long"), None]
     );
 }
+
 #[test]
 fn multi_extend_actual_nested_offsets_and_struct_field_metadata_match_arrow_concat() {
     let field = Arc::new(
@@ -139,6 +149,7 @@ fn multi_extend_actual_nested_offsets_and_struct_field_metadata_match_arrow_conc
     assert!(out.is_null(4));
     assert!(child.is_null(1));
 }
+
 #[test]
 fn multi_extend_dictionary_constructor_tracks_actual_ptr_eq_and_full_unused_domains() {
     let shared: ArrayRef = Arc::new(StringArray::from(vec!["a", "unused-a", "unused-b"]));
@@ -207,6 +218,7 @@ fn multi_extend_dictionary_constructor_tracks_actual_ptr_eq_and_full_unused_doma
         Err(arrow_schema::ArrowError::DictionaryKeyOverflowError)
     ));
 }
+
 #[test]
 fn multi_extend_view_constructor_remaps_actual_source_variadic_buffers() {
     let a: ArrayRef = Arc::new(StringViewArray::from(vec![
@@ -233,6 +245,7 @@ fn multi_extend_view_constructor_remaps_actual_source_variadic_buffers() {
     );
     assert_eq!(out.to_data().buffers().len(), 3); // views plus both original data buffers
 }
+
 #[test]
 fn multi_extend_run_end_keeps_original_segment_runs_and_one_null_value_per_padding_call() {
     let a: ArrayRef = Arc::new(
@@ -272,6 +285,7 @@ fn multi_extend_run_end_keeps_original_segment_runs_and_one_null_value_per_paddi
         vec![Some("a"), Some("b"), Some("b"), Some("d"), None]
     ); // no cross-segment coalescing
 }
+
 #[test]
 fn multi_extend_combined_recursive_payload_refuses_before_large_output_allocation() {
     let a: ArrayRef = Arc::new(StringArray::from(vec!["aaaa"]));
@@ -306,6 +320,7 @@ fn multi_extend_combined_recursive_payload_refuses_before_large_output_allocatio
         Err(CopyError::Extent(_))
     ));
 }
+
 #[test]
 fn multi_extend_invalid_sources_ranges_fields_and_all_actual_callback_causes_keep_prefix() {
     let a = list(
@@ -346,7 +361,7 @@ fn multi_extend_invalid_sources_ranges_fields_and_all_actual_callback_causes_kee
         assert_eq!(trace.first(), Some(&true));
         assert_eq!(trace.last(), Some(&true));
         for at in 0..trace.len() {
-            for cause in super::broadcast_tests::failures() {
+            for cause in super::fixtures::failures() {
                 let mut actual = vec![];
                 let result = preflight_extend_multi(&refs, &plan, 0, |boundary| {
                     actual.push(boundary);
@@ -356,12 +371,13 @@ fn multi_extend_invalid_sources_ranges_fields_and_all_actual_callback_causes_kee
                         Ok(())
                     }
                 });
-                assert!(matches!(result,Err(CopyError::Control(ref value)) if value==&cause));
+                assert!(matches!(result, Err(CopyError::Control(ref value)) if value == &cause));
                 assert_eq!(actual, trace[..=at]);
             }
         }
     }
 }
+
 #[test]
 fn multi_extend_real_map_fixed_list_and_dense_sparse_union_match_original_concat() {
     fn map(keys: Vec<i16>, text: Vec<&str>, offsets: Vec<i32>) -> ArrayRef {
@@ -471,6 +487,7 @@ fn multi_extend_real_map_fixed_list_and_dense_sparse_union_match_original_concat
         .unwrap();
     }
 }
+
 #[test]
 fn multi_extend_frozen_field_metadata_refusal_and_actual_owned_shape_work_over_256() {
     let a: ArrayRef = Arc::new(StructArray::new(
@@ -597,8 +614,7 @@ fn multi_extend_union_padding_selects_first_nullable_field_and_sliced_sparse_row
 
 #[test]
 fn raw_arrow_map_entries_noncontiguous_copy_preserves_dictionary_constructor_guard() {
-    use crate::KernelFailure;
-    use arrow_array::{Int32Array, ListArray, StructArray};
+    use arrow_array::{Int32Array, ListArray};
     let segments = [0, 2].map(|start| ExtendSegment {
         source: 0,
         start,
@@ -660,7 +676,7 @@ fn raw_arrow_map_entries_noncontiguous_copy_preserves_dictionary_constructor_gua
         }
         for stop in 0..calls {
             let cause =
-                KernelFailure::Operational(crate::KernelDiagnostic::new("raw copy original cause"));
+                KernelFailure::Operational(KernelDiagnostic::new("raw copy original cause"));
             let mut at = 0;
             let result = run(&mut |_| {
                 assert!(at <= stop);

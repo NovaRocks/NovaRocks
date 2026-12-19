@@ -15,14 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
 use arrow_array::types::{Int8Type, Int16Type};
 use arrow_array::{
-    Decimal128Array, DictionaryArray, Int8Array, Int16Array, Int64Array, StringArray, UInt64Array,
+    Array, ArrayRef, Decimal128Array, DictionaryArray, Int8Array, Int16Array, Int64Array, RunArray,
+    StringArray, UInt64Array, UnionArray,
 };
 use arrow_buffer::{Buffer, NullBuffer, OffsetBuffer, ScalarBuffer};
-use arrow_schema::{Field, UnionFields};
+use arrow_schema::{DataType, Field, UnionFields};
 use arrow_select::take::take;
+use novarocks_functions::selected_copy::{CopyError, preflight_broadcast, preflight_take};
+use novarocks_functions::{KernelDiagnostic, KernelFailure};
 use std::sync::Arc;
 
 fn copied(source: &dyn Array, indices: &[Option<u64>]) -> ArrayRef {
@@ -110,6 +112,7 @@ fn run_values(array: &ArrayRef) -> Vec<i64> {
         .map(|row| values.value(runs.get_physical_index(row)))
         .collect()
 }
+
 fn union_values(array: &ArrayRef) -> Vec<i64> {
     let union = array.as_any().downcast_ref::<UnionArray>().unwrap();
     (0..union.len())
@@ -219,9 +222,9 @@ fn causes() -> [KernelFailure; 7] {
         KernelFailure::Cancelled,
         KernelFailure::DeadlineExceeded,
         KernelFailure::ResourceExhausted,
-        KernelFailure::InvalidProgram(crate::KernelDiagnostic::new("original invalid program")),
-        KernelFailure::Internal(crate::KernelDiagnostic::new("original internal failure")),
-        KernelFailure::Operational(crate::KernelDiagnostic::new("original operation failure")),
+        KernelFailure::InvalidProgram(KernelDiagnostic::new("original invalid program")),
+        KernelFailure::Internal(KernelDiagnostic::new("original internal failure")),
+        KernelFailure::Operational(KernelDiagnostic::new("original operation failure")),
         KernelFailure::InstanceFailed,
     ]
 }

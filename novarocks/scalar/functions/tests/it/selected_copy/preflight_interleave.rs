@@ -15,8 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-use arrow_array::{BooleanArray, Decimal128Array, Int64Array, TimestampNanosecondArray};
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, Decimal128Array, Int64Array, TimestampNanosecondArray,
+};
+use arrow_schema::DataType;
+use novarocks_functions::KernelFailure;
+use novarocks_functions::selected_copy::{
+    CopyError, fixed_interleave_extent, preflight_fixed_interleave, preflight_guarded_interleave,
+};
 use std::sync::Arc;
 
 fn sources() -> Vec<ArrayRef> {
@@ -135,9 +141,10 @@ fn unsupported_variable_and_encoded_carriers_are_not_silently_copied_or_retagged
         ))),
     ] {
         let arrays = vec![arrow_array::new_empty_array(&ty)];
-        assert!(
-            matches!(preflight_fixed_interleave(&ty, &arrays, &[], |_| Ok(())), Err(CopyError::Unsupported(actual)) if actual.as_str() == CopyError::unsupported(&ty).to_string())
-        );
+        assert!(matches!(
+            preflight_fixed_interleave(&ty, &arrays, &[], |_| Ok(())),
+            Err(CopyError::Unsupported(actual)) if actual.as_str() == super::unsupported_detail(&ty)
+        ));
     }
 }
 

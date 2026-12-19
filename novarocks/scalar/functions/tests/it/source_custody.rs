@@ -16,153 +16,29 @@
 // under the License.
 
 //! Direct source loans preserve original host failures and real alias lifetime.
-use crate::kernel_control::{internal, invalid};
-use crate::opaque_memory::{OpaqueAllocationHost, OpaqueRetainedCharge};
-use crate::*;
 use arrow_array::{
-    Array, ArrayRef, FixedSizeListArray, Int32Array, Int64Array, ListArray, NullArray, StringArray,
-    StructArray,
+    Array, ArrayRef, Int32Array, Int64Array, NullArray, StringArray, StringViewArray, StructArray,
+    UnionArray,
 };
-use arrow_buffer::{OffsetBuffer, ScalarBuffer};
-use arrow_schema::{DataType, Field};
+use arrow_buffer::{Buffer, ScalarBuffer};
+use arrow_schema::{DataType, Field, UnionFields};
+use novarocks_functions::kernel_control::{internal, invalid};
+use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
+use novarocks_functions::testkit::custody::{Control, Host, Owner, causes, nested_custody_cases};
+use novarocks_functions::{
+    AggregateStateAllocator, EvaluationCheckpoints, KernelFailure, PreparedSourceCustody,
+    SourceBackingOwner,
+};
 use std::{
     alloc::Layout,
     ptr::NonNull,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
 };
 
-#[derive(Default)]
-pub(crate) struct Ledger {
-    pub(crate) events: Vec<(bool, usize)>,
-    refusal: Option<(usize, KernelFailure)>,
-    refused: bool,
-    pub(crate) live: Vec<(usize, Layout)>,
-    pub(crate) opaque: usize,
-}
-#[derive(Default)]
-pub(crate) struct Host {
-    pub(crate) ledger: Mutex<Ledger>,
-}
-impl Host {
-    fn admit(&self, opaque: bool, bytes: usize) -> Result<(), KernelFailure> {
-        let mut ledger = self.ledger.lock().unwrap();
-        assert!(!ledger.refused, "no request after a refusal");
-        let at = ledger.events.len();
-        ledger.events.push((opaque, bytes));
-        if let Some((stop, cause)) = &ledger.refusal
-            && *stop == at
-        {
-            let cause = cause.clone();
-            ledger.refused = true;
-            return Err(cause);
-        }
-        if opaque {
-            ledger.opaque += bytes;
-        }
-        Ok(())
-    }
-    pub(crate) fn zero(&self) {
-        let ledger = self.ledger.lock().unwrap();
-        assert_eq!(ledger.opaque, 0);
-        assert!(ledger.live.is_empty());
-    }
-}
-impl AggregateStateAllocator for Host {
-    fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
-        crate::source_custody_resources_tests::without_recording(|| {
-            self.admit(false, layout.size())?;
-            let pointer = NonNull::new(unsafe { std::alloc::alloc(layout) })
-                .ok_or(KernelFailure::ResourceExhausted)?;
-            self.ledger
-                .lock()
-                .unwrap()
-                .live
-                .push((pointer.as_ptr().addr(), layout));
-            Ok(pointer)
-        })
-    }
-    unsafe fn release(&self, pointer: NonNull<u8>, layout: Layout) {
-        crate::source_custody_resources_tests::without_recording(|| {
-            let mut ledger = self.ledger.lock().unwrap();
-            let index = ledger
-                .live
-                .iter()
-                .position(|entry| *entry == (pointer.as_ptr().addr(), layout))
-                .expect("release original block exactly once");
-            ledger.live.swap_remove(index);
-            unsafe {
-                std::alloc::dealloc(pointer.as_ptr(), layout);
-            }
-        })
-    }
-    fn opaque_allocation_host(&self) -> Option<&dyn OpaqueAllocationHost> {
-        Some(self)
-    }
-}
-impl OpaqueAllocationHost for Host {
-    fn reserve_opaque(&self, bytes: usize) -> Result<(), KernelFailure> {
-        crate::source_custody_resources_tests::without_recording(|| self.admit(true, bytes))
-    }
-    fn release_opaque(&self, bytes: usize) {
-        crate::source_custody_resources_tests::without_recording(|| {
-            let mut ledger = self.ledger.lock().unwrap();
-            ledger.opaque = ledger
-                .opaque
-                .checked_sub(bytes)
-                .expect("release live grant once");
-        })
-    }
-}
-#[derive(Default)]
-pub(crate) struct Control {
-    pub(crate) trace: Mutex<Vec<u32>>,
-    refusal: Option<(usize, KernelFailure)>,
-}
-impl KernelEvaluationControl for Control {
-    fn checkpoint(&self, units: u32) -> Result<(), KernelFailure> {
-        crate::source_custody_resources_tests::without_recording(|| {
-            let mut trace = self.trace.lock().unwrap();
-            let at = trace.len();
-            trace.push(units);
-            if let Some((stop, cause)) = &self.refusal
-                && *stop == at
-            {
-                return Err(cause.clone());
-            }
-            Ok(())
-        })
-    }
-    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-        panic!("custody never waits")
-    }
-}
-pub(crate) fn causes() -> [KernelFailure; 7] {
-    [
-        KernelFailure::Cancelled,
-        KernelFailure::DeadlineExceeded,
-        KernelFailure::ResourceExhausted,
-        invalid("original host failure"),
-        internal("original host failure"),
-        KernelFailure::Operational(KernelDiagnostic::new("original host failure")),
-        KernelFailure::InstanceFailed,
-    ]
-}
-pub(crate) struct Owner(pub(crate) Arc<AtomicUsize>);
-impl Drop for Owner {
-    fn drop(&mut self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-pub(crate) fn direct_run(
-    array: &ArrayRef,
-    host: Arc<Host>,
-    control: &Control,
-) -> Result<(), KernelFailure> {
+fn direct_run(array: &ArrayRef, host: Arc<Host>, control: &Control) -> Result<(), KernelFailure> {
     let drops = Arc::new(AtomicUsize::new(0));
     let mut work = EvaluationCheckpoints::new(control);
     let source =
@@ -177,50 +53,6 @@ pub(crate) fn direct_run(
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     Ok(())
 }
-// Pure source data only: no output/expected value is calculated by this fixture.
-pub(crate) fn nested_custody_cases() -> [ArrayRef; 5] {
-    let nulls: ArrayRef = Arc::new(StructArray::new(
-        vec![Arc::new(Field::new("nulls", DataType::Null, true))].into(),
-        vec![Arc::new(NullArray::new(3))],
-        None,
-    ));
-    let nested: ArrayRef = Arc::new(StructArray::new(
-        vec![Arc::new(Field::new(
-            "inner",
-            nulls.data_type().clone(),
-            false,
-        ))]
-        .into(),
-        vec![nulls.clone()],
-        None,
-    ));
-    let fixed: ArrayRef = Arc::new(FixedSizeListArray::new(
-        Arc::new(Field::new("item", DataType::Null, true)),
-        2,
-        Arc::new(NullArray::new(6)),
-        None,
-    ));
-    // Three empty lists still have the real offset Buffer; it must own custody.
-    let lists: ArrayRef = Arc::new(ListArray::new(
-        Arc::new(Field::new("item", DataType::Null, true)),
-        OffsetBuffer::new(ScalarBuffer::from(vec![0i32, 0, 0, 0])),
-        Arc::new(NullArray::new(0)),
-        None,
-    ));
-    let mixed: ArrayRef = Arc::new(StructArray::new(
-        vec![
-            Arc::new(Field::new("nulls", DataType::Null, true)),
-            Arc::new(Field::new("values", DataType::Int32, false)),
-        ]
-        .into(),
-        vec![
-            Arc::new(NullArray::new(3)),
-            Arc::new(Int32Array::from(vec![7, 11, 13])),
-        ],
-        None,
-    ));
-    [nulls, nested, fixed, lists, mixed]
-}
 
 #[test]
 fn source_custody_direct_every_host_and_checkpoint_preserves_seven_causes_without_footer() {
@@ -233,26 +65,23 @@ fn source_custody_direct_every_host_and_checkpoint_preserves_seven_causes_withou
         let host = Arc::new(Host::default());
         let control = Control::default();
         direct_run(&array, host.clone(), &control).unwrap();
-        let requests = host.ledger.lock().unwrap().events.len();
+        let requests = host.request_count();
         let checkpoints = control.trace.lock().unwrap().len();
         host.zero();
         for cause in causes() {
             for stop in 0..requests {
                 let host = Arc::new(Host::default());
-                host.ledger.lock().unwrap().refusal = Some((stop, cause.clone()));
+                host.refuse_at(stop, cause.clone());
                 assert_eq!(
                     direct_run(&array, host.clone(), &Control::default()),
                     Err(cause.clone())
                 );
-                assert_eq!(host.ledger.lock().unwrap().events.len(), stop + 1);
+                assert_eq!(host.request_count(), stop + 1);
                 host.zero();
             }
             for stop in 0..checkpoints {
                 let host = Arc::new(Host::default());
-                let control = Control {
-                    refusal: Some((stop, cause.clone())),
-                    ..Control::default()
-                };
+                let control = Control::refusing_at(stop, cause.clone());
                 assert_eq!(
                     direct_run(&array, host.clone(), &control),
                     Err(cause.clone())
@@ -266,14 +95,11 @@ fn source_custody_direct_every_host_and_checkpoint_preserves_seven_causes_withou
 #[test]
 fn source_custody_direct_latched_control_precedes_static_and_host_failures() {
     for cause in causes() {
-        let control = Control {
-            refusal: Some((0, cause.clone())),
-            ..Control::default()
-        };
+        let control = Control::refusing_at(0, cause.clone());
         let mut work = EvaluationCheckpoints::new(&control);
         assert_eq!(work.flush(), Err(cause.clone()));
         let host = Arc::new(Host::default());
-        host.ledger.lock().unwrap().refusal = Some((0, internal("secondary host")));
+        host.refuse_at(0, internal("secondary host"));
         let drops = Arc::new(AtomicUsize::new(0));
         let result = SourceBackingOwner::try_from_owned_direct(
             Owner(drops.clone()),
@@ -282,7 +108,7 @@ fn source_custody_direct_latched_control_precedes_static_and_host_failures() {
         );
         assert!(matches!(result, Err(e) if e == cause));
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert!(host.ledger.lock().unwrap().events.is_empty());
+        assert_eq!(host.request_count(), 0);
         let array: ArrayRef = Arc::new(NullArray::new(0));
         assert!(
             matches!(PreparedSourceCustody::<Owner>::prepare(&array, &mut work), Err(e) if e == cause)
@@ -311,7 +137,7 @@ fn source_custody_direct_same_host_and_complete_peak_are_required_before_publica
         let mut reservation = charge
             .reserve_operation(if wrong_host { bytes } else { bytes - 1 })
             .unwrap();
-        let before = host.ledger.lock().unwrap().events.len();
+        let before = host.request_count();
         let aliases = Arc::strong_count(&array);
         let error = prepared
             .retain(&source, &mut reservation, &mut work)
@@ -327,7 +153,7 @@ fn source_custody_direct_same_host_and_complete_peak_are_required_before_publica
                 "source custody exceeds its complete operation reservation"
             }
         );
-        assert_eq!(host.ledger.lock().unwrap().events.len(), before);
+        assert_eq!(host.request_count(), before);
         assert_eq!(Arc::strong_count(&array), aliases);
         drop(reservation);
         drop(charge);
@@ -392,7 +218,11 @@ fn source_custody_direct_buffer_and_child_aliases_keep_original_owner_until_cros
         drop(sliced);
         drop(result);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
-        assert!(host.ledger.lock().unwrap().opaque > 0);
+        assert!(host.opaque_bytes() > 0);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Drop the final child buffer on another thread and join it before checking the original host."
+        )]
         std::thread::spawn(move || drop(last)).join().unwrap();
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         host.zero();
@@ -461,10 +291,7 @@ fn source_custody_direct_latched_retain_precedes_a_competing_wrong_host() {
         let mut reservation = charge
             .reserve_operation(prepared.request_facts().global_peak_upper())
             .unwrap();
-        let control = Control {
-            refusal: Some((0, cause.clone())),
-            ..Control::default()
-        };
+        let control = Control::refusing_at(0, cause.clone());
         let mut work = EvaluationCheckpoints::new(&control);
         assert_eq!(work.flush(), Err(cause.clone()));
         assert!(
@@ -506,4 +333,53 @@ fn source_custody_direct_absent_opaque_capability_refuses_before_any_typed_reque
     );
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(*control.trace.lock().unwrap(), vec![0]);
+}
+
+#[test]
+fn source_custody_resources_sparse_union_and_view_tables_have_independent_request_deltas() {
+    let control = Control::default();
+    let mut work = EvaluationCheckpoints::new(&control);
+    let union = |id| -> ArrayRef {
+        Arc::new(
+            UnionArray::try_new(
+                UnionFields::try_new([id], [Field::new("value", DataType::Int32, false)]).unwrap(),
+                ScalarBuffer::from(vec![id]),
+                None,
+                vec![Arc::new(Int32Array::from(vec![42]))],
+            )
+            .unwrap(),
+        )
+    };
+    let low = union(0);
+    let high = union(127);
+    let low = PreparedSourceCustody::<()>::prepare(&low, &mut work)
+        .unwrap()
+        .request_facts();
+    let high = PreparedSourceCustody::<()>::prepare(&high, &mut work)
+        .unwrap()
+        .request_facts();
+    // Arrow's T indexed header and M indexed result each request max_id+1 slots.
+    assert_eq!(
+        high.global().bytes() - low.global().bytes(),
+        2 * 127 * size_of::<Option<ArrayRef>>()
+    );
+    assert_eq!(high.global().requests(), low.global().requests());
+    let base = StringViewArray::from(vec!["x"]);
+    let many: ArrayRef = Arc::new(
+        StringViewArray::try_new(
+            base.views().clone(),
+            vec![Buffer::from_vec(Vec::<u8>::new()); 512],
+            None,
+        )
+        .unwrap(),
+    );
+    let base: ArrayRef = Arc::new(base);
+    let base = PreparedSourceCustody::<()>::prepare(&base, &mut work)
+        .unwrap()
+        .request_facts();
+    let many = PreparedSourceCustody::<()>::prepare(&many, &mut work)
+        .unwrap()
+        .request_facts();
+    assert!(many.global().bytes() > base.global().bytes());
+    assert!(many.global().requests() > base.global().requests());
 }

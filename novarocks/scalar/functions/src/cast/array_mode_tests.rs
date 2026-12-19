@@ -113,7 +113,7 @@ fn evaluate<'a>(
     selection: Selection<'a>,
 ) -> SelectedValues<'a> {
     let host: Arc<dyn crate::AggregateStateAllocator> =
-        Arc::new(crate::source_custody_direct_tests::Host::default());
+        Arc::new(crate::testkit::custody::Host::default());
     recipe
         .evaluate_selected_scoped(
             EvaluatedArgument::Column(input),
@@ -1049,7 +1049,7 @@ fn json_array_conversion_keeps_json_and_sql_null_separate_from_owned_failures() 
             assert!(actual.errors().is_empty());
         }
         let host: Arc<dyn crate::AggregateStateAllocator> =
-            Arc::new(crate::source_custody_direct_tests::Host::default());
+            Arc::new(crate::testkit::custody::Host::default());
         let error = recipe
             .evaluate_selected_scoped(
                 EvaluatedArgument::Column(&unrecognized_version),

@@ -15,17 +15,110 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::support::{bind, check, decimal, error};
+use super::support::{
+    Control, argument, bind, check, decimal, error, resolve_exact_scalar, scalar_result,
+};
 use arrow_array::{
     ArrayRef, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array,
 };
 use arrow_schema::DataType;
 use novarocks_functions::{
-    DataFailureReason, FunctionBindingError,
+    DataFailureReason, FunctionArgumentType, FunctionBindingError, FunctionBindingRequest,
     FunctionIntrinsicRowError::{MayRaise, NoRowError},
-    testkit::scalar::ExpectedRow::{SqlNull, Value},
+    FunctionKind, FunctionResultType, FunctionValueType,
+    testkit::{
+        bundle_metadata,
+        scalar::ExpectedRow::{SqlNull, Value},
+    },
 };
+use novarocks_numeric_functions::NumericFunctions;
 use std::sync::Arc;
+
+#[test]
+fn abs_exact_bindings_freeze_same_input_and_output_widths() {
+    let catalog = bundle_metadata(&[&NumericFunctions]);
+    let control = Control;
+    let negate = novarocks_scalar_types::OperatorFunction::Negation.function_id();
+    for input in [
+        DataType::Int8,
+        DataType::Int16,
+        DataType::Int32,
+        DataType::Int64,
+        DataType::Float32,
+        DataType::Float64,
+        DataType::Decimal128(18, 3),
+    ] {
+        for nullable in [false, true] {
+            let input_type = FunctionValueType::new(input.clone(), nullable);
+            let arguments = [argument(input_type.clone())];
+            let request = FunctionBindingRequest {
+                expected_result_type: None,
+                arguments: &arguments,
+                logical_argument_count: 1,
+            };
+            let binding = resolve_exact_scalar(&catalog, "abs", &arguments);
+            assert_eq!(scalar_result(&binding), &input_type);
+            assert_eq!(
+                binding.selected.argument_types.as_ref(),
+                &[FunctionArgumentType::Value(input_type.clone())]
+            );
+            catalog
+                .validate_bound(&binding, request, &control)
+                .expect("the frozen ABS profile must validate without changing the input type");
+
+            let negation = catalog
+                .resolve_bound_trusted_by_id(&negate, FunctionKind::Scalar, request, &control)
+                .expect("the exact negation overload for this input");
+            assert_eq!(scalar_result(&negation), &input_type);
+        }
+    }
+}
+
+#[test]
+fn abs_exact_binding_rejects_a_stale_promoted_integer_result() {
+    let catalog = bundle_metadata(&[&NumericFunctions]);
+    for (input, retired_result) in [
+        (
+            DataType::Int8,
+            FunctionValueType::new(DataType::Int16, true),
+        ),
+        (
+            DataType::Int16,
+            FunctionValueType::new(DataType::Int32, true),
+        ),
+        (
+            DataType::Int32,
+            FunctionValueType::new(DataType::Int64, true),
+        ),
+        (
+            DataType::Int64,
+            FunctionValueType::try_with_logical_type(
+                DataType::FixedSizeBinary(16),
+                true,
+                novarocks_scalar_types::ValueLogicalType::LargeInt,
+            )
+            .unwrap(),
+        ),
+    ] {
+        let arguments = [argument(FunctionValueType::new(input, true))];
+        let mut binding = resolve_exact_scalar(&catalog, "abs", &arguments);
+        binding.selected.result_type = FunctionResultType::Scalar(retired_result);
+        assert!(
+            catalog
+                .validate_bound(
+                    &binding,
+                    FunctionBindingRequest {
+                        expected_result_type: None,
+                        arguments: &arguments,
+                        logical_argument_count: 1,
+                    },
+                    &Control,
+                )
+                .is_err(),
+            "a stale promoted result must fail exact catalog validation before encoding"
+        );
+    }
+}
 
 #[test]
 fn signed_abs_checks_its_selected_width_and_preserves_later_rows() {
@@ -173,7 +266,7 @@ fn elementary_math_uses_exact_names_and_real_constants() {
 
 #[test]
 fn abs_clears_only_the_ieee_sign_bit_including_nan_payloads() {
-    use super::support::{Control, arguments, prepare};
+    use super::support::{arguments, prepare};
     use novarocks_functions::{EvaluatedArgument, Selection};
     macro_rules! exact {
         ($array:ty,$ty:ty,$bits:expr,$mask:expr) => {{
@@ -218,7 +311,7 @@ fn abs_clears_only_the_ieee_sign_bit_including_nan_payloads() {
 
 #[test]
 fn abs_preserves_decimal_scale_and_validates_only_selected_values() {
-    use super::support::{Control, arguments, prepare};
+    use super::support::{arguments, prepare};
     use arrow_array::Decimal128Array;
     use novarocks_functions::{EvaluatedArgument, KernelFailure, Selection};
     for (p, s, magnitude) in [
@@ -264,10 +357,8 @@ fn abs_preserves_decimal_scale_and_validates_only_selected_values() {
 
 #[test]
 fn abs_and_sqrt_broadcast_only_the_selected_constant_ordinal() {
-    use super::support::{Control, argument, prepare};
-    use novarocks_functions::{
-        ConstantPolicy, ConstantPool, EvaluatedArgument, FunctionValueType, Selection,
-    };
+    use super::support::prepare;
+    use novarocks_functions::{ConstantPolicy, ConstantPool, EvaluatedArgument, Selection};
     use novarocks_scalar_types::CompilePhase;
     for (name, array, expected) in [
         (
@@ -317,9 +408,9 @@ fn abs_and_sqrt_broadcast_only_the_selected_constant_ordinal() {
 
 #[test]
 fn primitive_output_extent_and_long_batch_control_are_checked_before_publication() {
-    use super::support::{Control, argument, prepare};
+    use super::support::prepare;
     use novarocks_functions::{
-        EvaluatedArgument, FunctionValueType, MAX_UNOBSERVED_KERNEL_WORK, Selection,
+        EvaluatedArgument, MAX_UNOBSERVED_KERNEL_WORK, Selection,
         authoring::row::{FailureClass, FailureProjection},
         testkit::ControlEvent,
     };

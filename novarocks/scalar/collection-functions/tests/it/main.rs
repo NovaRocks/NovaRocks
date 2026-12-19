@@ -28,8 +28,9 @@ mod structure;
 
 use novarocks_collection_functions::CollectionFunctions;
 use novarocks_functions::{
-    EngineFunctionCatalogBuilder, FunctionArgument, FunctionBundleContributor, FunctionId,
-    FunctionValueType, PreparedPureKernel, PreparedScalarKernel, PureEngineFunctionCatalog,
+    EngineFunctionCatalog, EngineFunctionCatalogBuilder, FunctionArgument, FunctionBindingRequest,
+    FunctionBundleContributor, FunctionId, FunctionKind, FunctionResultType, FunctionValueType,
+    PreparedPureKernel, PreparedScalarKernel, PureEngineFunctionCatalog, ResolvedFunctionBinding,
     testkit::{CallBinding, CallCase, CompileRecorder, PreparedCallPair},
 };
 use novarocks_scalar_types::OperatorFunction;
@@ -53,6 +54,39 @@ fn catalogue() -> &'static PureEngineFunctionCatalog {
             .unwrap()
     });
     &CATALOG
+}
+
+fn resolve_exact_scalar(
+    catalog: &EngineFunctionCatalog,
+    name: &str,
+    arguments: &[FunctionArgument],
+) -> ResolvedFunctionBinding {
+    catalog
+        .resolve_bound_user(
+            name,
+            FunctionKind::Scalar,
+            FunctionBindingRequest {
+                expected_result_type: None,
+                arguments,
+                logical_argument_count: arguments.len(),
+            },
+            novarocks_functions::binding_test_control(),
+        )
+        .unwrap_or_else(|error| panic!("{name} must bind exactly: {error}"))
+}
+
+fn scalar_result(binding: &ResolvedFunctionBinding) -> &FunctionValueType {
+    let FunctionResultType::Scalar(result) = &binding.selected.result_type else {
+        panic!("scalar binding must have a scalar result")
+    };
+    result
+}
+
+fn nullable_argument(data_type: arrow_schema::DataType) -> FunctionArgument {
+    FunctionArgument::Value {
+        value_type: FunctionValueType::new(data_type, true),
+        constant: None,
+    }
 }
 
 fn prepare(name: &str, types: &[FunctionValueType]) -> PreparedCallPair {
