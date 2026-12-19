@@ -19,6 +19,8 @@ under the License.
 
 # 从一个公开函数追到执行结果
 
+[扩展接口和测试入口](extensions.md) · [从部署默认值追到计划](settings.md) · [三种 reverse 实现](functions.md#逐个对照-rust-接口)
+
 [开发者手册](../README.md) · [首次验证](../getting-started/README.md) · [测试](../testing/README.md)
 
 `current_groups()` 是一个零参数会话函数。它返回当前语句调用者的组名数组。用它可以同时检查公开签名、参数校验和调用者身份。普通列运算的执行路径见[表达式与类型](#其他模块)。

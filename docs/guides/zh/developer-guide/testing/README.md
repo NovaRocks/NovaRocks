@@ -19,6 +19,8 @@ under the License.
 
 # 按改动选择测试
 
+[一次从 Rust 到 SQL 和文档的验证](reference.md)
+
 [开发者手册](../README.md) · [Rust 测试组织](rust-test-organization.md) · [测试治理](test-governance.md)
 
 先写清要证明的行为，再选择能观察它的层。用 `current_groups()` 举例，注册表可以证明有一条零参数签名，SQL 能验证用户看到的值，组文件刷新和跨请求身份则需要实际服务。
