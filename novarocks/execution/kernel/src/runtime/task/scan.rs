@@ -193,6 +193,9 @@ fn bind_scan(
     Ok(())
 }
 
+#[cfg(any(test, novarocks_dev_controls))]
+pub(crate) mod scripted;
+
 #[cfg(test)]
 #[path = "compiled_scan_fixture.rs"]
 pub(crate) mod compiled_fixture;

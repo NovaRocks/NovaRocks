@@ -20,59 +20,22 @@
 //! asynchronous exit remains independently pending, including after its last
 //! demanded output drains. These fixtures use no external services or controls.
 
+use super::demand_test_support::{Collector, Pages, SourceOwner, integer, limit_driver};
 use super::*;
 use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
 use crate::exec::operators::LimitOperatorFactory;
-use crate::exec::pipeline::input::PreparedInput;
-use crate::exec::pipeline::operator::{
-    ConstructionFailure, ExitFailure, ExitObservation, InputEncodingPolicy, OperatorLifecycle,
-};
+use crate::exec::pipeline::operator::{ConstructionFailure, OperatorLifecycle};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
-use crate::exec::pipeline::shape::{
-    ControlStep, SinkKernel, SinkStep, Source, SourceKernel, Transform,
-};
+use crate::exec::pipeline::shape::{ControlStep, Source, Transform};
 use crate::exec::pipeline::step::{StepResult, WaitReason};
-#[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
-use arrow::array::{Array, ArrayRef, DictionaryArray, Int32Array};
+use arrow::array::{Array, ArrayRef, DictionaryArray};
 use arrow::datatypes::{DataType, Field, Int32Type, Schema};
 use arrow::record_batch::RecordBatch;
 use novarocks_local_program::SlotId;
-use novarocks_scalar_types::{
-    TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
-};
-use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-fn integer(value: i32) -> (Chunk, Weak<dyn Array>) {
-    let array = Arc::new(Int32Array::from(vec![value]));
-    let storage = ValueTypeStorageLifetime::pure();
-    let binding = TypedValueBinding::try_new(
-        ValueTypeRef::try_new(ValueKind::Scalar(DataType::Int32), false, storage.clone()).unwrap(),
-        ValueLayout::try_new(&DataType::Int32, storage.clone()).unwrap(),
-    )
-    .unwrap();
-    let slot = ChunkSlotSchema::try_new_typed(
-        SlotId::new(1),
-        Arc::new(Field::new("value", DataType::Int32, false)),
-        binding,
-        None,
-        storage.clone(),
-    )
-    .unwrap();
-    let schema = Arc::new(ChunkSchema::try_new_typed(vec![slot], storage).unwrap());
-    let chunk = Chunk::try_new_typed_with_columns_observed::<ConstructionFailure, _>(
-        schema,
-        vec![array as ArrayRef],
-        1,
-        |_| Ok(()),
-    )
-    .unwrap();
-    let weak = Arc::downgrade(&chunk.columns()[0]);
-    (chunk, weak)
-}
 
 fn encoded() -> (Chunk, Weak<dyn Array>) {
     let array = Arc::new(
@@ -101,132 +64,6 @@ fn encoded() -> (Chunk, Weak<dyn Array>) {
     let chunk = Chunk::try_new_with_chunk_schema(batch, schema).unwrap();
     let weak = Arc::downgrade(&chunk.columns()[0]);
     (chunk, weak)
-}
-
-#[derive(Default)]
-struct SourceOwner {
-    polls: AtomicUsize,
-    exits_started: AtomicUsize,
-    cancels: AtomicUsize,
-    exited: AtomicBool,
-    event: Arc<Observable>,
-}
-struct Pages {
-    chunks: VecDeque<Chunk>,
-    owner: Arc<SourceOwner>,
-    exit_failure: Option<ExecutionFailure>,
-    wait_when_empty: bool,
-    before_pull: Option<Box<dyn FnOnce() -> ExecutionResult<()> + Send>>,
-}
-impl Pages {
-    fn new(owner: Arc<SourceOwner>, chunks: impl IntoIterator<Item = Chunk>) -> Self {
-        Self {
-            chunks: chunks.into_iter().collect(),
-            owner,
-            exit_failure: None,
-            wait_when_empty: false,
-            before_pull: None,
-        }
-    }
-}
-impl OperatorLifecycle for Pages {
-    fn name(&self) -> &str {
-        "DEMAND_SOURCE"
-    }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.owner.exits_started.fetch_add(1, Ordering::AcqRel);
-        self.chunks.clear();
-        Ok(())
-    }
-    fn cancel(&mut self) {
-        self.owner.cancels.fetch_add(1, Ordering::AcqRel);
-        self.chunks.clear();
-    }
-    fn observe_exit(&mut self) -> ExitObservation {
-        if !self.owner.exited.load(Ordering::Acquire) {
-            ExitObservation::pending(FinishWatch::Notify(self.owner.event.clone()))
-        } else if let Some(failure) = self.exit_failure.take() {
-            ExitObservation::exited().with_failure(ExitFailure::Required(failure))
-        } else {
-            ExitObservation::exited()
-        }
-    }
-}
-impl SourceKernel for Pages {
-    fn control_observable(&self) -> Option<Arc<Observable>> {
-        Some(self.owner.event.clone())
-    }
-    fn poll_output(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        let admitted_pull = self.before_pull.take().map(|action| action());
-        self.owner.polls.fetch_add(1, Ordering::AcqRel);
-        if let Some(result) = admitted_pull {
-            result?;
-        }
-        let output = self.chunks.pop_front();
-        let next = if output.is_some() {
-            NextStep::Runnable
-        } else if self.wait_when_empty {
-            NextStep::Wait(WaitFact {
-                reason: WaitReason::Input,
-                observable: self.owner.event.clone(),
-                observed_generation: self.owner.event.generation(),
-                deadline: None,
-            })
-        } else {
-            NextStep::Finished
-        };
-        Ok(StepResult::new(output, next, 0))
-    }
-}
-
-struct Collector {
-    open: Arc<AtomicBool>,
-    event: Arc<Observable>,
-    values: Arc<Mutex<Vec<i32>>>,
-    finishes: Arc<AtomicUsize>,
-}
-impl OperatorLifecycle for Collector {
-    fn name(&self) -> &str {
-        "DEMAND_COLLECTOR"
-    }
-}
-impl InputEncodingPolicy for Collector {}
-impl SinkKernel for Collector {
-    fn admission(
-        &self,
-        _: &mut DriverStep<'_>,
-        _: &RawInput,
-    ) -> ExecutionResult<Option<AdmissionNext>> {
-        let observed_generation = self.event.generation();
-        Ok((!self.open.load(Ordering::Acquire)).then(|| {
-            AdmissionNext::Wait(WaitFact {
-                reason: WaitReason::Output,
-                observable: self.event.clone(),
-                observed_generation,
-                deadline: None,
-            })
-        }))
-    }
-    fn consume(
-        &mut self,
-        _: &mut DriverStep<'_>,
-        input: PreparedInput,
-    ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
-        let column = chunk.columns()[0]
-            .as_any()
-            .downcast_ref::<Int32Array>()
-            .unwrap();
-        self.values
-            .lock()
-            .unwrap()
-            .extend(column.values().iter().copied());
-        Ok(SinkStep::new(NextStep::NeedInput, chunk.len() as u64))
-    }
-    fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
-        self.finishes.fetch_add(1, Ordering::AcqRel);
-        Ok(SinkStep::new(NextStep::Finished, 0))
-    }
 }
 
 #[test]
@@ -331,36 +168,6 @@ fn limit_retires_undemanded_input_but_drains_its_last_output_before_eos_and_actu
             "exit starts once across all driver revisits"
         );
     }
-}
-
-fn limit_driver(
-    factory: &LimitOperatorFactory,
-    driver_id: i32,
-    pages: Pages,
-    values: Arc<Mutex<Vec<i32>>>,
-    state: Arc<RuntimeState>,
-) -> Driver {
-    let mut limit = factory.create(2, driver_id);
-    let construction = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-        crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        LayoutProbe::new("shared limit fixture"), state.error_state(),
-    ).unwrap();
-    limit.set_construction_factory(construction);
-    limit.prepare().unwrap();
-    let collector = Transform::hydrating(Collector {
-        open: Arc::new(AtomicBool::new(true)),
-        event: Arc::new(Observable::new()),
-        values,
-        finishes: Arc::new(AtomicUsize::new(0)),
-    });
-    Driver::new(
-        driver_id,
-        vec![Box::new(Source::new(pages)), limit, Box::new(collector)],
-        None,
-        vec![],
-        state,
-        None,
-    )
 }
 
 #[test]

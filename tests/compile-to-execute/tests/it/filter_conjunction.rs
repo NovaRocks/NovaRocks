@@ -357,3 +357,6 @@ fn filter_conjunction_actual_nested_not_is_null_keeps_value_demand() {
 mod ndv;
 
 mod frame;
+
+#[cfg(debug_assertions)]
+mod shared_limit;

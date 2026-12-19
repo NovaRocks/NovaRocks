@@ -18,8 +18,12 @@ mod aggregate_filter;
 mod aggregate_state;
 mod between;
 mod fixtures;
+#[cfg(debug_assertions)]
+mod gather_receiver;
 mod integral_decimal_cast;
 mod numeric_negation;
+#[cfg(debug_assertions)]
+mod runtime_filter;
 mod signed_cast_nullability;
 #[cfg(debug_assertions)]
 mod write_layout;

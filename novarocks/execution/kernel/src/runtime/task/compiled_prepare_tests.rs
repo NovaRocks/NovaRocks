@@ -125,6 +125,146 @@ fn instance(
     )
 }
 
+/// Compile a single Int32 stream into a result fragment. The Task owns
+/// receiver registration and cleanup once the program has been compiled.
+pub(in crate::runtime::task) fn gather_receiver_program() -> Arc<LocalProgram> {
+    use crate::exec::operators::aggregate_fixture::{
+        compile, dop, edge, packages, receive, values,
+    };
+    use crate::exec::operators::family_fixture::{
+        constant_policy,
+        constant_sources::{FragmentBuilder, PlanBuilder, Sources, control},
+        seal_no_call_units,
+    };
+    use arrow::datatypes::DataType;
+    use novarocks_functions::ConstantValue;
+    use novarocks_physical_plan::{
+        Distribution, EdgeId, FragmentId, FragmentSink, PlanVersionId, ResultField, ResultPort,
+        StagePlacementPolicy, ValueType,
+    };
+    use novarocks_scalar_types::CompilePhase;
+
+    let sources = Sources::new();
+    let producer_id = FragmentId::new(1);
+    let receiver_id = FragmentId::new(2);
+    let stream = EdgeId::new(1);
+    let ty = ValueType::new(DataType::Int32, false);
+    let one = ConstantValue::from_i32(
+        Arc::new(ty.try_to_field("value").unwrap()),
+        ty.clone(),
+        1,
+        constant_policy(),
+        CompilePhase::Validate,
+        &control(),
+    )
+    .unwrap();
+
+    let mut producer = FragmentBuilder::new(producer_id, &sources);
+    let source = producer.reserve_node_id().unwrap();
+    let sent = values(
+        &mut producer,
+        source,
+        std::slice::from_ref(&ty),
+        &[vec![one]],
+    );
+    seal_no_call_units(&mut producer);
+    let producer = producer
+        .finish_definition(
+            source,
+            FragmentSink::Stream { edge: stream },
+            dop(1),
+            StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+
+    let mut receiver = FragmentBuilder::new(receiver_id, &sources);
+    let input = receiver.reserve_node_id().unwrap();
+    let imported = receive(
+        &mut receiver,
+        input,
+        stream,
+        &[(sent[0], ty.clone())],
+        |_| Distribution::Singleton,
+    );
+    let receiver = receiver
+        .finish_definition(
+            input,
+            FragmentSink::Result,
+            dop(1),
+            StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    let result = ResultPort {
+        fragment: receiver_id,
+        output: receiver.nodes()[&input].output.clone(),
+        fields: Box::from([ResultField {
+            domain: crate::test_result_domain::result_value_domain(&ty),
+            name: "1".into(),
+            alias: None,
+            value: imported[0],
+            ty,
+        }]),
+    };
+    let mut plan = PlanBuilder::new(PlanVersionId::try_new([73; 16]).unwrap(), &sources);
+    plan.add_fragment(producer).unwrap();
+    plan.add_fragment(receiver).unwrap();
+    plan.add_edge(edge(
+        stream,
+        (producer_id, &sent),
+        (receiver_id, input, &imported),
+        Distribution::Singleton,
+        Distribution::Singleton,
+    ))
+    .unwrap();
+    plan.set_result_port(result).unwrap();
+    let plan = plan.finish_observed(&control()).unwrap();
+    let package = packages(&plan).remove(&receiver_id).unwrap();
+    compile(package, &crate::test_catalogue::random(), 1, true)
+}
+
+#[test]
+fn gather_receiver_matches_distributed_select() {
+    let original = sql_gather_receiver_program();
+    let candidate = gather_receiver_program();
+    for program in [&original, &candidate] {
+        assert!(matches!(
+            program.graph().sink(),
+            Some(StaticSinkProgram::Result)
+        ));
+        assert_eq!(program.graph().profile().pipeline_dop(), NonZeroUsize::MIN);
+        assert_eq!(
+            program.graph().profile().root_sink_dop(),
+            Some(NonZeroUsize::MIN)
+        );
+        assert_eq!(program.exchange_inputs().len(), 1);
+        assert_eq!(program.graph().requirements().entries().len(), 2);
+    }
+    let (&old_node, old_input) = original.exchange_inputs().first_key_value().unwrap();
+    let (&new_node, new_input) = candidate.exchange_inputs().first_key_value().unwrap();
+    assert_eq!(old_input.routing, new_input.routing);
+    assert_eq!(old_input.delivery, new_input.delivery);
+    assert_eq!(old_input.order, new_input.order);
+    assert_eq!(old_input.role, new_input.role);
+    for (before, after) in [
+        (&old_input.wire_layout, &new_input.wire_layout),
+        (
+            original.graph().nodes()[old_node.index()].output_layout(),
+            candidate.graph().nodes()[new_node.index()].output_layout(),
+        ),
+    ] {
+        assert_eq!(before.slots().len(), 1);
+        assert_eq!(after.slots().len(), 1);
+        assert_eq!(
+            before.value_binding_at(0).unwrap(),
+            after.value_binding_at(0).unwrap()
+        );
+        assert_eq!(
+            before.schema().field(0).is_nullable(),
+            after.schema().field(0).is_nullable()
+        );
+    }
+}
+
 pub(in crate::runtime::task) fn sql_gather_receiver_program() -> Arc<LocalProgram> {
     use novarocks_connector_api::PureConnectorProgramCatalog;
     use novarocks_local_compiler::{
