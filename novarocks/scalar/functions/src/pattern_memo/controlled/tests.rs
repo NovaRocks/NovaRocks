@@ -20,7 +20,7 @@ use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::opaque_memory::OpaqueAllocationHost;
 use crate::pattern_memo::{ControlledPatternMemo, DeterministicPatternFailure as Failure};
-use crate::source_custody_direct_tests::Host;
+use crate::testkit::custody::Host;
 use crate::{
     AggregateStateAllocator, KernelEvaluationControl, KernelFailure, MAX_UNOBSERVED_KERNEL_WORK,
 };

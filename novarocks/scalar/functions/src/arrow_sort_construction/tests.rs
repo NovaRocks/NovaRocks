@@ -376,10 +376,9 @@ fn check_single_view_sort(view: ArrayRef, offsets: ArrayRef) {
                     "the View path reserves the full output Vec"
                 );
             }
-            let (actual, (requested, _, _, _)) =
-                crate::source_custody_resources_tests::measured(|| {
-                    Arc::new(lexsort_to_indices(&sort, limit).unwrap())
-                });
+            let (actual, (requested, _, _, _)) = crate::fixtures::requests::measured(|| {
+                Arc::new(lexsort_to_indices(&sort, limit).unwrap())
+            });
             assert!(requested >= std::mem::size_of_val(actual.as_ref()));
             assert!(retained >= actual.len() * size_of::<u32>());
             assert_eq!(*actual, lexsort_to_indices(&offset_sort, limit).unwrap());
@@ -409,11 +408,10 @@ fn lexical_view_comparator_keeps_original_headers_and_stable_order() {
     let (facts, temporary, _) = observe(&columns, None);
     assert_eq!(facts.comparator_nodes, 2);
     assert_eq!(facts.comparator_vectors, 1);
-    let (comparator, (requested, _, _, _)) =
-        crate::source_custody_resources_tests::measured(|| {
-            arrow_ord::ord::make_comparator(keys.as_ref(), keys.as_ref(), SortOptions::default())
-                .unwrap()
-        });
+    let (comparator, (requested, _, _, _)) = crate::fixtures::requests::measured(|| {
+        arrow_ord::ord::make_comparator(keys.as_ref(), keys.as_ref(), SortOptions::default())
+            .unwrap()
+    });
     assert!(requested > 0);
     assert!(facts.comparator_upper_bytes >= 2 * size_of::<DynComparator>());
     assert!(temporary >= facts.comparator_upper_bytes);
@@ -520,14 +518,13 @@ mod take_comparator_allocator_oracle {
                 Ok::<_, CopyError>(())
             })
             .unwrap();
-            let (comparator, (requested, _, _, _)) =
-                crate::source_custody_resources_tests::measured(|| {
-                    arrow_ord::ord::make_comparator(
-                        source.as_ref(),
-                        source.as_ref(),
-                        arrow_schema::SortOptions::default(),
-                    )
-                });
+            let (comparator, (requested, _, _, _)) = crate::fixtures::requests::measured(|| {
+                arrow_ord::ord::make_comparator(
+                    source.as_ref(),
+                    source.as_ref(),
+                    arrow_schema::SortOptions::default(),
+                )
+            });
             let comparator = comparator.unwrap();
             // Compare the inline closure payload with the estimate. Library
             // allocator overhead is observed independently.

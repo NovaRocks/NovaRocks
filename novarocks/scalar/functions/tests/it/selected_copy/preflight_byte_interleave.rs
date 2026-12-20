@@ -15,86 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-use arrow_array::{BinaryArray, LargeBinaryArray, LargeStringArray, StringArray};
-use arrow_buffer::{Buffer, NullBuffer, OffsetBuffer, ScalarBuffer};
+use super::fixtures::{byte_types as types, byte_value as value};
+use arrow_array::{Array, ArrayRef};
+use arrow_schema::DataType;
+use novarocks_functions::KernelFailure;
+use novarocks_functions::selected_copy::{
+    CopyError, byte_interleave_payload_extent, guarded_interleave_extent,
+    preflight_guarded_interleave,
+};
+use novarocks_functions::testkit::selected_copy::bytes as bytes_array;
 use std::sync::Arc;
 
-fn types() -> [DataType; 4] {
-    [
-        DataType::Utf8,
-        DataType::Binary,
-        DataType::LargeUtf8,
-        DataType::LargeBinary,
-    ]
-}
-fn bytes_array(ty: &DataType, values: &[&[u8]], valid: &[bool]) -> ArrayRef {
-    assert_eq!(values.len(), valid.len());
-    let mut bytes = vec![];
-    let mut offsets = vec![0usize];
-    for value in values {
-        bytes.extend_from_slice(value);
-        offsets.push(bytes.len());
-    }
-    let nulls = Some(NullBuffer::from(valid.to_vec()));
-    let data = Buffer::from(bytes);
-    match ty {
-        DataType::Utf8 | DataType::Binary => {
-            let offsets = OffsetBuffer::new(ScalarBuffer::from(
-                offsets
-                    .into_iter()
-                    .map(|offset| i32::try_from(offset).unwrap())
-                    .collect::<Vec<_>>(),
-            ));
-            if *ty == DataType::Utf8 {
-                Arc::new(StringArray::new(offsets, data, nulls))
-            } else {
-                Arc::new(BinaryArray::new(offsets, data, nulls))
-            }
-        }
-        DataType::LargeUtf8 | DataType::LargeBinary => {
-            let offsets = OffsetBuffer::new(ScalarBuffer::from(
-                offsets
-                    .into_iter()
-                    .map(|offset| i64::try_from(offset).unwrap())
-                    .collect::<Vec<_>>(),
-            ));
-            if *ty == DataType::LargeUtf8 {
-                Arc::new(LargeStringArray::new(offsets, data, nulls))
-            } else {
-                Arc::new(LargeBinaryArray::new(offsets, data, nulls))
-            }
-        }
-        _ => panic!("the fixture is an offset byte carrier"),
-    }
-}
-fn value(array: &dyn Array, row: usize) -> &[u8] {
-    match array.data_type() {
-        DataType::Utf8 => array
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap()
-            .value(row)
-            .as_bytes(),
-        DataType::Binary => array
-            .as_any()
-            .downcast_ref::<BinaryArray>()
-            .unwrap()
-            .value(row),
-        DataType::LargeUtf8 => array
-            .as_any()
-            .downcast_ref::<LargeStringArray>()
-            .unwrap()
-            .value(row)
-            .as_bytes(),
-        DataType::LargeBinary => array
-            .as_any()
-            .downcast_ref::<LargeBinaryArray>()
-            .unwrap()
-            .value(row),
-        _ => panic!("the fixture is an offset byte carrier"),
-    }
-}
 fn arrays(ty: &DataType) -> Vec<ArrayRef> {
     vec![
         bytes_array(
@@ -107,6 +38,7 @@ fn arrays(ty: &DataType) -> Vec<ArrayRef> {
         bytes_array(ty, &[b"one", b"two"], &[true; 2]),
     ]
 }
+
 fn copy(sources: &[ArrayRef], choices: &[(usize, usize)]) -> ArrayRef {
     let refs: Vec<&dyn Array> = sources.iter().map(|array| array.as_ref()).collect();
     arrow_select::interleave::interleave(&refs, choices).unwrap()

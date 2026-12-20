@@ -26,6 +26,8 @@ mod kernel_control;
 mod registration;
 mod row_adapter;
 mod scalar_rows;
+mod selected_copy;
+mod source_custody;
 mod time_text_cast;
 
 #[cfg(novarocks_dev_controls)]

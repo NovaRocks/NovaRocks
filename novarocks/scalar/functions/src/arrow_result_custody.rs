@@ -1380,7 +1380,7 @@ mod buffer_adoption_structure_tests {
 #[cfg(test)]
 mod primitive_validity_custody_tests {
     use super::*;
-    use crate::source_custody_direct_tests::{Control, Host, Owner, causes};
+    use crate::testkit::custody::{Control, Host, Owner, causes};
     use arrow_array::{Int8Array, Int16Array, Int32Array, Int64Array, TimestampNanosecondArray};
     use arrow_buffer::ScalarBuffer;
     use std::sync::atomic::{AtomicUsize, Ordering};

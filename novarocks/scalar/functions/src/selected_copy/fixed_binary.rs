@@ -196,5 +196,4 @@ pub(super) fn copy_selected<H>(
 }
 
 #[cfg(test)]
-#[path = "fixed_binary_tests.rs"]
 mod tests;

@@ -15,15 +15,21 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-use crate::control_values::{AssemblyPlan, assemble_values};
-use arrow_array::{BooleanArray, Int64Array, ListArray, NullArray, StringArray};
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, Int64Array, ListArray, MapArray, NullArray, StringArray,
+    StructArray,
+};
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
-use arrow_schema::Field;
+use arrow_schema::{DataType, Field};
+use novarocks_functions::control_values::{AssemblyPlan, assemble_values, supports_indexed_result};
+use novarocks_functions::selected_copy::{
+    CopyError, guarded_result_extent, preflight_guarded_interleave, supports_guarded_result,
+};
+use novarocks_functions::{KernelDiagnostic, KernelEvaluationControl, KernelFailure};
 use std::sync::Arc;
 
 struct Control;
-impl crate::KernelEvaluationControl for Control {
+impl KernelEvaluationControl for Control {
     fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
         Ok(())
     }
@@ -130,13 +136,14 @@ fn list_struct_sources() -> Vec<ArrayRef> {
         )),
     ]
 }
+
 #[test]
 fn nested_interleave_list_struct_keeps_sliced_offsets_null_parent_spans_and_raw_struct_children() {
     let sources = list_struct_sources();
     let ty = sources[0].data_type();
     let choices = [(0, 1), (1, 0), (0, 0), (0, 1)];
     assert!(supports_guarded_result(ty));
-    super::super::preflight_guarded_interleave(ty, &sources, &choices, |_| Ok(())).unwrap();
+    preflight_guarded_interleave(ty, &sources, &choices, |_| Ok(())).unwrap();
     let borrowed: Vec<&dyn Array> = sources.iter().map(AsRef::as_ref).collect();
     let output = arrow_select::interleave::interleave(&borrowed, &choices).unwrap();
     assert_eq!(output.data_type(), ty);
@@ -175,6 +182,7 @@ fn nested_interleave_list_struct_keeps_sliced_offsets_null_parent_spans_and_raw_
         &[40, 99, 20, 30, 40]
     );
 }
+
 fn struct_list_sources() -> Vec<ArrayRef> {
     let field = Arc::new(Field::new("item", DataType::Utf8, true));
     let first_list: ArrayRef = Arc::new(ListArray::new(
@@ -211,6 +219,7 @@ fn struct_list_sources() -> Vec<ArrayRef> {
         )),
     ]
 }
+
 #[test]
 fn indexed_struct_list_assembly_keeps_typed_null_sentinel_and_raw_null_parent_fields() {
     let sources = struct_list_sources();
@@ -260,6 +269,7 @@ fn indexed_struct_list_assembly_keeps_typed_null_sentinel_and_raw_null_parent_fi
         vec![Some(true), None, Some(true), Some(false)]
     );
 }
+
 fn map_list_sources() -> Vec<ArrayRef> {
     let item = Arc::new(Field::new("item", DataType::Int64, true));
     let fields: arrow_schema::Fields = vec![
@@ -320,14 +330,18 @@ fn nested_indexed_map_interleaves_exact_entries_from_selected_physical_ranges() 
     )
     .unwrap();
     assert_eq!(output.data_type(), ty);
-    let output = downcast::<MapArray>(output.as_ref()).unwrap();
+    let output = output.as_any().downcast_ref::<MapArray>().unwrap();
     assert_eq!(output.value_offsets(), &[0, 1, 1, 2, 4, 5]);
     assert_eq!(
         output.nulls(),
         Some(&NullBuffer::from(vec![true, false, true, false, true]))
     );
     assert_eq!(output.entries().null_count(), 0);
-    let keys = downcast::<StringArray>(output.keys().as_ref()).unwrap();
+    let keys = output
+        .keys()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
     assert_eq!(
         keys.iter().collect::<Vec<_>>(),
         vec![
@@ -338,11 +352,18 @@ fn nested_indexed_map_interleaves_exact_entries_from_selected_physical_ranges() 
             Some("tail")
         ]
     );
-    let values = downcast::<ListArray>(output.values().as_ref()).unwrap();
+    let values = output
+        .values()
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
     assert_eq!(values.value_offsets(), &[0, 0, 1, 2, 4, 4]);
     assert!(values.is_null(2));
     assert_eq!(
-        downcast::<Int64Array>(values.values().as_ref())
+        values
+            .values()
+            .as_any()
+            .downcast_ref::<Int64Array>()
             .unwrap()
             .values()
             .as_ref(),
@@ -359,7 +380,7 @@ fn nested_indexed_map_interleaves_exact_entries_from_selected_physical_ranges() 
     )
     .unwrap();
     assert_eq!(empty.data_type(), ty);
-    let empty = downcast::<MapArray>(empty.as_ref()).unwrap();
+    let empty = empty.as_any().downcast_ref::<MapArray>().unwrap();
     assert_eq!(empty.value_offsets(), &[0]);
     assert!(empty.entries().is_empty());
 }
@@ -387,7 +408,7 @@ fn nested_map_preflight_rejects_i32_child_offset_overflow() {
         false,
     ));
     assert!(matches!(
-        super::super::preflight_guarded_interleave(
+        preflight_guarded_interleave(
             source.data_type(),
             std::slice::from_ref(&source),
             &[(0, 0), (0, 0)],
@@ -428,17 +449,13 @@ fn nested_indexed_empty_output_keeps_complete_type_and_real_empty_child_offsets(
         &[0]
     );
 }
+
 #[test]
 fn nested_interleave_rejects_exact_type_source_choice_and_static_extent_failures() {
     let sources = list_struct_sources();
     for choices in [&[(2, 0)][..], &[(0, 2)][..], &[(0, usize::MAX)][..]] {
         assert!(matches!(
-            super::super::preflight_guarded_interleave(
-                sources[0].data_type(),
-                &sources,
-                choices,
-                |_| Ok(())
-            ),
+            preflight_guarded_interleave(sources[0].data_type(), &sources, choices, |_| Ok(())),
             Err(CopyError::Invalid(_))
         ));
     }
@@ -452,7 +469,7 @@ fn nested_interleave_rejects_exact_type_source_choice_and_static_extent_failures
         true,
     )));
     assert!(matches!(
-        super::super::preflight_guarded_interleave(&renamed, &sources, &[(0, 0)], |_| Ok(())),
+        preflight_guarded_interleave(&renamed, &sources, &[(0, 0)], |_| Ok(())),
         Err(CopyError::Invalid(_))
     ));
     assert!(matches!(
@@ -466,6 +483,7 @@ fn nested_interleave_rejects_exact_type_source_choice_and_static_extent_failures
         Err(CopyError::Extent(_))
     ));
 }
+
 #[test]
 fn nested_guarded_carriers_do_not_admit_other_encoding_or_child_protocols() {
     let map = |entries_nullable, key_nullable, value_type| {
@@ -502,7 +520,7 @@ fn nested_guarded_carriers_do_not_admit_other_encoding_or_child_protocols() {
         map(true, false, DataType::Int64),
         map(false, true, DataType::Int64),
     ] {
-        assert!(!crate::control_values::supports_indexed_result(&ty));
+        assert!(!supports_indexed_result(&ty));
         assert!(matches!(
             guarded_result_extent(&ty, 1),
             Err(CopyError::Unsupported(_))
@@ -520,6 +538,7 @@ fn nested_guarded_carriers_do_not_admit_other_encoding_or_child_protocols() {
         );
     }
 }
+
 #[test]
 fn every_nested_interleave_callback_refusal_preserves_primary_cause_without_tail() {
     assert_callback_refusals(&list_struct_sources());
@@ -529,7 +548,7 @@ fn every_nested_interleave_callback_refusal_preserves_primary_cause_without_tail
 fn assert_callback_refusals(sources: &[ArrayRef]) {
     let choices = [(0, 1), (1, 0), (0, 0), (0, 1)];
     let mut calls = 0;
-    super::super::preflight_guarded_interleave(sources[0].data_type(), sources, &choices, |_| {
+    preflight_guarded_interleave(sources[0].data_type(), sources, &choices, |_| {
         calls += 1;
         Ok(())
     })
@@ -542,28 +561,24 @@ fn assert_callback_refusals(sources: &[ArrayRef]) {
         KernelFailure::Cancelled,
         KernelFailure::DeadlineExceeded,
         KernelFailure::ResourceExhausted,
-        KernelFailure::InvalidProgram(crate::KernelDiagnostic::new("original invalid")),
-        KernelFailure::Internal(crate::KernelDiagnostic::new("original internal")),
-        KernelFailure::Operational(crate::KernelDiagnostic::new("original operation")),
+        KernelFailure::InvalidProgram(KernelDiagnostic::new("original invalid")),
+        KernelFailure::Internal(KernelDiagnostic::new("original internal")),
+        KernelFailure::Operational(KernelDiagnostic::new("original operation")),
         KernelFailure::InstanceFailed,
     ] {
         for fail_at in 1..=calls {
             let mut seen = 0;
-            let result = super::super::preflight_guarded_interleave(
-                sources[0].data_type(),
-                sources,
-                &choices,
-                |_| {
+            let result =
+                preflight_guarded_interleave(sources[0].data_type(), sources, &choices, |_| {
                     seen += 1;
                     if seen == fail_at {
                         Err(cause.clone())
                     } else {
                         Ok(())
                     }
-                },
-            );
+                });
             assert!(
-                matches!(result,Err(CopyError::Control(ref actual)) if *actual==cause),
+                matches!(result, Err(CopyError::Control(ref actual)) if *actual == cause),
                 "cause={cause:?}, callback={fail_at}, result={result:?}"
             );
             assert_eq!(
@@ -625,7 +640,7 @@ fn guarded_fixed_binary_roots_keep_selected_bytes_nulls_metadata_and_extent() {
     let ty = DataType::FixedSizeBinary(16);
     let choices = [Some((1, 0)), Some((0, 0)), None, Some((0, 1)), Some((1, 0))];
     assert!(supports_guarded_result(&ty));
-    assert!(crate::control_values::supports_indexed_result(&ty));
+    assert!(supports_indexed_result(&ty));
     let output = assemble_values(
         AssemblyPlan::Indexed {
             result_type: &ty,
@@ -768,7 +783,7 @@ fn guarded_fixed_binary_roots_keep_selected_bytes_nulls_metadata_and_extent() {
         }
     }
     assert!(matches!(
-        super::super::preflight_guarded_interleave(
+        preflight_guarded_interleave(
             &DataType::FixedSizeBinary(8),
             &[output.column(0).clone()],
             &[(0, 0)],
