@@ -32,6 +32,8 @@ use novarocks_scalar_types::{
     ValueLogicalType,
 };
 
+mod syntax_constants;
+
 fn input(ty: DataType, nullable: bool) -> ChildTyping {
     ChildTyping {
         value_type: FunctionValueType::new(ty, nullable),

@@ -530,3 +530,5 @@ fn scalar_count_flags_coalesce() {
         "scalar COUNT must carry needs_coalesce"
     );
 }
+
+mod consumer;

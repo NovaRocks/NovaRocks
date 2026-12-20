@@ -89,46 +89,4 @@ pub(crate) fn attach_scalar_arena(root: &mut OptimizedOperatorNode, arena: Arc<S
 }
 
 #[cfg(test)]
-mod execution_prop_tests {
-    use super::*;
-
-    #[test]
-    fn physical_node_carries_execution_properties() {
-        let node = OptimizedOperatorNode {
-            op: make_test_op(),
-            children: vec![],
-            stats: Statistics {
-                output_row_count: 1.0,
-                column_statistics: Default::default(),
-                ..Default::default()
-            },
-            explain_stats: crate::optimizer::optimized_tree::OptimizerExplainStats::default(),
-            output_columns: vec![],
-            execution_props: PlanExecutionProps {
-                output_property: crate::optimizer::property::PhysicalPropertySet::broadcast(),
-                child_output_properties: vec![
-                    crate::optimizer::property::PhysicalPropertySet::any(),
-                ],
-                join_distribution: Some(JoinExecutionDistribution::Broadcast),
-                scalar_arena: None,
-            },
-        };
-
-        assert_eq!(
-            node.execution_props.join_distribution,
-            Some(JoinExecutionDistribution::Broadcast)
-        );
-        assert_eq!(
-            node.execution_props.output_property.distribution,
-            crate::optimizer::property::DistributionSpec::Broadcast
-        );
-    }
-
-    fn make_test_op() -> Operator {
-        use crate::optimizer::operator::ValuesOp;
-        Operator::PhysicalValues(ValuesOp {
-            rows: vec![],
-            columns: vec![],
-        })
-    }
-}
+mod tests;

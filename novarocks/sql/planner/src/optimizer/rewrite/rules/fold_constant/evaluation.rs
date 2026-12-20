@@ -350,5 +350,4 @@ impl ScalarCallHost for FoldCallHost<'_> {
 }
 
 #[cfg(test)]
-#[path = "evaluation/tests.rs"]
 mod tests;

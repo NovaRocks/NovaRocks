@@ -1,0 +1,398 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use arrow::datatypes::DataType;
+use novarocks_functions::testkit::{TextIdentity as Identity, bundle_metadata};
+use novarocks_functions::{EngineFunctionCatalog, FunctionBundleContributor};
+use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind};
+use novarocks_sql::compiler::{SqlCompileControl, SqlCompileError, SqlPlannerTableSnapshot};
+use novarocks_sql::planning::catalog::{PlannerMemoryCatalog, PlannerTableProvider};
+use novarocks_sql::testkit::{EmptyCatalog, unavailable_message};
+use novarocks_sql_parser::ast;
+use novarocks_sql_parser::parser::parse_query;
+
+use crate::fixtures::analyze_query;
+use crate::fixtures::authors::{
+    Aggregate, Collection, Json, Numeric, System, Temporal, Text, Value, Window,
+};
+
+fn analysis_error(
+    query: ast::Query,
+    catalog: &dyn PlannerTableProvider,
+    functions: &EngineFunctionCatalog,
+    control: SqlCompileControl,
+) -> AnalyzeError {
+    match analyze_query(
+        query,
+        &SqlPlannerTableSnapshot::new(catalog),
+        functions,
+        control,
+    ) {
+        Err(SqlCompileError::Analyze(error)) => error,
+        Err(error) => panic!("expected an analysis error, got {error:?}"),
+        Ok(_) => panic!("expected the analyzer to reject the query"),
+    }
+}
+
+#[track_caller]
+fn rejection(sql: &str, bundles: &[&dyn FunctionBundleContributor]) -> AnalyzeError {
+    let query = parse_query(sql).unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+    analysis_error(
+        query,
+        &EmptyCatalog,
+        &bundle_metadata(bundles),
+        SqlCompileControl::unbounded(),
+    )
+}
+
+#[test]
+fn typeof_parentheses_preserve_original_argument_refusals() {
+    for sql in [
+        "SELECT typeof(CAST(only_missing_child AS integer))",
+        "SELECT typeof((CAST(only_missing_child AS integer)))",
+        "SELECT typeof(((CAST(only_missing_child AS integer))))",
+        "SELECT typeof(json_parse(only_missing_child))",
+        "SELECT typeof((json_parse(only_missing_child)))",
+    ] {
+        let error = rejection(sql, &[&Value, &Json]);
+        assert_eq!(
+            error.kind(),
+            AnalyzeErrorKind::UnknownColumn,
+            "{sql}: {error}"
+        );
+    }
+}
+
+#[test]
+fn computed_operand_diagnostics_keep_the_original_left_range_and_child_error_order() {
+    use novarocks_sql_parser::Span;
+    for (sql, kind, span, name) in [
+        (
+            "SELECT (1+2) + [1]",
+            AnalyzeErrorKind::TypeMismatch,
+            Span::new(7, 12),
+            None,
+        ),
+        (
+            "SELECT ((1+2)) + [1]",
+            AnalyzeErrorKind::TypeMismatch,
+            Span::new(7, 14),
+            None,
+        ),
+        (
+            "SELECT (TRUE OR FALSE) + [1]",
+            AnalyzeErrorKind::TypeMismatch,
+            Span::new(7, 22),
+            None,
+        ),
+        (
+            "SELECT (only_missing_left+1) + only_missing_right",
+            AnalyzeErrorKind::UnknownColumn,
+            Span::new(8, 25),
+            Some("only_missing_left"),
+        ),
+        (
+            "SELECT (1+2) + only_missing_right",
+            AnalyzeErrorKind::UnknownColumn,
+            Span::new(15, 33),
+            Some("only_missing_right"),
+        ),
+        (
+            "SELECT ([1]+1) + only_missing_right",
+            AnalyzeErrorKind::TypeMismatch,
+            Span::new(8, 11),
+            None,
+        ),
+    ] {
+        let error = rejection(sql, &[&Numeric, &Collection]);
+        assert_eq!(error.kind(), kind, "{sql}: {error}");
+        assert_eq!(error.span(), Some(span), "{sql}: {error}");
+        if let Some(name) = name {
+            assert!(error.message().contains(name), "{error}");
+        }
+    }
+}
+
+#[test]
+fn recognized_unsupported_string_profiles_report_named_capability() {
+    use novarocks_scalar_types::{CharacterKind, CharacterType, ValueKind};
+    let text = ValueKind::String;
+    let number = ValueKind::Scalar(DataType::Int64);
+    let character =
+        ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Char, 4).unwrap());
+    for (expression, name, arguments) in [
+        (
+            "format('%s', 7)",
+            "format",
+            vec![text.clone(), number.clone()],
+        ),
+        (
+            "overlay('abcd' PLACING 'xy' FROM 2)",
+            "$overlay",
+            vec![text.clone(), text.clone(), number.clone()],
+        ),
+        (
+            "overlay('abcd' PLACING 'xy' FROM 2 FOR 1)",
+            "$overlay",
+            vec![text.clone(), text.clone(), number.clone(), number],
+        ),
+        (
+            "ltrim('abcd', 'a')",
+            "ltrim",
+            vec![text.clone(), text.clone()],
+        ),
+        (
+            "TRIM(TRAILING 'd' FROM CAST('abcd' AS CHAR(4)))",
+            "rtrim",
+            vec![character, text],
+        ),
+    ] {
+        let error = rejection(&format!("SELECT {expression}"), &[&Text]);
+        assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
+        assert_eq!(
+            error.message(),
+            if name == "format" {
+                "selected overload `builtin.scalar/format/(utf8,any...)->utf8` has no installed implementation for the selected carrier".to_owned()
+            } else {
+                unavailable_message(name, &arguments)
+            },
+            "{expression}"
+        );
+    }
+    for expression in ["format()", "format('abc')"] {
+        assert!(parse_query(&format!("SELECT {expression}")).is_err());
+    }
+    for expression in [
+        "overlay('abcd' PLACING 'xy' FROM 'not a number')",
+        "overlay('abcd' PLACING 7 FROM 1)",
+        "\"$overlay\"('abcd', 'xy', 2)",
+        "ltrim('abcd', 7)",
+        "rtrim('abcd', 'x', 'y')",
+        "trim(7 FROM 'abcd')",
+        "translate('x', 'y')",
+        "lower(7)",
+        "length(7)",
+        "substring('x', '1')",
+        "char_length('xyz')",
+        "initcap('xyz')",
+    ] {
+        let error = rejection(&format!("SELECT {expression}"), &[&Text]);
+        assert_eq!(
+            error.kind(),
+            AnalyzeErrorKind::UnknownFunction,
+            "{expression}: {error}"
+        );
+    }
+    for expression in ["format(7, 'text')", "format(CAST('x' AS CHAR(1)), 'text')"] {
+        let error = rejection(&format!("SELECT {expression}"), &[&Text]);
+        assert_eq!(
+            error.kind(),
+            AnalyzeErrorKind::TypeMismatch,
+            "{expression}: {error}"
+        );
+        assert!(
+            error
+                .message()
+                .contains("Type of first argument to format() must be VARCHAR")
+        );
+    }
+}
+
+#[test]
+fn assert_true_is_hidden_from_sql() {
+    for sql in [
+        "SELECT assert_true(TRUE)",
+        "SELECT assert_true(FALSE, 'failure')",
+    ] {
+        let error = rejection(sql, &[&System]);
+        assert_eq!(error.kind(), AnalyzeErrorKind::UnknownFunction, "{error}");
+    }
+}
+
+#[test]
+fn scalar_and_unknown_over_errors_remain_distinct() {
+    let scalar = rejection("select abs(1) over ()", &[&Numeric]).to_string();
+    assert!(scalar.contains("function abs is not supported with OVER clause"));
+
+    let unknown = rejection("select sqlp8_unknown(1) over ()", &[&Numeric]).to_string();
+    assert!(unknown.contains("Unknown function: sqlp8_unknown"));
+}
+
+#[test]
+fn lambda_diagnostics_keep_non_scalar_bodies_and_scalar_modifiers_distinct() {
+    use novarocks_sql::analyze_error::AnalyzeErrorKind as K;
+    for (sql, expected) in [
+        (
+            "SELECT transform(ARRAY[1], x -> sum(x))",
+            K::ExpressionNotScalar,
+        ),
+        (
+            "SELECT transform(ARRAY[1], x -> row_number() OVER ())",
+            K::ExpressionNotScalar,
+        ),
+        (
+            "SELECT transform(ARRAY[1], x -> GROUPING(x))",
+            K::ExpressionNotScalar,
+        ),
+        (
+            "SELECT transform(ARRAY[1], x -> (SELECT 1))",
+            K::UnsupportedExpression,
+        ),
+        ("SELECT transform(ARRAY[1], x -> missing)", K::UnknownColumn),
+        (
+            "SELECT transform(ARRAY[1], x -> x) OVER ()",
+            K::UnsupportedExpression,
+        ),
+        (
+            "SELECT transform(DISTINCT ARRAY[1], x -> x)",
+            K::FunctionNotAggregate,
+        ),
+        (
+            "SELECT transform(ARRAY[1], x -> x) FILTER (WHERE true)",
+            K::FunctionNotAggregate,
+        ),
+    ] {
+        let error = rejection(sql, &[&Collection, &Window, &Aggregate]);
+        assert_eq!(error.kind(), expected, "{sql}: {error}");
+        assert!(error.span().is_some(), "{sql}");
+    }
+}
+
+#[test]
+fn substring_and_substr_reject_wrong_arity_during_analysis() {
+    for name in ["substring", "substr"] {
+        let err = rejection(&format!("select {name}('x')"), &[&Text]).to_string();
+        assert!(
+            err.contains("no matching declared overload"),
+            "{name}: {err}"
+        );
+    }
+}
+
+#[test]
+fn unregistered_scalar_function_is_an_analyze_error() {
+    let error = rejection("select sqlp7_not_a_function(1)", &[&Identity]);
+    assert_eq!(error.code().as_str(), "sql.analyze.unknown_function");
+    assert!(
+        error.span().is_some(),
+        "function AST span must be preserved"
+    );
+}
+
+#[test]
+fn ordinary_function_ast_enforces_substring_arity_binding() {
+    let mut query = parse_query("select concat('x')").unwrap();
+    let ast::SetExpr::Select(select) = query.body.as_mut() else {
+        panic!("expected select");
+    };
+    let Some(ast::SelectItem::SingleColumn(projection_column)) = select.projection.first_mut()
+    else {
+        panic!("expected ordinary scalar function");
+    };
+    assert!(projection_column.alias.is_none(), "anonymous projection");
+    let ast::Expr::FunctionCall(func) = &mut projection_column.expression else {
+        panic!("expected ordinary scalar function");
+    };
+    func.name
+        .parts
+        .last_mut()
+        .expect("expected scalar function name")
+        .value = "substring".to_string();
+    let err = analysis_error(
+        query,
+        &EmptyCatalog,
+        &bundle_metadata(&[&Text]),
+        SqlCompileControl::unbounded(),
+    )
+    .to_string();
+    assert!(err.contains("no matching declared overload"), "{err}");
+}
+
+#[test]
+fn date_arithmetic_refuses_integer_operands() {
+    for sql in [
+        "SELECT DATE '1999-01-01' + CAST(5 AS INTEGER)",
+        "SELECT 5 + DATE '1999-01-01'",
+        "SELECT DATE '1999-01-01' - 5",
+    ] {
+        let error = rejection(sql, &[&Numeric, &Temporal]).to_string();
+        assert!(
+            error.contains("does not accept")
+                && error.contains("date")
+                && error.contains("integer"),
+            "{sql}: {error}"
+        );
+    }
+}
+
+#[test]
+fn concat_array_incompatible_domain_fails_without_stringification() {
+    for sql in [
+        "SELECT concat(ARRAY['a'], map(ARRAY[1], ARRAY[2]))",
+        "SELECT concat(ARRAY['a'], ARRAY[1])",
+        "SELECT concat(ARRAY[1], ARRAY['a'])",
+        "SELECT concat(ARRAY['a'], 1)",
+        "SELECT concat(1, ARRAY['a'])",
+    ] {
+        let error = rejection(sql, &[&Text, &Collection]).to_string();
+        assert_eq!(error, "no matching declared overload", "{sql}");
+    }
+    rejection("SELECT concat('a', ARRAY['b'], 'c')", &[&Text, &Collection]);
+}
+
+#[test]
+fn named_arguments_and_processing_modes_refuse_before_ordinary_lookup() {
+    let source = PlannerMemoryCatalog::default();
+    let functions = bundle_metadata(&[&Identity]);
+    let control = SqlCompileControl::unbounded();
+    for (sql, expected) in [
+        (
+            "SELECT missing_function(named => missing_value) FROM missing_table",
+            "named function arguments",
+        ),
+        (
+            "SELECT RUNNING missing_function(missing_value) FROM missing_table",
+            "processing modes",
+        ),
+    ] {
+        let query = parse_query(sql).unwrap();
+        let error = analysis_error(query, &source, &functions, control.clone());
+        assert_eq!(error.kind(), AnalyzeErrorKind::UnsupportedExpression);
+        assert!(error.to_string().contains(expected), "{sql}: {error}");
+    }
+}
+
+#[test]
+fn composite_in_refuses_nullable_correlated_not_in_before_anti_selection() {
+    let query = parse_query(
+        "SELECT a FROM (VALUES (1,2)) t(a,b)
+             WHERE ARRAY[a, CAST(NULL AS INTEGER)] NOT IN (
+                 SELECT ARRAY[x,y] FROM (VALUES (1,2)) u(x,y) WHERE x = t.a
+             )",
+    )
+    .unwrap();
+    let catalog = PlannerMemoryCatalog::default();
+    let error = analysis_error(
+        query,
+        &catalog,
+        &bundle_metadata(&[&Collection, &Value]),
+        SqlCompileControl::unbounded(),
+    );
+    assert!(error.to_string().contains(
+        "Composite membership in this subquery shape requires an independent single-column comparison"
+    ));
+}
