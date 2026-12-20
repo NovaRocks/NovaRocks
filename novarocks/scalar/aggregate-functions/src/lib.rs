@@ -54,9 +54,6 @@ pub(crate) mod aggregate_extrema;
 mod aggregate_extrema_dispatch;
 mod aggregate_extrema_owner;
 pub(crate) mod aggregate_extrema_utf8;
-use novarocks_functions::aggregate_values::aggregate_hll_core;
-mod aggregate_hll_kernel;
-mod aggregate_hll_owner;
 mod aggregate_n;
 pub mod aggregate_n_core;
 mod aggregate_n_dispatch;
@@ -105,7 +102,6 @@ impl novarocks_functions::FunctionBundleContributor for AggregateFunctions {
         aggregate_count_distinct_owner::register(builder)?;
         aggregate_distinct_numeric_owner::register(builder)?;
         aggregate_extrema_owner::register(builder)?;
-        aggregate_hll_owner::register(builder)?;
         aggregate_map_owner::register(builder)?;
         aggregate_n_owner::register(builder)?;
         aggregate_sum_owner::register(builder)?;

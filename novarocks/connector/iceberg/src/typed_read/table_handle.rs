@@ -260,7 +260,6 @@ pub struct IcebergTableHandle {
     table_schema_json: Arc<str>,
     aggregate_state_owner: Option<uuid::Uuid>,
     scalar_integer_domains: crate::scalar_integer_domain::ScalarIntegerDomains,
-    nominal_declarations: crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
     spec_id: Option<i32>,
     partition_spec_jsons: BTreeMap<i32, String>,
     format_version: i32,
@@ -417,7 +416,6 @@ impl IcebergTableHandle {
             table_schema_json: Arc::from(table_schema_json.as_str()),
             aggregate_state_owner: None,
             scalar_integer_domains: BTreeMap::new(),
-            nominal_declarations: BTreeMap::new(),
             spec_id,
             partition_spec_jsons,
             format_version,
@@ -584,24 +582,6 @@ impl IcebergTableHandle {
             .transpose()
     }
 
-    pub(crate) fn with_nominal_declarations(
-        mut self,
-        declarations: crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
-    ) -> Result<Self, ConnectorError> {
-        crate::schema_mapping::nominal_declaration::validate_frozen_schema(
-            &self.parse_table_schema()?,
-            &declarations,
-        )?;
-        self.nominal_declarations = declarations;
-        Ok(self)
-    }
-
-    pub(crate) fn nominal_declarations(
-        &self,
-    ) -> &crate::schema_mapping::nominal_declaration::NominalSourceDeclarations {
-        &self.nominal_declarations
-    }
-
     pub const fn snapshot_id(&self) -> Option<i64> {
         self.snapshot_id
     }
@@ -633,24 +613,24 @@ impl IcebergTableHandle {
     }
 
     pub(crate) fn with_scalar_integer_domains(
-        mut self,
+        self,
         domains: crate::scalar_integer_domain::ScalarIntegerDomains,
     ) -> Result<Self, ConnectorError> {
         let schema = self.parse_table_schema()?;
         crate::scalar_integer_domain::validate_schema(&schema, &domains)?;
-        if domains.keys().any(|id| {
-            !schema.as_struct().fields().iter().any(|field| {
-                field.id == *id
-                    && field.field_type.as_ref()
-                        == &crate::iceberg::spec::Type::Primitive(
-                            crate::iceberg::spec::PrimitiveType::Int,
-                        )
-            })
-        }) {
+        if domains.keys().any(|id| schema.field_by_id(*id).is_none()) {
             return Err(invalid(
                 "Iceberg relation declaration names an absent field",
             ));
         }
+        self.with_projected_domains(domains)
+    }
+
+    /// The source table has already validated these IDs at this schema.
+    pub(crate) fn with_projected_domains(
+        mut self,
+        domains: crate::scalar_integer_domain::ScalarIntegerDomains,
+    ) -> Result<Self, ConnectorError> {
         for column in self
             .projected_columns
             .iter()
@@ -1102,11 +1082,6 @@ impl IcebergTableHandle {
                 .iter()
                 .map(|(id, domain)| (*id, domain.name().to_string()))
                 .collect(),
-            nominal_declarations: self
-                .nominal_declarations
-                .iter()
-                .map(|(id, domain)| (*id, domain.name().to_string()))
-                .collect(),
             pinned_data_files: self
                 .pinned_data_files
                 .as_ref()
@@ -1182,19 +1157,6 @@ impl IcebergTableHandle {
                     ))
                 })
                 .collect::<Result<_, novarocks_connector_types::ConnectorError>>()?,
-        )?
-        .with_nominal_declarations(
-            raw.nominal_declarations
-                .iter()
-                .map(|(id, value)| {
-                    Ok((
-                        *id,
-                        crate::schema_mapping::nominal_declaration::NominalSourceDomain::parse(
-                            value,
-                        )?,
-                    ))
-                })
-                .collect::<Result<_, ConnectorError>>()?,
         )
     }
 }

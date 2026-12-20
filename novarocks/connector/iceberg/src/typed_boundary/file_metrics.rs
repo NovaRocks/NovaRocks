@@ -88,7 +88,6 @@ impl<'scan> ColumnBinding<'scan> {
         if !column.is_base_column()
             || column.base_column_identity().category() != ColumnIdentityCategory::Primitive
             || column.table_changes_role().is_some()
-            || handle.nominal_declarations().contains_key(&id)
         {
             return Ok(None);
         }

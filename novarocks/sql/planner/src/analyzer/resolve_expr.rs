@@ -1020,7 +1020,6 @@ impl<'a> super::AnalyzerContext<'a> {
                     value,
                     &subquery.query,
                     predicate.negated,
-                    span,
                     scope,
                 ),
                 _ => unreachable!("the IN profile is checked before child analysis"),
@@ -1051,36 +1050,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 span,
             )?;
             list_typed.push(item_typed);
-        }
-        // BITMAP / HLL operands cannot participate in IN / NOT IN
-        // because they have no scalar identity. Reject upfront so the
-        // user sees a clear error before lowering / codegen.
-        let kw = if negated { "NOT IN" } else { "IN" };
-        if let Some(logical) = scope
-            .logical_type_of_expr(&expr_typed)
-            .filter(is_bitmap_or_hll_type)
-        {
-            let col = column_name_of_expr(&expr_typed);
-            return Err(AnalyzeError::invalid_argument(
-                format!(
-                    "BITMAP/HLL columns cannot appear in {kw} expressions (operand `{col}` has type {logical:?})"
-                ),
-                span,
-            ));
-        }
-        for item in &list_typed {
-            if let Some(logical) = scope
-                .logical_type_of_expr(item)
-                .filter(is_bitmap_or_hll_type)
-            {
-                let col = column_name_of_expr(item);
-                return Err(AnalyzeError::invalid_argument(
-                    format!(
-                        "BITMAP/HLL columns cannot appear in {kw} expressions (operand `{col}` has type {logical:?})"
-                    ),
-                    span,
-                ));
-            }
         }
         for item in &list_typed {
             if incompatible_complex_compare(
@@ -1188,23 +1157,6 @@ impl<'a> super::AnalyzerContext<'a> {
             (&low_typed, &high_typed),
         ] {
             check_json_comparison_domains(&left.value_type, &right.value_type, "BETWEEN", span)?;
-        }
-        // BITMAP / HLL operands cannot participate in BETWEEN because
-        // they have no ordering. Reject upfront so the user sees a
-        // clear error before lowering / codegen.
-        for operand in [&expr_typed, &low_typed, &high_typed] {
-            if let Some(logical) = scope
-                .logical_type_of_expr(operand)
-                .filter(is_bitmap_or_hll_type)
-            {
-                let col = column_name_of_expr(operand);
-                return Err(AnalyzeError::invalid_argument(
-                    format!(
-                        "BITMAP/HLL columns cannot appear in BETWEEN expressions (operand `{col}` has type {logical:?})"
-                    ),
-                    span,
-                ));
-            }
         }
         let common =
             self.require_common_trino_type(&expr_typed.value_type, &low_typed.value_type, span)?;
@@ -1380,7 +1332,6 @@ impl<'a> super::AnalyzerContext<'a> {
         value: &ast::Expr,
         query: &ast::Query,
         negated: bool,
-        span: Span,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
         // Multi-column LHS `(a, b) IN (SELECT c, d FROM ...)` arrives
@@ -1389,16 +1340,10 @@ impl<'a> super::AnalyzerContext<'a> {
         // analyzer's catch-all rejects it as "unsupported expression".
         // `subquery_rewrite::rewrite_in_subquery` handles the
         // decomposition (per-column equi-join) downstream, so just
-        // skip the BITMAP / JSON / HLL precheck here: those checks
-        // are per-column and only meaningful for a single-column LHS.
+        // probe JSON only for a single-column LHS.
         let lhs_is_tuple = self.anonymous_row(value)?.is_some();
         let mut nullable_mark = false;
         if !lhs_is_tuple {
-            // BITMAP / HLL operands cannot participate in IN subquery
-            // because they have no scalar identity. Reject upfront by
-            // resolving the LHS to detect a logical-type tag; the LHS
-            // is dropped before the subquery is planned so we cannot
-            // wait until later.
             let in_expr_typed = self.analyze_expr(value, scope)?;
             nullable_mark = is_json_in_subquery_operand(&in_expr_typed, scope)
                 || crate::common::binary_operator::uses_structural_comparison(
@@ -1407,19 +1352,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 || in_expr_typed.value_type.logical_type()
                     == novarocks_scalar_types::ValueLogicalType::Variant
                 || is_strict_null_value_type(&in_expr_typed.value_type);
-            if let Some(logical) = scope
-                .logical_type_of_expr(&in_expr_typed)
-                .filter(is_bitmap_or_hll_type)
-            {
-                let col = column_name_of_expr(&in_expr_typed);
-                let kw = if negated { "NOT IN" } else { "IN" };
-                return Err(AnalyzeError::invalid_argument(
-                    format!(
-                        "BITMAP/HLL columns cannot appear in {kw} subquery expressions (operand `{col}` has type {logical:?})"
-                    ),
-                    span,
-                ));
-            }
         }
         let id = self.alloc_subquery_id();
         let kind = SubqueryKind::InSubquery { negated };
@@ -1464,9 +1396,6 @@ impl<'a> super::AnalyzerContext<'a> {
         let op = crate::common::binary_operator::comparison_op(operator);
         let left_typed = self.analyze_expr(left, scope)?;
         let right_typed = self.analyze_expr(right, scope)?;
-        // BITMAP / HLL columns have no scalar identity and cannot be
-        // compared with `=`, `<`, etc. Reject before the operand type
-        // is dropped to `Boolean` so the user sees a clear error.
         let op_sym = match op {
             BinOp::Eq => "=",
             BinOp::Ne => "!=",
@@ -1483,28 +1412,6 @@ impl<'a> super::AnalyzerContext<'a> {
             op_sym,
             left.span(),
         )?;
-        if let Some(logical) = scope
-            .logical_type_of_expr(&left_typed)
-            .filter(is_bitmap_or_hll_type)
-        {
-            return Err(AnalyzeError::invalid_argument(
-                format!(
-                    "comparison operator `{op_sym}` is not supported for BITMAP/HLL (left operand has type {logical:?})"
-                ),
-                left.span(),
-            ));
-        }
-        if let Some(logical) = scope
-            .logical_type_of_expr(&right_typed)
-            .filter(is_bitmap_or_hll_type)
-        {
-            return Err(AnalyzeError::invalid_argument(
-                format!(
-                    "comparison operator `{op_sym}` is not supported for BITMAP/HLL (right operand has type {logical:?})"
-                ),
-                right.span(),
-            ));
-        }
         // Ordering operators (`<`, `<=`, `>`, `>=`) are undefined on
         // ARRAY / MAP / STRUCT values in standalone SQL. Keep equality
         // and null-safe equality on ARRAY available, but reject
@@ -2903,7 +2810,7 @@ impl<'a> super::AnalyzerContext<'a> {
             // frame is given, the implicit frame is
             //   RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
             // (i.e. running aggregate over peers). Without this default,
-            // aggregate window functions like SUM/AVG/BITMAP_UNION over
+            // aggregate window functions like SUM/AVG over
             // ORDER BY would return the whole-partition value on every row.
             // Ranking/offset functions (row_number, rank, lead, lag, ...)
             // ignore the frame at execution time, so synthesizing a default
@@ -3171,14 +3078,6 @@ fn check_json_comparison_domains(
 
 pub(super) fn is_json_in_subquery_operand(expr: &TypedExpr, _scope: &AnalyzerScope) -> bool {
     expr.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::Json
-}
-
-fn is_bitmap_or_hll_type(sql_type: &novarocks_catalog_types::schema::SqlType) -> bool {
-    matches!(
-        sql_type,
-        novarocks_catalog_types::schema::SqlType::Bitmap
-            | novarocks_catalog_types::schema::SqlType::Hll
-    )
 }
 
 fn in_predicate_type_error(left: &DataType, right: &DataType) -> String {
@@ -4047,23 +3946,6 @@ fn analyzer_aggregate_alias(name: &str) -> Option<&'static str> {
         "every" => Some("bool_and"),
         "\"listagg\"" => Some("listagg"),
         _ => None,
-    }
-}
-
-/// Render a short, user-facing display name for an expression operand. Used by
-/// the BITMAP/HLL fail-fast checks (IN list, BETWEEN, IN subquery, comparison)
-/// so the rejection message can say *which* operand had the offending type. We
-/// only care about column refs here — the same convention `logical_type_of_expr`
-/// uses — but fall back to a placeholder so the format string never panics.
-fn column_name_of_expr(expr: &TypedExpr) -> String {
-    match &expr.kind {
-        ExprKind::ColumnRef {
-            qualifier, column, ..
-        } => match qualifier {
-            Some(q) => format!("{q}.{column}"),
-            None => column.clone(),
-        },
-        _ => "<expr>".to_string(),
     }
 }
 

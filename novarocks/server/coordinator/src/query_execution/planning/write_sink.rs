@@ -274,11 +274,11 @@ mod tests {
                 ),
                 signed(
                     2,
-                    annotated("h", DataType::Binary, "hll"),
+                    annotated("h", DataType::Binary, "object"),
                     novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                         DataType::Binary,
                         true,
-                        ValueLogicalType::Hll,
+                        ValueLogicalType::Object,
                     )
                     .unwrap(),
                 ),
@@ -312,7 +312,7 @@ mod tests {
         );
         for (ordinal, declaration, logical) in [
             (1, SqlType::LargeInt, ValueLogicalType::LargeInt),
-            (2, SqlType::Hll, ValueLogicalType::Hll),
+            (2, SqlType::Object, ValueLogicalType::Object),
         ] {
             let column = &columns[ordinal];
             assert_eq!(column.logical_type.as_ref(), Some(&declaration));

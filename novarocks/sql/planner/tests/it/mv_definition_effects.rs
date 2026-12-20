@@ -480,18 +480,11 @@ fn mv_syntax_uses_only_the_supplied_catalogue_for_public_functions() {
         &["rand"],
     );
     let reduced_metadata = reduced.metadata();
-    for (name, expected) in [
-        ("sum", true),
-        ("approx_count_distinct", false),
-        ("hll_ndv", false),
-    ] {
-        assert_eq!(product.contains_aggregate(name), expected);
+    for name in ["sum", "approx_distinct"] {
+        assert!(product.contains_aggregate(name));
         let query = parse_query(&format!("select {name}(k) from ice.ns.orders"));
         assert!(query_has_aggregate_surface(product, &query));
-        assert_eq!(
-            query_has_aggregate_surface(reduced_metadata, &query),
-            !expected
-        );
+        assert!(!query_has_aggregate_surface(reduced_metadata, &query));
     }
     let window = parse_query("select row_number() from ice.ns.orders");
     assert!(classify_incremental_mv_query(product, &window).is_err());

@@ -191,8 +191,6 @@ fn encode_type(ty: &RenderType, nodes: &mut Vec<wire::RenderField>) -> wire::Ren
         RenderType::Variant => K::Variant,
         RenderType::Opaque(kind) => {
             out.opaque_kind = match kind {
-                OpaqueRenderType::Hll => wire::OpaqueKind::Hll,
-                OpaqueRenderType::Bitmap => wire::OpaqueKind::Bitmap,
                 OpaqueRenderType::Object => wire::OpaqueKind::Object,
                 OpaqueRenderType::Percentile => wire::OpaqueKind::Percentile,
             } as i32;
@@ -534,8 +532,6 @@ fn decode_type(
         K::JsonValue => RenderType::Json,
         K::Variant => RenderType::Variant,
         K::Opaque => RenderType::Opaque(match wire::OpaqueKind::try_from(src.opaque_kind) {
-            Ok(wire::OpaqueKind::Hll) => OpaqueRenderType::Hll,
-            Ok(wire::OpaqueKind::Bitmap) => OpaqueRenderType::Bitmap,
             Ok(wire::OpaqueKind::Object) => OpaqueRenderType::Object,
             Ok(wire::OpaqueKind::Percentile) => OpaqueRenderType::Percentile,
             _ => return Err(invalid(path, "unknown opaque render kind")),

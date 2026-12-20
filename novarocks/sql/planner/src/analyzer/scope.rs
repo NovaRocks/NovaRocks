@@ -155,21 +155,6 @@ impl AnalyzerScope {
         &self.factory
     }
 
-    /// Convenience: if `expr` is a `ColumnRef`, return the column's logical
-    /// type tag. Returns `None` for expressions that are not direct column
-    /// references. Derived logical values are detected by their producer
-    /// expressions where needed.
-    pub(super) fn logical_type_of_expr(
-        &self,
-        expr: &crate::analysis::TypedExpr,
-    ) -> Option<novarocks_catalog_types::schema::SqlType> {
-        if let crate::analysis::ExprKind::ColumnRef { column_id, .. } = &expr.kind {
-            self.factory.borrow().logical_type(*column_id)
-        } else {
-            super::helpers::sql_logical_projection(expr.value_type.logical_type())
-        }
-    }
-
     /// Return the canonical qualifier for an unqualified column name, if any.
     /// USING-clause joins record a canonical qualifier so that downstream
     /// resolution against codegen scopes (which contain both sides' bindings)

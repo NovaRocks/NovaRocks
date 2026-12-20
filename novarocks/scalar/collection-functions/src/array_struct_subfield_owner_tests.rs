@@ -739,13 +739,13 @@ fn public_array_projection_nested_nominal_child_identity_is_preserved() {
         ValueField, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
     let child: ArrayRef = Arc::new(arrow_array::BinaryArray::from(vec![
-        Some(&b"real-bitmap-bytes"[..]),
+        Some(&b"real-percentile-bytes"[..]),
         None,
     ]));
     let source = list(child.clone(), None, vec![0, 1, 2], None);
     let storage = ValueTypeStorageLifetime::pure();
     let item = ValueTypeRef::try_new(
-        ValueKind::Nominal(ValueLogicalType::Bitmap),
+        ValueKind::Nominal(ValueLogicalType::Percentile),
         true,
         storage.clone(),
     )
@@ -773,7 +773,7 @@ fn public_array_projection_nested_nominal_child_identity_is_preserved() {
             .child_at(0)
             .unwrap()
             .logical_type(),
-        ValueLogicalType::Bitmap
+        ValueLogicalType::Percentile
     );
     let mut owner = InvocationScalarEvaluationInstance::instantiate_with_allocator(
         prepared,

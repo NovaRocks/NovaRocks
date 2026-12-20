@@ -173,8 +173,6 @@ pub fn sql_type_from_execution_value_observed<E: From<ExecutionColumnTypeError>>
             ValueKind::Nominal(domain) => match domain {
                 ValueLogicalType::Json => SqlType::Json,
                 ValueLogicalType::Variant => SqlType::Variant,
-                ValueLogicalType::Hll => SqlType::Hll,
-                ValueLogicalType::Bitmap => SqlType::Bitmap,
                 ValueLogicalType::Object => SqlType::Object,
                 ValueLogicalType::Percentile => SqlType::Percentile,
                 ValueLogicalType::LargeInt => SqlType::LargeInt,
@@ -258,8 +256,6 @@ fn nominal_domain(declaration: &SqlType) -> Option<ValueLogicalType> {
     match declaration {
         SqlType::Json => Some(ValueLogicalType::Json),
         SqlType::Variant => Some(ValueLogicalType::Variant),
-        SqlType::Hll => Some(ValueLogicalType::Hll),
-        SqlType::Bitmap => Some(ValueLogicalType::Bitmap),
         SqlType::Object => Some(ValueLogicalType::Object),
         SqlType::Percentile => Some(ValueLogicalType::Percentile),
         SqlType::LargeInt => Some(ValueLogicalType::LargeInt),
@@ -426,8 +422,6 @@ mod tests {
                 DataType::LargeBinary,
                 ValueLogicalType::Variant,
             ),
-            (SqlType::Bitmap, DataType::Binary, ValueLogicalType::Bitmap),
-            (SqlType::Hll, DataType::Binary, ValueLogicalType::Hll),
             (
                 SqlType::Object,
                 DataType::LargeBinary,
@@ -700,8 +694,6 @@ mod tests {
             (SqlType::Uuid, DataType::FixedSizeBinary(16)),
             (SqlType::LargeInt, DataType::FixedSizeBinary(16)),
             (SqlType::Variant, DataType::LargeBinary),
-            (SqlType::Bitmap, DataType::Binary),
-            (SqlType::Hll, DataType::LargeBinary),
             (SqlType::Object, DataType::Binary),
             (SqlType::Percentile, DataType::LargeBinary),
         ];

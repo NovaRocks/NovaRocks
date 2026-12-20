@@ -2597,8 +2597,6 @@ mod tests {
             (ValueLogicalType::Uuid, DataType::FixedSizeBinary(16)),
             (ValueLogicalType::Variant, DataType::LargeBinary),
             (ValueLogicalType::Json, DataType::LargeBinary),
-            (ValueLogicalType::Hll, DataType::Binary),
-            (ValueLogicalType::Bitmap, DataType::Binary),
             (ValueLogicalType::Object, DataType::Binary),
             (ValueLogicalType::Percentile, DataType::Binary),
         ] {
@@ -3081,7 +3079,7 @@ mod tests {
     fn reconcile_chunk_field_to_data_type_preserves_logical_metadata_when_widening_nullable() {
         let expected = field_with_logical_type(
             Field::new("payload", DataType::Binary, false),
-            LogicalType::Hll,
+            LogicalType::Object,
         );
 
         let reconciled =
@@ -3091,7 +3089,7 @@ mod tests {
         assert!(reconciled.is_nullable());
         assert_eq!(
             logical_type_of_field(reconciled.as_ref()),
-            Some(LogicalType::Hll)
+            Some(LogicalType::Object)
         );
     }
 

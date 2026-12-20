@@ -71,8 +71,8 @@ fn m07_common_type_does_not_erase_conflicting_opaque_domain_as_variant() {
         )
     };
     let result = wider_type(
-        &DataType::List(field("hll")),
-        &DataType::List(field("bitmap")),
+        &DataType::List(field("object")),
+        &DataType::List(field("percentile")),
     );
     let DataType::List(item) = result else {
         panic!("expected List")

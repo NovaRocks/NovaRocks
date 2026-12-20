@@ -244,7 +244,7 @@ mod tests {
                 true
             ),
         ));
-        let opaque = field(RenderType::Opaque(OpaqueRenderType::Bitmap));
+        let opaque = field(RenderType::Opaque(OpaqueRenderType::Percentile));
         assert!(render_field_matches_storage(&opaque, &D::Binary, true));
         assert!(!render_field_matches_storage(&opaque, &D::BinaryView, true));
     }

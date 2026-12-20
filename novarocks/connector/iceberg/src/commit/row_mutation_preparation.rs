@@ -324,10 +324,7 @@ pub(crate) fn prepare_row_mutation(
             creation
                 .work(0)
                 .map_err(crate::metadata::metadata_creation_error)?;
-            let document =
-                crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(
-                    &metadata,
-                )?;
+            let document = crate::schema_mapping::nominal_declaration::from_metadata(&metadata)?;
             let execution = crate::schema_mapping::catalog_value::table_with_document(
                 &document,
                 &target_iceberg_schema,

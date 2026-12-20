@@ -959,91 +959,261 @@ fn scalar_integer_initial_defaults_and_missing_nulls_have_exact_domains() {
 }
 
 #[test]
-fn nominal_targets_preserve_physical_buffers_nulls_and_repeated_occurrences() {
-    use crate::schema_mapping::nominal_declaration::NominalSourceDomain;
+fn binary_targets_preserve_physical_buffers_nulls_and_repeated_occurrences() {
     use arrow::array::BinaryArray;
 
-    for domain in [NominalSourceDomain::Hll, NominalSourceDomain::Bitmap] {
-        let (primitive, carrier, input): (_, _, ArrayRef) = (
-            PrimitiveType::Binary,
-            DataType::Binary,
-            Arc::new(BinaryArray::from(vec![
-                Some(b"first".as_slice()),
-                None,
-                Some(b"last".as_slice()),
-            ])),
-        );
-        let schema = IcebergSchema::builder()
-            .with_fields(vec![Arc::new(NestedField::optional(
-                17,
-                "declared",
-                Type::Primitive(primitive),
-            ))])
-            .build()
-            .unwrap();
-        let physical = Arc::new(ArrowSchema::new(vec![
-            Field::new("stored", carrier, true).with_metadata(field_id_metadata(17)),
-        ]));
-        let columns = [
-            handle(&schema, 17),
-            handle(&schema, 17),
-            handle(&schema, 17),
-        ];
-        // Connector declarations select the complete value domain, while
-        // physical column handles remain domain-free.
-        let mut request = |_: std::alloc::Layout| Ok(());
-        let mut work = |_: usize| Ok(());
-        let mut creation =
-            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-                &mut request,
-                &mut work,
-            );
-        let value = crate::schema_mapping::typed_value::from_declaration(
-            schema.as_struct().fields()[0].field_type.as_ref(),
-            true,
-            Some(domain.logical_type()),
+    let (primitive, carrier, input): (_, _, ArrayRef) = (
+        PrimitiveType::Binary,
+        DataType::Binary,
+        Arc::new(BinaryArray::from(vec![
+            Some(b"first".as_slice()),
             None,
-            &mut creation,
+            Some(b"last".as_slice()),
+        ])),
+    );
+    let schema = IcebergSchema::builder()
+        .with_fields(vec![Arc::new(NestedField::optional(
+            17,
+            "declared",
+            Type::Primitive(primitive),
+        ))])
+        .build()
+        .unwrap();
+    let physical = Arc::new(ArrowSchema::new(vec![
+        Field::new("stored", carrier, true).with_metadata(field_id_metadata(17)),
+    ]));
+    let columns = [
+        handle(&schema, 17),
+        handle(&schema, 17),
+        handle(&schema, 17),
+    ];
+    let binding = bind_scan_columns(empty_binding_request(&schema, &physical, &columns)).unwrap();
+    assert_eq!(binding.physical_base_field_ids(), &[17]);
+    for ordinal in [0, 2] {
+        assert_eq!(
+            binding.columns()[ordinal].target().metadata()[PARQUET_FIELD_ID_META_KEY],
+            "17"
+        );
+    }
+    assert!(
+        !binding.columns()[1]
+            .target()
+            .metadata()
+            .contains_key(novarocks_scalar_types::NR_LOGICAL_TYPE_KEY)
+    );
+    let batch = RecordBatch::try_new(physical, vec![input.slice(1, 2)]).unwrap();
+    let values = binding
+        .materialize(
+            &batch,
+            None,
+            &IcebergSplitFacts {
+                path: "memory://binary",
+                file_first_row_id: None,
+                data_sequence_number: None,
+            },
         )
         .unwrap();
-        assert_eq!(value.binding.logical_type(), domain.logical_type());
-        let binding =
-            bind_scan_columns(empty_binding_request(&schema, &physical, &columns)).unwrap();
-        assert_eq!(binding.physical_base_field_ids(), &[17]);
-        for ordinal in [0, 2] {
-            assert_eq!(
-                binding.columns()[ordinal].target().metadata()[PARQUET_FIELD_ID_META_KEY],
-                "17"
-            );
-        }
+    for output in &values {
+        assert_eq!(output.to_data(), batch.column(0).to_data());
         assert!(
-            !binding.columns()[1]
-                .target()
-                .metadata()
-                .contains_key(novarocks_scalar_types::NR_LOGICAL_TYPE_KEY)
+            Arc::ptr_eq(output, batch.column(0)),
+            "identity metadata does not copy values"
         );
-        let batch = RecordBatch::try_new(physical, vec![input.slice(1, 2)]).unwrap();
-        let values = binding
-            .materialize(
-                &batch,
-                None,
-                &IcebergSplitFacts {
-                    path: "memory://nominal",
-                    file_first_row_id: None,
-                    data_sequence_number: None,
-                },
-            )
-            .unwrap();
-        for output in &values {
-            assert_eq!(output.to_data(), batch.column(0).to_data());
-            assert!(
-                Arc::ptr_eq(output, batch.column(0)),
-                "identity metadata does not copy values"
-            );
-            assert!(output.is_null(0));
-        }
+        assert!(output.is_null(0));
     }
+}
+
+#[tokio::test]
+async fn list_and_map_binary_sdk_file_preserves_nested_values_and_storage() {
+    use crate::access_binding::IcebergReadBinding;
+    use crate::commit::frozen_write::{
+        FrozenDataWriteFacts, staged_write_context_from_frozen_facts,
+    };
+    use arrow::array::{BinaryArray, ListArray, MapArray};
+    use arrow::buffer::OffsetBuffer;
+    use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorDataType as D};
+    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    let column = |name: &str, data_type| ConnectorColumnDefinition {
+        name: name.into(),
+        data_type,
+        nullable: true,
+        default: None,
+    };
+    let columns = vec![
+        column("states", D::Array(Box::new(D::Binary))),
+        column("mapping", D::Map(Box::new(D::Int), Box::new(D::Binary))),
+    ];
+    let schema = IcebergSchema::builder()
+        .with_fields(
+            crate::catalog_control::type_mapping::schema_fields(
+                &columns,
+                crate::iceberg::spec::FormatVersion::V2,
+            )
+            .unwrap(),
+        )
+        .build()
+        .unwrap();
+    let metadata = crate::iceberg::spec::TableMetadataBuilder::new(
+        schema,
+        crate::iceberg::spec::PartitionSpec::unpartition_spec(),
+        crate::iceberg::spec::SortOrder::unsorted_order(),
+        "memory://nested-binary".into(),
+        crate::iceberg::spec::FormatVersion::V3,
+        Default::default(),
+    )
+    .unwrap()
+    .build()
+    .unwrap()
+    .metadata;
+    let table_schema = metadata.current_schema();
+    let arrow = crate::scalar_integer_domain::metadata_sql_schema(&metadata, table_schema).unwrap();
+    let bytes: [&[u8]; 3] = [b"short", b"longer binary value", &[0xff]];
+    let values = |input: Vec<Option<&[u8]>>| -> ArrayRef { Arc::new(BinaryArray::from(input)) };
+    let DataType::List(item) = arrow.field(0).data_type() else {
+        panic!("list");
+    };
+    let states = ListArray::try_new(
+        item.clone(),
+        OffsetBuffer::new(vec![0, 2, 2, 4].into()),
+        values(vec![Some(bytes[0]), None, Some(bytes[1]), Some(bytes[2])]),
+        Some(NullBuffer::from(vec![true, false, true])),
+    )
+    .unwrap();
+    let DataType::Map(entries, sorted) = arrow.field(1).data_type() else {
+        panic!("map");
+    };
+    let DataType::Struct(fields) = entries.data_type() else {
+        panic!("entries");
+    };
+    let entries_array = StructArray::try_new(
+        fields.clone(),
+        vec![
+            Arc::new(Int32Array::from(vec![1, 2, 3])),
+            values(vec![Some(bytes[0]), Some(bytes[1]), None]),
+        ],
+        None,
+    )
+    .unwrap();
+    let mapping = MapArray::try_new(
+        entries.clone(),
+        OffsetBuffer::new(vec![0, 1, 1, 3].into()),
+        entries_array,
+        Some(NullBuffer::from(vec![true, false, true])),
+        *sorted,
+    )
+    .unwrap();
+    let input = RecordBatch::try_new(arrow, vec![Arc::new(states), Arc::new(mapping)]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let location = format!("file://{}", dir.path().display());
+    let runtime = tokio::runtime::Handle::current();
+    let binding = IcebergReadBinding::new(
+        None,
+        FsAccessResolver::new(),
+        Arc::new(TokioFileIoRuntime::new(runtime.clone())),
+        novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
+        Arc::new(TokioFileIoSpawner::new(runtime)),
+    );
+    let context = staged_write_context_from_frozen_facts(
+        &binding,
+        &input.schema(),
+        FrozenDataWriteFacts {
+            format_version: 3,
+            table_location: location.clone(),
+            data_location: format!("{location}/data"),
+            target_partition_spec_id: 0,
+            partition_source_column_names: vec![],
+            partition_column_names: vec![],
+            transform_exprs: vec![],
+            target_schema_json: serde_json::to_string(table_schema).unwrap(),
+            parquet_row_group_size_bytes:
+                crate::commit::data_writer::DEFAULT_PARQUET_ROW_GROUP_SIZE_BYTES,
+            target_file_size_bytes: crate::catalog_config::DEFAULT_TARGET_FILE_SIZE_BYTES,
+            max_partitions_per_writer: crate::catalog_config::DEFAULT_MAX_PARTITIONS_PER_WRITER,
+        },
+    )
+    .unwrap();
+    let files = crate::commit::data_writer::write_record_batches(&context, vec![input])
+        .await
+        .unwrap();
+    assert_eq!(files.len(), 1);
+    let path = files[0].data_file.file_path();
+    let reader = ParquetRecordBatchReaderBuilder::try_new(
+        std::fs::File::open(path.strip_prefix("file://").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let columns = [
+        IcebergColumnHandle::base_column_of(table_schema, 1).unwrap(),
+        IcebergColumnHandle::base_column_of(table_schema, 2).unwrap(),
+    ];
+    let scan = bind_scan_columns(IcebergSchemaBindingRequest {
+        table_schema,
+        file_schema: reader.schema(),
+        name_mapping: None,
+        partition_spec: None,
+        partition_values: None,
+        columns: &columns,
+    })
+    .unwrap();
+    let batch = reader.build().unwrap().next().unwrap().unwrap();
+    let facts = IcebergSplitFacts {
+        path,
+        file_first_row_id: None,
+        data_sequence_number: None,
+    };
+    let output = scan.materialize(&batch, None, &facts).unwrap();
+    let list = output[0].as_any().downcast_ref::<ListArray>().unwrap();
+    assert_eq!(list.value_offsets(), &[0, 2, 2, 4]);
+    assert!(list.is_null(1));
+    let actual = list
+        .values()
+        .as_any()
+        .downcast_ref::<BinaryArray>()
+        .unwrap();
+    assert_eq!(actual.value(0), bytes[0]);
+    assert!(actual.is_null(1));
+    assert_eq!(actual.value(2), bytes[1]);
+    assert_eq!(actual.value(3), bytes[2]);
+    let map = output[1].as_any().downcast_ref::<MapArray>().unwrap();
+    assert_eq!(map.value_offsets(), &[0, 1, 1, 3]);
+    assert!(map.is_null(1));
+    let actual = map.values().as_any().downcast_ref::<BinaryArray>().unwrap();
+    assert_eq!(actual.value(0), bytes[0]);
+    assert_eq!(actual.value(1), bytes[1]);
+    assert!(actual.is_null(2));
+    let mut request = |_: std::alloc::Layout| Ok(());
+    let mut work = |_: usize| Ok(());
+    let mut creation =
+        novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+            &mut request,
+            &mut work,
+        );
+    let exact =
+        crate::schema_mapping::catalog_value::table(&metadata, table_schema, &[], &mut creation)
+            .unwrap();
+    assert_eq!(
+        exact
+            .binding(0)
+            .unwrap()
+            .child_at(0)
+            .unwrap()
+            .logical_type(),
+        novarocks_scalar_types::ValueLogicalType::Physical
+    );
+    assert_eq!(
+        exact
+            .binding(1)
+            .unwrap()
+            .child_at(1)
+            .unwrap()
+            .logical_type(),
+        novarocks_scalar_types::ValueLogicalType::Physical
+    );
+    let sliced = scan.materialize(&batch.slice(1, 2), None, &facts).unwrap();
+    let list = sliced[0].as_any().downcast_ref::<ListArray>().unwrap();
+    assert_eq!(list.value_offsets(), &[2, 2, 4]);
+    assert!(list.is_null(0));
 }
 
 #[test]

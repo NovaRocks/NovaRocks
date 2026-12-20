@@ -436,31 +436,32 @@ impl Work {
                 novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
             context: self.context.clone(),
         };
-        let to_metadata = crate::metadata::with_pure_schema_creation(&self.context, |creation| {
-            crate::metadata::build_table_metadata(
-                crate::metadata::TableMetadataBuildInput {
-                    descriptor: &self.binding.catalog_binding(),
-                    incarnation: self.incarnation,
-                    request,
-                    loaded: physical.clone(),
-                    table_name: self.request.name().table_name().to_string(),
-                    metadata_table_type: None,
-                    snapshots: if self.complete_window_history {
-                        SnapshotLoading::All
-                    } else {
-                        self.request
-                            .observed_source_facts()
-                            .value::<IcebergObservedSourceReadFacts>(
-                                self.binding.catalog_handle().catalog_name().as_str(),
-                            )?
-                            .snapshots
+        let (to_metadata, domains) =
+            crate::metadata::with_pure_schema_creation(&self.context, |creation| {
+                crate::metadata::build_table_metadata_with_domains(
+                    crate::metadata::TableMetadataBuildInput {
+                        descriptor: &self.binding.catalog_binding(),
+                        incarnation: self.incarnation,
+                        request,
+                        loaded: physical.clone(),
+                        table_name: self.request.name().table_name().to_string(),
+                        metadata_table_type: None,
+                        snapshots: if self.complete_window_history {
+                            SnapshotLoading::All
+                        } else {
+                            self.request
+                                .observed_source_facts()
+                                .value::<IcebergObservedSourceReadFacts>(
+                                    self.binding.catalog_handle().catalog_name().as_str(),
+                                )?
+                                .snapshots
+                        },
+                        projection,
                     },
-                    projection,
-                },
-                creation,
-            )
-            .map_err(crate::metadata::metadata_creation_error)
-        })?;
+                    creation,
+                )
+                .map_err(crate::metadata::metadata_creation_error)
+            })?;
         let mut relations = crate::typed_boundary::frozen_prepared_source_relations(
             self.request.name(),
             physical.table.metadata(),
@@ -468,6 +469,7 @@ impl Work {
             self.schema.as_ref().expect("frozen To schema").clone(),
             self.pin_schema_id.expect("original schema fallback"),
             window_facts.as_ref(),
+            &domains,
         )?;
         if let Some(predicate) = self.request.exact_partition_slice() {
             let snapshot = self.endpoints[1]

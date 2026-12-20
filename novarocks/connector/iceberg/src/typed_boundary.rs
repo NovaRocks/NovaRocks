@@ -91,6 +91,7 @@ use crate::metadata_context::IcebergMetadataContext;
 use crate::read_model::{IcebergReadFile, IcebergReadSnapshot};
 use crate::read_snapshot::PreparedReadManifestList;
 use crate::ref_snapshot::resolve_branch_head_snapshot_id;
+use crate::scalar_integer_domain::ScalarIntegerDomains;
 use crate::schema_facts::row_lineage_enabled;
 use crate::typed_read::codec::public_read_schema;
 use crate::typed_read::column_handle::{corrupt, invalid, unsupported};
@@ -900,9 +901,19 @@ impl IcebergTypedBoundary {
         &self,
         table: &Table,
         domain: Arc<crate::delete_semantics::ReadDomain>,
+        integer_domains: &mut Option<ScalarIntegerDomains>,
     ) -> Result<Vec<IcebergPlannedDataFile>, ConnectorError> {
         self.check_request_active()?;
-        let projection = ChangeWindowEndpointProjection::new(table.metadata(), &domain)?;
+        let projection = ChangeWindowEndpointProjection::new(&domain, || {
+            if integer_domains.is_none() {
+                *integer_domains = Some(crate::scalar_integer_domain::metadata_declarations(
+                    table.metadata(),
+                )?);
+            }
+            Ok(integer_domains
+                .as_ref()
+                .expect("validated table observation"))
+        })?;
         let table = table.clone();
         let control = self.request_context.clone();
         let result = plan_pinned_snapshot(table, domain, control.as_ref(), None).await;
@@ -984,11 +995,20 @@ impl IcebergTypedBoundary {
             .load_pinned_relation_async(handle.schema_table_name())
             .await?;
         let partition_types = change_window_partition_types(handle.to_read_domain())?;
+        let mut integer_domains = None;
         let from_visible = self
-            .change_window_endpoint_files(&physical.table, handle.from_read_domain().clone())
+            .change_window_endpoint_files(
+                &physical.table,
+                handle.from_read_domain().clone(),
+                &mut integer_domains,
+            )
             .await?;
         let to_visible = self
-            .change_window_endpoint_files(&physical.table, handle.to_read_domain().clone())
+            .change_window_endpoint_files(
+                &physical.table,
+                handle.to_read_domain().clone(),
+                &mut integer_domains,
+            )
             .await?;
         let plan = plan_change_window_splits(
             handle,
@@ -1006,22 +1026,19 @@ impl IcebergTypedBoundary {
 /// Frozen interpretation prepared before the original complete endpoint walk.
 /// Both legacy ordinary planning and prepared execution use this same author.
 struct ChangeWindowEndpointProjection {
-    integers: crate::scalar_integer_domain::ScalarIntegerDomains,
+    integers: ScalarIntegerDomains,
     specs: BTreeMap<i32, PartitionSpec>,
 }
 impl ChangeWindowEndpointProjection {
-    fn new(
-        metadata: &TableMetadata,
+    fn new<'a>(
         domain: &crate::delete_semantics::ReadDomain,
+        declarations: impl FnOnce() -> Result<&'a ScalarIntegerDomains, ConnectorError>,
     ) -> Result<Self, ConnectorError> {
         let schema = domain
             .endpoint()
             .schema()
             .map_err(|e| corrupt(e.to_string()))?;
-        let integers = crate::scalar_integer_domain::of_schema(
-            &schema,
-            &crate::scalar_integer_domain::metadata_declarations(metadata)?,
-        )?;
+        let integers = crate::scalar_integer_domain::project_domains(&schema, declarations()?);
         let specs = domain
             .endpoint()
             .partition_spec_jsons()
@@ -3148,6 +3165,7 @@ impl IcebergTypedBoundary {
         &self,
         request: &novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitOpenRequest<Self>,
         domain: &Arc<crate::delete_semantics::ReadDomain>,
+integer_domains: &ScalarIntegerDomains,
         snapshot: crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot,
     ) -> Result<crate::catalog_control::statistics::scoped_cpu::scoped_prepared_split::PreparedSplitEndpoint, ConnectorError>{
         let crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot {
@@ -3156,14 +3174,11 @@ impl IcebergTypedBoundary {
             ..
         } = snapshot;
         let planned = match request.table.as_ref() {
-            crate::typed_read::IcebergRuntimeRelation::ChangeWindow(_) => {
-                let frozen = self.pinned_table_for_attempt(request.table.schema_table_name())?;
-                PlannedReadFileSet {
-                    files: ChangeWindowEndpointProjection::new(frozen.table.metadata(), domain)?
-                        .plan(files, self.request_context.as_ref())?,
-                    pruning: SplitPruningLedger::default(),
-                }
-            }
+            crate::typed_read::IcebergRuntimeRelation::ChangeWindow(_) => PlannedReadFileSet {
+                files: ChangeWindowEndpointProjection::new(domain, || Ok(integer_domains))?
+                    .plan(files, self.request_context.as_ref())?,
+                pruning: SplitPruningLedger::default(),
+            },
             crate::typed_read::IcebergRuntimeRelation::Table(handle) => {
                 if handle.read_domain() != Some(domain) {
                     return Err(invalid(
@@ -3991,6 +4006,12 @@ fn pinned_table_handle_with_schema(
         schema.clone(),
         pinned_data_files,
         || {
+            Ok(crate::scalar_integer_domain::project_domains(
+                &schema,
+                &crate::scalar_integer_domain::metadata_declarations(metadata)?,
+            ))
+        },
+        || {
             snapshot_id
                 .map(|id| crate::read_snapshot::mint_read_domain(metadata, id, &schema))
                 .transpose()
@@ -4005,6 +4026,7 @@ fn pinned_table_handle_with_schema_and_domain(
     snapshot_id: Option<i64>,
     schema: SchemaRef,
     pinned_data_files: Option<IcebergPinnedDataFileSet>,
+    integer_domains: impl FnOnce() -> Result<ScalarIntegerDomains, ConnectorError>,
     read_domain: impl FnOnce()
         -> Result<Option<Arc<crate::delete_semantics::ReadDomain>>, ConnectorError>,
 ) -> Result<IcebergTableHandle, ConnectorError> {
@@ -4027,8 +4049,7 @@ fn pinned_table_handle_with_schema_and_domain(
     let table_schema_json = serde_json::to_string(schema.as_ref())
         .map_err(|error| corrupt(format!("iceberg table schema cannot be encoded: {error}")))?;
 
-    let document =
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
+    let domains = integer_domains()?;
     let read_domain = read_domain()?;
     let mutation_partition_type = crate::metadata::mutation_metadata_schema(metadata, &schema)?
         .map(|mutation| serde_json::to_string(mutation.partition_type()))
@@ -4057,16 +4078,7 @@ fn pinned_table_handle_with_schema_and_domain(
         crate::document_storage::keyed::aggregate_state::read_storage_owner(metadata)?,
     )?
     .with_mutation_partition_type(mutation_partition_type)?
-    .with_scalar_integer_domains(crate::scalar_integer_domain::of_schema(
-        &schema,
-        &document.integers,
-    )?)?
-    .with_nominal_declarations(
-        crate::schema_mapping::nominal_declaration::restrict_to_schema(
-            &schema,
-            &document.nominals,
-        )?,
-    )
+    .with_projected_domains(domains)
 }
 
 /// Freeze one worker-visible change-window relation handle.
@@ -4122,11 +4134,15 @@ fn pinned_change_window_handle_with_fallback(
     }
 
     let to_schema = compatible_change_window_endpoint_schema(metadata, window, fallback_schema_id)?;
-    change_window_handle_with_frozen_schema(name, metadata, window, to_schema).map(Some)
+    let domains = crate::scalar_integer_domain::project_domains(
+        &to_schema,
+        &crate::scalar_integer_domain::metadata_declarations(metadata)?,
+    );
+    change_window_handle_with_frozen_schema(name, metadata, window, to_schema, &domains).map(Some)
 }
 
-/// Preserve the endpoint schema and nominal-domain checks for an executable
-/// difference. Prepared windows already proved their exact parent history.
+/// Matching top-level IDs and types imply the same integer projection for both ends.
+/// Prepared windows already proved their exact parent history.
 fn compatible_change_window_endpoint_schema(
     metadata: &TableMetadata,
     window: ConnectorReadChangeWindow,
@@ -4145,16 +4161,6 @@ fn compatible_change_window_endpoint_schema(
         )));
     }
 
-    let document =
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
-    let domains = &document.integers;
-    let from_domains = crate::scalar_integer_domain::of_schema(&from_schema, domains)?;
-    let to_domains = crate::scalar_integer_domain::of_schema(&to_schema, domains)?;
-    if from_domains != to_domains {
-        return Err(unsupported(
-            "Iceberg change-window endpoints have different declared scalar integer domains",
-        ));
-    }
     Ok(to_schema)
 }
 
@@ -4166,12 +4172,10 @@ fn change_window_handle_with_frozen_schema(
     metadata: &TableMetadata,
     window: ConnectorReadChangeWindow,
     to_schema: SchemaRef,
+    to_domains: &ScalarIntegerDomains,
 ) -> Result<IcebergChangeWindowHandle, ConnectorError> {
     let from = window.from_snapshot_id();
     let to = window.to_snapshot_id();
-    let document =
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
-    let to_domains = crate::scalar_integer_domain::of_schema(&to_schema, &document.integers)?;
     let columns = change_window_columns(to_schema.as_ref(), row_lineage_enabled(metadata))?
         .into_iter()
         .map(|column| {
@@ -4211,12 +4215,6 @@ fn change_window_handle_with_frozen_schema(
     })?
     .with_aggregate_state_owner(
         crate::document_storage::keyed::aggregate_state::read_storage_owner(metadata)?,
-    )?
-    .with_nominal_declarations(
-        crate::schema_mapping::nominal_declaration::restrict_to_schema(
-            &to_schema,
-            &document.nominals,
-        )?,
     )
 }
 
@@ -4235,13 +4233,31 @@ pub(crate) fn frozen_prepared_source_relations(
     to_schema: SchemaRef,
     fallback_schema_id: i32,
     window_facts: Option<&novarocks_connector_api::connector::ConnectorChangeWindowFacts>,
+    integer_domains: &ScalarIntegerDomains,
 ) -> Result<PreparedRelations, ConnectorError> {
     let to = selection.to_snapshot_id();
     let Some(facts) =
         window_facts.filter(|facts| facts.permits(ConnectorReadSourceProjection::Delta))
     else {
         return Ok(PreparedRelations {
-            to: pinned_table_handle_with_schema(name, metadata, Some(to), to_schema, None)?,
+            to: pinned_table_handle_with_schema_and_domain(
+                name,
+                metadata,
+                Some(to),
+                to_schema.clone(),
+                None,
+                || {
+                    Ok(crate::scalar_integer_domain::project_domains(
+                        &to_schema,
+                        integer_domains,
+                    ))
+                },
+                || {
+                    crate::read_snapshot::mint_read_domain(metadata, to, &to_schema)
+                        .map(Some)
+                        .map_err(corrupt)
+                },
+            )?,
             from: None,
             delta: None,
         });
@@ -4272,13 +4288,21 @@ pub(crate) fn frozen_prepared_source_relations(
             "change-window endpoint schema differs from its frozen To observation",
         ));
     }
-    let delta = change_window_handle_with_frozen_schema(name, metadata, window, to_schema.clone())?;
+    let domains = crate::scalar_integer_domain::project_domains(&to_schema, integer_domains);
+    let delta = change_window_handle_with_frozen_schema(
+        name,
+        metadata,
+        window,
+        to_schema.clone(),
+        &domains,
+    )?;
     let to = pinned_table_handle_with_schema_and_domain(
         name,
         metadata,
         Some(to),
         to_schema.clone(),
         None,
+        || Ok(domains.clone()),
         || Ok(Some(Arc::clone(delta.to_read_domain()))),
     )?;
     let from = if permits_from {
@@ -4288,6 +4312,7 @@ pub(crate) fn frozen_prepared_source_relations(
             Some(window.from_snapshot_id()),
             to_schema,
             None,
+            || Ok(domains),
             || Ok(Some(Arc::clone(delta.from_read_domain()))),
         )?)
     } else {
@@ -5879,6 +5904,7 @@ mod manifest_statistics_tests {
         }
         let metadata = builder.build().unwrap().metadata;
         let window = ConnectorReadChangeWindow::new(41, 42);
+        super::tests::check_integer_window_identities(&metadata, window);
         let handle = pinned_change_window_handle(
             &SchemaTableName::try_new("db", "tiny").unwrap(),
             &metadata,
@@ -6390,6 +6416,7 @@ mod prepared_source_relation_tests {
             snapshot_schema.clone(),
             snapshot_schema.schema_id(),
             Some(&window_facts),
+            &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
         )
         .unwrap();
         let source = Arc::new(IcebergPreparedSourceRead {
@@ -7081,6 +7108,7 @@ mod prepared_source_relation_tests {
             private.current_schema().clone(),
             private.current_schema_id(),
             Some(&append_window_facts()),
+            &crate::scalar_integer_domain::metadata_declarations(&private).unwrap(),
         )
         .unwrap();
         assert_eq!(relations.from.as_ref().unwrap().snapshot_id(), Some(41));
@@ -7171,6 +7199,7 @@ mod prepared_source_relation_tests {
             metadata.current_schema().clone(),
             metadata.current_schema_id(),
             Some(&append_window_facts()),
+            &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
         )
         .unwrap();
         let delta = relations.delta.unwrap();
@@ -7210,6 +7239,7 @@ mod prepared_source_relation_tests {
                 metadata.current_schema().clone(),
                 metadata.current_schema_id(),
                 admission.as_ref(),
+                &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
             )
             .unwrap();
             assert_eq!(relations.to.snapshot_id(), Some(42));
@@ -7234,6 +7264,7 @@ mod prepared_source_relation_tests {
                 metadata.current_schema().clone(),
                 metadata.current_schema_id(),
                 Some(&ConnectorChangeWindowFacts::NetZero(basis)),
+                &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
             )
             .unwrap();
             assert!(relations.from.is_none());
@@ -7259,6 +7290,7 @@ mod prepared_source_relation_tests {
                 Some(&ConnectorChangeWindowFacts::NetZero(
                     ConnectorChangeWindowNetZeroBasis::EqualEndpoints
                 )),
+                &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
             )
             .is_err()
         );
@@ -7280,6 +7312,7 @@ mod prepared_source_relation_tests {
             Some(&ConnectorChangeWindowFacts::NetZero(
                 ConnectorChangeWindowNetZeroBasis::EqualEndpoints,
             )),
+            &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
         )
         .unwrap();
         let original = Arc::get_mut(&mut source).unwrap();

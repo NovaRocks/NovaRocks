@@ -289,8 +289,6 @@ fn type_name_to_sql_type(data_type: &ast::TypeName) -> Result<SqlType, LiteralFa
         "json" | "jsonb" => Ok(SqlType::Json),
         "number" if generic.arguments.is_empty() => Ok(SqlType::Number),
         "varbinary" | "binary" => Ok(SqlType::Binary),
-        "bitmap" => Ok(SqlType::Bitmap),
-        "hll" => Ok(SqlType::Hll),
         "date" => Ok(SqlType::Date),
         "datetime" | "timestamp" | "timestamptz" => Ok(SqlType::DateTime),
         "datetime_ns" | "timestamp_ns" | "timestamptz_ns" => Ok(SqlType::DateTimeNs),
@@ -495,7 +493,7 @@ pub(crate) fn cast_literal(
                 LiteralFailure::rejected("cannot cast complex literal to string"),
             ),
         },
-        SqlType::Binary | SqlType::Bitmap | SqlType::Hll => match &value {
+        SqlType::Binary => match &value {
             Literal::Null => Ok(Literal::Null),
             Literal::Bool(v) => Ok(Literal::String(if *v {
                 "1".to_string()
@@ -565,9 +563,7 @@ pub fn sql_type_to_arrow_type(sql_type: &SqlType) -> Result<DataType, String> {
         SqlType::String | SqlType::BoundedCharacter(_) => Ok(DataType::Utf8View),
         SqlType::Json | SqlType::Number => Ok(DataType::LargeBinary),
         SqlType::Binary => Ok(DataType::BinaryView),
-        SqlType::Bitmap | SqlType::Hll | SqlType::Object | SqlType::Percentile => {
-            Ok(DataType::Binary)
-        }
+        SqlType::Object | SqlType::Percentile => Ok(DataType::Binary),
         SqlType::Boolean => Ok(DataType::Boolean),
         SqlType::Date => Ok(DataType::Date32),
         SqlType::DateTime => Ok(DataType::Timestamp(TimeUnit::Microsecond, None)),
@@ -625,8 +621,6 @@ fn sql_type_to_arrow_field(
     }
     let logical = match sql_type {
         SqlType::Json => Some(L::Json),
-        SqlType::Hll => Some(L::Hll),
-        SqlType::Bitmap => Some(L::Bitmap),
         SqlType::Object => Some(L::Object),
         SqlType::Percentile => Some(L::Percentile),
         _ => None,
@@ -1006,7 +1000,7 @@ pub fn column_default_to_ast_literal(
         (ColumnDefault::String(value), SqlType::String | SqlType::Json) => {
             Ok(Literal::String(value.clone()))
         }
-        (ColumnDefault::Binary(value), SqlType::Binary | SqlType::Bitmap | SqlType::Hll) => {
+        (ColumnDefault::Binary(value), SqlType::Binary) => {
             Ok(Literal::String(bytes_to_latin1_string(value)))
         }
         (ColumnDefault::Date { days_since_epoch }, SqlType::Date) => {
@@ -1081,6 +1075,7 @@ pub fn column_default_to_ast_literal(
 
 #[cfg(test)]
 mod tests {
+    mod defaults;
     use super::*;
     use crate::semantic::Literal;
 
@@ -1341,79 +1336,6 @@ mod tests {
     }
 
     #[test]
-    fn column_default_to_ast_literal_maps_positive_decimal_date_and_primitives() {
-        let cases = [
-            (
-                ColumnDefault::Boolean(true),
-                SqlType::Boolean,
-                Literal::Bool(true),
-            ),
-            (ColumnDefault::Int32(7), SqlType::TinyInt, Literal::Int(7)),
-            (
-                ColumnDefault::Int64(i64::MAX),
-                SqlType::BigInt,
-                Literal::Int(i64::MAX),
-            ),
-            (
-                ColumnDefault::Float32 {
-                    bits: 1.5_f32.to_bits(),
-                },
-                SqlType::Float,
-                Literal::Float(1.5),
-            ),
-            (
-                ColumnDefault::Float64 {
-                    bits: 2.5_f64.to_bits(),
-                },
-                SqlType::Double,
-                Literal::Float(2.5),
-            ),
-            (
-                ColumnDefault::Decimal {
-                    unscaled: 12_345,
-                    precision: 10,
-                    scale: 2,
-                },
-                SqlType::Decimal {
-                    precision: 10,
-                    scale: 2,
-                },
-                Literal::String("123.45".to_string()),
-            ),
-            (
-                ColumnDefault::String("value".to_string()),
-                SqlType::String,
-                Literal::String("value".to_string()),
-            ),
-            (
-                ColumnDefault::Date {
-                    days_since_epoch: -1,
-                },
-                SqlType::Date,
-                Literal::Date("1969-12-31".to_string()),
-            ),
-            (
-                ColumnDefault::Binary(vec![0x00, 0xff]),
-                SqlType::Bitmap,
-                Literal::String(bytes_to_latin1_string(&[0x00, 0xff])),
-            ),
-            (
-                ColumnDefault::Binary(vec![0x01, 0xfe]),
-                SqlType::Hll,
-                Literal::String(bytes_to_latin1_string(&[0x01, 0xfe])),
-            ),
-        ];
-
-        for (value, sql_type, expected) in cases {
-            assert_eq!(
-                column_default_to_ast_literal(&value, &sql_type),
-                Ok(expected),
-                "value={value:?} sql_type={sql_type:?}"
-            );
-        }
-    }
-
-    #[test]
     fn column_default_to_ast_literal_rejects_neutral_type_mismatch() {
         let error = column_default_to_ast_literal(&ColumnDefault::Int32(1), &SqlType::String)
             .unwrap_err()
@@ -1589,33 +1511,10 @@ mod tests {
 #[cfg(test)]
 mod source_failure_tests {
     use super::*;
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-    use std::error::Error;
+    use novarocks_failure_types::FailureProjection;
     fn fold(source: &str) -> Result<Literal, LiteralFailure> {
         let expr = novarocks_sql_parser::parser::parse_expression(source).unwrap();
         expr_to_literal(&expr)
-    }
-    #[test]
-    fn literal_source_keeps_original_bitmap_facts_without_text_classification() {
-        if let Some(entries) = (u32::MAX as usize).checked_add(1) {
-            let bitmap =
-                novarocks_functions::bitmap_value::BitmapValueFailure::EntryCount { entries };
-            let expected = bitmap.failure_fact();
-            let error = LiteralFailure::from(bitmap);
-            assert_eq!(error.failure_fact(), expected);
-            assert!(
-                error
-                    .source()
-                    .unwrap()
-                    .is::<novarocks_functions::bitmap_value::BitmapValueFailure>()
-            );
-        }
-        let error = LiteralFailure::rejected("cancelled resource exhausted numeric overflow");
-        assert_eq!(error.failure_fact().class(), FailureClass::Data);
-        assert_ne!(
-            error.failure_fact(),
-            novarocks_functions::DataFailureReason::NumericOutOfRange.failure_fact()
-        );
     }
     #[test]
     fn literal_source_integer_overflow_preserves_the_explicit_cause() {

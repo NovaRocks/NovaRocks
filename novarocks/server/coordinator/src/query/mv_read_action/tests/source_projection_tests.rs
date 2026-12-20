@@ -32,15 +32,15 @@ use novarocks_connector_types::{
     ConnectorName, ConnectorObjectKind, ConnectorPinnedFileSet, ConnectorReadNamedReference,
     ConnectorReadReferenceFacts, ConnectorReadReferenceKind, ConnectorReadRelationPayload,
     ConnectorReadRelationVersion, ConnectorReadSelector, ConnectorReadSplitPayload,
-    ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnSemanticKind,
-    ConnectorTableColumnVisibility, ConnectorTableDefinitionFacts, ConnectorTableIdentity,
-    ConnectorTableObjectId, ConnectorTablePlanningFacts, ConnectorViewColumn,
-    ConnectorViewIdentity, ConnectorViewMetadataValue, Constraint, LocalConnectorBindingEpoch,
-    LocalConnectorBindingKey, MvCurrentStorageMapping, MvObservedStorageMapping,
-    MvStorageColumnDeclaration, MvStorageColumnRequest, MvStoragePushdownClass,
-    StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision,
-    StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
-    StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
+    ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnVisibility,
+    ConnectorTableDefinitionFacts, ConnectorTableIdentity, ConnectorTableObjectId,
+    ConnectorTablePlanningFacts, ConnectorViewColumn, ConnectorViewIdentity,
+    ConnectorViewMetadataValue, Constraint, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
+    MvCurrentStorageMapping, MvObservedStorageMapping, MvStorageColumnDeclaration,
+    MvStorageColumnRequest, MvStoragePushdownClass, StatisticsBasisRelation, StatisticsDataVersion,
+    StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
+    StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
+    StatisticsRowCoverage,
 };
 use novarocks_connector_types::{
     ConnectorReadChangeWindow, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
@@ -595,7 +595,6 @@ impl SourceFixture {
                 ConnectorTableColumnPlanningFact::new(
                     u32::try_from(i).unwrap(),
                     ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::None,
                     if source && schema.field(i).name() == "_row_id" {
                         ConnectorTableColumnRole::RowLineageSystem
                     } else {

@@ -21,34 +21,20 @@ use super::{
 };
 use crate::{
     AggregateStateAllocator, KernelEvaluationControl, KernelFailure,
-    aggregate_host_allocator::HostAggregateAllocator,
     aggregate_scalar::{BinaryResultBuilder, ScalarWork},
-    aggregate_values::{
-        aggregate_hll_core::{self as legacy, HllPayloadRecipe, HllRawState, HllWork},
-        approx_distinct_kernel::{ApproxDistinctState, ApproxProfile},
-    },
+    aggregate_values::approx_distinct_kernel::{ApproxDistinctState, ApproxProfile},
     kernel_control::{compile_failure, invalid},
 };
 use arrow_array::BinaryArray;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::sync::Arc;
 
-enum Sketch {
-    Trino {
-        profile: ApproxProfile,
-        state: ApproxDistinctState,
-        arity: u8,
-        precision: u8,
-    },
-    Legacy(HllRawState<HostAggregateAllocator>),
-}
-
 /// One group's bounded sketch, allocated by the original aggregate state
 /// host. NULL or absent old state starts with the exact overload's empty
 /// representation; a supplied durable payload must decode under that layout.
 pub struct AggregateSketchState {
-    contract: AggregateMaintenanceContract,
-    sketch: Sketch,
+    program: AggregateSketchProgram,
+    state: ApproxDistinctState,
     needs_recompute: bool,
     failed: bool,
 }
@@ -63,7 +49,8 @@ pub struct AggregateSketchResult {
 #[derive(Clone, Debug)]
 pub struct AggregateSketchProgram {
     contract: AggregateMaintenanceContract,
-    profile: Option<(ApproxProfile, u8)>,
+    profile: ApproxProfile,
+    precision: u8,
 }
 
 impl AggregateMaintenanceContract {
@@ -71,33 +58,25 @@ impl AggregateMaintenanceContract {
         &self,
         prepare: &dyn PureCompileControl,
     ) -> Result<AggregateSketchProgram, KernelFailure> {
-        let profile = match self.0.operation {
-            Operation::ApproximateDistinct => {
-                let AggregateMaintenanceEncoding::Sketch { precision, .. } =
-                    self.components()[0].encoding
-                else {
-                    return Err(invalid(
-                        "approx_distinct is missing its durable sketch precision",
-                    ));
-                };
-                let mut work =
-                    CompileCheckpoints::try_new(prepare, CompilePhase::FunctionSpecialization)
-                        .map_err(compile_failure)?;
-                let value_type = self
-                    .input()
-                    .expect("sketch contract binds a value argument");
-                let profile = ApproxProfile::prepare(value_type, &mut work)
-                    .map_err(compile_failure)?
-                    .ok_or_else(|| invalid("sketch state has a foreign argument domain"))?;
-                work.finish().map_err(compile_failure)?;
-                Some((profile, precision))
-            }
-            Operation::LegacyNdv => None,
-            _ => return Err(invalid("aggregate has no sketch state")),
+        let Operation::ApproximateDistinct(AggregateMaintenanceEncoding::Sketch {
+            precision, ..
+        }) = self.0.operation
+        else {
+            return Err(invalid("aggregate has no sketch state"));
         };
+        let mut work = CompileCheckpoints::try_new(prepare, CompilePhase::FunctionSpecialization)
+            .map_err(compile_failure)?;
+        let value_type = self
+            .input()
+            .expect("sketch contract binds a value argument");
+        let profile = ApproxProfile::prepare(value_type, &mut work)
+            .map_err(compile_failure)?
+            .ok_or_else(|| invalid("sketch state has a foreign argument domain"))?;
+        work.finish().map_err(compile_failure)?;
         Ok(AggregateSketchProgram {
             contract: self.clone(),
             profile,
+            precision,
         })
     }
 }
@@ -114,8 +93,7 @@ impl AggregateSketchProgram {
     /// Maximum bytes of one durable Trino sketch for this original selected
     /// domain and precision. This is a payload bound, not a memory grant.
     pub fn maximum_trino_payload_bytes(&self) -> Option<usize> {
-        let (profile, precision) = self.profile.as_ref()?;
-        profile.maximum_encoded_bytes(*precision)
+        self.profile.maximum_encoded_bytes(self.precision)
     }
 
     pub fn estimate_encoded(
@@ -123,17 +101,12 @@ impl AggregateSketchProgram {
         payload: &[u8],
         control: &dyn KernelEvaluationControl,
     ) -> Result<i64, AggregateMaintenanceError> {
-        let Some((profile, precision)) = &self.profile else {
-            return Err(
-                invalid("borrowed sketch finalization requires Trino approx_distinct").into(),
-            );
-        };
         super::observed(control, |work| {
-            profile
+            self.profile
                 .estimate_encoded(
                     payload,
                     self.contract.0.arity as u8,
-                    *precision,
+                    self.precision,
                     &mut ScalarWork::new(Some(work)),
                 )
                 .map_err(trino_state_failure)
@@ -148,23 +121,9 @@ impl AggregateSketchProgram {
     ) -> Result<AggregateSketchState, AggregateMaintenanceError> {
         let mut state = super::observed(control, |work| {
             work.flush()?;
-            let sketch = match &self.profile {
-                Some((profile, precision)) => {
-                    let state = profile.create_state(allocator)?;
-                    Sketch::Trino {
-                        profile: profile.clone(),
-                        state,
-                        arity: self.contract.0.arity as u8,
-                        precision: *precision,
-                    }
-                }
-                None => Sketch::Legacy(HllRawState::new(HostAggregateAllocator::try_new(
-                    allocator,
-                )?)),
-            };
             Ok(AggregateSketchState {
-                contract: self.contract.clone(),
-                sketch,
+                program: self.clone(),
+                state: self.profile.create_state(allocator)?,
                 needs_recompute: false,
                 failed: false,
             })
@@ -189,37 +148,19 @@ impl AggregateSketchState {
             return Err(KernelFailure::InstanceFailed.into());
         }
         let result = super::observed(control, |work| {
-            let Some(value) = self.contract.checked_input(Some(input))? else {
+            let Some(value) = self.program.contract.checked_input(Some(input))? else {
                 return Ok(false);
             };
             if weight <= 0 {
                 return Ok(weight < 0);
             }
-            match &mut self.sketch {
-                Sketch::Trino {
-                    profile,
-                    state,
-                    precision,
-                    ..
-                } => profile.add_non_null(
-                    state,
-                    value.array.as_ref(),
-                    value.row,
-                    &mut ScalarWork::new(Some(work)),
-                    || Ok(*precision),
-                )?,
-                Sketch::Legacy(state) => {
-                    let mut work = HllWork::new(Some(work));
-                    let hash = legacy::hash_array_value_for_hll_observed(
-                        value.array,
-                        value.row,
-                        &mut work,
-                    )?
-                    .ok_or_else(|| invalid("NDV contribution is unexpectedly NULL"))?;
-                    state.has_value = true;
-                    legacy::update_state_register_from_hash(state, hash, &mut work)?;
-                }
-            }
+            self.program.profile.add_non_null(
+                &mut self.state,
+                value.array.as_ref(),
+                value.row,
+                &mut ScalarWork::new(Some(work)),
+                || Ok(self.program.precision),
+            )?;
             Ok(false)
         });
         match result {
@@ -245,37 +186,16 @@ impl AggregateSketchState {
             return Err(KernelFailure::InstanceFailed.into());
         }
         let result = super::observed(control, |work| {
-            match &mut self.sketch {
-                Sketch::Trino {
-                    profile,
-                    state,
-                    arity,
-                    precision,
-                } => profile
-                    .merge_state(
-                        state,
-                        encoded,
-                        *arity,
-                        *precision,
-                        &mut ScalarWork::new(Some(work)),
-                    )
-                    .map_err(trino_state_failure)?,
-                Sketch::Legacy(state) => {
-                    verify_legacy_encoding(encoded, work)?;
-                    legacy::merge_hll_bytes_with_failure(
-                        state,
-                        encoded,
-                        &mut HllWork::new(Some(work)),
-                        |_| {
-                            AggregateMaintenanceError::from(
-                                AggregateStateInconsistency::IncompatibleSketch,
-                            )
-                        },
-                        AggregateMaintenanceError::from,
-                    )?;
-                }
-            }
-            Ok(())
+            self.program
+                .profile
+                .merge_state(
+                    &mut self.state,
+                    encoded,
+                    self.program.contract.0.arity as u8,
+                    self.program.precision,
+                    &mut ScalarWork::new(Some(work)),
+                )
+                .map_err(trino_state_failure)
         });
         if result.is_err() {
             self.failed = true;
@@ -284,16 +204,7 @@ impl AggregateSketchState {
     }
 
     pub fn retained_bytes(&self) -> usize {
-        match &self.sketch {
-            Sketch::Trino { state, .. } => state.retained_bytes(),
-            Sketch::Legacy(state) => {
-                state.allocator.metadata_bytes()
-                    + state
-                        .registers
-                        .as_ref()
-                        .map_or(0, |_| legacy::HLL_REGISTERS_COUNT)
-            }
-        }
+        self.state.retained_bytes()
     }
 
     pub fn append_encoded(
@@ -338,26 +249,13 @@ impl AggregateSketchState {
         output: &mut BinaryResultBuilder,
         work: &mut crate::EvaluationCheckpoints<'_>,
     ) -> Result<(), AggregateMaintenanceError> {
-        match &self.sketch {
-            Sketch::Trino {
-                profile,
-                state,
-                arity,
-                precision,
-            } => {
-                profile.encode_state(
-                    state,
-                    *arity,
-                    *precision,
-                    output,
-                    &mut ScalarWork::new(Some(work)),
-                )?;
-            }
-            Sketch::Legacy(state) => {
-                let payload = legacy::serialize_hll_state(state, &mut HllWork::new(Some(work)))?;
-                output.append_value(payload.as_deref().unwrap_or(&[crate::hll::HLL_DATA_EMPTY]))?;
-            }
-        }
+        self.program.profile.encode_state(
+            &self.state,
+            self.program.contract.0.arity as u8,
+            self.program.precision,
+            output,
+            &mut ScalarWork::new(Some(work)),
+        )?;
         Ok(())
     }
 
@@ -374,14 +272,10 @@ impl AggregateSketchState {
             }
             let mut builder = BinaryResultBuilder::new();
             self.encode_into(&mut builder, work)?;
-            let estimate = match &self.sketch {
-                Sketch::Trino { profile, state, .. } => {
-                    profile.estimate_state(state, &mut ScalarWork::new(Some(work)))?
-                }
-                Sketch::Legacy(state) => {
-                    legacy::estimate_cardinality(state, &mut HllWork::new(Some(work)))?
-                }
-            };
+            let estimate = self
+                .program
+                .profile
+                .estimate_state(&self.state, &mut ScalarWork::new(Some(work)))?;
             Ok(AggregateMaintenanceUpdate::Ready(AggregateSketchResult {
                 encoded: builder.finish()?,
                 estimate,
@@ -394,48 +288,5 @@ fn trino_state_failure(error: KernelFailure) -> AggregateMaintenanceError {
     match error {
         KernelFailure::InvalidProgram(_) => AggregateStateInconsistency::IncompatibleSketch.into(),
         other => other.into(),
-    }
-}
-
-/// Durable NDV state is always encoded by this owner. The ordinary HLL SQL
-/// merge accepts additional external payloads as values and hashes them as
-/// opaque bytes; persisted maintenance state cannot use that conversion.
-fn verify_legacy_encoding(
-    bytes: &[u8],
-    work: &mut crate::EvaluationCheckpoints<'_>,
-) -> Result<(), AggregateMaintenanceError> {
-    let incompatible = || AggregateStateInconsistency::IncompatibleSketch;
-    // The original register index and rho calculation permit this maximum.
-    let max_rank = (u64::BITS - legacy::HLL_REGISTERS_COUNT.trailing_zeros() + 1) as u8;
-    match legacy::hll_payload_recipe(bytes).map_err(|_| incompatible())? {
-        HllPayloadRecipe::Empty if bytes.len() == 1 => Ok(()),
-        HllPayloadRecipe::Sparse(_) => {
-            let mut previous = None;
-            let (entries, []) = bytes[5..].as_chunks::<3>() else {
-                return Err(incompatible().into());
-            };
-            for entry in entries {
-                let index = u16::from_le_bytes([entry[0], entry[1]]);
-                if usize::from(index) >= legacy::HLL_REGISTERS_COUNT
-                    || previous.is_some_and(|previous| previous >= index)
-                    || !(1..=max_rank).contains(&entry[2])
-                {
-                    return Err(incompatible().into());
-                }
-                previous = Some(index);
-                work.step()?;
-            }
-            Ok(())
-        }
-        HllPayloadRecipe::Full => {
-            for rank in &bytes[1..] {
-                if *rank > max_rank {
-                    return Err(incompatible().into());
-                }
-                work.step()?;
-            }
-            Ok(())
-        }
-        _ => Err(incompatible().into()),
     }
 }

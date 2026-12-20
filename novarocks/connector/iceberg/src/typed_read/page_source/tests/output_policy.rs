@@ -99,7 +99,6 @@ fn fixed_byte_projection_preserves_selected_bytes_and_nulls_after_binding() {
     let target = super::super::output_carrier(
         bound.field(0),
         super::super::IcebergReadProjection::Sql,
-        &Default::default(),
         &frozen,
     )
     .unwrap();
@@ -107,7 +106,6 @@ fn fixed_byte_projection_preserves_selected_bytes_and_nulls_after_binding() {
     let storage_target = super::super::output_carrier(
         bound.field(0),
         super::super::IcebergReadProjection::Storage,
-        &Default::default(),
         &frozen,
     )
     .unwrap();
@@ -147,7 +145,6 @@ fn fixed_byte_projection_preserves_selected_bytes_and_nulls_after_binding() {
     let state_target = super::super::output_carrier(
         bound.field(0),
         super::super::IcebergReadProjection::AggregateState,
-        &Default::default(),
         &frozen,
     )
     .unwrap();

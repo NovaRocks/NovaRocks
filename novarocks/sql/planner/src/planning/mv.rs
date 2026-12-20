@@ -305,6 +305,7 @@ mod apply_key_facts_tests {
 
 #[cfg(test)]
 mod refresh_property_facade_tests {
+    mod domains;
     use super::*;
     use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable};
     use crate::planner::table::{
@@ -338,8 +339,6 @@ mod refresh_property_facade_tests {
                             DataType::LargeBinary,
                             Some(SqlType::Variant),
                         ),
-                        ("hll_value", DataType::Binary, Some(SqlType::Hll)),
-                        ("bitmap_value", DataType::Binary, Some(SqlType::Bitmap)),
                         (
                             "large_value",
                             DataType::FixedSizeBinary(16),
@@ -476,110 +475,6 @@ mod refresh_property_facade_tests {
         assert_eq!(input.analysis_facts().output_columns[1].name, "Total");
     }
 
-    struct PersistenceDomainCatalog(ColumnDef);
-
-    impl PlannerTableProvider for PersistenceDomainCatalog {
-        fn resolve_table_for_analysis(
-            &self,
-            catalog: Option<&str>,
-            database: &str,
-            table: &str,
-        ) -> Result<ResolvedAnalyzerTable, String> {
-            let planner = TableDef {
-                name: table.to_string(),
-                columns: vec![self.0.clone()],
-                iceberg_row_lineage_metadata_columns: Vec::new(),
-                source: ScanSource::Sql(SqlScanSource::new(
-                    crate::compiler::mv_rewrite::test_target_binding(),
-                    SqlTableIdentity {
-                        catalog: catalog.unwrap_or("ice").to_string(),
-                        namespace: database.to_string(),
-                        table: table.to_string(),
-                    },
-                    SqlScanKind::Data {
-                        version: SqlTableVersionSelector::Current,
-                    },
-                )),
-            };
-            Ok(ResolvedAnalyzerTable::from_planner(
-                catalog, database, planner,
-            ))
-        }
-    }
-
-    #[test]
-    fn m07_mv_persistence_checks_complete_declared_domain_and_actual_nested_markers() {
-        use arrow::datatypes::Field;
-        use novarocks_catalog_types::schema::SqlType;
-        use novarocks_scalar_types::arrow_logical_type::{LogicalType, field_with_logical_type};
-        use std::sync::Arc;
-
-        let list = |field| DataType::List(Arc::new(field));
-        let cases = [
-            (DataType::Binary, Some(SqlType::Object)),
-            (
-                list(Field::new("item", DataType::Binary, true)),
-                Some(SqlType::Array(Box::new(SqlType::Percentile))),
-            ),
-            (
-                list(field_with_logical_type(
-                    Field::new("item", DataType::Binary, true),
-                    LogicalType::Object,
-                )),
-                Some(SqlType::Array(Box::new(SqlType::Object))),
-            ),
-            (
-                DataType::Struct(
-                    vec![Arc::new(field_with_logical_type(
-                        Field::new("state", DataType::Binary, true),
-                        LogicalType::Percentile,
-                    ))]
-                    .into(),
-                ),
-                Some(SqlType::Struct(vec![("state".into(), SqlType::Percentile)])),
-            ),
-        ];
-        let query = parse_query("SELECT state AS renamed FROM source");
-        for (data_type, logical_type) in cases {
-            let catalog = PersistenceDomainCatalog(ColumnDef {
-                name: "state".into(),
-                data_type,
-                nullable: true,
-                write_default: None,
-                logical_type,
-            });
-            let (resolved, _, factory) =
-                crate::analyzer::analyze(sql_catalog![Identity], &query, &catalog, "sales")
-                    .expect("source declaration must analyze");
-            assert_eq!(
-                validate_persistable_output(&resolved, &factory),
-                Err(
-                    "Object and Percentile result domains are unsupported for persisted schemas"
-                        .into()
-                )
-            );
-        }
-        for logical_type in [
-            None,
-            Some(SqlType::Binary),
-            Some(SqlType::Bitmap),
-            Some(SqlType::Hll),
-        ] {
-            let catalog = PersistenceDomainCatalog(ColumnDef {
-                name: "state".into(),
-                data_type: DataType::Binary,
-                nullable: true,
-                write_default: None,
-                logical_type,
-            });
-            let (resolved, _, factory) =
-                crate::analyzer::analyze(sql_catalog![Identity], &query, &catalog, "sales")
-                    .unwrap();
-            validate_persistable_output(&resolved, &factory)
-                .expect("existing domains retain their existing persistence policy");
-        }
-    }
-
     fn observed_schema() -> SqlMvObservedSchemaFacts {
         SqlMvObservedSchemaFacts::new(vec![
             SqlMvObservedFieldFacts::new(10, "id".to_string(), "long".to_string(), true),
@@ -679,32 +574,6 @@ mod refresh_property_facade_tests {
             })
         );
         assert_eq!(facts.join, Some(SqlImvJoinFacts { join_key_count: 1 }));
-    }
-
-    #[test]
-    fn mv_output_facade_preserves_actual_catalog_root_domains() {
-        use novarocks_scalar_types::ValueLogicalType;
-        let facts = analyzed_refresh_input("SELECT doc, variant_value, hll_value, bitmap_value, large_value, fixed_value FROM logical_domains").analysis_facts();
-        let expected = [
-            ValueLogicalType::Json,
-            ValueLogicalType::Variant,
-            ValueLogicalType::Hll,
-            ValueLogicalType::Bitmap,
-            ValueLogicalType::LargeInt,
-            ValueLogicalType::Physical,
-        ];
-        for (column, logical_type) in facts.output_columns.iter().zip(expected) {
-            assert_eq!(column.value_type.logical_type(), logical_type);
-            assert!(column.value_type.nullable());
-        }
-        assert_eq!(
-            facts.output_columns[4].value_type.data_type(),
-            facts.output_columns[5].value_type.data_type()
-        );
-        assert_ne!(
-            facts.output_columns[4].value_type,
-            facts.output_columns[5].value_type
-        );
     }
 
     #[test]
@@ -3234,19 +3103,10 @@ fn classify_aggregate_call(
 
     let (function, input) = match function_name.as_str() {
         "count" => classify_count_input(functions, args)?,
-        "approx_count_distinct" | "ndv" | "hll_ndv" => (
+        "approx_distinct" if allow_trino_sketch => (
             AggregateFunctionKind::ApproxCountDistinct,
-            classify_approx_count_distinct_input(functions, args)?,
+            classify_approx_distinct_input(functions, args)?,
         ),
-        "approx_distinct" if allow_trino_sketch && (1..=2).contains(&args.len()) => {
-            if let Some(accuracy) = args.get(1) {
-                reject_unsupported_expr(functions, accuracy).map_err(aggregate_expr_error)?;
-            }
-            (
-                AggregateFunctionKind::ApproxCountDistinct,
-                classify_approx_count_distinct_input(functions, &args[..1])?,
-            )
-        }
         "sum" => (
             AggregateFunctionKind::Sum,
             classify_sum_input(functions, args)?,
@@ -3337,24 +3197,22 @@ fn classify_count_distinct_input(
     Ok(AggregateInput::Expr(Box::new((**arg).clone())))
 }
 
-fn classify_approx_count_distinct_input(
+fn classify_approx_distinct_input(
     functions: &dyn SqlFunctionCatalog,
     args: &[&Expr],
 ) -> Result<AggregateInput, String> {
-    if args.len() > 1 {
-        return Err(format!(
-            "APPROX_COUNT_DISTINCT with {} arguments is not supported in incremental materialized views; the precision hint argument is not supported in IVM. Please use the single-argument form: APPROX_COUNT_DISTINCT(col)",
-            args.len()
-        ));
-    }
-    let [arg] = args else {
-        return Err("APPROX_COUNT_DISTINCT requires exactly one column expression".to_string());
+    let ([value] | [value, _]) = args else {
+        return Err(
+            "APPROX_DISTINCT requires an expression and optional standard error".to_string(),
+        );
     };
-    if matches!(arg, Expr::Identifier(ident) if ident.value == "*") {
-        return Err("APPROX_COUNT_DISTINCT(*) is not supported".to_string());
+    if matches!(value, Expr::Identifier(ident) if ident.value == "*") {
+        return Err("APPROX_DISTINCT(*) is not supported".to_string());
     }
-    reject_unsupported_expr(functions, arg).map_err(aggregate_expr_error)?;
-    Ok(AggregateInput::Expr(Box::new((**arg).clone())))
+    for arg in args {
+        reject_unsupported_expr(functions, arg).map_err(aggregate_expr_error)?;
+    }
+    Ok(AggregateInput::Expr(Box::new((**value).clone())))
 }
 
 fn classify_sum_input(
@@ -3848,21 +3706,16 @@ fn is_aggregate_function(functions: &dyn SqlFunctionCatalog, name: &str) -> bool
     // statement catalogue and normal SQL analysis can admit a user call.
     functions.contains_aggregate(name)
         || (name == "every" && functions.contains_aggregate("bool_and"))
-        || is_legacy_unresolved_aggregate_function_name(name)
         || matches!(
             name,
             "array_agg_distinct"
                 | "percentile_approx"
                 | "percentile_approx_weighted"
-                | "approx_count_distinct"
                 | "approx_top_k"
-                | "hll_raw"
-                | "ndv"
                 | "variance_samp"
                 | "variance_pop"
                 | "std"
                 | "histogram"
-                | "histogram_hll_ndv"
                 | "boolor_agg"
                 | "booland_agg"
                 | "min_n"
@@ -4440,68 +4293,12 @@ mod tests {
     }
 
     #[test]
-    fn classify_approx_count_distinct_aliases() {
-        let global = "select approx_count_distinct(user_id) from ice.ns.events";
-        let IncrementalMvShape::Aggregate(shape) =
-            classify_sql(sql_catalog![Aggregate], global).unwrap()
-        else {
-            panic!("expected aggregate shape for {global}");
-        };
-        assert!(shape.group_keys.is_empty());
-        assert_eq!(
-            shape.aggregates[0].function,
-            AggregateFunctionKind::ApproxCountDistinct
-        );
-
-        for function_name in ["approx_count_distinct", "ndv", "hll_ndv"] {
-            let sql = format!(
-                "select region, {function_name}(user_id) from ice.ns.events group by region"
-            );
-            let IncrementalMvShape::Aggregate(shape) =
-                classify_sql(sql_catalog![Aggregate], &sql).unwrap()
-            else {
-                panic!("expected aggregate shape for {sql}");
-            };
-            assert_eq!(shape.group_keys.len(), 1);
-            assert_eq!(
-                shape.aggregates[0].function,
-                AggregateFunctionKind::ApproxCountDistinct
-            );
-        }
-    }
-
-    #[test]
-    fn classify_approx_count_distinct_hint_rejected() {
+    fn classify_approx_distinct_distinct_modifier_rejected() {
         let err = classify_sql(
             sql_catalog![Aggregate],
-            "select region, approx_count_distinct(user_id, 14) from ice.ns.events group by region",
+            "select region, approx_distinct(distinct user_id) from ice.ns.events group by region",
         )
         .unwrap_err();
-
-        assert!(err.contains("precision hint"), "got: {err}");
-    }
-
-    #[test]
-    fn classify_approx_count_distinct_star_rejected() {
-        let err = classify_sql(
-            sql_catalog![Aggregate],
-            "select region, approx_count_distinct(*) from ice.ns.events group by region",
-        )
-        .unwrap_err();
-
-        assert!(
-            err.contains("APPROX_COUNT_DISTINCT requires exactly one column expression"),
-            "got: {err}"
-        );
-    }
-
-    #[test]
-    fn classify_approx_count_distinct_distinct_modifier_rejected() {
-        let err = classify_sql(sql_catalog![Aggregate],
-            "select region, approx_count_distinct(distinct user_id) from ice.ns.events group by region",
-        )
-        .unwrap_err();
-
         assert!(err.contains("DISTINCT"), "got: {err}");
     }
 
@@ -6302,41 +6099,41 @@ fn count_aggregate_projection_outputs(
             continue;
         }
 
-        match &item.expr.kind {
-            ExprKind::AggregateCall {
-                name,
-                args,
-                distinct,
-                order_by,
-                filter,
-                resolved,
-                ..
-            } => {
-                if filter.is_some() {
-                    return Err(
-                        crate::analyze_error::AnalyzeError::unsupported_expression_without_span(
-                            "Iceberg IMV refresh contract does not support aggregate FILTER",
-                        )
-                        .into(),
-                    );
+        if let ExprKind::AggregateCall {
+            name,
+            args,
+            distinct,
+            order_by,
+            filter,
+            resolved,
+            ..
+        } = &item.expr.kind
+        {
+            if filter.is_some() {
+                return Err(
+                    crate::analyze_error::AnalyzeError::unsupported_expression_without_span(
+                        "Iceberg IMV refresh contract does not support aggregate FILTER",
+                    )
+                    .into(),
+                );
+            }
+            work.flush()?;
+            if matches!(
+                resolved.aggregate_semantics(),
+                Some(novarocks_functions::AggregateSemantics::ApproximateDistinct { .. })
+            ) {
+                if sketch_overload == Some(&resolved.selected.overload) {
+                    validate_aggregate_argument_exprs(args)?;
+                    aggregate_count += 1;
+                    work.step()?;
+                    continue;
                 }
-                work.flush()?;
-                if matches!(
-                    resolved.aggregate_semantics(),
-                    Some(novarocks_functions::AggregateSemantics::ApproximateDistinct { .. })
-                ) {
-                    if sketch_overload == Some(&resolved.selected.overload) {
-                        validate_aggregate_argument_exprs(args)?;
-                        aggregate_count += 1;
-                        work.step()?;
-                        continue;
-                    }
-                    let state = resolved
-                        .selected
-                        .aggregate
-                        .as_ref()
-                        .expect("resolved approx_distinct state signature");
-                    return Err(
+                let state = resolved
+                    .selected
+                    .aggregate
+                    .as_ref()
+                    .expect("resolved approx_distinct state signature");
+                return Err(
                         crate::analyze_error::AnalyzeError::unsupported_expression_without_span(
                             format!(
                                 "Iceberg IMV requires an installed persistent state author for overload {} (ordinary state format {}). The approx_distinct IVM state contract is unavailable",
@@ -6344,27 +6141,12 @@ fn count_aggregate_projection_outputs(
                             ),
                         ).into(),
                     );
-                }
-                validate_supported_aggregate_call(name, args.len(), *distinct, order_by)?;
-                validate_aggregate_argument_exprs(args)?;
-                aggregate_count += 1;
-                work.step()?;
-                continue;
             }
-            ExprKind::FunctionCall {
-                name,
-                args,
-                distinct,
-                ..
-            } if is_legacy_unresolved_aggregate_function_name(name) => {
-                work.flush()?;
-                validate_supported_aggregate_call(name, args.len(), *distinct, &[])?;
-                validate_aggregate_argument_exprs(args)?;
-                aggregate_count += 1;
-                work.step()?;
-                continue;
-            }
-            _ => {}
+            validate_supported_aggregate_call(name, args.len(), *distinct, order_by)?;
+            validate_aggregate_argument_exprs(args)?;
+            aggregate_count += 1;
+            work.step()?;
+            continue;
         }
 
         work.flush()?;
@@ -6408,11 +6190,6 @@ fn validate_non_contract_aggregate_projection_expr(expr: &TypedExpr) -> Result<(
             distinct,
             ..
         } => {
-            if is_legacy_unresolved_aggregate_function_name(name) {
-                return Err(format!(
-                    "Iceberg IMV refresh contract does not support aggregate function `{name}` outside direct aggregate outputs"
-                ));
-            }
             if *distinct {
                 return Err(format!(
                     "Iceberg IMV refresh contract does not support DISTINCT scalar function `{name}`"
@@ -6466,9 +6243,6 @@ fn validate_supported_aggregate_call(
     let supported = matches!(
         normalized.as_str(),
         "count"
-            | "approx_count_distinct"
-            | "ndv"
-            | "hll_ndv"
             | "sum"
             | "avg"
             | "min"
@@ -6506,10 +6280,6 @@ fn validate_aggregate_argument_exprs(args: &[TypedExpr]) -> Result<(), String> {
     args.iter().try_for_each(validate_projection_filter_expr)
 }
 
-fn is_legacy_unresolved_aggregate_function_name(name: &str) -> bool {
-    name.eq_ignore_ascii_case("hll_ndv")
-}
-
 fn validate_projection_filter_exprs(select: &ResolvedSelect) -> Result<(), String> {
     for item in &select.projection {
         validate_projection_filter_expr(&item.expr)?;
@@ -6541,11 +6311,6 @@ fn validate_projection_filter_expr(expr: &TypedExpr) -> Result<(), String> {
             distinct,
             ..
         } => {
-            if is_legacy_unresolved_aggregate_function_name(name) {
-                return Err(format!(
-                    "Iceberg IMV refresh contract does not support aggregate function `{name}` in projection/filter shapes"
-                ));
-            }
             if *distinct {
                 return Err(format!(
                     "Iceberg IMV refresh contract does not support DISTINCT scalar function `{name}`"

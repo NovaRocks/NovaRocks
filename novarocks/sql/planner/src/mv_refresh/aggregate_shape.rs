@@ -21,7 +21,7 @@
 //! first-refresh state projection.  Physical aggregate-state codecs and merge
 //! execution remain application/runtime concerns.
 
-use super::{AggregateFunctionKind, VisibleAggregateOutput};
+use super::VisibleAggregateOutput;
 use novarocks_sql_parser::printer;
 use novarocks_sql_parser::{ast, build};
 
@@ -41,10 +41,42 @@ pub(crate) enum SqlAggregateInput {
     Expr(Box<ast::Expr>),
 }
 
+/// Only aggregates with SQL state and visible functions enter this projection.
+/// Other maintenance plans use their bound aggregate contracts directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StateCombinator {
+    Count,
+    Sum,
+    Avg,
+    Min,
+    Max,
+    BoolOr,
+    BoolAnd,
+    CountDistinct,
+}
+
+impl TryFrom<super::AggregateFunctionKind> for StateCombinator {
+    type Error = String;
+    fn try_from(kind: super::AggregateFunctionKind) -> Result<Self, String> {
+        use super::AggregateFunctionKind::*;
+        match kind {
+            Count => Ok(Self::Count),
+            Sum => Ok(Self::Sum),
+            Avg => Ok(Self::Avg),
+            Min => Ok(Self::Min),
+            Max => Ok(Self::Max),
+            BoolOr => Ok(Self::BoolOr),
+            BoolAnd => Ok(Self::BoolAnd),
+            CountDistinct => Ok(Self::CountDistinct),
+            ApproxCountDistinct => Err(aggregate_error()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SqlAggregateCall {
     pub(crate) output_name: String,
-    pub(crate) function: AggregateFunctionKind,
+    pub(crate) function: StateCombinator,
     pub(crate) input: SqlAggregateInput,
 }
 
@@ -126,7 +158,7 @@ impl SqlAggregateCalls {
 
     pub(crate) fn needs_retraction_count_state(&self) -> bool {
         !self.aggregates.iter().any(|aggregate| {
-            aggregate.function == AggregateFunctionKind::Count
+            aggregate.function == StateCombinator::Count
                 && matches!(aggregate.input, SqlAggregateInput::Star)
         })
     }
@@ -262,36 +294,30 @@ fn classify_aggregate_call(
     let args = argument_values.as_slice();
     let (function, input) = match name.as_str() {
         "count" if function.distinct => (
-            AggregateFunctionKind::CountDistinct,
+            StateCombinator::CountDistinct,
             single_expression_input(args, "COUNT(DISTINCT)")?,
         ),
         "count" if !function.distinct => count_input(args)?,
-        "approx_count_distinct" | "ndv" | "hll_ndv" if !function.distinct => (
-            AggregateFunctionKind::ApproxCountDistinct,
-            single_expression_input(args, "APPROX_COUNT_DISTINCT")?,
-        ),
-        "sum" if !function.distinct => (
-            AggregateFunctionKind::Sum,
-            single_expression_input(args, "SUM")?,
-        ),
-        "avg" if !function.distinct => (
-            AggregateFunctionKind::Avg,
-            single_expression_input(args, "AVG")?,
-        ),
+        "sum" if !function.distinct => {
+            (StateCombinator::Sum, single_expression_input(args, "SUM")?)
+        }
+        "avg" if !function.distinct => {
+            (StateCombinator::Avg, single_expression_input(args, "AVG")?)
+        }
         "min" if !function.distinct => (
-            AggregateFunctionKind::Min,
+            StateCombinator::Min,
             single_expression_input(args, "MIN/MAX")?,
         ),
         "max" if !function.distinct => (
-            AggregateFunctionKind::Max,
+            StateCombinator::Max,
             single_expression_input(args, "MIN/MAX")?,
         ),
         "bool_or" | "boolor_agg" if !function.distinct => (
-            AggregateFunctionKind::BoolOr,
+            StateCombinator::BoolOr,
             single_expression_input(args, "BOOL_OR/BOOL_AND")?,
         ),
         "bool_and" | "booland_agg" if !function.distinct => (
-            AggregateFunctionKind::BoolAnd,
+            StateCombinator::BoolAnd,
             single_expression_input(args, "BOOL_OR/BOOL_AND")?,
         ),
         _ => return Err(aggregate_error()),
@@ -303,19 +329,19 @@ fn classify_aggregate_call(
     })
 }
 
-fn count_input(args: &[&ast::Expr]) -> Result<(AggregateFunctionKind, SqlAggregateInput), String> {
+fn count_input(args: &[&ast::Expr]) -> Result<(StateCombinator, SqlAggregateInput), String> {
     if args.is_empty() {
-        return Ok((AggregateFunctionKind::Count, SqlAggregateInput::Star));
+        return Ok((StateCombinator::Count, SqlAggregateInput::Star));
     }
     let [arg] = args else {
         return Err(aggregate_error());
     };
     match arg {
         ast::Expr::Identifier(ident) if ident.value == "*" => {
-            Ok((AggregateFunctionKind::Count, SqlAggregateInput::Star))
+            Ok((StateCombinator::Count, SqlAggregateInput::Star))
         }
         expr => Ok((
-            AggregateFunctionKind::Count,
+            StateCombinator::Count,
             SqlAggregateInput::Expr(Box::new((**expr).clone())),
         )),
     }
@@ -339,7 +365,7 @@ fn state_combinator_select_items(
     aggregate: &SqlAggregateCall,
 ) -> Result<Vec<ast::SelectItem>, String> {
     let argument = match &aggregate.input {
-        SqlAggregateInput::Star if aggregate.function == AggregateFunctionKind::Count => {
+        SqlAggregateInput::Star if aggregate.function == StateCombinator::Count => {
             build::integer(1)
         }
         SqlAggregateInput::Star => {
@@ -350,7 +376,7 @@ fn state_combinator_select_items(
         }
         SqlAggregateInput::Expr(expr) => expr.as_ref().clone(),
     };
-    if aggregate.function == AggregateFunctionKind::Avg {
+    if aggregate.function == StateCombinator::Avg {
         return Ok(vec![
             aggregate_select_item(
                 "sum_state",
@@ -371,31 +397,29 @@ fn state_combinator_select_items(
     )?])
 }
 
-fn aggregate_label(kind: AggregateFunctionKind) -> &'static str {
+fn aggregate_label(kind: StateCombinator) -> &'static str {
     match kind {
-        AggregateFunctionKind::Count => "COUNT",
-        AggregateFunctionKind::Sum => "SUM",
-        AggregateFunctionKind::Avg => "AVG",
-        AggregateFunctionKind::Min => "MIN",
-        AggregateFunctionKind::Max => "MAX",
-        AggregateFunctionKind::BoolOr => "BOOL_OR",
-        AggregateFunctionKind::BoolAnd => "BOOL_AND",
-        AggregateFunctionKind::CountDistinct => "COUNT_DISTINCT",
-        AggregateFunctionKind::ApproxCountDistinct => "APPROX_COUNT_DISTINCT",
+        StateCombinator::Count => "COUNT",
+        StateCombinator::Sum => "SUM",
+        StateCombinator::Avg => "AVG",
+        StateCombinator::Min => "MIN",
+        StateCombinator::Max => "MAX",
+        StateCombinator::BoolOr => "BOOL_OR",
+        StateCombinator::BoolAnd => "BOOL_AND",
+        StateCombinator::CountDistinct => "COUNT_DISTINCT",
     }
 }
 
-fn state_combinator_name(kind: AggregateFunctionKind) -> &'static str {
+fn state_combinator_name(kind: StateCombinator) -> &'static str {
     match kind {
-        AggregateFunctionKind::Count => "count_state",
-        AggregateFunctionKind::Sum => "sum_state",
-        AggregateFunctionKind::Avg => unreachable!("AVG expands to sum_state and count_state"),
-        AggregateFunctionKind::Min => "min_state",
-        AggregateFunctionKind::Max => "max_state",
-        AggregateFunctionKind::BoolOr => "bool_or_state",
-        AggregateFunctionKind::BoolAnd => "bool_and_state",
-        AggregateFunctionKind::CountDistinct => "count_distinct_state",
-        AggregateFunctionKind::ApproxCountDistinct => "approx_count_distinct_state",
+        StateCombinator::Count => "count_state",
+        StateCombinator::Sum => "sum_state",
+        StateCombinator::Avg => unreachable!("AVG expands to sum_state and count_state"),
+        StateCombinator::Min => "min_state",
+        StateCombinator::Max => "max_state",
+        StateCombinator::BoolOr => "bool_or_state",
+        StateCombinator::BoolAnd => "bool_and_state",
+        StateCombinator::CountDistinct => "count_distinct_state",
     }
 }
 

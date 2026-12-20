@@ -49,39 +49,24 @@ pub(super) fn publish(
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<ConnectorReadPublicSchema, CreationFailure> {
     creation.work(1)?;
-    let (schema, nominal, table, source_bytes) = match relation {
+    let (schema, table, source_bytes) = match relation {
         IcebergRuntimeRelation::Table(table) => {
             creation.work(table.table_schema_json().len())?;
             let schema = table.parse_table_schema()?;
             creation.work(1)?;
-            (
-                Some(schema),
-                Some(table.nominal_declarations()),
-                Some(table),
-                table.table_schema_json().len(),
-            )
+            (Some(schema), Some(table), table.table_schema_json().len())
         }
         IcebergRuntimeRelation::ChangeWindow(window) => {
             creation.work(window.table_schema_json().len())?;
             let schema = window.parse_table_schema()?;
             creation.work(1)?;
-            (
-                Some(schema),
-                Some(window.nominal_declarations()),
-                None,
-                window.table_schema_json().len(),
-            )
+            (Some(schema), None, window.table_schema_json().len())
         }
         IcebergRuntimeRelation::TableFunction(function) => {
             creation.work(function.table_schema_json().len())?;
             let schema = function.parse_table_schema()?;
             creation.work(1)?;
-            (
-                Some(schema),
-                Some(function.nominal_declarations()),
-                None,
-                function.table_schema_json().len(),
-            )
+            (Some(schema), None, function.table_schema_json().len())
         }
         _ => {
             return Err(ConnectorError::new(
@@ -141,12 +126,6 @@ pub(super) fn publish(
             }
         };
         validate_column_declaration(source, column, schema.as_ref(), table, relation, creation)?;
-        let empty = Default::default();
-        let column_nominals = if mutation_partition::is_file_metadata(source.id) {
-            &empty
-        } else {
-            nominal.unwrap_or(&empty)
-        };
         let declared = match column
             .table_changes_role()
             .and_then(TableChangesColumnRole::temporal_type)
@@ -155,7 +134,6 @@ pub(super) fn publish(
             None => crate::schema_mapping::typed_value::from_field(
                 source,
                 column.nullable(),
-                column_nominals,
                 column.scalar_integer_domain(),
                 relation
                     .read_projection()

@@ -69,9 +69,9 @@ fn strict_rejects_duplicate_slot_id() {
 
 #[test]
 fn chunk_schema_recovers_logical_metadata_and_unique_id() {
-    let hll_field =
-        field_with_logical_type(Field::new("a", DataType::Binary, true), LogicalType::Hll);
-    let schema = Arc::new(Schema::new(vec![hll_field.clone()]));
+    let object_field =
+        field_with_logical_type(Field::new("a", DataType::Binary, true), LogicalType::Object);
+    let schema = Arc::new(Schema::new(vec![object_field.clone()]));
     let batch = RecordBatch::try_new(
         schema,
         vec![Arc::new(BinaryArray::from(vec![Some(b"x".as_slice())]))],
@@ -82,7 +82,7 @@ fn chunk_schema_recovers_logical_metadata_and_unique_id() {
         Arc::new(
             ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
                 SlotId::new(7),
-                hll_field,
+                object_field,
                 None,
                 Some(77),
             )])
@@ -97,9 +97,12 @@ fn chunk_schema_recovers_logical_metadata_and_unique_id() {
     assert_eq!(slot.data_type(), &DataType::Binary);
     assert_eq!(
         slot.field_schema().logical_type(),
-        Some(novarocks_scalar_types::ValueLogicalType::Hll)
+        Some(novarocks_scalar_types::ValueLogicalType::Object)
     );
-    assert_eq!(logical_type_of_field(slot.field()), Some(LogicalType::Hll));
+    assert_eq!(
+        logical_type_of_field(slot.field()),
+        Some(LogicalType::Object)
+    );
     assert_eq!(slot.name(), "a");
     assert_eq!(slot.unique_id(), Some(77));
 }

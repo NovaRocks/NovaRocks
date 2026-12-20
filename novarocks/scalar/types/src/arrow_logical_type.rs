@@ -25,8 +25,6 @@ use crate::NR_LOGICAL_TYPE_KEY;
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum LogicalType {
     Json,
-    Hll,
-    Bitmap,
     Object,
     Percentile,
 }
@@ -36,8 +34,6 @@ impl LogicalType {
         use crate::ValueLogicalType;
         match self {
             Self::Json => ValueLogicalType::Json,
-            Self::Hll => ValueLogicalType::Hll,
-            Self::Bitmap => ValueLogicalType::Bitmap,
             Self::Object => ValueLogicalType::Object,
             Self::Percentile => ValueLogicalType::Percentile,
         }
@@ -55,8 +51,6 @@ impl LogicalType {
         // frozen contracts use the canonical pure parser directly.
         match ValueLogicalType::from_metadata_value(&value.trim().to_ascii_lowercase()).ok()? {
             ValueLogicalType::Json => Some(Self::Json),
-            ValueLogicalType::Hll => Some(Self::Hll),
-            ValueLogicalType::Bitmap => Some(Self::Bitmap),
             ValueLogicalType::Object => Some(Self::Object),
             ValueLogicalType::Percentile => Some(Self::Percentile),
             _ => None,
@@ -104,15 +98,13 @@ mod tests {
     }
 
     #[test]
-    fn hll_and_object_metadata_are_recognized() {
-        let hll =
-            Field::new("hll", DataType::Binary, true).with_metadata(std::collections::HashMap::<
-                String,
-                String,
-            >::from([(
+    fn percentile_and_object_metadata_are_recognized() {
+        let percentile = Field::new("percentile", DataType::Binary, true).with_metadata(
+            std::collections::HashMap::<String, String>::from([(
                 NR_LOGICAL_TYPE_KEY.to_string(),
-                "hll".to_string(),
-            )]));
+                "percentile".to_string(),
+            )]),
+        );
         let object = Field::new("object", DataType::LargeBinary, true).with_metadata(
             std::collections::HashMap::<String, String>::from([(
                 NR_LOGICAL_TYPE_KEY.to_string(),
@@ -120,7 +112,10 @@ mod tests {
             )]),
         );
 
-        assert_eq!(logical_type_of_field(&hll), Some(LogicalType::Hll));
+        assert_eq!(
+            logical_type_of_field(&percentile),
+            Some(LogicalType::Percentile)
+        );
         assert_eq!(logical_type_of_field(&object), Some(LogicalType::Object));
     }
 

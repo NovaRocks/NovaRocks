@@ -716,8 +716,7 @@ fn selected_source_schema_observation(
     }
     // Reuse the complete Connector schema/nominal author. An Arrow carrier or a
     // Current schema is not an alternate author of this selected To domain.
-    let document =
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(table)?;
+    let document = crate::schema_mapping::nominal_declaration::from_metadata(table)?;
     let expected = crate::scalar_integer_domain::sql_schema_from_document(schema, &document)?;
     let mut pseudo_fields =
         crate::metadata::metadata_arrow_fields(&crate::metadata::metadata_column_names(table))?;

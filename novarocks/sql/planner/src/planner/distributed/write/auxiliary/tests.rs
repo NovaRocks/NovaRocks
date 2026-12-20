@@ -127,7 +127,7 @@ fn writer_auxiliary_validation_rejects_same_carrier_with_changed_state_domain() 
     let changed = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
         original.data_type().clone(),
         true,
-        novarocks_scalar_types::ValueLogicalType::Hll,
+        novarocks_scalar_types::ValueLogicalType::Object,
     )
     .unwrap();
     let changed_schema = WriterMultiplexSchema::try_new(vec![

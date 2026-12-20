@@ -186,8 +186,6 @@ pub enum ConnectorDataType {
     BoundedCharacter(novarocks_scalar_types::CharacterType),
     Binary,
     Json,
-    Bitmap,
-    Hll,
     Date,
     DateTime,
     DateTimeNs,

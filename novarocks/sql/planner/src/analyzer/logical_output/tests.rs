@@ -51,8 +51,8 @@ impl PlannerTableProvider for Catalog {
             name: table.into(),
             columns: vec![
                 declared("j", DataType::LargeBinary, SqlType::Json),
-                declared("h", DataType::Binary, SqlType::Hll),
-                declared("b", DataType::Binary, SqlType::Bitmap),
+                declared("h", DataType::Binary, SqlType::Percentile),
+                declared("b", DataType::Binary, SqlType::Object),
                 declared("s", DataType::Utf8, SqlType::String),
                 declared("v", DataType::LargeBinary, SqlType::Variant),
                 declared("o", DataType::Binary, SqlType::Object),
@@ -78,20 +78,20 @@ impl PlannerTableProvider for Catalog {
                         )),
                         false,
                     ),
-                    SqlType::Map(Box::new(SqlType::String), Box::new(SqlType::Hll)),
+                    SqlType::Map(Box::new(SqlType::String), Box::new(SqlType::Percentile)),
                 ),
                 declared(
                     "r",
                     DataType::Struct(
                         vec![
                             Field::new("json", DataType::LargeBinary, true),
-                            Field::new("bitmap", DataType::Binary, true),
+                            Field::new("object", DataType::Binary, true),
                         ]
                         .into(),
                     ),
                     SqlType::Struct(vec![
                         ("json".into(), SqlType::Json),
-                        ("bitmap".into(), SqlType::Bitmap),
+                        ("object".into(), SqlType::Object),
                     ]),
                 ),
             ],
@@ -410,18 +410,18 @@ fn m07_scalar_catalog_domains_survive_projection_cte_and_union() {
         output_domains(sql_catalog![Identity], "select j,h,b,s,v,a,m,r from t"),
         vec![
             Some(SqlType::Json),
-            Some(SqlType::Hll),
-            Some(SqlType::Bitmap),
+            Some(SqlType::Percentile),
+            Some(SqlType::Object),
             Some(SqlType::String),
             Some(SqlType::Variant),
             Some(SqlType::Array(Box::new(SqlType::Json))),
             Some(SqlType::Map(
                 Box::new(SqlType::String),
-                Box::new(SqlType::Hll)
+                Box::new(SqlType::Percentile)
             )),
             Some(SqlType::Struct(vec![
                 ("json".into(), SqlType::Json),
-                ("bitmap".into(), SqlType::Bitmap),
+                ("object".into(), SqlType::Object),
             ])),
         ]
     );
@@ -430,21 +430,21 @@ fn m07_scalar_catalog_domains_survive_projection_cte_and_union() {
             sql_catalog![Identity],
             "with q as (select h as x from t) select x from q"
         ),
-        vec![Some(SqlType::Hll)]
+        vec![Some(SqlType::Percentile)]
     );
     assert_eq!(
         output_domains(
             sql_catalog![Identity],
             "select h from t union all select h from t"
         ),
-        vec![Some(SqlType::Hll)]
+        vec![Some(SqlType::Percentile)]
     );
     assert_eq!(
         output_domains(
             sql_catalog![Identity],
             "select null union all select b from t"
         ),
-        vec![Some(SqlType::Bitmap)]
+        vec![Some(SqlType::Object)]
     );
     let error = super::super::analyze(
         sql_catalog![Identity],
@@ -468,10 +468,10 @@ fn m07_scalar_bound_conditionals_keep_only_homogeneous_returned_domains() {
         ),
         vec![
             Some(SqlType::Json),
-            Some(SqlType::Hll),
-            Some(SqlType::Bitmap),
-            Some(SqlType::Hll),
-            Some(SqlType::Hll)
+            Some(SqlType::Percentile),
+            Some(SqlType::Object),
+            Some(SqlType::Percentile),
+            Some(SqlType::Percentile)
         ]
     );
     assert_eq!(
@@ -482,14 +482,14 @@ fn m07_scalar_bound_conditionals_keep_only_homogeneous_returned_domains() {
         vec![
             Some(SqlType::Variant),
             Some(SqlType::Array(Box::new(SqlType::Json))),
-            Some(SqlType::Bitmap),
+            Some(SqlType::Object),
             Some(SqlType::Map(
                 Box::new(SqlType::String),
-                Box::new(SqlType::Hll)
+                Box::new(SqlType::Percentile)
             )),
             Some(SqlType::Struct(vec![
                 ("json".into(), SqlType::Json),
-                ("bitmap".into(), SqlType::Bitmap),
+                ("object".into(), SqlType::Object),
             ])),
         ]
     );
@@ -817,8 +817,8 @@ fn m07_window_value_domains_follow_all_actual_value_suppliers() {
         ),
         vec![
             Some(SqlType::Json),
-            Some(SqlType::Hll),
-            Some(SqlType::Bitmap),
+            Some(SqlType::Percentile),
+            Some(SqlType::Object),
             Some(SqlType::Variant),
             Some(SqlType::Object),
             Some(SqlType::Percentile),
@@ -843,7 +843,7 @@ fn m07_window_value_domains_follow_all_actual_value_suppliers() {
             sql_catalog![Window],
             "select lead(j,2) over (order by 1),lag(h,2) over (order by 1) from t"
         ),
-        vec![Some(SqlType::Json), Some(SqlType::Hll)]
+        vec![Some(SqlType::Json), Some(SqlType::Percentile)]
     );
 }
 
@@ -852,7 +852,7 @@ fn m07_window_nested_value_identity_preserves_shape_and_null_siblings() {
     let sql = "with q as (select [b] as b from t) select first_value(b) over (),last_value(b) over (),lead(b,1,b) over (order by 1),lag(b,1,null) over (order by 1) from q";
     assert_eq!(
         output_domains(sql_catalog![Collection, Json, Window], sql),
-        vec![Some(SqlType::Array(Box::new(SqlType::Bitmap))); 4]
+        vec![Some(SqlType::Array(Box::new(SqlType::Object))); 4]
     );
     for expression in output_expressions(sql) {
         let selected = original_window(&expression);
@@ -884,7 +884,7 @@ fn m07_window_nested_value_identity_preserves_shape_and_null_siblings() {
         assert!(output.metadata().as_arc().is_none());
         assert_eq!(
             domain_at(&expression, &[0]),
-            Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
+            Some(novarocks_scalar_types::ValueLogicalType::Object)
         );
     }
     let expression = output_expressions("select first_value(row(null,b)) over () from t").remove(0);
@@ -896,7 +896,7 @@ fn m07_window_nested_value_identity_preserves_shape_and_null_siblings() {
     assert!(fields[1].metadata().as_arc().is_none());
     assert_eq!(
         domain_at(&expression, &[1]),
-        Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
+        Some(novarocks_scalar_types::ValueLogicalType::Object)
     );
     assert_eq!(
         output_domains(
@@ -1003,7 +1003,7 @@ fn m07_window_cast_defaults_keep_json_and_variant_identity() {
         assert!(map_fields[1].metadata().as_arc().is_none());
         assert_eq!(
             domain_at(&expression, &[1, 1]),
-            Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
+            Some(novarocks_scalar_types::ValueLogicalType::Object)
         );
     }
     assert_eq!(
@@ -1376,7 +1376,7 @@ fn m07_window_partial_null_value_keeps_known_origin_through_internal_cast() {
     assert!(fields[1].metadata().as_arc().is_none());
     assert_eq!(
         domain_at(&adapted, &[1]),
-        Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
+        Some(novarocks_scalar_types::ValueLogicalType::Object)
     );
     let ExprKind::WindowCall { args, binding, .. } = &original_window(&adapted).kind else {
         panic!("window");
@@ -1513,8 +1513,6 @@ fn m07_window_final_compiler_scalar_proof_matches_the_frozen_output() {
         assert_eq!(result.fields[0].domain, domain, "{sql}");
         let expected_domain = match domain {
             D::Json => novarocks_scalar_types::ValueLogicalType::Json,
-            D::Bitmap => novarocks_scalar_types::ValueLogicalType::Bitmap,
-            D::Hll => novarocks_scalar_types::ValueLogicalType::Hll,
             D::Variant => novarocks_scalar_types::ValueLogicalType::Variant,
             D::Plain => novarocks_scalar_types::ValueLogicalType::Physical,
             _ => panic!("unexpected regression domain"),
@@ -1542,16 +1540,16 @@ fn m07_projection_occurrences_retain_exact_binary_producer_witnesses() {
             "select p,b,h from t",
             vec![
                 Some(SqlType::Percentile),
-                Some(SqlType::Bitmap),
-                Some(SqlType::Hll),
+                Some(SqlType::Object),
+                Some(SqlType::Percentile),
             ],
         ),
         (
             "select p as p,b as b,h as h from t",
             vec![
                 Some(SqlType::Percentile),
-                Some(SqlType::Bitmap),
-                Some(SqlType::Hll),
+                Some(SqlType::Object),
+                Some(SqlType::Percentile),
             ],
         ),
         (
@@ -1561,8 +1559,8 @@ fn m07_projection_occurrences_retain_exact_binary_producer_witnesses() {
         (
             "select b as b,b as again,X'AB01' as raw from t",
             vec![
-                Some(SqlType::Bitmap),
-                Some(SqlType::Bitmap),
+                Some(SqlType::Object),
+                Some(SqlType::Object),
                 Some(SqlType::Binary),
             ],
         ),
@@ -1604,10 +1602,10 @@ fn m07_scalar_exact_aggregate_and_window_producers_forward_domains() {
             "select any_value(b),any_value(h),any_value(p),any_value(b) from t"
         ),
         vec![
-            Some(SqlType::Bitmap),
-            Some(SqlType::Hll),
+            Some(SqlType::Object),
             Some(SqlType::Percentile),
-            Some(SqlType::Bitmap)
+            Some(SqlType::Percentile),
+            Some(SqlType::Object)
         ]
     );
     assert_eq!(
@@ -1615,7 +1613,7 @@ fn m07_scalar_exact_aggregate_and_window_producers_forward_domains() {
             sql_catalog![Window, Aggregate],
             "select first_value(b) over () from t"
         ),
-        vec![Some(SqlType::Bitmap)]
+        vec![Some(SqlType::Object)]
     );
     assert_eq!(
         output_domains(
@@ -1623,10 +1621,10 @@ fn m07_scalar_exact_aggregate_and_window_producers_forward_domains() {
             "select array_agg(b),map_agg(cast(1 as bigint),h) from t"
         ),
         vec![
-            Some(SqlType::Array(Box::new(SqlType::Bitmap))),
+            Some(SqlType::Array(Box::new(SqlType::Object))),
             Some(SqlType::Map(
                 Box::new(SqlType::BigInt),
-                Box::new(SqlType::Hll)
+                Box::new(SqlType::Percentile)
             ))
         ]
     );
@@ -1637,13 +1635,13 @@ fn m07_scalar_nested_wrappers_and_selectors_keep_exact_value_origins() {
     assert_eq!(
         output_domains(
             sql_catalog![Collection, Conversion],
-            "select element_at([b,null],1),element_at(map(ARRAY[1], ARRAY[h]),1),element_at(map_values(map(ARRAY[1], ARRAY[p])),1),r.bitmap from t"
+            "select element_at([b,null],1),element_at(map(ARRAY[1], ARRAY[h]),1),element_at(map_values(map(ARRAY[1], ARRAY[p])),1),r.object from t"
         ),
         vec![
-            Some(SqlType::Bitmap),
-            Some(SqlType::Hll),
+            Some(SqlType::Object),
             Some(SqlType::Percentile),
-            Some(SqlType::Bitmap)
+            Some(SqlType::Percentile),
+            Some(SqlType::Object)
         ]
     );
     assert_eq!(
@@ -1652,8 +1650,8 @@ fn m07_scalar_nested_wrappers_and_selectors_keep_exact_value_origins() {
             "select element_at(slice(ARRAY[h],1,1),1),element_at(ARRAY[b],1),element_at(map(ARRAY[cast(1 as bigint)],ARRAY[p]),1) from t"
         ),
         vec![
-            Some(SqlType::Hll),
-            Some(SqlType::Bitmap),
+            Some(SqlType::Percentile),
+            Some(SqlType::Object),
             Some(SqlType::Percentile)
         ]
     );
@@ -1677,7 +1675,7 @@ fn m07_scalar_null_companion_retains_actual_null_and_independent_marker() {
     assert_eq!(expressions.len(), 2);
     for (expression, marker) in expressions
         .iter()
-        .zip([ValueLogicalType::Bitmap, ValueLogicalType::Percentile])
+        .zip([ValueLogicalType::Object, ValueLogicalType::Percentile])
     {
         let DataType::Struct(fields) = &expression.value_type.data_type() else {
             panic!("expected struct")
@@ -1695,8 +1693,8 @@ fn m07_scalar_null_companion_retains_actual_null_and_independent_marker() {
         vec![None]
     );
     assert_eq!(
-        output_domains(sql_catalog![Collection], "select r.bitmap from t"),
-        vec![Some(SqlType::Bitmap)]
+        output_domains(sql_catalog![Collection], "select r.object from t"),
+        vec![Some(SqlType::Object)]
     );
 }
 
@@ -1718,12 +1716,12 @@ fn typed_scalar_wrapper_preserves_selected_full_result_without_output_adapter() 
     let item = expression.value_type.value_type().child_type_at(0).unwrap();
     assert_eq!(
         item.domain(),
-        Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
+        Some(novarocks_scalar_types::ValueLogicalType::Object)
     );
     assert!(item.nullable());
     assert_eq!(
         args[0].value_type.logical_type(),
-        novarocks_scalar_types::ValueLogicalType::Bitmap
+        novarocks_scalar_types::ValueLogicalType::Object
     );
     assert!(args[1].value_type.nullable());
     let DataType::List(field) = expression.value_type.data_type() else {
@@ -1764,12 +1762,12 @@ fn m07_scalar_wrapper_mixed_domains_clear_and_missing_source_markers_refuse() {
             "select map_values(m),row(r) from t"
         ),
         vec![
-            Some(SqlType::Array(Box::new(SqlType::Hll))),
+            Some(SqlType::Array(Box::new(SqlType::Percentile))),
             Some(SqlType::Struct(vec![(
                 String::new(),
                 SqlType::Struct(vec![
                     ("json".into(), SqlType::Json),
-                    ("bitmap".into(), SqlType::Bitmap)
+                    ("object".into(), SqlType::Object)
                 ])
             )]))
         ]
@@ -1832,11 +1830,11 @@ fn m07_scalar_shadowed_wrapper_binding_cannot_project_child_domain() {
         context(factory)
             .logical_output_type(None, &expression, &scope)
             .unwrap(),
-        Some(SqlType::Array(Box::new(SqlType::Bitmap)))
+        Some(SqlType::Array(Box::new(SqlType::Object)))
     );
     assert_eq!(
         domain_at(&expression, &[0]),
-        Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
+        Some(novarocks_scalar_types::ValueLogicalType::Object)
     );
 }
 
@@ -1853,12 +1851,12 @@ fn m07_container_transforms_forward_exact_leaf_domains() {
     assert_eq!(
         output_domains(
             sql_catalog![Collection, Json],
-            "select element_at(flatten([[b]]),1),element_at(repeat(json_parse('{}'),2),1),element_at(__array_struct_subfield(ARRAY[r],'BITMAP'),1) from t"
+            "select element_at(flatten([[b]]),1),element_at(repeat(json_parse('{}'),2),1),element_at(__array_struct_subfield(ARRAY[r],'OBJECT'),1) from t"
         ),
         vec![
-            Some(SqlType::Bitmap),
+            Some(SqlType::Object),
             Some(SqlType::Json),
-            Some(SqlType::Bitmap)
+            Some(SqlType::Object)
         ]
     );
     let expressions = output_expressions(
@@ -1873,7 +1871,7 @@ fn m07_container_transforms_forward_exact_leaf_domains() {
         (
             &expressions[1],
             "builtin.scalar/repeat/v1",
-            novarocks_scalar_types::ValueLogicalType::Bitmap,
+            novarocks_scalar_types::ValueLogicalType::Object,
         ),
         (
             &expressions[2],
@@ -1914,7 +1912,7 @@ fn m07_container_zip_preserves_selected_names_nullability_and_partial_null() {
             "select zip([b],[json_parse('{}')]) from t"
         ),
         vec![Some(SqlType::Array(Box::new(SqlType::Struct(vec![
-            (String::new(), SqlType::Bitmap),
+            (String::new(), SqlType::Object),
             (String::new(), SqlType::Json),
         ]))))]
     );
@@ -1961,7 +1959,7 @@ fn m07_container_zip_preserves_selected_names_nullability_and_partial_null() {
     assert!(children[1].metadata().as_arc().is_none());
     assert_eq!(
         domain_at(&expression, &[0, 0, 1]),
-        Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
+        Some(novarocks_scalar_types::ValueLogicalType::Object)
     );
 }
 
@@ -1984,7 +1982,7 @@ fn m07_container_transforms_preserve_null_siblings_and_ordinary_values() {
         assert!(fields[1].metadata().as_arc().is_none());
         assert_eq!(
             domain_at(&expression, &[0, 1]),
-            Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
+            Some(novarocks_scalar_types::ValueLogicalType::Object)
         );
     }
     for sql in [
@@ -2153,7 +2151,7 @@ fn array_subfield_keeps_the_exact_selected_source_and_nominal_children() {
     );
     assert_eq!(
         domain_at(&args[0], &[0, 1]),
-        Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
+        Some(novarocks_scalar_types::ValueLogicalType::Object)
     );
     let original = binding.resolved().clone();
     let factory = Rc::new(RefCell::new(factory));
@@ -2210,7 +2208,7 @@ fn m07_container_final_compiler_scalar_proof_matches_exact_domains() {
             D::Plain,
             V::List(item(V::Struct(Box::from([
                 ValueField::new("json", item(V::Nominal(L::Json)), Hold::pure()),
-                ValueField::new("bitmap", item(V::Nominal(L::Bitmap)), Hold::pure()),
+                ValueField::new("object", item(V::Nominal(L::Object)), Hold::pure()),
             ])))),
         ),
     ] {
@@ -2237,9 +2235,9 @@ fn structure_projection_case_collisions_fail_at_analysis_and_unique_case_keeps_d
         .unwrap_err();
     assert!(error.message().contains("ambiguous"), "{mapped}: {error}");
     let expression =
-        output_expressions("SELECT __array_struct_subfield(ARRAY[r],'bItMaP') FROM t").remove(0);
+        output_expressions("SELECT __array_struct_subfield(ARRAY[r],'oBjEcT') FROM t").remove(0);
     assert_eq!(
         domain_at(&expression, &[0]),
-        Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
+        Some(novarocks_scalar_types::ValueLogicalType::Object)
     );
 }

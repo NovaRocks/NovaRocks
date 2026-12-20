@@ -257,7 +257,6 @@ pub struct TableChangesFunctionHandle {
     name_mapping_json: Option<Arc<str>>,
     read_identity: TableChangesReadIdentity,
     scalar_integer_domains: crate::scalar_integer_domain::ScalarIntegerDomains,
-    nominal_declarations: crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
 }
 
 impl TableChangesFunctionHandle {
@@ -277,7 +276,6 @@ impl TableChangesFunctionHandle {
             name_mapping_json: name_mapping_json.map(|value| Arc::from(value.as_str())),
             read_identity,
             scalar_integer_domains: BTreeMap::new(),
-            nominal_declarations: BTreeMap::new(),
         })
     }
 
@@ -314,13 +312,14 @@ impl TableChangesFunctionHandle {
         mut self,
         domains: crate::scalar_integer_domain::ScalarIntegerDomains,
     ) -> Result<Self, ConnectorError> {
-        if !domains.is_empty()
-            && crate::scalar_integer_domain::of_schema(&self.parse_table_schema()?, &domains)?
-                != domains
-        {
-            return Err(invalid(
-                "iceberg table_changes integer domain names an absent field",
-            ));
+        if !domains.is_empty() {
+            let schema = self.parse_table_schema()?;
+            crate::scalar_integer_domain::validate_schema(&schema, &domains)?;
+            if domains.keys().any(|id| schema.field_by_id(*id).is_none()) {
+                return Err(invalid(
+                    "iceberg table_changes integer domain names an absent field",
+                ));
+            }
         }
         self.scalar_integer_domains = domains;
         Ok(self)
@@ -330,26 +329,6 @@ impl TableChangesFunctionHandle {
         &self,
     ) -> &crate::scalar_integer_domain::ScalarIntegerDomains {
         &self.scalar_integer_domains
-    }
-
-    pub(crate) fn with_nominal_declarations(
-        mut self,
-        declarations: crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
-    ) -> Result<Self, ConnectorError> {
-        if !declarations.is_empty() {
-            crate::schema_mapping::nominal_declaration::validate_frozen_schema(
-                &self.parse_table_schema()?,
-                &declarations,
-            )?;
-        }
-        self.nominal_declarations = declarations;
-        Ok(self)
-    }
-
-    pub(crate) fn nominal_declarations(
-        &self,
-    ) -> &crate::schema_mapping::nominal_declaration::NominalSourceDeclarations {
-        &self.nominal_declarations
     }
 
     pub fn to_proto(&self) -> dto::TableChangesFunctionHandle {
@@ -366,11 +345,6 @@ impl TableChangesFunctionHandle {
             read_identity: Some(self.read_identity.to_proto()),
             scalar_integer_domains: self
                 .scalar_integer_domains
-                .iter()
-                .map(|(id, domain)| (*id, domain.name().to_string()))
-                .collect(),
-            nominal_declarations: self
-                .nominal_declarations
                 .iter()
                 .map(|(id, domain)| (*id, domain.name().to_string()))
                 .collect(),
@@ -398,19 +372,6 @@ impl TableChangesFunctionHandle {
                     Ok((
                         *id,
                         crate::scalar_integer_domain::ScalarIntegerDomain::parse(name)?,
-                    ))
-                })
-                .collect::<Result<_, ConnectorError>>()?,
-        )?
-        .with_nominal_declarations(
-            raw.nominal_declarations
-                .iter()
-                .map(|(id, name)| {
-                    Ok((
-                        *id,
-                        crate::schema_mapping::nominal_declaration::NominalSourceDomain::parse(
-                            name,
-                        )?,
                     ))
                 })
                 .collect::<Result<_, ConnectorError>>()?,
@@ -734,7 +695,6 @@ pub struct IcebergChangeWindowHandle {
     from_read_domain: Arc<crate::delete_semantics::ReadDomain>,
     to_read_domain: Arc<crate::delete_semantics::ReadDomain>,
     partition_spec_jsons: BTreeMap<i32, String>,
-    nominal_declarations: crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
 }
 
 impl IcebergChangeWindowHandle {
@@ -817,31 +777,12 @@ impl IcebergChangeWindowHandle {
             from_read_domain,
             to_read_domain,
             partition_spec_jsons,
-            nominal_declarations: BTreeMap::new(),
         })
     }
 
     /// The partition spec a split names, by spec id.
     pub const fn partition_spec_jsons(&self) -> &BTreeMap<i32, String> {
         &self.partition_spec_jsons
-    }
-
-    pub(crate) fn with_nominal_declarations(
-        mut self,
-        declarations: crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
-    ) -> Result<Self, ConnectorError> {
-        crate::schema_mapping::nominal_declaration::validate_frozen_schema(
-            &self.parse_table_schema()?,
-            &declarations,
-        )?;
-        self.nominal_declarations = declarations;
-        Ok(self)
-    }
-
-    pub(crate) fn nominal_declarations(
-        &self,
-    ) -> &crate::schema_mapping::nominal_declaration::NominalSourceDeclarations {
-        &self.nominal_declarations
     }
 
     pub const fn schema_table_name(&self) -> &SchemaTableName {
@@ -947,11 +888,6 @@ impl IcebergChangeWindowHandle {
             from_read_domain: Some(super::split::encode_read_domain(&self.from_read_domain)),
             to_read_domain: Some(super::split::encode_read_domain(&self.to_read_domain)),
             partition_spec_jsons: self.partition_spec_jsons.clone(),
-            nominal_declarations: self
-                .nominal_declarations
-                .iter()
-                .map(|(id, domain)| (*id, domain.name().to_string()))
-                .collect(),
         }
     }
 
@@ -987,19 +923,6 @@ impl IcebergChangeWindowHandle {
                 .as_deref()
                 .map(crate::document_storage::keyed::aggregate_state::parse_read_storage_owner)
                 .transpose()?,
-        )?
-        .with_nominal_declarations(
-            raw.nominal_declarations
-                .iter()
-                .map(|(id, value)| {
-                    Ok((
-                        *id,
-                        crate::schema_mapping::nominal_declaration::NominalSourceDomain::parse(
-                            value,
-                        )?,
-                    ))
-                })
-                .collect::<Result<_, ConnectorError>>()?,
         )
     }
 }

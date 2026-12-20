@@ -1958,7 +1958,7 @@ fn exact_replay_checks_the_logical_domain_even_when_both_carriers_match() {
     };
     let integer = ValueKind::Scalar(DataType::Int64);
     let source = row(
-        ValueKind::Nominal(ValueLogicalType::Bitmap),
+        ValueKind::Nominal(ValueLogicalType::Percentile),
         integer.clone(),
     );
     check(

@@ -39,7 +39,6 @@ regex.workspace = true
 # Reuse the locked Unicode property author for Trino's BMP decimal digits.
 icu_properties.workspace = true
 num-bigint.workspace = true
-roaring.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 allocator-api2.workspace = true

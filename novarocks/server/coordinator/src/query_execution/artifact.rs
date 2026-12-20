@@ -1809,8 +1809,6 @@ mod tests {
         assert_eq!(result.batches.len(), 1);
         let field = &result.columns[0];
         let (render_type, presentation) = match domain {
-            D::Hll => (N::Opaque(O::Hll), P::TrinoValue),
-            D::Bitmap => (N::Opaque(O::Bitmap), P::TrinoValue),
             D::Object => (N::Opaque(O::Object), P::TrinoValue),
             D::Percentile => (N::Opaque(O::Percentile), P::TrinoValue),
             D::Variant => (N::Variant, P::TrinoValue),
@@ -2253,8 +2251,6 @@ mod tests {
         use arrow::datatypes::DataType;
         use novarocks_physical_plan::ResultValueDomain as D;
         for (domain, carrier) in [
-            (D::Hll, DataType::Binary),
-            (D::Bitmap, DataType::Binary),
             (D::Object, DataType::Binary),
             (D::Percentile, DataType::Binary),
             (D::Variant, DataType::LargeBinary),
@@ -2289,7 +2285,7 @@ mod tests {
             assert_eq!(result.columns[0].name(), "declared_value");
             assert!(result.batches[0].schema().field(0).metadata().is_empty());
             let rows = render_test_cells(&result, domain);
-            if matches!(domain, D::Hll | D::Bitmap | D::Object | D::Percentile) {
+            if matches!(domain, D::Object | D::Percentile) {
                 use novarocks_failure_types::FailureProjection;
                 assert_eq!(
                     rows.unwrap_err(),
@@ -2322,14 +2318,7 @@ mod tests {
     fn completed_nominal_author_refuses_an_incompatible_carrier() {
         use arrow::datatypes::DataType;
         use novarocks_physical_plan::ResultValueDomain as D;
-        for domain in [
-            D::Json,
-            D::Variant,
-            D::Hll,
-            D::Bitmap,
-            D::Object,
-            D::Percentile,
-        ] {
+        for domain in [D::Json, D::Variant, D::Object, D::Percentile] {
             assert!(
                 crate::query_execution::attempt_plan_facts::declared_test_value(
                     DataType::Int32,
@@ -2486,10 +2475,13 @@ mod tests {
         #[test]
         fn same_layout_nested_domains_and_child_nullability_remain_distinct() {
             for shape in 0..3 {
-                let (array, ty) = source(shape, L::Bitmap, false, None);
+                let (array, ty) = source(shape, L::Percentile, false, None);
                 let chunk = typed_result_chunk(array, &ty);
-                for (domain, nullable) in [(L::Hll, false), (L::Physical, false), (L::Bitmap, true)]
-                {
+                for (domain, nullable) in [
+                    (L::Object, false),
+                    (L::Physical, false),
+                    (L::Percentile, true),
+                ] {
                     let (_, other) = source(shape, domain, nullable, None);
                     let error =
                         crate::query_execution::assembly::align_fetch_chunks_to_output_columns(
@@ -2508,7 +2500,7 @@ mod tests {
         #[test]
         fn unknown_nested_attributes_do_not_author_domains_or_copy_payload() {
             for shape in 0..3 {
-                let (array, ty) = source(shape, L::Bitmap, false, Some("unknown"));
+                let (array, ty) = source(shape, L::Percentile, false, Some("unknown"));
                 let before = array.to_data();
                 let chunk = typed_result_chunk(array, &ty);
                 let aligned =

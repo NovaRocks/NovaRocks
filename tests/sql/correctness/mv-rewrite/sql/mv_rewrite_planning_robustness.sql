@@ -22,9 +22,9 @@
 -- test_mv_with_multi_partition_columns_basic):
 -- MV candidates must never crash or derail planning of queries the rewrite
 -- does not (or only partially) apply to:
--- 1. With a full-projection SPJ MV present, a CTE + DISTINCT + scalar-subquery
---    + APPROX_COUNT_DISTINCT query plans and returns correct results (no hit
---    or miss asserted — robustness only).
+-- 1. With a full-projection SPJ MV present, check the CTE with DISTINCT and
+--    scalar subqueries and a separate approx_distinct query. Both must plan
+--    and return the expected results regardless of rewrite selection.
 -- 2. A self-join query plans correctly; each join branch may legally rewrite
 --    on its own, results must be identical either way.
 -- 3. Cross-namespace resolution: the MV lives in a different namespace than
@@ -78,9 +78,7 @@ CREATE MATERIALIZED VIEW sales_full_mv AS SELECT customer_id, order_id, category
 REFRESH MATERIALIZED VIEW sales_full_mv;
 
 -- query 10
--- CTE + DISTINCT + scalar subqueries + APPROX_COUNT_DISTINCT: must plan and
--- return exact results with the MV candidate present (robustness; no
--- hit/miss assertion)
+-- CTEs with DISTINCT and scalar subqueries must return exact counts.
 WITH snack_buyers AS (
   SELECT DISTINCT customer_id FROM sales_data WHERE category_l1 = 'Snacks'
 ),
@@ -92,7 +90,7 @@ SELECT
   (SELECT COUNT() FROM snack_buyers) AS snack_cnt;
 
 -- query 11
--- APPROX_COUNT_DISTINCT over the base with the candidate present
+-- approx_distinct over the base with the candidate present
 SELECT approx_distinct(customer_id) AS acd FROM sales_data;
 
 -- query 12

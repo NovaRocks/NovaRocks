@@ -17,7 +17,7 @@
 
 -- Migrated from dev/test/sql/test_agg_function/R/test_hll
 -- Test Objective:
--- Preserve legacy aggregate coverage in a self-contained SQL test case.
+-- Compare approx_distinct with the exact count and check grouped estimates.
 -- query 1
 -- @skip_result_check=true
 USE ${case_db};

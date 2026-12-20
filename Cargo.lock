@@ -3824,7 +3824,6 @@ dependencies = [
  "num-bigint 0.5.1",
  "num-traits",
  "regex",
- "roaring 0.10.12",
  "ryu",
  "serde",
  "serde_json",

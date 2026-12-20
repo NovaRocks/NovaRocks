@@ -88,6 +88,35 @@ impl crate::opaque_memory::OpaqueAllocationHost for HelperHost {
 }
 
 #[test]
+fn typed_emission_with_optional_context_keeps_output_and_control_trace() {
+    for phase in [AggregateKernelPhase::Single, AggregateKernelPhase::Partial] {
+        let owner = Owner::new(0, false);
+        let kernel = owner.specialize(phase).into_prepared();
+        let mut state = kernel.create_state(&RuntimeControl::default()).unwrap();
+        state.sum = 7;
+        let plain = RuntimeControl::default();
+        let expected =
+            crate::emit_aggregate_evaluation(kernel.as_ref(), [&state].into_iter(), 1, &plain)
+                .unwrap();
+        let context = AggregateEmissionContext::from_host(kernel.contract(), &[0], 1, None);
+        let contextual = RuntimeControl::default();
+        let actual = crate::aggregate_kernel::emit_aggregate_evaluation_in(
+            kernel.as_ref(),
+            [&state].into_iter(),
+            1,
+            Some(&context),
+            &contextual,
+        )
+        .unwrap();
+        assert_eq!(actual.to_data(), expected.to_data());
+        assert_eq!(
+            *contextual.seen.lock().unwrap(),
+            *plain.seen.lock().unwrap()
+        );
+    }
+}
+
+#[test]
 fn protected_emission_reserves_both_observers_without_extra_control_callbacks() {
     for phase in [AggregateKernelPhase::Partial, AggregateKernelPhase::Final] {
         // Empty emission still creates both fresh observers.

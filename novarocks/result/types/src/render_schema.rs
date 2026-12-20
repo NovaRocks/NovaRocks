@@ -118,8 +118,6 @@ pub enum RenderTimeUnit {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpaqueRenderType {
-    Hll,
-    Bitmap,
     Object,
     Percentile,
 }
@@ -491,12 +489,7 @@ mod tests {
         for bits in [8, 16, 32, 64] {
             unsupported.push(RenderType::UnsignedInteger(bits));
         }
-        for kind in [
-            OpaqueRenderType::Hll,
-            OpaqueRenderType::Bitmap,
-            OpaqueRenderType::Object,
-            OpaqueRenderType::Percentile,
-        ] {
+        for kind in [OpaqueRenderType::Object, OpaqueRenderType::Percentile] {
             unsupported.push(RenderType::Opaque(kind));
         }
         for ty in unsupported {

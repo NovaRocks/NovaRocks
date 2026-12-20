@@ -310,9 +310,12 @@ mod tests {
     #[test]
     fn compiled_layout_metadata_request_complete_nominal_and_shared_nested_bindings_are_retained() {
         use arrow::datatypes::{DataType, Field};
-        let nominal =
-            FunctionValueType::try_with_logical_type(DataType::Binary, true, ValueLogicalType::Hll)
-                .unwrap();
+        let nominal = FunctionValueType::try_with_logical_type(
+            DataType::Binary,
+            true,
+            ValueLogicalType::Object,
+        )
+        .unwrap();
         let nested = FunctionValueType::try_from_value(
             novarocks_scalar_types::ValueTypeRef::try_new(
                 novarocks_scalar_types::ValueKind::List(nominal.value_type().clone()),

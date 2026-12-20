@@ -405,7 +405,7 @@ fn tagged_field(name: &str, carrier: DataType, tag: Option<&str>, field_id: &str
 #[test]
 fn actual_compiled_value_conversion_opaque_root_and_nested_struct_preserve_bytes_nulls_and_nominal_sibling()
  {
-    let source = nominal(DataType::LargeBinary, ValueLogicalType::Bitmap);
+    let source = nominal(DataType::LargeBinary, ValueLogicalType::Percentile);
     let target = FunctionValueType::new(DataType::LargeBinary, true);
     let program = direct_program(crate::catalogue::conversions(), source, target.clone());
     let original: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
@@ -450,10 +450,10 @@ fn actual_compiled_value_conversion_opaque_root_and_nested_struct_preserve_bytes
         ]
     );
 
-    let bitmap = tagged_field("payload", DataType::LargeBinary, Some("bitmap"), "17");
+    let percentile = tagged_field("payload", DataType::LargeBinary, Some("percentile"), "17");
     let binary = tagged_field("payload", DataType::LargeBinary, None, "17");
     let sibling = tagged_field("opaque", DataType::LargeBinary, Some("variant"), "29");
-    let source_fields = vec![bitmap, sibling.clone()];
+    let source_fields = vec![percentile, sibling.clone()];
     let target_fields = vec![binary, sibling];
     let explicit_struct = |fields: &[Arc<Field>], payload: ValueKind| {
         let storage = ValueTypeStorageLifetime::pure();
@@ -482,7 +482,10 @@ fn actual_compiled_value_conversion_opaque_root_and_nested_struct_preserve_bytes
         )
         .unwrap()
     };
-    let source = explicit_struct(&source_fields, ValueKind::Nominal(ValueLogicalType::Bitmap));
+    let source = explicit_struct(
+        &source_fields,
+        ValueKind::Nominal(ValueLogicalType::Percentile),
+    );
     let target = explicit_struct(&target_fields, ValueKind::Binary);
     let program = direct_program(crate::catalogue::conversions(), source, target.clone());
     let original: ArrayRef = Arc::new(StructArray::new(

@@ -1449,8 +1449,8 @@ mod tests {
     fn writer_auxiliary_transport_preserves_authored_domains_and_requires_padding_nulls() {
         use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         for (carrier, domain) in [
-            (DataType::Binary, ValueLogicalType::Hll),
-            (DataType::LargeBinary, ValueLogicalType::Bitmap),
+            (DataType::Binary, ValueLogicalType::Object),
+            (DataType::LargeBinary, ValueLogicalType::Percentile),
             (DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
             (DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt),
         ] {

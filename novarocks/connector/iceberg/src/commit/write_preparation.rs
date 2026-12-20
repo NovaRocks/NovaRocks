@@ -832,10 +832,7 @@ fn position_delete_partition_field_requests(
     metadata: &TableMetadata,
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
-    let declarations = crate::scalar_integer_domain::of_schema(
-        metadata.current_schema(),
-        &crate::scalar_integer_domain::metadata_declarations(metadata)?,
-    )?;
+    let declarations = crate::scalar_integer_domain::metadata_declarations(metadata)?;
     metadata
         .default_partition_spec()
         .fields()

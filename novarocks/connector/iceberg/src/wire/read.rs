@@ -454,7 +454,7 @@ fn field_rule(schema: Schema, field: u32) -> Option<FieldRule> {
             1 => singular(Message(Name)),
             2 | 4 | 6 | 9 => singular(Varint),
             3 | 11 | 12 | 19 | 20 => singular(Scalar),
-            5 | 16 | 18 => repeated::<(i32, String)>(MapI32String),
+            5 | 16 => repeated::<(i32, String)>(MapI32String),
             7 | 8 => singular(Message(TupleDomain)),
             10 => repeated::<dto::IcebergColumnHandle>(Message(Column)),
             13 => repeated::<(String, String)>(MapStringString),
@@ -466,7 +466,7 @@ fn field_rule(schema: Schema, field: u32) -> Option<FieldRule> {
             1 => singular(Message(Name)),
             2 | 4 => singular(Scalar),
             7 => singular(Message(TableChangesReadIdentity)),
-            8 | 9 => repeated::<(i32, String)>(MapI32String),
+            8 => repeated::<(i32, String)>(MapI32String),
             _ => return None,
         },
         TableChangesReadIdentity => match field {
@@ -480,7 +480,7 @@ fn field_rule(schema: Schema, field: u32) -> Option<FieldRule> {
             2 | 4 | 11 => singular(Scalar),
             3 => repeated::<dto::IcebergColumnHandle>(Message(Column)),
             5 | 6 => singular(Varint),
-            7 | 10 => repeated::<(i32, String)>(MapI32String),
+            7 => repeated::<(i32, String)>(MapI32String),
             _ => return None,
         },
         SystemTable => match field {
@@ -1647,26 +1647,6 @@ fn decode_transaction(
     finish_decode(result, context)
 }
 
-fn decode_nominal_declarations(
-    raw: &BTreeMap<i32, String>,
-    context: &mut ConnectorDecodeContext<'_>,
-) -> Result<
-    crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
-    ConnectorCodecError,
-> {
-    let mut declarations = BTreeMap::new();
-    for (id, name) in raw {
-        context.observe_compile_step()?;
-        let domain = observe_opaque(context, || {
-            crate::schema_mapping::nominal_declaration::NominalSourceDomain::parse(name)
-        })?
-        .map_err(|error| domain_error("nominal_declarations", error))?;
-        declarations.insert(*id, domain);
-        context.observe_compile_step()?;
-    }
-    Ok(declarations)
-}
-
 fn decode_scalar_integer_domains(
     raw: &BTreeMap<i32, String>,
     context: &mut ConnectorDecodeContext<'_>,
@@ -1687,11 +1667,6 @@ fn decode_scalar_integer_domains(
 fn encode_table(value: &IcebergTableHandle) -> dto::IcebergTableHandle {
     dto::IcebergTableHandle {
         aggregate_state_owner_uuid: value.aggregate_state_owner().map(|owner| owner.to_string()),
-        nominal_declarations: value
-            .nominal_declarations()
-            .iter()
-            .map(|(id, domain)| (*id, domain.name().to_string()))
-            .collect(),
         scalar_integer_domains: value
             .scalar_integer_domains()
             .iter()
@@ -1829,9 +1804,6 @@ fn decode_table(
             table.with_scalar_integer_domains(scalar_integer_domains)
         })?
         .map_err(|error| domain_error("iceberg_table", error))?;
-        let nominal = decode_nominal_declarations(&raw.nominal_declarations, context)?;
-        let table = observe_opaque(context, || table.with_nominal_declarations(nominal))?
-            .map_err(|error| domain_error("iceberg_table.nominal_declarations", error))?;
         Ok(table)
     })();
     context.observe_compile_step()?;
@@ -1884,9 +1856,7 @@ fn decode_table_function(
         )?;
         let handle = observe_opaque(context, || handle.with_scalar_integer_domains(domains))?
             .map_err(|error| domain_error("table_changes.scalar_integer_domains", error))?;
-        let nominals = decode_nominal_declarations(&raw.nominal_declarations, context)?;
-        observe_opaque(context, || handle.with_nominal_declarations(nominals))?
-            .map_err(|error| domain_error("table_changes.nominal_declarations", error))
+        Ok(handle)
     })();
     context.observe_compile_step()?;
     finish_decode(result, context)
@@ -1908,11 +1878,6 @@ fn decode_aggregate_state_owner(
 fn encode_change_window(value: &IcebergChangeWindowHandle) -> dto::IcebergChangeWindowHandle {
     dto::IcebergChangeWindowHandle {
         aggregate_state_owner_uuid: value.aggregate_state_owner().map(|owner| owner.to_string()),
-        nominal_declarations: value
-            .nominal_declarations()
-            .iter()
-            .map(|(id, domain)| (*id, domain.name().to_string()))
-            .collect(),
         from_read_domain: Some(encode_read_domain(value.from_read_domain())),
         to_read_domain: Some(encode_read_domain(value.to_read_domain())),
         schema_table_name: Some(encode_schema_name(value.schema_table_name())),
@@ -1991,9 +1956,7 @@ fn decode_change_window(
                 decode_aggregate_state_owner(raw.aggregate_state_owner_uuid.as_deref(), context)?;
             let window = observe_opaque(context, || window.with_aggregate_state_owner(owner))?
                 .map_err(|error| domain_error("change_window.aggregate_state_owner_uuid", error))?;
-            let nominal = decode_nominal_declarations(&raw.nominal_declarations, context)?;
-            observe_opaque(context, || window.with_nominal_declarations(nominal))?
-                .map_err(|error| domain_error("change_window.nominal_declarations", error))
+            Ok(window)
         })
     })();
     context.observe_compile_step()?;

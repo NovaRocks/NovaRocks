@@ -435,7 +435,7 @@ mod tests {
         let ty = super::super::attempt_plan_facts::declared_test_value(
             DataType::Binary,
             false,
-            D::Bitmap,
+            D::Percentile,
         )
         .unwrap();
         let field = Arc::new(Field::new("wire", DataType::Binary, false).with_metadata(
@@ -462,7 +462,7 @@ mod tests {
             Arc::new(ChunkSchema::try_new(vec![slot]).unwrap()),
         )
         .unwrap();
-        for domain in [D::Hll, D::Object, D::Percentile, D::Plain] {
+        for domain in [D::Object, D::Plain] {
             let output = PlanOutputColumn {
                 name: "declared".into(),
                 ty: super::super::attempt_plan_facts::declared_test_value(

@@ -2392,13 +2392,14 @@ mod declaration_tests {
                 true,
             ),
         ];
-        for (carrier, domain) in [
-            (DataType::LargeBinary, ValueLogicalType::Json),
-            (DataType::Binary, ValueLogicalType::Hll),
-            (DataType::Binary, ValueLogicalType::Bitmap),
-        ] {
-            values.push(FunctionValueType::try_with_logical_type(carrier, true, domain).unwrap());
-        }
+        values.push(
+            FunctionValueType::try_with_logical_type(
+                DataType::LargeBinary,
+                true,
+                ValueLogicalType::Json,
+            )
+            .unwrap(),
+        );
         for value in values {
             let error =
                 prepare_definition(&definition(value), None, &[], &request().context).unwrap_err();

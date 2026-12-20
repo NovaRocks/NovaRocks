@@ -808,14 +808,6 @@ fn theta_pure_nominal_domains_and_distinct_order_stale_selection_refuse_precisel
             Arc::new(FixedSizeBinaryArray::try_from_iter([[1u8; 16]].into_iter()).unwrap()),
         ),
         (
-            ValueLogicalType::Hll,
-            Arc::new(BinaryArray::from(vec![&[1, 2][..]])),
-        ),
-        (
-            ValueLogicalType::Bitmap,
-            Arc::new(BinaryArray::from(vec![&[1, 2][..]])),
-        ),
-        (
             ValueLogicalType::Variant,
             Arc::new(LargeBinaryArray::from(vec![&[1, 2][..]])),
         ),

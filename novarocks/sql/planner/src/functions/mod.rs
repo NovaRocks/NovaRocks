@@ -75,14 +75,7 @@ pub(crate) fn bind_assert_true(
 fn declared_output_logical_type(
     result: &FunctionValueType,
 ) -> Option<novarocks_catalog_types::schema::SqlType> {
-    use novarocks_catalog_types::schema::SqlType as S;
-    use novarocks_scalar_types::ValueLogicalType as V;
-    match result.logical_type() {
-        V::Object => Some(S::Object),
-        V::Percentile => Some(S::Percentile),
-        V::Uuid => Some(S::Uuid),
-        domain => crate::analyzer::sql_logical_projection(domain),
-    }
+    crate::analyzer::sql_logical_projection(result.logical_type())
 }
 
 #[cfg(test)]

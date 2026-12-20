@@ -1253,7 +1253,7 @@ impl<'a> AnalyzerContext<'a> {
             (None, Vec::new())
         };
         let ctx = maybe_child_ctx.as_ref().unwrap_or(self);
-        let result = ctx.analyze_query_body(&query.body, modifiers, query.span, local_cte_ids);
+        let result = ctx.analyze_query_body(&query.body, modifiers, local_cte_ids);
         if let Some(child_ctx) = maybe_child_ctx {
             self.absorb_semantic_scope(&child_ctx);
         }
@@ -1264,7 +1264,6 @@ impl<'a> AnalyzerContext<'a> {
         &self,
         set_expr: &ast::SetExpr,
         modifiers: &ast::QueryModifiers,
-        span: novarocks_sql_parser::Span,
         local_cte_ids: Vec<crate::analysis::cte::CteId>,
     ) -> Result<ResolvedQuery, AnalyzeError> {
         let select = match set_expr {
@@ -1276,13 +1275,8 @@ impl<'a> AnalyzerContext<'a> {
             let (mut body, body_output) = ctx.analyze_set_expr(set_expr)?;
 
             // Analyze ORDER BY
-            let mut order_by = ctx.analyze_order_by(
-                modifiers.order_by.as_ref(),
-                select,
-                span,
-                &body_output,
-                &body,
-            )?;
+            let mut order_by =
+                ctx.analyze_order_by(modifiers.order_by.as_ref(), select, &body_output, &body)?;
             if let QueryBody::Select(select) = &mut body {
                 ctx.rewrite_order_aggregate_subqueries(select, &mut order_by)?;
                 ctx.validate_grouping_calls(&select.group_by)?;
@@ -1573,7 +1567,7 @@ impl<'a> AnalyzerContext<'a> {
                     ast::SetExpr::Select(select) => &select.modifiers,
                     _ => &empty,
                 };
-                self.analyze_query_body(set_expr, modifiers, set_expr.span(), vec![])
+                self.analyze_query_body(set_expr, modifiers, vec![])
             }
         }
     }
@@ -1867,23 +1861,12 @@ impl<'a> AnalyzerContext<'a> {
             }
         }
 
-        // BITMAP / HLL columns cannot participate in GROUP BY because they
-        // have no comparable scalar identity. Reject upfront so the user
-        // sees a clear error before lowering / codegen.
         for (ordinal, gb) in group_by.iter().enumerate() {
             if gb.value_type.value_type().contains_json_leaf()
                 && gb.value_type.logical_type() != novarocks_scalar_types::ValueLogicalType::Json
             {
                 return Err(AnalyzeError::unsupported_query_shape(
                     format!("GROUP BY key {} contains a nested JSON value", ordinal + 1),
-                    select.span,
-                ));
-            }
-            if let Some(logical) = scope.logical_type_of_expr(gb).filter(is_bitmap_or_hll_type) {
-                return Err(AnalyzeError::invalid_argument(
-                    format!(
-                        "BITMAP/HLL columns cannot appear in GROUP BY (column has type {logical:?})"
-                    ),
                     select.span,
                 ));
             }
@@ -3230,7 +3213,6 @@ impl<'a> AnalyzerContext<'a> {
         &self,
         order_by: Option<&ast::OrderBy>,
         ast_select: Option<&ast::Select>,
-        span: novarocks_sql_parser::Span,
         body_output: &[OutputColumn],
         body: &QueryBody,
     ) -> Result<Vec<SortItem>, AnalyzeError> {
@@ -3563,43 +3545,6 @@ impl<'a> AnalyzerContext<'a> {
                 asc,
                 nulls_first,
             });
-        }
-
-        // BITMAP / HLL columns cannot participate in ORDER BY because they
-        // are opaque blobs with no ordering. Check the projection scope for
-        // alias references, then the FROM scope for direct column refs.
-        let from_scope_for_check: Option<AnalyzerScope> = if let QueryBody::Select(sel) = body {
-            match sel
-                .from
-                .as_ref()
-                .map(|rel| self.rebuild_from_scope(rel))
-                .transpose()
-            {
-                Ok(scope) => scope.map(|(_, scope)| scope),
-                Err(error) if error.control_error().is_some() => return Err(error),
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-        for item in &sort_items {
-            let logical = projection_scope
-                .logical_type_of_expr(&item.expr)
-                .filter(is_bitmap_or_hll_type)
-                .or_else(|| {
-                    from_scope_for_check
-                        .as_ref()
-                        .and_then(|s| s.logical_type_of_expr(&item.expr))
-                        .filter(is_bitmap_or_hll_type)
-                });
-            if let Some(logical) = logical {
-                return Err(AnalyzeError::invalid_argument(
-                    format!(
-                        "BITMAP/HLL columns cannot appear in ORDER BY (column has type {logical:?})"
-                    ),
-                    span,
-                ));
-            }
         }
 
         Ok(sort_items)
@@ -3962,14 +3907,6 @@ fn cube_grouping_sets<'s>(groups: &[&'s [ast::Expr]]) -> Vec<Vec<&'s ast::Expr>>
         );
     }
     grouping_sets
-}
-
-fn is_bitmap_or_hll_type(sql_type: &novarocks_catalog_types::schema::SqlType) -> bool {
-    matches!(
-        sql_type,
-        novarocks_catalog_types::schema::SqlType::Bitmap
-            | novarocks_catalog_types::schema::SqlType::Hll
-    )
 }
 
 fn sync_output_columns_from_projection(

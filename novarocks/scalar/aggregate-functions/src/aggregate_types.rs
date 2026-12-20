@@ -692,9 +692,7 @@ fn aggregate_type_recipes_core<'a>(
             )
         }
         "map_agg" => (R::Map(arguments, 0, 1), R::Map(arguments, 0, 1)),
-        "approx_count_distinct" | "ndv" | "multi_distinct_count" => {
-            (scalar(DataType::Int64), binary())
-        }
+        "multi_distinct_count" => (scalar(DataType::Int64), binary()),
         "multi_distinct_sum" => {
             let out = match first {
                 DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64 => {
@@ -770,11 +768,6 @@ fn is_state_combinator_aggregate_function(name: &str) -> bool {
             | "bool_and_state_merge"
             | "bool_and_state_signed"
             | "count_distinct_state"
-            | "count_distinct_state_merge"
-            | "count_distinct_state_signed"
-            | "approx_count_distinct_state"
-            | "approx_count_distinct_state_merge"
-            | "approx_count_distinct_state_signed"
     )
 }
 

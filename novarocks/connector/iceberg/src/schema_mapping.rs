@@ -65,6 +65,13 @@ fn sql_read_field(
     use crate::iceberg::spec::{PrimitiveType, Type};
     use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
 
+    if field.name() != &iceberg_field.name || field.is_nullable() == iceberg_field.required {
+        return Err(format!(
+            "Iceberg field {} name or nullability differs from its Arrow carrier",
+            iceberg_field.name
+        ));
+    }
+
     // Storage authors the domain. Equal-width FIXED and UUID, or a binary
     // carrier and VARIANT, do not confer the same semantic identity.
     let logical = match iceberg_field.field_type.as_ref() {
@@ -187,10 +194,13 @@ fn sql_read_data_type(
             // exact NULL contract in the Arrow format projection; downstream
             // value layout normalization cannot authorize nullable map keys.
             let fields = vec![
-                Arc::new(
-                    sql_read_field(arrow_fields[0].as_ref(), &iceberg_map.key_field)?
+                Arc::new(sql_read_field(
+                    &arrow_fields[0]
+                        .as_ref()
+                        .clone()
                         .with_nullable(!iceberg_map.key_field.required),
-                ),
+                    &iceberg_map.key_field,
+                )?),
                 Arc::new(sql_read_field(
                     arrow_fields[1].as_ref(),
                     &iceberg_map.value_field,

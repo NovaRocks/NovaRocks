@@ -209,8 +209,6 @@ fn node<E>(value: &ValueTypeRef, write: &mut impl FnMut(&[u8]) -> Result<(), E>)
             match domain {
                 ValueLogicalType::Json => 0,
                 ValueLogicalType::Variant => 1,
-                ValueLogicalType::Hll => 2,
-                ValueLogicalType::Bitmap => 3,
                 ValueLogicalType::Object => 4,
                 ValueLogicalType::Percentile => 5,
                 ValueLogicalType::LargeInt => 6,

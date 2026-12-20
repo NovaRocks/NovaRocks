@@ -27,8 +27,6 @@ pub(crate) fn result_value_domain(ty: &FunctionValueType) -> ResultValueDomain {
         | ValueLogicalType::Number => ResultValueDomain::Plain,
         ValueLogicalType::Json => ResultValueDomain::Json,
         ValueLogicalType::Variant => ResultValueDomain::Variant,
-        ValueLogicalType::Hll => ResultValueDomain::Hll,
-        ValueLogicalType::Bitmap => ResultValueDomain::Bitmap,
         ValueLogicalType::Object => ResultValueDomain::Object,
         ValueLogicalType::Percentile => ResultValueDomain::Percentile,
     }

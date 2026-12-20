@@ -185,29 +185,15 @@ pub(crate) fn declarations_checked<E: From<ConnectorError>>(
     properties: &HashMap<String, String>,
     check: &dyn Fn(CheckPoint) -> Result<(), E>,
 ) -> Result<ScalarIntegerDomains, E> {
-    Ok(
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_properties_checked(
-            schema, properties, check,
-        )?
-        .integers,
-    )
+    let domains = crate::schema_mapping::nominal_declaration::decode_properties(properties, check)?;
+    validate_schema_checked(schema, &domains, check)?;
+    Ok(domains)
 }
-pub(crate) fn metadata_declarations(
-    metadata: &crate::iceberg::spec::TableMetadata,
-) -> Result<ScalarIntegerDomains, ConnectorError> {
-    metadata_declarations_checked(metadata, &|_| Ok(()))
-}
-pub(crate) fn metadata_declarations_checked<E: From<ConnectorError>>(
-    metadata: &crate::iceberg::spec::TableMetadata,
-    check: &dyn Fn(CheckPoint) -> Result<(), E>,
-) -> Result<ScalarIntegerDomains, E> {
-    Ok(
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata_checked(
-            metadata, check,
-        )?
-        .integers,
-    )
-}
+pub(crate) use crate::schema_mapping::nominal_declaration::from_metadata as metadata_declarations;
+#[cfg(test)]
+use crate::schema_mapping::nominal_declaration::{
+    encode, from_metadata_checked as metadata_declarations_checked,
+};
 
 pub(crate) fn validate_schema(
     schema: &Schema,
@@ -281,21 +267,16 @@ pub(crate) fn validate_schema_checked<E: From<ConnectorError>>(
     Ok(())
 }
 
-pub(crate) fn of_schema(
+/// The table history already established that every present ID is a top-level INT.
+pub(crate) fn project_domains(
     schema: &Schema,
     domains: &ScalarIntegerDomains,
-) -> Result<ScalarIntegerDomains, ConnectorError> {
-    validate_schema(schema, domains)?;
-    Ok(domains
+) -> ScalarIntegerDomains {
+    domains
         .iter()
-        .filter(|(id, _)| {
-            schema.as_struct().fields().iter().any(|field| {
-                field.id == **id
-                    && field.field_type.as_ref() == &Type::Primitive(PrimitiveType::Int)
-            })
-        })
-        .map(|(id, d)| (*id, *d))
-        .collect())
+        .filter(|(id, _)| schema.field_by_id(**id).is_some())
+        .map(|(id, domain)| (*id, *domain))
+        .collect()
 }
 
 #[cfg(test)]
@@ -328,50 +309,39 @@ fn decode_checked<E: From<ConnectorError>>(
         check,
     )
 }
-#[cfg(test)]
-fn encode(domains: &ScalarIntegerDomains) -> Result<String, ConnectorError> {
-    crate::schema_mapping::nominal_declaration::encode_views(&BTreeMap::new(), domains)
-}
 
 pub(crate) fn metadata_sql_schema(
     metadata: &crate::iceberg::spec::TableMetadata,
     schema: &Schema,
 ) -> Result<SchemaRef, ConnectorError> {
-    sql_schema_from_document(
-        schema,
-        &crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(metadata)?,
-    )
+    sql_schema_from_document(schema, &metadata_declarations(metadata)?)
 }
 pub(crate) fn sql_schema_from_document(
     schema: &Schema,
-    document: &crate::schema_mapping::nominal_declaration::TableNominalDocument,
+    domains: &ScalarIntegerDomains,
 ) -> Result<SchemaRef, ConnectorError> {
-    let arrow = apply_schema(
+    apply_schema(
         crate::schema_mapping::sql_read_schema_from_iceberg(schema).map_err(corrupt)?,
         schema,
-        &document.integers,
-    )?;
-    crate::schema_mapping::nominal_declaration::apply_to_arrow(arrow, schema, &document.nominals)
+        domains,
+    )
 }
 #[cfg(test)]
 pub(crate) fn sql_schema(
     schema: &Schema,
     properties: &HashMap<String, String>,
 ) -> Result<SchemaRef, ConnectorError> {
-    sql_schema_from_document(
-        schema,
-        &crate::schema_mapping::nominal_declaration::TableNominalDocument::from_properties_checked::<
-            ConnectorError,
-        >(schema, properties, &|_| Ok(()))?,
-    )
+    sql_schema_from_document(schema, &declarations(schema, properties)?)
 }
 
-pub(crate) fn apply_schema(
+fn apply_schema(
     arrow: SchemaRef,
     schema: &Schema,
     domains: &ScalarIntegerDomains,
 ) -> Result<SchemaRef, ConnectorError> {
-    validate_schema(schema, domains)?;
+    if domains.is_empty() {
+        return Ok(arrow);
+    }
     let fields = arrow
         .fields()
         .iter()
@@ -636,319 +606,6 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
-    }
-
-    fn opaque_source_schema() -> Schema {
-        use crate::iceberg::spec::{Literal, PrimitiveLiteral, StructType};
-        Schema::builder()
-            .with_fields(vec![
-                Arc::new(
-                    NestedField::required(10, "h", Type::Primitive(PrimitiveType::Binary))
-                        .with_initial_default(Literal::Primitive(PrimitiveLiteral::Binary(vec![
-                            1, 2,
-                        ]))),
-                ),
-                Arc::new(NestedField::optional(
-                    11,
-                    "b",
-                    Type::Primitive(PrimitiveType::Binary),
-                )),
-                Arc::new(NestedField::optional(
-                    12,
-                    "l",
-                    Type::Primitive(PrimitiveType::Fixed(16)),
-                )),
-                Arc::new(NestedField::optional(
-                    13,
-                    "plain",
-                    Type::Primitive(PrimitiveType::Binary),
-                )),
-                Arc::new(NestedField::optional(
-                    14,
-                    "fixed",
-                    Type::Primitive(PrimitiveType::Fixed(16)),
-                )),
-                Arc::new(NestedField::optional(
-                    15,
-                    "json",
-                    Type::Primitive(PrimitiveType::String),
-                )),
-                Arc::new(NestedField::optional(
-                    16,
-                    "record",
-                    Type::Struct(StructType::new(vec![Arc::new(NestedField::required(
-                        17,
-                        "u",
-                        Type::Primitive(PrimitiveType::Uuid),
-                    ))])),
-                )),
-            ])
-            .build()
-            .unwrap()
-    }
-
-    fn opaque_source_properties(schema: &Schema) -> HashMap<String, String> {
-        let nominals = [
-            (
-                "h",
-                crate::schema_mapping::nominal_declaration::NominalSourceDomain::Hll,
-            ),
-            (
-                "b",
-                crate::schema_mapping::nominal_declaration::NominalSourceDomain::Bitmap,
-            ),
-        ]
-        .into_iter()
-        .map(|(name, domain)| (schema.field_by_name(name).unwrap().id, domain))
-        .collect();
-        HashMap::from([(
-            PROPERTY.into(),
-            crate::schema_mapping::nominal_declaration::encode(&nominals).unwrap(),
-        )])
-    }
-
-    #[test]
-    fn table_metadata_authors_only_declared_opaque_source_domains() {
-        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType, field_logical_type};
-        let storage = opaque_source_schema();
-        let metadata = crate::iceberg::spec::TableMetadataBuilder::new(
-            storage,
-            crate::iceberg::spec::PartitionSpec::unpartition_spec(),
-            crate::iceberg::spec::SortOrder::unsorted_order(),
-            "memory://opaque-source".into(),
-            crate::iceberg::spec::FormatVersion::V3,
-            HashMap::new(),
-        )
-        .unwrap()
-        .build()
-        .unwrap()
-        .metadata;
-        let properties = opaque_source_properties(metadata.current_schema());
-        let metadata = metadata
-            .into_builder(None)
-            .set_properties(properties)
-            .unwrap()
-            .build()
-            .unwrap()
-            .metadata;
-        // Table creation assigns the persisted field IDs. Compare annotations
-        // against that actual owner schema rather than the pre-creation IDs.
-        let base =
-            crate::schema_mapping::sql_read_schema_from_iceberg(metadata.current_schema()).unwrap();
-        let projected = metadata_sql_schema(&metadata, metadata.current_schema()).unwrap();
-        for (ordinal, logical) in [
-            ValueLogicalType::Hll,
-            ValueLogicalType::Bitmap,
-            ValueLogicalType::Physical,
-            ValueLogicalType::Physical,
-            ValueLogicalType::Physical,
-            ValueLogicalType::Physical,
-            ValueLogicalType::Physical,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let field = projected.field(ordinal);
-            assert_eq!(field_logical_type(field).unwrap(), logical);
-            assert_eq!(field.data_type(), base.field(ordinal).data_type());
-            assert_eq!(field.is_nullable(), base.field(ordinal).is_nullable());
-            for (key, value) in base.field(ordinal).metadata() {
-                assert_eq!(field.metadata().get(key), Some(value));
-            }
-            FunctionValueType::try_from_field(field).unwrap();
-        }
-        assert_eq!(projected.field(0).data_type(), &DataType::Binary);
-        assert!(!projected.field(0).is_nullable());
-        assert_eq!(
-            projected.field(2).data_type(),
-            &DataType::FixedSizeBinary(16)
-        );
-        assert_eq!(projected.field(6), base.field(6));
-        assert_eq!(projected.metadata(), base.metadata());
-        let plain = sql_schema(metadata.current_schema(), &HashMap::new()).unwrap();
-        assert_eq!(
-            field_logical_type(plain.field(0)).unwrap(),
-            ValueLogicalType::Physical
-        );
-        assert_eq!(
-            field_logical_type(plain.field(2)).unwrap(),
-            ValueLogicalType::Physical
-        );
-    }
-
-    #[test]
-    #[allow(deprecated)]
-    fn source_domain_authoring_keeps_actual_field_annotations_and_dictionary_identity() {
-        use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType, field_logical_type};
-        let storage = opaque_source_schema();
-        let declarations = crate::schema_mapping::nominal_declaration::from_properties(
-            &storage,
-            &opaque_source_properties(&storage),
-        )
-        .unwrap();
-        let base = crate::schema_mapping::sql_read_schema_from_iceberg(&storage).unwrap();
-        let mut fields = base.fields().iter().cloned().collect::<Vec<_>>();
-        let mut annotations = fields[0].metadata().clone();
-        annotations.insert("provider.annotation".to_string(), "retained".to_string());
-        annotations.insert("default.annotation".to_string(), "0102".to_string());
-        fields[0] = Arc::new(
-            fields[0]
-                .as_ref()
-                .clone()
-                .with_metadata(annotations.clone()),
-        );
-        fields[5] = Arc::new(
-            arrow::datatypes::Field::new_dict(
-                "json",
-                DataType::Dictionary(Box::new(DataType::Int16), Box::new(DataType::Utf8)),
-                true,
-                93,
-                true,
-            )
-            .with_metadata(HashMap::from([(
-                "provider.dictionary".into(),
-                "retained".into(),
-            )])),
-        );
-        let annotated = Arc::new(arrow::datatypes::Schema::new_with_metadata(
-            fields,
-            HashMap::from([("schema.annotation".into(), "retained".into())]),
-        ));
-        let projected = crate::schema_mapping::nominal_declaration::apply_to_arrow(
-            annotated.clone(),
-            &storage,
-            &declarations,
-        )
-        .unwrap();
-        annotations.insert(NR_LOGICAL_TYPE_KEY.to_string(), "hll".to_string());
-        assert_eq!(projected.field(0).metadata(), &annotations);
-        assert_eq!(projected.field(5).dict_id(), Some(93));
-        assert_eq!(projected.field(5).dict_is_ordered(), Some(true));
-        assert_eq!(projected.field(5), annotated.field(5));
-        assert_eq!(
-            field_logical_type(projected.field(0)).unwrap(),
-            ValueLogicalType::Hll
-        );
-        assert_eq!(projected.field(6), annotated.field(6));
-        assert_eq!(projected.metadata(), annotated.metadata());
-        // An identical explicit declaration is checked, not overwritten.
-        assert!(
-            crate::schema_mapping::nominal_declaration::apply_to_arrow(
-                projected,
-                &storage,
-                &declarations
-            )
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn source_domain_declarations_reject_wrong_storage_carrier_and_explicit_metadata() {
-        use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
-        let storage = opaque_source_schema();
-        let declarations = crate::schema_mapping::nominal_declaration::from_properties(
-            &storage,
-            &opaque_source_properties(&storage),
-        )
-        .unwrap();
-        for (name, value) in [("json", "hll"), ("fixed", "bitmap"), ("record", "bitmap")] {
-            let error = sql_schema(
-                &storage,
-                &HashMap::from([(
-                    PROPERTY.into(),
-                    format!(
-                        r#"{{"version":1,"fields":[{{"id":{},"domain":"{value}"}}]}}"#,
-                        storage.field_by_name(name).unwrap().id
-                    ),
-                )]),
-            )
-            .unwrap_err();
-            assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
-        }
-        let base = crate::schema_mapping::sql_read_schema_from_iceberg(&storage).unwrap();
-        for (ordinal, label) in [(0, "bitmap"), (0, "unknown"), (3, "hll"), (5, "json")] {
-            let mut fields = base.fields().iter().cloned().collect::<Vec<_>>();
-            let mut metadata = fields[ordinal].metadata().clone();
-            metadata.insert(NR_LOGICAL_TYPE_KEY.to_string(), label.to_string());
-            fields[ordinal] = Arc::new(fields[ordinal].as_ref().clone().with_metadata(metadata));
-            let error = crate::schema_mapping::nominal_declaration::apply_to_arrow(
-                Arc::new(arrow::datatypes::Schema::new(fields)),
-                &storage,
-                &declarations,
-            )
-            .unwrap_err();
-            assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
-        }
-        for carrier in [DataType::LargeBinary, DataType::Utf8] {
-            let mut fields = base.fields().iter().cloned().collect::<Vec<_>>();
-            fields[0] = Arc::new(fields[0].as_ref().clone().with_data_type(carrier));
-            assert!(
-                crate::schema_mapping::nominal_declaration::apply_to_arrow(
-                    Arc::new(arrow::datatypes::Schema::new(fields)),
-                    &storage,
-                    &declarations
-                )
-                .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn current_field_id_declarations_do_not_invent_other_historical_or_json_domains() {
-        use novarocks_scalar_types::{ValueLogicalType, field_logical_type};
-        let historical = Schema::builder()
-            .with_fields(vec![
-                Arc::new(NestedField::optional(
-                    99,
-                    "old_h",
-                    Type::Primitive(PrimitiveType::Binary),
-                )),
-                Arc::new(NestedField::optional(
-                    15,
-                    "json",
-                    Type::Primitive(PrimitiveType::String),
-                )),
-            ])
-            .build()
-            .unwrap();
-        let properties = opaque_source_properties(&opaque_source_schema());
-        let declarations = crate::schema_mapping::nominal_declaration::from_properties(
-            &opaque_source_schema(),
-            &properties,
-        )
-        .unwrap();
-        let projected = crate::schema_mapping::nominal_declaration::apply_to_arrow(
-            crate::schema_mapping::sql_read_schema_from_iceberg(&historical).unwrap(),
-            &historical,
-            &declarations,
-        )
-        .unwrap();
-        for field in projected.fields() {
-            assert_eq!(
-                field_logical_type(field).unwrap(),
-                ValueLogicalType::Physical
-            );
-        }
-        // A renamed historical occurrence with the same stable ID retains its
-        // independently authored domain; names do not erase field identity.
-        let renamed = Schema::builder()
-            .with_fields(vec![Arc::new(NestedField::optional(
-                10,
-                "old_h",
-                Type::Primitive(PrimitiveType::Binary),
-            ))])
-            .build()
-            .unwrap();
-        let projected = crate::schema_mapping::nominal_declaration::apply_to_arrow(
-            crate::schema_mapping::sql_read_schema_from_iceberg(&renamed).unwrap(),
-            &renamed,
-            &declarations,
-        )
-        .unwrap();
-        assert_eq!(
-            field_logical_type(projected.field(0)).unwrap(),
-            ValueLogicalType::Hll
-        );
     }
 }
 
