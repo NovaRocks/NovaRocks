@@ -81,17 +81,19 @@ impl Scenario for ConcurrentReceive {
         let intent = self.intent.get()?;
         let mut first = 0;
         for &(input, count) in LEVELS {
-            receive(context, &intent, first, input, count, |_| Ok(()))?;
+            receive(context, &intent, first, input, count, |ctx, send| send(ctx))?;
             first += count;
         }
         Ok(())
     }
 }
 
+pub(in crate::scenarios) type SendTails<'a> = &'a mut dyn FnMut(&mut ScenarioContext) -> Result<()>;
+
 pub(in crate::scenarios) fn with_creates(
     context: &mut ScenarioContext,
     intent: &DirectIntent,
-    run: impl FnOnce(&mut ScenarioContext) -> Result<()>,
+    run: impl FnOnce(&mut ScenarioContext, SendTails<'_>) -> Result<()>,
 ) -> Result<()> {
     receive(context, intent, 0, Input::Create, 9, run)
 }
@@ -101,6 +103,8 @@ struct Pending {
     stream: Option<PartialUnary>,
     create: Option<(proto::TaskIdentity, proto::TaskOperationId)>,
     prefix: usize,
+    ready: bool,
+    established: bool,
 }
 impl Pending {
     fn execution(&self) -> String {
@@ -193,6 +197,8 @@ impl Pending {
             stream: Some(stream),
             create,
             prefix: len + 4,
+            ready: false,
+            established: false,
         })
     }
 
@@ -202,8 +208,7 @@ impl Pending {
             stream.cancel();
             return Ok(());
         }
-        let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> =
-            stream.finish(input != Input::Deadline)?;
+        let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> = stream.finish()?;
         if input == Input::Deadline {
             ensure!(
                 response.grpc_status == tonic::Code::DeadlineExceeded as u16
@@ -222,6 +227,7 @@ impl Pending {
         );
         let body = response.message.context("empty first response")?;
         self.session.verify_first_header(&body)?;
+        self.established = true;
         if let Some((identity, id)) = &self.create {
             let [receipt] = body.receipts.as_slice() else {
                 anyhow::bail!("expected one Create receipt")
@@ -251,7 +257,7 @@ fn receive(
     first: usize,
     input: Input,
     count: usize,
-    run: impl FnOnce(&mut ScenarioContext) -> Result<()>,
+    run: impl FnOnce(&mut ScenarioContext, SendTails<'_>) -> Result<()>,
 ) -> Result<()> {
     use crate::scenarios::paimon::scan_statement_actor::combine;
     let backend = context.handle().worker_process_id(0)?;
@@ -303,13 +309,38 @@ fn receive(
             node_hot_resources(&rows)? == [0.0; 4],
             "a partial header established Worker work"
         );
-        run(context)?;
-        wait_progress(context, &streams, backend, input, false)?;
+        // The held streams share a time window. Complete every body before
+        // waiting on any one Task's receipt or actual exit.
+        let mut completed = run(context, &mut |context| {
+            wait_progress(context, &streams, backend, input, false)?;
+            for pending in &mut streams {
+                if !matches!(input, Input::Deadline | Input::Reset) {
+                    pending
+                        .stream
+                        .as_mut()
+                        .context("missing pending stream")?
+                        .send_tail()?;
+                }
+                pending.ready = true;
+            }
+            Ok(())
+        });
         for pending in &mut streams {
-            pending.finish(context, input)?;
+            if pending.ready {
+                completed = combine(completed, pending.finish(context, input));
+            } else if let Some(stream) = pending.stream.take() {
+                stream.cancel();
+            }
         }
-        wait_submissions(context, 0)?;
-        events = wait_progress(context, &streams, backend, input, true)?;
+        if streams.iter().any(|p| !p.ready) {
+            completed?;
+            anyhow::bail!("receive window never closed");
+        }
+        completed = combine(completed, wait_submissions(context, 0));
+        combine(
+            completed,
+            wait_progress(context, &streams, backend, input, true).map(|all| events = all),
+        )?;
         let (mut latest, mut earliest) = (0, u64::MAX);
         let (mut last_prefix, mut first_end) = (0, u64::MAX);
         for e in &events {
@@ -342,7 +373,7 @@ fn receive(
         );
         if matches!(input, Input::Reset | Input::Deadline) {
             wait_execution_custody(context, 0.0)?;
-            for stream in &streams {
+            for stream in &mut streams {
                 let receipt = stream.session.apply_header(
                     stream.session.creation_header.clone().unwrap(),
                     "prove the incomplete request had no effect",
@@ -351,6 +382,7 @@ fn receive(
                     outcome(&receipt)? == proto::TaskOperationOutcome::Accepted,
                     "incomplete request had an effect: {receipt:?}"
                 );
+                stream.established = true;
             }
         }
         Ok(())
@@ -358,6 +390,8 @@ fn receive(
     for pending in &mut streams {
         if let Some(stream) = pending.stream.take() {
             stream.cancel();
+        }
+        if !pending.established {
             continue;
         }
         let release = pending.session.release(context).and_then(|outcome| {

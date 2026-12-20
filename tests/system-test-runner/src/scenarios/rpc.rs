@@ -512,25 +512,29 @@ async fn decode_unary_response<R: Message + Default>(
 }
 
 impl PartialUnary {
-    pub(super) fn finish<R: Message + Default>(
-        mut self,
-        send_tail: bool,
-    ) -> Result<RawUnaryResponse<R>> {
+    pub(super) fn send_tail(&mut self) -> Result<()> {
         self.runtime.block_on(async {
             tokio::time::timeout_at(self.deadline.into(), async {
-                if send_tail {
-                    self.stream.reserve_capacity(self.tail.len());
-                    while self.stream.capacity() < self.tail.len() {
-                        std::future::poll_fn(|cx| self.stream.poll_capacity(cx))
-                            .await
-                            .context("stream ended before tail")??;
-                    }
-                    self.stream.send_data(self.tail, true)?;
+                self.stream.reserve_capacity(self.tail.len());
+                while self.stream.capacity() < self.tail.len() {
+                    std::future::poll_fn(|cx| self.stream.poll_capacity(cx))
+                        .await
+                        .context("stream ended before tail")??;
                 }
-                decode_unary_response(self.response).await
+                self.stream
+                    .send_data(std::mem::take(&mut self.tail), true)?;
+                Ok(())
             })
             .await
-            .context("original partial RPC deadline")?
+            .context("original partial RPC tail deadline")?
+        })
+    }
+
+    pub(super) fn finish<R: Message + Default>(self) -> Result<RawUnaryResponse<R>> {
+        self.runtime.block_on(async {
+            tokio::time::timeout_at(self.deadline.into(), decode_unary_response(self.response))
+                .await
+                .context("original partial RPC deadline")?
         })
     }
 

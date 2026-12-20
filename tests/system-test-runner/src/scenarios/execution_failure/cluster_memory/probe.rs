@@ -210,10 +210,12 @@ impl Probe {
                     crate::scenarios::rpc_ingress::receive::with_creates(
                         context,
                         &receivers.get()?,
-                        |context| self.exercise(check, intent, context, offset, &load),
+                        |context, send| {
+                            self.exercise(check, intent, context, offset, &load, Some(send))
+                        },
                     )
                 } else {
-                    self.exercise(check, intent, context, offset, &load)
+                    self.exercise(check, intent, context, offset, &load, None)
                 };
                 all = combine(all, observed);
                 let convergence = await_resource_convergence(context, &baseline);
@@ -368,6 +370,7 @@ impl Probe {
         context: &mut ScenarioContext,
         offset: usize,
         load: &Load,
+        mut send_tails: Option<crate::scenarios::rpc_ingress::receive::SendTails<'_>>,
     ) -> Result<()> {
         let mut h = History {
             clients: vec![],
@@ -572,10 +575,25 @@ impl Probe {
                         }
                     }
                 }
+                // The third reader cannot finish successfully until its growth
+                // wait ends. Keep the original Apply deadlines independent of
+                // the remaining pages on the first reader.
+                if let Some(send) =
+                    send_tails.take_if(|_| paused.is_none() && clients[2].reader.is_finished())
+                {
+                    send(context)?;
+                    h.timeline
+                        .push(json!({"event":"sent_tails","us":origin.elapsed().as_micros()}));
+                }
                 // Check the original registration before making the three
                 // independent network calls. Release immediately on a hit.
                 check.read(context, origin, &mut h.samples)?;
                 pause_for(context, Duration::from_millis(25))?;
+            }
+            if let Some(send) = send_tails {
+                send(context)?;
+                h.timeline
+                    .push(json!({"event":"sent_tails","us":origin.elapsed().as_micros()}));
             }
             check.read(context, origin, &mut h.samples)?;
             Ok(())
