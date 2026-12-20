@@ -39,8 +39,8 @@ function fixture(t, pages) {
 
 test('checks Markdown syntax and GitHub heading IDs, ignoring literal examples', t => {
   const result = fixture(t, {
-    'README.md': '[guide](docs/zh/) [source](src/lib.rs#L1)',
-    'docs/zh/README.md': [
+    'README.md': '[guide](docs/guides/zh/) [source](src/lib.rs#L1)',
+    'docs/guides/zh/README.md': [
       '## 启动 `FE`',
       '## 启动 **FE**',
       '[second](#启动-fe-1) [first](#%E5%90%AF%E5%8A%A8-fe)',
@@ -53,8 +53,8 @@ test('checks Markdown syntax and GitHub heading IDs, ignoring literal examples',
       '[local](missing.md) ![private](file.png)',
       '```',
     ].join('\n'),
-    'docs/zh/pages/start.md': '# ✅ 开始',
-    'docs/zh/img 1.png': '',
+    'docs/guides/zh/pages/start.md': '# ✅ 开始',
+    'docs/guides/zh/img 1.png': '',
     'src/lib.rs': '// Example',
   });
   assert.equal(result.status, 0, result.stderr);
@@ -80,8 +80,8 @@ test('reports broken paths, case mismatches and missing headings at the source',
 
 test('detects inbound links after a move without enforcing unrelated historical links', t => {
   const result = fixture(t, {
-    'docs/zh/new.md': '# New page',
-    'tests/README.md': '| Guide |\n|---|\n| [old](../docs/zh/old.md) |',
+    'docs/guides/zh/new.md': '# New page',
+    'tests/README.md': '| Guide |\n|---|\n| [old](../docs/guides/zh/old.md) |',
     'docs/adr/history.md': '[historical](old.rs)',
   });
   assert.equal(result.status, 1);
@@ -91,10 +91,10 @@ test('detects inbound links after a move without enforcing unrelated historical 
 
 test('checks spelling and directory fragments even for inbound links', t => {
   const result = fixture(t, {
-    'docs/zh/user-guide/overview.md': '# Overview',
+    'docs/guides/zh/user-guide/overview.md': '# Overview',
     'tests/README.md': [
-      '[wrong case](../docs/ZH/user-guide/overview.md)',
-      '[missing index](../docs/zh/user-guide/#setup)',
+      '[wrong case](../docs/GUIDES/ZH/user-guide/overview.md)',
+      '[missing index](../docs/guides/zh/user-guide/#setup)',
     ].join('\n'),
   });
   assert.equal(result.status, 1);
@@ -104,12 +104,12 @@ test('checks spelling and directory fragments even for inbound links', t => {
 
 test('finds a disconnected cycle while following directory links inside a handbook', t => {
   const result = fixture(t, {
-    'docs/zh/user-guide/README.md': '[deploy](deploy/)',
-    'docs/zh/user-guide/deploy/README.md': '[config](../config.md)',
-    'docs/zh/user-guide/config.md': 'Settings',
-    'docs/zh/user-guide/one.md': '[two](two.md)',
-    'docs/zh/user-guide/two.md': '[one](one.md)',
-    'docs/zh/developer-guide/README.md': '[external](../user-guide/one.md)',
+    'docs/guides/zh/user-guide/README.md': '[deploy](deploy/)',
+    'docs/guides/zh/user-guide/deploy/README.md': '[config](../config.md)',
+    'docs/guides/zh/user-guide/config.md': 'Settings',
+    'docs/guides/zh/user-guide/one.md': '[two](two.md)',
+    'docs/guides/zh/user-guide/two.md': '[one](one.md)',
+    'docs/guides/zh/developer-guide/README.md': '[external](../user-guide/one.md)',
   });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /one\.md: unreachable/);

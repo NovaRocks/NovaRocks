@@ -26,12 +26,12 @@ use novarocks_secret::SecretValue;
 
 use super::read_stack::{ConnectorWorkDelivery, ConnectorWorkObservation};
 use super::{
-    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorStopOwner,
-    ConnectorStopView, ConnectorVendedCredentialLeaseCollectionPort,
-    ConnectorVendedCredentialLeaseSink, CredentialLeaseId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES,
-    StorageAccessDomainId, StorageCredentialScopePrefix,
+    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind,
+    ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedCredentialLeaseSink,
+    CredentialLeaseId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES, StorageAccessDomainId, StorageCredentialScopePrefix,
 };
+use novarocks_resource_api::stop::{StopSource, StopToken};
 
 /// A clonable operation owner may expose liveness to connector I/O without
 /// exposing authorization, request resources or a mutable lifecycle handle.
@@ -46,7 +46,7 @@ pub struct ConnectorDeadline(Arc<Mutex<DeadlineState>>);
 #[derive(Debug)]
 struct DeadlineState {
     at: Instant,
-    changed: Option<ConnectorStopOwner>,
+    changed: Option<StopSource>,
 }
 
 impl ConnectorDeadline {
@@ -83,10 +83,7 @@ impl ConnectorDeadline {
                 if state.at < observed {
                     return;
                 }
-                state
-                    .changed
-                    .get_or_insert_with(ConnectorStopOwner::new)
-                    .view()
+                state.changed.get_or_insert_with(StopSource::new).view()
             };
             change.stopped().await;
         }
@@ -123,7 +120,7 @@ impl OperationDeadline {
 #[derive(Clone)]
 pub struct ConnectorOperationControlView {
     deadline: OperationDeadline,
-    stop: ConnectorStopView,
+    stop: StopToken,
 }
 const OPERATION_CANCELLED_DETAIL: &str = "connector operation was cancelled";
 const OPERATION_DEADLINE_DETAIL: &str = "connector operation deadline elapsed";
@@ -156,10 +153,7 @@ impl ConnectorOperationControl for ConnectorOperationControlView {
     }
 }
 
-fn check_operation_control(
-    deadline: Instant,
-    stop: &ConnectorStopView,
-) -> Result<(), ConnectorError> {
+fn check_operation_control(deadline: Instant, stop: &StopToken) -> Result<(), ConnectorError> {
     if stop.is_stopped() {
         return Err(ConnectorError::observed_cancellation(
             OPERATION_CANCELLED_DETAIL,
@@ -467,7 +461,7 @@ pub enum ConnectorRequestInitiation {
 }
 
 /// The original statement supplies this capability independently of its
-/// current I/O scope, stop relay and evidence budget.
+/// current I/O scope, stop token and evidence budget.
 pub trait ConnectorPublicationAuthority: Send + Sync {
     fn operation(&self) -> Option<Arc<dyn ConnectorPublicationOperation>>;
 }
@@ -534,7 +528,7 @@ pub struct ConnectorRequestContext {
     // It grants no dispatch, source or capacity. Independent cleanup retains
     // this restriction for later publications without shortening its own phase.
     necessary_finalization_deadline_cap: Option<Instant>,
-    stop: ConnectorStopView,
+    stop: StopToken,
     max_handle_payload_bytes: usize,
     max_total_payload_bytes: usize,
     storage_resolver: Option<Arc<dyn ConnectorStorageResolver>>,
@@ -645,7 +639,7 @@ impl ConnectorAttemptContext {
 impl ConnectorRequestContext {
     pub fn try_new(
         deadline: Instant,
-        stop: ConnectorStopView,
+        stop: StopToken,
         max_handle_payload_bytes: usize,
         max_total_payload_bytes: usize,
         identity: novarocks_connector_types::OperationIdentity,
@@ -686,7 +680,7 @@ impl ConnectorRequestContext {
 
     pub fn try_new_with_query_deadline(
         original: &ConnectorDeadline,
-        stop: ConnectorStopView,
+        stop: StopToken,
         max_handle_payload_bytes: usize,
         max_total_payload_bytes: usize,
         identity: novarocks_connector_types::OperationIdentity,
@@ -757,7 +751,7 @@ impl ConnectorRequestContext {
     /// The original journal has already entered an existing obligation. Keep
     /// its exact scope/lease/I/O source while using that obligation's independent
     /// stop/deadline. This method itself grants no dispatch or capacity.
-    pub fn for_existing_obligation(&self, deadline: Instant, stop: ConnectorStopView) -> Self {
+    pub fn for_existing_obligation(&self, deadline: Instant, stop: StopToken) -> Self {
         let mut context = self.clone();
         context.deadline = OperationDeadline::fixed(deadline);
         context.stop = stop;
@@ -944,15 +938,8 @@ impl ConnectorRequestContext {
 
     /// Add a child operation's independent stop without replacing the
     /// request's original cancellation authority or absolute deadline.
-    pub fn with_additional_stop(mut self, stop: ConnectorStopView) -> Self {
-        self.stop = ConnectorStopView::any_of(self.stop, [stop]);
-        self
-    }
-
-    /// Retain a host-owned stop relay on the view itself, so file operations
-    /// keep its wakeup alive even after the request object is released.
-    pub fn with_stop_lifetime<T: Any + Send + Sync>(mut self, lifetime: Arc<T>) -> Self {
-        self.stop = self.stop.with_lifetime(lifetime);
+    pub fn with_additional_stop(mut self, stop: StopToken) -> Self {
+        self.stop = StopToken::any_of(self.stop, [stop]);
         self
     }
 
@@ -1048,7 +1035,7 @@ impl ConnectorRequestContext {
         self.deadline.current()
     }
 
-    pub fn stop(&self) -> &ConnectorStopView {
+    pub fn stop(&self) -> &StopToken {
         &self.stop
     }
 
@@ -1124,7 +1111,6 @@ fn invalid_storage_route() -> ConnectorError {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     use super::{
@@ -1135,10 +1121,11 @@ mod tests {
     };
     use crate::connector::{
         CatalogHandle, CatalogName, CatalogProperties, CatalogVersion, ConnectorError,
-        ConnectorErrorKind, ConnectorName, ConnectorStopOwner, ConnectorVendedCredentialLeaseSink,
-        CredentialLeaseId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        ConnectorErrorKind, ConnectorName, ConnectorVendedCredentialLeaseSink, CredentialLeaseId,
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         StorageAccessDomainId, StorageCredentialScopePrefix, VendedS3CredentialLeaseContribution,
     };
+    use novarocks_resource_api::stop::StopSource;
     use novarocks_secret::SecretValue;
 
     use super::ConnectorScanBinding;
@@ -1146,7 +1133,7 @@ mod tests {
     #[tokio::test]
     async fn node_execution_deadline_shortens_an_existing_operation_and_its_waiter() {
         let now = Instant::now();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let original = ConnectorDeadline::new(now + Duration::from_secs(60));
         let request = ConnectorRequestContext::try_new_with_query_deadline(
             &original,
@@ -1181,7 +1168,7 @@ mod tests {
 
     #[test]
     fn shortening_preparation_keeps_original_scope_capabilities_and_stop() {
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let original_deadline = Instant::now() + Duration::from_secs(30);
         let original = ConnectorRequestContext::try_new(
             original_deadline,
@@ -1246,7 +1233,7 @@ mod tests {
         ] {
             let request = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
-                ConnectorStopOwner::new().view(),
+                StopSource::new().view(),
                 MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
                 MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 identity.clone(),
@@ -1255,7 +1242,7 @@ mod tests {
             assert_eq!(request.initiation(), initiation);
             assert_eq!(request.identity(), &identity);
             let obligation =
-                request.for_existing_obligation(Instant::now(), ConnectorStopOwner::new().view());
+                request.for_existing_obligation(Instant::now(), StopSource::new().view());
             assert_eq!(obligation.identity(), &identity);
             assert_eq!(
                 request.clone().after_external_effect().identity(),
@@ -1280,7 +1267,7 @@ mod tests {
 
     #[test]
     fn admitted_stop_reaches_every_request_clone_without_changing_deadline() {
-        let owner = ConnectorStopOwner::new();
+        let owner = StopSource::new();
         let deadline = Instant::now() + Duration::from_secs(30);
         let request = ConnectorRequestContext::try_new(
             deadline,
@@ -1298,32 +1285,6 @@ mod tests {
             clone.check_active().expect_err("stopped request").kind(),
             ConnectorErrorKind::Cancelled
         );
-    }
-
-    #[test]
-    fn file_stop_view_retains_signal_relay_after_request_release() {
-        struct RelayLifetime(Arc<AtomicBool>);
-        impl Drop for RelayLifetime {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::Release);
-            }
-        }
-
-        let released = Arc::new(AtomicBool::new(false));
-        let request = ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(30),
-            ConnectorStopOwner::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .expect("request")
-        .with_stop_lifetime(Arc::new(RelayLifetime(Arc::clone(&released))));
-        let file_view = request.stop().clone();
-        drop(request);
-        assert!(!released.load(Ordering::Acquire));
-        drop(file_view);
-        assert!(released.load(Ordering::Acquire));
     }
 
     struct RejectingSink;
@@ -1365,7 +1326,7 @@ mod tests {
         let scope = ConnectorRangeScope::for_test(1, 2, 3, 4, 5, 6).expect("exact scope");
         let request = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -1430,7 +1391,7 @@ mod tests {
 
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -1449,7 +1410,7 @@ mod tests {
     fn planning_context_rejects_attempt_credential_collection() {
         let base = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -1476,7 +1437,7 @@ mod tests {
         .expect("properties");
         let projected = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -1514,7 +1475,7 @@ mod tests {
                 None
             }
         }
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let deadline = Instant::now() + Duration::from_secs(30);
         let original = ConnectorRequestContext::try_new(
             deadline,
@@ -1557,14 +1518,14 @@ mod control_failure_geometry_tests {
     use novarocks_failure_types::{FailureEvidence, FailureProjection};
     #[test]
     fn original_control_failure_strings_fit_their_actual_author_quote() {
-        let stopped = super::super::ConnectorStopOwner::new();
+        let stopped = novarocks_resource_api::stop::StopSource::new();
         stopped.request_stop();
         let cancelled = check_operation_control(
             Instant::now() + std::time::Duration::from_secs(60),
             &stopped.view(),
         )
         .unwrap_err();
-        let running = super::super::ConnectorStopOwner::new();
+        let running = novarocks_resource_api::stop::StopSource::new();
         let deadline = check_operation_control(Instant::now(), &running.view()).unwrap_err();
         assert_eq!(cancelled.kind(), ConnectorErrorKind::Cancelled);
         assert_eq!(deadline.kind(), ConnectorErrorKind::DeadlineExceeded);

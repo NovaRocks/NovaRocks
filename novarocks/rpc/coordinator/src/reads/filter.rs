@@ -84,23 +84,46 @@ pub fn decode_dynamic_filter_response(
 
 /// Classifies one dynamic filter read failure by type.
 ///
-/// A status that leaves the read unfinished is `Unavailable`, and the next turn
-/// asks again. Everything else is the backend having answered that the request
-/// is illegal against the task it names, which asking again cannot repair.
+/// Only a transient loss can be read again. A fatal read error does not
+/// assert whether the Worker processed the original request.
 pub(super) fn classify_dynamic_filter_status(
     address: &str,
     status: &tonic::Status,
 ) -> DynamicFilterReadError {
+    let marker = novarocks_rpc_transport::ingress::IngressRejection::from_status(status);
     let detail = format!(
-        "{address}: fetch_task_dynamic_filters rpc failed: {}",
-        status.message()
+        "{address}: fetch_task_dynamic_filters rpc failed: {} ({:?}, ingress={marker:?})",
+        status.message(),
+        status.code()
     );
     match status.code() {
         tonic::Code::Unavailable
         | tonic::Code::DeadlineExceeded
         | tonic::Code::Cancelled
-        | tonic::Code::Unknown
-        | tonic::Code::ResourceExhausted => DynamicFilterReadError::Unavailable(detail),
+        | tonic::Code::Unknown => DynamicFilterReadError::Unavailable(detail),
         _ => DynamicFilterReadError::Refused(detail),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use novarocks_rpc_transport::ingress::IngressRejection;
+    #[test]
+    fn only_transient_filter_read_loss_can_retry() {
+        for status in [
+            IngressRejection::BodyLimit.status("same detail"),
+            tonic::Status::resource_exhausted("same detail"),
+            tonic::Status::out_of_range("same detail"),
+            tonic::Status::invalid_argument("same detail"),
+        ] {
+            assert!(
+                matches!(classify_dynamic_filter_status("peer",&status), DynamicFilterReadError::Refused(detail) if detail.contains("same detail"))
+            );
+        }
+        assert!(matches!(
+            classify_dynamic_filter_status("peer", &tonic::Status::unavailable("same detail")),
+            DynamicFilterReadError::Unavailable(_)
+        ));
     }
 }

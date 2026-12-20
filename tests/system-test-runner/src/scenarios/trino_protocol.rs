@@ -1126,7 +1126,53 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
     context.action("verified name headers, qualified USE without session clearing, evaluated SET effects, exact double rendering, typed 14/44 refusals, strict header decoding and system-before-catalog validation in both mixed orders");
     Ok(())
 }
+fn temporal_session_results(actor: &TrinoClient) -> Result<()> {
+    // Keep the same value zone across requests. Only the implicit conversion
+    // and the zero-argument call should consume the request time zone.
+    let sql = "SELECT id, current_timezone(), timezone(TIMESTAMP '2021-01-01 00:00:00'),
+                      timezone(t), timezone_hour(t), timezone_minute(t),
+                      timezone(CAST(t AS TIMESTAMP(9) WITH TIME ZONE)),
+                      timezone_minute(CAST(t AS TIMESTAMP(9) WITH TIME ZONE)),
+                      year_of_week(t), yow(t), parse_duration('42.8ms'),
+                      typeof(parse_duration('42.8ms'))
+               FROM (SELECT id, from_unixtime(DOUBLE '-2208988807' + id, 'Africa/Accra') AS t
+                     FROM trc1_catalog.first.items) v ORDER BY id";
+    for zone in ["UTC", "America/St_Johns", "Asia/Tokyo"] {
+        let client = actor.with_session(&[
+            ("x-trino-time-zone", zone),
+            ("x-trino-client-capabilities", "PARAMETRIC_DATETIME,VARIANT"),
+        ]);
+        let (columns, rows) = result_rows_and_columns(&client, sql)?;
+        let expected = [7, 11].map(|id| {
+            json!([
+                id,
+                zone,
+                zone,
+                "Africa/Accra",
+                0,
+                0,
+                "Africa/Accra",
+                0,
+                1899,
+                1899,
+                "0 00:00:00.043",
+                "interval day(9) to second(6)"
+            ])
+        });
+        ensure!(rows == expected, "Temporal results for {zone}: {rows:?}");
+        ensure!(
+            columns[10]["type"] == "interval day to second"
+                && columns[10]["typeSignature"]
+                    == json!({"rawType":"interval day to second","arguments":[]}),
+            "Unexpected interval projection: {}",
+            columns[10]
+        );
+    }
+    Ok(())
+}
+
 fn session_time_zone_effects(actor: &TrinoClient) -> Result<()> {
+    temporal_session_results(actor)?;
     let mut client = actor.with_session(&[
         ("x-trino-time-zone", "UTC"),
         ("x-trino-client-capabilities", "PARAMETRIC_DATETIME"),

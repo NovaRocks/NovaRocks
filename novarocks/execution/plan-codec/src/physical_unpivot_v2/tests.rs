@@ -965,5 +965,4 @@ fn unpivot_original_control_every_small_success_and_ordinary_prefix_and_real_qua
     });
 }
 
-#[path = "owned_tests.rs"]
-mod owned_tests;
+mod owned;

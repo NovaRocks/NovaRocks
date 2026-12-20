@@ -4,6 +4,7 @@
 //! The process supervisor never drives a role shutdown or waits on a
 //! Tokio timer. A blocked listener, executor, or the entire blocking pool
 //! cannot prevent receipt of the original absolute stop deadline.
+use novarocks_coordination_runtime::{CoordinationExecutor, CoordinationRuntime};
 use novarocks_node_management::role_stop::{FinalStop, RoleStop};
 use std::{sync::mpsc, time::Instant};
 use tokio::runtime::Runtime;
@@ -16,7 +17,7 @@ enum Update {
     WorkerBound(FinalStop, WorkerLocalActivity),
     CoordinatorFinished(bool),
     WorkerFinished(bool),
-    Done(Runtime, anyhow::Result<()>),
+    Done(ProcessRuntimes, anyhow::Result<()>),
 }
 
 #[derive(Clone)]
@@ -93,15 +94,43 @@ impl ShutdownWindows {
     }
 }
 
+struct ProcessRuntimes {
+    coordination: Vec<CoordinationRuntime>,
+    data: Runtime,
+}
+
+impl ProcessRuntimes {
+    fn shutdown_until(self, deadline: Instant) {
+        for runtime in self.coordination {
+            runtime.shutdown_timeout(deadline.saturating_duration_since(Instant::now()));
+        }
+        self.data
+            .shutdown_timeout(deadline.saturating_duration_since(Instant::now()));
+    }
+}
+
 pub(crate) struct ProcessOwner {
-    runtime: Runtime,
+    runtime: ProcessRuntimes,
     receiver: mpsc::Receiver<Update>,
 }
 
 impl ProcessOwner {
     pub(crate) fn new(runtime: Runtime) -> (Self, RoleEvents) {
         let (tx, receiver) = mpsc::channel();
+        let runtime = ProcessRuntimes {
+            coordination: Vec::new(),
+            data: runtime,
+        };
         (Self { runtime, receiver }, RoleEvents(tx))
+    }
+
+    pub(crate) fn install_coordination(
+        &mut self,
+        runtime: CoordinationRuntime,
+    ) -> CoordinationExecutor {
+        let executor = runtime.executor();
+        self.runtime.coordination.push(runtime);
+        executor
     }
 
     /// Hosts borrow non-Sync resources during open and shutdown. Keep the
@@ -123,7 +152,7 @@ impl ProcessOwner {
             .name("novarocks-final-stop".into())
             .spawn(move || Self::watch(receiver))?;
         let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(job)))
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.data.block_on(job)))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("role runner panicked")));
         if let Err(unsent) = events.0.send(Update::Done(runtime, result)) {
             // Loss of supervision cannot prove that it is safe to drop
@@ -170,12 +199,16 @@ impl ProcessOwner {
                     }
                 }
                 Some(Update::Done(runtime, result)) => {
-                    if keep || roles.has_detached_work() {
-                        tracing::info!("retaining process runtime for detached work until exit");
+                    // Done can already be queued when the last window closes.
+                    // A zero-timeout runtime shutdown would still cancel jobs.
+                    let deadline = until.or(previous);
+                    if keep
+                        || roles.has_detached_work()
+                        || deadline.is_some_and(|at| at <= Instant::now())
+                    {
                         std::mem::forget(runtime);
-                    } else if let Some(deadline) = until.or(previous) {
-                        runtime
-                            .shutdown_timeout(deadline.saturating_duration_since(Instant::now()));
+                    } else if let Some(deadline) = deadline {
+                        runtime.shutdown_until(deadline);
                     } else {
                         drop(runtime);
                     }
@@ -205,6 +238,49 @@ mod tests {
     use novarocks_execution::runtime::termination::Termination;
     use novarocks_node_management::role_stop::role_stop_channel;
     use std::time::Duration;
+
+    fn coordination(workers: usize) -> CoordinationRuntime {
+        CoordinationRuntime::new(
+            std::num::NonZeroUsize::new(workers).unwrap(),
+            crate::WORKER_STACK_SIZE_BYTES,
+            || {},
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn distinct_role_executors_are_closed_on_partial_startup_failure() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let data = runtime.handle().clone();
+        let (mut process, events) = ProcessOwner::new(runtime);
+        let fe = process.install_coordination(coordination(1));
+        let be = process.install_coordination(coordination(2));
+        assert_eq!((fe.worker_threads(), be.worker_threads()), (1, 2));
+        let (_, mut stop) = role_stop_channel();
+        events.observe_coordinator(&mut stop, Termination::coordinator(Duration::from_secs(60)));
+        let result = process.supervise(events, async {
+            let fe_id = fe
+                .spawn_supervisor(async { tokio::runtime::Handle::current().id() })
+                .await?;
+            let be_id = be
+                .spawn_supervisor(async { tokio::runtime::Handle::current().id() })
+                .await?;
+            assert_ne!(fe_id, be_id);
+            assert_ne!(data.id(), fe_id);
+            assert_ne!(data.id(), be_id);
+            stop.begin_final(FinalStop {
+                deadline: Instant::now() + Duration::from_secs(1),
+                failure: true,
+            });
+            anyhow::bail!("worker startup failed")
+        });
+        assert_eq!(result.unwrap_err().to_string(), "worker startup failed");
+        assert!(fe.spawn_supervisor(async {}).is_finished());
+        assert!(be.spawn_supervisor(async {}).is_finished());
+    }
 
     #[test]
     fn either_role_can_fail_first_and_keep_its_own_deadline() {
@@ -266,7 +342,8 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (process, events) = ProcessOwner::new(runtime);
+            let (mut process, events) = ProcessOwner::new(runtime);
+            let coordination = process.install_coordination(coordination(1));
             let (_, mut stop) = role_stop_channel();
             events
                 .observe_coordinator(&mut stop, Termination::coordinator(Duration::from_secs(60)));
@@ -291,7 +368,12 @@ mod tests {
                         std::thread::park();
                     }
                 };
-                if code.starts_with("scan") {
+                if code.starts_with("coordination") {
+                    let join = coordination.spawn_supervisor(async move { block() });
+                    entered.await?;
+                    bound();
+                    join.await?;
+                } else if code.starts_with("scan") {
                     let scan = crate::scan_io::ScanIoRuntime::start(
                         &crate::app_config::RuntimeConfig::default(),
                     )?;
@@ -331,7 +413,7 @@ mod tests {
             });
             panic!("the independent supervisor must own final exit");
         }
-        for step in ["scan", "join", "pool"] {
+        for step in ["scan", "join", "pool", "coordination"] {
             for code in [0, 1] {
                 let output=std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("final_stop_bounds_scan_physical_join_and_pool_saturation_with_the_original_status")

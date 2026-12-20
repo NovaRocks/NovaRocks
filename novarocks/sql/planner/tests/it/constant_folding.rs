@@ -759,3 +759,39 @@ fn map_lookup_after_map_zip_with_keeps_the_required_value_field_and_nominal_key(
         && matches!(node.ty.data_type(),DataType::Map(entries,_) if matches!(entries.data_type(),DataType::Struct(fields) if !fields[1].is_nullable()))
     }));
 }
+
+#[test]
+fn reduce_folds_only_the_strict_array_and_independent_body_subexpressions() {
+    for (sql, callbacks) in [
+        (
+            "SELECT reduce(CAST(NULL AS ARRAY(INTEGER)),1/0,(s,x)->s+x,s->s)",
+            0,
+        ),
+        (
+            "SELECT reduce(CAST(ARRAY[] AS ARRAY(INTEGER)),CAST(NULL AS INTEGER),(s,x)->s+x,s->coalesce(s,7))",
+            2,
+        ),
+        (
+            "SELECT reduce(ARRAY[1,2,3],0,(s,x)->s*(4+6)+x,s->s+(1+2))",
+            2,
+        ),
+    ] {
+        let owner = compile(
+            installed![Collection, Numeric, Value, Conversion],
+            sql,
+            &Arc::new(FoldProbe::default()),
+        );
+        let bodies = expression_sources(&owner)
+            .filter(|(_, _, node)| matches!(node.kind, ExprKind::Lambda { .. }))
+            .count();
+        assert_eq!(bodies, callbacks, "{sql}");
+        assert_eq!(expression_sources(&owner).any(|(_,_,node)|matches!(&node.kind,ExprKind::FunctionCall{function,..} if function.function_id.as_str()=="builtin.scalar/reduce/v1")),callbacks>0);
+        if callbacks == 0 {
+            assert!(expression_sources(&owner).any(|(_, _, node)| matches!(
+                node.kind,
+                ExprKind::Constant(_)
+            ) && node.ty.nullable()
+                && node.ty.data_type() == &DataType::Int32));
+        }
+    }
+}

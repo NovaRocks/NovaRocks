@@ -160,8 +160,19 @@ fn http_get(port: u16, path: &str) -> std::io::Result<String> {
 }
 
 fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
-    let control_grpc_port = unused_port();
+    worker_config_with_ports(grpc_port, advertise_port, unused_port(), unused_port())
+}
+
+fn worker_config_with_ports(
+    grpc_port: u16,
+    advertise_port: u16,
+    control_grpc_port: u16,
+    http_port: u16,
+) -> WorkerServerConfig {
     WorkerServerConfig {
+        coordination: novarocks_coordination_runtime::CoordinationExecutor::for_test(
+            test_data_runtime().handle().clone(),
+        ),
         wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
         task_client_timeout: std::time::Duration::from_secs(30),
         task_info_max_age: std::time::Duration::from_secs(60),
@@ -173,7 +184,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         bind_host: "127.0.0.1".to_string(),
         grpc_port,
         control_grpc_port,
-        primary_http: novarocks_node_management::management_http::test_http(unused_port()),
+        primary_http: novarocks_node_management::management_http::test_http(http_port),
         metrics_access: novarocks_http_access::HttpAccess::primary(
             novarocks_http_access::HttpRole::Worker,
             novarocks_http_access::ForwardedPolicy::Reject,
@@ -680,9 +691,30 @@ async fn application_authenticates_complete_rpc_route_set_before_domain_or_fallb
     let metrics_port = unused_port();
     let mut config = worker_config(grpc_port, grpc_port);
     config.primary_http.http_port = Some(metrics_port);
+    config.coordination = novarocks_coordination_runtime::CoordinationExecutor::for_test(
+        tokio::runtime::Handle::current(),
+    );
+    assert_eq!(config.coordination.worker_threads(), 2);
+    config.rpc_ingress.control_worker_threads = 3;
+    let workers = super::node_workers(config.rpc_ingress, config.preparation_limits).unwrap();
+    for count in [
+        workers.node_execution_materialization,
+        workers.node_execution_cleanup,
+        workers.establish_cleanup,
+        workers.lifecycle,
+    ] {
+        assert_eq!(count.get(), 3);
+    }
     let host = WorkerApplicationHost::prepare(config, test_data_runtime(), None)
         .expect("backend host starts");
 
+    assert_eq!(
+        host.control_grpc_server
+            .runtime_handle()
+            .metrics()
+            .num_workers(),
+        3
+    );
     let mut missing_auth = WorkerServiceClient::new(connect_live_channel(grpc_port).await);
     let error = missing_auth
         .heartbeat(HeartbeatRequest {})
@@ -891,7 +923,7 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
 
     // Fixture inputs, not production sizing: the receiver's generous test
     // admission with a small package bound, and a sealed RAND-only subset.
-    let mut limits = novarocks_plan_codec::physical_package_v2::test_support::decode_limits();
+    let mut limits = novarocks_plan_codec::physical_package_v2::testkit::decode_limits();
     limits.wire.max_input_bytes = 64;
     let metadata = novarocks_execution_testkit::execution_function_set();
     let functions = novarocks_execution_testkit::rand_subset();
@@ -1082,3 +1114,58 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
 }
 
 mod memory_info;
+
+#[test]
+fn worker_renews_during_drain_and_joins_announcements_before_listener_shutdown() {
+    use std::time::Instant;
+    let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let grpc_port = unused_port();
+    let mut config = worker_config(grpc_port, grpc_port);
+    config.announce =
+        super::WorkerAnnounceConfig::prepare(&[format!("http://{address}/novarocks/v1/announce")
+            .parse()
+            .unwrap()])
+        .unwrap();
+    let host = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap();
+    let receive = || {
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(e) => panic!("worker did not announce: {e}"),
+            }
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut input = Vec::new();
+        let mut buf = [0; 1024];
+        while !input.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+            let len = stream.read(&mut buf).unwrap();
+            assert!(len > 0);
+            input.extend_from_slice(&buf[..len]);
+        }
+        assert!(input.starts_with(b"POST /novarocks/v1/announce "));
+        stream
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    };
+    assert!(listener.accept().is_err());
+    assert!(host.publish_ready());
+    receive();
+    host.begin_drain(Instant::now()).unwrap();
+    receive();
+    host.shutdown_before(Some(Instant::now() + Duration::from_secs(10)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

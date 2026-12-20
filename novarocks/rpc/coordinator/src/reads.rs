@@ -72,10 +72,8 @@ impl DynamicFilterRead {
 ///
 /// The two are acted on differently and must not be collapsed. `Unavailable`
 /// means the read did not complete -- the next turn asks again, and the split
-/// source keeps waiting inside its own cap. `Refused` means the backend
-/// answered that the request itself is not legal against the task it names,
-/// which is a real disagreement between this coordinator's view of the task and
-/// the backend's, and is never repaired by asking again.
+/// source keeps waiting inside its own cap. `Refused` ends this read
+/// without retry, including permanent protocol and capacity failures.
 #[derive(Clone, Debug)]
 pub enum DynamicFilterReadError {
     Unavailable(String),
@@ -229,7 +227,12 @@ impl Client {
                 "{address}: dynamic filter read could not acquire a channel in time"
             ))
         })?
-        .map_err(|error| DynamicFilterReadError::Unavailable(error.to_string()))?;
+        .map_err(|error| match error {
+            crate::transport::ChannelAcquisitionError::Fatal(detail) => {
+                DynamicFilterReadError::Refused(detail)
+            }
+            other => DynamicFilterReadError::Unavailable(other.to_string()),
+        })?;
         let response =
             tokio::time::timeout_at(expires_at, grpc.fetch_task_dynamic_filters(request))
                 .await
@@ -258,27 +261,34 @@ impl Client {
         let method = RpcMethod::GetFinalNodeExecutionInfo;
         // This is the single read for the entire node execution. Do not
         // retry or extend the diagnostic window after a late handshake.
-        let mut grpc = self
-            .grpc_for_short_read(method, deadline)
+        let (call, acquired) = self
+            .ready_call(method, deadline)
             .await
             .map_err(|err| err.to_string())?;
+        let mut grpc = self.grpc_for_submission(call, &acquired, method, deadline, || {});
+        let limit = self.method_message_limits(method).1;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let max_wait =
             novarocks_execution_types::MaxWait::new(remaining).map_err(|err| err.to_string())?;
         let response_max_bytes =
-            std::num::NonZeroU64::new(self.method_message_limits(method).1 as u64)
-                .ok_or("zero node execution reply limit")?;
+            std::num::NonZeroU64::new(limit as u64).ok_or("zero node execution reply limit")?;
         let request = encode_final_node_execution_read(FinalNodeExecutionRead {
             node_execution,
             max_wait,
             response_max_bytes,
         });
-        let response =
-            tokio::time::timeout_at(deadline, grpc.get_final_node_execution_info(request))
-                .await
-                .map_err(|_| "final node execution read expired")?
-                .map_err(|err| format!("get_final_node_execution_info RPC failed: {err}"))?
-                .into_inner();
+        let response = tokio::time::timeout_at(
+            deadline,
+            grpc.unary(
+                tonic::Request::new(request),
+                tonic::codegen::http::uri::PathAndQuery::from_static(method.contract().path),
+                novarocks_rpc_transport::rpc_codec::RpcProstCodec::for_final_node_reply(limit),
+            ),
+        )
+        .await
+        .map_err(|_| "final node execution read expired")?
+        .map_err(|err| format!("get_final_node_execution_info RPC failed: {err}"))?
+        .into_inner();
         match decode_final_node_execution_info(
             &response,
             node_execution,

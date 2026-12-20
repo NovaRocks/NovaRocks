@@ -2253,6 +2253,9 @@ async fn unexpected_membership_exit_remains_the_original_shutdown_failure() {
             history: None,
         },
         &data,
+        &novarocks_coordination_runtime::CoordinationExecutor::for_test(
+            tokio::runtime::Handle::current(),
+        ),
         Arc::new(MemberServicePort(None)),
     )
     .unwrap();
@@ -2298,6 +2301,9 @@ async fn shutdown_timeout_keeps_original_roles_captures_and_joins_until_actual_e
             history: None,
         },
         &data,
+        &novarocks_coordination_runtime::CoordinationExecutor::for_test(
+            tokio::runtime::Handle::current(),
+        ),
         Arc::new(MemberServicePort(Some(tokio::sync::watch::channel(0).0))),
     )
     .unwrap_or_else(|e| panic!("actual FE runtime start: {e:?}"));

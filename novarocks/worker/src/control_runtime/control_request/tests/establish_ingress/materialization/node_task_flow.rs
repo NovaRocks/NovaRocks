@@ -593,6 +593,7 @@ struct BundleFixture {
     whole_refusals: AtomicUsize,
     transfers: AtomicUsize,
     second_take_refusals: AtomicUsize,
+    after_capture: std::sync::OnceLock<Arc<PreparationGate>>,
     activation_window: Mutex<Option<Arc<activation_contract::InstalledBeforeBody>>>,
 }
 impl BundleFixture {
@@ -608,6 +609,7 @@ impl BundleFixture {
             whole_refusals: AtomicUsize::new(0),
             transfers: AtomicUsize::new(0),
             second_take_refusals: AtomicUsize::new(0),
+            after_capture: Default::default(),
             activation_window: Mutex::new(None),
         }
     }
@@ -662,7 +664,19 @@ impl BundleFixture {
         let waker = preparation.readiness_waker();
         let (admission, task_key) = preparation.admission_for_test();
         let roles = preparation.take_capture().unwrap();
-        let before = self.inventory(identity);
+        let mut expected = self.inventory(identity);
+        let mut assert_same_bundle = |message: &str| {
+            let current = self.inventory(identity);
+            // The Node can poll take_production_activation before installation
+            // while this host owns the capture. Only that visit count can advance.
+            let checks_before_body_exit = current.activation.1;
+            assert!(
+                checks_before_body_exit >= expected.activation.1,
+                "preparation activation checks went backwards: {message}"
+            );
+            expected.activation.1 = checks_before_body_exit;
+            assert_eq!(current, expected, "{message}");
+        };
         let wrong_identity = TaskIdentity::new(
             identity.query_execution_id(),
             identity.stage_id(),
@@ -685,21 +699,15 @@ impl BundleFixture {
             Ok(_) => panic!("wrong child must return the whole original bundle"),
         };
         assert!(returned.matches(identity));
-        assert_eq!(
-            self.inventory(identity),
-            before,
-            "wrong-child refusal cannot change original role IDs, inventory or payment"
+        assert_same_bundle(
+            "wrong-child refusal cannot change original role IDs, inventory or payment",
         );
         self.whole_refusals.fetch_add(1, Ordering::SeqCst);
         let mut rebound = TaskPreparationContext::from_admitted(
             owner, &children, returned, waker, admission, task_key,
         )
         .unwrap_or_else(|_| panic!("the returned whole bundle binds to its original children"));
-        assert_eq!(
-            self.inventory(identity),
-            before,
-            "rebinding moves originals without reserving replacement roles"
-        );
+        assert_same_bundle("rebinding moves originals without reserving replacement roles");
         let original = rebound.take_capture().unwrap();
         assert!(original.matches(identity));
         assert!(matches!(
@@ -710,13 +718,12 @@ impl BundleFixture {
             preparation.take_capture(),
             Err(crate::TaskPreparationCaptureTaken)
         ));
-        assert_eq!(
-            self.inventory(identity),
-            before,
-            "a repeated take cannot issue another original role"
-        );
+        assert_same_bundle("a repeated take cannot issue another original role");
         self.transfers.fetch_add(1, Ordering::SeqCst);
         self.second_take_refusals.fetch_add(1, Ordering::SeqCst);
+        if let Some(gate) = self.after_capture.get() {
+            gate.wait();
+        }
         original
     }
 }
@@ -1058,10 +1065,17 @@ impl TaskExecutionHost for CompiledTaskHost {
     fn apply_task_domain(
         &self,
         _: &TaskDescriptor,
-        _: &TaskDomainUpdate,
+        update: &TaskDomainUpdate,
         _: TaskOperationId,
     ) -> Result<Option<u64>, HostRejection> {
-        panic!("empty initial journal has no host domain operation")
+        assert!(matches!(
+            update,
+            TaskDomainUpdate::TaskDynamicFilter {
+                version: novarocks_execution_types::DomainVersion::FIRST,
+                ..
+            }
+        ));
+        Ok(None)
     }
 }
 fn loading_body(job: LoadingHostJob) {
@@ -1121,6 +1135,24 @@ fn start_tasks_with_lifecycle_gate(
     mode: Option<bool>,
     disposal_gate: Option<Arc<PreparationGate>>,
 ) -> Result<(TaskIoPorts, TaskResources), Failure> {
+    start_task_pools(root, mode, disposal_gate, None)
+}
+fn start_single_lifecycle(
+    root: &mut ProcessControlOwner,
+) -> Result<(TaskIoPorts, TaskResources), Failure> {
+    start_task_pools(
+        root,
+        None,
+        None,
+        Some(HostExecutorLimits::for_workers(NonZeroUsize::MIN)),
+    )
+}
+fn start_task_pools(
+    root: &mut ProcessControlOwner,
+    mode: Option<bool>,
+    disposal_gate: Option<Arc<PreparationGate>>,
+    lifecycle_limits: Option<HostExecutorLimits>,
+) -> Result<(TaskIoPorts, TaskResources), Failure> {
     let bundle = mode.map(|stopped| Arc::new(BundleFixture::new(stopped)));
     let capacity = root
         .task_capacity_signal()
@@ -1179,7 +1211,11 @@ fn start_tasks_with_lifecycle_gate(
         }
         preparation_body(job);
     });
-    let lifecycle = match HostExecutor::start_with_waker(limits, lifecycle_body, capacity.waker()) {
+    let lifecycle = match HostExecutor::start_with_waker(
+        lifecycle_limits.unwrap_or(limits),
+        lifecycle_body,
+        capacity.waker(),
+    ) {
         Ok(owner) => owner,
         Err(original) => return Err(Box::new((loading, preparation, original))),
     };

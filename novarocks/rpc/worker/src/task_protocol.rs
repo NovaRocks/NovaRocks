@@ -69,6 +69,11 @@ impl TaskIngressTiming {
         Self::new(arrival, arrival + Duration::from_secs(300))
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_deadline() -> Instant {
+        Self::starting_now().deadline
+    }
+
     pub(crate) fn operation_deadline(self, max_wait: Duration) -> Instant {
         self.deadline.min(self.arrival + max_wait)
     }
@@ -327,6 +332,9 @@ async fn apply_decoded_operations(
     ownership: Option<Arc<RpcIngressOwnership>>,
     mut response: ApplyResponseBudget,
 ) -> Result<proto::ApplyTaskOperationsResponse, tonic::Status> {
+    if let Some(owner) = &ownership {
+        crate::rpc_ingress::check_deadline(owner.deadline())?;
+    }
     let caps = applier.wait_caps();
     let mut admitted = true;
     let mut header_receipt = None;
@@ -405,7 +413,10 @@ async fn apply_decoded_operations(
     })
 }
 
-fn refusal(id: TaskOperationId, outcome: OperationOutcome) -> proto::TaskOperationReceipt {
+pub(crate) fn refusal(
+    id: TaskOperationId,
+    outcome: OperationOutcome,
+) -> proto::TaskOperationReceipt {
     encode_receipt(
         id,
         novarocks_execution_types::operation::OperationResult::Verdict {

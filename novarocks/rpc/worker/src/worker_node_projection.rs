@@ -22,7 +22,7 @@ use novarocks_proto::novarocks as proto;
 
 use novarocks_rpc_codec::operation::{
     CoveredCatchUpComplete, CoveredStatusStreamEvent, CoveredStatusStreamFact,
-    RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, encode_revision_status_event,
+    encode_revision_status_event,
 };
 use novarocks_worker::{
     NodeCoveredObservationFact as Fact, NodeCoveredObservationFrame as Frame,
@@ -34,8 +34,10 @@ use std::num::NonZeroUsize;
 pub fn observation_projection() -> ObservationProjection {
     ObservationProjection {
         fact_bytes,
-        max_frame_bytes: NonZeroUsize::new(RPC_GRPC_DECODED_MESSAGE_MAX_BYTES)
-            .expect("the frozen RPC frame limit is positive"),
+        // Source storage uses the full-width revision estimate. The
+        // subscriber checks its actual encoded revision before delivery.
+        max_frame_bytes: NonZeroUsize::new(u32::MAX as usize)
+            .expect("the gRPC length field is nonzero"),
     }
 }
 

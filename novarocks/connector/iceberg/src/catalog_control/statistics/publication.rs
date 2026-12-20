@@ -463,10 +463,11 @@ mod tests {
     use crate::resources::IcebergCatalogRuntime;
     use async_trait::async_trait;
     use novarocks_connector_api::connector::ConnectorMutationFailureKind;
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_types::{
         CatalogConnectorBinding, CatalogName, ConnectorName, LocalConnectorBindingEpoch,
     };
+    use novarocks_resource_api::stop::StopSource;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -475,7 +476,7 @@ mod tests {
         _runtime: tokio::runtime::Runtime,
         directory: tempfile::TempDir,
         operation: IcebergCommitOperation,
-        stop: ConnectorStopOwner,
+        stop: StopSource,
         metadata: TableMetadata,
         projection: Projection,
     }
@@ -496,7 +497,7 @@ mod tests {
                     runtime.handle().clone(),
                 )),
             );
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let operation_id =
                 novarocks_connector_types::testkit::connector_mutation_operation_id();
             let operation = IcebergCommitOperation::new(
@@ -1056,7 +1057,7 @@ mod tests {
     }
 
     struct RefuseCpuThenStop {
-        stop: ConnectorStopOwner,
+        stop: StopSource,
         submitted: AtomicUsize,
     }
     impl novarocks_connector_api::connector::StatisticsCpuPort for RefuseCpuThenStop {
@@ -1183,12 +1184,12 @@ mod tests {
 
     struct FailAfterClose {
         inner: StatisticsDraftPreparer,
-        stop: Option<ConnectorStopOwner>,
+        stop: Option<StopSource>,
         path: Arc<Mutex<Option<String>>>,
     }
 
     #[derive(Clone)]
-    struct StopAtMetadata(ConnectorStopOwner);
+    struct StopAtMetadata(StopSource);
 
     impl std::fmt::Debug for StopAtMetadata {
         fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

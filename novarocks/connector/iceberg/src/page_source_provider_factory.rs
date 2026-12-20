@@ -346,7 +346,7 @@ mod tests {
     fn request_context(resolver: Arc<RecordingVendedResolver>) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             1024,
             2048,
             novarocks_connector_types::testkit::statement_operation_identity(),

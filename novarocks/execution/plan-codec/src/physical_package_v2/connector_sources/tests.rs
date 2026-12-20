@@ -395,7 +395,7 @@ pub(in crate::physical_package_v2) fn checked_writer() -> p::FragmentPackage {
         },
     )
     .unwrap();
-    crate::physical_type_v2::sender_tests::checked_writer_package(recipe)
+    crate::physical_type_v2::tests::sender::checked_writer_package(recipe)
 }
 
 fn limits() -> TypeViewLimits {

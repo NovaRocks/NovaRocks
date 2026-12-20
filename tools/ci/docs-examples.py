@@ -31,7 +31,7 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
-GUIDE = ROOT / "docs/zh/user-guide/getting-started/README.md"
+GUIDE = ROOT / "docs/guides/zh/user-guide/getting-started/README.md"
 FE = "http://127.0.0.1:18040"
 HEADERS = {"X-Trino-User": "root", "Content-Type": "text/plain"}
 

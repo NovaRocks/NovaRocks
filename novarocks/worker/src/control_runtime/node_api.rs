@@ -171,6 +171,18 @@ pub struct WorkerTaskControl {
     clock: Arc<dyn crate::WorkerMonotonicClock>,
     backend: novarocks_cluster_types::WorkerProcessId,
 }
+/// Each flag means an original is still awaiting handoff after a real Full.
+/// A Create or ordinary Update can also add work to process rejection cleanup.
+/// A creation header has its own read, observation and disposal work.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct WorkerIngressPressure {
+    pub creation_header: bool,
+    pub process_rejection: bool,
+    pub create: bool,
+    pub rejected_update: bool,
+    pub update: bool,
+}
+
 enum WorkerRefusalCustody {
     Opaque(ManuallyDrop<NodeHostRefusal>),
     /// The existing paid Root cleanup owns the rich original and ingress.
@@ -377,6 +389,19 @@ impl WorkerTaskControl {
         }
     }
 
+    /// Snapshot only. Recheck immediately before refusing an ordinary batch.
+    /// Pure closes, cancellation, release and Abort never consult this signal.
+    pub fn ingress_pressure(&self) -> WorkerIngressPressure {
+        use super::request_ready::handoff::Source;
+        WorkerIngressPressure {
+            creation_header: self.node.handoff_blocked(Source::HeaderRead)
+                || self.node.handoff_blocked(Source::HeaderCleanup),
+            process_rejection: self.node.handoff_blocked(Source::ProcessRejection),
+            create: self.node.handoff_blocked(Source::Create),
+            rejected_update: self.node.handoff_blocked(Source::RejectedUpdate),
+            update: self.node.handoff_blocked(Source::Update),
+        }
+    }
     #[cfg(novarocks_dev_controls)]
     pub fn worker_process_id(&self) -> novarocks_cluster_types::WorkerProcessId {
         self.backend

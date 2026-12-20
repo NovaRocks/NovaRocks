@@ -57,10 +57,7 @@ impl WorkerCalls {
         key: RpcChannelKey,
     ) -> Result<SubscriptionOpening<'_>, ChannelAcquisitionError> {
         debug_assert!(key.lane == CoordinatorRpcLane::Observation && !key.short_read);
-        let mut channels = self
-            .channels
-            .lock()
-            .expect("coordinator RPC channel cache lock");
+        let mut channels = self.channels.lock();
         let pool = channels
             .pool(&key)
             .map_err(ChannelAcquisitionError::retryable_network)?;
@@ -75,11 +72,7 @@ impl WorkerCalls {
 
 impl SubscriptionOpening<'_> {
     pub(crate) fn route(&self) -> Result<SubscriptionRoute, ChannelAcquisitionError> {
-        let mut channels = self
-            .runtime
-            .channels
-            .lock()
-            .expect("coordinator RPC channel cache lock");
+        let mut channels = self.runtime.channels.lock();
         let pool = channels
             .pools
             .get_mut(&self.key)
@@ -130,11 +123,7 @@ impl SubscriptionOpening<'_> {
         channel: &CachedRpcChannel,
         call: &mut ReservedRpcCall,
     ) -> Result<(), ChannelAcquisitionError> {
-        let channels = self
-            .runtime
-            .channels
-            .lock()
-            .expect("coordinator RPC channel cache lock");
+        let channels = self.runtime.channels.lock();
         if !matches!(channels.row(channel.slot()),Some(RpcChannelCacheRow::Ready(c)) if Arc::ptr_eq(c.generation(),channel.generation()))
         {
             return Err(ChannelAcquisitionError::retryable_network(
@@ -187,7 +176,7 @@ impl Drop for ExtensionExit {
         let Some(channels) = self.channels.upgrade() else {
             return;
         };
-        let mut cache = channels.lock().expect("coordinator RPC channel cache lock");
+        let mut cache = channels.lock();
         let Some(pool) = cache.pools.get_mut(&self.slot.key) else {
             return;
         };
@@ -209,11 +198,7 @@ impl Drop for ExtensionExit {
 }
 impl Drop for SubscriptionOpening<'_> {
     fn drop(&mut self) {
-        let mut cache = self
-            .runtime
-            .channels
-            .lock()
-            .expect("coordinator RPC channel cache lock");
+        let mut cache = self.runtime.channels.lock();
         let Some(pool) = cache.pools.get_mut(&self.key) else {
             return;
         };

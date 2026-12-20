@@ -32,7 +32,9 @@ use tracing::warn;
 
 use novarocks_proto::filter::RuntimeFilterEnvelopeResponse;
 
+use crate::rpc_client::PeerRpcFailure;
 use crate::{RpcClient, WorkerDataRuntime};
+use novarocks_rpc_codec::rpc::RpcMethod;
 use novarocks_worker::runtime_filter::domain::{BackendAcceptStatus, BackendRemoteRoute};
 use novarocks_worker::{
     ReliableTransportFailOpenReason, ReliableTransportFailureOutcome, ReliableTransportPolicy,
@@ -119,6 +121,39 @@ struct LiveRuntimeFilterEnvelopeUnaryClient {
     runtime: WorkerDataRuntime,
 }
 
+fn checked_request(
+    envelope: &WorkerRuntimeFilterEnvelope,
+    limit: usize,
+    encode: impl FnOnce(&WorkerRuntimeFilterEnvelope) -> novarocks_proto::filter::RuntimeFilterEnvelope,
+) -> Result<novarocks_proto::filter::RuntimeFilterEnvelope, WorkerRuntimeFilterUnaryError> {
+    let bytes = runtime_filter_envelope_encoded_len(envelope)
+        .map_err(|error| WorkerRuntimeFilterUnaryError::contract(error.to_string()))?;
+    if bytes > limit {
+        return Err(WorkerRuntimeFilterUnaryError::contract(format!(
+            "runtime filter request is {bytes} bytes, limit is {limit}"
+        )));
+    }
+    // Copy the schema digest and payload only after checking this RPC's budget.
+    Ok(encode(envelope))
+}
+
+fn unary_failure(failure: PeerRpcFailure) -> WorkerRuntimeFilterUnaryError {
+    match failure {
+        PeerRpcFailure::Refused { submitted, status } => {
+            let ingress = novarocks_rpc_transport::ingress::IngressRejection::from_status(&status);
+            WorkerRuntimeFilterUnaryError::contract(format!(
+                "runtime filter RPC failed (submitted={submitted}, ingress={ingress:?}): {status}"
+            ))
+        }
+        PeerRpcFailure::NotProcessed(detail) => WorkerRuntimeFilterUnaryError::transport(format!(
+            "runtime filter RPC not processed: {detail}"
+        )),
+        PeerRpcFailure::Unknown(detail) => WorkerRuntimeFilterUnaryError::transport(format!(
+            "runtime filter RPC outcome unknown: {detail}"
+        )),
+    }
+}
+
 #[async_trait::async_trait]
 impl WorkerRuntimeFilterEnvelopeUnaryClient for LiveRuntimeFilterEnvelopeUnaryClient {
     async fn transmit(
@@ -127,18 +162,26 @@ impl WorkerRuntimeFilterEnvelopeUnaryClient for LiveRuntimeFilterEnvelopeUnaryCl
         envelope: Arc<WorkerRuntimeFilterEnvelope>,
         deadline: Duration,
     ) -> Result<WorkerRuntimeFilterUnaryAck, WorkerRuntimeFilterUnaryError> {
+        let deadline_at = tokio::time::Instant::now()
+            .checked_add(deadline)
+            .ok_or_else(|| {
+                WorkerRuntimeFilterUnaryError::contract(
+                    "runtime filter deadline cannot be represented",
+                )
+            })?;
+        let limit = RpcMethod::TransmitRuntimeFilterEnvelope
+            .limits(self.runtime.message_limits())
+            .request_max_bytes;
+        let request = checked_request(&envelope, limit, encode_runtime_filter_envelope)?;
         let client = RpcClient::new_backend_endpoint(
             self.runtime.clone(),
             route.endpoint().rpc_endpoint().clone(),
             route.worker_process_id(),
         );
         let response = client
-            .transmit_runtime_filter_envelope_async(
-                encode_runtime_filter_envelope(envelope.as_ref()),
-                deadline,
-            )
+            .transmit_runtime_filter_envelope_async(request, deadline_at)
             .await
-            .map_err(WorkerRuntimeFilterUnaryError::transport)?;
+            .map_err(unary_failure)?;
         // The peer's refusal reason exists only here. It never reaches the
         // completion channel, which carries a status and no text, and refusing
         // a runtime filter fails nothing downstream -- so without this line a
@@ -484,7 +527,11 @@ async fn process_request(
     loop {
         let now = Instant::now();
         let elapsed = now.saturating_duration_since(started);
-        let Some(remaining) = policy.deadline().checked_sub(elapsed) else {
+        let Some(remaining) = policy
+            .deadline()
+            .checked_sub(elapsed)
+            .filter(|d| !d.is_zero())
+        else {
             return Some(fail_open_completion(
                 &mut state,
                 identity,
@@ -615,251 +662,4 @@ const fn failure_reason(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_proto::filter::{
-        RuntimeFilterAcceptStatus, RuntimeFilterContributionRouteIdentity,
-        RuntimeFilterEnvelopeResponse, RuntimeFilterRouteIdentity,
-        runtime_filter_route_identity::Value,
-    };
-    use novarocks_worker::runtime_filter::domain::BackendAcceptStatus;
-    use std::future::Future;
-    use std::sync::atomic::AtomicUsize;
-    use std::task::{Context, Poll, Waker};
-
-    fn contribution_route() -> RuntimeFilterRouteIdentity {
-        RuntimeFilterRouteIdentity {
-            value: Some(Value::Contribution(
-                RuntimeFilterContributionRouteIdentity {
-                    producer_binding_id: 17,
-                    task_key: Some(novarocks_proto::common::UniqueId { hi: 18, lo: 19 }),
-                    partition_id: 0,
-                    sequence: 0,
-                },
-            )),
-        }
-    }
-
-    #[test]
-    fn unary_ack_decode_retains_rpc_route_and_strict_status() {
-        let ack = decode_runtime_filter_unary_ack(RuntimeFilterEnvelopeResponse {
-            acked_route_identity: Some(contribution_route()),
-            accept_status: RuntimeFilterAcceptStatus::Duplicate as i32,
-            rejection_reason: String::new(),
-        })
-        .unwrap();
-        assert_eq!(ack.status(), BackendAcceptStatus::Duplicate);
-        assert!(ack.identity().as_contribution().is_some());
-    }
-
-    #[test]
-    fn unary_ack_decode_rejects_success_with_rejection_reason() {
-        let error = decode_runtime_filter_unary_ack(RuntimeFilterEnvelopeResponse {
-            acked_route_identity: Some(contribution_route()),
-            accept_status: RuntimeFilterAcceptStatus::Accepted as i32,
-            rejection_reason: "unexpected".to_string(),
-        })
-        .unwrap_err();
-        assert!(matches!(
-            error,
-            super::WorkerRuntimeFilterUnaryError::Contract(_)
-        ));
-    }
-
-    #[test]
-    fn shutdown_retires_the_owned_runtime_filter_worker_after_actual_exit() {
-        let runtime = test_worker_data_runtime();
-        let mut owner = novarocks_worker::NodeExecutionWorkTestOwner::new();
-        let sink =
-            GrpcRuntimeFilterEnvelopeSink::new(runtime.clone(), owner.runtime_filter_sender());
-        assert!(
-            sink.worker
-                .lock()
-                .expect("runtime filter worker lock")
-                .is_some()
-        );
-        assert!(
-            !owner
-                .poll_finish()
-                .expect("the live sender remains supervised")
-        );
-
-        sink.shutdown();
-
-        assert!(
-            sink.worker
-                .lock()
-                .expect("runtime filter worker lock")
-                .is_none()
-        );
-        drop(sink);
-        runtime.block_on(owner.finish());
-    }
-
-    struct ScriptedClient {
-        fail_transport: bool,
-        calls: AtomicUsize,
-    }
-    #[async_trait::async_trait]
-    impl WorkerRuntimeFilterEnvelopeUnaryClient for ScriptedClient {
-        async fn transmit(
-            &self,
-            _: BackendRemoteRoute,
-            envelope: Arc<WorkerRuntimeFilterEnvelope>,
-            _: Duration,
-        ) -> Result<WorkerRuntimeFilterUnaryAck, WorkerRuntimeFilterUnaryError> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            if self.fail_transport {
-                Err(WorkerRuntimeFilterUnaryError::transport("scripted retry"))
-            } else {
-                Ok(WorkerRuntimeFilterUnaryAck::new(
-                    *envelope.route_identity(),
-                    BackendAcceptStatus::Accepted,
-                ))
-            }
-        }
-    }
-
-    fn request() -> SinkRequest {
-        use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-        use novarocks_worker::runtime_filter::domain::{
-            BackendEnvelopeKind, BackendProducerOpenMetadata, BackendRouteEdgeId,
-            BackendRouteEndpoint, BackendRoutePeer, BackendRouteRole, BackendRoutingChannel,
-            BackendRoutingEdge, BackendRoutingShard, BackendTransportSequence,
-        };
-        let fixture =
-            novarocks_worker::runtime_filter::fixture::WorkerRuntimeFilterFixture::membership();
-        let producer = fixture.producer_contract();
-        let task = novarocks_cluster_types::UniqueId::new(18, 19);
-        let source = BackendRouteRole::Producer(producer.binding_id());
-        let edge = BackendRoutingEdge::new(
-            BackendRouteEdgeId::new(1),
-            BackendRouteEndpoint::new(1, source).unwrap(),
-            BackendRouteEndpoint::new(2, BackendRouteRole::Aggregator).unwrap(),
-            BackendRoutePeer::Remote {
-                worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
-                participant_id: 2,
-                endpoint: RuntimeEndpoint::new("127.0.0.1", 9072).unwrap(),
-            },
-            [BackendEnvelopeKind::Contribution],
-        )
-        .unwrap();
-        let routing = BackendRoutingShard::new(
-            fixture.identity(),
-            1,
-            [BackendRoutingChannel::new(
-                producer.channel_id(),
-                [source],
-                [],
-                [edge],
-                [((producer.binding_id(), task), 1)],
-            )
-            .unwrap()],
-        )
-        .unwrap();
-        let decision = routing
-            .route_producer(
-                producer.channel_id(),
-                producer.binding_id(),
-                BackendEnvelopeKind::Contribution,
-            )
-            .unwrap();
-        let contribution = fixture.membership_contribution();
-        let envelope = WorkerRuntimeFilterEnvelope::new(
-            BackendEnvelopeKind::Contribution,
-            fixture.identity(),
-            producer.channel_id(),
-            WorkerRpcRouteIdentity::contribution(
-                novarocks_worker_execution::runtime_filter_envelope::WorkerRpcContributionRouteIdentity::new(
-                    producer.binding_id(),
-                    task,
-                    novarocks_execution::runtime_filter::PartitionId::new(0),
-                    BackendTransportSequence::new(0),
-                ),
-            ),
-            Some(BackendProducerOpenMetadata::try_new(1).unwrap()),
-            None,
-            contribution.contract_digest(),
-            contribution.canonical_bytes().clone(),
-        )
-        .unwrap();
-        SinkRequest {
-            route: decision.remote_routes()[0].clone(),
-            envelope: BackendRpcRuntimeFilterTransportEnvelope::new(
-                Arc::new(envelope),
-                WorkerRuntimeFilterRetryPolicy::new(
-                    Duration::from_millis(1),
-                    3,
-                    Duration::from_secs(10),
-                    1,
-                    4096,
-                )
-                .unwrap(),
-            )
-            .unwrap(),
-        }
-    }
-
-    #[test]
-    fn stop_exits_a_worker_blocked_on_its_full_completion_channel() {
-        full_completion_channel_stops(false);
-    }
-
-    #[test]
-    fn stop_exits_a_worker_blocked_on_its_full_retry_completion_channel() {
-        full_completion_channel_stops(true);
-    }
-
-    fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
-        future.poll(&mut Context::from_waker(Waker::noop()))
-    }
-
-    fn full_completion_channel_stops(retry: bool) {
-        let runtime = test_worker_data_runtime();
-        let mut owner = novarocks_worker::NodeExecutionWorkTestOwner::new();
-        let worker = runtime.spawn_with_obligation(owner.runtime_filter_sender(), async move {
-            let request = request();
-            let identity = *request.envelope.envelope().route_identity();
-            let (requests, receiver) = mpsc::channel(1);
-            requests
-                .try_send(request)
-                .unwrap_or_else(|_| panic!("one paid request fits"));
-            let (completions, _receiver) = mpsc::channel(1);
-            completions
-                .try_send(WorkerRuntimeFilterSinkCompletion::Retried(identity))
-                .unwrap();
-            let client = Arc::new(ScriptedClient {
-                fail_transport: retry,
-                calls: AtomicUsize::new(0),
-            });
-            let shutdown = Arc::new(AtomicBool::new(false));
-            let notify = Arc::new(Notify::new());
-            let mut future = Box::pin(run_worker(
-                receiver,
-                completions,
-                client.clone(),
-                shutdown.clone(),
-                notify.clone(),
-            ));
-            assert!(poll_once(future.as_mut()).is_pending());
-            if retry {
-                // The first poll armed the retry timer. Once it is due, this
-                // poll reaches the full retry-completion send, not the timer.
-                tokio::time::sleep(Duration::from_millis(5)).await;
-                assert!(poll_once(future.as_mut()).is_pending());
-            }
-            assert_eq!(client.calls.load(Ordering::SeqCst), 1);
-            shutdown.store(true, Ordering::Release);
-            notify.notify_one();
-            assert_eq!(poll_once(future.as_mut()), Poll::Ready(()));
-            drop(future);
-        });
-        runtime.block_on(async {
-            worker
-                .await
-                .expect("the sender task does not panic")
-                .expect("the actual sender exits");
-            owner.finish().await;
-        });
-    }
-}
+mod tests;

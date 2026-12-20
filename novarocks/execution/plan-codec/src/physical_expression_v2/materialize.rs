@@ -767,5 +767,4 @@ fn materialize_core<'loan, 'headers, 'wire, 'control>(
 }
 
 #[cfg(test)]
-#[path = "materialize_tests.rs"]
 mod tests;

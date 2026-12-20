@@ -492,12 +492,12 @@ mod tests {
         Schema, SortOrder, Struct, TableMetadataBuilder, Type,
     };
     use crate::resources::IcebergMetadataResources;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_connector_types::CreatePolicy;
     use novarocks_connector_types::{
         CatalogName, ConnectorMutationOperationId, ConnectorName,
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
+    use novarocks_resource_api::stop::StopSource;
     use std::time::Duration;
 
     struct Fixture {
@@ -505,7 +505,7 @@ mod tests {
         adapter: IcebergStagedCreateAdapter,
         prepared: PreparedOperation,
         context: ConnectorRequestContext,
-        _stop: ConnectorStopOwner,
+        _stop: StopSource,
     }
     impl Fixture {
         fn data_path(&self) -> std::path::PathBuf {
@@ -680,7 +680,7 @@ mod tests {
                 publication: None,
                 publication_closed: false,
             };
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(60),
                 stop.view(),

@@ -15,5 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod aggregate_binding;
+mod binding;
+mod binding_projection;
+mod constant_projection;
 mod expression_units;
+mod failure_projection;
+mod fixtures;
 mod fragment_phases;
+mod ipc_dictionary;
+mod package_wire;
+mod resource_preflight_v2;
+mod type_projection;
+
+mod ipc_flat_batch;
+mod ipc_flat_stream;

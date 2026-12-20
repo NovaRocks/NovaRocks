@@ -761,8 +761,9 @@ pub use write_namespace::{
     prepare_constant_namespace_write,
 };
 
-#[cfg(test)]
-mod input_derived_tests;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;
+
 #[cfg(test)]
 mod tests;
 

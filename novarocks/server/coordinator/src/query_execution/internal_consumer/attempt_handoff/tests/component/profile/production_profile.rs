@@ -155,7 +155,6 @@ impl WorkerTopologyPort for OriginalPeers {
             })
         }
     }
-    fn record_successful_stage(&self, _: usize, _: usize) {}
 }
 impl WorkerProcessObservationPort for OriginalPeers {
     fn subscribe_process_changes(&self) -> tokio::sync::watch::Receiver<u64> {

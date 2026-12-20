@@ -1114,8 +1114,7 @@ fn change_event_empty_events_and_absent_expressions_are_representation_not_stati
     });
 }
 
-#[path = "owned_tests.rs"]
-mod owned_tests;
+mod owned;
 
 fn witnessed_source() -> p::PhysicalNode {
     let mut node = small_source();

@@ -1,0 +1,228 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 语句、内存和交换配置
+
+[按完整键名查找](keys.md) · [配置预检](roles.md) · [配置总览](README.md)
+
+部署键按文件和角色读取。这里的时长示例用 ms、s、m、h、d 等后缀，数据量用 B、kB、MB、GB 等，不能互换。修改后分别预检和重启受影响的角色，从新连接查看默认值。实测在同一套 1 FE + 3 BE 配置中将 FE 的 `enable-dynamic-filtering` 从 true 改为 false 后，新连接的当前值和默认值都变为 false。
+
+## 排队、语句与查询历史
+
+修改前先取查询 ID 和 [system.runtime.queries](../sql-statements/system-tables.md) 的状态、时间和错误列。区分排队、执行、客户端拉取与历史清退。会话覆盖可在 [SHOW SESSION](../sql-statements/show-session.md) 中查证。
+
+### `query.max-concurrent-queries`
+
+<!-- doc:config config.properties -->
+
+默认全局组同时运行的语句数上限。调低时先看排队时长和内存，不能从 BE 数量推算许可数。
+
+`config.properties` · FE · 1 至 2147483647 条 · 默认值为 `1000`。示例为 `query.max-concurrent-queries=100`。
+
+### `query.max-queued-queries`
+
+<!-- doc:config config.properties -->
+
+全局组的等待名额。满队后新语句可能被拒绝，不能将此项设置为 0 关闭排队。
+
+`config.properties` · FE · 1 至 2147483647 条 · 默认值为 `5000`。示例为 `query.max-queued-queries=200`。
+
+### `query.max-length`
+
+<!-- doc:config config.properties -->
+
+限制 SQL 文本长度。补充字符会占两个码元。请求超长时区分代理字节限制和 SQL 限制。
+
+`config.properties` · FE · 0 至 1000000000 个 UTF-16 码元 · 默认值为 `1000000`。示例为 `query.max-length=1000000`。
+
+### `query.max-run-time`
+
+<!-- doc:config config.properties -->
+
+单条语句总体运行时限，包含排队。设为 0 没有正常运行余量。核对会话 query_max_run_time 和客户端独立截止时间。
+
+`config.properties` · FE · 非负时长 · 默认值为 `100d`。示例为 `query.max-run-time=30m`。
+
+### `query.client.timeout`
+
+<!-- doc:config config.properties -->
+
+客户端不继续拉取结果时的等待。确认客户端持续跟随 nextUri，避免把中间页当成终页。
+
+`config.properties` · FE · 至少 1 秒的时长 · 默认值为 `5m`。示例为 `query.client.timeout=5m`。
+
+### `query.max-history`
+
+<!-- doc:config config.properties -->
+
+FE 已完成查询的历史目标数量。和最小寿命一起生效，不能按某时刻的记录数判断是否超限。
+
+`config.properties` · FE · 0 至 2147483647 条 · 默认值为 `100`。示例为 `query.max-history=200`。
+
+### `query.min-expire-age`
+
+<!-- doc:config config.properties -->
+
+已完成查询清退前的最小年龄。降低会缩短可排查窗口，需要长期审计时另行保存记录。
+
+`config.properties` · FE · 非负时长 · 默认值为 `15m`。示例为 `query.min-expire-age=15m`。
+
+### `max-recursion-depth`
+
+<!-- doc:config config.properties -->
+
+递归查询深度基准，超过可用深度需先检查递归终止条件。核对 max_recursion_depth。
+
+`config.properties` · FE · 正整数，层 · 默认值为 `10`。示例为 `max-recursion-depth=8`。
+
+### `enable-dynamic-filtering`
+
+<!-- doc:config config.properties -->
+
+是否允许为适用的查询放置动态过滤器。重启后新连接查 enable_dynamic_filtering，再对比同一查询的计划。
+
+`config.properties` · FE · 布尔 · 默认值为 `true`。示例为 `enable-dynamic-filtering=false`。
+
+### `sql.forced-session-time-zone`
+
+<!-- doc:config config.properties -->
+
+强制会话时区，未设时核对客户端请求。用 current_timestamp 查看新连接实际时区。
+
+`config.properties` · FE · 非空时区名 · 没有默认值。示例为 `sql.forced-session-time-zone=UTC`。
+
+## 进程和查询内存
+
+这里的 P 是本进程的有效内存上界。核对容器配额与角色预检，避免把宿主机总内存套给每个进程。按[内存观察](../administration/resources.md)检查池容量、占用、查询上限和拒绝原因。
+
+### `novarocks.runtime.mem-limit`
+
+<!-- doc:config novarocks.properties -->
+
+进程可用内存基准。百分比按进程识别的环境上限计算。过低会同时压缩各项衍生预算。
+
+`novarocks.properties` · FE、BE · 进程上界，百分比或带单位的大小 · 默认值为 `90%`。示例为 `novarocks.runtime.mem-limit=80%`。
+
+### `memory.heap-headroom-per-node`
+
+<!-- doc:config config.properties -->
+
+为未纳入池统计的内存预留空间。Worker 的节点池还会扣除文件缓存，池容量必须足以容纳单查询上限。
+
+`config.properties` · BE，资源保护 · 百分比或固定数据量 · 省略时按 P 的 30% 计算。示例为 `memory.heap-headroom-per-node=30%`。
+
+### `query.max-memory-per-node`
+
+<!-- doc:config config.properties -->
+
+该项仅在 BE 显式设置。当前 FE 虽能识别声明，显式设置会因无法提供这一保护而报 `UnfulfilledProtection`。由 worker 约束每个查询的节点内存，不能超过节点池容量。会话还可降低，不能把它当成集群总量。
+
+`config.properties` · FE、BE，资源保护 · 正的百分比或数据量 · 省略时按 P 的 30% 计算。示例为 `query.max-memory-per-node=25%`。
+
+### `query.max-memory`
+
+<!-- doc:config config.properties -->
+
+限制整个逻辑查询的用户内存，和每节点限制分别核对。触发时查同一查询在所有参与节点的占用。
+
+`config.properties` · FE，资源保护 · 正数据量 · 默认值为 `20GB`。示例为 `query.max-memory=10GB`。
+
+### `query.max-total-memory`
+
+<!-- doc:config config.properties -->
+
+限制集群查询总内存，默认用户上限下为 40GB。改变 query.max-memory 时重新检查两者关系。
+
+`config.properties` · FE，资源保护 · 正数据量，不低于用户上限 · 缺省时取用户上限的两倍。示例为 `query.max-total-memory=20GB`。
+
+### `query.low-memory-killer.policy`
+
+<!-- doc:config config.properties -->
+
+前者按池受阻节点的保留量选择，后者合并可用节点的保留量。none 不受支持，查终止原因与节点压力。
+
+`config.properties` · FE · total-reservation-on-blocked-nodes 或 total-reservation · 默认值为 `total-reservation-on-blocked-nodes`。示例为 `query.low-memory-killer.policy=total-reservation`。
+
+### `novarocks.runtime.optimizer-query-mem-limit-bytes`
+
+<!-- doc:config novarocks.properties -->
+
+限制单次优化阶段的内存使用。与 BE 实际读取和哈希表占用分开观察，检查规划失败与规划复杂度。
+
+`novarocks.properties` · FE · 非负整数字节 · 运行时默认值为 `2147483648`。示例为 `novarocks.runtime.optimizer-query-mem-limit-bytes=2147483648`。
+
+## 交换与任务存活
+
+任务状态保留与跨节点传输分别处理。对照 [资源参数](../administration/resources.md) 检查队列、客户端拉取及任务错误。内部 RPC 的单次报文大小另见[运行时](runtime-keys.md)。
+
+### `driver.max-page-partitioning-buffer-size`
+
+<!-- doc:config config.properties -->
+
+限制单个 driver 在分页分区时用于缓冲的数据。分区多时同时检查发送阻塞和每个执行节点的内存。
+
+`config.properties` · BE · 正数据量 · 默认值为 `32MB`。示例为 `driver.max-page-partitioning-buffer-size=32MB`。
+
+### `exchange.max-buffer-size`
+
+<!-- doc:config config.properties -->
+
+限制每个交换接收实例的在途载荷字节。接收慢时对照上下游等待，避免直接乘为进程总预算。
+
+`config.properties` · BE · 正数据量 · 默认值为 `32MB`。示例为 `exchange.max-buffer-size=32MB`。
+
+### `sink.max-buffer-size`
+
+<!-- doc:config config.properties -->
+
+约束发送端可缓冲的载荷。消费者不读时会出现背压，调大前先检查下游。
+
+`config.properties` · BE · 正数据量 · 默认值为 `32MB`。示例为 `sink.max-buffer-size=32MB`。
+
+### `query.remote-task.max-error-duration`
+
+<!-- doc:config config.properties -->
+
+FE 对远端任务连续错误的处理窗口。排查网络与重试日志，区别于单次请求超时和本地停止等待。
+
+`config.properties` · FE · 至少 1 毫秒的时长 · 默认值为 `1m`。示例为 `query.remote-task.max-error-duration=1m`。
+
+### `task.client.timeout`
+
+<!-- doc:config config.properties -->
+
+任务客户端失联时的时间约束。必须小于 task.info.max-age。核对最后活动和清退记录。
+
+`config.properties` · BE · 至少 1 毫秒的时长 · 默认值为 `2m`。示例为 `task.client.timeout=2m`。
+
+### `task.info.max-age`
+
+<!-- doc:config config.properties -->
+
+控制可保留任务信息的时间。不要用某次查不到旧任务反推原语句从未下发。
+
+`config.properties` · BE · 大于 task.client.timeout 的时长 · 默认值为 `5m`。示例为 `task.info.max-age=5m`。
+
+### `task.termination-timeout`
+
+<!-- doc:config config.properties -->
+
+限制取消或失败后本地等待任务结束的时间。达到截止点时仍可能有后台工作，查排空日志和实际资源归还。
+
+`config.properties` · FE、BE · 至少 1 毫秒的时长 · 默认值为 `1m`。示例为 `task.termination-timeout=1m`。

@@ -22,9 +22,7 @@ use novarocks_cluster_types::ClusterRole;
 use novarocks_node_management::node_metrics::register_node_info;
 use novarocks_query::cpu::ElasticExecutorObservation;
 use once_cell::sync::Lazy;
-use prometheus::{
-    Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,
-};
+use prometheus::{Histogram, HistogramOpts, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry};
 
 use crate::control_runtime::{CoordinatorAttemptRuntime, metrics::CoordinatorRuntimeMetrics};
 
@@ -43,14 +41,6 @@ pub(crate) mod task_creation;
 pub(crate) use http::LateBoundQueryLifecycleConvergenceReader;
 pub(crate) use management::coordinator_management_router_with_readers;
 pub use process_memory::CoordinatorProcessMemoryObservation;
-
-static TASK_SCHEDULED_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
-    IntCounter::with_opts(Opts::new(
-        "novarocks_task_scheduled_total",
-        "Total number of plan fragment instances scheduled to workers.",
-    ))
-    .expect("register novarocks_task_scheduled_total")
-});
 
 static HEARTBEAT_RTT_SECONDS: Lazy<Histogram> = Lazy::new(|| {
     Histogram::with_opts(HistogramOpts::new(
@@ -166,8 +156,7 @@ impl CoordinatorMetricsRegistry {
         let registry = Registry::new();
         register_node_info(&registry, ClusterRole::Coordinator)?;
         for collector in [
-            Box::new(TASK_SCHEDULED_TOTAL.clone()) as Box<dyn prometheus::core::Collector>,
-            Box::new(HEARTBEAT_RTT_SECONDS.clone()),
+            Box::new(HEARTBEAT_RTT_SECONDS.clone()) as Box<dyn prometheus::core::Collector>,
             Box::new(BACKEND_REGISTRY_ENTRIES.clone()),
             Box::new(BACKEND_IDENTITY_VERIFIED.clone()),
             Box::new(BACKEND_REPORTED_STATE.clone()),
@@ -282,10 +271,6 @@ impl CoordinatorMetricsRegistry {
     }
 }
 
-pub(crate) fn observe_tasks_scheduled(count: usize) {
-    Lazy::force(&TASK_SCHEDULED_TOTAL).inc_by(count as u64);
-}
-
 /// Record an FE-owned backend heartbeat observation without coupling the
 /// heartbeat transport to Core's former gRPC client implementation.
 pub fn observe_worker_heartbeat_rtt(duration: Duration) {
@@ -359,7 +344,6 @@ fn render_metrics_json(registry: &CoordinatorMetricsRegistry) -> Result<String, 
 }
 
 fn refresh_coordinator_gauges() {
-    Lazy::force(&TASK_SCHEDULED_TOTAL);
     Lazy::force(&HEARTBEAT_RTT_SECONDS);
     Lazy::force(&BACKEND_REGISTRY_ENTRIES);
     Lazy::force(&BACKEND_IDENTITY_VERIFIED);
@@ -628,12 +612,10 @@ mod tests {
 
     #[test]
     fn rendered_metrics_include_cluster_core_names() {
-        observe_tasks_scheduled(1);
         observe_worker_heartbeat_rtt(Duration::from_millis(5));
 
         let registry = coordinator_registry();
         let body = render_metrics(registry.as_ref()).expect("render metrics");
-        assert!(body.contains("novarocks_task_scheduled_total"));
         assert!(body.contains("novarocks_heartbeat_rtt_seconds"));
         assert!(body.contains("novarocks_worker_registrations"));
         assert!(body.contains("novarocks_eligible_workers"));
@@ -724,7 +706,6 @@ mod tests {
 
     #[test]
     fn rendered_json_metrics_are_fe_metrics_compatible_array() {
-        observe_tasks_scheduled(1);
         let registry = coordinator_registry();
         let body = render_metrics_json(registry.as_ref()).expect("render json metrics");
         let value: serde_json::Value = serde_json::from_str(&body).expect("parse json metrics");
@@ -733,7 +714,7 @@ mod tests {
             row.get("tags")
                 .and_then(|tags| tags.get("metric"))
                 .and_then(serde_json::Value::as_str)
-                == Some("novarocks_task_scheduled_total")
+                == Some("novarocks_eligible_workers")
         }));
     }
 

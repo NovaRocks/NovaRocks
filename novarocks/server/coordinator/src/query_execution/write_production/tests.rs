@@ -548,7 +548,7 @@ fn cancel_between_precheck_and_claim_hands_same_complete_end_to_original_abort()
         .unwrap();
     assert!(accepted.belongs_to(&session));
     assert_eq!(session.accumulated_row_count().unwrap(), 3);
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),

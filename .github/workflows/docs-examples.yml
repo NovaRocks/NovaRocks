@@ -19,20 +19,26 @@ name: Documentation examples
 on:
   pull_request:
     paths:
-      - 'docs/zh/user-guide/getting-started/README.md'
-      - 'docs/zh/user-guide/deployment/**'
+      - 'docs/guides/zh/user-guide/getting-started/README.md'
+      - 'docs/guides/zh/user-guide/deployment/**'
       - 'tools/package-server.sh'
       - 'tools/ci/docs-examples.py'
       - 'tools/ci/docs-reference.sh'
-      - 'docs/zh/user-guide/configuration/session.md'
-      - 'docs/guides/deployment/config-support.md'
-      - 'docs/zh/user-guide/functions/index.md'
+      - 'docs/guides/zh/user-guide/configuration/session.md'
+      - 'docs/guides/zh/user-guide/configuration/config-support.md'
+      - 'docs/guides/zh/user-guide/functions/index.md'
       - 'novarocks/scalar/**'
+      - 'novarocks/config/declaration/src/**'
       - 'novarocks/connector/iceberg-functions/**'
       - 'novarocks-server/library/src/composition.rs'
       - 'novarocks-server/library/src/compiled_composition.rs'
       - 'novarocks-server/library/examples/**'
-      - 'novarocks-server/library/src/provider_manifest.rs'
+      - 'novarocks-server/library/src/connector_manifest.rs'
+      - 'novarocks-server/library/src/static_plan.rs'
+      - 'novarocks-server/library/src/app_config*'
+      - 'novarocks-server/library/src/app_config/**'
+      - 'tools/ci/docs-links/reference*.js'
+      - 'tools/ci/docs-links/package*.json'
       - 'novarocks/query/statements/src/sql/session/registry*'
       - 'novarocks/query/statements/src/sql/session/registry/**'
       - 'novarocks/connector/iceberg/src/catalog_config*'
@@ -61,6 +67,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix tools/ci/docs-links --ignore-scripts --no-audit --no-fund
       - run: |
           sudo apt-get update
           sudo apt-get install --yes clang cmake libclang-dev libssl-dev pkg-config

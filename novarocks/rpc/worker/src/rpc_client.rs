@@ -17,8 +17,16 @@
 
 //! RPC outbound RPC transport over the Server-resolved backend capability.
 
+use novarocks_rpc_transport::ingress::IngressRejection;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
+use tonic::{
+    Code, Status,
+    body::BoxBody,
+    codegen::{Service, StdError, http},
+};
 
 use hyper_util::rt::TokioIo;
 use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
@@ -44,8 +52,28 @@ mod peer_key_tests;
 #[path = "rpc_peer_key_capacity_tests.rs"]
 mod peer_key_capacity_tests;
 
-type AuthenticatedWorkerServiceClient =
-    WorkerServiceClient<InterceptedService<RpcLaneChannel, RpcClientAuthInterceptor>>;
+type AuthenticatedWorkerServiceClient<'a> =
+    WorkerServiceClient<InterceptedService<PeerSubmission<'a>, RpcClientAuthInterceptor>>;
+
+/// A stalled SDK or lane reservation can expire before any channel submission.
+/// The lane invokes this callback synchronously after the local handoff.
+struct PeerSubmission<'a> {
+    channel: RpcLaneChannel,
+    submitted: &'a AtomicBool,
+}
+
+impl Service<http::Request<BoxBody>> for PeerSubmission<'_> {
+    type Response = http::Response<BoxBody>;
+    type Error = StdError;
+    type Future = <RpcLaneChannel as Service<http::Request<BoxBody>>>::Future;
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.channel.poll_ready(cx)
+    }
+    fn call(&mut self, request: http::Request<BoxBody>) -> Self::Future {
+        self.channel
+            .submit_worker(request, || self.submitted.store(true, Ordering::Relaxed))
+    }
+}
 
 pub struct RpcClient {
     runtime: WorkerDataRuntime,
@@ -53,23 +81,42 @@ pub struct RpcClient {
     worker_process_id: Option<WorkerProcessId>,
 }
 
-/// Classification is made at the local send boundary, never by parsing
-/// an error string. Receiver-authored refusals travel in the typed response.
-#[derive(Clone, Debug)]
-pub(crate) enum ExchangeRpcFailure {
+/// The original sender alone decides when to retry. A permanent failure
+/// after submission cannot establish whether the peer accepted the input.
+#[derive(Debug)]
+pub(crate) enum PeerRpcFailure {
     NotProcessed(Box<str>),
     Unknown(Box<str>),
+    Refused { submitted: bool, status: Status },
 }
 
-fn exchange_rpc_status(status: tonic::Status) -> ExchangeRpcFailure {
-    let detail = format!("exchange RPC returned {:?}", status.code()).into_boxed_str();
-    match status.code() {
-        // These unit methods carry every application refusal in their DTO.
-        // These statuses therefore come from pre-execution admission/auth.
-        tonic::Code::ResourceExhausted
-        | tonic::Code::Unauthenticated
-        | tonic::Code::PermissionDenied => ExchangeRpcFailure::NotProcessed(detail),
-        _ => ExchangeRpcFailure::Unknown(detail),
+pub(crate) fn transient_status(status: &Status) -> bool {
+    matches!(
+        status.code(),
+        Code::Cancelled | Code::DeadlineExceeded | Code::Unavailable | Code::Unknown
+    ) || (status.code() == Code::Internal && std::error::Error::source(status).is_some())
+        || IngressRejection::from_status(status).is_some_and(IngressRejection::is_busy)
+}
+
+impl PeerRpcFailure {
+    fn interrupted(submitted: &AtomicBool, detail: impl Into<Box<str>>) -> Self {
+        if submitted.load(Ordering::Relaxed) {
+            Self::Unknown(detail.into())
+        } else {
+            Self::NotProcessed(detail.into())
+        }
+    }
+    pub(crate) fn from_status(submitted: &AtomicBool, status: Status) -> Self {
+        if !transient_status(&status) {
+            return Self::Refused {
+                submitted: submitted.load(Ordering::Relaxed),
+                status,
+            };
+        }
+        if let Some(marker) = IngressRejection::from_status(&status) {
+            return Self::NotProcessed(format!("peer busy: {marker:?}").into());
+        }
+        Self::interrupted(submitted, status.to_string())
     }
 }
 
@@ -116,26 +163,25 @@ impl RpcClient {
         value: proto::DeliverExchangeUnitRequest,
         timeout: Duration,
         stop: CancellationToken,
-    ) -> Result<proto::DeliverExchangeUnitResponse, ExchangeRpcFailure> {
+    ) -> Result<proto::DeliverExchangeUnitResponse, PeerRpcFailure> {
         let owner = self.runtime.transport_memory_observation().cloned();
         let call = async move {
+            let submitted = AtomicBool::new(false);
             let deadline = tokio::time::Instant::now()
                 .checked_add(timeout)
                 .ok_or_else(|| {
-                    ExchangeRpcFailure::NotProcessed(
-                        "exchange deadline cannot be represented".into(),
-                    )
+                    PeerRpcFailure::NotProcessed("exchange deadline cannot be represented".into())
                 })?;
             let mut client = tokio::select! {
                 biased;
-                _ = stop.cancelled() => return Err(ExchangeRpcFailure::NotProcessed("exchange stopped before send".into())),
-                result = self.make_deadline_async_client("exchange unit", RpcMethod::DeliverExchangeUnit, deadline) => {
-                    result.map_err(|error| ExchangeRpcFailure::NotProcessed(error.into_boxed_str()))?
+                _ = stop.cancelled() => return Err(PeerRpcFailure::NotProcessed("exchange stopped before send".into())),
+                result = self.make_deadline_async_client("exchange unit", RpcMethod::DeliverExchangeUnit, deadline, &submitted) => {
+                    result.map_err(|status| PeerRpcFailure::from_status(&submitted,status))?
                 }
             };
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                return Err(ExchangeRpcFailure::NotProcessed(
+                return Err(PeerRpcFailure::NotProcessed(
                     "exchange deadline elapsed before send".into(),
                 ));
             }
@@ -145,10 +191,10 @@ impl RpcClient {
             // scope; no detached subrequest outlives the outer activity owner.
             tokio::select! {
                 biased;
-                _ = stop.cancelled() => Err(ExchangeRpcFailure::Unknown("exchange stopped during send".into())),
+                _ = stop.cancelled() => Err(PeerRpcFailure::interrupted(&submitted,"exchange stopped during send")),
                 result = tokio::time::timeout_at(deadline, client.deliver_exchange_unit(request)) => {
-                    result.map_err(|_| ExchangeRpcFailure::Unknown("exchange unit transmission deadline elapsed".into()))?
-                        .map(|response| response.into_inner()).map_err(exchange_rpc_status)
+                    result.map_err(|_| PeerRpcFailure::interrupted(&submitted,"exchange unit transmission deadline elapsed"))?
+                        .map(|response| response.into_inner()).map_err(|status| PeerRpcFailure::from_status(&submitted,status))
                 }
             }
         };
@@ -160,26 +206,25 @@ impl RpcClient {
         value: proto::RegisterExchangeDemandRequest,
         timeout: Duration,
         stop: CancellationToken,
-    ) -> Result<proto::RegisterExchangeDemandResponse, ExchangeRpcFailure> {
+    ) -> Result<proto::RegisterExchangeDemandResponse, PeerRpcFailure> {
         let owner = self.runtime.transport_memory_observation().cloned();
         let call = async move {
+            let submitted = AtomicBool::new(false);
             let deadline = tokio::time::Instant::now()
                 .checked_add(timeout)
                 .ok_or_else(|| {
-                    ExchangeRpcFailure::NotProcessed(
-                        "exchange deadline cannot be represented".into(),
-                    )
+                    PeerRpcFailure::NotProcessed("exchange deadline cannot be represented".into())
                 })?;
             let mut client = tokio::select! {
                 biased;
-                _ = stop.cancelled() => return Err(ExchangeRpcFailure::NotProcessed("exchange demand stopped before send".into())),
-                result = self.make_deadline_async_client("exchange demand", RpcMethod::RegisterExchangeDemand, deadline) => {
-                    result.map_err(|error| ExchangeRpcFailure::NotProcessed(error.into_boxed_str()))?
+                _ = stop.cancelled() => return Err(PeerRpcFailure::NotProcessed("exchange demand stopped before send".into())),
+                result = self.make_deadline_async_client("exchange demand", RpcMethod::RegisterExchangeDemand, deadline, &submitted) => {
+                    result.map_err(|status| PeerRpcFailure::from_status(&submitted,status))?
                 }
             };
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                return Err(ExchangeRpcFailure::NotProcessed(
+                return Err(PeerRpcFailure::NotProcessed(
                     "exchange deadline elapsed before send".into(),
                 ));
             }
@@ -187,10 +232,10 @@ impl RpcClient {
             request.set_timeout(remaining);
             tokio::select! {
                 biased;
-                _ = stop.cancelled() => Err(ExchangeRpcFailure::Unknown("exchange demand stopped during send".into())),
+                _ = stop.cancelled() => Err(PeerRpcFailure::interrupted(&submitted,"exchange demand stopped during send")),
                 result = tokio::time::timeout_at(deadline, client.register_exchange_demand(request)) => {
-                    result.map_err(|_| ExchangeRpcFailure::Unknown("exchange demand transmission deadline elapsed".into()))?
-                        .map(|response| response.into_inner()).map_err(exchange_rpc_status)
+                    result.map_err(|_| PeerRpcFailure::interrupted(&submitted,"exchange demand transmission deadline elapsed"))?
+                        .map(|response| response.into_inner()).map_err(|status| PeerRpcFailure::from_status(&submitted,status))
                 }
             }
         };
@@ -205,6 +250,7 @@ impl RpcClient {
     ) -> Result<tonic::Streaming<proto::ExchangeGrantBatch>, tonic::Status> {
         let owner = self.runtime.transport_memory_observation().cloned();
         let call = async move {
+            let submitted = AtomicBool::new(false);
             let deadline = tokio::time::Instant::now()
                 .checked_add(timeout)
                 .ok_or_else(|| {
@@ -215,8 +261,8 @@ impl RpcClient {
             let mut client = tokio::select! {
                 biased;
                 _ = stop.cancelled() => return Err(tonic::Status::cancelled("exchange subscription stopped before send")),
-                result = self.make_deadline_async_client("exchange grant subscription", RpcMethod::SubscribeExchangeGrants, deadline) => {
-                    result.map_err(tonic::Status::unavailable)?
+                result = self.make_deadline_async_client("exchange grant subscription", RpcMethod::SubscribeExchangeGrants, deadline, &submitted) => {
+                    result?
                 }
             };
             // The deadline bounds establishment only. Sending grpc-timeout would
@@ -246,48 +292,55 @@ impl RpcClient {
         }
     }
 
-    async fn make_deadline_async_client(
+    async fn make_deadline_async_client<'a>(
         &self,
         operation: &str,
         method: RpcMethod,
         deadline_at: tokio::time::Instant,
-    ) -> Result<AuthenticatedWorkerServiceClient, String> {
-        let key = RpcChannelKey::new(self.worker_process_id, self.endpoint.clone(), method)?;
+        submitted: &'a AtomicBool,
+    ) -> Result<AuthenticatedWorkerServiceClient<'a>, Status> {
+        let key = RpcChannelKey::new(self.worker_process_id, self.endpoint.clone(), method)
+            .map_err(Status::invalid_argument)?;
         tokio::time::timeout_at(deadline_at, get_or_create_channel(&self.runtime, key))
             .await
-            .map_err(|_| format!("{operation} deadline exceeded during channel acquisition"))?
+            .map_err(|_| {
+                Status::deadline_exceeded(format!(
+                    "{operation} deadline exceeded during channel acquisition"
+                ))
+            })?
             .map(|channel| {
                 client_from_channel(
                     channel.for_method(method),
                     self.runtime.rpc_trust().as_ref(),
                     self.runtime.message_limits(),
                     method,
+                    submitted,
                 )
             })
-            .map_err(|error| format!("{operation} channel acquisition failed: {error}"))
     }
 
-    pub async fn transmit_runtime_filter_envelope_async(
+    pub(crate) async fn transmit_runtime_filter_envelope_async(
         &self,
         request: filter::RuntimeFilterEnvelope,
-        deadline: Duration,
-    ) -> Result<filter::RuntimeFilterEnvelopeResponse, String> {
+        deadline_at: tokio::time::Instant,
+    ) -> Result<filter::RuntimeFilterEnvelopeResponse, PeerRpcFailure> {
         let owner = self.runtime.transport_memory_observation().cloned();
         let call = async move {
-            let deadline_at = tokio::time::Instant::now() + deadline;
+            let submitted = AtomicBool::new(false);
             let mut client = self
                 .make_deadline_async_client(
                     "runtime filter envelope",
                     RpcMethod::TransmitRuntimeFilterEnvelope,
                     deadline_at,
+                    &submitted,
                 )
-                .await?;
+                .await
+                .map_err(|status| PeerRpcFailure::from_status(&submitted, status))?;
             let remaining = deadline_at.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                return Err(
-                    "runtime filter envelope deadline exceeded before unary RPC submission"
-                        .to_string(),
-                );
+                return Err(PeerRpcFailure::NotProcessed(
+                    "runtime filter deadline elapsed before submission".into(),
+                ));
             }
             let mut request = Request::new(request);
             request.set_timeout(remaining);
@@ -296,9 +349,14 @@ impl RpcClient {
                 client.transmit_runtime_filter_envelope(request),
             )
             .await
-            .map_err(|_| "runtime filter envelope deadline exceeded during unary RPC".to_string())?
+            .map_err(|_| {
+                PeerRpcFailure::interrupted(
+                    &submitted,
+                    "runtime filter transmission deadline elapsed",
+                )
+            })?
             .map(|response| response.into_inner())
-            .map_err(|error| format!("transmit_runtime_filter_envelope rpc failed: {error}"))
+            .map_err(|status| PeerRpcFailure::from_status(&submitted, status))
         };
         crate::rpc_server::observe_rpc_work(owner, || call).await
     }
@@ -365,271 +423,56 @@ pub(crate) fn admitted_connector(
     ))
 }
 
-fn client_from_channel(
+fn client_from_channel<'a>(
     channel: RpcLaneChannel,
     trust: &RpcTrust,
     limits: crate::TransportMessageLimits,
     method: RpcMethod,
-) -> AuthenticatedWorkerServiceClient {
-    let (request_limit, response_limit) = if method.is_exchange_control() {
-        (
-            limits.control_request_max_bytes,
-            limits.control_response_max_bytes,
-        )
-    } else {
-        (
-            limits.ordinary_request_max_bytes,
-            limits.ordinary_response_max_bytes,
-        )
-    };
-    WorkerServiceClient::with_interceptor(channel, trust.client_interceptor())
-        .max_encoding_message_size(request_limit)
-        .max_decoding_message_size(response_limit)
+    submitted: &'a AtomicBool,
+) -> AuthenticatedWorkerServiceClient<'a> {
+    let limits = method.limits(limits);
+    WorkerServiceClient::with_interceptor(
+        PeerSubmission { channel, submitted },
+        trust.client_interceptor(),
+    )
+    .max_encoding_message_size(limits.request_max_bytes)
+    .max_decoding_message_size(limits.response_max_bytes)
 }
 
 async fn get_or_create_channel(
     runtime: &WorkerDataRuntime,
     key: RpcChannelKey,
-) -> Result<RpcLaneChannel, String> {
-    let identity = key
-        .inline_identity()
-        .map_err(|error| format!("RPC channel identity refused: {error}"))?;
+) -> Result<RpcLaneChannel, Status> {
+    let identity = key.inline_identity().map_err(|error| {
+        Status::invalid_argument(format!("RPC channel identity refused: {error}"))
+    })?;
     let leader = match runtime
         .channels()
         .acquire(identity)
         .await
-        .map_err(|error| format!("RPC channel election refused: {error}"))?
+        .map_err(|error| Status::unavailable(format!("RPC channel election refused: {error}")))?
     {
         novarocks_rpc_transport::rpc_channel_cache::Election::Ready(channel) => return Ok(channel),
         novarocks_rpc_transport::rpc_channel_cache::Election::Leader(leader) => leader,
     };
     let connector =
-        admitted_connector(runtime, &key.endpoint, TransportClass::Data, Some(identity))?;
-    let channel = rpc_endpoint(runtime, &key.endpoint)?
+        admitted_connector(runtime, &key.endpoint, TransportClass::Data, Some(identity))
+            .map_err(Status::invalid_argument)?;
+    let channel = rpc_endpoint(runtime, &key.endpoint)
+        .map_err(Status::invalid_argument)?
         .timeout(Duration::from_secs(600))
         .connect_with_connector(connector)
         .await
-        .map_err(|error| format!("connect exchange endpoint failed: {error}"))?;
+        .map_err(|error| {
+            Status::unavailable(format!("connect exchange endpoint failed: {error}"))
+        })?;
     let lane = RpcLane::of(key.method.contract().traffic);
     // One Channel is one connection; its stream positions live with it.
     let channel = RpcLaneChannel::new(channel, lane, runtime.transport_admission());
     leader
         .publish(channel)
-        .map_err(|error| format!("RPC channel publication refused: {error}"))
+        .map_err(|error| Status::unavailable(format!("RPC channel publication refused: {error}")))
 }
 
 #[cfg(test)]
-mod tests {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::thread;
-    use std::time::{Duration, Instant};
-
-    use tokio_util::sync::CancellationToken;
-
-    use super::{ExchangeRpcFailure, RpcClient, channel_endpoint};
-
-    fn send_to_test_endpoint(
-        port: u16,
-        timeout: Duration,
-        stop: CancellationToken,
-    ) -> Result<(), ExchangeRpcFailure> {
-        use novarocks_execution_types::ordered_retained_stream::exchange::{
-            ExchangeUnitRange, ExchangeUnitSequence,
-        };
-        use novarocks_rpc_codec::exchange_unit_codec::{
-            DecodedExchangeUnit, DecodedExchangeUnitFrame, encode_delivery_request,
-        };
-
-        let client = RpcClient::new_backend_endpoint(
-            crate::worker_test_support::test_worker_data_runtime(),
-            novarocks_cluster_types::RpcEndpoint::from_host_port("127.0.0.1", port).unwrap(),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        let frame = DecodedExchangeUnitFrame {
-            stream: crate::exchange_transmitter::tests::unit_frame()
-                .receiver
-                .stream,
-            sender_count: 2,
-            sender_id: 0,
-            backend_number: 0,
-            units: vec![DecodedExchangeUnit {
-                range: ExchangeUnitRange {
-                    sequence: ExchangeUnitSequence::FIRST,
-                    start_offset: 0,
-                    wire_bytes: 1,
-                },
-                payload: bytes::Bytes::from_static(b"x"),
-            }],
-            terminal_end: None,
-            backlog: None,
-        };
-        client
-            .runtime
-            .block_on(client.deliver_exchange_unit_async(
-                encode_delivery_request(frame),
-                timeout,
-                stop,
-            ))
-            .map(|_| ())
-    }
-
-    #[test]
-    fn task_stop_interrupts_exchange_before_channel_acquisition() {
-        let stop = CancellationToken::new();
-        stop.cancel();
-        let started = Instant::now();
-        let error = send_to_test_endpoint(1, Duration::from_secs(10), stop)
-            .expect_err("cancelled task cannot start a send");
-        assert!(
-            matches!(error, ExchangeRpcFailure::NotProcessed(_)),
-            "{error:?}"
-        );
-        assert!(started.elapsed() < Duration::from_secs(1));
-    }
-
-    #[test]
-    fn task_stop_interrupts_a_stalled_exchange_connection() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind blackhole endpoint");
-        listener
-            .set_nonblocking(true)
-            .expect("set blackhole nonblocking");
-        let port = listener.local_addr().expect("blackhole address").port();
-        let stop = CancellationToken::new();
-        let worker_stop = stop.clone();
-        let send =
-            thread::spawn(move || send_to_test_endpoint(port, Duration::from_secs(3), worker_stop));
-        let accept_deadline = Instant::now() + Duration::from_secs(1);
-        let mut accepted = loop {
-            match listener.accept() {
-                Ok((stream, _)) => break stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    assert!(Instant::now() < accept_deadline, "exchange did not connect");
-                    thread::sleep(Duration::from_millis(1));
-                }
-                Err(error) => panic!("blackhole accept failed: {error}"),
-            }
-        };
-        // Accepted sockets can inherit the listener's nonblocking mode.
-        accepted
-            .set_nonblocking(false)
-            .expect("restore bounded blocking request observation");
-        accepted
-            .set_read_timeout(Some(Duration::from_secs(1)))
-            .expect("bound blackhole request observation");
-        let mut preface = [0; 24];
-        accepted.read_exact(&mut preface).expect("HTTP/2 preface");
-        assert_eq!(&preface, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
-        accepted
-            .write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
-            .expect("accept HTTP/2 setup without answering the RPC");
-        // Observe the actual request stream before stopping; accepting TCP
-        // alone would still race cancellation during channel acquisition.
-        loop {
-            let mut header = [0; 9];
-            accepted
-                .read_exact(&mut header)
-                .expect("HTTP/2 frame header");
-            let length = u32::from_be_bytes([0, header[0], header[1], header[2]]);
-            let mut payload = vec![0; length as usize];
-            accepted
-                .read_exact(&mut payload)
-                .expect("HTTP/2 frame payload");
-            let stream_id = u32::from_be_bytes(header[5..9].try_into().unwrap()) & 0x7fff_ffff;
-            if header[3] == 1 && stream_id != 0 {
-                break;
-            }
-        }
-        let started = Instant::now();
-        stop.cancel();
-        let error = send
-            .join()
-            .expect("exchange worker did not panic")
-            .expect_err("stalled exchange should stop");
-        drop(accepted);
-        assert!(matches!(error, ExchangeRpcFailure::Unknown(_)), "{error:?}");
-        assert!(started.elapsed() < Duration::from_secs(1));
-    }
-
-    #[test]
-    fn exchange_deadline_covers_a_stalled_connection() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind blackhole endpoint");
-        let port = listener.local_addr().expect("blackhole address").port();
-        let started = Instant::now();
-        let error =
-            send_to_test_endpoint(port, Duration::from_millis(30), CancellationToken::new())
-                .expect_err("blackhole exchange must time out");
-        assert!(matches!(error, ExchangeRpcFailure::Unknown(_)), "{error:?}");
-        assert!(started.elapsed() < Duration::from_secs(1));
-    }
-
-    #[test]
-    fn channel_endpoint_formats_ipv4_and_ipv6_hosts() {
-        assert_eq!(
-            channel_endpoint(&"127.0.0.1:9070".parse().expect("IPv4 endpoint"))
-                .expect("IPv4 endpoint")
-                .uri()
-                .to_string(),
-            "http://127.0.0.1:9070/"
-        );
-        assert_eq!(
-            channel_endpoint(&"[::1]:9070".parse().expect("IPv6 endpoint"))
-                .expect("IPv6 endpoint")
-                .uri()
-                .to_string(),
-            "http://[::1]:9070/"
-        );
-    }
-}
-
-#[cfg(test)]
-mod exchange_unit_call_tests {
-    use super::*;
-
-    #[test]
-    fn admission_statuses_are_not_processed_and_ambiguous_transport_is_unknown() {
-        for code in [
-            tonic::Code::ResourceExhausted,
-            tonic::Code::Unauthenticated,
-            tonic::Code::PermissionDenied,
-        ] {
-            assert!(matches!(
-                exchange_rpc_status(tonic::Status::new(code, "bounded test")),
-                ExchangeRpcFailure::NotProcessed(_)
-            ));
-        }
-        for code in [
-            tonic::Code::Cancelled,
-            tonic::Code::DeadlineExceeded,
-            tonic::Code::Unavailable,
-            tonic::Code::Internal,
-            tonic::Code::DataLoss,
-        ] {
-            assert!(matches!(
-                exchange_rpc_status(tonic::Status::new(code, "bounded test")),
-                ExchangeRpcFailure::Unknown(_)
-            ));
-        }
-    }
-
-    #[tokio::test]
-    async fn connection_refusal_before_send_is_not_processed() {
-        let endpoint = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            novarocks_cluster_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap())
-        };
-        let client = RpcClient::new_backend_endpoint(
-            crate::worker_test_support::test_worker_data_runtime(),
-            endpoint,
-            novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        let result = client
-            .deliver_exchange_unit_async(
-                proto::DeliverExchangeUnitRequest::default(),
-                Duration::from_millis(500),
-                CancellationToken::new(),
-            )
-            .await;
-        assert!(matches!(result, Err(ExchangeRpcFailure::NotProcessed(_))));
-    }
-}
+mod tests;

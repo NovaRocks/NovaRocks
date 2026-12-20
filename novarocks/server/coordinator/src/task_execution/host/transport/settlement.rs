@@ -37,11 +37,13 @@ pub(crate) struct PendingReceipt {
 pub(crate) struct AcceptedReceipts {
     pending: VecDeque<PendingReceipt>,
     reports: SendReports,
+    submitted: bool,
 }
 impl AcceptedReceipts {
     pub(super) fn new(sent: Vec<PendingReceipt>, reports: SendReports) -> Self {
         Self {
             pending: sent.into(),
+            submitted: false,
             reports,
         }
     }
@@ -79,7 +81,8 @@ impl AcceptedReceipts {
         }
     }
 
-    pub(super) fn report_submission(&self, clock: &dyn MonotonicClock) {
+    pub(super) fn report_submission(&mut self, clock: &dyn MonotonicClock) {
+        self.submitted = true;
         self.reports.send_started(clock.now());
     }
     fn next(&mut self, ack: OperationAcknowledgement, violation: bool) {
@@ -148,7 +151,12 @@ impl Drop for AcceptedReceipts {
         if self.pending.is_empty() {
             return;
         }
-        // An unobserved outcome cannot prove the Worker did not receive it.
-        self.uniform(OperationDispatchResult::TransportUnknown);
+        // The original lane invokes the callback synchronously on handoff.
+        // A dropped response after that point cannot retract the submission.
+        self.uniform(if self.submitted {
+            OperationDispatchResult::TransportUnknown
+        } else {
+            OperationDispatchResult::NonWorkerRejected
+        });
     }
 }

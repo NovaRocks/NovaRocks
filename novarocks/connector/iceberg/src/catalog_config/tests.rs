@@ -689,7 +689,7 @@ fn requires_an_explicit_supported_catalog_type_before_io() {
         }
         let error = parse_catalog_configuration("unsupported", &properties).unwrap_err();
         assert!(error.contains("iceberg.catalog.type=rest or hive"));
-        assert!(error.contains("docs/guides/deployment/catalogs.md"));
+        assert!(error.contains("docs/guides/zh/user-guide/configuration/catalogs.md"));
         assert!(!warehouse.exists());
     }
 }

@@ -51,7 +51,7 @@ pub async fn fetch_catalog_manifest_page(
     tokio::time::timeout_at(deadline.into(), async {
         check_deadline(deadline)?;
         let (grpc, acquired) = client
-            .grpc_with_channel_identity(method)
+            .grpc_with_channel_identity_until(method, Some(deadline.into()))
             .await
             .map_err(|error| error.to_string())?;
         let mut attempt = RpcChannelAttempt::new(&client, method, acquired);

@@ -73,13 +73,9 @@ pub enum ArgumentControl {
     TemporalSource(crate::TemporalSourceKind),
     SimpleCase,
     SearchedCase,
-    /// Ordinary collections preceding the body are strict in source order.
-    /// The exact overload owner declares the lambda argument and the body's
-    /// consumption context. Boolean-returning bodies are not automatically
-    /// TruthOnly: map/materialization and truth filtering have different uses.
+    /// The overload declares strict inputs and each callback demand.
     HigherOrder {
-        body_ordinal: u32,
-        body_demand: crate::EvaluationDemand,
+        layout: crate::HigherOrderLayout,
     },
     Aggregate,
     Window,
@@ -92,7 +88,7 @@ impl ArgumentControl {
     /// obligations. This comparison does not authenticate an owner declaration
     /// or authorize effect movement. Relational lifecycle protocols deliberately
     /// do not become scalar Eager invocations.
-    pub const fn matches_scalar_shape(self, shape: crate::ControlShape) -> bool {
+    pub fn matches_scalar_shape(self, shape: crate::ControlShape) -> bool {
         use crate::ControlShape;
         match (self, shape) {
             (Self::Eager, ControlShape::Eager)
@@ -108,27 +104,8 @@ impl ArgumentControl {
             | (Self::CandidateGroup, ControlShape::CandidateGroup)
             | (Self::SimpleCase, ControlShape::Case { simple: true, .. })
             | (Self::SearchedCase, ControlShape::Case { simple: false, .. }) => true,
-            (
-                Self::HigherOrder {
-                    body_ordinal,
-                    body_demand,
-                },
-                ControlShape::HigherOrder {
-                    body_ordinal: actual_ordinal,
-                    body_demand: actual_demand,
-                },
-            ) => {
-                body_ordinal == actual_ordinal
-                    && matches!(
-                        (body_demand, actual_demand),
-                        (
-                            crate::EvaluationDemand::Value,
-                            crate::EvaluationDemand::Value
-                        ) | (
-                            crate::EvaluationDemand::TruthOnly,
-                            crate::EvaluationDemand::TruthOnly
-                        )
-                    )
+            (Self::HigherOrder { layout }, ControlShape::HigherOrder { layout: actual }) => {
+                layout == actual
             }
             (
                 Self::TemporalSource(crate::TemporalSourceKind::TimeFormat),
@@ -737,12 +714,10 @@ mod tests {
             ArgumentControl::SimpleCase,
             ArgumentControl::SearchedCase,
             ArgumentControl::HigherOrder {
-                body_ordinal: 2,
-                body_demand: EvaluationDemand::Value,
+                layout: crate::HigherOrderLayout::strict_single(2, EvaluationDemand::Value),
             },
             ArgumentControl::HigherOrder {
-                body_ordinal: 2,
-                body_demand: EvaluationDemand::TruthOnly,
+                layout: crate::HigherOrderLayout::strict_single(2, EvaluationDemand::TruthOnly),
             },
             ArgumentControl::Aggregate,
             ArgumentControl::Window,
@@ -768,12 +743,10 @@ mod tests {
                 has_else: true,
             },
             ControlShape::HigherOrder {
-                body_ordinal: 2,
-                body_demand: EvaluationDemand::Value,
+                layout: crate::HigherOrderLayout::strict_single(2, EvaluationDemand::Value),
             },
             ControlShape::HigherOrder {
-                body_ordinal: 2,
-                body_demand: EvaluationDemand::TruthOnly,
+                layout: crate::HigherOrderLayout::strict_single(2, EvaluationDemand::TruthOnly),
             },
         ];
         for (index, control) in controls.into_iter().enumerate() {
@@ -784,8 +757,7 @@ mod tests {
             assert!(!control.matches_scalar_shape(ControlShape::Disjunction));
             assert!(!control.matches_scalar_shape(ControlShape::LambdaBody));
             assert!(!control.matches_scalar_shape(ControlShape::HigherOrder {
-                body_ordinal: 1,
-                body_demand: EvaluationDemand::Value
+                layout: crate::HigherOrderLayout::strict_single(1, EvaluationDemand::Value)
             }));
         }
     }
@@ -843,8 +815,7 @@ mod tests {
         for body_ordinal in [0, 1] {
             for body_demand in [EvaluationDemand::Value, EvaluationDemand::TruthOnly] {
                 let argument_control = ArgumentControl::HigherOrder {
-                    body_ordinal,
-                    body_demand,
+                    layout: crate::HigherOrderLayout::strict_single(body_ordinal, body_demand),
                 };
                 for null_behavior in [
                     FunctionNullBehavior::Strict,
@@ -882,8 +853,7 @@ mod tests {
         use crate::EvaluationDemand;
         let mut base = base();
         base.argument_control = ArgumentControl::HigherOrder {
-            body_ordinal: 1,
-            body_demand: EvaluationDemand::Value,
+            layout: crate::HigherOrderLayout::strict_single(1, EvaluationDemand::Value),
         };
         let mut refined = call();
         base.null_behavior = FunctionNullBehavior::ControlDefined;
@@ -894,12 +864,10 @@ mod tests {
             .unwrap();
         for control in [
             ArgumentControl::HigherOrder {
-                body_ordinal: 0,
-                body_demand: EvaluationDemand::Value,
+                layout: crate::HigherOrderLayout::strict_single(0, EvaluationDemand::Value),
             },
             ArgumentControl::HigherOrder {
-                body_ordinal: 1,
-                body_demand: EvaluationDemand::TruthOnly,
+                layout: crate::HigherOrderLayout::strict_single(1, EvaluationDemand::TruthOnly),
             },
         ] {
             refined.argument_control = control;

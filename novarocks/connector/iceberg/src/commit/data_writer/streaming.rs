@@ -467,15 +467,16 @@ mod tests {
     async fn independent_managed_writers_roll_identical_contents_into_distinct_keys() {
         use crate::commit::write_stack::domain::{IcebergCreationScope, IcebergWriteSessionId};
         use crate::delete_file::IcebergFileFormat;
+        use novarocks_connector_api::connector::ConnectorRequestContext;
         use novarocks_connector_api::connector::write_stack::ConnectorWriterPhysicalContext;
-        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_resource_api::stop::StopSource;
         use sha2::{Digest, Sha256};
 
         let table = build_local_fs_test_table("managed_roll", false).await;
         let scope =
             IcebergCreationScope::try_new(IcebergWriteSessionId::new(), [1; 16], [2; 32]).unwrap();
         let physical = ConnectorWriterPhysicalContext::new([3; 16], 1, [4; 16], 0, 0);
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let request = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
             stop.view(),

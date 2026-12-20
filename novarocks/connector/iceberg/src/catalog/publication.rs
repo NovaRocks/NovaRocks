@@ -155,11 +155,11 @@ impl EvidenceContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_resource_api::stop::StopSource;
     #[test]
     fn grants_are_independent_and_stop_only_prevents_starting_evidence() {
         let policy = CatalogEvidencePolicy::default();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let preparation = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             stop.view(),

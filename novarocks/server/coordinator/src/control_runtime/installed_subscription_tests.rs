@@ -347,19 +347,19 @@ async fn run_original_recipe_shape(
         // Never require the old early Exit publication. A fixed Source can
         // hold that original result until the final phase actually retires.
         let deadline = Instant::now() + wait;
-        let mut advanced_retry = false;
+        // The EOF's receive time already anchors the first backoff. An idle
+        // Core and Host can have a live loopback RPC in flight. Keep time
+        // fixed so we cannot expire the new opening before the peer sees it.
         while Instant::now() < deadline {
             process
                 .runtime
                 .advance_time(process.clock.now(), 64)
                 .unwrap();
-            let core_ran = process
+            process
                 .runtime
                 .poll_one_with_clock(process.clock.as_ref())
                 .unwrap();
-            let mut host_ran = false;
             if let Some(turn) = process.runtime.claim_host_actor() {
-                host_ran = true;
                 if let Some((first, phase, _)) = setup
                     && let Some(open) = fixture_pending_open(&process, actor_id, Some(first.3))
                 {
@@ -394,17 +394,6 @@ async fn run_original_recipe_shape(
             if peer.subscription_requests().len() >= 2 {
                 second_subscribe = true;
                 break;
-            }
-            // Advance only an original indexed future deadline, once, after
-            // actual queued Core/Host work ran out. No Timer fact is authored.
-            if !core_ran
-                && !host_ran
-                && !advanced_retry
-                && let Some(next) = process.runtime.next_deadline()
-                && next > process.clock.now()
-            {
-                clock.advance(Duration::from_nanos(next.0 - process.clock.now().0));
-                advanced_retry = true;
             }
             tokio::task::yield_now().await;
         }

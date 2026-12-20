@@ -80,30 +80,52 @@ fn projection(query: &ast::Query) -> &ast::Expr {
 }
 
 #[test]
-fn collection_expression_names_each_unavailable_lambda_before_body_analysis() {
+fn reduce_binds_both_lambdas_and_reports_the_original_body_location() {
     use crate::analyze_error::AnalyzeErrorKind;
     let control = SqlCompileControl::unbounded();
-    let ctx = context(sql_catalog![Collection], &control);
-    let (name, sql) = (
-        "reduce",
-        "SELECT reduce(ARRAY[1], 0, (s, x) -> unknown_body, s -> s)",
+    let ctx = context(
+        sql_catalog![Collection, Numeric, Value, Conversion],
+        &control,
     );
-    {
-        let error = ctx
+    let sql = "SELECT reduce(ARRAY[123456789012345],0,(s,x)->s+x,s->s)";
+    let result = ctx
+        .analyze_expr(projection(&query(sql)), &ctx.new_scope())
+        .unwrap();
+    assert_eq!(result.value_type.data_type(), &DataType::Int64);
+    let crate::analysis::ExprKind::FunctionCall { args, .. } = result.kind else {
+        panic!("expected reduce")
+    };
+    assert_eq!(args[1].value_type.data_type(), &DataType::Int64);
+    for callback in &args[2..] {
+        let crate::analysis::ExprKind::LambdaFunction { params, .. } = &callback.kind else {
+            panic!("expected lambda")
+        };
+        assert_eq!(params[0].value_type.data_type(), &DataType::Int64);
+    }
+    for sql in [
+        "SELECT reduce(ARRAY[1],0,(s,x)->missing,s->s)",
+        "SELECT reduce(ARRAY[1],0,(s,x)->s,s->missing)",
+    ] {
+        let err = ctx
+            .analyze_expr(projection(&query(sql)), &ctx.new_scope())
+            .unwrap_err();
+        assert_eq!(err.kind(), AnalyzeErrorKind::UnknownColumn);
+        let span = err.span().unwrap();
+        assert_eq!(&sql[span.start()..span.end()], "missing");
+    }
+    for sql in [
+        "SELECT reduce(ARRAY[1],0,(s,x)->s)",
+        "SELECT reduce(ARRAY[1],0,(s,x)->s,(s,x)->s)",
+        "SELECT reduce(ARRAY[1],0,(s,x)->CAST(s+x AS TINYINT),s->s)",
+    ] {
+        let err = ctx
             .analyze_expr(projection(&query(sql)), &ctx.new_scope())
             .unwrap_err();
         assert_eq!(
-            error.kind(),
-            AnalyzeErrorKind::UnavailableImplementation,
-            "{sql}"
+            err.kind(),
+            AnalyzeErrorKind::UnknownFunction,
+            "{sql}: {err}"
         );
-        assert!(
-            error
-                .to_string()
-                .contains(&format!("builtin.scalar/{name}/lambda-v1")),
-            "{error}"
-        );
-        assert!(error.span().is_some());
     }
 }
 

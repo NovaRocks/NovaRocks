@@ -15,14 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#![cfg_attr(
-    test,
-    expect(
-        clippy::disallowed_methods,
-        reason = "Unit tests exercise thread/task mechanics under their original test owners; the production library is linted separately; see ADR-0218."
-    )
-)]
-
 //! Pure fragment preparation. Connector validation is a distinct intermediate
 //! phase; its result is not a complete semantic validation or a LocalProgram.
 
@@ -32,8 +24,6 @@ mod assert_rows;
 mod change_events;
 mod typed_layout;
 
-#[cfg(test)]
-mod change_events_lowering_tests;
 mod channels;
 mod creation;
 mod failure_projection;
@@ -42,8 +32,6 @@ mod exchange;
 mod expressions;
 mod generate_series;
 mod join;
-#[cfg(test)]
-mod join_lowering_tests;
 mod lowering;
 mod original_requests;
 mod project_metadata;
@@ -57,21 +45,6 @@ mod unpivot;
 mod window;
 mod writer;
 mod writer_statistics;
-
-#[cfg(test)]
-mod window_lowering_tests;
-
-#[cfg(test)]
-mod repeat_lowering_tests;
-
-#[cfg(test)]
-mod writer_lowering_tests;
-
-#[cfg(test)]
-mod unpivot_lowering_tests;
-
-#[cfg(test)]
-mod assert_rows_lowering_tests;
 
 pub use lowering::{
     FragmentCompileError, LocalCompileOptions, compile_fragment, compile_fragment_with_creation,
@@ -236,27 +209,6 @@ pub fn validate_fragment_connectors<E: Error + 'static>(
     work.finish_result(result, ConnectorPreparationError::Control)
 }
 
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod lowering_tests;
-
-#[cfg(test)]
-mod channel_tests;
-
-#[cfg(test)]
-mod control_call_tests;
-
-#[cfg(test)]
-mod nary_lowering_tests;
-
-#[cfg(test)]
-mod unary_lowering_tests;
-
-#[cfg(test)]
-mod case_lowering_tests;
-
 mod sort;
 mod stream_sink;
 mod system_relation;
@@ -264,28 +216,7 @@ mod topn;
 mod values;
 
 #[cfg(test)]
-mod exchange_lowering_tests;
+mod fixtures;
 
-#[cfg(test)]
-mod scan_lowering_tests;
-
-#[cfg(test)]
-mod runtime_filter_lowering_tests;
-
-#[cfg(test)]
-mod union_flow_tests;
-
-#[cfg(test)]
-mod union_lowering_tests;
-
-#[cfg(test)]
-mod table_function_lowering_tests;
-
-#[cfg(test)]
-mod test_constants;
-
-#[cfg(test)]
-mod test_units;
-
-#[cfg(test)]
-mod test_catalogue;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;

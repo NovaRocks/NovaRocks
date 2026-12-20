@@ -21,6 +21,7 @@
 
 use super::*;
 use crate::control_runtime::establish_executors::{EstablishExecutorHandles, EstablishSubmitError};
+use crate::control_runtime::request_ready::{PendingJob, handoff::Source};
 use novarocks_control_runtime_core::identity::Generation;
 
 #[derive(Debug)]
@@ -57,18 +58,34 @@ pub(crate) struct RequestIoProgress {
 /// Only the physical executor can accept the job. On saturation it returns
 /// that same capture to the request, including its original exit obligation.
 fn submit_pending<J>(
+    endpoint: &Endpoint,
+    kind: PendingJob,
+    source: Option<Source>,
     slot: &mut Option<J>,
     submit: impl FnOnce(J) -> Result<(), (EstablishSubmitError, J)>,
 ) -> Result<usize, RequestIoError> {
     let Some(job) = slot.take() else { return Ok(0) };
+    let before = endpoint.ready.source_capacity_revision();
     match submit(job) {
-        Ok(()) => Ok(1),
+        Ok(()) => {
+            endpoint
+                .ready
+                .clear_capacity_wait(endpoint.external.slot(), kind)?;
+            Ok(1)
+        }
         Err((error, original)) => {
             *slot = Some(original);
             match error {
                 EstablishSubmitError::Host(ref cause)
                     if super::super::request_endpoint::notification_submit_busy(cause) =>
                 {
+                    endpoint.ready.park_capacity(
+                        endpoint.external.slot(),
+                        before,
+                        kind,
+                        source,
+                        *cause,
+                    )?;
                     Ok(0)
                 }
                 other => Err(RequestIoError::Submit(other)),
@@ -163,9 +180,15 @@ impl ControlRequestCustody {
                 }
             });
         }
-        submit_pending(&mut self.pending_notification, |job| {
-            handles.try_submit_notification(job)
-        })
+        submit_pending(
+            &self.endpoint,
+            PendingJob::Notification,
+            self.ingress_enabled.then_some(Source::HeaderCleanup),
+            &mut self.pending_notification,
+            |job| {
+                handles.try_submit_notification(matches!(self.kind, Some(RequestKind::Abort)), job)
+            },
+        )
     }
     fn advance_protocol_observation(
         &mut self,
@@ -186,9 +209,15 @@ impl ControlRequestCustody {
                 ),
             );
         }
-        submit_pending(&mut self.pending_protocol_observation, |job| {
-            handles.try_submit_observation(job)
-        })
+        submit_pending(
+            &self.endpoint,
+            PendingJob::Observation,
+            self.ingress_enabled.then_some(Source::HeaderCleanup),
+            &mut self.pending_protocol_observation,
+            |job| {
+                handles.try_submit_observation(matches!(self.kind, Some(RequestKind::Abort)), job)
+            },
+        )
     }
 
     pub(in crate::control_runtime) fn advance_source_io(
@@ -197,23 +226,10 @@ impl ControlRequestCustody {
         generation: Generation,
         ports: Option<&crate::TaskExecutionPorts>,
     ) -> Result<RequestIoProgress, RequestIoError> {
-        // All five jobs share a single ready address. Sample before the
-        // first handoff. A successful sibling must not erase a parked job.
-        let before = self.endpoint.ready.source_capacity_revision();
+        // Each sibling keeps its own refusal on the shared ready address.
         let observed = self.advance_protocol_observation(handles, ports)?;
         let mut progress = self.advance_sources(handles, generation)?;
         progress.dispatched += observed;
-        let slot = self.endpoint.external.slot();
-        if self.pending_getter.is_some()
-            || self.pending_disposal.is_some()
-            || self.pending_protocol_observation.is_some()
-            || self.pending_notification.is_some()
-            || self.pending_comparison.is_some()
-        {
-            self.endpoint.ready.park_capacity(slot, before)?;
-        } else {
-            self.endpoint.ready.clear_capacity_wait(slot)?;
-        }
         Ok(progress)
     }
     fn advance_sources(
@@ -226,9 +242,13 @@ impl ControlRequestCustody {
         }
         let mut progress = RequestIoProgress {
             visited: 1,
-            dispatched: submit_pending(&mut self.pending_getter, |job| {
-                handles.try_submit_getter(job)
-            })? + self.dispatch_notification(handles)?,
+            dispatched: submit_pending(
+                &self.endpoint,
+                PendingJob::Getter,
+                self.ingress_enabled.then_some(Source::HeaderRead),
+                &mut self.pending_getter,
+                |job| handles.try_submit_getter(job),
+            )? + self.dispatch_notification(handles)?,
 
             ..Default::default()
         };
@@ -276,9 +296,13 @@ impl ControlRequestCustody {
             // The healthy supervisor's reply can drain independently. This
             // original lost child and its raw captures remain Unknown; no
             // getter retry or guessed disposal can release their responsibility.
-            progress.dispatched += submit_pending(&mut self.pending_disposal, |job| {
-                handles.try_submit_disposal(job)
-            })?;
+            progress.dispatched += submit_pending(
+                &self.endpoint,
+                PendingJob::Disposal,
+                self.ingress_enabled.then_some(Source::HeaderCleanup),
+                &mut self.pending_disposal,
+                |job| handles.try_submit_disposal(job),
+            )?;
             return Ok(progress);
         }
         if let Some(route) = &self.route {
@@ -291,9 +315,13 @@ impl ControlRequestCustody {
                     .map_err(ControlRequestError::Route)?;
             }
         }
-        progress.dispatched += submit_pending(&mut self.pending_comparison, |job| {
-            handles.try_submit_comparison(job)
-        })?;
+        progress.dispatched += submit_pending(
+            &self.endpoint,
+            PendingJob::Comparison,
+            self.ingress_enabled.then_some(Source::HeaderRead),
+            &mut self.pending_comparison,
+            |job| handles.try_submit_comparison(job),
+        )?;
         if self.pending_disposal.is_none() {
             // These original gates require M's actual loan/call retirement or
             // a cancelled replay's real NodeExecution leg. A reply alone is no proof.
@@ -301,9 +329,13 @@ impl ControlRequestCustody {
                 .take_consumed_creator_disposal()?
                 .or_else(|| self.take_retired_route_disposal());
         }
-        progress.dispatched += submit_pending(&mut self.pending_disposal, |job| {
-            handles.try_submit_disposal(job)
-        })?;
+        progress.dispatched += submit_pending(
+            &self.endpoint,
+            PendingJob::Disposal,
+            self.ingress_enabled.then_some(Source::HeaderCleanup),
+            &mut self.pending_disposal,
+            |job| handles.try_submit_disposal(job),
+        )?;
         Ok(progress)
     }
 }

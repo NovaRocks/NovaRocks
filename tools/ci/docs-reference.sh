@@ -30,17 +30,4 @@ cargo run --locked -p novarocks-server --bin novarocks -- --config-support > "$t
 cargo run --locked -p novarocks-server-application --example documentation -- session > "$tmp/session.md"
 cargo run --locked -p novarocks-server-application --example documentation -- functions > "$tmp/index.md"
 
-publish() {
-    local path=$1
-    local source="$tmp/${path##*/}"
-    if [[ "$mode" == write ]]; then
-        mkdir -p "$(dirname "$path")"
-        cp "$source" "$path"
-    else
-        diff -u "$path" "$source"
-    fi
-}
-
-publish docs/guides/deployment/config-support.md
-publish docs/zh/user-guide/configuration/session.md
-publish docs/zh/user-guide/functions/index.md
+node tools/ci/docs-links/references.js "$mode" "$tmp"

@@ -558,12 +558,39 @@ struct PendingTaskUpdate {
     target: AssignmentTarget,
     request: super::super::connector_domain::TaskSplitAssignments,
     ticket: TaskUpdateTicket,
-    poll_deadline: Instant,
     first_retryable_error: Option<Instant>,
     last_retryable_error: Option<TaskUpdateTransportError>,
     retryable_attempts: u64,
     backoff: Duration,
     next_attempt_at: Option<Instant>,
+}
+
+impl PendingTaskUpdate {
+    fn check_network_budget(
+        &self,
+        policy: TaskUpdateRetryPolicy,
+    ) -> Result<(), SplitAssignmentSchedulerError> {
+        if let Some(started) = self.first_retryable_error
+            && started.elapsed() >= policy.error_duration()
+        {
+            let last_error = self
+                .last_retryable_error
+                .as_ref()
+                .expect("network error opened the budget");
+            return Err(SplitAssignmentSchedulerError::Transport {
+                target: self.target.clone(),
+                detail: retry_budget_exhausted(
+                    &self.target,
+                    self.retryable_attempts,
+                    started.elapsed(),
+                    last_error,
+                )
+                .detail()
+                .to_owned(),
+            });
+        }
+        Ok(())
+    }
 }
 
 enum PendingCoverage {
@@ -663,7 +690,13 @@ impl SplitAssignmentScheduler {
         self.deliveries
             .iter()
             .filter_map(|d| d.current.as_ref())
-            .map(|current| current.next_attempt_at.unwrap_or(current.poll_deadline))
+            .filter_map(|current| {
+                current.next_attempt_at.or_else(|| {
+                    current
+                        .first_retryable_error
+                        .map(|start| start + self.retry_policy.error_duration())
+                })
+            })
             .min()
     }
 
@@ -878,35 +911,7 @@ impl SplitAssignmentScheduler {
                     self.deliveries.push_back(delivery);
                     return Ok(false);
                 }
-                let remaining = current.first_retryable_error.map_or(
-                    self.retry_policy.rpc_timeout(),
-                    |started| {
-                        self.retry_policy
-                            .error_duration()
-                            .saturating_sub(started.elapsed())
-                            .min(self.retry_policy.rpc_timeout())
-                    },
-                );
-                if remaining.is_zero() {
-                    let last_error = current
-                        .last_retryable_error
-                        .as_ref()
-                        .expect("a retry deadline has the network error that opened its budget");
-                    return Err(SplitAssignmentSchedulerError::Transport {
-                        target: current.target.clone(),
-                        detail: retry_budget_exhausted(
-                            &current.target,
-                            current.retryable_attempts,
-                            current
-                                .first_retryable_error
-                                .expect("a retry has a first error")
-                                .elapsed(),
-                            last_error,
-                        )
-                        .detail()
-                        .to_owned(),
-                    });
-                }
+                current.check_network_budget(self.retry_policy)?;
                 current.ticket = self
                     .transport
                     .begin(self.execution_id, &current.target, &current.request)
@@ -914,29 +919,21 @@ impl SplitAssignmentScheduler {
                         target: current.target.clone(),
                         detail: error.detail().to_owned(),
                     })?;
-                current.poll_deadline = Instant::now() + remaining;
                 current.next_attempt_at = None;
                 delivery.current = Some(current);
                 self.deliveries.push_back(delivery);
                 return Ok(true);
             }
-            let outcome = self.transport.poll(current.ticket, &self.stop);
-            let outcome = match outcome {
-                Some(outcome) => Some(outcome),
-                None if Instant::now() >= current.poll_deadline => {
-                    Some(Err(TaskUpdateTransportError::retryable_network(format!(
-                        "task update to backend {} was not acknowledged within {} ms",
-                        current.target.worker_index,
-                        self.retry_policy.rpc_timeout().as_millis(),
-                    ))))
-                }
-                None => {
-                    delivery.current = Some(current);
-                    self.deliveries.push_back(delivery);
-                    return Ok(false);
-                }
+            let Some(outcome) = self.transport.poll(current.ticket, &self.stop) else {
+                // The attempt still owns the original update. Its submission
+                // may be queued or backing off before any RPC is active.
+                // Only a real previous network loss has a second deadline.
+                current.check_network_budget(self.retry_policy)?;
+                delivery.current = Some(current);
+                self.deliveries.push_back(delivery);
+                return Ok(false);
             };
-            match outcome.expect("a settled observation has an outcome") {
+            match outcome {
                 Ok(TaskUpdateOutcome::Accepted(nodes)) => {
                     validate_accepted_ack(&current.request, &nodes).map_err(|detail| {
                         SplitAssignmentSchedulerError::Transport {
@@ -975,19 +972,7 @@ impl SplitAssignmentScheduler {
                         .retry_policy
                         .error_duration()
                         .saturating_sub(started.elapsed());
-                    if remaining.is_zero() {
-                        return Err(SplitAssignmentSchedulerError::Transport {
-                            target: current.target.clone(),
-                            detail: retry_budget_exhausted(
-                                &current.target,
-                                current.retryable_attempts,
-                                started.elapsed(),
-                                &error,
-                            )
-                            .detail()
-                            .to_owned(),
-                        });
-                    }
+                    current.check_network_budget(self.retry_policy)?;
                     tracing::debug!(
                         worker_index = current.target.worker_index,
                         attempt_hi = current.request.task_key().high(),
@@ -1177,12 +1162,10 @@ impl SplitAssignmentScheduler {
                 .entry(target.clone())
                 .or_default()
                 .in_flight = true;
-            let sent_at = Instant::now();
             delivery.current = Some(PendingTaskUpdate {
                 target,
                 request,
                 ticket,
-                poll_deadline: sent_at + self.retry_policy.rpc_timeout(),
                 first_retryable_error: None,
                 last_retryable_error: None,
                 retryable_attempts: 0,

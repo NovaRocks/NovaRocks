@@ -124,7 +124,7 @@ impl fmt::Display for DevMemoryCatalogDefinitionError {
                 formatter.write_str("Development catalogs do not admit configuration references")
             }
             Self::InvalidValue(ICEBERG_TYPE) | Self::MissingProperty(ICEBERG_TYPE) => formatter
-                .write_str("Development Iceberg catalog requires iceberg.catalog.type=rest or hive; see docs/guides/deployment/catalogs.md"),
+                .write_str("Development Iceberg catalog requires iceberg.catalog.type=rest or hive; see docs/guides/zh/user-guide/configuration/catalogs.md"),
             Self::InvalidValue(key) => {
                 write!(formatter, "Invalid development catalog property {key}")
             }

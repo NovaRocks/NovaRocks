@@ -853,7 +853,7 @@ mod exact_statement_tests {
                 .iter()
                 .any(|o| matches!(o.event, "hit" | "claimed"))
         );
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let make_context = || {
             novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(5),

@@ -260,8 +260,7 @@ impl Fixture {
         );
         drop(source);
         let query_cancellation = owner.query_cancellation();
-        let connector_context = crate::connector::connector_request_context_for_query_on_runtime(
-            &runtime,
+        let connector_context = crate::connector::statement_request_context(
             query_cancellation.clone(),
             novarocks_connector_types::OperationIdentity::Statement(identity.effective.clone()),
         )
@@ -601,8 +600,6 @@ impl Fixture {
         assert_eq!(observed.result_windows.held_positions, [0; 4]);
         let mut control = self.control;
         control.close_admission();
-        // Dropping the request aborts its cancellation relay. Its real exit
-        // can release the final cancellation view on a different worker.
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let before = control.progress_revision();

@@ -2,15 +2,15 @@ use super::super::*;
 use super::*;
 use crate::connector::{
     CatalogVersion, ConnectorErrorKind, CatalogName, ConnectorName,
-    ConnectorStopOwner,
 };
+use novarocks_resource_api::stop::StopSource;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 fn context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
         crate::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         crate::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),

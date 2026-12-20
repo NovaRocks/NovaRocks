@@ -524,7 +524,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         let package = novarocks_plan_codec::physical_package_v2::decode_fragment_package(
             carried.package(),
             &model,
-            &novarocks_plan_codec::physical_package_v2::test_support::decode_limits(),
+            &novarocks_plan_codec::physical_package_v2::testkit::decode_limits(),
             &control,
         )
         .unwrap();

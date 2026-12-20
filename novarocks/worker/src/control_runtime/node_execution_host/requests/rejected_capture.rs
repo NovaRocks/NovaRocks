@@ -93,6 +93,8 @@ struct Custody {
     retained: Mutex<Option<Arc<Custody>>>,
 }
 pub(crate) struct RejectedAdmissionPartial {
+    source: Option<HandoffSource>,
+    pressure: crate::control_runtime::request_ready::handoff::HandoffWait,
     owner: Arc<Custody>,
     ledger: RuntimeLedger,
     header: WorkRetirementObserver,
@@ -150,6 +152,11 @@ impl RejectedAdmissionPartial {
         };
         let work = reported.work().reference();
         let (exit_custody, authority) = ExitCustody::from_admitted(reported);
+        let source = (payload.class() == InputClass::Ordinary).then_some(match &payload {
+            RejectedIngressPayload::Create { .. } => HandoffSource::Create,
+            RejectedIngressPayload::TaskDomain(_)
+            | RejectedIngressPayload::NodeExecutionDomain(_) => HandoffSource::RejectedUpdate,
+        });
         let owner = Arc::new(Custody {
             work,
             class: payload.class(),
@@ -170,6 +177,8 @@ impl RejectedAdmissionPartial {
             .lock()
             .expect("original rejected R retention") = Some(owner.clone());
         Ok(Self {
+            source,
+            pressure: Default::default(),
             ledger: partial.ledger,
             header: partial.work_retirement,
             returned,
@@ -265,6 +274,7 @@ impl RejectedAdmissionPartial {
     }
     fn advance(
         &mut self,
+        requests: &ControlRequestReady,
         ports: &super::super::task_io::TaskIoPorts,
         registration: &novarocks_control_runtime::actor_turn::ActorRegistration,
         node_execution: novarocks_execution_types::NodeExecutionRef,
@@ -296,7 +306,10 @@ impl RejectedAdmissionPartial {
                     node_execution,
                 ),
             ) {
-                Ok(()) => self.waiting_revision = None,
+                Ok(()) => {
+                    self.pressure.clear();
+                    self.waiting_revision = None;
+                }
                 Err((error, original)) => {
                     let super::super::task_io::TaskIoHostJob::DisposeRejectedPartial(job) =
                         original
@@ -304,6 +317,7 @@ impl RejectedAdmissionPartial {
                         unreachable!("same original rejected R Job");
                     };
                     self.job = Some(job);
+                    self.pressure.observe(requests, self.source, error);
                     if !crate::control_runtime::request_endpoint::notification_submit_busy(&error) {
                         return Err(NodeExecutionRequestError::NotificationSubmit(error));
                     }
@@ -557,6 +571,7 @@ impl NodeExecutionHostRecord {
 
     pub(in crate::control_runtime::node_execution_host) fn advance_admission_partials(
         &mut self,
+        requests: &ControlRequestReady,
         ports: &super::super::task_io::TaskIoPorts,
         budget: usize,
     ) -> Result<(), NodeExecutionRequestError> {
@@ -605,7 +620,8 @@ impl NodeExecutionHostRecord {
                     (progress.retired, true, progress.progressed)
                 }
                 Some(NodeExecutionRequestAdmissionPartial::RejectedCapture(original)) => {
-                    let retired = original.advance(ports, &registration, node_execution)?;
+                    let retired =
+                        original.advance(requests, ports, &registration, node_execution)?;
                     if original.reap_pending {
                         self.ready_notice().notify();
                     }

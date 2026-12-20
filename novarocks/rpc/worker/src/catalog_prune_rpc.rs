@@ -28,6 +28,7 @@ const STALE_SNAPSHOT_DETAIL: &str = "catalog reachability snapshot omits one or 
 pub fn handle_prune_catalogs(
     authority: &dyn CatalogReachabilityAuthority,
     raw: catalog::PruneCatalogsRequest,
+    deadline: std::time::Instant,
 ) -> Result<catalog::PruneCatalogsResponse, tonic::Status> {
     let request = PruneCatalogsRequest::parse(raw)
         .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
@@ -36,6 +37,7 @@ pub fn handle_prune_catalogs(
         .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?
         .into_iter()
         .collect();
+    crate::rpc_ingress::check_deadline(deadline)?;
     let response = match authority.prune_unreachable_catalogs(reachable) {
         CatalogPruneResult::Pruned { .. } => PruneCatalogsResponse::accepted(),
         CatalogPruneResult::Rejected { .. } => {

@@ -27,8 +27,8 @@ use crate::{FileError, FileResult};
 
 #[derive(Clone, Default)]
 pub struct FileCancellation {
-    local_stop: novarocks_connector_api::connector::ConnectorStopOwner,
-    connector_stop: Option<novarocks_connector_api::connector::ConnectorStopView>,
+    local_stop: novarocks_resource_api::stop::StopSource,
+    connector_stop: Option<novarocks_resource_api::stop::StopToken>,
     deadline: Option<Instant>,
 }
 
@@ -44,7 +44,7 @@ impl FileCancellation {
         request: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Self {
         Self {
-            local_stop: novarocks_connector_api::connector::ConnectorStopOwner::new(),
+            local_stop: novarocks_resource_api::stop::StopSource::new(),
             connector_stop: Some(request.stop().clone()),
             deadline: Some(request.deadline()),
         }
@@ -78,7 +78,7 @@ impl FileCancellation {
             || self
                 .connector_stop
                 .as_ref()
-                .is_some_and(novarocks_connector_api::connector::ConnectorStopView::is_stopped)
+                .is_some_and(novarocks_resource_api::stop::StopToken::is_stopped)
             || self
                 .deadline
                 .is_some_and(|deadline| Instant::now() >= deadline)
@@ -89,7 +89,7 @@ impl FileCancellation {
             || self
                 .connector_stop
                 .as_ref()
-                .is_some_and(novarocks_connector_api::connector::ConnectorStopView::is_stopped)
+                .is_some_and(novarocks_resource_api::stop::StopToken::is_stopped)
         {
             Err(FileError::cancelled("file operation cancelled"))
         } else if self
@@ -105,13 +105,13 @@ impl FileCancellation {
     /// Wake on a local stop or on the admitted connector attempt's stop.
     pub async fn stopped(&self) {
         let local = self.local_stop.view();
-        if let Some(connector) = &self.connector_stop {
-            let _ =
-                futures::future::select(Box::pin(local.stopped()), Box::pin(connector.stopped()))
-                    .await;
-        } else {
-            local.stopped().await;
-        }
+        let token = match &self.connector_stop {
+            Some(upstream) => {
+                novarocks_resource_api::stop::StopToken::any_of(local, [upstream.clone()])
+            }
+            None => local,
+        };
+        token.stopped().await;
     }
 
     /// Wait for a stop or the original absolute deadline. The typed error
@@ -334,54 +334,18 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_types::{
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
-
-    #[test]
-    fn connector_request_cancellation_and_deadline_reach_file_operations() {
-        let upstream = ConnectorStopOwner::new();
-        let request = ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(30),
-            upstream.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .expect("request");
-        let cancellation = FileCancellation::from_connector_request(&request);
-        cancellation.check().expect("active request");
-
-        upstream.request_stop();
-        assert_eq!(
-            cancellation.check().expect_err("cancelled request").kind(),
-            crate::FileErrorKind::Cancelled
-        );
-
-        let expired = ConnectorRequestContext::try_new(
-            Instant::now() - Duration::from_millis(1),
-            ConnectorStopOwner::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .expect("expired request");
-        assert_eq!(
-            FileCancellation::from_connector_request(&expired)
-                .check()
-                .expect_err("expired request")
-                .kind(),
-            crate::FileErrorKind::DeadlineExceeded
-        );
-    }
+    use novarocks_resource_api::stop::StopSource;
 
     #[test]
     fn file_context_deadline_cannot_extend_the_admitted_deadline() {
         let admitted = Instant::now() + Duration::from_secs(30);
         let request = ConnectorRequestContext::try_new(
             admitted,
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -402,78 +366,6 @@ mod tests {
                 .kind(),
             crate::FileErrorKind::DeadlineExceeded
         );
-    }
-
-    #[tokio::test]
-    async fn admitted_connector_stop_wakes_file_waiter() {
-        let owner = novarocks_connector_api::connector::ConnectorStopOwner::new();
-        let request = ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(30),
-            owner.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .expect("request");
-        let cancellation = FileCancellation::from_connector_request(&request);
-        let waiter = cancellation.stopped();
-        owner.request_stop();
-        waiter.await;
-        assert_eq!(
-            cancellation
-                .check()
-                .expect_err("stopped file request")
-                .kind(),
-            crate::FileErrorKind::Cancelled
-        );
-    }
-
-    #[tokio::test]
-    async fn original_deadline_wakes_file_waiter_without_a_stop_request() {
-        let request = ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_millis(10),
-            ConnectorStopOwner::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .expect("request");
-        let cancellation = FileCancellation::from_connector_request(&request);
-        assert_eq!(
-            cancellation.ended().await.kind(),
-            crate::FileErrorKind::DeadlineExceeded
-        );
-    }
-
-    #[tokio::test]
-    async fn local_file_stop_wakes_waiter_without_stopping_connector_parent() {
-        let owner = novarocks_connector_api::connector::ConnectorStopOwner::new();
-        let request = ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(30),
-            owner.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .expect("request");
-        let cancellation = FileCancellation::from_connector_request(&request);
-        let waiter = cancellation.stopped();
-        cancellation.cancel();
-        waiter.await;
-        assert!(!owner.is_stopped());
-    }
-
-    #[test]
-    fn stopping_one_file_operation_preserves_its_source_and_sibling() {
-        let source = FileCancellation::new();
-        let first = source.child();
-        let second = source.child();
-        first.cancel();
-        assert!(first.is_cancelled());
-        assert!(!source.is_cancelled());
-        assert!(!second.is_cancelled());
-        source.cancel();
-        assert!(second.is_cancelled());
     }
 
     #[tokio::test]

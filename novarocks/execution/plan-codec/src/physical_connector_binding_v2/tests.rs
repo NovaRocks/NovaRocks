@@ -403,3 +403,5 @@ fn connector_binding_namespace_real_wide_both_directions_observe_quantum_and_pre
     }
     assert_eq!(received.binding(0).unwrap(), Some(&source));
 }
+
+mod joint;

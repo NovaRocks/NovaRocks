@@ -1335,7 +1335,7 @@ mod tests {
     fn count_shuffle_frozen_peers_share_exact_partial_state_declarations() {
         use novarocks_physical_plan::{AggregatePhase, Distribution, NodeKind};
         use novarocks_plan_codec::physical_package_v2::decode_fragment_package;
-        use novarocks_plan_codec::physical_package_v2::test_support::decode_limits;
+        use novarocks_plan_codec::physical_package_v2::testkit::decode_limits;
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 
         // Give the optimizer enough rows for a partial COUNT to reduce
@@ -1465,7 +1465,7 @@ mod tests {
     #[test]
     fn json_mark_canonical_package_preserves_hash_join_and_json_key_call() {
         use novarocks_plan_codec::physical_package_v2::decode_fragment_package;
-        use novarocks_plan_codec::physical_package_v2::test_support::decode_limits;
+        use novarocks_plan_codec::physical_package_v2::testkit::decode_limits;
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 
         let sql = r#"
@@ -1522,7 +1522,7 @@ mod tests {
 
     #[test]
     fn a_completed_statement_freezes_v2_packages_that_roundtrip_through_the_receiver() {
-        use novarocks_plan_codec::physical_package_v2::test_support::decode_limits;
+        use novarocks_plan_codec::physical_package_v2::testkit::decode_limits;
         use novarocks_plan_codec::physical_package_v2::{
             decode_fragment_package, encode_fragment_package,
         };
@@ -1607,7 +1607,7 @@ mod tests {
     #[test]
     fn the_compiled_carrier_freezes_each_fragment_as_a_package_with_the_plans_facts() {
         use novarocks_plan_codec::physical_package_v2::decode_fragment_package;
-        use novarocks_plan_codec::physical_package_v2::test_support::decode_limits;
+        use novarocks_plan_codec::physical_package_v2::testkit::decode_limits;
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 
         let control = SqlCompileControl::unbounded();
@@ -1786,7 +1786,7 @@ mod tests {
             LocalCompileOptions, compile_fragment, validate_fragment_connectors,
         };
         use novarocks_plan_codec::physical_package_v2::decode_fragment_package;
-        use novarocks_plan_codec::physical_package_v2::test_support::decode_limits;
+        use novarocks_plan_codec::physical_package_v2::testkit::decode_limits;
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         use std::num::NonZeroUsize;
 

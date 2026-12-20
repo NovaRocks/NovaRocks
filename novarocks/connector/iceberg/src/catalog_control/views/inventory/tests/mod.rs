@@ -28,11 +28,12 @@ use novarocks_connector_api::connector::{
     ConnectorListNamespacesRequest, ConnectorListTablesRequest, ConnectorListingMode,
     ConnectorListingPageSize, ConnectorMetadata, ConnectorMvInventoryTablePageRequest,
     ConnectorMvStorageReferenceRequest, ConnectorNamespacePageRequest, ConnectorRequestContext,
-    ConnectorStopOwner, ConnectorViewMetadata, ConnectorViewPageRequest,
+    ConnectorViewMetadata, ConnectorViewPageRequest,
 };
 use novarocks_connector_types::{
     ConnectorErrorKind, ConnectorMvStorageReferenceSearch, ConnectorTableIdentity,
 };
+use novarocks_resource_api::stop::StopSource;
 use serde_json::json;
 use std::sync::{
     Arc,
@@ -42,7 +43,7 @@ use std::sync::{
 fn small_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
         64,
         64,
         novarocks_connector_types::testkit::statement_operation_identity(),
@@ -684,7 +685,7 @@ async fn listing_admission_distinguishes_per_page_and_original_deadlines() {
     use tokio::time::{Instant, sleep};
     let admission = ListingAdmission::default();
     let slots = admission.available_positions();
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let request = || {
         ConnectorRequestContext::try_new(
             (Instant::now() + Duration::from_secs(300)).into_std(),

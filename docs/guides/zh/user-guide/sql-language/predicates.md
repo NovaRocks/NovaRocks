@@ -1,0 +1,145 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 条件、比较与错误处理
+
+[SQL 语言](README.md) · [类型转换](types.md) · [WHERE 与 HAVING](../sql-statements/select.md)
+
+## 比较范围与空值
+
+```sql
+SELECT x, x IS DISTINCT FROM 4 AS differs,
+       x IS NOT DISTINCT FROM 4 AS same, x BETWEEN 4 AND 7 AS in_range
+FROM (VALUES 3, 4, 7, NULL) AS t(x)
+ORDER BY x NULLS LAST;
+```
+
+| x | differs | same | in_range |
+|---:|---|---|---|
+| 3 | true | false | false |
+| 4 | false | true | true |
+| 7 | true | false | true |
+| NULL | true | false | NULL |
+
+`BETWEEN` 包含上下两个端点。连续的日期区间常写 `d >= start_date AND d < next_start`，避免重复计算交界处。当前版本有一处限制，纯常量 `SELECT 4 BETWEEN 4 AND 7` 会返回 `GENERIC_INTERNAL_ERROR`。同一判断写成 `SELECT 4 >= 4 AND 4 <= 7` 得到 true。
+
+普通比较 `9 = NULL`、`9 <> NULL` 都是 NULL。需要把两个空值看成相同时，用 `IS NOT DISTINCT FROM`。两个 NULL 互相比较时它返回 true。用作连接条件前注意两边的多行 NULL 也会互相匹配。
+
+```sql
+SELECT NOT NULL, FALSE AND NULL, TRUE OR NULL, TRUE AND NULL;
+SELECT 1 IN (1, NULL), 1 NOT IN (2, NULL), NULL IS DISTINCT FROM NULL;
+```
+
+第一条依次得到 NULL、false、true、NULL。`AND` 有一项明确为假就能判断为假，`OR` 有一项为真就能判断为真。逻辑运算按 `NOT`、`AND`、`OR` 的顺序结合，混用时用括号分组。
+
+第二条得到 true、NULL、false。在列表里找到 1 就能判定命中。找不到 1 且还有未知项时，不能断言 1 一定没出现。`WHERE`、`HAVING` 只保留 true，排除名单含空值时可用[按键匹配的 EXISTS](../sql-statements/join.md)。
+
+## 匹配文本
+
+```sql
+SELECT 'A_1' LIKE 'A!_%' ESCAPE '!', 'A_1' LIKE 'a%', 'A' || 'B';
+```
+
+得到 true、false、AB。`LIKE` 匹配整个字符串，`%` 表示零个或多个字符，`_` 表示一个字符。这里的 `!_` 只匹配下划线。匹配区分大小写。`||` 拼接文本，有一项为 NULL 时结果为 NULL。
+
+## 分支和异常
+
+```sql
+SELECT CASE WHEN NULL IS NULL THEN 'missing' ELSE 'other' END,
+       IF(NULL, 1, 2),
+       CASE CAST(NULL AS INTEGER) WHEN NULL THEN 1 ELSE 2 END;
+SELECT TRY(CAST('x' AS INTEGER)), TRY(7 / 0), 7 / NULLIF(0, 0);
+```
+
+- 第一条分别返回 missing、2、2。搜索式 `CASE` 从上到下取首个为真的条件。`IF` 的条件为 NULL 时走第三个参数。简单 `CASE x WHEN y` 采用相等比较，判断缺失值要单列 `WHEN x IS NULL`。
+- 第二条三列均为 NULL。`TRY` 可把这里的无效转换和除零转换为空值。`NULLIF` 先把零分母变为 NULL。`COALESCE` 取首个非空值，只在确实需要默认值时使用。统计中应先分清[补零对平均值的影响](../functions/aggregate.md)。
+
+下面三条是彼此独立的反例。客户端遇错即停时逐条运行。
+
+```sql
+SELECT 1 = '1';
+SELECT CAST('bad' AS INTEGER);
+SELECT 7 / 0;
+```
+
+| 错误名 | 发生原因 | 可以怎样处理 |
+|---|---|---|
+| `TYPE_MISMATCH` | 整数和字符串无法直接比较 | 先统一类型，外层 TRY 无法修正不合法的输入类型 |
+| `INVALID_CAST_ARGUMENT` | 文本不是整数 | 修正源值，或用 TRY_CAST 并保留异常计数 |
+| `DIVISION_BY_ZERO` | 计算时分母为零 | 用 NULLIF 处理，业务上需要区分未定义和零 |
+
+## 条件函数
+
+分支先确定公共结果类型，再按需要选择值。以下例子把错误放进未选分支，说明这些条件形式的行为。不能据此假定任意函数的所有参数或独立过滤条件都按文本顺序执行。
+
+### CASE
+
+`CASE x WHEN a THEN v … ELSE d END` 按相等关系比较。`CASE WHEN p THEN v … ELSE d END` 可直接检测范围与空值。按书写顺序取第一个命中的值，没有命中且省略 ELSE 时返回 NULL。`CASE WHEN 2>1 THEN 'ok' ELSE CAST(1/0 AS VARCHAR) END` 得到 ok。混用数字和字符串时先决定要输出的类型。
+
+### `if`
+
+<!-- doc:function -->
+
+`if(condition, yes, no)` 选择公共类型的一个分支。只有 TRUE 选择 yes。`if(NULL,1,2)` 得到 2。省略第三项时未命中返回 NULL，例如 `if(FALSE,7)`。两参数写法由语法处理，公开索引列出三参数重载。
+
+### `ifnull`
+
+<!-- doc:function -->
+
+`ifnull(x, replacement)` 在 x 为 NULL 时才求第二个值。`ifnull(NULL,5)` 得到 5，`ifnull(5,7/0)` 也得到 5。两个值需要可合并的结果类型。两项都缺失时仍为 NULL。
+
+### `coalesce`
+
+<!-- doc:function -->
+
+`coalesce(x, …)` 依次选择首个非空值，全空时返回 NULL。`coalesce(CAST(NULL AS INTEGER), BIGINT '7')` 得到 BIGINT 的 7。过早补零会影响 [avg 的分母](../functions/aggregate.md)。
+
+### `nullif`
+
+<!-- doc:function -->
+
+`nullif(x, y)` 在两者相等时返回 NULL，否则保留第一项。`nullif(1,NULL)` 得到 1，`nullif(1,1)` 得到 NULL。用于除法前处理零分母时，结果为空表示比率无定义。
+
+### `try`
+
+<!-- doc:function -->
+
+`try(expression)` 成功时保留表达式类型与结果，对可处理的除零、越界、非法转换或部分参数错误返回 NULL。`try(ARRAY[1][0])` 和 `try(2147483647+1)` 均返回 NULL。`try(1='bad')` 在类型分析时已失败。不要用它掩盖读表失败或权限问题。
+
+### `greatest`
+
+<!-- doc:function -->
+
+`greatest(x, …)` 在同一行内按公共类型取最大值，有任意一项为 NULL 就返回 NULL。`greatest('11','2')` 返回字符串 2，若按数字比较应先转换。跨行比较见 [max](../functions/statistics.md)。
+
+### `least`
+
+<!-- doc:function -->
+
+`least(x, …)` 取同一行的最小值，`least(3,2,1)` 得到 1，`least(1,NULL,3)` 得到 NULL。希望忽略缺失值时先显式处理缺失条件。
+
+### 一起验证
+
+```sql
+SELECT IF(false,7/0,9), IF(NULL,1), ifnull(NULL,5), coalesce(1, 7/0), nullif(1,1);
+SELECT greatest(1,3,2), least(1, NULL,3), greatest(NULL,1);
+SELECT TRY(ARRAY[1][0]), IFNULL(5,7/0), nullif(NULL,2), TRY(2147483647+1);
+```
+
+第一条是 9、NULL、5、1、NULL。第二条是 3、NULL、NULL。第三条只有第二列得到 5，其余为 NULL。

@@ -52,10 +52,10 @@ use crate::connector_batch_transform::ConnectorBatchTransform;
 use crate::connector_preparation_flow::StreamPreparationFlow;
 use crate::connector_scan_filter::ConnectorScanLiveDynamicFilterFactory;
 use crate::read_attempt::ReceivedReadSplit;
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorPageSourceProvider, ConnectorReadDynamicFilter, ConnectorSession,
 };
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
 use novarocks_execution::connector::{SplitQueue, SplitQueues};
 use novarocks_execution::exec::chunk::{Chunk, ChunkSchemaRef};
 use novarocks_execution::exec::node::scan::{
@@ -63,6 +63,7 @@ use novarocks_execution::exec::node::scan::{
 };
 use novarocks_execution::runtime_filter::RuntimeFilterConsumerContract;
 use novarocks_local_program::SlotId;
+use novarocks_resource_api::stop::StopSource;
 
 mod stream;
 
@@ -120,7 +121,7 @@ struct ConnectorScanShared {
     /// Deadline and cancellation: checked before every open and on every
     /// driver turn.
     request: ConnectorRequestContext,
-    scan_stop: ConnectorStopOwner,
+    scan_stop: StopSource,
     plan_node_id: i32,
     /// Ordered read slot ids. `slot_ids[i]` names page channel `i`. These are
     /// the columns the connector itself produces, which is not necessarily the
@@ -275,7 +276,7 @@ impl ConnectorScanSource {
         >,
         stream_host: ScanStreamHost,
     ) -> Self {
-        let scan_stop = ConnectorStopOwner::new();
+        let scan_stop = StopSource::new();
         let request = request.with_additional_stop(scan_stop.view());
         Self {
             shared: Arc::new(ConnectorScanShared {

@@ -10,6 +10,9 @@ workspace = true
 [dependencies]
 url.workspace = true
 
+[target.'cfg(loom)'.dev-dependencies]
+loom.workspace = true
+
 [package.metadata.novarocks.test]
 runtime-inputs = []
 env-inputs = []

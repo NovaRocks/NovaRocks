@@ -105,7 +105,7 @@ pub(super) fn prepare_iceberg_catalog_file(
             extension,
         } => (properties.as_path(), extension.as_deref()),
         CatalogFiles::NovaRocks { properties } => bail!(
-            "{}: Iceberg catalogs require a Trino-format definition with iceberg.catalog.type=REST or HIVE_METASTORE; see docs/guides/deployment/catalogs.md",
+            "{}: Iceberg catalogs require a Trino-format definition with iceberg.catalog.type=REST or HIVE_METASTORE; see docs/guides/zh/user-guide/configuration/catalogs.md",
             properties.display()
         ),
     };

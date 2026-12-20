@@ -109,8 +109,6 @@ pub(crate) struct AttemptActorRegistration {
     root_control: RootControlBinding,
     ordered_host: Option<OrderedObservationHost>,
     ordered_bound: bool,
-    #[cfg(test)]
-    fixture_observation_budget: Option<ObservationBudget>,
     read_progress_roles: Option<Vec<ReadProgressInput>>,
     startup_reserved: bool,
     abort_bound: bool,
@@ -120,6 +118,7 @@ pub(crate) struct AttemptActorRegistration {
 }
 
 pub(crate) struct ObservationSourceBacking<'a> {
+    pub(crate) budget: ObservationBudget,
     pub(crate) work: &'a WorkObligation,
     pub(crate) positions: &'a mut ReservationObligation,
 }
@@ -1035,6 +1034,7 @@ impl AttemptActorRegistration {
         Ok(roles)
     }
 
+    #[cfg(test)]
     pub(crate) fn observation_resources(
         node_execution_count: usize,
     ) -> Result<ReservationResources, ObservationError> {
@@ -1064,22 +1064,6 @@ impl AttemptActorRegistration {
         ))
     }
 
-    /// Freeze only a fixture's pure layout before any original Source binds.
-    /// This grants no quota; the SAME funding must already contain this quote.
-    #[cfg(test)]
-    pub(in crate::task_execution::host) fn freeze_observation_budget_for_fixture(
-        &mut self,
-        budget: ObservationBudget,
-    ) {
-        assert!(
-            !self.ordered_bound
-                && self.read_progress_roles.is_none()
-                && self.fixture_observation_budget.is_none(),
-            "freeze before the original Source binds"
-        );
-        self.fixture_observation_budget = Some(budget);
-    }
-
     /// Assemble the attempt's real credits, stream publishers, and canonical
     /// QA request owner before the shared writer is published.
     pub(crate) fn bind_observation_source<T: super::observations::source::RootControlProjection>(
@@ -1098,9 +1082,7 @@ impl AttemptActorRegistration {
         {
             return Err(ObservationError::InvalidRootControl);
         }
-        let budget = ObservationBudget::for_task_attempt();
-        #[cfg(test)]
-        let budget = self.fixture_observation_budget.unwrap_or(budget);
+        let budget = backing.budget;
         let quote = ObservationBackingQuote::new(budget, self.failure_members.len())?;
         let metadata = PaidObservationMetadata::take_from(
             quote,
@@ -1473,8 +1455,6 @@ impl AttemptActor {
             root_control,
             ordered_host: None,
             ordered_bound: false,
-            #[cfg(test)]
-            fixture_observation_budget: None,
             read_progress_roles: None,
             startup_reserved: false,
             abort_bound: false,

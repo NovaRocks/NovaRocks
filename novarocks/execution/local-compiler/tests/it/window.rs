@@ -1,0 +1,487 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use crate::catalogue::FUNCTIONS;
+/// The one Analytic node of a compiled window fragment.
+use novarocks_connector_api::PureConnectorProgramCatalog;
+use novarocks_functions::PreparedPureKernel;
+use novarocks_local_compiler::testkit::window::*;
+use novarocks_local_compiler::{FragmentCompileError, validate_fragment_connectors};
+use novarocks_local_program::{
+    AnalyticOutputColumn, LocalProgram, ProgramCallSite, ProgramNodeId, ProgramNodeKind,
+    ProgramStateTemplate, WindowBoundary, WindowFrame as ProgramFrame, WindowFunctionKind,
+    WindowType,
+};
+use novarocks_physical_plan::{NodeKind, PhysicalCallSite};
+use novarocks_scalar_types::{EvaluationDemand, WindowBound, WindowFrameUnits};
+use std::sync::Arc;
+
+fn analytic(program: &LocalProgram) -> (ProgramNodeId, &ProgramNodeKind) {
+    let root = program.graph().root();
+    (root, program.graph().nodes()[root.index()].kind())
+}
+
+fn frame(
+    window_type: WindowType,
+    start: Option<WindowBoundary>,
+    end: Option<WindowBoundary>,
+) -> Option<ProgramFrame> {
+    Some(ProgramFrame {
+        start,
+        end,
+        window_type,
+    })
+}
+
+fn mixed() -> Shape {
+    use WindowBound::{CurrentRow, Following, Preceding, UnboundedFollowing};
+    let x = Arg::Column(X);
+    let mut first = Call::window("first_value", &[x]).framed(
+        WindowFrameUnits::Rows,
+        Preceding(1),
+        Following(2),
+    );
+    first.ignore_nulls = true;
+    Shape {
+        partitioned: true,
+        ordered: true,
+        calls: vec![
+            Call::window("row_number", &[]),
+            first,
+            Call::window("last_value", &[x]).framed(
+                WindowFrameUnits::Range,
+                CurrentRow,
+                UnboundedFollowing,
+            ),
+            Call::aggregate("count", &[x]),
+            Call::window("lead", &[x, Arg::Constant(2), Arg::Constant(0)]),
+        ],
+    }
+}
+
+#[test]
+fn every_window_call_lowers_to_a_prepared_call_with_its_own_explicit_frame() {
+    use WindowBoundary::{CurrentRow, Following, Preceding};
+    let program = try_compile(FUNCTIONS.relational_metadata(), &mixed()).unwrap();
+    let (node, kind) = analytic(&program);
+    let ProgramNodeKind::Analytic {
+        input,
+        partition_exprs,
+        order_by_exprs,
+        functions,
+        output_columns,
+    } = kind
+    else {
+        panic!("the window lowers to the local Analytic owner");
+    };
+    assert_eq!((partition_exprs.len(), order_by_exprs.len()), (1, 1));
+    // The analytic Sort below leads with its partition key.
+    let ProgramNodeKind::Sort {
+        mode:
+            novarocks_local_program::LocalSortMode::Partitioned {
+                partition_by: sort_partition,
+            },
+        order_by: sort_order,
+        ..
+    } = program.graph().nodes()[input.index()].kind()
+    else {
+        panic!("an analytic Sort feeds the window");
+    };
+    assert_eq!((sort_partition.len(), sort_order.len()), (1, 1));
+    assert!(sort_partition[0].asc && sort_partition[0].nulls_first);
+    // Mixed frames in one node; a frameless call gets the derived default.
+    let default = frame(WindowType::Range, None, Some(CurrentRow));
+    let frames = functions.iter().map(|call| call.frame).collect::<Vec<_>>();
+    assert_eq!(
+        frames,
+        vec![
+            default,
+            frame(WindowType::Rows, Some(Preceding(1)), Some(Following(2))),
+            frame(WindowType::Range, Some(CurrentRow), None),
+            default,
+            default,
+        ]
+    );
+    assert!(
+        functions
+            .iter()
+            .all(|call| matches!(call.kind, WindowFunctionKind::Prepared { .. }))
+    );
+    assert_eq!(
+        functions
+            .iter()
+            .map(|call| (
+                call.ignore_nulls,
+                call.args.len(),
+                call.aggregate_binding.is_some()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (false, 0, false),
+            (true, 1, false),
+            (false, 1, false),
+            (false, 1, true),
+            (false, 3, false)
+        ]
+    );
+    // The output is the whole input on its own channels, then the calls.
+    let input_slots = program.graph().nodes()[input.index()]
+        .output_layout()
+        .slots();
+    let expected = input_slots
+        .iter()
+        .map(|slot| AnalyticOutputColumn::InputSlotId(*slot))
+        .chain((0..5).map(AnalyticOutputColumn::Window))
+        .collect::<Vec<_>>();
+    assert_eq!(output_columns, &expected);
+    let output_slots = program.graph().nodes()[node.index()]
+        .output_layout()
+        .slots();
+    assert_eq!(&output_slots[..3], input_slots);
+}
+
+#[test]
+fn window_call_occurrences_retire_and_their_arguments_become_window_input_roots() {
+    let shape = mixed();
+    let catalog = catalog(FUNCTIONS.relational_metadata());
+    let source = package(FUNCTIONS.relational_metadata(), &shape, &catalog);
+    let program = try_compile(FUNCTIONS.relational_metadata(), &shape).unwrap();
+    let (node, _) = analytic(&program);
+    let ProgramNodeKind::Analytic {
+        functions,
+        partition_exprs,
+        order_by_exprs,
+        ..
+    } = analytic(&program).1
+    else {
+        panic!("compiled Window");
+    };
+    let source_unit = source.fragment().nodes()[&WINDOW]
+        .expressions
+        .as_ref()
+        .unwrap();
+    let mut calls = 0;
+    for (call, function) in functions.iter().enumerate() {
+        calls += 1;
+        let site = PhysicalCallSite::Window {
+            node: WINDOW,
+            call: call as u32,
+        };
+        let frozen = source.calls().entries()[&site].context;
+        let resolved = &program.resolved_calls().calls()[&ProgramCallSite::Window {
+            node,
+            call: call as u32,
+        }];
+        assert_eq!(resolved.call_contract().context(), frozen.into());
+        for (argument, reference) in function.args.iter().enumerate() {
+            let unit = program.unit(reference.unit).unwrap();
+            let compiled_root = unit.root(reference.root).unwrap();
+            let source_call = match &source.fragment().nodes()[&WINDOW].kind {
+                NodeKind::Window(spec) => &spec.calls[call],
+                _ => unreachable!(),
+            };
+            let original = source_call.arguments[argument];
+            assert_eq!(
+                compiled_root.use_id,
+                source_unit.root_use(original).unwrap()
+            );
+            assert_eq!(compiled_root.demand, EvaluationDemand::Value);
+            assert!(
+                unit.control_flow()
+                    .root_use_ids()
+                    .contains(&compiled_root.use_id)
+            );
+            assert_eq!(
+                unit.control_flow().uses()[&compiled_root.use_id].context,
+                source_unit.control_flow().uses()[&compiled_root.use_id].context
+            );
+        }
+        let ProgramStateTemplate::WindowPartition {
+            node: owner,
+            call: ordinal,
+            kernel,
+        } = resolved.state_template()
+        else {
+            panic!("a window call owns a partition lifecycle");
+        };
+        assert_eq!((owner, ordinal), (node, call as u32));
+        let PreparedPureKernel::Window(actual) = resolved.specialization().prepared() else {
+            panic!("an exact window kernel");
+        };
+        assert!(Arc::ptr_eq(kernel, actual));
+        let explicit = shape.calls[call].frame.is_some();
+        assert_eq!(kernel.contract().options().frame().is_some(), explicit);
+    }
+    assert_eq!(calls, 5);
+    assert_eq!((partition_exprs.len(), order_by_exprs.len()), (1, 1));
+    for reference in partition_exprs.iter().chain(order_by_exprs) {
+        let unit = program.unit(reference.unit).unwrap();
+        assert!(unit.root(reference.root).is_some());
+    }
+    // Relational calls and frame offsets have no scalar definitions or uses.
+    assert!(program.units().iter().all(|unit| unit.calls().is_empty()));
+    let NodeKind::Window(spec) = &source.fragment().nodes()[&WINDOW].kind else {
+        unreachable!()
+    };
+    let logical_roots = spec.partition_by.len()
+        + spec.order_by.len()
+        + spec
+            .calls
+            .iter()
+            .map(|call| call.arguments.len() + call.order_by.len())
+            .sum::<usize>();
+    assert_eq!(source_unit.roots().len(), logical_roots);
+}
+
+#[test]
+fn a_frameless_call_without_order_by_frames_the_whole_partition() {
+    let program = try_compile(
+        FUNCTIONS.relational_metadata(),
+        &Shape {
+            partitioned: true,
+            ordered: false,
+            calls: vec![
+                Call::window("first_value", &[Arg::Column(X)]),
+                Call::aggregate("count", &[]),
+            ],
+        },
+    )
+    .unwrap();
+    let (_, ProgramNodeKind::Analytic { functions, .. }) = analytic(&program) else {
+        panic!("the window lowers to the local Analytic owner");
+    };
+    for call in functions {
+        assert_eq!(call.frame, frame(WindowType::Rows, None, None));
+    }
+}
+
+#[test]
+fn unsupported_window_shapes_are_refused_by_feature() {
+    let x = Arg::Column(X);
+    let refused = |call: Call| {
+        try_compile(
+            FUNCTIONS.relational_metadata(),
+            &Shape {
+                partitioned: true,
+                ordered: true,
+                calls: vec![Call::window("row_number", &[]), call],
+            },
+        )
+        .unwrap_err()
+    };
+    let feature = |error: FragmentCompileError| match error {
+        FragmentCompileError::Unsupported {
+            node: Some(node),
+            feature,
+        } if node == WINDOW => feature,
+        other => panic!("expected a window refusal, got {other}"),
+    };
+    let mut distinct = Call::aggregate("count", &[x]);
+    distinct.distinct = true;
+    assert_eq!(feature(refused(distinct)), "DISTINCT window call");
+    let mut ordered = Call::aggregate("count", &[x]);
+    ordered.function_order = true;
+    assert_eq!(feature(refused(ordered)), "window function ORDER BY");
+    assert_eq!(
+        feature(refused(Call::window("first_value", &[x]).framed(
+            WindowFrameUnits::Groups,
+            WindowBound::UnboundedPreceding,
+            WindowBound::CurrentRow,
+        ))),
+        "GROUPS window frame"
+    );
+}
+
+#[test]
+fn sum_min_max_over_prepare_through_their_installed_window_kernels() {
+    use WindowBound::{CurrentRow, Following, Preceding, UnboundedFollowing, UnboundedPreceding};
+    let x = Arg::Column(X);
+    let shape = Shape {
+        partitioned: true,
+        ordered: true,
+        calls: vec![
+            Call::aggregate("sum", &[x]),
+            Call::aggregate("min", &[x]).framed(WindowFrameUnits::Rows, Preceding(1), Following(1)),
+            Call::aggregate("max", &[x]).framed(
+                WindowFrameUnits::Range,
+                UnboundedPreceding,
+                UnboundedFollowing,
+            ),
+            Call::aggregate("sum", &[x]).framed(WindowFrameUnits::Rows, CurrentRow, Following(2)),
+        ],
+    };
+    let program = try_compile(FUNCTIONS.relational_metadata(), &shape).unwrap();
+    let (node, kind) = analytic(&program);
+    let ProgramNodeKind::Analytic { functions, .. } = kind else {
+        panic!("the window lowers to the local Analytic owner");
+    };
+    use WindowBoundary::{CurrentRow as Current, Following as After, Preceding as Before};
+    assert_eq!(
+        functions.iter().map(|call| call.frame).collect::<Vec<_>>(),
+        vec![
+            frame(WindowType::Range, None, Some(Current)),
+            frame(WindowType::Rows, Some(Before(1)), Some(After(1))),
+            frame(WindowType::Range, None, None),
+            frame(WindowType::Rows, Some(Current), Some(After(2))),
+        ]
+    );
+    let calls = program.resolved_calls().calls();
+    for (call, name) in ["sum", "min", "max", "sum"].into_iter().enumerate() {
+        let function = &functions[call];
+        assert!(matches!(function.kind, WindowFunctionKind::Prepared { .. }));
+        assert!(function.aggregate_binding.is_some());
+        let resolved = &calls[&ProgramCallSite::Window {
+            node,
+            call: call as u32,
+        }];
+        // Admission is the installed kernel of the frozen overload, never a
+        // name: the prepared kernel is the owner's aggregate window adapter.
+        assert_eq!(
+            resolved.specialization().implementation().abi,
+            novarocks_functions::PureKernelAbi::AggregateWindowV1
+        );
+        assert_eq!(
+            resolved.call_contract().function_id().as_str(),
+            format!("builtin.aggregate/{name}/v1")
+        );
+        let PreparedPureKernel::Window(kernel) = resolved.specialization().prepared() else {
+            panic!("an aggregate OVER prepares an exact window kernel");
+        };
+        assert!(kernel.contract().aggregate().is_some());
+    }
+}
+
+#[derive(Debug)]
+struct WindowFundingRefusal;
+impl std::fmt::Display for WindowFundingRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("original Window output funding refusal")
+    }
+}
+impl std::error::Error for WindowFundingRefusal {}
+
+impl novarocks_failure_types::FailureProjection for WindowFundingRefusal {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::*;
+        FailureFact::new(
+            FailureClass::Resource,
+            FailureReason::new(
+                domain::LOCAL_COMPILER,
+                std::num::NonZeroU16::new(1001).unwrap(),
+            ),
+        )
+    }
+}
+struct WindowOutputHost {
+    reject: bool,
+    calls: Vec<novarocks_local_compiler::ProjectOutputRequestFacts>,
+    completed: usize,
+}
+impl novarocks_local_compiler::ProjectMetadataScope for WindowOutputHost {
+    type HostError = WindowFundingRefusal;
+    fn materialize<C, B>(
+        &mut self,
+        facts: &novarocks_local_compiler::ProjectOutputRequestFacts,
+        body: B,
+    ) -> Result<
+        novarocks_local_compiler::ProjectMetadataOutput,
+        novarocks_local_compiler::ProjectMetadataFailure<Self::HostError, C>,
+    >
+    where
+        C: From<FragmentCompileError>,
+        B: FnOnce() -> Result<novarocks_local_compiler::ProjectMetadataOutput, C>,
+    {
+        self.calls.push(*facts);
+        if self.reject {
+            return Err(novarocks_local_compiler::ProjectMetadataFailure::Host(
+                WindowFundingRefusal,
+            ));
+        }
+        let output = body().map_err(novarocks_local_compiler::ProjectMetadataFailure::Body)?;
+        assert!(output.exprs.is_empty());
+        assert!(output.expr_slot_ids.is_empty());
+        assert!(output.layout.schema().metadata().as_arc().is_none());
+        self.completed += 1;
+        Ok(output)
+    }
+}
+
+fn compile_hosted_window_output(
+    host: &mut WindowOutputHost,
+) -> Result<LocalProgram, FragmentCompileError> {
+    let catalog = catalog(FUNCTIONS.relational_metadata());
+    let source =
+        Arc::try_unwrap(package(FUNCTIONS.relational_metadata(), &mixed(), &catalog)).unwrap();
+    let source = Arc::new(source.with_original_metadata_namespace(
+        novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace::from_original_loans(Arc::from([])),
+    ));
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let validated = validate_fragment_connectors(source, &connectors, &Control).unwrap();
+    novarocks_local_compiler::compile_fragment_with_project_metadata_host(
+        validated,
+        &catalog,
+        novarocks_local_compiler::testkit::options(),
+        &Control,
+        host,
+    )
+}
+
+#[test]
+fn window_typed_output_actual_birth_is_inside_original_compile_observer() {
+    // This is the pure callback/body contract. tests separately prove
+    // original GLOBAL funding, attributed allocation origins and last aliases.
+    let direct = try_compile(FUNCTIONS.relational_metadata(), &mixed()).unwrap();
+    let mut host = WindowOutputHost {
+        reject: false,
+        calls: Vec::new(),
+        completed: 0,
+    };
+    let hosted = compile_hosted_window_output(&mut host).unwrap();
+    assert_eq!(host.calls.len(), 1);
+    assert_eq!(host.calls[0].node, WINDOW);
+    assert!(host.calls[0].requests.allocation_requests_upper_bound > 0);
+    assert!(host.calls[0].requests.allocation_request_bytes_upper_bound > 0);
+    assert_eq!(host.completed, 1);
+    let direct = direct.graph().nodes()[direct.graph().root().index()].output_layout();
+    let hosted = hosted.graph().nodes()[hosted.graph().root().index()].output_layout();
+    assert_eq!(hosted.schema(), direct.schema());
+    assert_eq!(hosted.slots(), direct.slots());
+    for ordinal in 0..hosted.slots().len() {
+        assert_eq!(
+            hosted.value_binding_at(ordinal),
+            direct.value_binding_at(ordinal)
+        );
+    }
+}
+
+#[test]
+fn window_typed_output_funding_refusal_precedes_actual_birth() {
+    let mut host = WindowOutputHost {
+        reject: true,
+        calls: Vec::new(),
+        completed: 0,
+    };
+    let error = compile_hosted_window_output(&mut host).unwrap_err();
+    assert_eq!(host.calls.len(), 1);
+    assert_eq!(host.calls[0].node, WINDOW);
+    assert_eq!(host.completed, 0);
+    let FragmentCompileError::ProjectMetadataHost { error } = error else {
+        panic!("the original funding cause must remain nominal");
+    };
+    assert_eq!(error.to_string(), "original Window output funding refusal");
+}

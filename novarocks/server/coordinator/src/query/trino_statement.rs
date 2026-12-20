@@ -324,10 +324,9 @@ impl CoordinatorQuerySession {
             .with_prepared_parameters(parameters)
             .with_result_capacity(capacity)
             .map_err(|error| internal_error(error.to_string()))?;
-            let connector = crate::connector::connector_request_context_for_execution_on_runtime(
+            let connector = crate::connector::connector_request_context_for_execution(
                 Some(&options),
                 request.execution(),
-                self.service.query_compiler.connector_runtime(),
             )
             .map_err(|error| internal_error(error.to_string()))?;
             #[cfg(novarocks_dev_controls)]

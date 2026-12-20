@@ -194,6 +194,4 @@ fn window_bound(
 }
 
 #[cfg(test)]
-mod tests {
-    include!("kind_tests.rs");
-}
+mod tests;

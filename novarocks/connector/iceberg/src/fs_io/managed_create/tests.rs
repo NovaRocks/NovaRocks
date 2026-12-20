@@ -20,10 +20,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use novarocks_connector_api::connector::ConnectorStopOwner;
 use novarocks_fs::{
     ConditionalCreateOutcome, FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
 };
+use novarocks_resource_api::stop::StopSource;
 
 use super::*;
 use crate::commit::write_stack::domain::IcebergWriteSessionId;
@@ -40,7 +40,7 @@ fn binding(request: &ConnectorRequestContext) -> IcebergReadBinding {
     .for_request(request.clone())
 }
 
-fn context(stop: &ConnectorStopOwner) -> ConnectorRequestContext {
+fn context(stop: &StopSource) -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(60),
         stop.view(),
@@ -76,7 +76,7 @@ async fn managed_local_creation_records_actual_bytes_and_refuses_identical_forei
     let directory = tempfile::tempdir().unwrap();
     let target = directory.path().join("staged.parquet");
     let path = location(&target);
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let original = context(&stop);
     let binding = binding(&original);
     let scope = scope();
@@ -213,7 +213,7 @@ async fn ambiguous_local_result_attributes_before_checking_exact_content() {
     ] {
         let target = directory.path().join(case);
         let path = location(&target);
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let original = context(&stop);
         let (managed, writer, receipt) =
             installed_local_writer(binding(&original), original, &path).await;
@@ -257,7 +257,7 @@ async fn ambiguous_local_result_attributes_before_checking_exact_content() {
 async fn abandoned_local_abort_is_awaited_and_its_original_failure_remains_sticky() {
     let directory = tempfile::tempdir().unwrap();
     let path = location(&directory.path().join("staged.parquet"));
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let original = context(&stop);
     let journal = StagedPathJournal::managed();
     let objects = ManagedWriteObjects {

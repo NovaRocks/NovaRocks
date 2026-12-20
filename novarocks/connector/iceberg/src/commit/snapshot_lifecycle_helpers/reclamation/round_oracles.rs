@@ -30,7 +30,7 @@ use crate::opendal::raw::oio;
 use crate::rest_protocol::test_server::{Reply, Script, TestServer};
 use bytes::Bytes;
 use futures::stream::BoxStream;
-use novarocks_connector_api::connector::ConnectorStopOwner;
+use novarocks_resource_api::stop::StopSource;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -75,7 +75,7 @@ struct Events {
     stat_advance: Mutex<BTreeMap<String, u64>>,
     delete_advance: u64,
     data_only_time: bool,
-    cancel_read: Mutex<Option<(String, ConnectorStopOwner)>>,
+    cancel_read: Mutex<Option<(String, StopSource)>>,
     delete_delay: Duration,
     actual_gc_deadline: Mutex<Option<Instant>>,
     read_gate: Mutex<Option<ReadGate>>,
@@ -380,7 +380,7 @@ struct Fixture {
     storage: TestStorage,
     retention: RetentionPlan,
     proof: CommitProof,
-    stop: ConnectorStopOwner,
+    stop: StopSource,
     original: ConnectorRequestContext,
     data: Vec<String>,
     retired_list: String,
@@ -696,7 +696,7 @@ impl Fixture {
             location: before_path,
             timestamp_ms: before.last_updated_ms(),
         };
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let original = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(10),
             stop.view(),

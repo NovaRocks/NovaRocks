@@ -75,7 +75,7 @@ pub async fn get_memory_info(
             NonZeroUsize::new(limit).expect("validated control response limit is nonzero"),
         );
         let (mut grpc, acquired) = client
-            .grpc_with_channel_identity(method)
+            .grpc_with_channel_identity_until(method, Some(deadline))
             .await
             .map_err(|error| MemoryInfoError::Transport(error.to_string()))?;
         let mut attempt = RpcChannelAttempt::new(&client, method, acquired);

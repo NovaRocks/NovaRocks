@@ -35,8 +35,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[path = "prepared_tests.rs"]
-mod prepared_tests;
+mod prepared;
 
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,
@@ -758,8 +757,7 @@ fn actual_recursive_writer_original_controls_stop_at_entry_quantum_and_publicati
     assert_prefixes(&wide, limits(), &trace, positions);
 }
 
-#[path = "owned_tests.rs"]
-mod owned_tests;
+mod owned;
 
 #[test]
 fn pure_recursive_writer_without_invoice_matches_receiving_stream() {

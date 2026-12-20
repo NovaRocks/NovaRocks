@@ -1590,7 +1590,7 @@ mod tests {
         .expect("lease");
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(1),
-            crate::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             1024,
             1024,
             novarocks_connector_types::testkit::statement_operation_identity(),

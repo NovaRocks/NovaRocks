@@ -427,3 +427,118 @@ fn reconnect_bracket_requires_original_cache_and_actual_tls_pending() {
         assert!(bad.check().is_err());
     }
 }
+
+/// The data scheduler is a real current-thread runtime. Outside its block_on
+/// even its IO and timers cannot advance. The control runtime owns separate
+/// worker threads. No sleep or thread-name assumption determines the order.
+#[test]
+fn control_bootstrap_and_tls_reconnect_progress_while_the_data_scheduler_is_stopped() {
+    for memory_first in [true, false] {
+        let data = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let control = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut peer = control.block_on(super::cold_dial::ControlPeer::new(data.handle().clone()));
+        let deadline = DialDeadline::now() + Duration::from_secs(10);
+        let original = {
+            let mut memory = Box::pin(get_memory_info(
+                &peer.calls,
+                peer.descriptor.control_endpoint(),
+                peer.descriptor.process_id(),
+                deadline.into_std(),
+            ));
+            let mut probe = Box::pin(peer.probe());
+            if !memory_first {
+                assert!(control.block_on(pending(probe.as_mut())));
+            }
+            assert!(data.block_on(pending(memory.as_mut())));
+            if memory_first {
+                assert!(control.block_on(pending(probe.as_mut())));
+            }
+            // No server handshake or data scheduling until both callers
+            // have entered this cold slot.
+            let socket = control.block_on(async {
+                tokio::time::timeout_at(deadline, async {
+                    let (socket, _) = peer.listener.accept().await.unwrap();
+                    assert_eq!(client_hello_prefix(&socket).await.unwrap()[5], 1);
+                    assert_eq!(
+                        peer.calls
+                            .transport_admission()
+                            .coordinator_outgoing_snapshot()
+                            .unwrap()
+                            .control_handshakes,
+                        1
+                    );
+                    socket
+                })
+                .await
+                .unwrap()
+            });
+            let expected = [RpcMethod::Heartbeat, RpcMethod::GetMemoryInfo];
+            let mut server = Box::pin(peer.serve(socket, &expected));
+            let original = control.block_on(async {
+                tokio::select! {
+                    _ = &mut server => unreachable!(),
+                    reply = probe => reply,
+                    _ = tokio::time::sleep_until(deadline) => panic!("heartbeat stalled while data was stopped"),
+                }
+            });
+            let current = peer.calls.cached_channel(original.slot()).unwrap();
+            assert!(current.same_generation_for_test(&original));
+            // Only now may the old caller consume its reply. This peer
+            // accepts no second socket for the memory request.
+            data.block_on(async {
+                tokio::select! {
+                    _ = &mut server => unreachable!(),
+                    result = memory => assert_eq!(result.unwrap().capacity_bytes, 2048),
+                    _ = tokio::time::sleep_until(deadline) => panic!("memory request stalled after resume"),
+                }
+            });
+            original
+        };
+        // The socket closed when the peer future dropped. First retain
+        // the same cache entry, then retire it and replace the registration.
+        control.block_on(async {
+            tokio::time::timeout_at(deadline, async {
+                for replace in [false, true] {
+                    while peer.calls.transport_admission().coordinator_outgoing_snapshot().unwrap().control_connections != 0 {
+                        tokio::task::yield_now().await;
+                    }
+                    if replace {
+                        peer.calls.invalidate_heartbeat_channel(peer.generation.clone(), true);
+                        assert!(original.is_retired());
+                        peer.generation = HeartbeatChannelGeneration::new();
+                        peer.calls.register_heartbeat_channel(&peer.address(), &peer.generation);
+                    }
+                    let mut probe = Box::pin(peer.probe());
+                    let socket = tokio::select! {
+                        _ = &mut probe => panic!("heartbeat completed before a fresh TLS handshake"),
+                        accepted = peer.listener.accept() => accepted.unwrap().0,
+                    };
+                    assert_eq!(client_hello_prefix(&socket).await.unwrap()[5], 1);
+                    let state = peer.calls.transport_admission().coordinator_outgoing_snapshot().unwrap();
+                    assert_eq!((state.control_connections, state.control_handshakes), (1, 1));
+                    let cached = peer.calls.cached_channel(original.slot());
+                    if replace {
+                        assert!(cached.is_none());
+                    } else {
+                        assert!(original.same_generation_for_test(&cached.unwrap()));
+                    }
+                    let next = tokio::select! {
+                        _ = peer.serve(socket, &[RpcMethod::Heartbeat]) => unreachable!(),
+                        reply = probe => reply,
+                    };
+                    assert_eq!(original.same_generation_for_test(&next), !replace);
+                    assert_eq!(next.slot().key.peer, RpcChannelPeer::Heartbeat(peer.generation.clone()));
+                }
+            }).await.unwrap();
+            drop(original);
+            peer.drain().await;
+        });
+    }
+}

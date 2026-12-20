@@ -1767,8 +1767,8 @@ mod recovery_tests {
     use super::*;
     use crate::commit::model::{ArtifactKind, Dependency};
     use crate::iceberg::spec::FormatVersion;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_connector_types::{CatalogName, ConnectorName};
+    use novarocks_resource_api::stop::StopSource;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
@@ -1777,7 +1777,7 @@ mod recovery_tests {
         operation: IcebergCommitOperation,
         metadata: TableMetadata,
         template: RecoveryTemplate,
-        _stop: ConnectorStopOwner,
+        _stop: StopSource,
     }
     impl Fixture {
         fn new() -> Self {
@@ -1793,7 +1793,7 @@ mod recovery_tests {
                 novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
                 Arc::new(novarocks_fs::TokioFileIoSpawner::new(runtime.clone())),
             );
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let session_id = IcebergWriteSessionId::from_bytes([17; 16]);
             let operation = IcebergCommitOperation::new(
                 OperationToken::from_write_session(session_id),

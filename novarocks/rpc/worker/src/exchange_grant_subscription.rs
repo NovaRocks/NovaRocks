@@ -116,15 +116,22 @@ pub(crate) fn failure_status(fact: FailureFact) -> Status {
 }
 
 fn status_failure(status: &Status) -> Option<FailureFact> {
-    if status.code() != Code::DataLoss {
+    if crate::rpc_client::transient_status(status) {
         return None;
     }
-    let value = wire::FailureFact::decode(status.details()).ok()?;
-    novarocks_rpc_codec::status::decode_failure_fact(
-        &value,
-        FieldPath::root("exchange_subscription_failure"),
-    )
-    .ok()
+    if status.code() == Code::DataLoss
+        && let Ok(value) = wire::FailureFact::decode(status.details())
+        && let Ok(fact) = novarocks_rpc_codec::status::decode_failure_fact(
+            &value,
+            FieldPath::root("exchange_subscription_failure"),
+        )
+    {
+        return Some(fact);
+    }
+    Some(match status.code() {
+        Code::OutOfRange | Code::ResourceExhausted => exchange_failure(FailureClass::Resource, 463),
+        _ => subscription_contract_failure(),
+    })
 }
 
 #[derive(Default)]
@@ -141,15 +148,6 @@ struct Feed {
 }
 
 impl Feed {
-    fn close(&self, status: Status) {
-        let mut pending = self.pending.lock().expect("exchange grant feed");
-        if pending.closed.is_none() {
-            pending.closed = Some(status);
-        }
-        drop(pending);
-        self.changed.notify_one();
-    }
-
     fn push(&self, observation: ExchangeStreamObservation) {
         let mut pending = self.pending.lock().expect("exchange grant feed");
         if pending.closed.is_some() {
@@ -258,6 +256,7 @@ impl ExchangeGrantPublisher {
     pub(crate) fn subscribe(
         self: &Arc<Self>,
         subscription: codec::DecodedExchangeGrantSubscription,
+        response_max_bytes: usize,
     ) -> Result<ExchangeGrantStream, Status> {
         self.reclaim_inactive_peers();
         let mut peers = self.peers.lock().expect("exchange grant publishers");
@@ -273,7 +272,7 @@ impl ExchangeGrantPublisher {
             pending: Mutex::default(),
             changed: Arc::new(Notify::new()),
         });
-        if let Some(old) = peers
+        let replaced = peers
             .insert(
                 subscription.pair.sender,
                 PeerFeed {
@@ -281,18 +280,26 @@ impl ExchangeGrantPublisher {
                     active: Arc::downgrade(&feed),
                 },
             )
-            .and_then(|old| old.active.upgrade())
-        {
-            old.close(Status::cancelled(
-                "exchange subscription superseded by a newer generation",
-            ));
+            .and_then(|old| old.active.upgrade());
+        if let Some(old) = &replaced {
+            old.pending
+                .lock()
+                .expect("exchange grant feed")
+                .closed
+                .get_or_insert_with(|| {
+                    Status::cancelled("exchange subscription superseded by a newer generation")
+                });
         }
         drop(peers);
+        if let Some(old) = replaced {
+            old.changed.notify_one();
+        }
         crate::metrics::exchange_grant_event("opened");
         Ok(ExchangeGrantStream {
             publisher: Arc::clone(self),
             subscription,
             feed,
+            response_max_bytes,
             after: None,
             snapshot_done: false,
             finished: false,
@@ -305,6 +312,7 @@ pub(crate) struct ExchangeGrantStream {
     publisher: Arc<ExchangeGrantPublisher>,
     subscription: codec::DecodedExchangeGrantSubscription,
     feed: Arc<Feed>,
+    response_max_bytes: usize,
     after: Option<ExchangeStreamIdentity>,
     snapshot_done: bool,
     finished: bool,
@@ -312,35 +320,92 @@ pub(crate) struct ExchangeGrantStream {
 }
 
 impl ExchangeGrantStream {
-    fn encode(
+    fn delta_page(&self) -> Vec<codec::DecodedExchangeStreamState> {
+        let pending = self.feed.pending.lock().expect("exchange grant feed");
+        let item = |(&stream, &facts)| codec::DecodedExchangeStreamState { stream, facts };
+        match pending.delta_after {
+            Some(after) => pending
+                .facts
+                .range((Excluded(after), Unbounded))
+                .chain(pending.facts.range(..=after))
+                .take(PAGE)
+                .map(item)
+                .collect(),
+            None => pending.facts.iter().take(PAGE).map(item).collect(),
+        }
+    }
+
+    fn encode_prefix(
+        &self,
+        snapshot: bool,
+        states: &[codec::DecodedExchangeStreamState],
+    ) -> Result<wire::ExchangeGrantBatch, Status> {
+        let mut batch = wire::ExchangeGrantBatch {
+            generation: self.feed.generation.get(),
+            snapshot,
+            snapshot_complete: snapshot && states.is_empty(),
+            states: Vec::new(),
+        };
+        let mut bytes = batch.encoded_len();
+        for state in states {
+            let encoded = codec::encode_stream_state(*state);
+            // ExchangeGrantBatch.states is repeated field 4. Count its tag
+            // and length delimiter as well as the actual encoded message.
+            let item = prost::encoding::message::encoded_len(4, &encoded);
+            let Some(next) = bytes
+                .checked_add(item)
+                .filter(|n| *n <= self.response_max_bytes)
+            else {
+                break;
+            };
+            batch.states.push(encoded);
+            bytes = next;
+        }
+        if bytes > self.response_max_bytes || (!states.is_empty() && batch.states.is_empty()) {
+            return Err(Status::out_of_range(
+                "exchange grant frame exceeds the control response limit",
+            ));
+        }
+        codec::decode_grant_batch(
+            &batch,
+            self.subscription,
+            FieldPath::root("exchange_grant_publication"),
+        )
+        .map_err(|_| failure_status(subscription_contract_failure()))?;
+        Ok(batch)
+    }
+
+    fn publish(
         &mut self,
         snapshot: bool,
-        complete: bool,
-        states: Vec<codec::DecodedExchangeStreamState>,
+        states: &[codec::DecodedExchangeStreamState],
     ) -> Result<wire::ExchangeGrantBatch, Status> {
-        // Linearize publication with replacement. No port calls or callbacks
-        // run while this short feed lock is held.
-        let pending = self.feed.pending.lock().expect("exchange grant feed");
+        let encoded = self.encode_prefix(snapshot, states);
+        // Only commit the actual prefix, linearized with replacement. A
+        // newer value of a selected key remains owed after this publication.
+        let mut pending = self.feed.pending.lock().expect("exchange grant feed");
         if let Some(status) = pending.closed.clone() {
             self.finished = true;
             return Err(status);
         }
-        crate::metrics::exchange_grant_event(if snapshot { "snapshot" } else { "delta" });
-        let result = codec::encode_grant_batch(
-            &codec::DecodedExchangeGrantBatch {
-                generation: self.feed.generation,
-                snapshot,
-                snapshot_complete: complete,
-                states,
-            },
-            self.subscription.pair,
-            FieldPath::root("exchange_grant_publication"),
-        )
-        .map_err(|_| failure_status(subscription_contract_failure()));
-        if result.is_err() {
-            self.finished = true;
+        let batch = encoded.inspect_err(|_| self.finished = true)?;
+        let delivered = &states[..batch.states.len()];
+        if snapshot {
+            self.snapshot_done = batch.snapshot_complete;
+            if let Some(last) = delivered.last() {
+                self.after = Some(last.stream);
+            }
+        } else {
+            for state in delivered {
+                if pending.facts.get(&state.stream) == Some(&state.facts) {
+                    pending.facts.remove(&state.stream);
+                }
+                pending.delta_after = Some(state.stream);
+            }
         }
-        result
+        drop(pending);
+        crate::metrics::exchange_grant_event(if snapshot { "snapshot" } else { "delta" });
+        Ok(batch)
     }
 }
 
@@ -385,53 +450,18 @@ impl tokio_stream::Stream for ExchangeGrantStream {
                     this.finished = true;
                     return Poll::Ready(Some(Err(failure_status(subscription_contract_failure()))));
                 }
-                let complete = page.is_empty();
-                if let Some(last) = page.last() {
-                    this.after = Some(last.stream);
-                }
-                this.snapshot_done = complete;
-                return Poll::Ready(Some(
-                    this.encode(
-                        true,
-                        complete,
-                        page.into_iter()
-                            .map(|state| codec::DecodedExchangeStreamState {
-                                stream: state.stream,
-                                facts: state.facts,
-                            })
-                            .collect(),
-                    ),
-                ));
-            }
-            let states = {
-                let mut pending = this.feed.pending.lock().expect("exchange grant feed");
-                // Resume after the last delivered stream, wrapping once. A
-                // continuously changing low key must not starve higher keys.
-                let keys = match pending.delta_after {
-                    Some(after) => pending
-                        .facts
-                        .range((Excluded(after), Unbounded))
-                        .chain(pending.facts.range(..=after))
-                        .take(PAGE)
-                        .map(|(stream, _)| *stream)
-                        .collect::<Vec<_>>(),
-                    None => pending.facts.keys().take(PAGE).copied().collect(),
-                };
-                if let Some(last) = keys.last() {
-                    pending.delta_after = Some(*last);
-                }
-                keys.into_iter()
-                    .map(|stream| codec::DecodedExchangeStreamState {
-                        stream,
-                        facts: pending
-                            .facts
-                            .remove(&stream)
-                            .expect("selected pending stream"),
+                let states = page
+                    .into_iter()
+                    .map(|state| codec::DecodedExchangeStreamState {
+                        stream: state.stream,
+                        facts: state.facts,
                     })
-                    .collect::<Vec<_>>()
-            };
+                    .collect::<Vec<_>>();
+                return Poll::Ready(Some(this.publish(true, &states)));
+            }
+            let states = this.delta_page();
             if !states.is_empty() {
-                return Poll::Ready(Some(this.encode(false, false, states)));
+                return Poll::Ready(Some(this.publish(false, &states)));
             }
             if this.notified.is_none() {
                 this.notified = Some(Box::pin(Arc::clone(&this.feed.changed).notified_owned()));
@@ -831,5 +861,4 @@ async fn run_client(
 }
 
 #[cfg(test)]
-#[path = "exchange_grant_subscription_tests.rs"]
 pub(crate) mod tests;

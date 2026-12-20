@@ -143,6 +143,7 @@ impl EstablishExecutors {
             ready: self.ready.clone(),
             getters,
             cleanup,
+            control: None,
         })
     }
     pub(crate) fn shutdown(self) -> Result<(), (HostPairShutdownError, Self)> {
@@ -157,8 +158,22 @@ pub(crate) struct EstablishExecutorHandles {
     ready: ControlRequestReady,
     getters: HostExecutorHandle<Queued>,
     cleanup: HostExecutorHandle<Queued>,
+    control: Option<super::node_execution_executors::NodeExecutionExecutorHandles>,
 }
 impl EstablishExecutorHandles {
+    pub(super) fn bind_control(
+        &mut self,
+        control: super::node_execution_executors::NodeExecutionExecutorHandles,
+    ) {
+        self.ready.bind_control_capacity(control.capacity_signal());
+        self.control = Some(control);
+    }
+    pub(super) fn readers_open(&self) -> bool {
+        self.getters.accepting()
+    }
+    pub(super) fn cleanup_open(&self) -> bool {
+        self.cleanup.accepting()
+    }
     pub(super) fn belongs_to(&self, ready: &ControlRequestReady) -> bool {
         self.ready.same_owner(ready)
     }
@@ -204,6 +219,7 @@ impl EstablishExecutorHandles {
     }
     pub(crate) fn try_submit_notification(
         &self,
+        abort: bool,
         original: super::request_endpoint::RequestNotificationJob,
     ) -> Result<
         (),
@@ -214,6 +230,23 @@ impl EstablishExecutorHandles {
     > {
         if !original.belongs_to(&self.ready) {
             return Err((EstablishSubmitError::WrongOwner, original));
+        }
+        // A Root Abort must reach its suspended caller even while the
+        // ordinary cleanup pool is occupied with rich input destruction.
+        if abort {
+            use super::node_execution_host::task_io::TaskIoHostJob;
+            let Some(control) = &self.control else {
+                return Err((EstablishSubmitError::WrongOwner, original));
+            };
+            let group = HostFairnessGroup::Scope(original.queue_key().0);
+            return control
+                .try_submit_task_control(TaskIoHostJob::ReplyNotification(original), group)
+                .map_err(|(error, job)| {
+                    let TaskIoHostJob::ReplyNotification(job) = job else {
+                        unreachable!("same Abort job")
+                    };
+                    (EstablishSubmitError::Host(error), job)
+                });
         }
         self.cleanup
             .try_submit(Queued::ReplyNotification(original))
@@ -226,6 +259,7 @@ impl EstablishExecutorHandles {
     }
     pub(crate) fn try_submit_observation(
         &self,
+        abort: bool,
         original: super::request_observation::RequestObservationJob,
     ) -> Result<
         (),
@@ -236,6 +270,23 @@ impl EstablishExecutorHandles {
     > {
         if !original.belongs_to(&self.ready) {
             return Err((EstablishSubmitError::WrongOwner, original));
+        }
+        // A Root Abort must reach its suspended caller even while the
+        // ordinary cleanup pool is occupied with rich input destruction.
+        if abort {
+            use super::node_execution_host::task_io::TaskIoHostJob;
+            let Some(control) = &self.control else {
+                return Err((EstablishSubmitError::WrongOwner, original));
+            };
+            let group = HostFairnessGroup::Scope(original.queue_key().0);
+            return control
+                .try_submit_task_control(TaskIoHostJob::RequestObservation(original), group)
+                .map_err(|(error, job)| {
+                    let TaskIoHostJob::RequestObservation(job) = job else {
+                        unreachable!("same Abort job")
+                    };
+                    (EstablishSubmitError::Host(error), job)
+                });
         }
         self.cleanup
             .try_submit(Queued::RequestObservation(original))

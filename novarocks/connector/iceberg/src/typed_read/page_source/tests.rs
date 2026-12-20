@@ -1394,7 +1394,7 @@ fn the_partition_only_fast_path_never_opens_the_data_file() {
 fn the_partition_only_fast_path_may_emit_zero_column_pages() {
     let mut harness = harness(1);
     let bytes = novarocks_connector_api::connector::ConnectorIoBytes::default();
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let request = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(10),
         stop.view(),

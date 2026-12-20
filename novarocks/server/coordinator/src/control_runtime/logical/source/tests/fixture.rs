@@ -16,7 +16,10 @@
 // under the License.
 
 use super::super::*;
-use crate::control_runtime::logical::{links::LogicalAttemptLinks, test_fixtures::LogicalParts};
+use crate::control_runtime::logical::{
+    links::LogicalAttemptLinks,
+    test_fixtures::{LogicalParts, progress_deadline},
+};
 
 use crate::control_runtime::{
     actor::{CoordinatorActorKind, CoordinatorEffect},
@@ -67,7 +70,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::Notify;
 
@@ -595,7 +598,8 @@ impl Fixture {
         tokio::task::yield_now().await;
     }
     pub(super) async fn until(&mut self, predicate: impl Fn(&Self) -> bool) {
-        for _ in 0..1024 {
+        let deadline = progress_deadline();
+        while Instant::now() < deadline {
             if predicate(self) {
                 return;
             }
@@ -618,7 +622,8 @@ impl Fixture {
         label: &'static str,
         mut future: LogicalFuture<'_, T>,
     ) -> T {
-        for _ in 0..1024 {
+        let deadline = progress_deadline();
+        while Instant::now() < deadline {
             if let Poll::Ready(value) = poll(future.as_mut()) {
                 return value;
             }
@@ -678,7 +683,8 @@ impl Fixture {
                 })),
             )))
             .unwrap_or_else(|(error, _)| panic!("original AP fact fill: {error:?}"));
-        for _ in 0..1024 {
+        let deadline = progress_deadline();
+        while Instant::now() < deadline {
             self.round().await;
             if self.ap[0].retire_ready_after_exit().unwrap() {
                 return;

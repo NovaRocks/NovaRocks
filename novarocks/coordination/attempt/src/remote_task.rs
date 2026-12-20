@@ -958,16 +958,15 @@ impl RemoteTask {
             )),
             _ => {
                 let Some(outcome) = ack.worker_outcome() else {
-                    // NonWorkerRejected also covers undecodable replies. Only
-                    // a typed local refusal proves this preparation was unsent.
-                    if matches!(
-                        ack.dispatch_result(),
-                        OperationDispatchResult::NonWorkerRejected
-                            | OperationDispatchResult::ApplyReplyContractViolation
-                    ) && ack.local_workload_refusal().is_none()
-                    {
-                        self.create_remote_unknown = true;
-                    }
+                    // A permanent failure may still follow submission. Keep
+                    // both this generation's possible effects and all history.
+                    self.create_remote_unknown |= match ack.dispatch_result() {
+                        OperationDispatchResult::IngressRejected(reason) => {
+                            !reason.proves_non_admission()
+                        }
+                        OperationDispatchResult::UnclassifiedRejection => true,
+                        _ => false,
+                    };
                     if !self.create_ownership_proven {
                         if self.create_remote_unknown {
                             // Stop replay, but keep observing the original Task.
@@ -1106,10 +1105,7 @@ impl RemoteTask {
             .cancel
             .awaiting(ack.operation_id())
             .ok_or(TaskExecutionError::UnknownOperation)?;
-        if ack.dispatch_result()
-            == OperationDispatchResult::IngressRejected(
-                crate::operation::IngressRejection::WaitingCapacity,
-            )
+        if matches!(ack.dispatch_result(), OperationDispatchResult::IngressRejected(reason) if reason.is_busy())
         {
             // Keep the exact outstanding cancel while Dispatch backs off.
             return Ok(());

@@ -37,7 +37,7 @@ use crate::domain::{MAX_DOMAIN_UPDATES, MAX_OPEN_EDGES};
 
 // One NodeExecutionRef with full-width query IDs, an attempt and two process
 // UUIDs, followed by two full-width uint64 fields.
-const MAX_STATUS_SUBSCRIPTION_BYTES: usize = 128;
+pub(crate) const MAX_STATUS_SUBSCRIPTION_BYTES: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ResourcePreflightError(&'static str);

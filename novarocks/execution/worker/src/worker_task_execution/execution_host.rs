@@ -54,8 +54,7 @@ use std::sync::{Arc, Mutex, Weak};
 use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::connector::read_stack::ConnectorSession;
 use novarocks_connector_api::connector::{
-    ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding, ConnectorStopOwner,
-    ConnectorStorageResolver,
+    ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding, ConnectorStorageResolver,
 };
 use novarocks_connector_types::CatalogHandle;
 use novarocks_execution::connector::{
@@ -90,6 +89,7 @@ use novarocks_execution_types::task_execution::status::{
 };
 use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
 use novarocks_proto::connector_read as connector_dto;
+use novarocks_resource_api::stop::StopSource;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::connector_read::{
     ConnectorReadDecoder, SPLIT_QUEUE_WINDOW_BYTES, SplitAssignment,
@@ -346,7 +346,7 @@ mod split_consumption_hold;
 /// `remove_receiver`.
 struct TaskRuntime {
     attempt: SplitQueueKey,
-    stop: ConnectorStopOwner,
+    stop: StopSource,
     memory: novarocks_execution::runtime::query_memory::QueryMemoryBinding,
     deadline: Option<novarocks_execution::runtime::query_options::InstalledQueryDeadline>,
     #[cfg(test)]
@@ -639,10 +639,10 @@ fn dispose_receiver_capture(captured: Option<RpcReceiverRetirement>) {
 /// A failed preparation must wake any connector work before resources roll
 /// back; an installed task transfers stop responsibility to `remove_receiver`
 /// and the runnable's stand-down latch.
-struct PreparationStopGuard(Option<ConnectorStopOwner>);
+struct PreparationStopGuard(Option<StopSource>);
 
 impl PreparationStopGuard {
-    fn new(stop: ConnectorStopOwner) -> Self {
+    fn new(stop: StopSource) -> Self {
         Self(Some(stop))
     }
 
@@ -945,7 +945,7 @@ impl WorkerTaskExecutionHost {
         // The queue set is opened before the scans bind so a scan can start
         // and block before its first split arrives; the lease rolls it back.
         let lease = SplitQueueRegistration::held(&self.split_queues, attempt);
-        let task_stop = ConnectorStopOwner::new();
+        let task_stop = StopSource::new();
         let task_control = preparation_scope.runtime_control();
         // Worker publishes the original conclusion before notifying the
         // execution port. Wake connector calls at that cut. Receiver removal
@@ -2804,7 +2804,7 @@ struct PreparedRpcStart {
 pub struct BackendRunnableTask {
     identity: TaskIdentity,
     task_key: UniqueId,
-    stop: ConnectorStopOwner,
+    stop: StopSource,
     receiver_runtime: Option<Weak<TaskRuntime>>,
     // A real runnable owns a lifecycle reporter. The no-receiver constructor
     // is an explicit test-only physical stand-down fixture, never a Task.
@@ -2831,13 +2831,13 @@ const RUNNABLE_LOCK: &str = "backend runnable task lock";
 impl BackendRunnableTask {
     #[cfg(test)]
     fn new(identity: TaskIdentity, task_key: UniqueId) -> Self {
-        Self::new_without_receiver_with_stop(identity, task_key, ConnectorStopOwner::new())
+        Self::new_without_receiver_with_stop(identity, task_key, StopSource::new())
     }
 
     fn new_with_stop(
         identity: TaskIdentity,
         task_key: UniqueId,
-        stop: ConnectorStopOwner,
+        stop: StopSource,
         receiver_runtime: Weak<TaskRuntime>,
         status: TaskStatusReporter,
     ) -> Self {
@@ -2855,7 +2855,7 @@ impl BackendRunnableTask {
     fn new_without_receiver_with_stop(
         identity: TaskIdentity,
         task_key: UniqueId,
-        stop: ConnectorStopOwner,
+        stop: StopSource,
     ) -> Self {
         Self {
             identity,
@@ -3631,7 +3631,6 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use novarocks_cluster_types::UniqueId;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_connector_api::connector::{
         ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding, ConnectorStorageResolver,
         ResolvedVendedS3Access, StorageAccessRequest,
@@ -3676,6 +3675,7 @@ pub(crate) mod tests {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
     use novarocks_proto::{connector_read as connector_dto, novarocks as proto};
+    use novarocks_resource_api::stop::StopSource;
     use novarocks_rpc_codec::FieldPath;
     use novarocks_worker::{InboundFrameClaim, IngressRejection, TaskInboundCapabilities};
     use prost::Message;
@@ -4765,7 +4765,7 @@ pub(crate) mod tests {
         let task = Arc::new(BackendRunnableTask::new_without_receiver_with_stop(
             identity(14, 1, 9),
             UniqueId::new(81, 89),
-            ConnectorStopOwner::new(),
+            StopSource::new(),
         ));
         let unlocked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let locked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -4785,7 +4785,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_stand_down_before_the_fragment_starts_is_replayed_when_it_attaches() {
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let task = BackendRunnableTask::new_without_receiver_with_stop(
             identity(14, 1, 1),
             UniqueId::new(81, 82),
@@ -4834,7 +4834,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_stand_down_after_the_fragment_started_reaches_it_directly() {
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let task = BackendRunnableTask::new_without_receiver_with_stop(
             identity(16, 1, 1),
             UniqueId::new(101, 102),
@@ -4861,14 +4861,14 @@ pub(crate) mod tests {
 
     #[test]
     fn failed_preparation_stops_issued_connector_views() {
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let guard = PreparationStopGuard::new(stop.clone());
         let view = stop.view();
         assert!(!view.is_stopped());
         drop(guard);
         assert!(view.is_stopped());
 
-        let committed = ConnectorStopOwner::new();
+        let committed = StopSource::new();
         let mut guard = PreparationStopGuard::new(committed.clone());
         guard.transfer_to_task();
         drop(guard);
@@ -9345,7 +9345,7 @@ pub(crate) mod tests {
             PropertyProofProjectionLimits, extract_fragment_packages,
         };
         use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
-        use novarocks_plan_codec::physical_package_v2::test_support::{
+        use novarocks_plan_codec::physical_package_v2::testkit::{
             decode_limits, types_projection_limits,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;

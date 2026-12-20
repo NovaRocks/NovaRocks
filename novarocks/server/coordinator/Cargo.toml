@@ -13,6 +13,8 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-coordination-runtime.workspace = true
+parking_lot.workspace = true
 novarocks-rpc-transport.workspace = true
 novarocks-node-management.workspace = true
 tower = { workspace = true, features = ["util"] }
@@ -82,6 +84,8 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7", "serde"] }
 
 [dev-dependencies]
+novarocks-plan-codec-testkit.workspace = true
+novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 tonic = { workspace = true, features = ["transport"] }
 h2.workspace = true
 loom.workspace = true

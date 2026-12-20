@@ -838,10 +838,11 @@ mod original_admission_tests {
     use novarocks_connector_api::connector::{
         ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoProgressSource,
         ConnectorIoRequest, ConnectorIoRequestSource, ConnectorPayloadRetentionGuard,
-        ConnectorRequestContext, ConnectorStopOwner,
+        ConnectorRequestContext,
     };
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_resource_api::SharedDependency;
+    use novarocks_resource_api::stop::StopSource;
     use std::{
         future::Future,
         num::NonZeroU64,
@@ -929,7 +930,7 @@ mod original_admission_tests {
         fn context(self: &Arc<Self>) -> RequestContext {
             let original = ConnectorRequestContext::try_new(
                 std::time::Instant::now() + Duration::from_secs(10),
-                ConnectorStopOwner::new().view(),
+                StopSource::new().view(),
                 1024,
                 4096,
                 novarocks_connector_types::testkit::statement_operation_identity(),

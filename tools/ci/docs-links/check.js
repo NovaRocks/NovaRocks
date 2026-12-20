@@ -125,7 +125,7 @@ for (const [source, page] of pages) {
 }
 
 // A group of pages may link to each other but be unreachable from the handbook.
-for (const book of ['docs/zh/user-guide/', 'docs/zh/developer-guide/']) {
+for (const book of ['docs/guides/zh/user-guide/', 'docs/guides/zh/developer-guide/']) {
   const start = book + 'README.md';
   const reachable = new Set([start]);
   for (const page of reachable) {

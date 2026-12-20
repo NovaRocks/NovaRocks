@@ -159,6 +159,10 @@ primary = "sql.cast"
 [case_functions.function_translate]
 primary = "scalar-function.string"
 
+[case_functions.function_typeof_temporal]
+primary = "scalar-function"
+secondary = ["scalar-function.temporal"]
+
 [case_functions.json_path_scalar]
 primary = "json"
 

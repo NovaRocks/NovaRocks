@@ -1,0 +1,235 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 聚合函数
+
+[函数与运算符](README.md) · [签名索引](index.md#c)
+
+## 行数和非空值数
+
+```sql
+SELECT count(*), count(x) FROM (VALUES (1), (NULL)) AS t(x);
+```
+
+输入有两行。第一行的 `x` 是 1，第二行的 `x` 是 NULL。`count(*)` 数两行，`count(x)` 只数第一个值，结果为 `2, 1`。
+要按地区分别统计，在选择列表中增加地区列，并用 `GROUP BY` 按地区分组。可在[第一张表](../getting-started/first-iceberg-table.md)上尝试。
+
+## 没有可加的值
+
+```sql
+SELECT sum(x), count(x) FROM (VALUES (CAST(NULL AS integer))) AS t(x);
+```
+
+结果为 `NULL, 0`。本例只有一行，且值为 NULL。求和没有数值输入，非空值个数为零。业务明确把缺失金额记为零时，才使用 `coalesce(sum(x), 0)`。
+
+## 补零会改变平均值
+
+```sql
+SELECT count(*) AS orders, count(amount) AS known,
+       sum(amount) AS revenue, avg(amount) AS average,
+       avg(coalesce(amount, 0)) AS zero_filled
+FROM (VALUES (100), (NULL), (0)) AS sales(amount);
+```
+
+| orders | known | revenue | average | zero_filled |
+|---:|---:|---:|---:|---:|
+| 3 | 2 | 100 | 50.0 | 约 33.33 |
+
+已知金额只有 100 和 0，所以 `avg(amount)` 的分母是 2。先用 `coalesce` 把缺失金额改成零，分母变为 3。若只希望整组没有有效金额时显示零，可以在聚合后使用 `coalesce(avg(amount), 0)`，这组订单仍得到 50。
+
+## 用 FILTER 单独筛选一项统计
+
+报表要同时展示全部销售额和大额订单的销售额。把“单笔至少 250”放在聚合函数后，就能让不同指标使用不同的输入行。
+
+```sql
+WITH sales(region, amount) AS (
+    VALUES ('Asia', 100), ('Europe', 200), ('Asia', 300)
+)
+SELECT region, count(*) AS orders, sum(amount) AS revenue,
+       count_if(amount >= 250) AS large_orders,
+       sum(amount) FILTER (WHERE amount >= 250) AS large_revenue
+FROM sales
+GROUP BY region
+ORDER BY region;
+```
+
+| region | orders | revenue | large_orders | large_revenue |
+|---|---:|---:|---:|---:|
+| Asia | 2 | 400 | 1 | 300 |
+| Europe | 1 | 200 | 0 | NULL |
+
+`count_if` 只计条件为真的行。Europe 的一笔 200 仍参与 `revenue` 的计算，但没有金额送到最后一个 `sum`，所以 `large_revenue` 为 NULL。若把条件移到 [WHERE](../sql-statements/select.md#where-筛选明细having-筛选分组)，Europe 整组就会消失，Asia 的总额也会变为 300。
+
+需要保留每笔明细时，见[窗口内的条件求和](window.md#窗口内的条件求和)。
+
+## DISTINCT 按哪个值去重
+
+```sql
+SELECT count(*) AS rows_seen, count(DISTINCT id) AS orders,
+       sum(amount) AS total, sum(DISTINCT amount) AS distinct_total
+FROM (VALUES (1, 100), (2, 100), (3, 300)) AS sales(id, amount);
+```
+
+结果依次是 3、3、500 和 400。订单号有三个不同的值，金额只有 100 和 300 两个不同的值。`sum(DISTINCT amount)` 会少算第二笔 100。如果出现[连接后一笔订单对应多行](../sql-statements/join.md#为什么总额从-600-变成了-1000)，先查连接键和匹配关系。
+
+继续阅读[极值、统计和有序聚合](statistics.md)，比较按键取值、列表聚合、样本方差和近似分位数。
+
+## 分组函数逐项查阅
+
+`GROUP BY` 每个现存的组输出一行。没有 GROUP BY 时，即使没有输入也输出一行汇总。`FILTER (WHERE condition)` 只让条件为 true 的行进入对应聚合，`DISTINCT` 在该聚合里去重。`ORDER BY` 放到支持排序的聚合内部控制元素顺序，外层排序只排汇总行。下面多列结果按 SELECT 列序列出。
+
+### `count`
+
+<!-- doc:function -->
+
+`count() → bigint`、`count(T) → bigint`
+
+`count(*)` 数所有行，指定表达式后只数值非空的行。空输入为 0。`count(DISTINCT x)` 只数不同的非空值。
+
+`SELECT count(*),count(x) FROM (VALUES 1,NULL) t(x)` 得到 `[2,1]`。
+
+### `count_if`
+
+<!-- doc:function -->
+
+`count_if(boolean) → bigint`
+
+只数布尔表达式为 true 的行，false 和 NULL 都不计入。
+
+`SELECT count_if(x>1) FROM (VALUES 1,2,NULL) t(x)` 得到 `1`。
+
+### `sum`
+
+<!-- doc:function -->
+
+`sum(bigint) → bigint`、`sum(decimal(p,s)) → decimal(38,s)`、`sum(double) → double`、`sum(real) → double`
+
+累加非空数值，空输入或全部为空返回 NULL。定点输入按原小数位累加，整数总数需留意溢出。
+
+`SELECT sum(x) FILTER (WHERE x>1) FROM (VALUES 1,2,3) t(x)` 得到 `5`。
+
+### `avg`
+
+<!-- doc:function -->
+
+`avg(bigint) → double`、`avg(decimal(p,s)) → decimal(38,output_scale)`、`avg(double) → double`、`avg(real) → double`
+
+分母按非空项计。没有有效值时返回 NULL。先用零替换 NULL 会改变分母。
+
+`SELECT avg(x) FROM (VALUES 1e0,3e0,NULL) t(x)` 得到 `2`。
+
+### `min`
+
+<!-- doc:function -->
+
+`min(T) → T`、`min(T, bigint) → array(T)`
+
+单参数取最小非空值。给定正整数 n 取最小的 n 项组成升序数组，结果可能少于 n 项。
+
+`SELECT element_at(min(x,2),2) FROM (VALUES 7,2,4) t(x)` 得到 `4`。
+
+### `max`
+
+<!-- doc:function -->
+
+`max(T) → T`、`max(T, bigint) → array(T)`
+
+单参数取最大非空值。给定正整数 n 取最大的 n 项，按降序排列，重复值也占位置。
+
+`SELECT element_at(max(x,2),2) FROM (VALUES 7,2,4) t(x)` 得到 `4`。
+
+### `min_by`
+
+<!-- doc:function -->
+
+`min_by(V, K) → V`
+
+先传要带回的值，再传比较键。取最小有效键对应的值，并列时不要依赖具体胜出行。
+
+`SELECT min_by(v,k) FROM (VALUES ('a',2),('b',1)) t(v,k)` 得到 `"b"`。
+
+### `max_by`
+
+<!-- doc:function -->
+
+`max_by(V, K) → V`
+
+返回最大有效键对应的值。需要明确并列优先级时用 [稳定排序](window.md#每个地区只取一笔)。
+
+`SELECT max_by(v,k) FROM (VALUES ('a',2),('b',1)) t(v,k)` 得到 `"a"`。
+
+### `any_value`
+
+<!-- doc:function -->
+
+`any_value(T) → T`
+
+取任意非空值。只适合组内值相同或可接受任意值的场合。
+
+`SELECT any_value(x) FROM (VALUES NULL,7) t(x)` 得到 `7`。
+
+### `bool_and`
+
+<!-- doc:function -->
+
+`bool_and(boolean) → boolean`
+
+忽略空值，全部有效值为真才得到 true，没有有效值返回 NULL。
+
+`SELECT bool_and(x) FROM (VALUES true,NULL) t(x)` 得到 `true`。
+
+### `bool_or`
+
+<!-- doc:function -->
+
+`bool_or(boolean) → boolean`
+
+忽略空值，有一个真即为 true，没有有效值返回 NULL。
+
+`SELECT bool_or(x) FROM (VALUES false,NULL) t(x)` 得到 `false`。
+
+### `array_agg`
+
+<!-- doc:function -->
+
+`array_agg(T) → array(T)`
+
+按聚合内排序收集，包括空元素。全 NULL 组会形成含空项的数组，没有输入行才返回 NULL。
+
+`SELECT array_join(array_agg(x ORDER BY i),',','?') FROM (VALUES (2,7),(1,NULL)) t(i,x)` 得到 `"?,7"`。
+
+### `map_agg`
+
+<!-- doc:function -->
+
+`map_agg(K, V) → map(K,V)`
+
+第一项为键，第二项为值。传入非空唯一键，重复时先在子查询里按业务规则合并。按键核对结果。
+
+`SELECT element_at(map_agg(k,v),'a') FROM (VALUES ('a',1),('b',2)) t(k,v)` 得到 `1`。
+
+### `listagg`
+
+<!-- doc:function -->
+
+`listagg(varchar, varchar, boolean, varchar, boolean) → varchar`
+
+按 WITHIN GROUP 指定的顺序拼接非空字符串。声明的附加参数对应溢出处理、填充文字和是否带计数，SQL 使用专门语法，通常只需指定值和分隔符。
+
+`SELECT listagg(x,',') WITHIN GROUP (ORDER BY i) FROM (VALUES ('a',2),('b',1)) t(x,i)` 得到 `"b,a"`。

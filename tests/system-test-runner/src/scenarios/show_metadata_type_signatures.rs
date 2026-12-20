@@ -164,7 +164,60 @@ fn probe_show_signatures(actor: &TrinoClient) -> Result<()> {
     Ok(())
 }
 
+fn check_temporal_forms(rows: &[Value]) -> Result<()> {
+    // Trino 484 emits duplicate alias rows. NovaRocks publishes each spelling once.
+    let expected = [
+        ("current_timezone", "", "varchar"),
+        ("human_readable_seconds", "double", "varchar"),
+        ("millisecond", "interval day to second", "bigint"),
+        ("millisecond", "time(p)", "bigint"),
+        ("millisecond", "time(p) with time zone", "bigint"),
+        ("millisecond", "timestamp(p)", "bigint"),
+        ("millisecond", "timestamp(p) with time zone", "bigint"),
+        (
+            "parse_duration",
+            "varchar(x)",
+            "interval day(9) to second(6)",
+        ),
+        ("timezone", "time(p) with time zone", "varchar"),
+        ("timezone", "timestamp(p) with time zone", "varchar"),
+        ("timezone_hour", "time(p) with time zone", "bigint"),
+        ("timezone_hour", "timestamp(p) with time zone", "bigint"),
+        ("timezone_minute", "time(p) with time zone", "bigint"),
+        ("timezone_minute", "timestamp(p) with time zone", "bigint"),
+        ("to_milliseconds", "interval day(q) to second(r)", "bigint"),
+        ("year_of_week", "date", "bigint"),
+        ("year_of_week", "timestamp(p)", "bigint"),
+        ("year_of_week", "timestamp(p) with time zone", "bigint"),
+        ("yow", "date", "bigint"),
+        ("yow", "timestamp(p)", "bigint"),
+        ("yow", "timestamp(p) with time zone", "bigint"),
+    ];
+    let mut actual = Vec::new();
+    for row in rows {
+        let name = row[0].as_str().context("SHOW FUNCTIONS name")?;
+        if expected.iter().any(|(target, _, _)| *target == name) {
+            ensure!(
+                row[3] == "scalar" && row[4] == true,
+                "Unexpected temporal function metadata: {row}"
+            );
+            actual.push((
+                name,
+                row[2].as_str().context("temporal function arguments")?,
+                row[1].as_str().context("temporal function result")?,
+            ));
+        }
+    }
+    actual.sort_unstable();
+    ensure!(
+        actual == expected,
+        "Unexpected public temporal forms: {actual:?}"
+    );
+    Ok(())
+}
+
 fn check_public_forms(rows: &[Value]) -> Result<()> {
+    check_temporal_forms(rows)?;
     for (name, args, result) in [
         ("count", "", "bigint"),
         ("count", "T", "bigint"),

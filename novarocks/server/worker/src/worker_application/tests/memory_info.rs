@@ -41,6 +41,25 @@ use tonic::service::interceptor::InterceptedService;
 type Peer =
     tonic::client::Grpc<InterceptedService<tonic::transport::Channel, RpcClientAuthInterceptor>>;
 
+fn prepare_memory_worker(
+    configure: impl FnOnce(&mut WorkerServerConfig),
+) -> (WorkerApplicationHost, u16) {
+    // Keep all three ports distinct through configuration and runtime setup.
+    // The host still binds its own listeners and reports any handoff conflict.
+    let ports: [TcpListener; 3] =
+        std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
+    let [data, control, metrics] = ports
+        .each_ref()
+        .map(|listener| listener.local_addr().unwrap().port());
+    let mut config = worker_config_with_ports(data, data, control, metrics);
+    configure(&mut config);
+    let runtime = test_data_runtime();
+    drop(ports);
+    let host = WorkerApplicationHost::prepare(config, runtime, None).unwrap();
+    assert!(host.publish_ready());
+    (host, metrics)
+}
+
 async fn send<T: Message + Send + 'static>(
     peer: &mut Peer,
     method: RpcMethod,
@@ -349,14 +368,12 @@ async fn real_control_enforces_the_smaller_encoded_budget_and_returns_the_entire
         let manager = Arc::new(
             novarocks_memory::LocalMemoryManager::for_worker(6 << 30, 0, 64 << 20).unwrap(),
         );
-        let port = unused_port();
-        let mut config = worker_config(port, port);
-        config.rpc_ingress.control_response_max_bytes = local_limit;
-        config.local_memory = manager.clone();
-        config.process_memory.memory_pool = Some(manager.clone());
-        let control_port = config.control_grpc_port;
-        let host = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap();
-        assert!(host.publish_ready());
+        let (host, _) = prepare_memory_worker(|config| {
+            config.rpc_ingress.control_response_max_bytes = local_limit;
+            config.local_memory = manager.clone();
+            config.process_memory.memory_pool = Some(manager.clone());
+        });
+        let control_port = host.connectable_control_rpc_endpoint().port();
         let process = host.process_descriptor().process_id();
         let trust = test_backend_rpc_trust();
         trust
@@ -425,22 +442,20 @@ async fn real_control_enforces_the_smaller_encoded_budget_and_returns_the_entire
 )]
 async fn real_control_reads_allow_abort_receipts_and_installed_root_progress() {
     let _live_host = LIVE_HOST_TEST.lock().unwrap();
-    let port = unused_port();
-    let mut config = worker_config(port, port);
-    config.catalog_deployment = Some(super::super::BackendCatalogDeployment::Static(vec![]));
     let layout =
         novarocks_memory::protection::WorkerMemoryLayout::new(10 << 30, Some(0), Some(10 << 30))
             .unwrap();
     let manager =
         Arc::new(novarocks_memory::LocalMemoryManager::from_worker_layout(layout).unwrap());
     let pressure = crate::worker_metrics::WorkerPressureObservation::new(layout, None);
-    config.local_memory = manager.clone();
-    config.process_memory.memory_pool = Some(manager.clone());
-    config.process_memory.pressure = Some(pressure.clone());
-    let metrics_port = config.primary_http.http_port.unwrap();
-    let control_port = config.control_grpc_port;
-    let host = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap();
-    assert!(host.publish_ready());
+    let (host, metrics_port) = prepare_memory_worker(|config| {
+        config.catalog_deployment = Some(super::super::BackendCatalogDeployment::Static(vec![]));
+        config.local_memory = manager.clone();
+        config.process_memory.memory_pool = Some(manager.clone());
+        config.process_memory.pressure = Some(pressure.clone());
+    });
+    let port = host.connectable_rpc_endpoint().port();
+    let control_port = host.connectable_control_rpc_endpoint().port();
     let process = host.process_descriptor().process_id();
     let test = async {
         let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();

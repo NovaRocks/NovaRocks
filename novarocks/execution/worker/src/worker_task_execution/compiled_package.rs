@@ -33,7 +33,6 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use novarocks_connector_api::PureConnectorProgramCatalog;
-use novarocks_connector_api::connector::ConnectorStopView;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_compiler::{
     ConnectorPreparationError, FragmentCreationError, LocalCompileOptions,
@@ -48,6 +47,7 @@ use novarocks_plan_codec::physical_package_v2::{
     decode_fragment_package_with_factory_and_funding,
 };
 use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
+use novarocks_resource_api::stop::StopToken;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
 };
@@ -715,15 +715,12 @@ fn package_decode_failure(
 /// failure or control observation crosses decode, connector validation and
 /// compilation unchanged; an observation never creates a cancellation intent.
 pub(crate) struct TaskPreparationControl {
-    stop: ConnectorStopView,
+    stop: StopToken,
     original: novarocks_worker::TaskPreparationView,
 }
 
 impl TaskPreparationControl {
-    pub(crate) fn new(
-        stop: ConnectorStopView,
-        original: novarocks_worker::TaskPreparationView,
-    ) -> Self {
+    pub(crate) fn new(stop: StopToken, original: novarocks_worker::TaskPreparationView) -> Self {
         Self { stop, original }
     }
 }

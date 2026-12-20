@@ -133,20 +133,17 @@ impl StatusStream {
 /// Whether a status stream rejection is fatal to the attempt.
 ///
 /// A subscription is an observation channel: a lost stream is recovered by
-/// resubscribing from the applied revision, and only a typed rejection saying the
-/// subscription itself is illegal or unauthorized can never be repaired that
-/// way.
+/// resubscribing from the applied revision. Protocol and capacity failures
+/// terminate this generation even if the first read has not completed.
 fn subscription_rejection_is_fatal(status: &tonic::Status) -> bool {
-    matches!(
-        status.code(),
-        tonic::Code::InvalidArgument
-            | tonic::Code::DataLoss
-            | tonic::Code::Unimplemented
-            | tonic::Code::PermissionDenied
-            | tonic::Code::Unauthenticated
-            | tonic::Code::FailedPrecondition
-            | tonic::Code::NotFound
-    )
+    match status.code() {
+        tonic::Code::Unavailable
+        | tonic::Code::Cancelled
+        | tonic::Code::Unknown
+        | tonic::Code::DeadlineExceeded => false,
+        tonic::Code::Internal => !is_observed_connection_loss(status),
+        _ => true,
+    }
 }
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum CoveredEventValidationError {

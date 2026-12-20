@@ -166,3 +166,42 @@ key_count
 -- types	bigint
 key_count
 2
+
+-- query 66
+-- types	varchar	varchar	integer
+text_state	ordered_text	folded_parts
+13	bac	126
+
+-- query 67
+-- types	integer	integer	integer
+finalized	skipped	unvisited
+7	NULL	7
+
+-- query 68
+-- types	bigint	double	array(integer)
+widened	mean_value	combined
+123456789066666	10.25	[1,2,3,4,5,null,7]
+
+-- query 69
+-- types	integer	integer	array(bigint)	integer
+id	captured	nested_values	shared_capture
+0	1	[18,17]	13
+1	2	[9,8]	5
+
+-- query 70
+-- types	integer	integer
+id	guarded_seed
+1	NULL
+2	NULL
+3	3
+4	7
+
+-- query 71
+-- types	integer	integer	integer
+failed_update	failed_result	recovered
+NULL	NULL	4
+
+-- query 77
+-- types	integer	varchar	integer
+folded_column	ordered_column	same_type_captures
+126	bac	15

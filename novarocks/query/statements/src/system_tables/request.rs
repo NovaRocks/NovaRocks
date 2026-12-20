@@ -80,17 +80,17 @@ impl<'a> SystemTableRequest<'a> {
 mod tests {
     use super::*;
     use crate::system_tables::{SystemTableLookup, SystemTableRegistry};
-    use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_connector_types::{
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
+    use novarocks_resource_api::stop::StopSource;
     use novarocks_sql::system_table::{SystemTableBinding, SystemTableKeyValues};
     use std::time::{Duration, Instant};
 
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),

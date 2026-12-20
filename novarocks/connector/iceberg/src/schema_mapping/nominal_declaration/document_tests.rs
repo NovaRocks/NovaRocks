@@ -254,8 +254,9 @@ fn tiny_small_remain_top_level_and_document_limits_are_resource_errors() {
 
 #[test]
 fn planning_semantic_kind_follows_external_rename_by_source_id() {
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_types::{CatalogName, ConnectorTableColumnSemanticKind};
+    use novarocks_resource_api::stop::StopSource;
     let mut raw = serde_json::to_value(metadata()).unwrap();
     raw["schemas"][0]["fields"][0]["name"] = serde_json::json!("renamed_hll");
     raw["schemas"][0]["fields"][1]["name"] = serde_json::json!("renamed_bitmap");
@@ -268,7 +269,7 @@ fn planning_semantic_kind_follows_external_rename_by_source_id() {
     .unwrap();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
         1024 * 1024,
         4 * 1024 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),

@@ -1147,7 +1147,7 @@ fn lawful_original_checked_package_cuts_project_without_fake_topology() {
         },
     )
     .unwrap();
-    let package = crate::physical_type_v2::sender_tests::checked_writer_package(recipe);
+    let package = crate::physical_type_v2::tests::sender::checked_writer_package(recipe);
     assert!(!package.cuts().outbound.is_empty() || !package.cuts().inbound.is_empty());
     let cuts = package.cuts();
     let mut roots = Vec::new();
@@ -1434,3 +1434,5 @@ fn position_contributions_and_final_shards_roundtrip_as_distinct_cut_roles() {
     payload.contribution_group_id = vec![0; 32];
     assert!(decode(&encoded, &control, limits()).is_err());
 }
+
+mod summary_contract;

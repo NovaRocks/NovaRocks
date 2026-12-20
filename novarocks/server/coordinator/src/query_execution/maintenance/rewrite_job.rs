@@ -322,16 +322,7 @@ impl RewriteDomain {
                     .map_err(service)?,
                 None,
             );
-            let runtime = self
-                .engine
-                .kernel
-                .rewrite_runtime()
-                .map_err(service)?
-                .execution
-                .0
-                .runtime();
-            let context = crate::connector::query_connector_request_context_on_runtime(
-                runtime,
+            let context = crate::connector::query_connector_request_context(
                 self.context.deadline(),
                 cancellation,
                 self.context.identity().clone(),

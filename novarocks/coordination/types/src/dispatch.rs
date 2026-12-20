@@ -35,14 +35,29 @@ impl WorkerReceiptOutcome {
     }
 }
 
-/// A rejection before Worker admission has no Worker verdict for this send.
-/// An earlier send of the same operation may still have an unknown outcome.
-/// Its category is carried by RPC ingress metadata.
+/// Only a marked refusal proves non-admission of this generation.
+/// Unclassified capacity may come from the response path.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum IngressRejection {
     WaitingCapacity,
+    DataJobsFull,
+    HandoffBlocked,
+    RequestPreflight,
     BodyLimit,
     UnclassifiedCapacity,
+}
+
+impl IngressRejection {
+    pub const fn is_busy(self) -> bool {
+        matches!(
+            self,
+            Self::WaitingCapacity | Self::DataJobsFull | Self::HandoffBlocked
+        )
+    }
+
+    pub const fn proves_non_admission(self) -> bool {
+        !matches!(self, Self::UnclassifiedCapacity)
+    }
 }
 
 /// The results of dispatching one immutable Worker operation.
@@ -55,7 +70,10 @@ pub enum IngressRejection {
 pub enum OperationDispatchResult {
     WorkerReceipt(WorkerReceiptOutcome),
     IngressRejected(IngressRejection),
+    /// Deterministic failure before local submission.
     NonWorkerRejected,
+    /// Permanent failure without a Worker verdict or proof of non-admission.
+    UnclassifiedRejection,
     ApplyReplyContractViolation,
     TransportUnknown,
 }

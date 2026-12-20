@@ -78,7 +78,7 @@ mod tests {
         };
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             1,
             1,
             novarocks_connector_types::testkit::statement_operation_identity(),

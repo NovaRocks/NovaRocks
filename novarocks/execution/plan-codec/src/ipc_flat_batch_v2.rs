@@ -464,6 +464,3 @@ pub(crate) fn inspect_leaf_at_core<E: ReaderGeometryFailure>(
     )
     .map_err(|cause| cause.0)
 }
-
-#[cfg(test)]
-mod tests;

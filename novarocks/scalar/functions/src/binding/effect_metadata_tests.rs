@@ -165,8 +165,10 @@ fn keys() -> [SemanticParameterKey; 2] {
 fn full_factory_preserves_source_and_only_projects_four_legacy_fields() {
     let mut source = effects(FunctionKind::Scalar);
     source.argument_control = ArgumentControl::HigherOrder {
-        body_ordinal: 1,
-        body_demand: EvaluationDemand::TruthOnly,
+        layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+            1,
+            EvaluationDemand::TruthOnly,
+        ),
     };
     source.null_behavior = FunctionNullBehavior::ControlDefined;
     source.instance_state = FunctionInstanceState::ScalarInstance;
@@ -257,20 +259,28 @@ fn exact_control_variants_and_higher_order_ordinal_demand_survive_lossy_projecti
             ArgumentControl::Eager,
             ArgumentControl::TypeOnly,
             ArgumentControl::HigherOrder {
-                body_ordinal: 0,
-                body_demand: EvaluationDemand::Value,
+                layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                    0,
+                    EvaluationDemand::Value,
+                ),
             },
             ArgumentControl::HigherOrder {
-                body_ordinal: 1,
-                body_demand: EvaluationDemand::Value,
+                layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                    1,
+                    EvaluationDemand::Value,
+                ),
             },
             ArgumentControl::HigherOrder {
-                body_ordinal: 0,
-                body_demand: EvaluationDemand::TruthOnly,
+                layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                    0,
+                    EvaluationDemand::TruthOnly,
+                ),
             },
             ArgumentControl::HigherOrder {
-                body_ordinal: 1,
-                body_demand: EvaluationDemand::TruthOnly,
+                layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                    1,
+                    EvaluationDemand::TruthOnly,
+                ),
             },
         ],
         vec![

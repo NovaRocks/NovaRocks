@@ -179,13 +179,11 @@ impl InstallAttemptHost<'_> {
         let ledger = process.ledger();
         let node_execution_count = NonZeroUsize::new(prepared.node_execution_count())
             .ok_or_else(|| preparation_failure("empty original Backend roster"))?;
-        #[cfg(not(test))]
-        let resources = AttemptActorRegistration::observation_resources(node_execution_count.get())
-            .map_err(preparation_failure)?;
+        let budget = super::observations::ObservationBudget::for_limits(
+            data.transport_budget().message_limits(),
+        );
         #[cfg(test)]
-        let budget = fixture_observation_budget
-            .unwrap_or_else(super::observations::ObservationBudget::for_task_attempt);
-        #[cfg(test)]
+        let budget = fixture_observation_budget.unwrap_or(budget);
         let resources = AttemptActorRegistration::observation_resources_with_budget(
             budget,
             node_execution_count.get(),
@@ -353,10 +351,6 @@ impl InstallAttemptHost<'_> {
                 return Err(preparation_failure(error));
             }
         };
-        #[cfg(test)]
-        if fixture_observation_budget.is_some() {
-            registered.freeze_observation_budget_for_fixture(budget);
-        }
         // The remaining positions are derived from the same immutable
         // geometry and issued while the process registration gate is held.
         let executor = data.handle().clone();
@@ -391,6 +385,7 @@ impl InstallAttemptHost<'_> {
                 .bind_observation_source(
                     runtime,
                     ObservationSourceBacking {
+                        budget,
                         work: observation,
                         positions,
                     },
