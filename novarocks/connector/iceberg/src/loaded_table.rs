@@ -1408,7 +1408,9 @@ mod tests {
                             // transport failure instead of the response behavior
                             // under test.
                             let _ = stream.set_nonblocking(false);
-                            let _ = stream.set_read_timeout(Some(Duration::from_millis(20)));
+                            stream
+                                .set_read_timeout(Some(Duration::from_secs(1)))
+                                .expect("bound loopback request read");
                             let mut request = [0_u8; 1024];
                             if stream.read(&mut request).unwrap_or(0) == 0 {
                                 continue;
@@ -1705,11 +1707,10 @@ mod tests {
         assert_eq!(server.requests.load(Ordering::SeqCst), 1);
     }
 
-    #[test]
-    fn vended_refresh_deadline_covers_real_retryable_http_responses() {
+    #[tokio::test(start_paused = true)]
+    async fn vended_refresh_deadline_covers_real_retryable_http_responses() {
         let server = LoopbackHttpServer::start(LoopbackResponse::ServiceUnavailable);
         let endpoint = server.endpoint();
-        let (_owner, runtime) = catalog_runtime();
         let client = reqwest::Client::builder()
             .no_proxy()
             .build()
@@ -1722,9 +1723,25 @@ mod tests {
         )
         .expect("bounded policy");
 
-        let error = run_vended_refresh_with_policy(&runtime, policy, "test refresh", move || {
-            retryable_loopback_get(client.clone(), endpoint.clone())
+        // Keep loopback scheduling outside the virtual retry clock. Tokio
+        // suspends automatic time jumps while a blocking task drives the GET.
+        let error = super::run_vended_renewal_with_policy_async(policy, "test refresh", || {
+            let client = client.clone();
+            let endpoint = endpoint.clone();
+            async move {
+                let response = tokio::task::spawn_blocking(move || {
+                    tokio::runtime::Handle::current().block_on(client.get(endpoint).send())
+                })
+                .await
+                .expect("join loopback GET")
+                .expect("receive a real HTTP response");
+                assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+                Err::<(), _>(
+                    unavailable("loopback HTTP 503".to_owned()).with_retryable_before_progress(),
+                )
+            }
         })
+        .await
         .expect_err("retryable HTTP responses must not escape the call-local deadline");
 
         assert_eq!(error.kind(), ConnectorErrorKind::DeadlineExceeded);

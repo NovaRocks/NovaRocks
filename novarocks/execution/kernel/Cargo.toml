@@ -62,7 +62,6 @@ novarocks-value-functions.workspace = true
 novarocks-iceberg = { workspace = true, features = ["reader-test-fixture"] }
 novarocks-test-compile-to-execute.workspace = true
 novarocks-sql-testkit.workspace = true
-chrono.workspace = true
 hex.workspace = true
 serde = { workspace = true, features = ["derive"] }
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }

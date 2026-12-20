@@ -3627,7 +3627,6 @@ dependencies = [
  "arrow-data",
  "async-trait",
  "bytes",
- "chrono",
  "datasketches",
  "futures",
  "hashbrown 0.14.5",
