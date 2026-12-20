@@ -17,10 +17,9 @@
 
 //! Original bitwise wrappers and Frames under the sole shipping GLOBAL.
 //! Explicit fixture retirement does not establish production Work teardown.
-#[path = "support/shift_runtime_funding_helpers.rs"]
-mod shift_helpers;
-#[path = "support/shift_runtime_funding.rs"]
-mod shift_support;
+
+use super::shift_helpers::*;
+use super::shift_support::*;
 use arrow::{
     array::{Array, ArrayRef, Int64Array},
     buffer::Buffer,
@@ -33,8 +32,6 @@ use novarocks_functions::{ConstantPool, EvaluatedArgument, SelectedValues, Selec
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
-use shift_helpers::*;
-use shift_support::*;
 
 const BITWISE: [&str; 4] = ["bitwise_and", "bitwise_or", "bitwise_xor", "bitwise_not"];
 fn expected(name: &str) -> i64 {

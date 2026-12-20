@@ -4235,6 +4235,7 @@ dependencies = [
  "novarocks-http-security",
  "novarocks-iceberg",
  "novarocks-iceberg-functions",
+ "novarocks-local-compiler",
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-mv",
@@ -4253,7 +4254,6 @@ dependencies = [
  "novarocks-secret",
  "novarocks-sql",
  "novarocks-sql-testkit",
- "novarocks-test-compile-to-execute",
  "novarocks-trino-http",
  "novarocks-worker",
  "novarocks-worker-execution",
@@ -4377,10 +4377,12 @@ version = "0.1.0"
 dependencies = [
  "arrow",
  "novarocks-catalog-types",
+ "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-expression-types",
  "novarocks-functions",
  "novarocks-physical-plan",
+ "novarocks-scalar-types",
  "novarocks-sql",
  "novarocks-sql-parser",
 ]
