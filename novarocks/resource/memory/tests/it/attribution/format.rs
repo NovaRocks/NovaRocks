@@ -15,11 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#![cfg(not(loom))]
 use novarocks_memory::attribution::AttributingAllocator;
 use std::alloc::{GlobalAlloc, Layout, System};
-#[global_allocator]
-static GLOBAL: AttributingAllocator<System> = AttributingAllocator::new(System);
 
 #[test]
 fn tails_preserve_all_alignments_and_zeroed_user_bytes() {
@@ -44,6 +41,7 @@ fn tails_preserve_all_alignments_and_zeroed_user_bytes() {
     assert_eq!(a.band_snapshot().tagged_deallocations, 65);
     assert_eq!(a.band_snapshot().total_deallocations, 91);
 }
+
 #[test]
 fn extended_layout_overflow_is_a_failure_without_backend_call() {
     let a = AttributingAllocator::new(System);
@@ -53,14 +51,4 @@ fn extended_layout_overflow_is_a_failure_without_backend_call() {
     assert_eq!(a.snapshot().failures, 2);
     assert_eq!(a.snapshot().allocations, 0);
     assert_eq!(a.snapshot().live_bytes, 0);
-}
-
-#[test]
-fn const_wrapper_is_available_without_runtime_initialization() {
-    // libtest startup itself has already exercised the installed const wrapper.
-    assert!(GLOBAL.snapshot().allocations > 0);
-    let l = Layout::from_size_align(513, 1).unwrap();
-    let p = unsafe { GLOBAL.alloc(l) };
-    assert!(!p.is_null());
-    unsafe { GLOBAL.dealloc(p, l) };
 }

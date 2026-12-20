@@ -15,24 +15,20 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#![cfg(not(loom))]
-mod common;
+use crate::common::{manager, reference};
 use allocator_api2::alloc::{AllocError, Allocator, Global};
-use common::*;
-use novarocks_memory::attribution::{AttributingAllocator, binding, explicit::ExplicitOwner};
+use novarocks_memory::attribution::{binding, explicit::ExplicitOwner};
 use novarocks_memory::lane::{
     LaneShards, RecordRef, RecordRegion, RecordStorePin, ResponsibilityClass, global_store,
 };
 use std::{
-    alloc::{Layout, System},
+    alloc::Layout,
     ptr::NonNull,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicI64, Ordering},
     },
 };
-#[global_allocator]
-static WRAPPED: AttributingAllocator<System> = AttributingAllocator::new(System);
 
 #[test]
 fn shared_record_indexes_grow_outside_the_callers_task() {

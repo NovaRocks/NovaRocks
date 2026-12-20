@@ -19,10 +19,18 @@
     clippy::disallowed_methods,
     reason = "Integration tests own and join their threads and runtime tasks; see ADR-0218."
 )]
+#![cfg(not(loom))]
 
-#[cfg(not(loom))]
 #[test]
 fn attribution_reconcile() {
+    crate::process::run(
+        module_path!(),
+        "attribution_reconcile",
+        check_reconciliation,
+    );
+}
+
+fn check_reconciliation() {
     use novarocks_memory::attribution::{AttributingAllocator, binding};
     use novarocks_memory::lane::{RecordStorePin, ResponsibilityClass, global_store};
     use std::alloc::{GlobalAlloc, Layout, System};

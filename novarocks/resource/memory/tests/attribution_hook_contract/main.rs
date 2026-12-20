@@ -16,6 +16,12 @@
 // under the License.
 
 #![cfg(not(loom))]
+
+//! Install MetadataProbe to catch nested allocations and reallocations inside
+//! attribution hooks. The probe is armed process-wide, so this binary runs
+//! only the single test that owns the measurement window.
+
+#[path = "../common/mod.rs"]
 mod common;
 use novarocks_memory::attribution::{
     AttributingAllocator, ThreadRole, binding, explicit::ExplicitOwner, freeze_thread_roles,

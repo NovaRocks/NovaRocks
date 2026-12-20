@@ -20,7 +20,8 @@
     reason = "Integration tests own and join their threads and runtime tasks; see ADR-0218."
 )]
 #![cfg(not(loom))]
-mod common;
+
+use crate::common;
 use novarocks_memory::attribution::{
     AttributingAllocator, ThreadRole, ThreadRoleError, binding, freeze_thread_roles,
     readout::AttributionSnapshot,
@@ -69,12 +70,18 @@ fn sample() -> AttributionSnapshot {
     AttributionSnapshot::sample(global_store(), ALLOCATOR.band_snapshot())
 }
 
-// One test owns this process's registration/freeze lifecycle, avoiding a
-// process-global reset API and test-order dependence. The destructor-free,
-// const-initialized TLS cannot be made unavailable through the public API on
-// this platform; no synthetic TLS-unavailable result is claimed here.
+// Registration and freezing affect the entire process. The public API
+// cannot make the const-initialized, destructor-free TLS unavailable.
 #[test]
 fn registered_roles_route_unbound_and_shadowed_allocations_and_release_to_the_original_role() {
+    crate::process::run(
+        module_path!(),
+        "registered_roles_route_unbound_and_shadowed_allocations_and_release_to_the_original_role",
+        check_registered_roles,
+    );
+}
+
+fn check_registered_roles() {
     assert_eq!(thread_role_labels()[0], Some("unknown"));
     assert_eq!(register_thread_role(""), Err(ThreadRoleError::EmptyName));
     assert_eq!(
