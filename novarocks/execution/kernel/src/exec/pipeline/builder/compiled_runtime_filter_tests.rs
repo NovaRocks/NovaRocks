@@ -32,18 +32,15 @@ use std::time::{Duration, Instant};
 use arrow::datatypes::DataType;
 use novarocks_connector_types::ConnectorScalarValue;
 use novarocks_local_program::{
-    BindingRequirement, BindingRequirements, CompiledProgramFacts, FilterConsumerActivation,
-    FilterConsumerAtExpr, FilterLateApplyGranularity, FilterNullOrder, FilterNullSemantics,
-    FilterOrderKey, FilterProducerAtExpr, FilterProducerKind, FilterReduction, FilterSortDirection,
-    LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance, LocalProgram, LocalProgramGraph,
-    ProgramChannelLayoutRole, ProgramChannelSite, ProgramNode, ProgramNodeId, ProgramNodeKind,
-    ProgramRootRef, ProgramUnitId, StaticFilterConsumer, StaticFilterContract,
+    FilterConsumerActivation, FilterConsumerAtExpr, FilterLateApplyGranularity, FilterNullOrder,
+    FilterNullSemantics, FilterOrderKey, FilterProducerAtExpr, FilterProducerKind, FilterReduction,
+    FilterSortDirection, LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance,
+    LocalProgram, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNode, ProgramNodeId,
+    ProgramNodeKind, ProgramRootRef, StaticFilterConsumer, StaticFilterContract,
     StaticFilterProducer,
 };
 use novarocks_physical_plan::{JoinKind, JoinSide};
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
-};
+use novarocks_scalar_types::{CompilePhase, EvaluationDemand, FunctionValueType};
 
 use super::aggregate_fixture::result_sink;
 use super::family_fixture::int64_rows;
@@ -61,8 +58,6 @@ use crate::exec::pipeline::executor::{
     prepare_compiled_program_pipeline_execution_with_profiler,
 };
 use crate::exec::pipeline::operator_factory::OperatorFactory;
-use crate::exec::pipeline::schedule::observer::Observable;
-use crate::runtime::query_options::QueryOptions;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::ExecutionResult;
 use crate::runtime::task::io::{NoopTaskEventSink, TaskEvent, TaskEventSink};
@@ -72,94 +67,7 @@ use crate::runtime::task::scan::compiled_fixture::{
 use crate::runtime_filter as execution;
 use novarocks_local_program::SlotId;
 
-struct NoControl;
-impl PureCompileControl for NoControl {
-    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
-        Ok(())
-    }
-}
-
-/// Actual units and fragment facts added by one fixture author.
-#[derive(Default)]
-struct Additions {
-    root: Option<ProgramNodeId>,
-    units: Vec<Arc<novarocks_expression::CompiledExprSet>>,
-    requirements: Vec<BindingRequirement>,
-    channels: Vec<(ProgramChannelSite, FunctionValueType)>,
-    operators: Vec<LocalOperatorProvenance>,
-}
-
-/// Publish the same actual graph with real unit-table and relation facts.
-fn rebuild(
-    program: &LocalProgram,
-    nodes: Vec<ProgramNode>,
-    additions: Additions,
-) -> Result<Arc<LocalProgram>, String> {
-    let control = NoControl;
-    let graph = program.graph();
-    let mut entries = graph.requirements().entries().to_vec();
-    entries.extend(additions.requirements);
-    let mut units = program.units().to_vec();
-    units.extend(additions.units);
-    let graph = LocalProgramGraph::try_new_with_outputs(
-        nodes,
-        additions.root.unwrap_or(graph.root()),
-        &units,
-        graph.profile(),
-        BindingRequirements::try_new(entries).map_err(|error| format!("{error:?}"))?,
-        graph.sink().cloned(),
-        graph.summaries().to_vec(),
-    )
-    .map_err(|error| error.to_string())?;
-    let calls = program
-        .resolved_calls()
-        .calls()
-        .iter()
-        .map(|(site, call)| (*site, call.specialization().clone()))
-        .collect();
-    let channels = program
-        .channels()
-        .channels()
-        .iter()
-        .map(|(site, value)| (*site, value.clone()))
-        .chain(additions.channels)
-        .collect();
-    let operators = program
-        .provenance()
-        .operators()
-        .values()
-        .cloned()
-        .chain(additions.operators)
-        .collect::<Vec<_>>();
-    let allowed = operators
-        .iter()
-        .flat_map(|operator| operator.sources.iter().copied())
-        .chain(
-            graph
-                .nodes()
-                .iter()
-                .flat_map(|node| node.physical_sources().iter().copied()),
-        )
-        .collect::<BTreeSet<_>>();
-    LocalProgram::try_new(
-        graph,
-        units,
-        calls,
-        channels,
-        operators,
-        &allowed,
-        CompiledProgramFacts {
-            input_completion: novarocks_local_program::InputCompletion::MayShortCircuit,
-            writes: program.write_recipes().clone(),
-            exchange_inputs: program.exchange_inputs().clone(),
-            scan_inputs: program.scan_inputs().clone(),
-            aggregates: program.aggregates().clone(),
-        },
-        &control,
-    )
-    .map(Arc::new)
-    .map_err(|error| error.to_string())
-}
+use super::runtime_filter_fixture::*;
 
 struct AuthoredInputRoot {
     unit: Arc<novarocks_expression::CompiledExprSet>,
@@ -329,14 +237,6 @@ fn read_join_output_unit(
     }
 }
 
-fn appended_root(
-    program: &LocalProgram,
-    added: usize,
-    root: novarocks_expression_types::RootOrdinal,
-) -> ProgramRootRef {
-    ProgramRootRef::new(ProgramUnitId::new(program.units().len() + added), root)
-}
-
 fn project_root(program: &LocalProgram, node: ProgramNodeId, output: usize) -> ProgramRootRef {
     let ProgramNodeKind::Project { exprs, .. } = program.graph().nodes()[node.index()].kind()
     else {
@@ -345,58 +245,12 @@ fn project_root(program: &LocalProgram, node: ProgramNodeId, output: usize) -> P
     exprs[output]
 }
 
-fn scan_consumer_root(program: &LocalProgram, scan: ProgramNodeId) -> ProgramRootRef {
-    let ProgramNodeKind::Scan {
-        runtime_filters, ..
-    } = program.graph().nodes()[scan.index()].kind()
-    else {
-        panic!("the fixture consumer belongs to a Scan");
-    };
-    assert_eq!(runtime_filters.len(), 1);
-    runtime_filters[0].expr_id
-}
-
 fn probe_root(program: &LocalProgram, node: ProgramNodeId, key: usize) -> ProgramRootRef {
     let ProgramNodeKind::Join { condition, .. } = program.graph().nodes()[node.index()].kind()
     else {
         panic!("actual Join source")
     };
     condition.keys()[key].probe
-}
-
-/// `program`'s nodes with the node at `id` replaced by `kind`.
-fn with_kind(program: &LocalProgram, id: ProgramNodeId, kind: ProgramNodeKind) -> Vec<ProgramNode> {
-    program
-        .graph()
-        .nodes()
-        .iter()
-        .enumerate()
-        .map(|(index, node)| {
-            let kind = if index == id.index() {
-                kind.clone()
-            } else {
-                node.kind().clone()
-            };
-            ProgramNode::new_local(
-                node.local_id(),
-                node.physical_sources().to_vec(),
-                kind,
-                node.output_layout().clone(),
-            )
-        })
-        .collect()
-}
-
-fn requirement(binding_id: u32) -> BindingRequirement {
-    BindingRequirement::RuntimeFilter {
-        binding_id: i32::try_from(binding_id).unwrap(),
-    }
-}
-
-fn membership(data_type: &DataType, null_semantics: FilterNullSemantics) -> StaticFilterContract {
-    // These fixtures declare nullable scalar keys before any row is evaluated.
-    let declared = FunctionValueType::new(data_type.clone(), true);
-    StaticFilterContract::membership(&declared, null_semantics).expect("membership contract")
 }
 
 // Canonical vector for an ascending nullable INT64 key with NULLs first.
@@ -661,17 +515,6 @@ fn checked_filter_contracts_keep_complete_installed_types_and_owned_canonical_st
     }
 }
 
-fn blocking_consumer(binding_id: u32) -> StaticFilterConsumer {
-    StaticFilterConsumer::try_new(
-        binding_id,
-        binding_id,
-        FilterConsumerActivation::BlockingSnapshot,
-        membership(&DataType::Int64, FilterNullSemantics::NeverMatches),
-        FilterReduction::SetUnion,
-    )
-    .expect("blocking membership consumer")
-}
-
 fn membership_producer(
     binding_id: u32,
     null_semantics: FilterNullSemantics,
@@ -783,113 +626,6 @@ fn sorted_rows(chunks: &[Chunk]) -> Vec<(i64, i64)> {
     rows
 }
 
-/// An Int64 membership artifact accepting exactly `accepted`.
-struct Int64Membership {
-    accepted: BTreeSet<i64>,
-}
-
-impl execution::RuntimeFilterArtifactQuery for Int64Membership {
-    fn data_type(&self) -> &DataType {
-        &DataType::Int64
-    }
-
-    fn matches_null(&self) -> Result<bool, execution::RuntimeFilterArtifactQueryError> {
-        Ok(false)
-    }
-
-    fn has_non_null_matches(&self) -> Result<bool, execution::RuntimeFilterArtifactQueryError> {
-        Ok(!self.accepted.is_empty())
-    }
-
-    fn non_null_value_may_match(
-        &self,
-        value: execution::RuntimeFilterScalarRef<'_>,
-    ) -> Result<bool, execution::RuntimeFilterArtifactQueryError> {
-        match value {
-            execution::RuntimeFilterScalarRef::Int64(value) => Ok(self.accepted.contains(&value)),
-            _ => Err(execution::RuntimeFilterArtifactQueryError::ContractViolation),
-        }
-    }
-
-    fn non_null_range_may_match(
-        &self,
-        _: &ConnectorScalarValue,
-        _: &ConnectorScalarValue,
-    ) -> Result<bool, execution::RuntimeFilterArtifactQueryError> {
-        Ok(true)
-    }
-}
-
-fn accepting(binding_id: u32, values: &[i64]) -> execution::SnapshotAcquireOutcome {
-    execution::SnapshotAcquireOutcome::Published(Arc::new(execution::RuntimeFilterSnapshot::new(
-        execution::RuntimeFilterBindingId::new(binding_id),
-        execution::LogicalVersion::FIRST,
-        [0; 32],
-        Arc::new(Int64Membership {
-            accepted: values.iter().copied().collect(),
-        }),
-    )))
-}
-
-/// A blocking subscription whose outcome the test publishes, keeping what
-/// the consumer records.
-struct ControlledSubscription {
-    outcome: Mutex<Option<execution::SnapshotAcquireOutcome>>,
-    published: Arc<Observable>,
-    records: Mutex<Vec<&'static str>>,
-}
-
-impl ControlledSubscription {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            outcome: Mutex::new(None),
-            published: Arc::new(Observable::new()),
-            records: Mutex::new(Vec::new()),
-        })
-    }
-
-    fn publish(&self, outcome: execution::SnapshotAcquireOutcome) {
-        *self.outcome.lock().expect("outcome lock") = Some(outcome);
-        self.published.notify_observers();
-    }
-
-    fn records(&self) -> Vec<&'static str> {
-        self.records.lock().expect("records lock").clone()
-    }
-}
-
-impl execution::BlockingSnapshotSubscription for ControlledSubscription {
-    fn try_outcome(&self) -> Option<execution::SnapshotAcquireOutcome> {
-        self.outcome.lock().expect("outcome lock").clone()
-    }
-
-    fn outcome_observable(&self) -> Arc<Observable> {
-        Arc::clone(&self.published)
-    }
-
-    fn record_consumer_outcome(&self, outcome: &execution::SnapshotAcquireOutcome) {
-        self.records
-            .lock()
-            .expect("records lock")
-            .push(match outcome {
-                execution::SnapshotAcquireOutcome::Published(_) => "published",
-                execution::SnapshotAcquireOutcome::Unsupported(_) => "unsupported",
-                execution::SnapshotAcquireOutcome::Unavailable(_) => "unavailable",
-                execution::SnapshotAcquireOutcome::Cancelled => "cancelled",
-                execution::SnapshotAcquireOutcome::TimedOut => "timed_out",
-            });
-    }
-
-    fn snapshot(&self) -> Option<Arc<execution::RuntimeFilterSnapshot>> {
-        match &*self.outcome.lock().expect("outcome lock") {
-            Some(execution::SnapshotAcquireOutcome::Published(snapshot)) => {
-                Some(Arc::clone(snapshot))
-            }
-            _ => None,
-        }
-    }
-}
-
 /// What a producer was asked to do, in order.
 #[derive(Debug, Eq, PartialEq)]
 enum ProducerEvent {
@@ -962,32 +698,13 @@ impl execution::RuntimeFilterProducer for RecordingProducer {
     }
 }
 
-/// A Task runtime-filter session double: blocking subscriptions and
-/// recording producers by binding, and every request it was asked.
-#[derive(Default)]
-struct FakeSession {
-    subscriptions: BTreeMap<u32, Arc<ControlledSubscription>>,
-    live_subscriptions: BTreeMap<u32, Arc<ControlledLiveSubscription>>,
-    producers: BTreeMap<u32, Arc<RecordingProducer>>,
-    subscribed: Mutex<Vec<execution::RuntimeFilterConsumerContract>>,
-    opened: Mutex<Vec<execution::RuntimeFilterProducerOpenRequest>>,
-    installed_producers: BTreeMap<u32, execution::RuntimeFilterProducerContract>,
-}
-
 impl FakeSession {
     fn live(subscription: Arc<ControlledLiveSubscription>) -> Arc<Self> {
         Arc::new(Self {
-            live_subscriptions: BTreeMap::from([(7, subscription)]),
-            ..Self::default()
-        })
-    }
-
-    fn consumers(subscriptions: &[(u32, &Arc<ControlledSubscription>)]) -> Arc<Self> {
-        Arc::new(Self {
-            subscriptions: subscriptions
-                .iter()
-                .map(|(binding, subscription)| (*binding, Arc::clone(subscription)))
-                .collect(),
+            live_subscriptions: BTreeMap::from([(
+                7,
+                subscription as Arc<dyn execution::NonBlockingLiveSubscription>,
+            )]),
             ..Self::default()
         })
     }
@@ -996,97 +713,17 @@ impl FakeSession {
         Arc::new(Self {
             producers: producers
                 .iter()
-                .map(|(binding, producer)| (*binding, Arc::clone(producer)))
+                .map(|(binding, producer)| {
+                    (
+                        *binding,
+                        Arc::clone(producer) as execution::SharedRuntimeFilterProducer,
+                    )
+                })
                 .collect(),
             ..Self::default()
         })
     }
 }
-
-impl execution::RuntimeFilterSession for FakeSession {
-    fn open_producer(
-        &self,
-        request: execution::RuntimeFilterProducerOpenRequest,
-    ) -> Result<
-        execution::RuntimeFilterBindOutcome<execution::SharedRuntimeFilterProducer>,
-        execution::RuntimeFilterContractViolation,
-    > {
-        if let Some(installed) = self
-            .installed_producers
-            .get(&request.contract().binding_id().get())
-            && request.contract() != installed
-        {
-            return Err(execution::RuntimeFilterContractViolation::new(
-                execution::RuntimeFilterContractViolationKind::ContractMismatch,
-                "producer contract differs from the independently installed complete declaration",
-            ));
-        }
-        let producer = self
-            .producers
-            .get(&request.contract().binding_id().get())
-            .cloned()
-            .ok_or_else(|| {
-                execution::RuntimeFilterContractViolation::new(
-                    execution::RuntimeFilterContractViolationKind::UnauthorizedBinding,
-                    "fake session has no such producer",
-                )
-            })?;
-        self.opened.lock().expect("opened").push(request);
-        Ok(execution::RuntimeFilterBindOutcome::Bound(producer))
-    }
-
-    fn subscribe(
-        &self,
-        request: execution::RuntimeFilterSubscriptionRequest,
-    ) -> Result<
-        execution::RuntimeFilterBindOutcome<execution::RuntimeFilterSubscriptionPin>,
-        execution::RuntimeFilterContractViolation,
-    > {
-        if let Some(subscription) = self
-            .live_subscriptions
-            .get(&request.contract().binding_id().get())
-        {
-            self.subscribed
-                .lock()
-                .expect("subscribed")
-                .push(request.contract().clone());
-            return Ok(execution::RuntimeFilterBindOutcome::Bound(
-                execution::RuntimeFilterSubscriptionPin::Live(subscription.clone()),
-            ));
-        }
-        let subscription = self
-            .subscriptions
-            .get(&request.contract().binding_id().get())
-            .cloned()
-            .ok_or_else(|| {
-                execution::RuntimeFilterContractViolation::new(
-                    execution::RuntimeFilterContractViolationKind::UnauthorizedBinding,
-                    "fake session has no such subscription",
-                )
-            })?;
-        self.subscribed
-            .lock()
-            .expect("subscribed")
-            .push(request.contract().clone());
-        Ok(execution::RuntimeFilterBindOutcome::Bound(
-            execution::RuntimeFilterSubscriptionPin::Blocking(subscription),
-        ))
-    }
-
-    fn open_final_domain_completion(
-        &self,
-        _: execution::RuntimeFilterFinalDomainOpenRequest,
-    ) -> Result<
-        execution::RuntimeFilterBindOutcome<execution::SharedRuntimeFilterFinalDomainCompletion>,
-        execution::RuntimeFilterContractViolation,
-    > {
-        Err(execution::RuntimeFilterContractViolation::new(
-            execution::RuntimeFilterContractViolationKind::UnauthorizedBinding,
-            "fake session has no final-domain completion",
-        ))
-    }
-}
-
 /// Every runtime-filter row effect the fragment reported.
 #[derive(Default)]
 struct RecordingEvents {
@@ -1108,23 +745,11 @@ fn state(
     wait: Duration,
     scan_wait: Option<Duration>,
 ) -> Arc<RuntimeState> {
-    Arc::new(
-        RuntimeState::for_local_execution(
-            Some(QueryOptions {
-                runtime_filter_wait_timeout_ms: Some(i32::try_from(wait.as_millis()).unwrap()),
-                runtime_filter_scan_wait_time_ms: scan_wait
-                    .map(|wait| i64::try_from(wait.as_millis()).unwrap()),
-                ..Default::default()
-            }),
-            None,
-            None,
-            None,
-            None,
-            Some(crate::runtime::execution_runtime::test_execution_runtime()),
-        )
-        .with_runtime_filter_session(
-            session.map(|session| session as execution::RuntimeFilterSessionRef),
-        ),
+    state_with_runtime(
+        session,
+        wait,
+        scan_wait,
+        crate::runtime::execution_runtime::test_execution_runtime(),
     )
 }
 
@@ -1730,7 +1355,10 @@ fn a_compiled_hash_join_publishes_the_exact_membership_of_its_build_keys() {
         )
         .unwrap();
         let session = Arc::new(FakeSession {
-            producers: BTreeMap::from([(11, Arc::clone(&recording))]),
+            producers: BTreeMap::from([(
+                11,
+                Arc::clone(&recording) as execution::SharedRuntimeFilterProducer,
+            )]),
             installed_producers: BTreeMap::from([(11, installed)]),
             ..FakeSession::default()
         });
@@ -2446,227 +2074,6 @@ fn join_probe_owned_contract_rejects_bad_ordinal_and_unsafe_local_join_direction
     );
 }
 
-#[test]
-fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
-    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-
-    let (authored, functions) =
-        crate::exec::expr::runtime_scalar_memory_actual_sql_tests::scan_shift_source();
-    let (fragment_id, base) =
-        crate::exec::expr::runtime_scalar_memory_actual_sql_tests::scan_shift_base(
-            &authored, &functions,
-        );
-    let scan = *base.scan_inputs().keys().next().unwrap();
-    let like = project_root(&base, base.graph().root(), 0);
-    let original = base.unit(like.unit).unwrap();
-    let original_root = original.root(like.root).unwrap();
-    let original_call = &original.calls()[&original_root.use_id];
-    assert!(matches!(
-        original
-            .definitions()
-            .node(original_root.definition)
-            .unwrap()
-            .kind(),
-        novarocks_expression::StaticExprKind::BoundCall { .. }
-    ));
-    let invocation = &original.control_flow().uses()[&original_root.use_id];
-    assert_eq!(invocation.arguments.len(), 2);
-    for child in &invocation.arguments {
-        let child_source = &original.control_flow().uses()[child];
-        assert!(
-            child_source.arguments.is_empty(),
-            "this fixture requires the two original Input children"
-        );
-        assert!(matches!(
-            original
-                .definitions()
-                .node(child_source.definition)
-                .unwrap()
-                .kind(),
-            novarocks_expression::StaticExprKind::Input
-        ));
-        let input = original.input(*child).unwrap();
-        assert!(Arc::ptr_eq(
-            original.scope(input.scope).unwrap().schema(),
-            base.graph().nodes()[scan.index()].output_layout().schema()
-        ));
-    }
-    let fragment = &authored.plan().fragments()[&fragment_id];
-    let local_project = &base.graph().nodes()[base.graph().root().index()];
-    let [source] = local_project.physical_sources() else {
-        panic!("the original Project has one physical source");
-    };
-    let source_project = &fragment.nodes()[&novarocks_physical_plan::NodeId::new(source.get())];
-    let novarocks_physical_plan::NodeKind::Project { expressions } = &source_project.kind else {
-        panic!("the original Project publishes the shift");
-    };
-    let [(actual_root, _)] = expressions.as_ref() else {
-        panic!("the original Project publishes one expression");
-    };
-    let actual_root = *actual_root;
-    let retained = source_project.expressions.as_ref().unwrap();
-    let source_definition = retained.root(actual_root).unwrap().definition;
-    assert_eq!(
-        original.compiled_definition(source_definition),
-        Some(original_root.definition)
-    );
-    let source_call = retained.definition(source_definition).unwrap();
-    assert!(
-        matches!(&source_call.kind, novarocks_expression_types::ExprKind::FunctionCall { function, .. }
-        if &function.function_id == original_call.call_contract().function_id())
-    );
-    let mut work =
-        novarocks_scalar_types::CompileCheckpoints::try_new(&NoControl, CompilePhase::LowerProgram)
-            .unwrap();
-    let unit = novarocks_expression::compile_expr_set_pure(
-        retained,
-        novarocks_expression::EvaluationEnvironment {
-            constants: authored.plan().constants(),
-            parameters: authored.plan().parameters(),
-        },
-        novarocks_expression::ScopeLayouts {
-            ports: original.scopes(),
-            all_ports: original.scope(novarocks_expression_types::RootScope::AllPorts),
-        },
-        novarocks_functions::ConstantValidation::INPUT_DERIVED,
-        &functions,
-        &mut work,
-    )
-    .unwrap();
-    work.finish().unwrap();
-    let actual_call = &unit.calls()[&unit.root(actual_root).unwrap().use_id];
-    let novarocks_functions::PreparedPureKernel::Scalar(kernel) = actual_call.prepared() else {
-        panic!("actual ScalarV1 source")
-    };
-    assert!(kernel.invocation_resource_profile().is_some());
-
-    let definition = appended_root(&base, 0, actual_root);
-    let consumer = blocking_consumer(7);
-    let ProgramNodeKind::Scan {
-        source,
-        residuals,
-        limit,
-        ..
-    } = base.graph().nodes()[scan.index()].kind()
-    else {
-        panic!("actual Scan")
-    };
-    let program = rebuild(
-        &base,
-        with_kind(
-            &base,
-            scan,
-            ProgramNodeKind::Scan {
-                source: source.clone(),
-                residuals: residuals.clone(),
-                limit: *limit,
-                runtime_filters: vec![FilterConsumerAtExpr {
-                    expr_id: definition,
-                    consumer: consumer.clone(),
-                }]
-                .into(),
-            },
-        ),
-        Additions {
-            requirements: vec![requirement(consumer.binding_id())],
-            units: vec![unit],
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    for funded in [false, true] {
-        let subscription = ControlledSubscription::new();
-        subscription.publish(accepting(7, &[14]));
-        let state = state(
-            Some(FakeSession::consumers(&[(7, &subscription)])),
-            Duration::from_secs(5),
-            None,
-        );
-        let binding = crate::runtime::query_memory::test_query_memory_binding(
-            QueryExecutionId::new(QueryId::new(37, 304), AttemptId::new(1).unwrap()).unwrap(),
-            state.execution_runtime().unwrap().memory_manager().clone(),
-        );
-        let task = novarocks_execution_types::TaskIdentity::new(
-            binding.execution(),
-            novarocks_execution_types::StageId::new(1).unwrap(),
-            novarocks_execution_types::TaskId::new(1).unwrap(),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        binding
-            .validate_task_runtime(task, state.execution_runtime().unwrap())
-            .unwrap();
-        let state = state
-            .as_ref()
-            .clone()
-            .with_query_memory(funded.then_some(binding));
-        let layout = program.graph().nodes()[scan.index()].output_layout();
-        let batch = arrow::record_batch::RecordBatch::try_new(
-            layout.schema().clone(),
-            vec![
-                Arc::new(arrow::array::Int64Array::from(vec![7, 3])) as arrow::array::ArrayRef,
-                Arc::new(arrow::array::Int32Array::from(vec![1, 1])),
-            ],
-        )
-        .unwrap();
-        let chunk = Chunk::try_new_with_chunk_schema(
-            batch,
-            crate::exec::chunk::ChunkSchema::from_compiled_layout(layout).unwrap(),
-        )
-        .unwrap();
-        let op = FixtureScanOp::new(vec![chunk], true);
-        let consumers =
-            crate::exec::operators::runtime_filter::CompiledRuntimeFilterConsumers::try_new(
-                "Scan",
-                program.clone(),
-                scan,
-                vec![(
-                    scan_consumer_root(&program, scan),
-                    super::runtime_filter_consumer_contract(&consumer).unwrap(),
-                )],
-                state.error_state(),
-            )
-            .unwrap();
-        let factory = StreamScanSourceOperatorFactory::new_compiled(
-            SCAN_NODE,
-            op.clone() as Arc<dyn ScanOp>,
-            Some(Arc::new(consumers)),
-        );
-        let mut operator = factory.create(1, 0);
-        // Direct fixtures install the same creator and tracker as the real
-        // pipeline, before running the selected expression.
-        let tracker = LayoutProbe::new("runtime filter construction");
-
-        operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
-            tracker,
-            state.error_state(),
-        ));
-        let (mut host, connector) = crate::exec::pipeline::driver_step::ConnectorTurnControl::new();
-        host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
-        operator.bind_connector_turn(connector, host.observation());
-        operator.prepare().unwrap();
-        operator.bind_runtime_state(&state).unwrap();
-        let result = operator.drive_for_test(&state).map(|step| step.output);
-        let chunk = result
-            .unwrap()
-            .expect("real published membership delivers one row");
-        assert_eq!(chunk.len(), 1);
-        assert_eq!(
-            chunk.columns()[0]
-                .as_any()
-                .downcast_ref::<arrow::array::Int64Array>()
-                .unwrap()
-                .value(0),
-            7
-        );
-        assert_eq!(
-            op.claims(),
-            1,
-            "the real driver claimed its source exactly once"
-        );
-        operator.close().unwrap();
-    }
-}
-
 /// A checked component declaration over an original LocalCompiler program.
 /// This reuses this module's checked M1 rebuild author; it does not qualify a
 /// physical compiler mixed-filter route, a Worker artifact or feedback.
@@ -2850,7 +2257,10 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
         )
         .unwrap();
         let session = Arc::new(FakeSession {
-            producers: BTreeMap::from([(11, Arc::clone(&recording))]),
+            producers: BTreeMap::from([(
+                11,
+                Arc::clone(&recording) as execution::SharedRuntimeFilterProducer,
+            )]),
             installed_producers: BTreeMap::from([(11, installed)]),
             ..FakeSession::default()
         });

@@ -16,7 +16,7 @@
 // under the License.
 
 //! Actual driver scheduling over reported steps, independent of row kernels.
-use super::*;
+use crate::exec::pipeline::driver::*;
 use crate::exec::pipeline::operator::OperatorLifecycle;
 use crate::exec::pipeline::{
     input::AcceptedInput,

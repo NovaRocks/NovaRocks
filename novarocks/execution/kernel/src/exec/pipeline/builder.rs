@@ -59,6 +59,8 @@ pub(crate) use compiled::join_tests::{with_hash_probe, with_open_nested_mark_pro
 pub(crate) use compiled::observe_int64_membership_producer;
 #[cfg(test)]
 pub(crate) use compiled::ordered_scan_with_numeric_membership_fixture;
+#[cfg(novarocks_dev_controls)]
+pub use compiled::runtime_filter_fixture::run_scan_membership_for_test;
 #[cfg(test)]
 pub(crate) use compiled::{compiled_statistics_finish_fixture, compiled_statistics_writer_fixture};
 mod runtime_filter;

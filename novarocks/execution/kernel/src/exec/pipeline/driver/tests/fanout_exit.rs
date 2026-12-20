@@ -15,10 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Driver-owned Fanout exit oracles; include from driver.rs with
-//! #[path = "shape/fanout_exit_tests.rs"] mod fanout_exit_tests.
+//! Driver-owned Fanout exit and cancellation.
 //! Unknown Driver Drop assertions require real production owner custody.
-use super::{Driver, DriverState};
+use super::super::{Driver, DriverState};
 use crate::exec::pipeline::{
     driver_step::DriverStep,
     input::PreparedInput,

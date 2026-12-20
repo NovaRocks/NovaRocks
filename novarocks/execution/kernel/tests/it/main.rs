@@ -17,6 +17,7 @@
 
 mod chunk;
 mod driver_turn;
+mod exchange_payload;
 mod execution_health;
 mod root_input;
 mod termination;
