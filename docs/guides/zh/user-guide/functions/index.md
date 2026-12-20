@@ -230,6 +230,8 @@
 | [`floor`](math.md#floor) | scalar | `real` | `real` |
 | [`floor`](math.md#floor) | scalar | `smallint` | `smallint` |
 | [`floor`](math.md#floor) | scalar | `tinyint` | `tinyint` |
+| [`format_datetime`](datetime.md#format_datetime) | scalar | `timestamp(p) with time zone, varchar(x)` | `varchar` |
+| [`format_datetime`](datetime.md#format_datetime) | scalar | `timestamp(p), varchar(x)` | `varchar` |
 | [`format_number`](math.md#format_number) | scalar | `bigint` | `varchar` |
 | [`format_number`](math.md#format_number) | scalar | `double` | `varchar` |
 | [`from_base`](math.md#from_base) | scalar | `varchar(x), bigint` | `bigint` |
@@ -245,9 +247,14 @@
 | [`from_hex`](binary.md#from_hex) | scalar | `varchar(x)` | `varbinary` |
 | [`from_ieee754_32`](binary.md#from_ieee754_32) | scalar | `varbinary` | `real` |
 | [`from_ieee754_64`](binary.md#from_ieee754_64) | scalar | `varbinary` | `double` |
+| [`from_iso8601_date`](datetime.md#from_iso8601_date) | scalar | `varchar(x)` | `date` |
+| [`from_iso8601_timestamp`](datetime.md#from_iso8601_timestamp) | scalar | `varchar(x)` | `timestamp(3) with time zone` |
+| [`from_iso8601_timestamp_nanos`](datetime.md#from_iso8601_timestamp_nanos) | scalar | `varchar(x)` | `timestamp(9) with time zone` |
 | [`from_unixtime`](datetime.md#from_unixtime) | scalar | `double` | `timestamp(3) with time zone` |
 | [`from_unixtime`](datetime.md#from_unixtime) | scalar | `double, bigint, bigint` | `timestamp(3) with time zone` |
 | [`from_unixtime`](datetime.md#from_unixtime) | scalar | `double, varchar(x)` | `timestamp(3) with time zone` |
+| [`from_unixtime_nanos`](datetime.md#from_unixtime_nanos) | scalar | `bigint` | `timestamp(9) with time zone` |
+| [`from_unixtime_nanos`](datetime.md#from_unixtime_nanos) | scalar | `decimal(p,s)` | `timestamp(9) with time zone` |
 | [`from_utf8`](binary.md#from_utf8) | scalar | `varbinary` | `varchar` |
 | [`from_utf8`](binary.md#from_utf8) | scalar | `varbinary, bigint` | `varchar` |
 | [`from_utf8`](binary.md#from_utf8) | scalar | `varbinary, varchar(x)` | `varchar` |
@@ -412,6 +419,7 @@
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
 | [`parse_data_size`](scalar.md#parse_data_size) | scalar | `varchar(x)` | `decimal(38,0)` |
+| [`parse_datetime`](datetime.md#parse_datetime) | scalar | `varchar(x), varchar(y)` | `timestamp(3) with time zone` |
 | [`parse_duration`](datetime.md#parse_duration) | scalar | `varchar(x)` | `interval day(9) to second(6)` |
 | [`parse_presto_data_size`](scalar.md#parse_presto_data_size) | scalar | `varchar(x)` | `decimal(38,0)` |
 | [`percent_rank`](window.md#percent_rank) | window | — | `double` |
@@ -564,6 +572,9 @@
 | [`to_hex`](binary.md#to_hex) | scalar | `varbinary` | `varchar` |
 | [`to_ieee754_32`](binary.md#to_ieee754_32) | scalar | `real` | `varbinary` |
 | [`to_ieee754_64`](binary.md#to_ieee754_64) | scalar | `double` | `varbinary` |
+| [`to_iso8601`](datetime.md#to_iso8601) | scalar | `date` | `varchar(16)` |
+| [`to_iso8601`](datetime.md#to_iso8601) | scalar | `timestamp(p)` | `varchar(n)` |
+| [`to_iso8601`](datetime.md#to_iso8601) | scalar | `timestamp(p) with time zone` | `varchar(n)` |
 | [`to_milliseconds`](datetime.md#to_milliseconds) | scalar | `interval day(q) to second(r)` | `bigint` |
 | [`to_unixtime`](datetime.md#to_unixtime) | scalar | `timestamp(p) with time zone` | `double` |
 | [`to_utf8`](binary.md#to_utf8) | scalar | `char(x)` | `varbinary` |
