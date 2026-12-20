@@ -50,7 +50,6 @@ recursive = "=0.1.1"
 novarocks-expression-types = { path = "novarocks/scalar/expression-types", version = "0.1.0" }
 novarocks-expression = { path = "novarocks/scalar/expression", version = "0.1.0" }
 novarocks-logical-execution = { path = "novarocks/coordination/logical-execution", version = "0.1.0" }
-novarocks-test-compile-to-execute = { path = "tests/compile-to-execute", version = "0.1.0" }
 novarocks-sql-testkit = { path = "novarocks/sql/testkit", version = "0.1.0" }
 novarocks-attempt = { path = "novarocks/coordination/attempt", version = "0.1.0" }
 novarocks-control-runtime-core = { path = "novarocks/control-runtime-core", version = "0.1.0" }
