@@ -68,7 +68,6 @@ pub(crate) mod write_assignment;
 pub use resolve_from::TableNameView;
 mod scope;
 mod subquery_rewrite;
-pub(crate) use subquery_rewrite::case_for_mark_demand;
 
 pub mod iceberg_metadata;
 pub mod iceberg_ref;
@@ -3849,6 +3848,7 @@ fn contains_subquery_placeholder(expr: &TypedExpr) -> bool {
                     .any(|item| contains_subquery_placeholder(&item.expr))
         }
         ExprKind::ColumnRef { .. }
+        | ExprKind::StaticMark
         | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)

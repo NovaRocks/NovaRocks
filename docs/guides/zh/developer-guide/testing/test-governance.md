@@ -232,7 +232,7 @@ SQL 的有效条件由原生列举逐例发布。`--suite` 默认选普通成员
 
 ```bash
 tools/ci/dev-test.sh list -E 'package(novarocks-memory)'
-tools/ci/dev-test.sh test -E 'package(novarocks-memory) & test(=attribution_reconcile)'
+tools/ci/dev-test.sh test -E 'package(novarocks-memory) & test(=isolated::reconcile::attribution_reconcile)'
 tools/ci/dev-test.sh test -E 'rdeps(novarocks-test-support)' --test-threads 2
 tools/ci/dev-test.sh doc
 # Formal verification includes its existing governance gates.
@@ -269,7 +269,7 @@ IDE 默认 Cargo/libtest 单例按钮仍可局部调试，并获得库级 monito
     "label": "NovaRocks exact test",
     "type": "process",
     "command": "/absolute/path/to/NovaRocks/tools/ci/dev-test.sh",
-    "args": ["test", "-E", "package(novarocks-memory) & test(=attribution_reconcile)"],
+    "args": ["test", "-E", "package(novarocks-memory) & test(=isolated::reconcile::attribution_reconcile)"],
     "options": {"cwd": "/absolute/path/to/NovaRocks"},
     "problemMatcher": []
   }]

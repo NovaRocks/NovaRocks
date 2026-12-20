@@ -90,6 +90,29 @@ FROM (VALUES (1, 100), (2, 100), (3, 300)) AS sales(id, amount);
 
 继续阅读[极值、统计和有序聚合](statistics.md)，比较按键取值、列表聚合、样本方差和近似分位数。
 
+## 为什么同一张报表差一分钱
+
+每笔 1.005，各按两位入账就是 1.01，两笔合计 2.02。先按原值相加为 2.010，再按两位结算得到 2.01。先确定业务按笔还是按总额结算，再写 SQL。
+
+```sql
+WITH raw(g,s) AS (VALUES ('A','1.005'),('A','1.005'),('A','bad'),('A','1000'),('A',NULL),('B',NULL)),
+x AS (SELECT g,s,try_cast(s AS DECIMAL(6,3)) a FROM raw)
+SELECT g,count(*),count(s),count(a),count_if(s IS NOT NULL AND a IS NULL),
+       sum(round(a,2)),round(sum(a),2),avg(a),avg(coalesce(a,DECIMAL '0.000'))
+FROM x GROUP BY g ORDER BY g;
+WITH x(a) AS (VALUES (DECIMAL '1.005'),(DECIMAL '1.005'))
+SELECT sum(round(a,2)), round(sum(a),2), typeof(sum(round(a,2))),typeof(round(sum(a),2)) FROM x;
+```
+
+| 组 | 输入行 | 有文本 | 有效金额 | 非空但转换失败 | 逐笔舍入后求和 | 求和后舍入 | 只算有效行的均值 | 全部补零的均值 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 5 | 4 | 2 | 2 | 2.020 | 2.010 | 1.005 | 0.402 |
+| B | 1 | 0 | 0 | 0 | NULL | NULL | NULL | 0 |
+
+A 的 bad 和 1000 分别是非法文本和精度越界。再加一条原始 NULL，均值分母从 2 改成 5 才会得到 0.402。先核对 `count(*) = count(a) + 转换失败数 + 原文为空数`。保留异常原文，由业务决定是否补零。B 未收到任何金额，显示 0 会改变含义。
+
+第二句只取两笔精确金额，两个和都是 decimal(38,3)，舍入改变数值，结果列仍保留三位。确定要按两位输出时再显式转到足够宽的 DECIMAL(p,2)，另查整数部分是否越界。对照[运算类型](../sql-language/operators.md#金额在哪一步丢了精度)。
+
 ## 分组函数逐项查阅
 
 `GROUP BY` 每个现存的组输出一行。没有 GROUP BY 时，即使没有输入也输出一行汇总。`FILTER (WHERE condition)` 只让条件为 true 的行进入对应聚合，`DISTINCT` 在该聚合里去重。`ORDER BY` 放到支持排序的聚合内部控制元素顺序，外层排序只排汇总行。下面多列结果按 SELECT 列序列出。
@@ -233,3 +256,5 @@ FROM (VALUES (1, 100), (2, 100), (3, 300)) AS sales(id, amount);
 按 WITHIN GROUP 指定的顺序拼接非空字符串。声明的附加参数对应溢出处理、填充文字和是否带计数，SQL 使用专门语法，通常只需指定值和分隔符。
 
 `SELECT listagg(x,',') WITHIN GROUP (ORDER BY i) FROM (VALUES ('a',2),('b',1)) t(x,i)` 得到 `"b,a"`。
+
+比较[日汇总与窗口排名](window-frame.md#同一天的订单为何累计值相同)，检查 FILTER 与 WHERE 改变了哪些行。

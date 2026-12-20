@@ -648,8 +648,8 @@ fn scalar_requests_legacy_effect_fields_do_not_author_effects_and_real_owner_rej
 }
 
 #[test]
-fn scalar_requests_reject_wrong_kind_shape_missing_argument_and_excess_before_expansion() {
-    let catalog = test_metadata![Text].clone();
+fn scalar_requests_reject_wrong_kind_shape_and_missing_arguments() {
+    let catalog = test_metadata![Text, Value].clone();
     let text = ty(DataType::Utf8, true);
     let expressions = vec![value(0, text.clone())];
     let ordinary = SourceDefinition {
@@ -710,19 +710,16 @@ fn scalar_requests_reject_wrong_kind_shape_missing_argument_and_excess_before_ex
         matches!(invoke(&missing_fixture,&ConstantPools::empty(),&Control::default()),
         Err(PhysicalScalarRequestError::MissingArgument(id)) if id==ExprId::new(u32::MAX))
     );
-    let mut oversized = call(binding(&catalog, "lower", std::slice::from_ref(&text)), &[]);
-    let ExprKind::FunctionCall { args, .. } = &mut oversized.kind else {
-        unreachable!()
-    };
-    *args = vec![ExprId::new(u32::MAX); MAX_CALL_EFFECT_ARGUMENTS + 1].into_boxed_slice();
-    let control = Control::default();
-    let oversized_fixture = RequestFixture::new(&expressions, oversized.clone());
-    assert!(matches!(
-        invoke(&oversized_fixture, &ConstantPools::empty(), &control),
-        Err(PhysicalScalarRequestError::TooManyArguments)
-    ));
-    assert_eq!(control.trace(), vec![(PHASE, 0), (PHASE, 1)]);
-    for source in [&ordinary, &non_scalar, &mismatch, &missing, &oversized] {
+    let wide = call(
+        binding(&catalog, "coalesce", &vec![text; 4097]),
+        &vec![u32::MAX; 4097],
+    );
+    let fixture = RequestFixture::new(&expressions, wide.clone());
+    assert!(
+        matches!(invoke(&fixture, &ConstantPools::empty(), &Control::default()),
+        Err(PhysicalScalarRequestError::MissingArgument(id)) if id == ExprId::new(u32::MAX))
+    );
+    for source in [&ordinary, &non_scalar, &mismatch, &missing, &wide] {
         let fixture = RequestFixture::new(&expressions, source.clone());
         prefixes(&fixture, &ConstantPools::empty(), false, false);
     }
@@ -933,14 +930,13 @@ fn scalar_requests_every_small_source_and_installed_owner_callback_preserves_ori
 }
 
 #[test]
-fn scalar_requests_wide_actual_values_and_exact_4096_boundary_preserve_count_and_source_order() {
+fn scalar_requests_wide_actual_values_preserve_count_and_source_order() {
     let catalog = test_metadata![Value].clone();
-    let text = ty(DataType::Utf8View, true);
-    let nodes: Vec<_> = (0..320)
+    let nodes: Vec<_> = (0..4097)
         .map(|id| value(id, ty(DataType::Utf8View, id % 2 == 0)))
         .collect();
     let expressions = nodes;
-    let ids: Vec<u32> = (0..320).rev().collect();
+    let ids: Vec<u32> = (0..4097).rev().collect();
     let types: Vec<_> = ids
         .iter()
         .map(|id| expressions[*id as usize].ty.clone())
@@ -949,8 +945,8 @@ fn scalar_requests_wide_actual_values_and_exact_4096_boundary_preserve_count_and
     let pools = ConstantPools::empty();
     let fixture = RequestFixture::new(&expressions, source.clone());
     let authored = invoke(&fixture, &pools, &Control::default()).unwrap();
-    assert_eq!(authored.request().arguments.len(), 320);
-    assert_eq!(authored.selected.argument_types.len(), 320);
+    assert_eq!(authored.request().arguments.len(), 4097);
+    assert_eq!(authored.selected.argument_types.len(), 4097);
     for (argument, id) in authored.request().arguments.iter().zip(&ids) {
         let FunctionArgument::Value {
             value_type,
@@ -974,21 +970,6 @@ fn scalar_requests_wide_actual_values_and_exact_4096_boundary_preserve_count_and
     // Each actual Value leaf flushes. These sampled callbacks do not presume a
     // 256-unit callback; the lambda test isolates that real owned loop.
     prefixes(&fixture, &pools, true, true);
-    assert_eq!(MAX_CALL_EFFECT_ARGUMENTS, 4096);
-    let mut boundary = source;
-    let ExprKind::FunctionCall { function, args } = &mut boundary.kind else {
-        unreachable!()
-    };
-    function.argument_types = novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
-        vec![FunctionArgumentType::Value(text); 4096].into_boxed_slice(),
-    );
-    *args = vec![ExprId::new(319); 4096].into_boxed_slice();
-    let boundary_fixture = RequestFixture::new(&expressions, boundary);
-    let authored = invoke(&boundary_fixture, &pools, &Control::default()).unwrap();
-    assert_eq!(authored.request().logical_argument_count, 4096);
-    assert_eq!(authored.request().arguments.len(), 4096);
-    // The boundary test is the static adapter's exact limit, not full owner
-    // specialization of a fabricated 4096-channel selected signature.
 }
 
 mod journal;

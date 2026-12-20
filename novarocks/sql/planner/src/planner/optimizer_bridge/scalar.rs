@@ -889,6 +889,7 @@ pub(crate) fn intern_typed(
             initializer: intern_typed(arena, initializer, control)?,
             body: intern_typed(arena, body, control)?,
         },
+        ExprKind::StaticMark => ScalarNode::StaticMark,
         ExprKind::LocalValue(binding) => ScalarNode::LocalValue(*binding),
         ExprKind::LambdaParamRef { name, slot_id } => ScalarNode::LambdaParamRef {
             name: name.clone(),
@@ -1064,6 +1065,7 @@ pub(crate) fn materialize(arena: &ScalarArena, id: ScalarId) -> TypedExpr {
             initializer: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *initializer)),
             body: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *body)),
         },
+        ScalarNode::StaticMark => ExprKind::StaticMark,
         ScalarNode::LocalValue(binding) => ExprKind::LocalValue(*binding),
         ScalarNode::LambdaParamRef { name, slot_id } => ExprKind::LambdaParamRef {
             name: name.clone(),

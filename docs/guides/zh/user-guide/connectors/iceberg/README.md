@@ -27,6 +27,8 @@ under the License.
 
 想实际操作一次，可用[三笔交易](changes.md)验证分支内试写、主分支合并和按标签回查。已有表需要排查慢查询时，先核实[分区规则](partitioning.md)和[文件清单](metadata-tables.md)。
 
+[按名称查普通表属性](table-property-index.md) · [用 20,000 行对照目标文件和行组](table-properties.md#逐步验证)
+
 ## 选择表版本
 
 下表针对普通 Parquet 数据和可写的 REST Catalog。表已有特殊列、分区或删除文件时，继续检查对应专题。用 `SHOW CREATE TABLE` 查看表定义，建表时可用 `WITH (format_version = 3)` 明确指定。
@@ -38,7 +40,7 @@ under the License.
 | 删除 | 仅适用的元数据删除 | 可写位置删除 | 可写删除向量 | 主分支上能证明整文件匹配时可移除文件引用。V1 不支持需要逐行删除的条件。 |
 | 更新、合并 | 不支持 | 不支持 | 有条件 | 使用合并读取（MOR）。[UPDATE 和 MERGE](dml.md) 需要可写的目标类型，关联更新用 MERGE。 |
 | 读取已有快照 | 按已有快照 | 按已有快照 | 按已有快照 | [时间旅行](time-travel.md)使用真实快照 ID 或引用名，保留期会影响可读性。 |
-| 指定分支写入 | 不支持 | 不支持 | 有条件 | 先[创建分支](branches-and-tags.md)，写目标用 `t @dev`。标签不可写。 |
+| 指定分支写入 | 不支持 | 不支持 | 有条件 | 先[创建分支](branches-and-tags.md)，在 `"t$refs"` 确认 dev 类型为 BRANCH 再写 `t @dev`。遇到 TAG 就停下，[误写可能移动标签](branches-and-tags.md#标签可能被误写)。 |
 | 列默认值、行血缘 | 不支持 | 不支持 | 有条件 | [字面量默认值](default-values.md)与[行血缘](row-lineage.md)分别影响读旧文件和追踪更新。 |
 | 提升格式版本 | 不支持 | 不支持 | — | 不允许直接改元数据字段来[升级版本](format-versions.md)。 |
 

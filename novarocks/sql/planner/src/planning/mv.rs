@@ -6447,7 +6447,7 @@ fn validate_non_contract_aggregate_projection_expr(expr: &TypedExpr) -> Result<(
             "Iceberg IMV refresh contract does not support subquery expressions in aggregate projections"
                 .to_string(),
         ),
-        ExprKind::LocalValue(_) | ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
+        ExprKind::StaticMark | ExprKind::LocalValue(_) | ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
             Ok(())
         }
     }
@@ -6574,7 +6574,7 @@ fn validate_projection_filter_expr(expr: &TypedExpr) -> Result<(), String> {
             }
             Ok(())
         }
-        ExprKind::LocalValue(_) | ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
+        ExprKind::StaticMark | ExprKind::LocalValue(_) | ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
             Ok(())
         }
     }

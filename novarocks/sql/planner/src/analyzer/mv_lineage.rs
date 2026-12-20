@@ -567,6 +567,7 @@ fn typed_expr_children(expr: &TypedExpr) -> Vec<&TypedExpr> {
             out
         }
         ExprKind::ColumnRef { .. }
+        | ExprKind::StaticMark
         | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)

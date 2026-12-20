@@ -333,6 +333,93 @@ impl MappedValues {
         self.rows[ordinal]
     }
 
+    /// A COALESCE result only needs the addressed sources. In particular,
+    /// an IF can carry its condition column in the source table as well.
+    pub(super) fn select_hits(
+        &self,
+        hits: &[usize],
+        work: &mut Work<'_, '_, impl Sized>,
+    ) -> Result<Self, KernelFailure> {
+        let _scratch = reserve(
+            self.allocator(),
+            bytes::<Option<usize>>(self.sources.len())?,
+        )?;
+        let mut remap = buffer(self.sources.len())?;
+        for _ in &self.sources {
+            remap.push(None);
+            work.step()?;
+        }
+        let mut result = Self::new(
+            &self.ty,
+            self.sources.len().min(hits.len()),
+            hits.len(),
+            self.allocator(),
+        )?;
+        let mut slots = 0usize;
+        for &local in hits {
+            let (source, row) = self
+                .address(local)
+                .ok_or_else(|| internal("COALESCE hit has no mapped address"))?;
+            let slot = match remap[source] {
+                Some(slot) => slot,
+                None => {
+                    let array = &self.sources[source];
+                    slots = slots.saturating_add(array.len());
+                    let slot = result.push_source(Arc::clone(array))?;
+                    remap[source] = Some(slot);
+                    slot
+                }
+            };
+            result.push(Some((slot, row)))?;
+            work.step()?;
+        }
+        // A mapped IF arm can itself be a private scalar result. Compact
+        // oversized backing by the selected addresses, even if the same
+        // array occurs in several slots. Arc counts cannot identify owners.
+        // A collection capture can contain many elements per row. Keep the
+        // addressed backing shared across lambda invocations instead of
+        // copying the entire collection for each element.
+        if !self.ty.is_nested() && slots > hits.len() {
+            let compact = if let [only] = result.sources.as_slice() {
+                let rows = result
+                    .rows
+                    .iter()
+                    .map(|row| row.expect("hit has an address").1);
+                select_hits(only, rows, self.allocator(), work)?
+            } else {
+                use novarocks_functions::control_values::{
+                    AssemblyFailure, AssemblyPlan, assemble_values,
+                };
+                let _sources = reserve(
+                    self.allocator(),
+                    bytes::<Option<&ArrayRef>>(result.sources.len())?,
+                )?;
+                let mut sources = buffer(result.sources.len())?;
+                for source in &result.sources {
+                    sources.push(Some(source));
+                    work.step()?;
+                }
+                work.flush()?;
+                assemble_values(
+                    AssemblyPlan::Indexed {
+                        result_type: &self.ty,
+                        sources: &sources,
+                        choices: &result.rows,
+                    },
+                    work.control,
+                )
+                .map_err(AssemblyFailure::into_kernel)?
+            };
+            result.sources.clear();
+            result.push_source(compact)?;
+            for (row, address) in result.rows.iter_mut().enumerate() {
+                *address = Some((0, row));
+                work.step()?;
+            }
+        }
+        Ok(result)
+    }
+
     /// Compact a proven ordered subset of successful rows without copying
     /// the value sources or allocating a second mapping.
     pub(super) fn retain_successful_positions(
@@ -620,11 +707,61 @@ pub(super) fn slice_rows(
     }
 }
 
+pub(super) fn select_hits(
+    array: &ArrayRef,
+    hits: impl ExactSizeIterator<Item = usize>,
+    allocator: Option<&Arc<dyn AggregateStateAllocator>>,
+    work: &mut Work<'_, '_, impl Sized>,
+) -> Result<ArrayRef, KernelFailure> {
+    // Hosted flat take can relinquish the input immediately. For other
+    // carriers use the same checked interleave as final guarded assembly.
+    if allocator.is_some()
+        && !matches!(
+            array.data_type(),
+            DataType::Boolean
+                | DataType::Int32
+                | DataType::Int64
+                | DataType::Float64
+                | DataType::Utf8
+                | DataType::Timestamp(_, _)
+        )
+    {
+        use novarocks_functions::control_values::{AssemblyFailure, AssemblyPlan, assemble_values};
+        let _scratch = reserve(allocator, bytes::<Option<(usize, usize)>>(hits.len())?)?;
+        let mut choices = buffer(hits.len())?;
+        for row in hits {
+            choices.push(Some((0, row)));
+            work.step()?;
+        }
+        work.flush()?;
+        return assemble_values(
+            AssemblyPlan::Indexed {
+                result_type: array.data_type(),
+                sources: &[Some(array)],
+                choices: &choices,
+            },
+            work.control,
+        )
+        .map_err(AssemblyFailure::into_kernel);
+    }
+    take_rows_with(array, hits.map(Some), allocator, work, true)
+}
+
 pub(super) fn take_rows(
     array: &ArrayRef,
     rows: impl ExactSizeIterator<Item = Option<usize>>,
     allocator: Option<&Arc<dyn AggregateStateAllocator>>,
     work: &mut Work<'_, '_, impl Sized>,
+) -> Result<ArrayRef, KernelFailure> {
+    take_rows_with(array, rows, allocator, work, false)
+}
+
+fn take_rows_with(
+    array: &ArrayRef,
+    rows: impl ExactSizeIterator<Item = Option<usize>>,
+    allocator: Option<&Arc<dyn AggregateStateAllocator>>,
+    work: &mut Work<'_, '_, impl Sized>,
+    independent_flat: bool,
 ) -> Result<ArrayRef, KernelFailure> {
     let len = rows.len();
     let projection_charge = reserve(allocator, bytes::<Option<u64>>(len)?)?;
@@ -700,7 +837,12 @@ pub(super) fn take_rows(
         ScalarBuffer::from(values),
         nulls,
     )));
-    let copied = take_copy_in(
+    let copy = if independent_flat {
+        novarocks_functions::selected_copy::take_flat_owned_copy_in
+    } else {
+        take_copy_in
+    };
+    let copied = copy(
         Arc::clone(array),
         indices,
         index_charge,

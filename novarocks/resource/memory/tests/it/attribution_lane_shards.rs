@@ -45,6 +45,14 @@ impl Drop for Block {
 }
 #[test]
 fn thread_shards_are_stable_distinct_members_and_stop_as_one_group() {
+    crate::process::run(
+        module_path!(),
+        "thread_shards_are_stable_distinct_members_and_stop_as_one_group",
+        check_lane_shards,
+    );
+}
+
+fn check_lane_shards() {
     let manager = manager();
     let before = manager.observation_metadata_bytes();
     let owner = manager.create_service_observation();

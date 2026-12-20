@@ -442,3 +442,35 @@ fn table_journal_every_actual_small_callback_preserves_three_original_control_ca
         true,
     );
 }
+
+#[test]
+fn table_journal_preserves_the_last_input_and_relation_field() {
+    let mut args = vec![original_list_value(1); 4096];
+    args.push(original_list_value(2));
+    // Binding is independent of the plan-wide annotation budget. UNNEST
+    // generates a separate output annotation for each argument.
+    let (_, binding) = table_fixture(args, false);
+    let FunctionResultType::Relation(fields) = &binding.selected.result_type else {
+        panic!("relation")
+    };
+    assert_eq!(binding.selected.argument_types.len(), 4097);
+    assert_eq!(fields.len(), 4097);
+    assert_eq!(fields[4096].data_type(), &arrow::datatypes::DataType::Int64);
+
+    let mut inputs = vec![original_list_value(1); 4092];
+    inputs.push(original_list_value(2));
+    let (source, _) = table_fixture(inputs, false);
+    let owner = finish(&source);
+    let (fragment, node) = table_source(&owner);
+    let request = run(&owner, fragment, node, &Control::default()).unwrap();
+    let FunctionResultType::Relation(fields) = &request.selected().result_type else {
+        panic!("relation")
+    };
+    assert_eq!(fields.len(), 4093);
+    assert_eq!(
+        fields.last().unwrap().data_type(),
+        &arrow::datatypes::DataType::Int64
+    );
+    assert_eq!(request.request().arguments.len(), 4093);
+    assert_eq!(constant(&request.request().arguments[4092]).ordinal(), 2);
+}

@@ -12307,6 +12307,7 @@ fn expression_is_replica_deterministic(expression: &TypedExpr) -> bool {
         ExprKind::ColumnRef { .. }
         | ExprKind::Literal(_)
         | ExprKind::Constant(_)
+        | ExprKind::StaticMark
         | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. } => true,
         ExprKind::BooleanConnective { left, right, .. }
@@ -13212,6 +13213,7 @@ fn expression_kind_name(kind: &ExprKind) -> &'static str {
     match kind {
         ExprKind::ColumnRef { .. } => "ColumnRef",
         ExprKind::Let { .. } => "Let",
+        ExprKind::StaticMark => "StaticMark",
         ExprKind::LocalValue(_) => "LocalValue",
         ExprKind::LambdaParamRef { .. } => "LambdaParamRef",
         ExprKind::Literal(_) | ExprKind::Constant(_) => "Literal",

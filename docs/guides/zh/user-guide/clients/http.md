@@ -91,7 +91,7 @@ execute("SELECT sleep(3)", cancel=True)
 | 预编译 | 保存 `X-Trino-Added-Prepare`，按 `X-Trino-Deallocated-Prepare` 删除，后续提交用 `X-Trino-Prepared-Statement` 传回。需要管理多条语句或编码复杂值时优先使用 [CLI 或 JDBC](README.md) |
 | 写入结果 | 逐页检查 `updateType` 和 `updateCount`。没有计数时保留缺失状态。收到行数后继续获取终页和统计 |
 
-示例只演示结果循环。不要把查询文本、带签名的续页 URL 或认证头原样放进公开日志。GET 遇到瞬时断流时，可在原查询有效期内重试同一页，避免将重放数据再计一次。不要用重新 POST 写入语句的方式补取结果。若写入已经发出而终态丢失，先按[提交状态](../connectors/iceberg/lake-publication.md)核对。
+示例只演示结果循环。不要把查询文本、带签名的续页 URL 或认证头原样放进公开日志。GET 遇到瞬时断流时，可在原查询有效期内重试同一页，避免将重放数据再计一次。不要用重新 POST 写入语句的方式补取结果。若写入已经发出而终态丢失，先按[提交状态](../connectors/iceberg/lake-publication.md#不确定提交)核对。
 
 ## 选择命令行还是应用连接
 

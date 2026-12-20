@@ -847,6 +847,7 @@ fn expression(
             out.write_str(" END")
         }
         ExprKind::Nested(inner) => expression(out, inner, next, diagnostic),
+        ExprKind::StaticMark => write!(out, "<static mark>"),
         ExprKind::SubqueryPlaceholder { id, .. } => write!(out, "<subquery_{id}>"),
     }
 }

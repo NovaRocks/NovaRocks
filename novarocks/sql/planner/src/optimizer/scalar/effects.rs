@@ -91,6 +91,7 @@ impl ScalarArena {
         let Some(environment) = &self.effect_environment else {
             return Ok(match node {
                 ScalarNode::ColumnRef(_)
+                | ScalarNode::StaticMark
                 | ScalarNode::LocalValue(_)
                 | ScalarNode::LambdaParamRef { .. }
                 | ScalarNode::Literal(_)
@@ -136,6 +137,7 @@ fn definition_effects(
         .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     let effects = match node {
         ScalarNode::ColumnRef(_)
+        | ScalarNode::StaticMark
         | ScalarNode::LocalValue(_)
         | ScalarNode::LambdaParamRef { .. }
         | ScalarNode::Literal(_)

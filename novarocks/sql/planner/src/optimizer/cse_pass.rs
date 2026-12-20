@@ -182,6 +182,7 @@ fn child_ids(scalars: &ScalarArena, id: ScalarId) -> Vec<ScalarId> {
         ScalarNode::ColumnRef(_)
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_)
+        | ScalarNode::StaticMark
         | ScalarNode::LocalValue(_)
         | ScalarNode::LambdaParamRef { .. }
         | ScalarNode::WindowCall { .. }
@@ -206,6 +207,7 @@ fn eligible(scalars: &ScalarArena, id: ScalarId) -> bool {
         | ScalarNode::ColumnRef(_)
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_)
+        | ScalarNode::StaticMark
         | ScalarNode::LocalValue(_)
         | ScalarNode::LambdaParamRef { .. }
         | ScalarNode::WindowCall { .. }
@@ -376,6 +378,7 @@ fn collect_column_refs_inner(
         ScalarNode::Literal(_)
         | ScalarNode::Constant(_)
         | ScalarNode::LambdaParamRef { .. }
+        | ScalarNode::StaticMark
         | ScalarNode::LocalValue(_) => {}
     }
 }
@@ -472,6 +475,7 @@ impl Substitution<'_> {
             | ScalarNode::ColumnRef(_)
             | ScalarNode::Literal(_)
             | ScalarNode::Constant(_)
+            | ScalarNode::StaticMark
             | ScalarNode::LocalValue(_)
             | ScalarNode::LambdaParamRef { .. }
             | ScalarNode::AggregateCall { .. }

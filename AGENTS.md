@@ -1168,7 +1168,7 @@ the guide supplies NovaRocks locations and operational responsibilities.
 日常构建使用唯一 `dev` 配置和当前 worktree 的 `target/`。规范检查点先执行
 `tools/ci/dev-test.sh prepare logs/<attempt>/artifacts.json`，同次准备 workspace tests 和真实 bins；
 常规 Rust 由 nextest 逐测试进程执行；定向选择用
-`tools/ci/dev-test.sh test -E 'package(novarocks-memory) & test(=attribution_reconcile)'`，
+`tools/ci/dev-test.sh test -E 'package(novarocks-memory) & test(=isolated::reconcile::attribution_reconcile)'`，
 原生列举用 `tools/ci/dev-test.sh list -E 'package(novarocks-memory)'`。
 开发阶段用 `tools/ci/dev-verify.sh plan|run|resume|compose` 执行 Workspace 影响选择和 SQL/System 声明验证。
 直接运行 nextest 时使用原生 filter，doctest 单独 `tools/ci/dev-test.sh doc`。

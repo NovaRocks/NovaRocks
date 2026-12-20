@@ -191,6 +191,7 @@ fn canonical_expr_key(arena: &ScalarArena, expr: ScalarId) -> String {
             canonical_expr_key(arena, *initializer),
             canonical_expr_key(arena, *body),
         ),
+        ScalarNode::StaticMark => "StaticMark".into(),
         ScalarNode::LocalValue(binding) => format!("LocalValue({})", binding.0),
         ScalarNode::Nested(inner) => canonical_expr_key(arena, *inner),
         ScalarNode::BooleanConnective {

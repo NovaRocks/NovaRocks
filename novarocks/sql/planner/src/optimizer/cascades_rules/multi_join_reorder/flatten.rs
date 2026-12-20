@@ -276,7 +276,8 @@ fn collect_scalar_column_ids(arena: &ScalarArena, expr: ScalarId, out: &mut Hash
                 out.insert(*id);
             }
         }
-        ScalarNode::LocalValue(_)
+        ScalarNode::StaticMark
+        | ScalarNode::LocalValue(_)
         | ScalarNode::LambdaParamRef { .. }
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_) => {}

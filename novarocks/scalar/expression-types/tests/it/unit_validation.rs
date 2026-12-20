@@ -88,6 +88,63 @@ fn same_definition_cannot_hide_a_second_narrower_root_scope() {
 }
 
 #[test]
+fn shared_children_keep_every_occurrence_and_respect_each_root_scope() {
+    let build = |scope| {
+        let mut builder = BoundExprSetBuilder::new(limits());
+        let ports = [5, 7].map(|id| ExprPort {
+            values: Box::new([(ValueId::new(id), boolean(true))]),
+        });
+        let [shared, other] = ports.each_ref().map(|port| {
+            builder
+                .add(None, boolean(true), ExprKind::input(port.values[0].0))
+                .unwrap()
+        });
+        let mut conjunction = |args: &[ExprId]| {
+            builder
+                .add(
+                    None,
+                    boolean(true),
+                    ExprKind::Conjunction { args: args.into() },
+                )
+                .unwrap()
+        };
+        let left = conjunction(&[shared, other]);
+        let right = conjunction(&[other, shared, shared, other, shared, other]);
+        let args = [left, shared, right, shared, right];
+        let root = conjunction(&args);
+        builder
+            .root(root, EvaluationDemand::Value, RootScope::AllPorts)
+            .unwrap();
+        let second = builder.root(right, EvaluationDemand::Value, scope).unwrap();
+        (
+            no_calls(builder, ports.into(), &Control::good()),
+            args,
+            second,
+            other,
+        )
+    };
+    let (unit, args, _, _) = build(RootScope::AllPorts);
+    let unit = unit.unwrap();
+    let uses = unit.control_flow().uses();
+    let children = &uses[&unit.root_use_ids()[0]].arguments;
+    assert_eq!(
+        children
+            .iter()
+            .map(|id| uses[id].definition)
+            .collect::<Vec<_>>(),
+        args
+    );
+    assert_ne!(children[2], children[4]);
+
+    let (narrow, _, second, other) = build(RootScope::Port(0));
+    assert!(matches!(
+        narrow,
+        Err(UnitError::Invalid { root: Some(id), definition: Some(child), .. })
+            if id == second && child == other
+    ));
+}
+
+#[test]
 fn let_body_dominates_every_incoming_local_use() {
     enum Placement {
         BodyOnly,

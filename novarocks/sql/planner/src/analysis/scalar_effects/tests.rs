@@ -235,4 +235,6 @@ fn call_effects_follow_argument_demand() {
     assert!(!call_demands_values(ArgumentControl::NoArguments));
     assert!(call_demands_values(ArgumentControl::Eager));
     assert!(call_demands_values(ArgumentControl::If));
+    assert!(call_demands_values(ArgumentControl::OrderedNull));
+    assert!(call_demands_values(ArgumentControl::CandidateGroup));
 }

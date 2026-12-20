@@ -143,22 +143,9 @@ fn composite_in_materializes_volatile_probe_once() {
 #[test]
 fn scalar_variant_in_mark_keeps_the_original_build_projection() {
     let catalog = crate::catalog::memory::PlannerMemoryCatalog::default();
-    for (sql, hash_membership) in [
-        (
-            concat!(
-                "SELECT CAST(a AS VARIANT) NOT IN (SELECT CAST(1 AS VARIANT)) ",
-                "FROM (VALUES (1), (2)) t(a)"
-            ),
-            true,
-        ),
-        (
-            concat!(
-                "SELECT CASE WHEN a > 0 THEN ",
-                "CAST(a AS VARIANT) IN (SELECT CAST(1 AS VARIANT)) ELSE false END ",
-                "FROM (VALUES (1), (2)) t(a)"
-            ),
-            false,
-        ),
+    for sql in [
+        "SELECT CAST(a AS VARIANT) NOT IN (SELECT CAST(1 AS VARIANT)) FROM (VALUES (1), (2)) t(a)",
+        "SELECT CASE WHEN a > 0 THEN CAST(a AS VARIANT) IN (SELECT CAST(1 AS VARIANT)) ELSE false END FROM (VALUES (1), (2)) t(a)",
     ] {
         let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
         let (resolved, _, _) = super::super::analyze_with_function_catalog(
@@ -177,19 +164,11 @@ fn scalar_variant_in_mark_keeps_the_original_build_projection() {
             panic!("expected one clause-owned Variant mark");
         };
         let mark = spec.relation_mark.as_ref().expect("Variant relation mark");
-        assert_eq!(mark.naa_author.is_some(), hash_membership);
+        assert!(mark.naa_author.is_some());
         let [build] = spec.inner.output_columns.as_slice() else {
             panic!("the unmodified build must have one output");
         };
-        let comparison = if hash_membership {
-            &mark.predicate
-        } else {
-            let ExprKind::Case { when_then, .. } = &mark.predicate.kind else {
-                panic!("the Variant comparison must remain guarded");
-            };
-            assert_eq!(when_then.len(), 1);
-            &when_then[0].1
-        };
+        let comparison = &mark.predicate;
         let mut columns = Vec::new();
         collect_column_ids_in_expr(comparison, &mut columns);
         assert!(columns.contains(&build.column_id));

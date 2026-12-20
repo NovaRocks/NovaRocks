@@ -86,6 +86,14 @@ impl Drop for ShadowFuture {
 }
 #[test]
 fn unavailable_and_sealed_owners_shadow_service_and_other_query_through_future_lifetime() {
+    crate::process::run(
+        module_path!(),
+        "unavailable_and_sealed_owners_shadow_service_and_other_query_through_future_lifetime",
+        check_binding_failures,
+    );
+}
+
+fn check_binding_failures() {
     let manager = manager();
     let service = manager.create_service_observation();
     let task = task();

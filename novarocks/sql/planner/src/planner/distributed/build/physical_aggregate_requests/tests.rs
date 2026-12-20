@@ -563,3 +563,50 @@ fn journal_update_shared_signature_comparison_rejects_full_type_drift_and_ignore
 }
 
 mod array_state;
+
+#[test]
+fn ordered_aggregate_keeps_each_key_outside_the_logical_arity() {
+    use novarocks_physical_plan::{NullOrdering, SortDirection};
+    for keys in [4095, 4096, 4097] {
+        let sql = format!(
+            "SELECT array_agg(order_key ORDER BY {}order_key DESC NULLS LAST) FROM orders",
+            "order_key,".repeat(keys - 1)
+        );
+        let owner =
+            crate::compiler::compile_authored_aggregate_for_test(installed![Aggregate], &sql);
+        let mut seen = 0;
+        for fragment in owner.plan().fragments().values() {
+            for node in fragment.nodes().values() {
+                let NodeKind::Aggregate { calls, .. } = &node.kind else {
+                    continue;
+                };
+                for (ordinal, source) in calls.iter().enumerate() {
+                    if !source.binding.phase.consumes_logical_arguments() {
+                        continue;
+                    }
+                    seen += 1;
+                    let site = PhysicalCallSite::Aggregate {
+                        node: node.id,
+                        call: u32::try_from(ordinal).unwrap(),
+                    };
+                    let control = Control::default();
+                    let mut work =
+                        CompileCheckpoints::try_new(&control, CompilePhase::FunctionSpecialization)
+                            .unwrap();
+                    let entry = owner
+                        .checked_aggregate_source_observed(fragment, node, site, source, &mut work)
+                        .unwrap();
+                    work.finish().unwrap();
+                    let authored = run(&entry, &control).unwrap();
+                    assert_eq!(authored.request().logical_argument_count, 1);
+                    assert_eq!(authored.request().arguments.len(), keys + 1);
+                    assert_eq!(source.order_by.len(), keys);
+                    let last = source.order_by.last().unwrap();
+                    assert_eq!(last.direction, SortDirection::Descending);
+                    assert_eq!(last.null_ordering, NullOrdering::Last);
+                }
+            }
+        }
+        assert_eq!(seen, 1);
+    }
+}

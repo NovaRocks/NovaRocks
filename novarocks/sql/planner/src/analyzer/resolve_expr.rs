@@ -1392,7 +1392,7 @@ impl<'a> super::AnalyzerContext<'a> {
         // skip the BITMAP / JSON / HLL precheck here: those checks
         // are per-column and only meaningful for a single-column LHS.
         let lhs_is_tuple = self.anonymous_row(value)?.is_some();
-        let mut json_probe = false;
+        let mut nullable_mark = false;
         if !lhs_is_tuple {
             // BITMAP / HLL operands cannot participate in IN subquery
             // because they have no scalar identity. Reject upfront by
@@ -1400,7 +1400,12 @@ impl<'a> super::AnalyzerContext<'a> {
             // is dropped before the subquery is planned so we cannot
             // wait until later.
             let in_expr_typed = self.analyze_expr(value, scope)?;
-            json_probe = is_json_in_subquery_operand(&in_expr_typed, scope)
+            nullable_mark = is_json_in_subquery_operand(&in_expr_typed, scope)
+                || crate::common::binary_operator::uses_structural_comparison(
+                    in_expr_typed.value_type.value_type(),
+                )
+                || in_expr_typed.value_type.logical_type()
+                    == novarocks_scalar_types::ValueLogicalType::Variant
                 || is_strict_null_value_type(&in_expr_typed.value_type);
             if let Some(logical) = scope
                 .logical_type_of_expr(&in_expr_typed)
@@ -1433,7 +1438,7 @@ impl<'a> super::AnalyzerContext<'a> {
             },
             value_type: novarocks_scalar_types::FunctionValueType::new(
                 DataType::Boolean,
-                json_probe,
+                nullable_mark,
             ),
         })
     }

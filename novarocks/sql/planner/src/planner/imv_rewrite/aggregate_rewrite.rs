@@ -2033,7 +2033,8 @@ fn align_expr_column_refs_to_child(
         ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
             align_expr_column_refs_to_child(body, input_columns)
         }
-        ExprKind::LocalValue(_)
+        ExprKind::StaticMark
+        | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)
         | ExprKind::Constant(_)
@@ -4035,6 +4036,7 @@ mod tests {
                         .is_some_and(|expr| expr_contains_function(expr, target))
             }
             ExprKind::ColumnRef { .. }
+            | ExprKind::StaticMark
             | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)

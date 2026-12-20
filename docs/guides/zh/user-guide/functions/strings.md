@@ -367,7 +367,7 @@ VARCHAR 返回 Unicode 码点数，CHAR 要考虑定长填充。计算存储字�
 
 `concat_ws(varchar, array(varchar)) → varchar`、`concat_ws(varchar, varchar, varchar...) → varchar`
 
-首项是分隔符，后面为字符串或一个数组。跳过 NULL 项，分隔符为 NULL 时返回 NULL。
+首项是分隔符，后面为字符串或一个数组。跳过 NULL 项，分隔符为 NULL 时返回 NULL。分隔符为 NULL 可以跳过后续标量实参，但已提取的子查询可能先执行，见[分支和异常](../sql-language/predicates.md#分支和异常)。
 
 `SELECT concat_ws('-',ARRAY['a',NULL,'b'])` 得到 `"a-b"`。
 
@@ -414,6 +414,61 @@ VARCHAR 返回 Unicode 码点数，CHAR 要考虑定长填充。计算存储字�
 ## 正则表达式
 
 首项是源串，第二项是模式。模式缺右括号或字符组未闭合会触发错误，例如 `regexp_extract('abc','[')` 报 INVALID_FUNCTION_ARGUMENT。没有命中一个合法模式时按下列各函数约定返回。
+
+### 先分清函数名、模式和参数错误
+
+从其他引擎复制校验表达式时，先单独调用一个已安装的函数，逐步加入模式。下表中出错的语句应单独提交。
+
+| 单独试验 | 本版结果 | 下一步 |
+|---|---|---|
+| `regexp_like('xy123','[0-9]+')` | FUNCTION_NOT_FOUND | 若只问是否出现，可对支持的非空匹配模式用 `regexp_count(s,p)>0`，保留输入 NULL |
+| `regexp_count('aaaa','a{2,4}')` | NOT_SUPPORTED | 固定三位可重复写三个字符组。范围、贪婪性和提取长度须另验 |
+| `a(?=b)`、`(?<=a)b`、`(x)\1`、`(?i)xy` | NOT_SUPPORTED | 前后查找、模式内反向引用或标志需要单独迁移 |
+| `regexp_count('ab','[')` | INVALID_FUNCTION_ARGUMENT | 修复未闭合的字符组，定位提供该模式的输入行 |
+| `regexp_extract('xy','[0-9]+')` | NULL | 模式合法但未命中。同一输入 count 为 0，replace 保留 xy |
+
+例如 `a(?=b)` 只选 a，改成 `ab` 再删除会把 b 一起删掉。要求保持捕获内容、消费长度或重叠位置时，停止这种替换。不要把大小写标志一律改成对输入做 lower，原字符和偏移也可能是输出的一部分。
+
+### 三处转义各管什么
+
+```sql
+SELECT regexp_count('a.b','\.'),regexp_count('a.b','.');
+SELECT regexp_count('a12','\d+'),regexp_count('xy','(?:xy)');
+SELECT regexp_count('ab','a?'),regexp_count('ab','a*'),regexp_count('ab','a|b');
+SELECT regexp_replace('xy123','([a-z]+)([0-9]+)','$2-$1');
+SELECT regexp_replace('xy123','([a-z]+)([0-9]+)','\2-\1');
+SELECT regexp_replace('xy','x','\$1');
+SELECT regexp_count('ab',''),regexp_replace('ab','','#'),regexp_count(NULL,'[');
+```
+
+1. 这里直接输入 SQL，单引号内的反斜线会传给正则。若再经过应用字符串或 Shell，先确认实际发出的 SQL。
+2. 模式中的 `\.` 匹配一个点，`.` 匹配三个字符。`\d+` 和非捕获组 `(?:xy)` 各命中一次。`?`、`*` 允许空命中，第三句得到 (3,3,2)。`^` 可限定开头，本版 `[0-9]+$` 会返回 NOT_SUPPORTED。
+3. 替换文本中的 `$2-$1` 按捕获组编号输出 123-xy。写成 `\2-\1` 得到 2-1，`\$1` 写入字面量，结果为 `$1y`。两组却引用 `$3` 会报 INVALID_FUNCTION_ARGUMENT。空模式在两个字符前、中、后都匹配，最后一行得到 (3,#a#b#,NULL)。
+
+### 清洗订单号
+
+本例只接受一个或多个 ASCII 小写字母和三位 ASCII 数字。先取首次完整匹配文本，要求与原串相等才重排。这里的首个匹配已足以判定该格式，含可选分支的任意模式不能一概照搬。
+
+```sql
+SELECT id,
+       CASE WHEN id IS NULL THEN NULL
+            ELSE coalesce(code=id,false) END AS valid,
+       CASE WHEN code=id THEN regexp_replace(id,'([a-z]+)([0-9][0-9][0-9])','$2-$1') END AS cleaned
+FROM (
+  SELECT id,regexp_extract(id,'[a-z]+[0-9][0-9][0-9]') AS code
+  FROM (VALUES ('xy123'),('xy12'),('xy123!'),(NULL)) t(id)
+) x ORDER BY id NULLS LAST;
+```
+
+xy123 得到 true、123-xy。xy12 未命中，xy123! 只命中前缀，两者都返回 false、NULL。原值为 NULL 时两列均为 NULL。
+
+```sql
+SELECT s,p,regexp_count(s,p),regexp_replace(s,p,'!')
+FROM (VALUES ('xy123','[0-9]+'), ('xy','^z'),(NULL,'[')) a(s,p) ORDER BY s;
+SELECT regexp_count(s,p) FROM (VALUES ('xy123','[0-9]+'), ('xy','[')) a(s,p);
+```
+
+动态模式逐行提供。第一句的非空来源分别得到 (1,xy!) 和 (0,xy)，空来源返回两个 NULL。第二句非法模式对应非空来源，整句报 INVALID_FUNCTION_ARGUMENT，不能假定只丢弃那一行。
 
 ### `regexp_count`
 

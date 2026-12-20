@@ -557,7 +557,8 @@ fn collect_expr_column_ids(expr: &TypedExpr, max_id: &mut u32) {
             }
             collect_sort_items(order_by, max_id);
         }
-        ExprKind::LocalValue(_)
+        ExprKind::StaticMark
+        | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)
         | ExprKind::Constant(_)
@@ -3546,7 +3547,8 @@ pub(crate) mod tests {
             ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
                 collect_column_refs(body, refs);
             }
-            ExprKind::LocalValue(_)
+            ExprKind::StaticMark
+            | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)
             | ExprKind::Constant(_)

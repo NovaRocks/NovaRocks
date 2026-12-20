@@ -120,7 +120,7 @@ pub(crate) fn validate_core<'a, H>(
                 ));
             }
             node.kind.invocation_references_observed(|id| {
-                creation.reserve(&mut expected, 1, work)?;
+                creation.reserve_push(&mut expected, work)?;
                 expected.push(id);
                 work.step()?;
                 Ok::<_, ValidationFailure<'a, H>>(())
@@ -259,12 +259,13 @@ pub(crate) fn validate_core<'a, H>(
                     ));
                 }
                 (ControlShape::TypeOnly | ControlShape::NoArguments, None) => {}
-                (_, None) => node.kind.invocation_references_observed(|id| {
-                    creation.reserve(&mut expected, 1, work)?;
-                    expected.push(id);
-                    work.step()?;
-                    Ok::<_, ValidationFailure<'a, H>>(())
-                })?,
+                (_, None) => {
+                    creation.reserve(&mut expected, args.len(), work)?;
+                    for &id in args {
+                        expected.push(id);
+                        work.step()?;
+                    }
+                }
             }
         }
         if expected.len() != invocation.arguments.len() {

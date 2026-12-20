@@ -66,7 +66,7 @@ SELECT cardinality(ARRAY[10, 20]), element_at(ARRAY[10, 20], -1), element_at(ARR
 SELECT coalesce(try_cast('bad' AS integer), 0), NULLIF(3, 3);
 ```
 
-结果为 `0, NULL`。`try_cast` 无法把字符串转成整数时产生 NULL，`coalesce` 选择第一个非 NULL 的值，`NULLIF` 在两值相等时返回 NULL。
+结果为 `0, NULL`。`try_cast` 无法把字符串转成整数时产生 NULL，`coalesce` 选择第一个非 NULL 的值，`NULLIF` 在两值相等时返回 NULL。后项含子查询时，参阅[分支和异常](../sql-language/predicates.md#分支和异常)了解哪些错误会先发生。
 如果原始金额是文本，直接把转换失败的值补成零，会混淆三种情况。下面保留原始值用于判断原因。
 
 ```sql

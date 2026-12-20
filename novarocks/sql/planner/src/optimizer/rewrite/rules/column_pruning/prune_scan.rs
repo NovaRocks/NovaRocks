@@ -120,7 +120,7 @@ fn collect_scalar_column_ids(
         ScalarNode::Lambda { body, .. } => {
             collect_scalar_column_ids(arena, *body, out);
         }
-        ScalarNode::LambdaParamRef { .. } | ScalarNode::LocalValue(_) => {}
+        ScalarNode::LambdaParamRef { .. } | ScalarNode::StaticMark | ScalarNode::LocalValue(_) => {}
     }
 }
 

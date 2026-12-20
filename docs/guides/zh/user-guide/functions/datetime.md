@@ -76,6 +76,55 @@ SELECT current_date IS NOT NULL, now() IS NOT NULL, now() = now();
 
 上海的 3 月 1 日 07:30 对应 UTC 的 2 月 29 日 23:30。Unix 时间使用秒，0 对应 UTC 的 1970 年 1 月 1 日零时，后一列为 1。`current_date` 用关键字形式，`now()` 返回带时区的语句时间。最后一条可以核对同一语句内的时间一致性。
 
+## 订单按哪个月结算
+
+上海的 3 月 1 日零时与 UTC 的 2 月 29 日 16 时指向同一瞬间。先在两个新连接中分别用 [HTTP 会话设置](../clients/http.md) 指定 `X-Trino-Time-Zone` 为 UTC 和 Asia/Shanghai。客户端声明 `PARAMETRIC_DATETIME`。下面前两句用来检查哪里依赖连接设置。
+
+```sql
+SELECT current_timezone(),CAST(TIMESTAMP '2024-02-29 16:00:00' AS TIMESTAMP(6) WITH TIME ZONE);
+SELECT at_timezone(TIMESTAMP '2024-02-29 16:00:00 UTC','Asia/Shanghai'),
+       with_timezone(TIMESTAMP '2024-02-29 16:00:00','Asia/Shanghai');
+SELECT with_timezone(TIMESTAMP '2024-03-10 02:30:00','America/New_York'),
+       with_timezone(TIMESTAMP '2024-11-03 01:30:00','America/New_York') AT TIME ZONE 'UTC';
+SELECT TIMESTAMP '2024-03-10 06:59:59 UTC' AT TIME ZONE 'America/New_York',
+       TIMESTAMP '2024-03-10 07:00:00 UTC' AT TIME ZONE 'America/New_York';
+SELECT date_add('month',1,DATE '2024-01-31'),year_of_week(DATE '2021-01-01'),week(DATE '2021-01-01'),
+       date_format(TIMESTAMP '2024-02-29 16:00:00','%Y-%m-%d'),to_unixtime(TIMESTAMP '1970-01-01 00:00:01 UTC');
+```
+
+- 旧系统只给 16:00 这个钟面时间，直接转带时区类型会采用连接时区。两个连接第一句分别得到 16:00 UTC 与 16:00 Asia/Shanghai，相差八小时。来源有固定地区时用 `with_timezone` 明确附加。已经有绝对时刻则用 `at_timezone` 切换显示地区，第二句分别为上海 3 月 1 日 00:00 和 2 月 29 日 16:00。
+- 纽约 2024 年 3 月 10 日从 01:59:59 跳到 03:00:00。给不存在的 02:30 附加地区，本例得到 03:30。11 月 3 日重复的 01:30 在这次试验中对应 05:30 UTC。原文缺少偏移就无法恢复作者选的是哪一次。入库前保留原偏移或 UTC，不要由这两个观测推断所有地区的歧义规则。
+- 1 月末加一月得到闰日。2021 年 1 月 1 日属于 ISO 周年 2020 的第 53 周。格式化返回文本 2024-02-29，不能单凭文本推回时区。Unix 时间最后为 1 秒，毫秒输入须先换算单位并保留所需小数。
+
+### 比较 UTC 分区与上海营业月
+
+在任一连接中选择独占的可写 REST Schema，确认无 events。两行相差一微秒。wall 保存上海钟面时间，instant 保存时刻。
+
+```sql
+CREATE TABLE events(id INTEGER, wall TIMESTAMP(6), instant TIMESTAMP(6) WITH TIME ZONE)
+WITH (format_version=3, partitioning=ARRAY['day(instant)']);
+INSERT INTO events VALUES
+ (1,TIMESTAMP '2024-02-29 23:59:59.999999',TIMESTAMP '2024-02-29 15:59:59.999999 UTC'),
+ (2,TIMESTAMP '2024-03-01 00:00:00', TIMESTAMP '2024-02-29 16:00:00 UTC');
+SELECT id,cast(wall AS VARCHAR),cast(instant AS VARCHAR),
+       CAST(instant AT TIME ZONE 'Asia/Shanghai' AS DATE),typeof(wall),typeof(instant) FROM events ORDER BY id;
+SELECT record_count FROM "events$partitions";
+SELECT file_path,record_count FROM "events$files";
+SELECT id FROM events WHERE instant>=TIMESTAMP '2024-02-01 00:00:00 Asia/Shanghai'
+ AND instant<TIMESTAMP '2024-03-01 00:00:00 Asia/Shanghai' ORDER BY id;
+SELECT id FROM events WHERE instant>=TIMESTAMP '2024-02-01 00:00:00 UTC'
+ AND instant<TIMESTAMP '2024-03-01 00:00:00 UTC' ORDER BY id;
+```
+
+| 订单 | instant 读回，UTC 2 月 29 日 | wall 读回 | 上海二月 | UTC 二月 |
+|---|---|---|---|---|
+| 1 | 15:59:59.999999 | 2 月 29 日 23:59:59.999999 | 入选 | 入选 |
+| 2 | 16:00:00.000000 | 3 月 1 日 00:00:00.000000 | 不入选 | 入选 |
+
+结果列分别为 timestamp(6)、timestamp(6) with time zone。两条记录在同一个分区，文件路径包含 `instant_day=2024-02-29`，分区记录数为 2。本例直接对 `"events$partitions"` 用 `SELECT *` 曾遇到 `GENERIC_INTERNAL_ERROR`，只投影计数并核对文件路径可完成检查。时间过滤仍按业务区间做左闭右开判断。恰好落在上界的第二笔留给三月，避免两次入账。
+
+记录结果后执行 `DROP TABLE events`。更高精度按[落表对照](../connectors/iceberg/data-types.md#微秒与纳秒)另验。
+
 ## 单位、精度与日期计算
 
 单位写成单数的字符串，大小写不敏感。`p` 表示秒的小数精度。这里的日期运算任一参数为 NULL 时返回 NULL。单位和输入类型不匹配会失败，例如 DATE 加 hour，或给时间戳加 microsecond。

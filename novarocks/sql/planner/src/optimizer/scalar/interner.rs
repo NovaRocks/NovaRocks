@@ -232,6 +232,7 @@ fn node_fields<'a>(
             f.id(*initializer)?;
             f.id(*body)?;
         }
+        ScalarNode::StaticMark => f.number(21)?,
         ScalarNode::LocalValue(binding) => {
             f.number(20)?;
             f.number(binding.0 as u128)?;

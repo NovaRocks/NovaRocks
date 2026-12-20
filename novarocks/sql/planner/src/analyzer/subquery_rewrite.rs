@@ -29,7 +29,7 @@
 //! alternate rewrite path.
 
 use arrow::datatypes::DataType;
-use novarocks_scalar_types::{EvaluationDemand, ValueLogicalType};
+use novarocks_scalar_types::ValueLogicalType;
 use novarocks_sql_parser::ast;
 
 use crate::analysis::*;
@@ -2344,6 +2344,48 @@ impl<'a> AnalyzerContext<'a> {
         self.coerce_common_value(operand, common, span)
     }
 
+    fn replace_mark(
+        &self,
+        select: &mut ResolvedSelect,
+        clause: ApplyClause,
+        id: usize,
+        span: novarocks_sql_parser::Span,
+        negated: bool,
+        json: bool,
+    ) -> Result<Option<OutputColumn>, AnalyzeError> {
+        let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true);
+        let mark = self.alloc_column_id(None, format!("__in_mark_{id}"), ty.clone());
+        let output = JoinKind::LeftMark { mark }
+            .mark_output()
+            .expect("mark output");
+        let mut replacement = TypedExpr {
+            kind: ExprKind::ColumnRef {
+                column_id: mark,
+                qualifier: None,
+                column: output.name.clone(),
+            },
+            value_type: ty,
+        };
+        if negated {
+            replacement = self.analyze_boolean_not(replacement, span)?;
+        }
+        let rewrite = MarkRewrite {
+            analyzer: self,
+            id,
+            span,
+            json,
+            replacement: &replacement,
+        };
+        Ok(rewrite.apply(select, clause)?.then(|| OutputColumn {
+            aliased: false,
+            column_id: mark,
+            field_name: Some(output.name.clone()),
+            name: output.name,
+            value_type: output.value_type,
+            is_internal: true,
+        }))
+    }
+
     fn rewrite_json_in(
         &self,
         select: &mut ResolvedSelect,
@@ -2418,18 +2460,6 @@ impl<'a> AnalyzerContext<'a> {
             select.has_aggregation = true;
         }
 
-        let demand = match clause {
-            ApplyClause::Where | ApplyClause::Having => EvaluationDemand::TruthOnly,
-            _ => EvaluationDemand::Value,
-        };
-        let (guard, mut demand_projections) =
-            self.mark_demand(select, clause, sq_info.id, span, demand, true)?;
-        let demand_column =
-            guard.map(|guard| self.project_mark_demand(guard, &mut demand_projections, sq_info.id));
-        let probe = match &demand_column {
-            Some(guard) => case_for_mark_demand(guard.clone(), probe),
-            None => probe,
-        };
         let mut key_bindings = Vec::new();
         for value_type in [probe.value_type.clone(), build_probe.value_type.clone()] {
             // Keys are computed from materialized columns, so there is no
@@ -2477,51 +2507,23 @@ impl<'a> AnalyzerContext<'a> {
             .binding_finalizer()
             .finish(selected, "JSON IN key equality", span)?;
 
-        let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true);
-        let mark = self.alloc_column_id(None, format!("__in_mark_{}", sq_info.id), ty.clone());
-        let output = JoinKind::LeftMark { mark }
-            .mark_output()
-            .expect("mark output");
-        let mut replacement = TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: mark,
-                qualifier: None,
-                column: output.name.clone(),
-            },
-            value_type: ty,
+        let Some(output_column) =
+            self.replace_mark(select, clause, sq_info.id, span, negated, true)?
+        else {
+            return Ok(());
         };
-        if negated {
-            replacement = self.analyze_boolean_not(replacement, span)?;
-        }
-        // The hash mark's inactive row is computed from a placeholder probe.
-        // Expose the result only where the original predicate requested it.
-        if let Some(guard) = &demand_column {
-            replacement = case_for_mark_demand(guard.clone(), replacement);
-        }
-        Self::replace_placeholder_in_filter(&mut select.filter, sq_info.id, &replacement);
-        Self::replace_placeholder_in_filter(&mut select.having, sq_info.id, &replacement);
-        Self::replace_placeholder_in_projection(&mut select.projection, sq_info.id, &replacement);
 
         select.apply_specs.push(ApplyScalarSpec {
             mark_probe: Some(probe),
             mark_key_bindings: Some(JsonMarkKeyBindings {
                 keys,
                 equality,
-                demand_projections,
-                demand_column,
                 build_probe,
             }),
             relation_mark: None,
             subquery_id: sq_info.id,
             clause,
-            output_column: OutputColumn {
-                aliased: false,
-                column_id: output.column_id,
-                field_name: Some(output.name.clone()),
-                name: output.name,
-                value_type: output.value_type,
-                is_internal: true,
-            },
+            output_column,
             inner: resolved_sub,
             correlation_column_ids: Vec::new(),
             need_check_max_rows: false,
@@ -2574,7 +2576,7 @@ impl<'a> AnalyzerContext<'a> {
         span: novarocks_sql_parser::Span,
     ) -> Result<(), AnalyzeError> {
         use crate::analysis::RelationMarkSpec;
-        use novarocks_scalar_types::{FunctionValueType, OperatorFunction, ValueLogicalType};
+        use novarocks_scalar_types::{OperatorFunction, ValueLogicalType};
 
         let clause = locate_scalar_placeholder_clause(select, sq_id).ok_or_else(|| {
             AnalyzeError::unsupported_query_shape(
@@ -2585,15 +2587,6 @@ impl<'a> AnalyzerContext<'a> {
         let rhs = &source.output_columns[0];
         let scalar_variant = lhs.value_type.logical_type() == ValueLogicalType::Variant
             && rhs.value_type.logical_type() == ValueLogicalType::Variant;
-        let (guard, mut demand_projections) =
-            self.mark_demand(select, clause, sq_id, span, EvaluationDemand::Value, false)?;
-        let (lhs, demand_column) = match guard {
-            Some(guard) => {
-                let guard = self.project_mark_demand(guard, &mut demand_projections, sq_id);
-                (case_for_mark_demand(guard.clone(), lhs), Some(guard))
-            }
-            None => (lhs, None),
-        };
         let probe_name = format!("__in_probe_{sq_id}");
         let probe_type = lhs.value_type.clone();
         let probe_id = self.alloc_column_id(None, probe_name.clone(), probe_type.clone());
@@ -2625,59 +2618,30 @@ impl<'a> AnalyzerContext<'a> {
             },
             span,
         )?;
-        let naa_author = (scalar_variant && demand_column.is_none()).then(|| {
-            crate::common::naa::NaaAuthorFacts {
-                comparison: equality.clone(),
-                eligibility: None,
-            }
+        let naa_author = scalar_variant.then(|| crate::common::naa::NaaAuthorFacts {
+            comparison: equality.clone(),
+            eligibility: None,
         });
-        let predicate = match demand_column {
-            Some(guard) => mark_demand_case(guard, equality, bool_literal(false)),
-            None => equality,
+        let Some(output_column) = self.replace_mark(select, clause, sq_id, span, negated, false)?
+        else {
+            return Ok(());
         };
-        let value_type = FunctionValueType::new(DataType::Boolean, true);
-        let mark = self.alloc_column_id(None, format!("__in_mark_{sq_id}"), value_type.clone());
-        let output = JoinKind::LeftMark { mark }
-            .mark_output()
-            .expect("mark output");
-        let mut replacement = TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: mark,
-                qualifier: None,
-                column: output.name.clone(),
-            },
-            value_type: value_type.clone(),
-        };
-        if negated {
-            replacement = self.analyze_boolean_not(replacement, span)?;
-        }
         select.apply_specs.push(ApplyScalarSpec {
             mark_probe: Some(lhs),
             mark_key_bindings: None,
             relation_mark: Some(RelationMarkSpec {
                 probe_column,
-                demand_projections,
-                predicate,
+                predicate: equality,
                 naa_author,
             }),
             subquery_id: sq_id,
             clause,
-            output_column: OutputColumn {
-                column_id: mark,
-                field_name: Some(output.name.clone()),
-                name: output.name,
-                value_type: output.value_type,
-                aliased: false,
-                is_internal: true,
-            },
+            output_column,
             inner: source,
             correlation_column_ids: Vec::new(),
             need_check_max_rows: false,
             subquery_text: "relation IN".to_owned(),
         });
-        Self::replace_placeholder_in_filter(&mut select.filter, sq_id, &replacement);
-        Self::replace_placeholder_in_filter(&mut select.having, sq_id, &replacement);
-        Self::replace_placeholder_in_projection(&mut select.projection, sq_id, &replacement);
         Ok(())
     }
 
@@ -3863,6 +3827,7 @@ fn qualify_inner_shadowing_column_refs(
             kind: ExprKind::Constant(value),
         },
         kind @ (ExprKind::ColumnRef { .. }
+        | ExprKind::StaticMark
         | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)
@@ -3993,6 +3958,7 @@ fn collect_outer_ref_column_ids(
         ExprKind::Literal(_)
         | ExprKind::Constant(_)
         | ExprKind::SubqueryPlaceholder { .. }
+        | ExprKind::StaticMark
         | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. } => {}
     }
@@ -4096,9 +4062,6 @@ fn json_query_references_outer_scope(
                         .mark_probe
                         .as_ref()
                         .is_some_and(|probe| expr_references_outer_scope(probe, inner, outer))
-                    || spec.mark_demand_projections().iter().any(|projection| {
-                        expr_references_outer_scope(&projection.expr, inner, outer)
-                    })
             }) || select.predicate_apply_specs.iter().any(|spec| {
                 json_query_references_outer_scope(&spec.inner, inner, outer)
                     || spec
@@ -4725,6 +4688,7 @@ pub(super) fn placeholder_is_aggregate_input(expr: &TypedExpr, placeholder_id: u
                     .any(|item| placeholder_is_aggregate_input(&item.expr, placeholder_id))
         }
         ExprKind::ColumnRef { .. }
+        | ExprKind::StaticMark
         | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)
@@ -4761,22 +4725,6 @@ fn has_composite_comparison(
     uses_structural_comparison(left.value_type()) || uses_structural_comparison(right.value_type())
 }
 
-fn mark_demand_case(condition: TypedExpr, selected: TypedExpr, otherwise: TypedExpr) -> TypedExpr {
-    let value_type = super::helpers::with_nullability(
-        selected.value_type.clone(),
-        selected.value_type.nullable() || otherwise.value_type.nullable(),
-    );
-    TypedExpr {
-        kind: ExprKind::Case {
-            ieee_float_equality: false,
-            operand: None,
-            when_then: vec![(condition, selected)].into(),
-            else_expr: Some(novarocks_sql_parser::ast::AstBox::new(otherwise)),
-        },
-        value_type,
-    }
-}
-
 fn json_mark_operand(value_type: &novarocks_scalar_types::FunctionValueType) -> bool {
     value_type.logical_type() == ValueLogicalType::Json
         || (value_type.logical_type() == ValueLogicalType::Physical
@@ -4810,387 +4758,195 @@ fn is_nested_placeholder(expression: &TypedExpr, subquery: usize) -> bool {
     }
 }
 
-pub(crate) fn case_for_mark_demand(condition: TypedExpr, selected: TypedExpr) -> TypedExpr {
-    let otherwise = TypedExpr {
-        kind: ExprKind::Literal(LiteralValue::Null),
-        value_type: super::helpers::with_nullability(selected.value_type.clone(), true),
-    };
-    mark_demand_case(condition, selected, otherwise)
-}
-
-struct MarkDemand<'a, 'b> {
+// Design: ADR-0357 (docs/adr/ADR-0357-separate-call-arity-scalar-demand-and-relational-probes.md)
+/// A relational input is evaluated on the rows reaching its Apply. The enclosing
+/// scalar still controls reads of the resulting mark, never the input projection.
+struct MarkRewrite<'a, 'b> {
     analyzer: &'a AnalyzerContext<'b>,
-    subquery: usize,
+    id: usize,
     span: novarocks_sql_parser::Span,
-    projections: Vec<ProjectItem>,
-    locals: Vec<(LocalBindingId, TypedExpr)>,
-    before_aggregate_input: bool,
-    json_mark: bool,
+    json: bool,
+    replacement: &'a TypedExpr,
 }
-impl MarkDemand<'_, '_> {
-    fn truth_test(
+
+#[derive(Clone, Copy, PartialEq)]
+enum MarkPosition {
+    Scalar,
+    AboveAggregate,
+    InsideJsonTry,
+}
+
+impl MarkRewrite<'_, '_> {
+    fn apply(
         &self,
-        expression: TypedExpr,
-        value: bool,
-        negated: bool,
-    ) -> Result<TypedExpr, AnalyzeError> {
-        let equality = self.analyzer.analyze_binary_operator(
-            novarocks_scalar_types::OperatorFunction::Identical,
-            expression,
-            bool_literal(value),
-            self.span,
-        )?;
-        if !negated {
-            return Ok(equality);
+        select: &mut ResolvedSelect,
+        clause: ApplyClause,
+    ) -> Result<bool, AnalyzeError> {
+        let mut needs_input = false;
+        for root in select
+            .filter
+            .iter_mut()
+            .chain(select.having.iter_mut())
+            .chain(select.projection.iter_mut().map(|item| &mut item.expr))
+        {
+            if expr_contains_placeholder(root, self.id) {
+                needs_input |= self.replace(
+                    root,
+                    if clause == ApplyClause::AggregateInput {
+                        MarkPosition::AboveAggregate
+                    } else {
+                        MarkPosition::Scalar
+                    },
+                    false,
+                )?;
+            }
         }
-        self.analyzer.analyze_boolean_not(equality, self.span)
+        Ok(needs_input)
     }
 
-    fn bind_condition(
-        &mut self,
-        expression: &mut TypedExpr,
-        guard: &Option<TypedExpr>,
-        demand: EvaluationDemand,
-    ) -> Result<TypedExpr, AnalyzeError> {
-        let mut source = match demand {
-            EvaluationDemand::Value => expression.clone(),
-            EvaluationDemand::TruthOnly => self.truth_only_value(expression.clone())?,
-        };
-        for (binding, initializer) in self.locals.iter().rev() {
-            self.analyzer.check_control()?;
-            source = TypedExpr {
-                value_type: source.value_type.clone(),
-                kind: ExprKind::Let {
-                    binding: *binding,
-                    initializer: ast::AstBox::new(initializer.clone()),
-                    body: ast::AstBox::new(source),
-                },
-            };
-        }
-        let source = match guard {
-            Some(guard) => case_for_mark_demand(guard.clone(), source),
-            None => source,
-        };
-        *expression =
-            self.analyzer
-                .project_mark_demand(source, &mut self.projections, self.subquery);
-        Ok(expression.clone())
-    }
+    // Aggregate arguments have their own evaluation domain. JSON inside TRY
+    // also retains its established position admission through nested calls.
+    #[recursive::recursive]
+    fn replace(
+        &self,
+        expr: &mut TypedExpr,
+        position: MarkPosition,
+        definition_only: bool,
+    ) -> Result<bool, AnalyzeError> {
+        use crate::analysis::scalar_effects::{as_analyze_error, call_demands_values};
+        use novarocks_scalar_types::ArgumentControl;
 
-    /// Keep a filter's Boolean short circuit when its prefix becomes a value
-    /// projection. AND and OR pass TruthOnly to their original operands.
-    fn truth_only_value(&self, mut expression: TypedExpr) -> Result<TypedExpr, AnalyzeError> {
         self.analyzer.check_control()?;
-        use crate::common::BooleanOp;
-        match &mut expression.kind {
-            ExprKind::BooleanConnective {
-                left,
-                right,
-                op: BooleanOp::And | BooleanOp::Or,
-            } => {
-                **left = self.truth_only_value((**left).clone())?;
-                **right = self.truth_only_value((**right).clone())?;
+        if is_placeholder(expr, self.id) {
+            if definition_only {
+                expr.kind = ExprKind::StaticMark;
+            } else {
+                *expr = self.replacement.clone();
             }
-            ExprKind::Nested(body) | ExprKind::Let { body, .. } => {
-                **body = self.truth_only_value((**body).clone())?;
-            }
-            _ if expression.value_type.nullable() => {
-                return self.truth_test(expression, true, false);
-            }
-            _ => return Ok(expression),
+            return Ok(!definition_only);
         }
-        expression.value_type = bool_literal(true).value_type;
-        Ok(expression)
-    }
 
-    fn extend_guard(guard: Option<TypedExpr>, next: TypedExpr) -> Option<TypedExpr> {
-        Some(match guard {
-            Some(guard) => mark_demand_case(guard, next, bool_literal(false)),
-            None => next,
-        })
-    }
-
-    fn error(&self, detail: &'static str) -> AnalyzeError {
-        AnalyzeError::unsupported_query_shape(detail, self.span)
-    }
-
-    fn visit(
-        &mut self,
-        expression: &mut TypedExpr,
-        guard: Option<TypedExpr>,
-        demand: EvaluationDemand,
-    ) -> Result<Option<TypedExpr>, AnalyzeError> {
-        self.analyzer.check_control()?;
-        if is_placeholder(expression, self.subquery) {
-            return Ok(guard);
-        }
-        let value = EvaluationDemand::Value;
-        match &mut expression.kind {
-            ExprKind::BooleanConnective {
-                left, right, op, ..
-            } => {
-                if expr_contains_placeholder(left, self.subquery) {
-                    self.visit(left, guard, demand)
-                } else {
-                    let guard = match op {
-                        crate::common::BooleanOp::And | crate::common::BooleanOp::Or
-                            if !self.before_aggregate_input =>
-                        {
-                            let condition = self.bind_condition(left, &guard, demand)?;
-                            let disjunction = *op == crate::common::BooleanOp::Or;
-                            Self::extend_guard(
-                                guard,
-                                self.truth_test(
-                                    condition,
-                                    disjunction || demand == EvaluationDemand::TruthOnly,
-                                    disjunction || demand == EvaluationDemand::Value,
-                                )?,
-                            )
-                        }
-                        _ => guard,
-                    };
-                    self.visit(right, guard, demand)
-                }
+        let unsupported = |reason| AnalyzeError::unsupported_query_shape(reason, self.span);
+        let mut needed = false;
+        let mut visit = |child: &mut TypedExpr| -> Result<(), AnalyzeError> {
+            if expr_contains_placeholder(child, self.id) {
+                needed |= self.replace(child, position, definition_only)?;
             }
-            ExprKind::Let {
-                binding,
-                initializer,
-                body,
+            Ok(())
+        };
+        match &mut expr.kind {
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
             } => {
-                if expr_contains_placeholder(initializer, self.subquery) {
-                    return self.visit(initializer, guard, value);
-                }
-                if self.before_aggregate_input {
-                    return self.visit(body, guard, demand);
-                }
-                let initializer = self.bind_condition(initializer, &guard, value)?;
-                self.locals.push((*binding, initializer));
-                let result = self.visit(body, guard, demand);
-                self.locals.pop();
-                result
+                visit(left)?;
+                visit(right)?;
             }
             ExprKind::Case {
                 operand,
                 when_then,
                 else_expr,
-                ieee_float_equality,
+                ..
             } => {
-                if let Some(operand) = operand
-                    && expr_contains_placeholder(operand, self.subquery)
-                {
-                    return self.visit(operand, guard, value);
+                if let Some(operand) = operand {
+                    visit(operand)?;
                 }
-                let mut guard = guard;
-                let operand = if self.before_aggregate_input {
-                    None
-                } else {
-                    operand
-                        .as_mut()
-                        .map(|operand| self.bind_condition(operand, &guard, value))
-                        .transpose()?
-                };
                 for (condition, result) in when_then.iter_mut() {
-                    if expr_contains_placeholder(condition, self.subquery) {
-                        return self.visit(condition, guard, value);
-                    }
-                    if self.before_aggregate_input {
-                        if expr_contains_placeholder(result, self.subquery) {
-                            return self.visit(result, guard, value);
-                        }
-                        continue;
-                    }
-                    let condition = self.bind_condition(condition, &guard, value)?;
-                    let matched = match &operand {
-                        Some(operand) => TypedExpr {
-                            kind: ExprKind::Case {
-                                operand: Some(novarocks_sql_parser::ast::AstBox::new(
-                                    operand.clone(),
-                                )),
-                                when_then: vec![(condition, bool_literal(true))].into(),
-                                else_expr: Some(novarocks_sql_parser::ast::AstBox::new(
-                                    bool_literal(false),
-                                )),
-                                ieee_float_equality: *ieee_float_equality,
-                            },
-                            value_type: bool_literal(true).value_type,
-                        },
-                        None => self.truth_test(condition, true, false)?,
-                    };
-                    let matched = self.analyzer.project_mark_demand(
-                        matched,
-                        &mut self.projections,
-                        self.subquery,
-                    );
-                    if expr_contains_placeholder(result, self.subquery) {
-                        return self.visit(result, Self::extend_guard(guard, matched), value);
-                    }
-                    guard = Self::extend_guard(guard, self.truth_test(matched, false, false)?);
+                    visit(condition)?;
+                    visit(result)?;
                 }
-                self.visit(
-                    else_expr
-                        .as_deref_mut()
-                        .ok_or_else(|| self.error("Missing CASE expression for composite IN"))?,
-                    guard,
-                    value,
-                )
+                if let Some(otherwise) = else_expr {
+                    visit(otherwise)?;
+                }
             }
-            ExprKind::IsNull { expr, .. } | ExprKind::Cast { expr, .. } => {
-                self.visit(expr, guard, value)
-            }
-            ExprKind::Nested(expr) => self.visit(expr, guard, demand),
+            ExprKind::IsNull { expr, .. }
+            | ExprKind::Cast { expr, .. }
+            | ExprKind::Nested(expr) => visit(expr)?,
             ExprKind::FunctionCall { args, binding, .. } => {
-                use novarocks_scalar_types::ArgumentControl;
-                let position = args
-                    .iter()
-                    .position(|arg| expr_contains_placeholder(arg, self.subquery))
-                    .ok_or_else(|| self.error("Missing function argument for composite IN"))?;
-                if self.before_aggregate_input {
-                    return self.visit(&mut args[position], guard, value);
-                }
-                let selected = binding.resolved();
-                let declaration = self
+                let effects = self
                     .analyzer
-                    .function_catalog
-                    .pure_overload_declaration_observed(
-                        &selected.function_id,
-                        selected.kind,
-                        &selected.selected.overload,
+                    .scalar_effects()
+                    .scalar_call(binding)
+                    .map_err(as_analyze_error)?
+                    .ok_or_else(|| unsupported("IN requires known scalar argument control"))?;
+                let control = effects.argument_control;
+                if position == MarkPosition::Scalar {
+                    match control {
+                        ArgumentControl::CandidateGroup
+                        | ArgumentControl::OrderedNull
+                        | ArgumentControl::Try
+                            if self.json => {}
+                        ArgumentControl::If
+                        | ArgumentControl::NullIf
+                        | ArgumentControl::Eager
+                        | ArgumentControl::Coalesce
+                        | ArgumentControl::NoArguments
+                        | ArgumentControl::TypeOnly => {}
+                        _ => {
+                            return Err(unsupported(
+                                "Composite IN inside this function requires its original argument demand",
+                            ));
+                        }
+                    }
+                }
+                let static_args = !call_demands_values(control);
+                if static_args {
+                    // Capture the original typed sources before discharging the
+                    // placeholder. A static mark remains a nonconstant Value.
+                    use crate::binding::LogicalCallArgumentCaptureError as Error;
+                    crate::binding::capture_logical_call_arguments(
+                        binding,
+                        args.len(),
+                        args.iter(),
+                        self.analyzer.constant_policy,
                         self.analyzer.control,
                     )
                     .map_err(|error| match error {
-                        novarocks_functions::FunctionSpecializationFailure::Control(error) => {
-                            AnalyzeError::control(error)
-                        }
-                        novarocks_functions::FunctionSpecializationFailure::Binding(error) => {
-                            AnalyzeError::function_binding(error)
-                        }
-                        novarocks_functions::FunctionSpecializationFailure::MissingPureImplementation(overload) => {
-                            AnalyzeError::function_binding(
-                                novarocks_functions::FunctionBindingError::UnavailableImplementation(overload),
-                            )
-                        }
-                        error => AnalyzeError::shared_domain_source(
-                            novarocks_failure_types::SharedFailureCause::new(error),
-                        ),
+                        Error::Control(error) => AnalyzeError::control(error),
+                        Error::Binding(error) => AnalyzeError::function_binding(error),
+                        Error::InvalidSource(detail) => AnalyzeError::internal(detail),
                     })?;
-                let guard = match declaration.effects().argument_control {
-                    ArgumentControl::If if position > 0 => {
-                        let condition = self.bind_condition(&mut args[0], &guard, value)?;
-                        Self::extend_guard(guard, self.truth_test(condition, true, position == 2)?)
+                }
+                for arg in args.iter_mut() {
+                    if expr_contains_placeholder(arg, self.id) {
+                        needed |= self.replace(
+                            arg,
+                            if position == MarkPosition::Scalar
+                                && self.json
+                                && control == ArgumentControl::Try
+                            {
+                                MarkPosition::InsideJsonTry
+                            } else {
+                                position
+                            },
+                            definition_only || static_args,
+                        )?;
                     }
-                    ArgumentControl::NullIf if position == 1 => {
-                        let left = self.bind_condition(&mut args[0], &guard, value)?;
-                        Self::extend_guard(guard, is_null_expr(left, true))
-                    }
-                    ArgumentControl::Coalesce => {
-                        let mut guard = guard;
-                        for earlier in &mut args[..position] {
-                            let earlier = self.bind_condition(earlier, &guard, value)?;
-                            guard = Self::extend_guard(guard, is_null_expr(earlier, false));
-                        }
-                        guard
-                    }
-                    ArgumentControl::NoArguments | ArgumentControl::TypeOnly => {
-                        Some(bool_literal(false))
-                    }
-                    ArgumentControl::OrderedNull if self.json_mark => {
-                        let mut guard = guard;
-                        for earlier in &mut args[..position] {
-                            let earlier = self.bind_condition(earlier, &guard, value)?;
-                            guard = Self::extend_guard(guard, is_null_expr(earlier, true));
-                        }
-                        guard
-                    }
-                    ArgumentControl::CandidateGroup if self.json_mark && position > 0 => {
-                        let probe = self.bind_condition(&mut args[0], &guard, value)?;
-                        Self::extend_guard(guard, is_null_expr(probe, true))
-                    }
-                    ArgumentControl::Try if self.json_mark => {
-                        // F6 admits a JSON mark inside TRY in existing
-                        // value/OR positions. Its internal prefix must remain
-                        // in the original row-error scope.
-                        return Ok(guard);
-                    }
-                    ArgumentControl::CandidateGroup if self.json_mark => guard,
-                    ArgumentControl::If | ArgumentControl::NullIf | ArgumentControl::Eager => guard,
-                    _ => return Err(self.error(
-                        "Composite IN inside this function requires its original argument demand",
-                    )),
-                };
-                self.visit(&mut args[position], guard, value)
+                }
             }
             ExprKind::AggregateCall { args, .. } => {
-                let argument = args
-                    .iter_mut()
-                    .find(|arg| expr_contains_placeholder(arg, self.subquery))
-                    .ok_or_else(|| {
-                        self.error("Composite IN requires an aggregate value argument")
-                    })?;
-                // The final aggregate result's demand is outside this input domain.
-                self.before_aggregate_input = false;
-                self.visit(argument, None, value)
+                let mut found = false;
+                for arg in args.iter_mut() {
+                    if expr_contains_placeholder(arg, self.id) {
+                        found = true;
+                        needed |= self.replace(arg, MarkPosition::Scalar, definition_only)?;
+                    }
+                }
+                if !found {
+                    return Err(unsupported(
+                        "Composite IN requires an aggregate value argument",
+                    ));
+                }
             }
-            _ => Err(self.error("Composite IN has no supported demand in this expression")),
+            _ => {
+                return Err(unsupported(
+                    "Composite IN has no supported demand in this expression",
+                ));
+            }
         }
-    }
-}
-
-impl AnalyzerContext<'_> {
-    fn project_mark_demand(
-        &self,
-        expression: TypedExpr,
-        projects: &mut Vec<ProjectItem>,
-        sq_id: usize,
-    ) -> TypedExpr {
-        let name = format!("__in_demand_{sq_id}_{}", projects.len());
-        let value_type = expression.value_type.clone();
-        let column_id = self.alloc_column_id(None, name.clone(), value_type.clone());
-        projects.push(ProjectItem {
-            field_name: Some(name.clone()),
-            expr: expression,
-            output_name: name.clone(),
-            output_column_id: column_id,
-        });
-        TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id,
-                qualifier: None,
-                column: name,
-            },
-            value_type,
-        }
-    }
-
-    fn mark_demand(
-        &self,
-        select: &mut ResolvedSelect,
-        clause: ApplyClause,
-        sq_id: usize,
-        span: novarocks_sql_parser::Span,
-        root_demand: EvaluationDemand,
-        json_mark: bool,
-    ) -> Result<(Option<TypedExpr>, Vec<ProjectItem>), AnalyzeError> {
-        let expression = match clause {
-            ApplyClause::Where => select.filter.as_mut(),
-            ApplyClause::Having => select.having.as_mut(),
-            ApplyClause::Projection | ApplyClause::AggregateInput => select
-                .projection
-                .iter_mut()
-                .map(|item| &mut item.expr)
-                .find(|expr| expr_contains_placeholder(expr, sq_id)),
-        }
-        .ok_or_else(|| AnalyzeError::internal("composite IN lost its owning expression"))?;
-        let mut demand = MarkDemand {
-            analyzer: self,
-            subquery: sq_id,
-            span,
-            projections: Vec::new(),
-            locals: Vec::new(),
-            before_aggregate_input: clause == ApplyClause::AggregateInput,
-            json_mark,
-        };
-        let guard = demand.visit(expression, None, root_demand)?;
-        Ok((guard, demand.projections))
+        Ok(needed)
     }
 }
 
