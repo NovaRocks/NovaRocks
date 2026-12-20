@@ -1472,6 +1472,28 @@
         }
       ],
       "scope": "catalog-rest-oauth2"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(JwtAuthenticatorConfig.class)",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/jwt/JwtAuthenticatorSupportModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.security.jwt.JwtAuthenticatorConfig",
+      "domain": "server",
+      "scope": "server-jwt"
+    },
+    {
+      "annotation": "io.trino.server.security.jwt.ForJwt",
+      "binding": {
+        "anchor": "bindHttpClient(\"jwk\", ForJwt.class)",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/jwt/JwtAuthenticatorSupportModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.airlift.http.client.HttpClientConfig",
+      "domain": "server",
+      "prefix": "jwk",
+      "scope": "server-jwt-remote"
     }
   ],
   "scopes": {
@@ -1521,6 +1543,19 @@
       "domain": "server",
       "selectors": {
         "http-server.https.enabled": "true"
+      }
+    },
+    "server-jwt": {
+      "domain": "server",
+      "selectors": {
+        "http-server.authentication.type": "JWT"
+      }
+    },
+    "server-jwt-remote": {
+      "domain": "server",
+      "selectors": {
+        "http-server.authentication.jwt.key-file": "https://localhost/keys",
+        "http-server.authentication.type": "JWT"
       }
     },
     "server-password-authenticator": {

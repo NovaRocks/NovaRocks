@@ -146,6 +146,10 @@ SELECT node_id, coordinator, state FROM system.runtime.nodes ORDER BY node_id;
 3. 允许客户端和 BE 访问 FE 主监听，允许 FE 和 BE 按需访问各 BE 的 Control、Data 和管理端口，核对 BE 间数据交换的双向可达性。管理和内部端口只向必要的网络开放。跨机暴露 SQL 前先配置[客户端认证](../security/README.md#客户端身份与主监听)。
 4. 在各主机用实际目录重新预检，按上述顺序启动。将检查命令的回环地址换成实际入口。逐行核实节点，再访问真实表确认所有参与角色能访问存储。
 
+### 部署外部认证
+
+在 FE 和每台受保护的 BE 分别安装[LDAP 登录](../security/README.md#ldap-登录)或[JWT 验签](../security/README.md#bearer-jwt-与撤钥)配置。先用 `bin/launcher run --etc-dir <角色目录> --print-config --format json` 检查生效模板、文件及来源。预览不会连接目录或拉取远程公钥。开通每个角色到目录、转介目标和签发方的出站访问，安装对应 CA，再启动角色。逐台检查就绪、受保护的管理读和拒绝响应，最后在 FE 验证 SQL 用户和组。目录组只控制登录资格，节点公告继续使用部署凭据。
+
 ## 连接或节点异常
 
 [检查成员和读表](../administration/cluster.md)时，先核对[请求身份](../security/README.md)。只有部分 BE 合格时，按[节点缺席演练](../administration/README.md#演练一个计算节点缺席)区分进程存活、集群就绪和成员资格。[角色配置详解](../configuration/roles.md)列出不同主机的参数示例。

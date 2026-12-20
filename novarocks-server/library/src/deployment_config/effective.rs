@@ -589,7 +589,7 @@ fn diagnostic_code(kind: DiagnosticKind) -> &'static str {
         AliasConflict => "alias-conflict",
         UnsupportedLegacyConversion => "unsupported-legacy-conversion",
         Unsupported(_) => "unsupported",
-        InvalidValue => "invalid-value",
+        InvalidValue | InvalidTemplateCandidate(_) => "invalid-value",
         MissingValue => "missing-value",
         UnsupportedPlugin(_) => "unsupported-plugin",
         ConnectorConfiguration => "connector-configuration",

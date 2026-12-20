@@ -3858,13 +3858,13 @@ impl CrossProcessCluster {
             (None, Some(roles)) => roles.runtime.clone(),
             _ => unreachable!("one role directory input is selected"),
         };
-        if rpc_trust_fixture.fixture.primary.https_only() {
+        if rpc_trust_fixture.fixture.primary.primary_https() {
             ensure!(published.is_none() && !rpc_trust_fixture.fixture.announcement_proxy);
             runtime.fe_http_port = 0;
         }
         let announcement_proxy = (rpc_trust_fixture.fixture.announcement_proxy
             || (rpc_trust_fixture.fixture.mode() != RpcTrustFixtureMode::Plaintext
-                && !rpc_trust_fixture.fixture.primary.https_only()))
+                && !rpc_trust_fixture.fixture.primary.primary_https()))
         .then(|| {
             announcement_proxy::AnnouncementProxy::start(
                 runtime.fe_http_port,
@@ -4039,6 +4039,13 @@ impl CrossProcessCluster {
                 runtime.fe_trino_port,
                 None,
             )?;
+            if rpc_trust_fixture.fixture.primary.primary_https() {
+                runtime.fe_http_port = fe_launch_identity
+                    .ready
+                    .as_ref()
+                    .and_then(|r| r.http_port)
+                    .unwrap_or(0);
+            }
             let fe_process = initial_fe
                 .as_mut()
                 .expect("started FE retained by startup owner");
@@ -5138,6 +5145,14 @@ impl CrossProcessCluster {
             self.runtime.fe_trino_port,
             None,
         )?;
+        if self.rpc_trust_fixture.fixture.primary.primary_https() {
+            self.runtime.fe_http_port = self
+                .fe_launch_identity
+                .ready
+                .as_ref()
+                .and_then(|r| r.http_port)
+                .unwrap_or(0);
+        }
         println!(
             "restarted cross-process FE pid={} config={}",
             self.fe_process.pid(),
@@ -6227,7 +6242,7 @@ fn process_runtime_diagnostics_with_drained_backends(
         "FE",
         &format!(
             "{}://127.0.0.1:{}/v1/statement",
-            if runtime.fe_http_port == 0 {
+            if runtime.fe_http_port != runtime.fe_trino_port {
                 "https"
             } else {
                 "http"

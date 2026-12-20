@@ -948,6 +948,19 @@ pub fn start_coordinator_management_server(
 }
 
 impl CoordinatorManagementServer {
+    pub fn start_refresh(&mut self, _host: &CoordinatorApplicationHost) {
+        self.metrics_http_server.start_refresh(
+            #[cfg(novarocks_dev_controls)]
+            _host.test_session.as_ref().map(|s| s.scope().clone()),
+        );
+    }
+    pub async fn stop_refresh(&mut self) -> Result<(), CoordinatorApplicationError> {
+        self.metrics_http_server
+            .stop_refresh()
+            .await
+            .map_err(CoordinatorApplicationError::server)
+    }
+
     pub fn install(
         &self,
         host: &CoordinatorApplicationHost,

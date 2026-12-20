@@ -112,6 +112,26 @@ pub(crate) async fn run_until_shutdown(
         }
         .await;
     }
+    match owner
+        .config
+        .management
+        .primary_http
+        .initialize_authentication(shutdown)
+        .await
+    {
+        Ok(true) => {}
+        result => {
+            let deadline = cleanup(&mut owner.host, result.is_err());
+            let stopped =
+                shutdown_coordinator_application_to_convergence(&mut owner.host, deadline).await;
+            return combine(
+                result
+                    .map(|_| ())
+                    .map_err(CoordinatorApplicationError::server),
+                stopped,
+            );
+        }
+    }
     owner.management = match start_coordinator_management_server(
         &owner.config.management,
         &owner.host,
@@ -148,6 +168,11 @@ pub(crate) async fn run_until_shutdown(
             .map_err(CoordinatorApplicationError::server);
         return combine(Err(error), combine(application_shutdown, cleanup));
     }
+    owner
+        .management
+        .as_mut()
+        .unwrap()
+        .start_refresh(&owner.host);
     let serving = serve_ready_coordinator_session_factory(
         owner.config.serving.clone(),
         &mut owner.host,
@@ -161,6 +186,8 @@ pub(crate) async fn run_until_shutdown(
         .as_ref()
         .unwrap()
         .begin_final_cleanup(&owner.host, shutdown, cleanup_timeout);
+    let refresh = owner.management.as_mut().unwrap().stop_refresh().await;
+    let serving = combine(serving, refresh);
     let application_shutdown = {
         let deadline = cleanup(&mut owner.host, serving.is_err());
         shutdown_coordinator_application_to_convergence(&mut owner.host, deadline)

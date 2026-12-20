@@ -448,8 +448,38 @@ macro_rules! role_inputs {
 pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     owner: SERVER,
     properties: role_inputs! {
-    Plugin, "password-authenticator.name", Both, Supported(Enum(&["file"])), Required,
+    Plugin, "password-authenticator.name", Both, Supported(Enum(&["file", "ldap"])), Required,
         "PASSWORD authenticator implementation";
+    Plugin, "ldap.url", Both, Supported(NonEmptyText), Required,
+        "LDAP directory URL", true;
+    Plugin, "ldap.allow-insecure", Both, Supported(Boolean), Trino("false"),
+        "Allow plaintext LDAP";
+    Plugin, "ldap.ignore-referrals", Both, Supported(Boolean), Trino("false"),
+        "Ignore directory referrals";
+    Plugin, "ldap.user-bind-pattern", Both, Supported(Text), Unavailable,
+        "Ordered direct bind templates", true;
+    Plugin, "ldap.user-base-dn", Both, Supported(Text), Unavailable,
+        "Directory search base", true;
+    Plugin, "ldap.group-auth-pattern", Both, Supported(NonEmptyText), Unavailable,
+        "Login qualification filter", true;
+    Plugin, "ldap.bind-dn", Both, Supported(NonEmptyText), Unavailable,
+        "Service account DN", true;
+    Plugin, "ldap.bind-password", Both, Supported(NonEmptyText), Unavailable,
+        "Service account credential", true;
+    Plugin, "ldap.timeout.connect", Both, Supported(Duration), Trino("1m"),
+        "Connection and bind timeout";
+    Plugin, "ldap.timeout.read", Both, Supported(Duration), Trino("1m"),
+        "Search read timeout";
+    Plugin, "ldap.cache-ttl", Both, Supported(Duration), Trino("1h"),
+        "Successful login cache lifetime";
+    Plugin, "ldap.ssl.keystore.path", Both, Supported(NonEmptyText), Unavailable,
+        "LDAP client PEM identity", true;
+    Plugin, "ldap.ssl.truststore.path", Both, Supported(NonEmptyText), Unavailable,
+        "LDAP PEM trust bundle", true;
+    Plugin, "ldap.ssl.keystore.password", Both, Policy::Unsupported(Impact::Security), Unavailable,
+        "Encrypted client key stores are unsupported", true => "Convert LDAP key and trust stores to PEM";
+    Plugin, "ldap.ssl.truststore.password", Both, Policy::Unsupported(Impact::Security), Unavailable,
+        "Encrypted trust stores are unsupported", true => "Convert LDAP key and trust stores to PEM";
     Plugin, "group-provider.name", Both, Supported(Enum(&["file"])), Required,
         "Group provider implementation";
     Plugin, "file.password-file", Both, Supported(NonEmptyText), Required,
@@ -508,6 +538,18 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "PASSWORD identity mapping pattern", true;
     Server, "http-server.authentication.password.user-mapping.file", Both, Supported(NonEmptyText), Unavailable,
         "PASSWORD identity mapping rules", true;
+    Server, "http-server.authentication.jwt.key-file", Both, Supported(NonEmptyText), Unavailable,
+        "Verification key path, template or JWKS URL", true;
+    Server, "http-server.authentication.jwt.principal-field", Both, Supported(NonEmptyText), Trino("sub"),
+        "String principal claim", true;
+    Server, "http-server.authentication.jwt.required-issuer", Both, Supported(NonEmptyText), Unavailable,
+        "Required token issuer", true;
+    Server, "http-server.authentication.jwt.required-audience", Both, Supported(NonEmptyText), Unavailable,
+        "Required token audience", true;
+    Server, "http-server.authentication.jwt.user-mapping.pattern", Both, Supported(NonEmptyText), Unavailable,
+        "JWT identity mapping pattern", true;
+    Server, "http-server.authentication.jwt.user-mapping.file", Both, Supported(NonEmptyText), Unavailable,
+        "JWT identity mapping rules", true;
     Server, "management.user", Both, Supported(NonEmptyText), Unavailable,
         "Fixed management read identity", true;
     Server, "management.user.https-enabled", Both, Supported(Boolean), Trino("false"),
