@@ -64,7 +64,6 @@ pub mod array_projection;
 pub mod authoring;
 mod binding;
 pub mod binding_control;
-pub mod bitmap_value;
 mod map_key_order;
 mod ordered_regexp;
 mod overload_selection;
@@ -115,7 +114,6 @@ mod frozen_writer_preparation;
 pub mod generate_series_core;
 mod higher_order_call;
 mod higher_order_kernel;
-pub mod hll;
 pub mod invocation_arity;
 mod invocation_scalar_resources;
 pub mod json_canonical;
@@ -158,7 +156,6 @@ pub mod selected_copy;
 mod selected_strings;
 pub use aggregate_values::approx_distinct_kernel::fixed_distinct_precision as approx_distinct_fixed_precision;
 pub use selected_strings::SelectedStrings;
-pub mod sketch_hash;
 mod specialization;
 mod table_call;
 mod table_kernel;
@@ -3070,10 +3067,8 @@ pub use window_invocation_data::WindowInvocationScope;
 
 pub mod array_backing_geometry;
 #[cfg(test)]
-mod source_custody_direct_tests;
+mod fixtures;
 mod source_custody_resources;
-#[cfg(test)]
-mod source_custody_resources_tests;
 pub use arrow_result_custody::{
     PreparedSourceCustody, SourceBackingOwner, custody_type_metadata_upper_bound,
     preflight_buffer_adoption_structure, retain_source_backing,

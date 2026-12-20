@@ -419,7 +419,7 @@ fn selected_json_structure_body(
     mode: novarocks_scalar_types::TrinoCastMode,
 ) -> (arrow_array::ArrayRef, Box<[crate::RowDataError]>) {
     let host: std::sync::Arc<dyn crate::AggregateStateAllocator> =
-        std::sync::Arc::new(crate::source_custody_direct_tests::Host::default());
+        std::sync::Arc::new(crate::testkit::custody::Host::default());
     selected_json_structure_body_in(inputs, target, mode, &host)
 }
 
@@ -633,9 +633,7 @@ fn json_structure_check_map_keys_after_conversion_and_reject_unsupported_leaf_ty
 
 #[test]
 fn json_structure_map_cast_builds_view_keys_with_original_nominal_values_and_duplicates() {
-    use crate::{
-        AggregateStateAllocator, signature::declared_map, source_custody_direct_tests::Host,
-    };
+    use crate::{AggregateStateAllocator, signature::declared_map, testkit::custody::Host};
     use arrow_array::{Array, LargeBinaryArray, MapArray, StringViewArray};
     use novarocks_scalar_types::TrinoCastMode;
     use std::sync::Arc;
@@ -710,9 +708,7 @@ fn json_structure_map_cast_builds_view_keys_with_original_nominal_values_and_dup
 
 #[test]
 fn json_structure_row_cast_builds_view_fields_and_retires_failed_row_output() {
-    use crate::{
-        AggregateStateAllocator, signature::declared_struct, source_custody_direct_tests::Host,
-    };
+    use crate::{AggregateStateAllocator, signature::declared_struct, testkit::custody::Host};
     use arrow_array::{Array, Int32Array, StringViewArray, StructArray};
     use novarocks_scalar_types::TrinoCastMode;
     use std::sync::Arc;

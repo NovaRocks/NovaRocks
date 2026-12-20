@@ -160,8 +160,6 @@ fn theta_created_validation_keeps_original_loan_full_domains_state_law_and_tempo
             (DataType::Int32, ValueLogicalType::Physical),
             (DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
             (DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt),
-            (DataType::Binary, ValueLogicalType::Hll),
-            (DataType::Binary, ValueLogicalType::Bitmap),
             (DataType::LargeBinary, ValueLogicalType::Variant),
         ] {
             let values =

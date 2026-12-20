@@ -187,8 +187,10 @@ nextest 的资源组、超时和 Miri 不在清单内：它们都能按测试名
 
 全局 allocator 作用于整个测试二进制，一个二进制只能有一个。白盒测试声明的 allocator 对这个 crate 的全部 lib 单元测试生效，
 所以它必须转发给 `System`，只在当前测试经线程局部开关启用时计数或注入失败，其余测试不受影响。
-`novarocks/scalar/functions/src/source_custody_resources_tests.rs` 的测试模块
-是这种写法（该文件属于旧布局）。需要 allocator 的白盒测试复用 crate 里已有的那一个，没有时按这种写法在测试树里新建。
+[Functions 的请求记录器](../../../../../novarocks/scalar/functions/src/fixtures/requests.rs) 采用这种做法。
+[选择位图测试](../../../../../novarocks/scalar/functions/tests/select_601_source_requests/main.rs) 需要自己的全局 allocator，保留独立目标。
+将独立目标从单文件移入同名目录时，同次切换到 `main.rs`，核对原二进制名、线程开关、计量范围与实跑结果。
+需要 allocator 的白盒测试复用 crate 里已有的那一个，没有时按这种写法在测试树里新建。
 自定义 harness 只能作用于整个 target：需要它的性质改写成公开契约测试，进 harness 相同的独立 target。
 
 **反例。** “这些测试会互相干扰全局状态，所以各自一个 binary。”仓库的规范执行器 nextest 每个测试一个进程，

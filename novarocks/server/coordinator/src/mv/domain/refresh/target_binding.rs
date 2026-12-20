@@ -264,8 +264,7 @@ mod tests {
 
     use arrow::datatypes::{DataType, Field, Schema};
     use novarocks_connector_types::{
-        ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
-        ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
+        ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnVisibility,
         ConnectorTablePlanningFacts,
     };
 
@@ -276,12 +275,7 @@ mod tests {
         visibility: ConnectorTableColumnVisibility,
         role: ConnectorTableColumnRole,
     ) -> ConnectorTableColumnPlanningFact {
-        ConnectorTableColumnPlanningFact::new(
-            ordinal,
-            visibility,
-            ConnectorTableColumnSemanticKind::None,
-            role,
-        )
+        ConnectorTableColumnPlanningFact::new(ordinal, visibility, role)
     }
 
     #[test]

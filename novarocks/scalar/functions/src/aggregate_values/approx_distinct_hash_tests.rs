@@ -75,10 +75,13 @@ fn approx_distinct_hash_preserves_offset_recipes_for_view_text_and_binary() {
         }
     }
 
-    let bitmap =
-        FunctionValueType::try_with_logical_type(DataType::Binary, true, ValueLogicalType::Bitmap)
-            .unwrap();
-    assert!(HashProfile::prepare(&bitmap).is_none());
+    let percentile = FunctionValueType::try_with_logical_type(
+        DataType::Binary,
+        true,
+        ValueLogicalType::Percentile,
+    )
+    .unwrap();
+    assert!(HashProfile::prepare(&percentile).is_none());
 }
 
 fn map_rows() -> MapArray {
@@ -390,8 +393,7 @@ fn approx_distinct_hash_static_admission_borrows_the_wide_row_without_allocation
         .collect::<Vec<_>>();
     let row = FunctionValueType::new(DataType::Struct(fields.into()), true);
     let control = AdmissionControl::default();
-    let (result, allocations) =
-        crate::source_custody_resources_tests::measured(|| admit(&row, &control));
+    let (result, allocations) = crate::fixtures::requests::measured(|| admit(&row, &control));
     assert_eq!(result, Ok(true));
     assert_eq!(allocations, (0, 0, 0, 0));
     assert_eq!(control.units.load(Relaxed), 514);

@@ -1,0 +1,736 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Actual column emission and invocation lifecycle under a fallible host.
+use crate::approximate_aggregates::{prepare_bound_handle, prepare_handle};
+use crate::catalogue::builtin_engine_function_catalog;
+use arrow_array::{ArrayRef, BinaryArray, Float64Array, Int64Array};
+use arrow_schema::DataType;
+use novarocks_functions::{aggregate_host_allocator::HostAggregateAllocator, *};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
+use std::num::NonZeroUsize;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::{alloc::Layout, ptr::NonNull, sync::Mutex, time::Duration};
+struct Compile;
+impl PureCompileControl for Compile {
+    fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+        assert!(units <= 256);
+        Ok(())
+    }
+}
+#[derive(Default)]
+struct Control {
+    trace: Mutex<Vec<u32>>,
+    refusal: Option<(usize, KernelFailure)>,
+}
+impl KernelEvaluationControl for Control {
+    fn checkpoint(&self, units: u32) -> Result<(), KernelFailure> {
+        assert!(units <= 256);
+        let mut trace = self.trace.lock().unwrap();
+        let at = trace.len();
+        if let Some((stop, _)) = &self.refusal {
+            assert!(at <= *stop, "callback after primary refusal");
+        }
+        trace.push(units);
+        match &self.refusal {
+            Some((stop, cause)) if *stop == at => Err(cause.clone()),
+            _ => Ok(()),
+        }
+    }
+    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+        panic!("aggregate never waits")
+    }
+}
+#[derive(Default)]
+struct Ledger {
+    attempts: usize,
+    bytes: usize,
+    live: Vec<(usize, Layout)>,
+}
+#[derive(Default)]
+struct Host {
+    ledger: Mutex<Ledger>,
+    refusal: Mutex<Option<(usize, KernelFailure)>>,
+}
+impl AggregateStateAllocator for Host {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
+        assert_ne!(layout.size(), 0);
+        let mut ledger = self.ledger.lock().unwrap();
+        let at = ledger.attempts;
+        ledger.attempts += 1;
+        if let Some((stop, cause)) = &*self.refusal.lock().unwrap()
+            && *stop == at
+        {
+            return Err(cause.clone());
+        }
+        let pointer = NonNull::new(unsafe { std::alloc::alloc(layout) })
+            .ok_or(KernelFailure::ResourceExhausted)?;
+        ledger.bytes += layout.size();
+        let block = (pointer.as_ptr().addr(), layout);
+        ledger.live.push(block);
+        Ok(pointer)
+    }
+    unsafe fn release(&self, pointer: NonNull<u8>, layout: Layout) {
+        let mut ledger = self.ledger.lock().unwrap();
+        let at = ledger
+            .live
+            .iter()
+            .position(|(address, actual)| *address == pointer.as_ptr().addr() && *actual == layout)
+            .expect("exact block released once");
+        ledger.live.swap_remove(at);
+        ledger.bytes -= layout.size();
+        unsafe { std::alloc::dealloc(pointer.as_ptr(), layout) };
+    }
+}
+fn arm_refusal(host: &Host, offset: usize, cause: KernelFailure) {
+    let next = host.ledger.lock().unwrap().attempts;
+    *host.refusal.lock().unwrap() = Some((next + offset, cause));
+}
+fn causes() -> [KernelFailure; 7] {
+    [
+        KernelFailure::Cancelled,
+        KernelFailure::DeadlineExceeded,
+        KernelFailure::ResourceExhausted,
+        invalid("host original"),
+        internal("host original"),
+        KernelFailure::Operational(KernelDiagnostic::new("host original")),
+        KernelFailure::InstanceFailed,
+    ]
+}
+
+fn distinct() -> PreparedAggregateHandle {
+    prepare_handle("approx_distinct", &[Arc::new(Int64Array::from(vec![1]))])
+}
+
+fn percentile() -> PreparedAggregateHandle {
+    let arguments =
+        [DataType::Float64, DataType::Float64].map(|data_type| FunctionArgument::Value {
+            value_type: FunctionValueType::new(data_type, true),
+            constant: None,
+        });
+    let request = FunctionBindingRequest {
+        arguments: &arguments,
+        logical_argument_count: arguments.len(),
+        expected_result_type: None,
+    };
+    let bound = builtin_engine_function_catalog()
+        .resolve_bound_trusted(
+            "percentile_approx",
+            FunctionKind::Aggregate,
+            request,
+            &Compile,
+        )
+        .unwrap();
+    prepare_bound_handle(bound, request)
+}
+#[derive(Debug)]
+struct EmissionProbe {
+    contract: Arc<AggregateCallContract>,
+    published: Arc<AtomicBool>,
+}
+impl EmissionProbe {
+    fn emit<I>(
+        &self,
+        states: I,
+        context: &AggregateEmissionContext<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<ArrayRef, EvaluationFailure>
+    where
+        I: ExactSizeIterator<Item = ()>,
+    {
+        assert_eq!(states.len(), context.state_indices().len());
+        assert!(Arc::ptr_eq(&self.contract, context.contract()));
+        let host = context
+            .allocator()
+            .ok_or_else(|| invalid("emission diagnostic requires actual host allocator"))?;
+        let allocator = HostAggregateAllocator::try_new(Arc::clone(host))?;
+        let mut work = EvaluationCheckpoints::new(control);
+        let diagnostic =
+            HostDiagnostic::prepare(&allocator, &mut work, |out| out.write_str(EMISSION_MESSAGE))?;
+        let data = InvocationData::prepare_emission(&allocator, context, diagnostic, &mut work)?;
+        self.published.store(true, Ordering::SeqCst);
+        Err(data.into())
+    }
+}
+const EMISSION_MESSAGE: &str = concat!(
+    "original emission data: ",
+    "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
+    "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
+    "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
+    "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
+    "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
+    "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+);
+impl PreparedAggregateKernel for EmissionProbe {
+    type State = ();
+    type PreparedUpdateBatch<'a> = ();
+    type PreparedMergeBatch<'a> = ();
+    fn contract(&self) -> &Arc<AggregateCallContract> {
+        &self.contract
+    }
+    fn memory_policy(&self) -> AggregateStateMemoryPolicy {
+        AggregateStateMemoryPolicy::FixedZero
+    }
+    fn create_state(&self, _: &dyn KernelEvaluationControl) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+    fn has_invocation_data(&self) -> bool {
+        true
+    }
+    fn requires_emission_context(&self) -> bool {
+        true
+    }
+    fn prepare_update<'a>(
+        &'a self,
+        _: SelectedAggregateUpdateInput<'a, 'a>,
+        _: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+    fn prepare_merge<'a>(
+        &'a self,
+        _: SelectedAggregateMergeInput<'a, 'a>,
+        _: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+    fn update_row<'a>(
+        &self,
+        _: &mut (),
+        _: &(),
+        _: usize,
+        _: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+    fn merge_row<'a>(
+        &self,
+        _: &mut (),
+        _: &(),
+        _: usize,
+        _: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+    fn build_intermediate<'a, I>(
+        &self,
+        _: I,
+        _: &dyn KernelEvaluationControl,
+    ) -> Result<ArrayRef, KernelFailure>
+    where
+        I: ExactSizeIterator<Item = &'a ()>,
+    {
+        panic!("context-free intermediate builder must not run")
+    }
+    fn build_final<'a, I>(
+        &self,
+        _: I,
+        _: &dyn KernelEvaluationControl,
+    ) -> Result<ArrayRef, KernelFailure>
+    where
+        I: ExactSizeIterator<Item = &'a ()>,
+    {
+        panic!("context-free final builder must not run")
+    }
+    fn build_intermediate_evaluation_with_context<'a, I>(
+        &self,
+        states: I,
+        context: &AggregateEmissionContext<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<ArrayRef, EvaluationFailure>
+    where
+        I: ExactSizeIterator<Item = &'a ()>,
+    {
+        self.emit(states.copied(), context, control)
+    }
+    fn build_final_evaluation_with_context<'a, I>(
+        &self,
+        states: I,
+        context: &AggregateEmissionContext<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<ArrayRef, EvaluationFailure>
+    where
+        I: ExactSizeIterator<Item = &'a ()>,
+    {
+        self.emit(states.copied(), context, control)
+    }
+    fn retained_bytes(&self, _: &()) -> usize {
+        0
+    }
+}
+struct NoDataFooter<'a> {
+    published: &'a AtomicBool,
+    inner: Control,
+}
+impl KernelEvaluationControl for NoDataFooter<'_> {
+    fn checkpoint(&self, units: u32) -> Result<(), KernelFailure> {
+        assert!(
+            !self.published.load(Ordering::SeqCst),
+            "callback after published invocation Data"
+        );
+        self.inner.checkpoint(units)
+    }
+    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+        panic!("emission never waits")
+    }
+}
+fn probe(
+    phase: AggregateKernelPhase,
+    host: Arc<Host>,
+) -> (AggregateStateColumn, Arc<EmissionProbe>) {
+    let mut original = distinct();
+    original.prepare_local_stages(&Compile).unwrap();
+    let contract = match phase {
+        AggregateKernelPhase::Single => original.contract(),
+        AggregateKernelPhase::Partial => original.local_stages().unwrap().partial().contract(),
+        _ => unreachable!(),
+    };
+    let probe = Arc::new(EmissionProbe {
+        contract: contract.clone(),
+        published: Arc::new(AtomicBool::new(false)),
+    });
+    let handle = PreparedAggregateHandle::from_typed(probe.clone(), &Compile).unwrap();
+    let mut column =
+        AggregateStateColumn::try_new(handle, host, NonZeroUsize::new(2).unwrap()).unwrap();
+    for _ in 0..3 {
+        column.push(&Control::default()).unwrap();
+    }
+    (column, probe)
+}
+#[test]
+fn emission_actual_column_receipt_phase_identity_order_capacity_and_last_drop() {
+    for (phase, expected) in [
+        (
+            AggregateKernelPhase::Single,
+            AggregateInvocationPhase::Final,
+        ),
+        (
+            AggregateKernelPhase::Partial,
+            AggregateInvocationPhase::Intermediate,
+        ),
+    ] {
+        for indices in [vec![2, 0, 2], vec![]] {
+            let host = Arc::new(Host::default());
+            let (column, kernel) = probe(phase, host.clone());
+            let control = NoDataFooter {
+                published: &kernel.published,
+                inner: Control::default(),
+            };
+            let Err(EvaluationFailure::InvocationData(data)) =
+                column.emit_evaluation(&indices, 7, &control)
+            else {
+                panic!("full Data")
+            };
+            assert_eq!(data.message(), EMISSION_MESSAGE);
+            assert!(data.message().len() > 512);
+            assert!(std::ptr::eq(
+                data.aggregate_contract(),
+                column.handle().contract().as_ref()
+            ));
+            assert_eq!(data.aggregate_phase(), expected);
+            assert_eq!(data.batch_rows(), indices.len());
+            assert_eq!(data.emission_row_capacity(), Some(7));
+            assert_eq!(data.input_rows(), (0..indices.len()).collect::<Vec<_>>());
+            assert_eq!(data.state_indices(), indices);
+            let attempts = host.ledger.lock().unwrap().attempts;
+            let loan = data.clone();
+            assert_eq!(host.ledger.lock().unwrap().attempts, attempts);
+            drop(column);
+            drop(kernel);
+            drop(data);
+            assert_eq!(host.ledger.lock().unwrap().bytes, loan.retained_bytes());
+            drop(loan);
+            assert_eq!(host.ledger.lock().unwrap().bytes, 0);
+        }
+    }
+}
+#[test]
+fn emission_requires_host_context_only_for_declared_kernels() {
+    let host = Arc::new(Host::default());
+    let (_column, prepared) = probe(AggregateKernelPhase::Single, host);
+    let state = [()];
+    let result = emit_aggregate_evaluation(prepared.as_ref(), state.iter(), 1, &Control::default());
+    assert_eq!(
+        result.unwrap_err(),
+        EvaluationFailure::Kernel(invalid(
+            "aggregate emission requires its actual host context"
+        ))
+    );
+    assert!(!prepared.published.load(Ordering::SeqCst));
+
+    let mut column =
+        AggregateStateColumn::try_new(distinct(), Arc::new(Host::default()), NonZeroUsize::MIN)
+            .unwrap();
+    column.push(&Control::default()).unwrap();
+    let original = Control::default();
+    let contextual = Control::default();
+    let out = column.emit(&[0], 1, &original).unwrap();
+    let other = column.emit_evaluation(&[0], 1, &contextual).unwrap();
+    assert_eq!(out.to_data(), other.to_data());
+    assert_eq!(
+        *original.trace.lock().unwrap(),
+        *contextual.trace.lock().unwrap()
+    );
+}
+#[test]
+fn emission_real_host_each_allocation_refusal_is_separate_and_rolls_back() {
+    let host = Arc::new(Host::default());
+    let (column, kernel) = probe(AggregateKernelPhase::Single, host.clone());
+    let before = host.ledger.lock().unwrap().attempts;
+    let data = column
+        .emit_evaluation(&[2, 0, 2], 4, &Control::default())
+        .unwrap_err();
+    let count = host.ledger.lock().unwrap().attempts - before;
+    assert!(count > 0);
+    drop(data);
+    drop(column);
+    drop(kernel);
+    assert_eq!(host.ledger.lock().unwrap().bytes, 0);
+    for at in 0..count {
+        for cause in causes() {
+            let host = Arc::new(Host::default());
+            let (column, kernel) = probe(AggregateKernelPhase::Single, host.clone());
+            let live = host.ledger.lock().unwrap().bytes;
+            arm_refusal(&host, at, cause.clone());
+            assert_eq!(
+                column
+                    .emit_evaluation(&[2, 0, 2], 4, &Control::default())
+                    .unwrap_err(),
+                EvaluationFailure::Kernel(cause)
+            );
+            assert!(!kernel.published.load(Ordering::SeqCst));
+            assert_eq!(host.ledger.lock().unwrap().bytes, live);
+            drop(column);
+            drop(kernel);
+            assert_eq!(host.ledger.lock().unwrap().bytes, 0);
+        }
+    }
+}
+#[test]
+fn emission_every_observed_checkpoint_retains_all_seven_causes_without_tail() {
+    let host = Arc::new(Host::default());
+    let (column, kernel) = probe(AggregateKernelPhase::Single, host);
+    let control = Control::default();
+    let data = column.emit_evaluation(&[2, 0, 2], 4, &control).unwrap_err();
+    let count = control.trace.lock().unwrap().len();
+    assert!(count > 0);
+    drop(data);
+    drop(column);
+    drop(kernel);
+    for at in 0..count {
+        for cause in causes() {
+            let host = Arc::new(Host::default());
+            let (column, kernel) = probe(AggregateKernelPhase::Single, host.clone());
+            let control = Control {
+                trace: Mutex::new(vec![]),
+                refusal: Some((at, cause.clone())),
+            };
+            assert_eq!(
+                column.emit_evaluation(&[2, 0, 2], 4, &control).unwrap_err(),
+                EvaluationFailure::Kernel(cause)
+            );
+            assert!(!kernel.published.load(Ordering::SeqCst));
+            drop(column);
+            drop(kernel);
+            assert_eq!(host.ledger.lock().unwrap().bytes, 0);
+        }
+    }
+}
+
+#[test]
+fn emission_missing_host_and_original_capacity_guard_precede_diagnostic_work() {
+    let host = Arc::new(Host::default());
+    let (column, prepared) = probe(AggregateKernelPhase::Single, host.clone());
+    let attempts = host.ledger.lock().unwrap().attempts;
+    assert_eq!(
+        column
+            .emit_evaluation(&[2, 0, 2], 2, &Control::default())
+            .unwrap_err(),
+        EvaluationFailure::Kernel(KernelFailure::ResourceExhausted)
+    );
+    assert_eq!(host.ledger.lock().unwrap().attempts, attempts);
+    assert!(!prepared.published.load(Ordering::SeqCst));
+    let handle = PreparedAggregateHandle::from_typed(prepared.clone(), &Compile).unwrap();
+    let mut storage: [std::mem::MaybeUninit<u8>; 0] = [];
+    let slot = handle
+        .initialize_in(&mut storage, &Control::default())
+        .unwrap();
+    let slots = [slot];
+    assert_eq!(
+        handle
+            .emit_evaluation(&slots, &[0], 1, &Control::default())
+            .unwrap_err(),
+        EvaluationFailure::Kernel(invalid(
+            "emission diagnostic requires actual host allocator"
+        ))
+    );
+    assert!(!prepared.published.load(Ordering::SeqCst));
+    assert_eq!(host.ledger.lock().unwrap().attempts, attempts);
+}
+
+fn column(handle: &PreparedAggregateHandle, host: &Arc<Host>) -> AggregateStateColumn {
+    let mut column =
+        AggregateStateColumn::try_new(handle.clone(), host.clone(), NonZeroUsize::MIN).unwrap();
+    column.push(&Control::default()).unwrap();
+    column
+}
+
+#[test]
+fn kernel_only_update_refuses_before_mutation_and_full_protocol_counts_once() {
+    let host = Arc::new(Host::default());
+    let mut source = percentile();
+    source.prepare_local_stages(&Compile).unwrap();
+    let partial = source.local_stages().unwrap().partial();
+    let mut states = column(partial, &host);
+    let control = Control::default();
+    let values: ArrayRef = Arc::new(Float64Array::from(vec![7.0]));
+    let rates: ArrayRef = Arc::new(Float64Array::from(vec![0.5]));
+    let arguments = [
+        EvaluatedArgument::Column(&values),
+        EvaluatedArgument::Column(&rates),
+    ];
+    let input = || {
+        SelectedAggregateUpdateInput::try_new(
+            partial.contract(),
+            Selection::all(1),
+            &arguments,
+            &[],
+            &control,
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        states.prepare_update_batch(&[0], input(), &control),
+        Err(cause) if cause == invalid("aggregate requires its invocation Data protocol")
+    ));
+    {
+        let mut frame = states
+            .prepare_update_batch_evaluation(&[0], input(), &control)
+            .unwrap();
+        frame.run(&control).unwrap();
+        assert_eq!(frame.rows_processed(), 1);
+    }
+    let out = states.emit_evaluation(&[0], 1, &control).unwrap();
+    let bytes = out.as_any().downcast_ref::<BinaryArray>().unwrap().value(0);
+    assert_eq!(
+        approx_percentile_core::decode_state(bytes)
+            .unwrap()
+            .digest
+            .count(),
+        1.0
+    );
+    drop(states);
+    assert_eq!(host.ledger.lock().unwrap().bytes, 0);
+}
+
+#[test]
+fn merge_first_kernel_or_invocation_failure_skips_footer_and_cannot_replay() {
+    let mut source = percentile();
+    source.prepare_local_stages(&Compile).unwrap();
+    let final_stage = source.local_stages().unwrap().final_stage();
+    // Retain the current magic and version so the merge reaches the decoder.
+    let encoded = approx_percentile_core::encode_empty_state().unwrap();
+    let bytes: ArrayRef = Arc::new(BinaryArray::from(vec![&[][..], &encoded[..2]]));
+    let setup = Control::default();
+    for cancel in [false, true] {
+        let host = Arc::new(Host::default());
+        let mut states = column(final_stage, &host);
+        let input = SelectedAggregateMergeInput::try_new(
+            final_stage.contract(),
+            Selection::try_sparse(2, &[1]).unwrap(),
+            EvaluatedArgument::Column(&bytes),
+            &setup,
+        )
+        .unwrap();
+        let mut frame = states
+            .prepare_merge_batch_evaluation(&[0], input, &setup)
+            .unwrap();
+        let control = Control {
+            refusal: cancel.then_some((0, KernelFailure::Cancelled)),
+            ..Control::default()
+        };
+        let error = frame.run(&control).unwrap_err();
+        let calls = control.trace.lock().unwrap().len();
+        assert_eq!(
+            frame.run(&control),
+            Err(EvaluationFailure::Kernel(KernelFailure::InstanceFailed))
+        );
+        assert_eq!(calls, control.trace.lock().unwrap().len());
+        let result: Result<(), EvaluationFailure> =
+            testkit::finish_evaluation_lifecycle(Err(error.clone()), || {
+                panic!("optional footer after originating failure")
+            });
+        assert_eq!(result, Err(error.clone()));
+        drop(result);
+        drop(frame);
+        drop(states);
+        if cancel {
+            assert_eq!(error, EvaluationFailure::Kernel(KernelFailure::Cancelled));
+        } else {
+            let EvaluationFailure::InvocationData(data) = error else {
+                panic!("malformed percentile payload")
+            };
+            assert_eq!(
+                data.projected_fact(),
+                novarocks_failure_types::FailureProjection::failure_fact(
+                    &DataFailureReason::InvalidEncoding
+                )
+            );
+            assert_eq!(data.input_rows(), &[1]);
+            assert_eq!(data.state_indices(), &[0]);
+            assert_eq!(data.aggregate_phase(), AggregateInvocationPhase::Merge);
+            assert_eq!(data.aggregate_call_phase(), AggregateKernelPhase::Final);
+            assert!(std::ptr::eq(
+                data.aggregate_contract(),
+                final_stage.contract().as_ref()
+            ));
+            assert!(Arc::ptr_eq(
+                data.aggregate_contract().call(),
+                source.contract().call()
+            ));
+            assert_eq!(host.ledger.lock().unwrap().bytes, data.retained_bytes());
+            assert!(data.retained_bytes() > 0);
+        }
+        assert_eq!(host.ledger.lock().unwrap().bytes, 0);
+    }
+}
+
+fn local_distinct(
+    stages: &PreparedAggregateLocalStages,
+    host: &Arc<Host>,
+    control: &Control,
+) -> Result<i64, EvaluationFailure> {
+    let mut partial = column(stages.partial(), host);
+    let values: ArrayRef = Arc::new(Int64Array::from(vec![1, 1, 2]));
+    let arguments = [EvaluatedArgument::Column(&values)];
+    let input = SelectedAggregateUpdateInput::try_new(
+        stages.partial().contract(),
+        Selection::all(3),
+        &arguments,
+        &[],
+        control,
+    )?;
+    partial
+        .prepare_update_batch_evaluation(&[0, 0, 0], input, control)?
+        .run(control)?;
+    let bytes = partial.emit_evaluation(&[0], 1, control)?;
+    drop(partial);
+    let mut states = column(stages.final_stage(), host);
+    let input = SelectedAggregateMergeInput::try_new(
+        stages.final_stage().contract(),
+        Selection::all(1),
+        EvaluatedArgument::Column(&bytes),
+        control,
+    )?;
+    states
+        .prepare_merge_batch_evaluation(&[0], input, control)?
+        .run(control)?;
+    let out = states.emit_evaluation(&[0], 1, control)?;
+    Ok(out.as_any().downcast_ref::<Int64Array>().unwrap().value(0))
+}
+
+#[test]
+fn local_distinct_keeps_update_merge_control_and_releases_both_stages() {
+    let mut source = distinct();
+    source.prepare_local_stages(&Compile).unwrap();
+    let stages = source.local_stages().unwrap();
+    let run = |control: &Control| {
+        let host = Arc::new(Host::default());
+        let result = local_distinct(stages, &host, control);
+        assert_eq!(host.ledger.lock().unwrap().bytes, 0);
+        result
+    };
+    let success = Control::default();
+    assert_eq!(run(&success), Ok(2));
+    let callbacks = success.trace.lock().unwrap().len();
+    assert!(callbacks > 1);
+    for cause in causes() {
+        for stop in 0..callbacks {
+            let control = Control {
+                refusal: Some((stop, cause.clone())),
+                ..Control::default()
+            };
+            assert_eq!(run(&control), Err(EvaluationFailure::Kernel(cause.clone())));
+            assert_eq!(control.trace.lock().unwrap().len(), stop + 1);
+        }
+        for phase in [stages.partial(), stages.final_stage()] {
+            let host = Arc::new(Host::default());
+            let mut states =
+                AggregateStateColumn::try_new(phase.clone(), host.clone(), NonZeroUsize::MIN)
+                    .unwrap();
+            arm_refusal(&host, 0, cause.clone());
+            assert_eq!(states.push(&Control::default()), Err(cause.clone()));
+            assert!(states.is_empty());
+            drop(states);
+            assert_eq!(host.ledger.lock().unwrap().bytes, 0);
+        }
+    }
+}
+struct PhaseCompile {
+    trace: Mutex<Vec<u32>>,
+    refusal: Option<(usize, CompileControlError)>,
+}
+impl PureCompileControl for PhaseCompile {
+    fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+        assert!(units <= 256);
+        let mut trace = self.trace.lock().unwrap();
+        let ordinal = trace.len();
+        if let Some((stop, _)) = self.refusal {
+            assert!(ordinal <= stop);
+        }
+        trace.push(units);
+        match self.refusal.clone() {
+            Some((stop, cause)) if stop == ordinal => Err(cause),
+            _ => Ok(()),
+        }
+    }
+}
+#[test]
+fn local_distinct_compile_refusal_never_publishes_partial_recipe() {
+    let control = PhaseCompile {
+        trace: Mutex::default(),
+        refusal: None,
+    };
+    distinct().prepare_local_stages(&control).unwrap();
+    let calls = control.trace.lock().unwrap().len();
+    assert!(calls > 0);
+    for stop in 0..calls {
+        for cause in [
+            CompileControlError::Cancelled,
+            CompileControlError::DeadlineExceeded,
+            CompileControlError::ResourceExhausted,
+        ] {
+            let control = PhaseCompile {
+                trace: Mutex::default(),
+                refusal: Some((stop, cause.clone())),
+            };
+            let mut source = distinct();
+            let original = source.contract().clone();
+            assert_eq!(
+                source.prepare_local_stages(&control).unwrap_err(),
+                compile_failure(cause)
+            );
+            assert!(source.local_stages().is_none());
+            assert!(Arc::ptr_eq(source.contract(), &original));
+            assert_eq!(source.contract().phase(), AggregateKernelPhase::Single);
+            assert_eq!(control.trace.lock().unwrap().len(), stop + 1);
+        }
+    }
+}

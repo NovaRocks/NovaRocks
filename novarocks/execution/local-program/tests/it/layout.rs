@@ -515,7 +515,10 @@ fn projection_keeps_exact_nested_slot_metadata() {
         Field::new("b", DataType::Utf8, true),
     ]));
     let nested = value(
-        ValueKind::List(value(ValueKind::Nominal(ValueLogicalType::Bitmap), true)),
+        ValueKind::List(value(
+            ValueKind::Nominal(ValueLogicalType::Percentile),
+            true,
+        )),
         true,
     );
     let nested_carrier = DataType::List(Arc::new(Field::new("item", DataType::Binary, true)));
@@ -529,7 +532,7 @@ fn projection_keeps_exact_nested_slot_metadata() {
     let control = OriginalControl::default();
     let slots: Arc<[SlotId]> = Arc::from([SlotId::new(1), SlotId::new(2)]);
     // The old source carrier is preserved independently. It cannot stand
-    // in for these explicit String/List<Bitmap> execution declarations.
+    // in for these explicit String/List<Percentile> execution declarations.
     assert!(matches!(
         typed_fixture(
             original_source.clone(),

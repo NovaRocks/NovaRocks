@@ -71,7 +71,7 @@ code-anchors:
 ### architecture-vocabulary
 
 - [ADR-0352](ADR-0352-name-node-execution-connector-bindings-and-operators.md) — 节点执行怎样跨 Stage 共享，如何区分目录、连接器、取批接口和算子实例（active，部分替代 ADR-0216 执行词汇、ADR-0297 和 ADR-0331 发送事实）
-- [ADR-0346](ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md) — 首次发布前如何撤下内部输入并保持当前配置诊断、有效绑定与 Iceberg 完整声明检查（active，列发现的投影与失败规则由 ADR-0351 部分替代，保留退役与直接读取规则）
+- [ADR-0346](ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md) — 首次发布前如何撤下内部输入并保持当前配置诊断、有效绑定与 Iceberg 完整声明检查（active，保留退役与直接读取规则，列清单见 ADR-0351，现行声明与绑定见 ADR-0358）
 - [ADR-0339](ADR-0339-name-memory-contexts-by-lifetime.md) — 如何从类型名区分长期记账、线程绑定、被动观测、算子实例和单次增长（active，补充 ADR-0297）
 - [ADR-0331](ADR-0331-name-sends-by-observed-facts.md) — 如何按各层可观察的事实区分工作分派、请求发送、调用次数与发布结论（active，补充 ADR-0297，调用改称 Connector 调用，见 ADR-0352，保留各阶段的证据边界）
 - [ADR-0297](ADR-0297-name-engine-concepts-by-responsibility.md) — RPC、Backend 交互、值语义和部署形态如何各自命名，以及如何阅读历史用词和保留的配置拼写（active，现行命名与外部属性契约仍有效，旧键迁移诊断由 ADR-0346 替代，诊断短读见 ADR-0352，服务路径见 ADR-0353）
@@ -156,7 +156,7 @@ code-anchors:
 
 ### pipeline-execution
 
-- [ADR-0358](ADR-0358-keep-legacy-json-paths-typed-and-numeric-spellings-separate.md) — 传统 JSON 如何按需读取原文、保留路径类型，并分开数字拼写与计算值（active）
+- [ADR-0359](ADR-0359-keep-legacy-json-paths-typed-and-numeric-spellings-separate.md) — 传统 JSON 如何按需读取原文、保留路径类型，并分开数字拼写与计算值（active）
 - [ADR-0337](ADR-0337-account-query-growth-before-allocation.md) — 查询增长先记账、真实分配抵扣、算子峰值和独立的传输窗口（active，部分替代 ADR-0318、ADR-0197 和 Exchange ADR-0311）
 - [ADR-0333](ADR-0333-bind-nested-operations-and-call-protocols-per-overload.md) — 同名标量和高阶重载如何确定调用协议、嵌套操作与分配宿主（active，细化 ADR-0322）
 - [ADR-0356](ADR-0356-freeze-temporal-template-language-and-year-window.md) — 日期模板如何按语句冻结语言和两位年份，按原值取地区名称，并约束跨会话复用（active，细化 ADR-0332）
@@ -212,11 +212,13 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0358](ADR-0358-separate-iceberg-column-declarations-from-distinct-state.md) — Iceberg 窄整数声明、读取绑定与去重状态怎样独立演进（active，部分替代 ADR-0182、ADR-0346、ADR-0249）
+
 - [ADR-0348](ADR-0348-prune-iceberg-files-with-typed-domains.md) — Iceberg 如何按源字段和完整列域排除文件，并区分静态与动态裁剪（active，部分替代 ADR-0018）
 
 - [ADR-0347](ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md) — Iceberg 等值索引为何按扫描共享，FE 怎样依据 BE 节点进展交付大型 split（active，部分替代 ADR-0156、0164、0227、0315）
 - [ADR-0351](ADR-0351-isolate-iceberg-base-table-failures-in-column-listings.md) — Iceberg 列清单为何整表校验并按表省略，直接查看定义时怎样还原诊断（active，部分替代 ADR-0346）
-- [ADR-0346](ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md) — 首次发布前如何撤下内部输入并保持当前配置诊断、有效绑定与 Iceberg 完整声明检查（active，列发现的投影与失败规则由 ADR-0351 部分替代，保留退役与直接读取规则）
+- [ADR-0346](ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md) — 首次发布前如何撤下内部输入并保持当前配置诊断、有效绑定与 Iceberg 完整声明检查（active，保留退役与直接读取规则，列清单见 ADR-0351，现行声明与绑定见 ADR-0358）
 - [ADR-0344](ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md) — Iceberg 统一按原名寻址，区分分页发现和删除前完整清单（active，部分替代 ADR-0338）
 - [ADR-0343](ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md) — 目录变更如何报告生效点，FE 如何脱离通用存储并从湖上恢复 MV（active）
 - [ADR-0321](ADR-0321-use-catalog-commit-conditions-for-iceberg-refs.md) — Iceberg ref 单次发布、expire 逐轮提交条件与丢失 ref 的回收审计（active，取代 ADR-0179 第 6 条的本地表级协调与 ADR-0317 第 2 条的 Iceberg 待迁出项）
@@ -261,7 +263,7 @@ code-anchors:
 - [ADR-0207](ADR-0207-single-prepared-change-window-and-frozen-source-endpoints.md) — 增量刷新为何每 attempt 只准备一次 typed 窗口、允许源越过冻结 To，并在执行期重新观察对象与端点（active。准备投影与空 Delta 词汇由 ADR-0271 部分替代。单次准备、冻结端点及真实执行观察继续有效，验证范围与验收资格另核）
 - [ADR-0198](ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) — 各分布式意图为何共用逻辑执行 owner，分离计算就绪、累计效果、publication 与真实收敛，并复用唯一实际资源预算和可取消背压（active，自动恢复与轮次切换由 ADR-0329 部分替代；部分替代 lake publication ADR-0110、后端自注册 ADR-0111、ADR-0133/0161/0171；不承诺永久阻塞隔离；架构已实施，验证范围、失败处置与验收资格独立核对；FE 发起的 BE attempt 的决定 owner 由 ADR-0230 部分替代；异步逻辑 actor 与分散授权的妥协由 ADR-0237 部分替代；显式孤儿扫描与自有 ref 回收由 [ADR-0243](ADR-0243-statement-authorized-iceberg-metadata-maintenance.md) 部分替代，原 publication 与实际退出规则保留。无表锚 CTAS 扫描由 [ADR-0262](ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md) 退役）（ADR-0335 部分替代，保留单一执行作者与发布职责）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，失败结算不再等待已分离工作，保留就绪与累计效果）
 - [ADR-0192](ADR-0192-provider-work-units-share-one-runtime-split-path.md) — Provider 工作单元为何统一走 runtime split，单例提示为何只影响放置，分布聚合与恢复为何各守原 owner（active）
-- [ADR-0182](ADR-0182-iceberg-recursive-nominal-field-identities.md) — Iceberg 递归名义领域为何由 Provider 按稳定 field ID 持久声明，并在当前、历史与所选 schema 上严格验证（active，稳定 ID 和历史验证仍有效，私有 LARGEINT 声明由 ADR-0346 替代）
+- [ADR-0182](ADR-0182-iceberg-recursive-nominal-field-identities.md) — Iceberg 递归名义领域为何由 Provider 按稳定 field ID 持久声明，并在当前、历史与所选 schema 上严格验证（active，私有 LARGEINT 声明见 ADR-0346，稳定 ID 与历史校验保留，当前声明范围见 ADR-0358）
 - [ADR-0179](ADR-0179-iceberg-publication-lifecycle-and-evidence.md) — Iceberg 发布为何由冻结请求、唯一 journal 与独立证据期限拥有，正面核查为何只追加准确归属与收尾事实（active；部分替代 ADR-0118/0171 的 Transaction 与 late carrier、ADR-0175 的会话/生命周期、ADR-0174 的 P2/U4 退出路由；保留认证/路由及 IRU-6b/6c 边界；永久依赖图守卫由 ADR-0190 部分替代，本地表级协调由 ADR-0321 退役，其余发布生命周期裁决保留）
 - [ADR-0178](ADR-0178-iceberg-write-type-boundary-and-variant-layering.md) — Iceberg 写出为何冻结完整存储 schema、在 Provider 适配执行载体，并按逻辑类型判定 Variant（active；部分替代 ADR-0174 的 U8/Variant 读取暂缓条款与 ADR-0055 的 Variant 写入载体分歧；其余来源、退出与策略所有权保留）
 
@@ -415,14 +417,16 @@ code-anchors:
 - ADR-0135 — 分布式工作为何以 task 为单位创建、驱动与终结，而不是 query-wide participant 状态机（superseded → ADR-0146）
 ### sql-compiler
 
-- [ADR-0358](ADR-0358-keep-legacy-json-paths-typed-and-numeric-spellings-separate.md) — 传统 JSON 如何按需读取原文、保留路径类型，并分开数字拼写与计算值（active）
+- [ADR-0359](ADR-0359-keep-legacy-json-paths-typed-and-numeric-spellings-separate.md) — 传统 JSON 如何按需读取原文、保留路径类型，并分开数字拼写与计算值（active）
+- [ADR-0358](ADR-0358-separate-iceberg-column-declarations-from-distinct-state.md) — Iceberg 窄整数声明、读取绑定与去重状态怎样独立演进（active，部分替代 ADR-0182、ADR-0346、ADR-0249）
+
 - [ADR-0357](ADR-0357-separate-call-arity-scalar-demand-and-relational-probes.md) — 调用宽度、标量选行与子查询探测如何分别决定合法性和错误范围（active，部分替代 ADR-0255 和 ADR-0288）
 - [ADR-0348](ADR-0348-analyze-ordinary-arguments-before-reporting-unknown-functions.md) — 普通未知调用如何保留首个实参错误和位置，何时延后分析 lambda（active，部分替代 ADR-0322，补充 ADR-0346）
 - [ADR-0354](ADR-0354-bind-ordered-lambda-arguments-and-carry-state-between-requests.md) — 高阶调用如何区分严格与可空输入，按原位置绑定回调并逐步交接状态（active，补充 ADR-0272、0349）
 - [ADR-0349](ADR-0349-order-collection-inputs-and-map-probes.md) — 高阶集合调用如何按普通实参、键探测和回调的实际顺序保留首错（active，补充 ADR-0272、0281、0347）
 - [ADR-0347](ADR-0347-use-typed-collection-keys-and-host-admission.md) — 集合标量如何组合 JSON、VARIANT 键操作并按宿主预算写出并集（active，补充 ADR-0265、0266、0333）
 - [ADR-0351](ADR-0351-isolate-iceberg-base-table-failures-in-column-listings.md) — Iceberg 列清单为何整表校验并按表省略，直接查看定义时怎样还原诊断（active，部分替代 ADR-0346）
-- [ADR-0346](ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md) — 首次发布前如何撤下内部输入并保持当前配置诊断、有效绑定与 Iceberg 完整声明检查（active，普通未知调用见 ADR-0348，列发现的投影与失败规则由 ADR-0351 部分替代，保留退役与直接读取规则）
+- [ADR-0346](ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md) — 首次发布前如何撤下内部输入并保持当前配置诊断、有效绑定与 Iceberg 完整声明检查（active，保留退役与直接读取规则，普通未知调用见 ADR-0348，列清单见 ADR-0351，现行声明与绑定见 ADR-0358）
 - [ADR-0333](ADR-0333-bind-nested-operations-and-call-protocols-per-overload.md) — 同名标量和高阶重载如何确定调用协议、嵌套操作与分配宿主（active，细化 ADR-0322）
 - [ADR-0356](ADR-0356-freeze-temporal-template-language-and-year-window.md) — 日期模板如何按语句冻结语言和两位年份，按原值取地区名称，并约束跨会话复用（active，细化 ADR-0332）
 - [ADR-0332](ADR-0332-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md) — 如何在同一登记中区分普通重载与精确用途，冻结语句环境并处理 DATE 越界（active，细化 ADR-0322，部分替代 ADR-0256）
@@ -462,7 +466,7 @@ code-anchors:
 - [ADR-0250](ADR-0250-standard-numeric-operator-semantics.md) — 标准数值怎样经共享定型和普通调用冻结，保留哪些宽数消费者（active，内部宽整数二元运算部分由 [ADR-0328](ADR-0328-unify-arithmetic-selection-and-retire-internal-wide-operators.md) 取代）
 - [ADR-0328](ADR-0328-unify-arithmetic-selection-and-retire-internal-wide-operators.md) — 数值与时间算术如何共同选择重载，哪些运算保留内部宽整数身份（active）
 
-- [ADR-0249](ADR-0249-trino-public-functions-and-internal-aggregate-identities.md) — Trino 公开候选如何尊重可见性，标准 DISTINCT 如何保留内部准确重载和状态（active）
+- [ADR-0249](ADR-0249-trino-public-functions-and-internal-aggregate-identities.md) — Trino 公开候选如何尊重可见性，标准 DISTINCT 如何保留内部准确重载和状态（active，公开可见性与按消费者保留实现的规则继续有效，第 3 条去重消费者见 ADR-0358）
 - [ADR-0257](ADR-0257-ordered-regexp-evaluation-and-resource-ownership.md) — 正则模式如何在原实参位置受控编译、搜索和归还资源（active）
 - [ADR-0245](ADR-0245-scalar-typing-finalizes-the-original-overload.md) — 表达式层为何在转换后以原重载定稿，语句准入、实际端口和两套入口如何交接（active）
 - [ADR-0244](ADR-0244-operators-are-identified-catalogue-functions.md) — 隐藏目录函数为何按身份表示运算符，如何沿普通调用迁移、渲染和折叠（active；部分替代 ADR-0242 的取负范围）

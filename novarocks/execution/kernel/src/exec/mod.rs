@@ -34,4 +34,3 @@ pub mod pipeline;
 pub mod row_position;
 pub mod runtime_filter;
 pub(crate) mod shared_stage;
-pub mod sketch_hash;

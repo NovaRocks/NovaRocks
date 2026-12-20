@@ -555,16 +555,11 @@ impl TaskExecutionHost for Host {
         Ok(None)
     }
 }
-// This component fixture has no RPC listener. Its original finite
-// ingress backing holds only the actual admission permit, never rich input.
-struct ComponentIngressBacking {
-    _permit: tokio::sync::OwnedSemaphorePermit,
-}
+struct ComponentIngressBacking;
 impl novarocks_worker::WorkerIngressBacking for ComponentIngressBacking {}
 
 struct Fixture {
     node: Mutex<Option<WorkerNodeRuntime>>,
-    ingress: Arc<tokio::sync::Semaphore>,
     control: WorkerTaskControl,
     completion_runtime: Option<tokio::runtime::Runtime>,
     release: Mutex<Option<std::thread::JoinHandle<NodeExecutionState>>>,
@@ -664,7 +659,7 @@ impl Fixture {
             completion,
         });
         let clock = Arc::new(ManualClock::new());
-        let (node, ingress) = start_node(backend, clock.clone(), host.clone(), health, history);
+        let node = start_node(backend, clock.clone(), host.clone(), health, history);
         let control = node.task_control();
         let established = await_original(control.establish(
             NodeExecutionCreationHeader::new(
@@ -690,7 +685,6 @@ impl Fixture {
         Self {
             reader: RpcRootResultReader::new(control.clone()),
             node: Mutex::new(Some(node)),
-            ingress,
             control,
             completion_runtime: Some(completion_runtime),
             release: Mutex::new(None),
@@ -702,13 +696,8 @@ impl Fixture {
         }
     }
     fn ingress_responsibility(&self) -> novarocks_worker::WorkerIngressResponsibility {
-        let permit = self
-            .ingress
-            .clone()
-            .try_acquire_owned()
-            .expect("the reader fixture's declared original ingress positions");
         novarocks_worker::WorkerIngressResponsibility::from_admitted(Arc::new(
-            ComponentIngressBacking { _permit: permit },
+            ComponentIngressBacking,
         ))
     }
     fn install(&self) {
@@ -908,10 +897,8 @@ fn start_node(
     execution: Arc<Host>,
     health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
     history: Option<novarocks_worker::WorkerHistoryCapture>,
-) -> (WorkerNodeRuntime, Arc<tokio::sync::Semaphore>) {
+) -> WorkerNodeRuntime {
     let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
-        ordinary_running: 1,
-        ordinary_waiting: 1,
         root_read_holders: 2,
     })
     .unwrap();
@@ -955,17 +942,11 @@ fn start_node(
             lifecycle: nz(1),
         },
     };
-    let owner = match history {
+    match history {
         Some(history) => WorkerNodeRuntime::start_with_history(config, history),
         None => WorkerNodeRuntime::start(config),
     }
-    .unwrap_or_else(|error| panic!("actual reader Node startup: {error:?}"));
-    (
-        owner,
-        Arc::new(tokio::sync::Semaphore::new(
-            policy.ingress.ordinary_running + policy.ingress.ordinary_waiting,
-        )),
-    )
+    .unwrap_or_else(|error| panic!("actual reader Node startup: {error:?}"))
 }
 const INFO_MAX_AGE: Duration = Duration::from_secs(60);
 fn observation_projection() -> ObservationProjection {

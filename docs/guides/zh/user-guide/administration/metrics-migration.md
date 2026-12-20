@@ -19,6 +19,8 @@ under the License.
 
 # 部署指标迁移
 
+下表保留更名时的映射。当前版本只对控制和 Root 记录入口活动。普通请求的排队时长与最早等待时间已退役，当前观测方法见[内部通信入口](resources.md#内部通信入口容量与观测)。
+
 每个 `/metrics` 抓取目标公布一个 `novarocks_node_info` gauge，值为 1，`role` 为 `coordinator` 或 `worker`。Prometheus 可使用部署自带的目标标签，也可以用 `job,instance` 关联这个本地角色样本。例如，下式保留两个角色各自从进程观察到的出站 RPC 流数量，并在结果中附上部署角色。
 
 ```promql

@@ -107,7 +107,7 @@ mod tests {
         );
         assert_eq!(
             coordinator_action(OperationDispatchResult::IngressRejected(
-                IngressRejection::WaitingCapacity,
+                IngressRejection::HandoffBlocked,
             )),
             CoordinatorAction::RetryExactRequest
         );

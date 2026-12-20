@@ -486,37 +486,15 @@ impl WorkerService for WorkerRpcService {
         })?;
         #[cfg(novarocks_dev_controls)]
         let hold_token = if let Some(controls) = self.test_controls.as_ref() {
-            crate::task_protocol_fault::claim_rpc_ingress_hold(
-                controls,
-                ownership.apply_budget()?,
-                &request,
-            )?
+            crate::task_protocol_fault::claim_rpc_ingress_hold(controls, &request)?
         } else {
             None
         };
         let timing = TaskIngressTiming::new(ownership.arrival(), ownership.deadline());
         let raw = request.into_inner();
         #[cfg(novarocks_dev_controls)]
-        let registry_hold_token = if let Some(controls) = self.test_controls.as_ref() {
-            crate::task_protocol_fault::claim_rpc_registry_hold(
-                controls,
-                ownership.apply_budget()?,
-                &raw,
-            )?
-        } else {
-            None
-        };
-        #[cfg(novarocks_dev_controls)]
-        if registry_hold_token.is_some() {
-            return Err(tonic::Status::unimplemented(
-                "synchronous RPC registry lock holds are retired",
-            ));
-        }
-        #[cfg(novarocks_dev_controls)]
         if let Some(claim) = hold_token {
-            // This same admitted RPC owns the ordinary RunningPermit and raw
-            // input throughout the asynchronous test-role rendezvous. Neither
-            // a Worker poller nor a blocking pool owns another call or permit.
+            // The original request remains with this future until release.
             crate::task_protocol_fault::hold_rpc_ingress_ordinary_request(
                 claim,
                 ownership.deadline(),

@@ -49,6 +49,7 @@ use tonic::Status;
 const BOOKMARK_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(crate) fn subscribe_task_status(
+    #[cfg(novarocks_dev_controls)] ingress: &crate::worker_node_ingress::WorkerNodeTaskIngress,
     control: &WorkerTaskControl,
     request: proto::SubscribeTaskStatusRequest,
     deadline: Instant,
@@ -73,6 +74,8 @@ pub(crate) fn subscribe_task_status(
     let generation = decoded.generation.get();
     let node_execution = decoded.node_execution;
     let resume_revision = decoded.resume_revision;
+    #[cfg(novarocks_dev_controls)]
+    let interval = ingress.observe_request(node_execution, &ownership, "status")?;
     // Observation RPCs carry no wire operation id. This local correlation id
     // is not a Work, source, capacity or replay authority.
     let operation = novarocks_execution_types::TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
@@ -96,6 +99,8 @@ pub(crate) fn subscribe_task_status(
     let connection_id = ownership.listener_connection.map(|connection| connection.0);
     drop(ownership);
     Ok(Box::pin(NodeObservationStream {
+        #[cfg(novarocks_dev_controls)]
+        _interval: interval,
         response_max_bytes,
         connection_id,
         #[cfg(novarocks_dev_controls)]
@@ -118,6 +123,8 @@ pub(crate) fn subscribe_task_status(
 }
 
 struct NodeObservationStream {
+    #[cfg(novarocks_dev_controls)]
+    _interval: Option<crate::worker_node_ingress::RequestInterval>,
     response_max_bytes: usize,
     connection_id: Option<u64>,
     // Drop a still-selected frame before retiring its stream. Neither drop

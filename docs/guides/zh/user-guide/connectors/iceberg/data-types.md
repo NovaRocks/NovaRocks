@@ -28,7 +28,7 @@ under the License.
 | Iceberg 列 | 建表时使用 | 读写注意事项 |
 |---|---|---|
 | boolean | `BOOLEAN` | NULL 与 false 分开处理 |
-| int、long | `INTEGER`、`BIGINT` | `TINYINT`、`SMALLINT` 建成的 Iceberg 列回读为 INTEGER |
+| int、long | `INTEGER`、`BIGINT` | 顶层 `TINYINT`、`SMALLINT` 通过字段 ID 保留声明 |
 | float、double | `REAL`、`DOUBLE` | `FLOAT` 在 SQL 建表时返回 `TYPE_NOT_FOUND` |
 | decimal | `DECIMAL(p,s)` | 先核对精度与小数位，再写入金额 |
 | string、binary | `VARCHAR`、`VARBINARY` | `STRING` 和 `BINARY` 不能直接用作建表类型。二进制字面量可写 `X'4142'` |
@@ -51,6 +51,12 @@ FROM lake.demo_shop.supply;
 ```
 
 得到 1、41、1、b、3。`to_hex` 把字节显示成十六进制。数组下标从 1 开始，ROW 使用命名字段。
+
+## 顶层窄整数
+
+NovaRocks 把顶层 `TINYINT` 和 `SMALLINT` 存为 Iceberg `int`，并在表属性 `novarocks.nominal-types.v1` 中按字段 ID 记录类型。改名保留原声明，删除后新建的同名列按新 ID 解释。没有声明的 `int` 按 `INTEGER` 读取。
+
+声明无效时，直接查看表定义可以得到具体原因。`information_schema.columns` 和 `system.jdbc.columns` 可能省略整张表。请勿手工修改类型属性。
 
 ## 微秒与纳秒
 

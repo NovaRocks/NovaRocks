@@ -32,7 +32,7 @@ under the License.
 | 验证实际编码 | 真实 Arrow 数组和所属消费边界 | 字典/其他合法包装、索引、buffer、offset、NULL |
 | 创建来源或 target 投影 | 来源字段 owner、`DecodedSourceFieldTable` 及 Connector target schema | connector name/default/lineage、来源名字和 metadata |
 
-`FunctionValueType::new` 声明普通 Physical 值，不能用于恢复嵌套领域。完整语义已经存在时，传递 `TypedValueBinding` 或完整 `ValueTypeRef`；领域作者使用相应完整声明入口。不能先构造普通 Binary，再从 metadata 或函数名字猜 bitmap、JSON 或状态格式。
+`FunctionValueType::new` 声明普通 Physical 值，不能用于恢复嵌套领域。完整语义已经存在时，传递 `TypedValueBinding` 或完整 `ValueTypeRef`；领域作者使用相应完整声明入口。不能先构造普通 Binary，再从 metadata 或函数名字猜测 Object、JSON 或聚合状态格式。
 
 逻辑等义与物理完全相等是不同问题。以 `TypedValueBinding::same_semantics` 或其借用 `value_type` 判断逻辑语义；执行绑定的 equality 同时包含 layout。不能因为 Utf8/LargeUtf8 的值语义相同就换掉准确 offset 布局。独立构造的等义 schema 可以绑定；共享指针只作为已验证不可变对象的快速路径。
 

@@ -158,7 +158,6 @@ impl<'a> ScalarTypeRecipe<'a> {
                 realize(spec, self.bindings).map_err(Failure::Rule)?,
                 match spec {
                     TypeSpec::LargeInt => ValueLogicalType::LargeInt,
-                    TypeSpec::Bitmap => ValueLogicalType::Bitmap,
                     TypeSpec::Number => ValueLogicalType::Number,
                     TypeSpec::JsonPath => ValueLogicalType::JsonPath,
                     TypeSpec::Json => ValueLogicalType::Json,

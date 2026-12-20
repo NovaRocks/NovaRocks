@@ -145,6 +145,9 @@ fn unary_failure(failure: PeerRpcFailure) -> WorkerRuntimeFilterUnaryError {
                 "runtime filter RPC failed (submitted={submitted}, ingress={ingress:?}): {status}"
             ))
         }
+        PeerRpcFailure::Busy(marker) => WorkerRuntimeFilterUnaryError::transport(format!(
+            "runtime filter RPC not processed: peer busy: {marker:?}"
+        )),
         PeerRpcFailure::NotProcessed(detail) => WorkerRuntimeFilterUnaryError::transport(format!(
             "runtime filter RPC not processed: {detail}"
         )),

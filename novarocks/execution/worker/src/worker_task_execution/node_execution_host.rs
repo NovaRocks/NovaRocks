@@ -435,6 +435,21 @@ impl WorkerNodeExecutionHost {
         self
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub fn task_protocol_observer(
+        &self,
+        execution: QueryExecutionId,
+    ) -> Result<Option<Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>>, String>
+    {
+        let Some(controls) = &self.observations else {
+            return Ok(None);
+        };
+        controls.observation_for(
+            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
+            execution,
+        )
+    }
+
     pub fn with_catalog_management_mode(mut self, mode: Option<CatalogManagementMode>) -> Self {
         self.catalog_management_mode = mode;
         self

@@ -795,8 +795,6 @@ impl TableCompletionRetainedBytes {
             | SqlType::BoundedCharacter(_)
             | SqlType::Json
             | SqlType::Binary
-            | SqlType::Bitmap
-            | SqlType::Hll
             | SqlType::Object
             | SqlType::Percentile
             | SqlType::Boolean

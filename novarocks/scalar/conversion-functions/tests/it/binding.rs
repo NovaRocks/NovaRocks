@@ -48,7 +48,7 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
     let samples = [
         (
             OpaqueBinary,
-            nominal(DataType::Binary, ValueLogicalType::Bitmap),
+            nominal(DataType::Binary, ValueLogicalType::Percentile),
             ty(DataType::Binary),
         ),
         (SignedLargeInt, signed.clone(), large.clone()),
@@ -166,8 +166,6 @@ pub(super) fn reject(op: Conversion, source: &FunctionValueType, target: &Functi
 #[test]
 fn opaque_erasure_is_one_way_and_cannot_confuse_nominal_carriers() {
     for (domain, carrier) in [
-        (ValueLogicalType::Hll, DataType::Binary),
-        (ValueLogicalType::Bitmap, DataType::Binary),
         (ValueLogicalType::Object, DataType::Binary),
         (ValueLogicalType::Percentile, DataType::Binary),
         (ValueLogicalType::Variant, DataType::LargeBinary),

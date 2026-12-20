@@ -2213,9 +2213,6 @@ pub(super) fn shutdown(resources: TaskResources) -> Result<(), Failure> {
 }
 pub(super) fn compiled_task_geometry() -> ReservationResources {
     let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
-        ordinary_running: 1,
-        ordinary_waiting: 0,
-
         root_read_holders: 1,
     })
     .unwrap();

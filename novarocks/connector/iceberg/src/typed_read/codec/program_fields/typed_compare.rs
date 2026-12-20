@@ -25,9 +25,7 @@ pub(super) fn value(
     source: &Type,
     actual: &ValueTypeRef,
     layout: &DataType,
-    nominal: Option<ValueLogicalType>,
     integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
-    nominals: &crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
     projection: crate::typed_read::runtime::IcebergReadProjection,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), Failure> {
@@ -35,8 +33,7 @@ pub(super) fn value(
     match source {
         Type::Primitive(primitive) if crate::temporal::declaration(primitive).is_some() => {
             let declaration = crate::temporal::declaration(primitive).unwrap();
-            if nominal.is_some()
-                || integer.is_some()
+            if integer.is_some()
                 || actual.temporal() != Some(declaration)
                 || layout != &declaration.carrier()
             {
@@ -53,10 +50,10 @@ pub(super) fn value(
                             PureConnectorCompileError::Connector(cause) => source_error(cause),
                             PureConnectorCompileError::Control(cause) => Failure::Control(cause),
                         })?,
-                    nominal.unwrap_or(match primitive {
+                    match primitive {
                         PrimitiveType::Uuid => ValueLogicalType::Uuid,
                         _ => ValueLogicalType::Physical,
-                    }),
+                    },
                 ),
                 Type::Variant(_) => {
                     if integer.is_some() {
@@ -64,10 +61,7 @@ pub(super) fn value(
                             "Iceberg narrow integer domain targets non-INT storage",
                         ));
                     }
-                    (
-                        DataType::LargeBinary,
-                        nominal.unwrap_or(ValueLogicalType::Variant),
-                    )
+                    (DataType::LargeBinary, ValueLogicalType::Variant)
                 }
                 _ => unreachable!("scalar source arm"),
             };
@@ -106,8 +100,7 @@ pub(super) fn value(
                     "public execution struct differs from its complete source declaration",
                 ));
             };
-            if nominal.is_some()
-                || integer.is_some()
+            if integer.is_some()
                 || source.fields().len() != values.len()
                 || fields.len() != values.len()
             {
@@ -129,9 +122,7 @@ pub(super) fn value(
                     &source.field_type,
                     value.value_type(),
                     field.data_type(),
-                    nominals.get(&source.id).map(|domain| domain.logical_type()),
                     None,
-                    nominals,
                     projection,
                     work,
                 )?;
@@ -143,8 +134,7 @@ pub(super) fn value(
                     "public execution list differs from its exact source offsets/shape",
                 ));
             };
-            if nominal.is_some()
-                || integer.is_some()
+            if integer.is_some()
                 || field.name() != "item"
                 || value.nullable() == list.element_field.required
                 || field.is_nullable() == list.element_field.required
@@ -157,11 +147,7 @@ pub(super) fn value(
                 &list.element_field.field_type,
                 value,
                 field.data_type(),
-                nominals
-                    .get(&list.element_field.id)
-                    .map(|domain| domain.logical_type()),
                 None,
-                nominals,
                 projection,
                 work,
             )?;
@@ -177,8 +163,7 @@ pub(super) fn value(
             let DataType::Struct(fields) = entries.data_type() else {
                 return Err(invalid("public map has no physical entries"));
             };
-            if nominal.is_some()
-                || integer.is_some()
+            if integer.is_some()
                 || entries.name() != "entries"
                 || entries.is_nullable()
                 || fields.len() != 2
@@ -197,11 +182,7 @@ pub(super) fn value(
                 &map.key_field.field_type,
                 key,
                 fields[0].data_type(),
-                nominals
-                    .get(&map.key_field.id)
-                    .map(|domain| domain.logical_type()),
                 None,
-                nominals,
                 projection,
                 work,
             )?;
@@ -209,28 +190,13 @@ pub(super) fn value(
                 &map.value_field.field_type,
                 value,
                 fields[1].data_type(),
-                nominals
-                    .get(&map.value_field.id)
-                    .map(|domain| domain.logical_type()),
                 None,
-                nominals,
                 projection,
                 work,
             )?;
         }
     }
     Ok(())
-}
-
-pub(super) fn nominal_declarations(
-    relation: &IcebergRuntimeRelation,
-) -> Option<&crate::schema_mapping::nominal_declaration::NominalSourceDeclarations> {
-    match relation {
-        IcebergRuntimeRelation::Table(table) => Some(table.nominal_declarations()),
-        IcebergRuntimeRelation::ChangeWindow(window) => Some(window.nominal_declarations()),
-        IcebergRuntimeRelation::TableFunction(function) => Some(function.nominal_declarations()),
-        _ => None,
-    }
 }
 
 /// Verify source occurrences directly against their frozen format declaration.

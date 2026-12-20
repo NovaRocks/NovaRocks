@@ -57,8 +57,8 @@ impl PlannerTableProvider for SourceCatalog {
         };
         let columns = vec![
             column("j", DataType::LargeBinary, Some(SqlType::Json)),
-            column("h", DataType::Binary, Some(SqlType::Hll)),
-            column("b", DataType::Binary, Some(SqlType::Bitmap)),
+            column("h", DataType::Binary, Some(SqlType::Object)),
+            column("b", DataType::Binary, Some(SqlType::Percentile)),
             column("v", DataType::LargeBinary, Some(SqlType::Variant)),
             column("i", DataType::FixedSizeBinary(16), Some(SqlType::LargeInt)),
             column("raw", DataType::FixedSizeBinary(16), None),
@@ -155,8 +155,8 @@ fn values_retain_temporal_assignment_domains() {
 fn catalog_root_identity_survives_projection_alias_derived_cte_and_outer_padding() {
     let expected = [
         ValueLogicalType::Json,
-        ValueLogicalType::Hll,
-        ValueLogicalType::Bitmap,
+        ValueLogicalType::Object,
+        ValueLogicalType::Percentile,
         ValueLogicalType::Variant,
         ValueLogicalType::LargeInt,
         ValueLogicalType::Physical,
@@ -407,8 +407,8 @@ fn assignment_common_owner_preserves_complete_same_domain_and_null_sources() {
     let control = crate::optimizer::test_optimizer_control();
     for (carrier, logical) in [
         (DataType::LargeBinary, ValueLogicalType::Json),
-        (DataType::Binary, ValueLogicalType::Hll),
-        (DataType::Binary, ValueLogicalType::Bitmap),
+        (DataType::Binary, ValueLogicalType::Object),
+        (DataType::Binary, ValueLogicalType::Percentile),
         (DataType::LargeBinary, ValueLogicalType::Variant),
         (DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt),
         (DataType::FixedSizeBinary(16), ValueLogicalType::Physical),

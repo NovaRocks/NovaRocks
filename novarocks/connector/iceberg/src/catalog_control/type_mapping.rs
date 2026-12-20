@@ -239,7 +239,6 @@ fn iceberg_type_with_output(
             }
             primitive(PrimitiveType::Binary)
         }
-        ConnectorDataType::Bitmap | ConnectorDataType::Hll => primitive(PrimitiveType::Binary),
         ConnectorDataType::Date => primitive(PrimitiveType::Date),
         ConnectorDataType::DateTime => primitive(PrimitiveType::Timestamp),
         ConnectorDataType::DateTimeNs => primitive(PrimitiveType::TimestampNs),
@@ -622,7 +621,7 @@ mod tests {
             name: "payload".into(),
             data_type: ConnectorDataType::Struct(vec![ConnectorStructField {
                 name: "items".into(),
-                data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::Hll)),
+                data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::Binary)),
                 nullable: false,
             }]),
             nullable: true,

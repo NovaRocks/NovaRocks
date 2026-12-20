@@ -1314,7 +1314,7 @@ mod tests {
         );
         for domain in [
             novarocks_scalar_types::ValueLogicalType::Physical,
-            novarocks_scalar_types::ValueLogicalType::Hll,
+            novarocks_scalar_types::ValueLogicalType::Object,
         ] {
             let before = ConnectorMutationTargetField::try_new_typed(
                 ConnectorWriteFieldToken::from_bytes([3; 32]),

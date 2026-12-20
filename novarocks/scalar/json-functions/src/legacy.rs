@@ -16,7 +16,7 @@
 // under the License.
 
 //! Traditional JSON functions with ordered, strict inputs.
-// Design: ADR-0358 (docs/adr/ADR-0358-keep-legacy-json-paths-typed-and-numeric-spellings-separate.md)
+// Design: ADR-0359 (docs/adr/ADR-0359-keep-legacy-json-paths-typed-and-numeric-spellings-separate.md)
 mod native;
 mod text;
 use super::*;

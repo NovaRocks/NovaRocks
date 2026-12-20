@@ -186,8 +186,8 @@ impl Fixture {
                     core,
                     scope.clone(),
                     AdmissionStorage {
-                        loading: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { ordinary_running: 1, ordinary_waiting: 0,  root_read_holders: 1 }).unwrap()).loading.resources().unwrap(),
-                        accepted: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { ordinary_running: 1, ordinary_waiting: 0,  root_read_holders: 1 }).unwrap()).accepted.resources().unwrap(),
+                        loading: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { root_read_holders: 1 }).unwrap()).loading.resources().unwrap(),
+                        accepted: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { root_read_holders: 1 }).unwrap()).accepted.resources().unwrap(),
                         node_execution: novarocks_control_runtime_core::capacity::ReservationResources::work_only(),
                     },
                     obligation_pairs[1].0.reference(),

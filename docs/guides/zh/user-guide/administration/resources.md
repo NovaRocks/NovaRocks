@@ -92,16 +92,16 @@ coordinator 的 `novarocks_worker_registrations` 计全部已登记 Control 地�
 `novarocks_eligible_workers` 单独报告可放置数。按 [指标迁移表](metrics-migration.md) 更新抓取、告警和仪表盘查询。
 
 worker management HTTP 的 `/metrics` 或 `/metrics?type=json` 提供当前 RPC 准入的具名读数。
-`novarocks_rpc_ingress_slots{class,phase,dimension}` 提供 ordinary 的 running/waiting 占用和上限。
-control、exchange_control 和 root_result 只观察真实 running 占用。
-`novarocks_rpc_response_backings` 记录仍在途的 body 和 DATA。
-`novarocks_worker_node_resources{resource}` 显示实际任务、准备输入、请求与 Context 元数据。
-`novarocks_rpc_ingress_oldest_wait_since_unixtime_seconds`、
-`novarocks_rpc_ingress_last_progress_unixtime_seconds` 与拒绝/等待累计计数辅助
-判断门是否在推进。`novarocks_rpc_async_first_poll_lag_seconds` 与
-`novarocks_rpc_blocking_queue_wait_seconds` 分别观察 async 首次调度与仍由
-exchange、RF、catalog、heartbeat 使用的 blocking 排队。Task 协议控制由共用控制面推进；
-旧独立控制线程及其 `novarocks_backend_rpc_control_queue_wait_seconds` 指标已退役。
+`novarocks_rpc_lane_streams` 的 incoming 方向记录实际入站流。排查提交积压时先看 submission，
+再看 `novarocks_worker_ingress_handoff_blocked` 各来源是否仍在等待原件交接。
+`novarocks_rpc_data_jobs` 按方法记录仍占用阻塞线程位置的作业，
+`novarocks_rpc_data_job_events_total` 的 full 事件记录作业繁忙。
+`novarocks_rpc_ingress_slots{class,phase,dimension}` 记录 control、exchange_control 和 root_result 的活动。
+`novarocks_rpc_response_backings` 分别观察响应体和底层 DATA 引用。
+`novarocks_worker_node_resources{resource}` 显示实际任务、准备输入、请求及节点执行。
+结合 `novarocks_rpc_ingress_last_progress_unixtime_seconds`、`novarocks_rpc_ingress_rejections_total`、
+`novarocks_rpc_async_first_poll_lag_seconds` 与 `novarocks_rpc_blocking_queue_wait_seconds`
+分辨入口期限、报文超限、首次调度和阻塞作业等待。
 Worker 不再有全局任务注册表锁观察指标。
 `novarocks_control_plane_pollers{worker,resource}` 从原 poller 读取阶段、
 单调时间、Core/host 推进和 timer 观察；阶段 5 只表示循环退出，不证明已 join。

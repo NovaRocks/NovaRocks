@@ -179,7 +179,6 @@ impl Fixture {
                     crate::schema_mapping::typed_value::from_declaration(
                         &ty,
                         field.is_nullable(),
-                        None,
                         self.columns[ordinal].scalar_integer_domain(),
                         creation,
                     )
@@ -1547,21 +1546,19 @@ fn relations_without_a_public_field_author_refuse_explicitly() {
 }
 
 #[test]
-fn frozen_connector_nominal_properties_distinguish_nominal_and_fixed_read_domains() {
-    use crate::iceberg::spec::{
-        FormatVersion, ListType, MapType, SortOrder, StructType, TableMetadataBuilder,
-    };
+fn published_binary_fixed_and_nested_domains_keep_exact_source_facts() {
+    use crate::iceberg::spec::{ListType, MapType, StructType};
     use novarocks_scalar_types::{ValueKind, ValueLogicalType};
     let schema = Schema::builder()
         .with_fields(vec![
             Arc::new(NestedField::optional(
                 1,
-                "hll",
+                "bytes",
                 Type::Primitive(PrimitiveType::Binary),
             )),
             Arc::new(NestedField::required(
                 2,
-                "bitmap",
+                "payload",
                 Type::Primitive(PrimitiveType::Binary),
             )),
             Arc::new(NestedField::required(
@@ -1607,29 +1604,9 @@ fn frozen_connector_nominal_properties_distinguish_nominal_and_fixed_read_domain
         ])
         .build()
         .unwrap();
-    let metadata = TableMetadataBuilder::new(
-        schema.clone(),
-        PartitionSpec::unpartition_spec().into_unbound(),
-        SortOrder::unsorted_order(),
-        "file:///nominal-source".into(),
-        FormatVersion::V3,
-        HashMap::from([(
-            crate::schema_mapping::nominal_declaration::PROPERTY.into(),
-            r#"{"version":1,"fields":[{"id":1,"domain":"hll"},{"id":2,"domain":"bitmap"}]}"#.into(),
-        )]),
-    )
-    .unwrap()
-    .build()
-    .unwrap()
-    .metadata;
-    let declarations =
-        crate::schema_mapping::nominal_declaration::from_metadata(&metadata).unwrap();
     let mut params = table_handle_params(&schema, None);
     params.format_version = 3;
-    let table = IcebergTableHandle::try_new(params)
-        .unwrap()
-        .with_nominal_declarations(declarations)
-        .unwrap();
+    let table = IcebergTableHandle::try_new(params).unwrap();
     let relation = IcebergRuntimeRelation::Table(table);
     let columns = [1, 2, 4, 3]
         .into_iter()
@@ -1637,14 +1614,11 @@ fn frozen_connector_nominal_properties_distinguish_nominal_and_fixed_read_domain
         .collect::<Vec<_>>();
     let public = fixture_public_read_schema(&relation, &columns).unwrap();
     let execution = public.execution_schema().unwrap();
-    assert_eq!(
-        execution.binding(0).unwrap().logical_type(),
-        ValueLogicalType::Hll
-    );
-    assert_eq!(
-        execution.binding(1).unwrap().logical_type(),
-        ValueLogicalType::Bitmap
-    );
+    for index in [0, 1] {
+        let column = execution.binding(index).unwrap();
+        assert_eq!(column.logical_type(), ValueLogicalType::Physical);
+        assert_eq!(column.data_type(), &arrow::datatypes::DataType::BinaryView);
+    }
     assert_eq!(
         execution.binding(3).unwrap().data_type(),
         &arrow::datatypes::DataType::BinaryView
@@ -1692,8 +1666,7 @@ fn frozen_connector_nominal_properties_distinguish_nominal_and_fixed_read_domain
 }
 
 #[test]
-fn complete_nominal_table_and_window_use_exact_declarations() {
-    use crate::schema_mapping::nominal_declaration::NominalSourceDomain;
+fn repeated_binary_fields_compile_in_published_tables_and_windows() {
     let schema = Schema::builder()
         .with_fields(vec![
             Arc::new(NestedField::optional(
@@ -1714,14 +1687,7 @@ fn complete_nominal_table_and_window_use_exact_declarations() {
         ])
         .build()
         .unwrap();
-    let domains = BTreeMap::from([
-        (2, NominalSourceDomain::Hll),
-        (3, NominalSourceDomain::Bitmap),
-    ]);
-    let handle = IcebergTableHandle::try_new(table_handle_params(&schema, None))
-        .unwrap()
-        .with_nominal_declarations(domains.clone())
-        .unwrap();
+    let handle = IcebergTableHandle::try_new(table_handle_params(&schema, None)).unwrap();
     let columns = [3, 2, 3]
         .map(|id| IcebergColumnHandle::base_column_of(&schema, id).unwrap())
         .to_vec();
@@ -1741,16 +1707,6 @@ fn complete_nominal_table_and_window_use_exact_declarations() {
     assert_unchanged(&fixture.build());
     let invalid = fixture.build_modified(None, Some(bytes::Bytes::from_static(&[0x80])));
     assert_connector(&invalid, ConnectorCodecErrorKind::InvalidValue);
-    let mut wrong = fixture.clone();
-    let mut wrong_declarations = domains.clone();
-    wrong_declarations.insert(3, NominalSourceDomain::Hll);
-    wrong.relation = IcebergRuntimeRelation::Table(
-        handle
-            .clone()
-            .with_nominal_declarations(wrong_declarations)
-            .unwrap(),
-    );
-    assert_connector(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
 
     let to = handle.read_domain().unwrap().clone();
     let from = crate::delete_semantics::test_read_domain(&schema, &[], 10);
@@ -1765,8 +1721,6 @@ fn complete_nominal_table_and_window_use_exact_declarations() {
         to_read_domain: to,
         partition_spec_jsons: handle.partition_spec_jsons().clone(),
     })
-    .unwrap()
-    .with_nominal_declarations(domains)
     .unwrap();
     let relation = IcebergRuntimeRelation::ChangeWindow(window);
     let window_fixture = Fixture {
@@ -1780,111 +1734,6 @@ fn complete_nominal_table_and_window_use_exact_declarations() {
         metadata: None,
     };
     assert_unchanged(&published(&window_fixture).build());
-}
-
-#[test]
-fn recursive_nominal_table_window_and_projected_struct_field_keep_exact_frozen_domains() {
-    use crate::schema_mapping::nominal_declaration::{self, NominalSourceDomain};
-    let metadata = nominal_declaration::recursive_tests::metadata();
-    let schema = metadata.current_schema();
-    let declarations = nominal_declaration::from_metadata(&metadata).unwrap();
-    let table = IcebergTableHandle::try_new(table_handle_params(schema, None))
-        .unwrap()
-        .with_nominal_declarations(declarations.clone())
-        .unwrap();
-    let root = IcebergColumnHandle::base_column_of(schema, 1).unwrap();
-    let hll_id = schema.field_by_name("payload.state").unwrap().id;
-    assert_eq!(declarations[&hll_id], NominalSourceDomain::Hll);
-    let columns = vec![root.clone(), root.dereference(&[hll_id]).unwrap(), root];
-    let relation = IcebergRuntimeRelation::Table(table.clone());
-    let public = fixture_public_read_schema(&relation, &columns).unwrap();
-    let bindings = public.execution_schema().unwrap();
-    assert_eq!(
-        bindings.binding(1).unwrap().logical_type(),
-        novarocks_scalar_types::ValueLogicalType::Hll
-    );
-    assert_eq!(
-        bindings
-            .binding(0)
-            .unwrap()
-            .child_at(0)
-            .unwrap()
-            .child_at(0)
-            .unwrap()
-            .value_type()
-            .kind(),
-        &novarocks_scalar_types::ValueKind::Nominal(novarocks_scalar_types::ValueLogicalType::Hll)
-    );
-    let fixture = Fixture {
-        source: source_for(&relation),
-        domains: BTreeMap::new(),
-        published_source: None,
-        published_bindings: None,
-        fields: public.schema().fields().to_vec(),
-        relation,
-        columns: columns.clone(),
-        metadata: None,
-    };
-    let fixture = published(&fixture);
-    assert_unchanged(&fixture.build());
-    let mut wrong = fixture.clone();
-    let mut drift = declarations.clone();
-    drift.insert(hll_id, NominalSourceDomain::Bitmap);
-    wrong.relation =
-        IcebergRuntimeRelation::Table(table.clone().with_nominal_declarations(drift).unwrap());
-    assert_connector(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
-    let mut erased = fixture.clone();
-    erased.relation = IcebergRuntimeRelation::Table(
-        table
-            .clone()
-            .with_nominal_declarations(BTreeMap::new())
-            .unwrap(),
-    );
-    assert_connector(&erased.build(), ConnectorCodecErrorKind::InconsistentFields);
-    let to = table.read_domain().unwrap().clone();
-    let from = crate::delete_semantics::test_read_domain(schema, &[], 10);
-    let window = IcebergChangeWindowHandle::try_new(IcebergChangeWindowHandleParams {
-        schema_table_name: table.schema_table_name().clone(),
-        table_schema_json: table.table_schema_json().into(),
-        // A table read may repeat projections; the canonical change window's
-        // owned column set must contain each exact handle once.
-        columns: columns[..2].to_vec(),
-        name_mapping_json: None,
-        from_snapshot_id_exclusive: 10,
-        to_snapshot_id_inclusive: 11,
-        from_read_domain: from,
-        to_read_domain: to,
-        partition_spec_jsons: table.partition_spec_jsons().clone(),
-    })
-    .unwrap()
-    .with_nominal_declarations(declarations)
-    .unwrap();
-    let relation = IcebergRuntimeRelation::ChangeWindow(window);
-    let fixture = Fixture {
-        source: source_for(&relation),
-        relation,
-        columns: columns[..2].to_vec(),
-        fields: fixture.fields[..2].to_vec(),
-        ..fixture
-    };
-    let fixture = published(&fixture);
-    let bindings = fixture.published_bindings.as_ref().unwrap();
-    assert_eq!(bindings.len(), 2);
-    assert_eq!(
-        bindings[0]
-            .child_at(0)
-            .unwrap()
-            .child_at(0)
-            .unwrap()
-            .value_type()
-            .kind(),
-        &novarocks_scalar_types::ValueKind::Nominal(novarocks_scalar_types::ValueLogicalType::Hll)
-    );
-    assert_eq!(
-        bindings[1].logical_type(),
-        novarocks_scalar_types::ValueLogicalType::Hll
-    );
-    assert_unchanged(&fixture.build());
 }
 
 // Only the connector can inspect the ordered concrete columns before and

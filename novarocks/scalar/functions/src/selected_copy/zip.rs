@@ -280,5 +280,4 @@ pub fn preflight_zip(
 }
 
 #[cfg(test)]
-#[path = "zip_tests.rs"]
 mod tests;

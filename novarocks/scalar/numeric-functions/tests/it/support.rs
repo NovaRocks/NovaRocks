@@ -18,9 +18,11 @@
 use arrow_array::{ArrayRef, Decimal128Array};
 use arrow_schema::DataType;
 use novarocks_functions::{
-    DataFailureReason, EngineFunctionCatalogBuilder, EvaluatedArgument, FunctionArgument,
-    FunctionBindingError, FunctionValueType, KernelEvaluationControl, KernelFailure,
-    PreparedPureKernel, PureEngineFunctionCatalog, ScalarEvaluationInstance,
+    DataFailureReason, EngineFunctionCatalog, EngineFunctionCatalogBuilder, EvaluatedArgument,
+    FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionKind,
+    FunctionResultType, FunctionValueType, KernelEvaluationControl, KernelFailure,
+    PreparedPureKernel, PureEngineFunctionCatalog, ResolvedFunctionBinding,
+    ScalarEvaluationInstance,
     testkit::{
         BoundCall, CallBinding, CallCase,
         scalar::{ExpectedRow, ScalarCase, ScalarReport, check_scalar},
@@ -69,6 +71,32 @@ pub fn catalogue() -> &'static PureEngineFunctionCatalog {
             .unwrap()
     });
     &CATALOGUE
+}
+
+pub fn resolve_exact_scalar(
+    catalog: &EngineFunctionCatalog,
+    name: &str,
+    arguments: &[FunctionArgument],
+) -> ResolvedFunctionBinding {
+    catalog
+        .resolve_bound_user(
+            name,
+            FunctionKind::Scalar,
+            FunctionBindingRequest {
+                expected_result_type: None,
+                arguments,
+                logical_argument_count: arguments.len(),
+            },
+            &Control,
+        )
+        .unwrap_or_else(|error| panic!("{name} must bind exactly: {error}"))
+}
+
+pub fn scalar_result(binding: &ResolvedFunctionBinding) -> &FunctionValueType {
+    let FunctionResultType::Scalar(result) = &binding.selected.result_type else {
+        panic!("scalar binding must have a scalar result")
+    };
+    result
 }
 
 pub fn argument(value_type: FunctionValueType) -> FunctionArgument {

@@ -1626,6 +1626,8 @@ fn future3_bytes<A, B, C, F: std::future::Future>(_: fn(A, B, C) -> F) -> usize 
 
 #[cfg(test)]
 mod tests {
+    mod integer_statistics;
+
     use super::*;
     use novarocks_connector_api::connector::{
         ConnectorMetadata, ConnectorRequestContext, ConnectorTableRequest, ConnectorTableResolution,
@@ -1992,83 +1994,6 @@ mod tests {
             )
             .expect("default selection")
             .is_empty()
-        );
-    }
-
-    #[test]
-    fn collection_preserves_actual_property_domains_and_plain_carriers() {
-        let schema = crate::iceberg::spec::Schema::builder()
-            .with_fields(vec![
-                Arc::new(crate::iceberg::spec::NestedField::optional(
-                    1,
-                    "h",
-                    Type::Primitive(PrimitiveType::Binary),
-                )),
-                Arc::new(crate::iceberg::spec::NestedField::optional(
-                    2,
-                    "b",
-                    Type::Primitive(PrimitiveType::Binary),
-                )),
-                Arc::new(crate::iceberg::spec::NestedField::optional(
-                    3,
-                    "n",
-                    Type::Primitive(PrimitiveType::Fixed(16)),
-                )),
-                Arc::new(crate::iceberg::spec::NestedField::optional(
-                    4,
-                    "raw",
-                    Type::Primitive(PrimitiveType::Binary),
-                )),
-                Arc::new(crate::iceberg::spec::NestedField::optional(
-                    5,
-                    "fixed",
-                    Type::Primitive(PrimitiveType::Fixed(16)),
-                )),
-            ])
-            .build()
-            .unwrap();
-        let properties = [(
-            crate::schema_mapping::nominal_declaration::PROPERTY.into(),
-            r#"{"version":1,"fields":[{"id":1,"domain":"hll"},{"id":2,"domain":"bitmap"}]}"#.into(),
-        )]
-        .into();
-        let execution = execution_fixture(&schema, properties);
-        let requirements =
-            collection_requirements(&schema, &execution, &StatisticsColumnSelection::Default)
-                .unwrap();
-        use novarocks_scalar_types::ValueLogicalType;
-        assert_eq!(
-            requirements
-                .iter()
-                .map(|requirement| requirement.input().value_type().logical_type())
-                .collect::<Vec<_>>(),
-            vec![
-                ValueLogicalType::Hll,
-                ValueLogicalType::Bitmap,
-                ValueLogicalType::Physical,
-                ValueLogicalType::Physical,
-                ValueLogicalType::Physical
-            ]
-        );
-        assert_eq!(
-            requirements
-                .iter()
-                .map(|requirement| requirement.input().data_type().clone())
-                .collect::<Vec<_>>(),
-            vec![
-                DataType::Binary,
-                DataType::Binary,
-                DataType::BinaryView,
-                DataType::BinaryView,
-                DataType::BinaryView
-            ]
-        );
-        assert_eq!(
-            requirements
-                .iter()
-                .map(|requirement| requirement.artifact().input_fields().to_vec())
-                .collect::<Vec<_>>(),
-            vec![vec![1], vec![2], vec![3], vec![4], vec![5]]
         );
     }
 

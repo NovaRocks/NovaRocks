@@ -26,4 +26,5 @@ mod result_render_type;
 mod canonical_fact;
 mod coercion;
 mod declared_projection;
+mod logical_metadata;
 mod trino_coercion;

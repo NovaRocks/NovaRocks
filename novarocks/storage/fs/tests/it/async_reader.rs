@@ -49,7 +49,7 @@ use parquet::file::properties::WriterProperties;
 use tokio::sync::Notify;
 
 /// Spawns each file task on the runtime but holds it until the test
-/// releases its spawn index, or drops it unrun when told to fail it.
+/// releases its spawn index. A failed task is dropped unrun on release.
 struct OrderedGateSpawner {
     handle: tokio::runtime::Handle,
     started: AtomicUsize,
@@ -75,18 +75,6 @@ impl OrderedGateSpawner {
         self.started.load(Ordering::SeqCst)
     }
 
-    fn wait_for_both_chunks(&self) {
-        self.handle.block_on(async {
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                while self.started() < 2 {
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .expect("both column chunks are in flight together");
-        });
-    }
-
     fn gate(&self, index: usize) -> Arc<Notify> {
         Arc::clone(
             self.gates
@@ -100,6 +88,16 @@ impl OrderedGateSpawner {
     fn release(&self, index: usize) {
         self.released.lock().unwrap().push(index);
         self.gate(index).notify_one();
+    }
+
+    async fn wait_for_pair(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while self.started() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("both column chunks are in flight together");
     }
 
     fn fail_unrun(&self, index: usize) {
@@ -537,7 +535,7 @@ fn a_decoder_request_s_ranges_run_concurrently_and_land_in_order() {
             .expect("open");
         collect_awaited(&mut reader).await
     });
-    gated.wait_for_both_chunks();
+    handle.block_on(gated.wait_for_pair());
     // The later chunk completes first; the decoder still gets each chunk
     // at its own range.
     gated.release(1);
@@ -587,9 +585,9 @@ fn a_failed_range_stops_its_sibling_and_the_error_wins() {
             .expect("open");
         collect_awaited(&mut reader).await
     });
-    // The first error can end the buffered read before the second future is
-    // polled. Inject it only once there is a real sibling to cancel.
-    gated.wait_for_both_chunks();
+    // An earlier failure can legitimately prevent the second dispatch.
+    // Fail the first range only once there is a sibling to cancel.
+    handle.block_on(gated.wait_for_pair());
     gated.release(0);
     let error = handle
         .block_on(reading)

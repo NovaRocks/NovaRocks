@@ -813,7 +813,6 @@ impl ParquetFooterCache {
 #[derive(Clone, Debug)]
 pub struct IcebergReadRelation {
     read_projection: IcebergReadProjection,
-    nominals: Arc<crate::schema_mapping::nominal_declaration::NominalSourceDeclarations>,
     table_schema: Arc<Schema>,
     partition_spec: PartitionSpec,
     name_mapping: Option<Arc<NameMapping>>,
@@ -845,7 +844,6 @@ impl IcebergReadRelation {
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
             read_projection: IcebergReadProjection::for_table(handle),
-            nominals: Arc::new(handle.nominal_declarations().clone()),
             table_schema: Arc::new(handle.parse_table_schema()?),
             partition_spec: handle.parse_partition_spec(partition_spec_id)?,
             name_mapping: parse_name_mapping(handle.name_mapping_json())?,
@@ -870,7 +868,6 @@ impl IcebergReadRelation {
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
             read_projection: IcebergReadProjection::for_state_owner(handle.aggregate_state_owner()),
-            nominals: Arc::new(handle.nominal_declarations().clone()),
             table_schema: Arc::new(handle.parse_table_schema()?),
             partition_spec: handle.parse_partition_spec(partition_spec_id)?,
             name_mapping: parse_name_mapping(handle.name_mapping_json())?,
@@ -977,7 +974,6 @@ pub(super) fn create_table_changes_page_stream(
     let file = ParquetFileRange::of_event(split);
     let (columns, output_projection) =
         super::output::table_changes_projection(request.columns, split)?;
-    let nominals = Arc::new(request.handle.nominal_declarations().clone());
     let read_projection = IcebergReadProjection::Sql;
     if file.is_whole_file()
         && let Some(source) = partition_constants_source(
@@ -988,7 +984,6 @@ pub(super) fn create_table_changes_page_stream(
                 spec: &partition_spec,
                 values: &partition_values,
                 read_projection,
-                nominals: &nominals,
             },
             request.context.clone(),
             Some(output_projection.clone()),
@@ -1001,7 +996,6 @@ pub(super) fn create_table_changes_page_stream(
             file,
             snapshot: None,
             read_projection,
-            nominals,
             name_mapping,
             columns,
             footers: request.footers,
@@ -1211,7 +1205,6 @@ struct ParquetSplitRequest {
     file: ParquetFileRange,
     snapshot: Option<SnapshotParquetRead>,
     read_projection: IcebergReadProjection,
-    nominals: Arc<crate::schema_mapping::nominal_declaration::NominalSourceDeclarations>,
     name_mapping: Option<Arc<NameMapping>>,
     columns: Vec<IcebergColumnHandle>,
     footers: Arc<ParquetFooterCache>,
@@ -1239,7 +1232,6 @@ impl ParquetSplitRequest {
                 mode: request.delete_mode,
             }),
             read_projection: request.relation.read_projection,
-            nominals: request.relation.nominals.clone(),
             name_mapping: request.relation.name_mapping.clone(),
             columns: request.columns.to_vec(),
             footers: request.footers,
@@ -1287,7 +1279,6 @@ impl ParquetSplitRequest {
             snapshot: self.snapshot,
             table_schema: admitted.table_schema,
             read_projection: self.read_projection,
-            nominals: self.nominals,
             name_mapping: self.name_mapping,
             partition_spec: admitted.partition_spec,
             partition_values: admitted.partition_values,
@@ -1563,7 +1554,6 @@ fn try_partition_only_page_source(
             spec: &relation.partition_spec,
             values: partition_values,
             read_projection: relation.read_projection,
-            nominals: &relation.nominals,
         },
         context,
         output_projection,
@@ -1575,7 +1565,6 @@ struct PartitionOnlyLayout<'a> {
     spec: &'a PartitionSpec,
     values: &'a Struct,
     read_projection: IcebergReadProjection,
-    nominals: &'a crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
 }
 
 fn partition_constants_source(
@@ -1606,12 +1595,8 @@ fn partition_constants_source(
         match column.source() {
             IcebergColumnSource::IdentityPartitionConstant(value) => {
                 let array = constant_column(value.as_ref(), column.target(), 1)?;
-                let target = output_carrier(
-                    column.target(),
-                    layout.read_projection,
-                    layout.nominals,
-                    layout.schema,
-                )?;
+                let target =
+                    output_carrier(column.target(), layout.read_projection, layout.schema)?;
                 constants.push((array, target));
             }
             IcebergColumnSource::Physical { .. }
@@ -1829,7 +1814,6 @@ pub struct IcebergParquetPageSource {
     file: ParquetFileRange,
     table_schema: Arc<Schema>,
     read_projection: IcebergReadProjection,
-    nominals: Arc<crate::schema_mapping::nominal_declaration::NominalSourceDeclarations>,
     name_mapping: Option<Arc<NameMapping>>,
     partition_spec: PartitionSpec,
     partition_values: Struct,
@@ -1971,7 +1955,6 @@ impl IcebergParquetPageSource {
                     column.target(),
                     self.read_projection
                         .for_column(column.handle().base_field_id()),
-                    &self.nominals,
                     &self.table_schema,
                 )
             })
@@ -2345,7 +2328,6 @@ impl IcebergParquetPageSource {
             }
             let relation = IcebergReadRelation {
                 read_projection: self.read_projection,
-                nominals: self.nominals.clone(),
                 table_schema: Arc::clone(&self.table_schema),
                 partition_spec: self.partition_spec.clone(),
                 name_mapping: self.name_mapping.clone(),
@@ -2737,18 +2719,16 @@ impl IcebergParquetPageSource {
     }
 }
 
-/// Use the frozen Iceberg field IDs to exclude nominal leaves from the view
-/// selection. This is the same primitive carrier choice as the schema author.
+/// Preserve the source carrier for Fixed unless the selected projection maps it to bytes.
 fn output_carrier(
     field: &Field,
     projection: IcebergReadProjection,
-    nominals: &crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
     table_schema: &Schema,
 ) -> Result<arrow::datatypes::DataType, ConnectorError> {
     use arrow::datatypes::{DataType, FieldRef};
     use novarocks_scalar_types::ValueLogicalType;
     let child = |field: &FieldRef| {
-        let carrier = output_carrier(field, projection, nominals, table_schema)?;
+        let carrier = output_carrier(field, projection, table_schema)?;
         Ok::<_, ConnectorError>(if &carrier == field.data_type() {
             Arc::clone(field)
         } else {
@@ -2767,9 +2747,7 @@ fn output_carrier(
         DataType::Map(entries, ordered) => DataType::Map(child(entries)?, *ordered),
         ty => {
             let id = crate::schema_mapping::field_id_for_arrow_field(field).map_err(corrupt)?;
-            let domain = id
-                .and_then(|id| nominals.get(&id))
-                .map_or(ValueLogicalType::Physical, |domain| domain.logical_type());
+            let domain = ValueLogicalType::Physical;
             let original = id.and_then(|id| table_schema.field_by_id(id));
             if let Some(storage) = original
                 && let crate::iceberg::spec::Type::Primitive(primitive) =

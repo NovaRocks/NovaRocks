@@ -48,6 +48,7 @@ pub struct WorkerMetricsRegistry {
         Option<std::sync::Arc<dyn Fn() -> QueryExecutionResourceSnapshot + Send + Sync>>,
     worker_node: Option<novarocks_worker::WorkerTaskControl>,
     worker_node_gauges: IntGaugeVec,
+    blocked_handoffs: IntGaugeVec,
     worker_node_snapshot_available: IntGauge,
     preparation_gauges: IntGaugeVec,
     preparation_snapshot_available: IntGauge,
@@ -1038,6 +1039,17 @@ impl WorkerMetricsRegistry {
         let registry = Registry::new();
         register_node_info(&registry, ClusterRole::Worker)?;
         novarocks_worker_rpc::metrics::register(&registry)?;
+        let blocked_handoffs = IntGaugeVec::new(
+            Opts::new(
+                "novarocks_worker_ingress_handoff_blocked",
+                "Whether an original input is waiting after a full Worker handoff.",
+            ),
+            &["source"],
+        )
+        .map_err(|error| error.to_string())?;
+        registry
+            .register(Box::new(blocked_handoffs.clone()))
+            .map_err(|error| error.to_string())?;
         let worker_node_gauges = IntGaugeVec::new(
             Opts::new(
                 "novarocks_worker_node_resources",
@@ -1155,6 +1167,7 @@ impl WorkerMetricsRegistry {
             rpc_query_resources: None,
             worker_node: None,
             worker_node_gauges,
+            blocked_handoffs,
             worker_node_snapshot_available,
             preparation_gauges,
             preparation_snapshot_available,
@@ -1308,6 +1321,20 @@ impl WorkerMetricsRegistry {
                 .publish(runtime.node_memory().parking_stats());
         }
         self.runtime_control.sample(self.worker_node.as_ref());
+        if let Some(owner) = &self.worker_node {
+            let blocked = owner.ingress_pressure();
+            for (source, full) in [
+                ("creation_header", blocked.creation_header),
+                ("process_rejection", blocked.process_rejection),
+                ("create", blocked.create),
+                ("rejected_update", blocked.rejected_update),
+                ("update", blocked.update),
+            ] {
+                self.blocked_handoffs
+                    .with_label_values(&[source])
+                    .set(i64::from(full));
+            }
+        }
         let node = self
             .worker_node
             .as_ref()

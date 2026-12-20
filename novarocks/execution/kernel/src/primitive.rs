@@ -43,7 +43,6 @@ pub enum PrimitiveType {
     Binary,
     Varbinary,
     Json,
-    Hll,
     Object,
     Percentile,
     Function,
@@ -52,7 +51,7 @@ pub enum PrimitiveType {
 
 impl PrimitiveType {
     pub fn is_opaque_binary(self) -> bool {
-        matches!(self, Self::Hll | Self::Object | Self::Percentile)
+        matches!(self, Self::Object | Self::Percentile)
     }
 
     pub fn is_json(self) -> bool {
@@ -74,7 +73,6 @@ mod tests {
 
     #[test]
     fn primitive_type_marks_opaque_binary_family() {
-        assert!(PrimitiveType::Hll.is_opaque_binary());
         assert!(PrimitiveType::Object.is_opaque_binary());
         assert!(PrimitiveType::Percentile.is_opaque_binary());
         assert!(!PrimitiveType::Varbinary.is_opaque_binary());

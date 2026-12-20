@@ -1523,6 +1523,7 @@ Runtime query memory attribution and retention
 **System secondary**
 
 - `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:rpc-ingress/concurrent-frame-receive` · [definition](../system-test-runner/src/scenarios/rpc_ingress/receive.rs)
 
 ### `query.recovery`
 
@@ -1653,6 +1654,8 @@ Native request bounds, admission, and concurrent control
 - `system-scenario:rpc-ingress/apply-reply-capacity-refusal` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:rpc-ingress/async-scheduling-pressure` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:rpc-ingress/blocking-saturation-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/concurrent-frame-receive` · [definition](../system-test-runner/src/scenarios/rpc_ingress/receive.rs)
+- `system-scenario:rpc-ingress/concurrent-short-statements` · [definition](../system-test-runner/src/scenarios/result_delivery_concurrency.rs)
 - `system-scenario:rpc-ingress/current-gate-observation` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:rpc-ingress/outer-preflight-rejection` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:rpc-ingress/partial-body-deadline` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
@@ -2104,6 +2107,7 @@ Native Task creation, progress, retry, and closure
 **System secondary**
 
 - `system-scenario:query-concurrency/success-before-release-ack` · [definition](../system-test-runner/src/scenarios/query_concurrency/success_before_release.rs)
+- `system-scenario:rpc-ingress/concurrent-frame-receive` · [definition](../system-test-runner/src/scenarios/rpc_ingress/receive.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 
 ### `task.preparation`

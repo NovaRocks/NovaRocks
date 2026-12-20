@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact manifest admission before body, handler or gate admission.
+//! Exact manifest admission before body, handler or resource ownership.
 
 use super::super::*;
 use hyper::http::HeaderValue;
 use novarocks_rpc_codec::rpc::RPC_METHODS;
 use std::future::{Ready, ready};
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CONTROL_RESPONSE_CAP: usize = 1729;
 
@@ -53,7 +53,7 @@ impl Drop for UnreadBody {
 struct Handler {
     observed: Arc<Observed>,
     forbidden: bool,
-    expected_gate: Option<&'static str>,
+    expected_response_limit: Option<usize>,
     expected_control_response_max_bytes: Option<usize>,
 }
 impl Clone for Handler {
@@ -66,7 +66,7 @@ impl Clone for Handler {
         Self {
             observed: self.observed.clone(),
             forbidden: false,
-            expected_gate: self.expected_gate,
+            expected_response_limit: self.expected_response_limit,
             expected_control_response_max_bytes: self.expected_control_response_max_bytes,
         }
     }
@@ -88,8 +88,8 @@ impl Service<Request<Body>> for Handler {
         self.observed.calls.fetch_add(1, Ordering::SeqCst);
         let ownership = request.extensions().get::<Arc<RpcIngressOwnership>>();
         assert_eq!(
-            ownership.map(|owner| owner._permit.class),
-            self.expected_gate
+            ownership.map(|owner| owner.response_max_bytes()),
+            self.expected_response_limit
         );
         assert_eq!(
             ownership.and_then(|owner| owner.control_response_max_bytes()),
@@ -99,10 +99,8 @@ impl Service<Request<Body>> for Handler {
         ready(Ok(Response::new(tonic::body::empty_body())))
     }
 }
-fn config(domain: RpcEndpointDomain) -> RpcIngressConfig {
+fn config(_domain: RpcEndpointDomain) -> RpcIngressConfig {
     RpcIngressConfig {
-        ordinary_running: usize::from(domain == RpcEndpointDomain::WorkerData),
-        ordinary_waiting: 0,
         ordinary_response_max_bytes: 2048,
         control_response_max_bytes: CONTROL_RESPONSE_CAP,
         ..RpcIngressConfig::default()
@@ -119,7 +117,7 @@ fn forbidden(domain: RpcEndpointDomain, observed: &Arc<Observed>) -> RpcIngressS
         Handler {
             observed: observed.clone(),
             forbidden: true,
-            expected_gate: None,
+            expected_response_limit: None,
             expected_control_response_max_bytes: None,
         },
         config(domain),
@@ -130,7 +128,7 @@ fn forbidden(domain: RpcEndpointDomain, observed: &Arc<Observed>) -> RpcIngressS
 }
 
 #[tokio::test]
-async fn wrong_domain_requests_refuse_before_body_handler_and_gates() {
+async fn wrong_domain_requests_refuse_before_body_handler_and_ownership() {
     for domain in [
         RpcEndpointDomain::WorkerData,
         RpcEndpointDomain::WorkerControl,
@@ -150,7 +148,6 @@ async fn wrong_domain_requests_refuse_before_body_handler_and_gates() {
                 header::CONTENT_LENGTH,
                 HeaderValue::from_static("18446744073709551615"),
             );
-            let capacities = (ingress.ordinary.running.available_permits(),);
             let response = ingress.call(input);
             assert_eq!(
                 observed.exits.load(Ordering::SeqCst),
@@ -158,7 +155,6 @@ async fn wrong_domain_requests_refuse_before_body_handler_and_gates() {
                 "body exits synchronously at refusal"
             );
             assert_eq!(observed.clones.load(Ordering::SeqCst), 0);
-            assert_eq!(capacities, (ingress.ordinary.running.available_permits(),));
             assert_eq!(response.await.unwrap().headers()["grpc-status"], "12");
             assert_eq!(observed.calls.load(Ordering::SeqCst), 0);
             assert_eq!(observed.polls.load(Ordering::SeqCst), 0);
@@ -204,26 +200,12 @@ async fn every_allowed_manifest_method_uses_its_domain_even_without_metrics() {
                 Handler {
                     observed: observed.clone(),
                     forbidden: false,
-                    expected_gate: match domain {
-                        RpcEndpointDomain::WorkerData => {
-                            Some(if contract.method == RpcMethod::FetchRootResult {
-                                "root_result"
-                            } else if matches!(
-                                contract.method,
-                                RpcMethod::SubscribeTaskStatus
-                                    | RpcMethod::FetchTaskDynamicFilters
-                                    | RpcMethod::GetFinalTaskInfo
-                                    | RpcMethod::GetFinalNodeExecutionInfo
-                            ) {
-                                "observation"
-                            } else if contract.method.is_exchange_control() {
-                                "exchange_control"
-                            } else {
-                                "ordinary"
-                            })
-                        }
-                        RpcEndpointDomain::WorkerControl => Some("control"),
-                    },
+                    expected_response_limit: Some(
+                        contract
+                            .method
+                            .limits(config(domain).message_limits())
+                            .response_max_bytes,
+                    ),
                     expected_control_response_max_bytes: (domain
                         == RpcEndpointDomain::WorkerControl
                         || contract.method.is_exchange_control())
@@ -243,16 +225,12 @@ async fn every_allowed_manifest_method_uses_its_domain_even_without_metrics() {
             assert_eq!(observed.polls.load(Ordering::SeqCst), 0);
             assert_eq!(observed.exits.load(Ordering::SeqCst), 1);
             drop(response);
-            assert_eq!(
-                ingress.ordinary.running.available_permits(),
-                config(domain).ordinary_running
-            );
         }
     }
 }
 
 #[tokio::test]
-async fn heartbeat_uses_control_body_limit_and_never_ordinary_gate() {
+async fn heartbeat_uses_control_body_limit() {
     let observed = Arc::new(Observed::default());
     let mut limits = config(RpcEndpointDomain::WorkerControl);
     limits.control_request_max_bytes = 1;
@@ -261,7 +239,7 @@ async fn heartbeat_uses_control_body_limit_and_never_ordinary_gate() {
         Handler {
             observed: observed.clone(),
             forbidden: false,
-            expected_gate: Some("control"),
+            expected_response_limit: Some(CONTROL_RESPONSE_CAP),
             expected_control_response_max_bytes: Some(CONTROL_RESPONSE_CAP),
         },
         limits,
@@ -287,7 +265,7 @@ async fn expired_first_poll_refuses_ready_bodies_before_handlers_in_every_class(
             Handler {
                 observed: observed.clone(),
                 forbidden: false,
-                expected_gate: None,
+                expected_response_limit: None,
                 expected_control_response_max_bytes: None,
             },
             config(contract.endpoint),

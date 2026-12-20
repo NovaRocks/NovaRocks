@@ -26,7 +26,8 @@ use crate::loaded_table::IcebergPhysicalTable;
 use crate::typed_boundary::{IcebergTypedBoundary, PreparedSourceAccess};
 use crate::typed_read::IcebergPlannedDataFile;
 use crate::typed_read::prepared_source_proof::{
-    validate_prepared_endpoint, validate_referenced_specs, validate_window_lineage,
+    PreparedIntegerDomains, validate_prepared_endpoint, validate_referenced_specs,
+    validate_window_lineage,
 };
 use novarocks_connector_api::connector::read_stack::adapter::{
     TypedConnectorSplitOpenRequest, TypedConnectorSplitSource,
@@ -109,6 +110,7 @@ pub(crate) struct Work {
     context: ConnectorRequestContext,
     original: ConnectorOriginalResultScope,
     frozen: IcebergPhysicalTable,
+    integer_domains: Option<PreparedIntegerDomains>,
     domains: [Option<Arc<ReadDomain>>; 2],
     fresh: FreshObservation,
     phase: Phase,
@@ -139,12 +141,13 @@ impl Work {
                     .ok_or_else(|| invalid("prepared endpoint domain is absent"))?;
                 // The original helper checks control/UUID before this endpoint
                 // and its To-effective interpretation. It never checks Current.
-                validate_prepared_endpoint(
+                self.integer_domains = Some(validate_prepared_endpoint(
                     self.receipt.source.access.metadata(),
                     observed.table.metadata(),
                     domain,
+                    self.integer_domains.take(),
                     &self.context,
-                )?;
+                )?);
                 if index == 1
                     && let Some(from) = &self.domains[0]
                 {
@@ -176,14 +179,20 @@ impl Work {
                 let snapshot = self.endpoints[index]
                     .take()
                     .ok_or_else(|| invalid("original prepared endpoint was already consumed"))?;
-                self.planned[index] =
-                    Some(self.boundary.plan_prepared_source_endpoint(
+                self.planned[index] = Some(
+                    self.boundary.plan_prepared_source_endpoint(
                         self.request.as_ref().ok_or_else(|| {
                             invalid("prepared split inputs were already consumed")
                         })?,
                         self.domains[index].as_ref().unwrap(),
+                        &self
+                            .integer_domains
+                            .as_ref()
+                            .expect("completed prepared endpoint proof")
+                            .frozen,
                         snapshot,
-                    )?);
+                    )?,
+                );
             }
             Phase::Finish => {
                 let request = self
@@ -329,6 +338,7 @@ impl IcebergMetadataCpuOriginal {
                 context,
                 original: preparation.original().clone(),
                 frozen,
+                integer_domains: None,
                 domains,
                 fresh,
                 phase: Phase::Proof(0),

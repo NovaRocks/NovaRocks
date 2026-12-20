@@ -32,6 +32,7 @@ pub(super) fn with_nullability(
 }
 
 /// A read-only SQL spelling projection of the sole value-domain identity.
+#[cfg(test)]
 pub(crate) fn sql_logical_projection(
     logical: novarocks_scalar_types::ValueLogicalType,
 ) -> Option<novarocks_catalog_types::schema::SqlType> {
@@ -41,11 +42,12 @@ pub(crate) fn sql_logical_projection(
         V::Json => Some(S::Json),
         V::Number => Some(S::Number),
         V::JsonPath => Some(S::JsonPath),
-        V::Hll => Some(S::Hll),
-        V::Bitmap => Some(S::Bitmap),
         V::Variant => Some(S::Variant),
         V::LargeInt => Some(S::LargeInt),
-        _ => None,
+        V::Uuid => Some(S::Uuid),
+        V::Object => Some(S::Object),
+        V::Percentile => Some(S::Percentile),
+        V::Physical => None,
     }
 }
 

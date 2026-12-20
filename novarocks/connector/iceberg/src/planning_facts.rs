@@ -25,9 +25,8 @@ use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorReq
 use novarocks_connector_types::{
     CONNECTOR_FIELD_HIDDEN_FROM_SQL, CatalogName, ConnectorColumnDefault, ConnectorError,
     ConnectorErrorKind, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
-    ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
-    ConnectorTableForeignKeyConstraint, ConnectorTableIdentity, ConnectorTablePlanningFacts,
-    ConnectorTableUniqueConstraint,
+    ConnectorTableColumnVisibility, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity,
+    ConnectorTablePlanningFacts, ConnectorTableUniqueConstraint,
 };
 
 use crate::scan_model::{IcebergDataFileInfo, IcebergDeleteFileContent, IcebergTableInfo};
@@ -162,8 +161,6 @@ pub struct IcebergTablePlanningFactsInput<'a> {
     /// behind it, so they pass `None` and expose no write defaults.
     pub iceberg_schema: Option<&'a crate::iceberg::spec::Schema>,
     pub metadata_columns: &'a [String],
-    pub(crate) nominal_declarations:
-        &'a crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
     /// The already-loaded physical table facts. Retained historical schemas
     /// must not be reparsed through a separate JSON interpretation boundary.
     pub table_metadata: Option<&'a crate::iceberg::spec::TableMetadata>,
@@ -207,19 +204,6 @@ fn table_planning_columns<'a>(
                 ConnectorTableColumnVisibility::Hidden
             } else {
                 ConnectorTableColumnVisibility::Sql
-            };
-            let source = input
-                .iceberg_schema
-                .and_then(|schema| schema.as_struct().fields().get(ordinal));
-            let domain = source.and_then(|source| input.nominal_declarations.get(&source.id));
-            let semantic_kind = match domain {
-                Some(crate::schema_mapping::nominal_declaration::NominalSourceDomain::Bitmap) => {
-                    ConnectorTableColumnSemanticKind::Bitmap
-                }
-                Some(crate::schema_mapping::nominal_declaration::NominalSourceDomain::Hll) => {
-                    ConnectorTableColumnSemanticKind::Hll
-                }
-                None => ConnectorTableColumnSemanticKind::None,
             };
             let role = if input
                 .metadata_columns
@@ -265,7 +249,6 @@ fn table_planning_columns<'a>(
                     )
                 })?,
                 visibility,
-                semantic_kind,
                 role,
             )
             .with_write_default(write_default)
@@ -569,7 +552,7 @@ mod tests {
     use arrow::datatypes::{DataType, Field, Schema};
     use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_types::{
-        ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
+        ConnectorTableColumnRole, ConnectorTableColumnVisibility,
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
 
@@ -623,10 +606,6 @@ mod tests {
             Field::new("internal", DataType::Utf8, true).with_metadata(hidden_metadata),
         ]));
         let metadata_columns = vec!["row_id".to_string()];
-        let nominal_declarations = BTreeMap::from([(
-            1,
-            crate::schema_mapping::nominal_declaration::NominalSourceDomain::Bitmap,
-        )]);
         let source_schema = crate::iceberg::spec::Schema::builder()
             .with_fields(vec![Arc::new(crate::iceberg::spec::NestedField::optional(
                 1,
@@ -643,7 +622,6 @@ mod tests {
             schema: &schema,
             iceberg_schema: Some(&source_schema),
             metadata_columns: &metadata_columns,
-            nominal_declarations: &nominal_declarations,
             table_metadata: Some(&metadata),
             namespace: &namespace,
             catalog_name: &catalog_name,
@@ -651,10 +629,6 @@ mod tests {
         })
         .expect("planning facts");
 
-        assert_eq!(
-            facts.column_facts()[0].semantic_kind(),
-            ConnectorTableColumnSemanticKind::Bitmap
-        );
         assert_eq!(
             facts.column_facts()[1].role(),
             ConnectorTableColumnRole::RowLineageSystem
@@ -751,7 +725,6 @@ mod tests {
             schema: arrow_schema,
             iceberg_schema,
             metadata_columns: &[],
-            nominal_declarations: &BTreeMap::new(),
             table_metadata: metadata.as_ref(),
             namespace: &namespace,
             catalog_name: &catalog_name,
@@ -828,7 +801,6 @@ mod tests {
         let namespace = Arc::from("db");
         let catalog_name = CatalogName::parse("ice").unwrap();
         let request = context();
-        let nominal = BTreeMap::new();
         for (kind, literal, arrow) in [
             (
                 Type::Primitive(PrimitiveType::String),
@@ -850,7 +822,6 @@ mod tests {
                 schema: &arrow_schema,
                 iceberg_schema: Some(&iceberg_schema),
                 metadata_columns: &[],
-                nominal_declarations: &nominal,
                 table_metadata: None,
                 namespace: &namespace,
                 catalog_name: &catalog_name,
@@ -991,12 +962,10 @@ mod tests {
         let namespace = Arc::from("db");
         let catalog_name = CatalogName::parse("ice").unwrap();
         let context = context();
-        let nominals = BTreeMap::new();
         let input = || IcebergTablePlanningFactsInput {
             schema: &raw,
             iceberg_schema: Some(iceberg),
             metadata_columns: &[],
-            nominal_declarations: &nominals,
             table_metadata: Some(&metadata),
             namespace: &namespace,
             catalog_name: &catalog_name,
@@ -1134,7 +1103,6 @@ mod tests {
             schema: &arrow_schema,
             iceberg_schema: Some(iceberg_schema.as_ref()),
             metadata_columns: &[],
-            nominal_declarations: &BTreeMap::new(),
             table_metadata: Some(&metadata),
             namespace: &namespace,
             catalog_name: &catalog_name,
@@ -1155,7 +1123,6 @@ mod tests {
             schema: &arrow,
             iceberg_schema: Some(&iceberg),
             metadata_columns: &[],
-            nominal_declarations: &BTreeMap::new(),
             table_metadata: None,
             namespace: &namespace,
             catalog_name: &selected_catalog_name,
@@ -1243,7 +1210,6 @@ mod tests {
             schema: &arrow,
             iceberg_schema: Some(metadata.current_schema()),
             metadata_columns: &[],
-            nominal_declarations: &BTreeMap::new(),
             table_metadata: Some(&metadata),
             namespace: &namespace,
             catalog_name: &selected_catalog_name,
@@ -1305,7 +1271,6 @@ mod tests {
             schema: &arrow_schema,
             iceberg_schema: Some(iceberg_schema.as_ref()),
             metadata_columns: &[],
-            nominal_declarations: &BTreeMap::new(),
             table_metadata: Some(&metadata),
             namespace: &namespace,
             catalog_name: &catalog_name,

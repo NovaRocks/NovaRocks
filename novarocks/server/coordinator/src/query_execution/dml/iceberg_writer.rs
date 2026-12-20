@@ -721,8 +721,6 @@ mod tests {
         let cases = [
             (DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
             (DataType::LargeBinary, ValueLogicalType::Variant),
-            (DataType::Binary, ValueLogicalType::Hll),
-            (DataType::Binary, ValueLogicalType::Bitmap),
             (DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt),
             (DataType::FixedSizeBinary(16), ValueLogicalType::Physical),
             (DataType::LargeBinary, ValueLogicalType::Physical),
@@ -855,8 +853,6 @@ mod tests {
         use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
         for (carrier, domain, spelling) in [
-            (DataType::Binary, ValueLogicalType::Hll, "HLL"),
-            (DataType::Binary, ValueLogicalType::Bitmap, "BITMAP"),
             (
                 DataType::FixedSizeBinary(16),
                 ValueLogicalType::LargeInt,

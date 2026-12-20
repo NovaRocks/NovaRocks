@@ -598,8 +598,6 @@ mod tests {
                 ResultValueDomain::Variant,
                 false,
             ),
-            (V::Hll, D::Binary, ResultValueDomain::Hll, false),
-            (V::Bitmap, D::Binary, ResultValueDomain::Bitmap, false),
             (V::Object, D::Binary, ResultValueDomain::Object, true),
             (
                 V::Percentile,
@@ -649,7 +647,7 @@ mod tests {
         let key = ValueTypeRef::try_new(ValueKind::String, false, Hold::pure()).unwrap();
         let value = ValueTypeRef::try_new(
             if nominal {
-                ValueKind::Nominal(ValueLogicalType::Hll)
+                ValueKind::Nominal(ValueLogicalType::Object)
             } else {
                 ValueKind::Binary
             },
@@ -685,7 +683,7 @@ mod tests {
             id,
             Some(SqlType::Map(
                 Box::new(SqlType::String),
-                Box::new(SqlType::Hll),
+                Box::new(SqlType::Object),
             )),
         );
         (
@@ -778,7 +776,7 @@ mod tests {
             assert_eq!(
                 *value.kind(),
                 if nominal {
-                    ValueKind::Nominal(ValueLogicalType::Hll)
+                    ValueKind::Nominal(ValueLogicalType::Object)
                 } else {
                     ValueKind::Binary
                 }
@@ -814,8 +812,8 @@ mod tests {
         let (factory, original) = declared_map(true);
         for domain in [
             None,
-            Some(ValueLogicalType::Bitmap),
-            Some(ValueLogicalType::Hll),
+            Some(ValueLogicalType::Percentile),
+            Some(ValueLogicalType::Object),
         ] {
             use novarocks_scalar_types::{
                 ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime as Hold,
@@ -843,7 +841,7 @@ mod tests {
                         ..original.clone()
                     }])
                     .is_ok(),
-                domain == Some(ValueLogicalType::Hll)
+                domain == Some(ValueLogicalType::Object)
             );
         }
         let semantics =

@@ -98,8 +98,6 @@ pub enum TypeSpec {
     Variant,
     Uuid,
     Binary,
-    /// Explicit bitmap bytes; the Binary carrier does not authorize this domain.
-    Bitmap,
     Date,
     Datetime,
     /// A complete SQL clock or interval, including the exact qualifier.
@@ -307,8 +305,6 @@ impl Signature {
         let mut result = String::new();
         match result_domain {
             Some(novarocks_scalar_types::ValueLogicalType::Json) => result.push_str("json"),
-            Some(novarocks_scalar_types::ValueLogicalType::Hll) => result.push_str("hyperloglog"),
-            Some(novarocks_scalar_types::ValueLogicalType::Bitmap) => result.push_str("bitmap"),
             Some(novarocks_scalar_types::ValueLogicalType::Percentile) => {
                 result.push_str("percentile")
             }
@@ -384,7 +380,6 @@ impl TypeSpec {
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
             Self::Binary | Self::JsonBinary => output.push_str("varbinary"),
-            Self::Bitmap => output.push_str("bitmap"),
             Self::Date => output.push_str("date"),
             Self::Datetime => output.push_str("timestamp(p)"),
             Self::Time(_)
@@ -500,7 +495,6 @@ impl TypeSpec {
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
             Self::Binary => output.push_str("binary"),
-            Self::Bitmap => output.push_str("bitmap"),
             Self::Date => output.push_str("date"),
             Self::Datetime => output.push_str("datetime"),
             Self::TimestampWithStep {
@@ -645,7 +639,6 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
             DataType::LargeBinary,
         ) => true,
         (TypeSpec::Uuid, DataType::FixedSizeBinary(16)) => true,
-        (TypeSpec::Bitmap, DataType::Binary) => true,
         (TypeSpec::Binary, DataType::Binary) => true,
         (TypeSpec::Binary, DataType::LargeBinary | DataType::BinaryView) => true,
         (TypeSpec::Date, DataType::Date32) => true,
@@ -781,7 +774,6 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataTy
             return Err("character declarations require complete SQL value types".into());
         }
         TypeSpec::Binary => DataType::BinaryView,
-        TypeSpec::Bitmap => DataType::Binary,
         TypeSpec::Date => DataType::Date32,
         TypeSpec::Datetime => DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, None),
         TypeSpec::Time(_)
@@ -1643,11 +1635,6 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
         TypeSpec::JsonText => crate::json_sql::is_text(ty) || ty.data_type() == &DataType::Null,
         // Final matching below uses the complete declared type including precision.
         TypeSpec::FixedTemporal(_) => true,
-        TypeSpec::Bitmap => {
-            ty.data_type() == &DataType::Null
-                || (ty.logical_type() == ValueLogicalType::Bitmap
-                    && ty.data_type() == &DataType::Binary)
-        }
         TypeSpec::Json | TypeSpec::Variant => {
             let domain = if matches!(spec, TypeSpec::Json) {
                 ValueLogicalType::Json

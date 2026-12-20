@@ -19,6 +19,5 @@
 pub mod aggregate_basic;
 pub mod aggregate_extrema;
 pub mod aggregate_extrema_utf8;
-pub mod aggregate_hll_core;
 pub mod aggregate_sum;
 pub mod approx_distinct_kernel;

@@ -102,8 +102,6 @@ fn declaration_syntax(declaration: &SqlType) -> Result<ast::TypeName, TypeSyntax
         SqlType::Number => "NUMBER",
         SqlType::JsonPath => "JsonPath",
         SqlType::Binary => "VARBINARY",
-        SqlType::Bitmap => "BITMAP",
-        SqlType::Hll => "HLL",
         SqlType::Boolean => "BOOLEAN",
         SqlType::Date => "DATE",
         SqlType::DateTime => "DATETIME",
@@ -325,8 +323,6 @@ mod tests {
         for (domain, carrier, spelling) in [
             (ValueLogicalType::Json, DataType::LargeBinary, "JSON"),
             (ValueLogicalType::Variant, DataType::LargeBinary, "VARIANT"),
-            (ValueLogicalType::Hll, DataType::Binary, "HLL"),
-            (ValueLogicalType::Bitmap, DataType::Binary, "BITMAP"),
             (
                 ValueLogicalType::LargeInt,
                 DataType::FixedSizeBinary(16),

@@ -15,17 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::sync::Arc;
-
-use arrow_array::{ArrayRef, Int64Array, StringArray, StructArray};
-use arrow_schema::{DataType, Field};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use datasketches::hll::{HllSketch, HllType};
-use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_functions::datasketches_hll::{HllAccumulator, HllTargetType, hll_estimate};
-use novarocks_functions::hll::{MURMUR_SEED, encode_hll_empty, encode_hll_single, murmur_hash64a};
-use novarocks_functions::sketch_hash::prehash_array_value;
 
 #[test]
 fn known_compact_payload_is_still_readable() {
@@ -44,26 +37,19 @@ fn known_compact_payload_is_still_readable() {
 }
 
 #[test]
-fn legacy_coupon_union_with_typed_sql_string_is_two_and_replay_is_idempotent() {
-    // Independent Java 6.2.0 reference: the old coupon is 0x1cf59c3d,
-    // while SQL UTF-8 "1" prehashes to 0xd68cfa33ac865d67 and coupon 0x069586f8.
-    let values: ArrayRef = Arc::new(StringArray::from(vec![Some("1"), None]));
-    let hash = prehash_array_value(&values, 0, "test").unwrap().unwrap();
-    assert_eq!(hash, 0xd68c_fa33_ac86_5d67);
-    assert_eq!(prehash_array_value(&values, 1, "test").unwrap(), None);
-    let legacy = STANDARD.decode("AgEHEQMIAQQ9nPUc").unwrap();
-    let mut string = HllAccumulator::new_unreserved(10, HllTargetType::Hll6).unwrap();
-    string.update_hash_unreserved(hash).unwrap();
-    let string_payload = string.serialize().unwrap();
-    assert_eq!(string_payload[6], 1);
-    assert_eq!(&string_payload[8..12], &[0xf8, 0x86, 0x95, 0x06]);
-    assert_eq!(string.estimate().unwrap(), 1);
-    for reverse in [false, true] {
-        let (first, second) = if reverse {
-            (&string_payload, &legacy)
-        } else {
-            (&legacy, &string_payload)
-        };
+fn java_coupon_union_preserves_both_hashes_in_either_order_and_on_replay() {
+    // Independent Java DataSketches 6.2.0 coupons for the two inputs.
+    let reference = STANDARD.decode("AgEHEQMIAQQ9nPUc").unwrap();
+    assert_eq!(&reference[8..12], &0x1cf5_9c3d_u32.to_le_bytes());
+    let mut single = HllAccumulator::new_unreserved(10, HllTargetType::Hll6).unwrap();
+    single
+        .update_hash_unreserved(0xd68c_fa33_ac86_5d67)
+        .unwrap();
+    let payload = single.serialize().unwrap();
+    assert_eq!(payload[6], 1);
+    assert_eq!(&payload[8..12], &0x0695_86f8_u32.to_le_bytes());
+    assert_eq!(single.estimate().unwrap(), 1);
+    for (first, second) in [(&payload, &reference), (&reference, &payload)] {
         let mut merged = HllAccumulator::from_payload_unreserved(first).unwrap();
         merged.merge_payload_unreserved(second).unwrap();
         merged.merge_payload_unreserved(first).unwrap();
@@ -181,40 +167,4 @@ fn legacy_ds_hll_semantic_decoder_full_error_before_owner() {
         (error).to_string(),
         "ds_hll: failed to deserialize HLL payload: InvalidData => SET mode contains duplicate coupons"
     );
-}
-
-#[test]
-fn sqlx2_value_codec_hll_empty_and_single_are_stable() {
-    assert_eq!(encode_hll_empty(), vec![0]);
-    assert_eq!(
-        encode_hll_single(0x0102_0304_0506_0708),
-        vec![1, 1, 8, 7, 6, 5, 4, 3, 2, 1]
-    );
-}
-
-#[test]
-fn sqlx2_value_codec_hll_murmur_is_stable() {
-    assert_eq!(
-        murmur_hash64a(b"novarocks", MURMUR_SEED),
-        7_139_930_336_803_328_733
-    );
-}
-
-#[test]
-fn sketch_hash_unsupported_metadata_is_not_row_data_and_does_not_pin_fields() {
-    let field = Arc::new(Field::new(
-        "large field".repeat(100_000),
-        DataType::Int64,
-        false,
-    ));
-    let weak = Arc::downgrade(&field);
-    let input: ArrayRef = Arc::new(StructArray::from(vec![(
-        field,
-        Arc::new(Int64Array::from(vec![1])) as ArrayRef,
-    )]));
-    let failure = prehash_array_value(&input, 0, "hash-contract").unwrap_err();
-    assert_eq!(failure.failure_fact().class(), FailureClass::Invariant);
-    assert!(failure.to_string().len() <= 512);
-    drop(input);
-    assert!(weak.upgrade().is_none());
 }

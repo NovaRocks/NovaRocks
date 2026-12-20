@@ -236,7 +236,7 @@ fn single_cell_body(array: ArrayRef, render_type: N, name: &str) -> Vec<u8> {
 
 #[test]
 fn plain_binary_names_do_not_infer_opaque_domains() {
-    for name in ["hll", "bitmap", "object", "percentile"] {
+    for name in ["object", "percentile"] {
         let body = single_cell_body(
             Arc::new(BinaryArray::from(vec![b"external state".as_slice()])),
             N::Binary,

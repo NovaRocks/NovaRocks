@@ -197,8 +197,6 @@ pub(crate) fn connector_data_type(data_type: &SqlType) -> Result<ConnectorDataTy
         SqlType::BoundedCharacter(character) => ConnectorDataType::BoundedCharacter(*character),
         SqlType::Json => ConnectorDataType::Json,
         SqlType::Binary => ConnectorDataType::Binary,
-        SqlType::Bitmap => ConnectorDataType::Bitmap,
-        SqlType::Hll => ConnectorDataType::Hll,
         SqlType::Object | SqlType::Percentile => {
             return Err(
                 "internal opaque value domains are not supported connector column types".into(),
@@ -1043,9 +1041,7 @@ fn lower_typed_string_default(value: &str, data_type: &SqlType) -> Result<Defaul
                 value: parsed.value,
             })
         }
-        SqlType::Binary | SqlType::Bitmap | SqlType::Hll => {
-            Ok(DefaultLiteral::Binary(value.as_bytes().to_vec()))
-        }
+        SqlType::Binary => Ok(DefaultLiteral::Binary(value.as_bytes().to_vec())),
         SqlType::Array(_) => {
             let json: serde_json::Value = serde_json::from_str(value)
                 .map_err(|error| format!("invalid ARRAY DEFAULT literal: {error}"))?;
@@ -1119,7 +1115,7 @@ fn validate_typed_default_literal(
         | (DefaultLiteral::Int(_), SqlType::BigInt)
         | (DefaultLiteral::Float(_), SqlType::Float | SqlType::Double)
         | (DefaultLiteral::String(_), SqlType::String | SqlType::BoundedCharacter(_))
-        | (DefaultLiteral::Binary(_), SqlType::Binary | SqlType::Bitmap | SqlType::Hll)
+        | (DefaultLiteral::Binary(_), SqlType::Binary)
         | (DefaultLiteral::Date(_), SqlType::Date)
         | (DefaultLiteral::DateTime(_), SqlType::DateTime | SqlType::DateTimeNs) => {}
         (DefaultLiteral::Temporal { data_type, value }, SqlType::Temporal(target))

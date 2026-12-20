@@ -118,108 +118,17 @@ impl DirectIntentOwner {
             .lock()
             .map_err(|_| anyhow::anyhow!("Direct execution intent owner poisoned"))?;
         ensure!(owner.is_none(), "Direct execution intent already frozen");
-        ensure!(
-            !targets.is_empty() && targets.len() <= 64,
-            "Direct execution grant count outside finite bound"
-        );
         let mut plan = ClusterTestSessionPlan::new(deadline)?;
         let fe = plan.reserve_launch(RoleSlot::Coordinator)?;
         plan.authorize_ordinary_launch(&fe)?;
-        ensure!(
-            query_count > 0 && query_count <= 64,
-            "Direct execution query count outside finite bound"
-        );
-        let queries = (0..query_count)
-            .map(|_| DeclaredQuery::fresh())
-            .collect::<Vec<_>>();
         let mut references = BTreeMap::new();
-        let mut backend_tokens = BTreeMap::new();
-        let mut holds = vec![];
-        let mut targets_seen = BTreeSet::new();
-        let mut grants: BTreeMap<usize, Vec<DomainGrant>> = BTreeMap::new();
-        for (grant_index, &(action, index, query_index, task_id)) in targets.iter().enumerate() {
-            ensure!(
-                matches!(
-                    action,
-                    "ingress-hold"
-                        | "registry-hold"
-                        | "preparation-hold"
-                        | "prepared-failure-exit-hold"
-                        | "unused-create-disposal-hold"
-                        | "node-execution-owner-panic-on-domain-advance"
-                        | "node-execution-owner-panic-on-release"
-                        | "node-execution-work-failure-on-domain-advance"
-                ),
-                "unsupported Direct execution action"
-            );
-            ensure!(
-                targets_seen.insert((action, index, query_index, task_id)),
-                "duplicate Direct execution exact target"
-            );
-            ensure!(
-                index < cluster_size,
-                "Direct RPC target backend outside topology"
-            );
-            let query = queries
-                .get(query_index)
-                .context("Direct RPC target query outside frozen set")?;
-            ensure!(
-                task_id.is_some()
-                    == matches!(
-                        action,
-                        "preparation-hold"
-                            | "prepared-failure-exit-hold"
-                            | "unused-create-disposal-hold"
-                    ),
-                "Direct RPC target has wrong Task specificity"
-            );
-            let token = if shared_backend_token {
-                if let Some(token) = backend_tokens.get(&index) {
-                    String::clone(token)
-                } else {
-                    let token = plan.fresh_domain_secret()?;
-                    backend_tokens.insert(index, token.clone());
-                    token
-                }
-            } else {
-                plan.fresh_domain_secret()?
-            };
-            let mut parameters = json!({"action":action,"token":token,"backend_index":index,
-                "query_id_hi":query.query_id.hi,"query_id_lo":query.query_id.lo,"attempt_id":1});
-            if let Some(task_id) = task_id {
-                parameters["stage_id"] = json!(1);
-                parameters["task_id"] = json!(task_id);
-            } else {
-                parameters["coordinator_process_id"] = json!(query.coordinator.to_string());
-            }
-            let trigger_operation = (matches!(
-                action,
-                "node-execution-owner-panic-on-domain-advance"
-                    | "node-execution-owner-panic-on-release"
-                    | "node-execution-work-failure-on-domain-advance"
-                    | "unused-create-disposal-hold"
-            ))
-            .then(|| {
-                novarocks_execution_types::TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
-                    .expect("fresh UUIDv7 is a valid TaskOperationId")
-                    .to_bytes()
-            });
-            if let Some(operation) = trigger_operation {
-                parameters["trigger_operation"] = json!(operation);
-            }
-            grants.entry(index).or_default().push(DomainGrant {
-                domain: "native".into(),
-                grant_id: format!("direct-{grant_index}"),
-                parameters,
-            });
-            holds.push(DirectHold {
-                backend_index: index,
-                query_index,
-                task_id,
-                token,
-                trigger_operation,
-            });
-        }
+        let (queries, holds, mut grants) = direct_grants(
+            &plan,
+            query_count,
+            targets,
+            shared_backend_token,
+            cluster_size,
+        )?;
         for index in 0..cluster_size {
             let reference = plan.reserve_launch(RoleSlot::Backend(index))?;
             if let Some(grants) = grants.remove(&index) {
@@ -242,6 +151,30 @@ impl DirectIntentOwner {
         });
         Ok(plan)
     }
+    pub(super) fn bind_receivers(
+        &self,
+        plan: &ClusterTestSessionPlan,
+        reference: &RoleLaunchReference,
+        count: usize,
+        deadline: Instant,
+    ) -> Result<Vec<DomainGrant>> {
+        let mut owner = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Direct intent owner poisoned"))?;
+        ensure!(owner.is_none(), "receiver grants already bound");
+        let targets = (0..count)
+            .map(|i| ("ingress-receive", 0, i, None))
+            .collect::<Vec<_>>();
+        let (queries, holds, mut grants) = direct_grants(plan, count, &targets, false, 1)?;
+        *owner = Some(DirectIntent {
+            queries,
+            holds,
+            deadline,
+            references: BTreeMap::from([(0, reference.clone())]),
+        });
+        grants.remove(&0).context("missing receiver grants")
+    }
     pub fn get(&self) -> Result<DirectIntent> {
         self.0
             .lock()
@@ -249,6 +182,120 @@ impl DirectIntentOwner {
             .clone()
             .context("Direct execution intent was not frozen before launch")
     }
+}
+type DirectGrants = (
+    Vec<DeclaredQuery>,
+    Vec<DirectHold>,
+    BTreeMap<usize, Vec<DomainGrant>>,
+);
+
+fn direct_grants(
+    plan: &ClusterTestSessionPlan,
+    query_count: usize,
+    targets: &[(&str, usize, usize, Option<u32>)],
+    shared_backend_token: bool,
+    cluster_size: usize,
+) -> Result<DirectGrants> {
+    ensure!(
+        !targets.is_empty() && targets.len() <= 64,
+        "Direct execution grant count outside finite bound"
+    );
+    ensure!(
+        query_count > 0 && query_count <= 64,
+        "Direct execution query count outside finite bound"
+    );
+    let queries = (0..query_count)
+        .map(|_| DeclaredQuery::fresh())
+        .collect::<Vec<_>>();
+    let mut backend_tokens = BTreeMap::new();
+    let mut holds = vec![];
+    let mut targets_seen = BTreeSet::new();
+    let mut grants: BTreeMap<usize, Vec<DomainGrant>> = BTreeMap::new();
+    for (grant_index, &(action, index, query_index, task_id)) in targets.iter().enumerate() {
+        ensure!(
+            matches!(
+                action,
+                "ingress-hold"
+                    | "ingress-receive"
+                    | "preparation-hold"
+                    | "prepared-failure-exit-hold"
+                    | "unused-create-disposal-hold"
+                    | "node-execution-owner-panic-on-domain-advance"
+                    | "node-execution-owner-panic-on-release"
+                    | "node-execution-work-failure-on-domain-advance"
+            ),
+            "unsupported Direct execution action"
+        );
+        ensure!(
+            targets_seen.insert((action, index, query_index, task_id)),
+            "duplicate Direct execution exact target"
+        );
+        ensure!(
+            index < cluster_size,
+            "Direct RPC target backend outside topology"
+        );
+        let query = queries
+            .get(query_index)
+            .context("Direct RPC target query outside frozen set")?;
+        ensure!(
+            task_id.is_some()
+                == matches!(
+                    action,
+                    "preparation-hold"
+                        | "prepared-failure-exit-hold"
+                        | "unused-create-disposal-hold"
+                ),
+            "Direct RPC target has wrong Task specificity"
+        );
+        let token = if shared_backend_token {
+            if let Some(token) = backend_tokens.get(&index) {
+                String::clone(token)
+            } else {
+                let token = plan.fresh_domain_secret()?;
+                backend_tokens.insert(index, token.clone());
+                token
+            }
+        } else {
+            plan.fresh_domain_secret()?
+        };
+        let mut parameters = json!({"action":action,"token":token,"backend_index":index,
+                "query_id_hi":query.query_id.hi,"query_id_lo":query.query_id.lo,"attempt_id":1});
+        if let Some(task_id) = task_id {
+            parameters["stage_id"] = json!(1);
+            parameters["task_id"] = json!(task_id);
+        } else {
+            parameters["coordinator_process_id"] = json!(query.coordinator.to_string());
+        }
+        let trigger_operation = (matches!(
+            action,
+            "node-execution-owner-panic-on-domain-advance"
+                | "node-execution-owner-panic-on-release"
+                | "node-execution-work-failure-on-domain-advance"
+                | "unused-create-disposal-hold"
+        ))
+        .then(|| {
+            novarocks_execution_types::TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid TaskOperationId")
+                .to_bytes()
+        });
+        if let Some(operation) = trigger_operation {
+            parameters["trigger_operation"] = json!(operation);
+        }
+        grants.entry(index).or_default().push(DomainGrant {
+            domain: "native".into(),
+            grant_id: format!("direct-{grant_index}"),
+            parameters,
+        });
+        holds.push(DirectHold {
+            backend_index: index,
+            query_index,
+            task_id,
+            token,
+            trigger_operation,
+        });
+    }
+
+    Ok((queries, holds, grants))
 }
 impl DirectIntent {
     pub fn verify_worker(&self, index: usize, actual: WorkerProcessId) -> Result<()> {

@@ -1,22 +1,27 @@
--- query 18
+-- query 17
 -- types	INTERVAL DAY(1)
 _col0
 1 00:00:00
 
--- query 19
+-- query 18
 -- types	INTERVAL DAY(2) TO SECOND(6)
 _col0
 NULL
 
--- query 40
+-- query 39
 -- types	varchar
 document
 []
 
--- query 42
+-- query 41
 -- types	varchar
 document
 {}
+
+-- query 42
+-- types	varchar
+document
+{"a":1}
 
 -- query 43
 -- types	varchar
@@ -26,29 +31,24 @@ document
 -- query 44
 -- types	varchar
 document
-{"a":1}
+{"a":null}
 
 -- query 45
 -- types	varchar
 document
-{"a":null}
-
--- query 46
--- types	varchar
-document
 [1]
 
--- query 47
+-- query 46
 -- types	timestamp(0) with time zone
 _col0
 2019-12-31 16:00:00 UTC
 
--- query 48
+-- query 47
 -- types	timestamp(0) with time zone
 _col0
 2020-01-01 00:00:00 Asia/Shanghai
 
--- query 49
+-- query 48
 -- types	timestamp(3) with time zone
 _col0
 NULL

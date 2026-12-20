@@ -74,7 +74,13 @@ impl Probe {
     }
     fn loads(self) -> Vec<Load> {
         match self {
-            Self::Drain => pool_drain::loads(),
+            Self::Drain => {
+                let mut loads = pool_drain::loads();
+                let mut mixed = pool_drain::loads().remove(0);
+                mixed.name = "drain-with-creates";
+                loads.push(mixed);
+                loads
+            }
             Self::Arbitration => pool_arbitration::loads(),
             Self::Process => process_memory::loads(),
         }
@@ -82,11 +88,15 @@ impl Probe {
     pub(super) fn statements(self) -> Vec<StatementSpec> {
         self.loads()
             .into_iter()
-            .flat_map(|load| load.queries)
-            .enumerate()
-            .map(|(index, query)| {
+            .flat_map(|load| {
+                load.queries
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(index, query)| (load.name, index, query))
+            })
+            .map(|(name, index, query)| {
                 let mut spec = observed_statement(&query.sql);
-                if self == Self::Drain && index == 0 {
+                if self == Self::Drain && name != "correction" && index == 0 {
                     spec.faults.push((pool_drain::SOURCE, pool_drain::HOLD));
                     spec.observations.push((
                         pool_drain::SOURCE,
@@ -114,6 +124,7 @@ impl Probe {
         self,
         check: &Check,
         intent: &SqlIntentOwner,
+        receivers: &crate::scenarios::direct_execution_controls::DirectIntentOwner,
         context: &mut ScenarioContext,
         session: &mut SqlSession,
     ) -> Result<()> {
@@ -195,7 +206,17 @@ impl Probe {
                 }
                 let baseline = resource_snapshot(context)?;
                 let count = load.queries.len();
-                let observed = self.exercise(check, intent, context, offset, &load);
+                let observed = if load.name == "drain-with-creates" {
+                    crate::scenarios::rpc_ingress::receive::with_creates(
+                        context,
+                        &receivers.get()?,
+                        |context, drain| {
+                            self.exercise(check, intent, context, offset, &load, Some(drain))
+                        },
+                    )
+                } else {
+                    self.exercise(check, intent, context, offset, &load, None)
+                };
                 all = combine(all, observed);
                 let convergence = await_resource_convergence(context, &baseline);
                 if convergence.is_err() {
@@ -349,6 +370,7 @@ impl Probe {
         context: &mut ScenarioContext,
         offset: usize,
         load: &Load,
+        mut drain_streams: Option<crate::scenarios::rpc_ingress::receive::DrainStreams<'_>>,
     ) -> Result<()> {
         let mut h = History {
             clients: vec![],
@@ -365,7 +387,8 @@ impl Probe {
         let mut clients: Vec<Client> = Vec::new();
         let mut paused = None;
         let mut held_token = None;
-        let source = (load.name == "drain")
+        let mut correction = None;
+        let source = (matches!(load.name, "drain" | "drain-with-creates"))
             .then(|| context.handle().be_current_log_contents(pool_drain::SOURCE))
             .transpose()?;
         let origin = Instant::now();
@@ -439,7 +462,7 @@ impl Probe {
                 }
                 // Start a short holder and then growth on consecutive fresh
                 // coordinator rounds. Both original clients must still be live.
-                if load.name == "drain" && i > 0 {
+                if matches!(load.name, "drain" | "drain-with-creates") && i > 0 {
                     let earlier = context.handle().fe_log_contents()?;
                     loop {
                         ensure!(
@@ -496,16 +519,23 @@ impl Probe {
                         .unwrap()
                         .0
                         .recv_timeout(context.remaining("wait for first data page")?)?;
+                    if node == 1 {
+                        correction =
+                            Some(pool_drain::correction_load(context, check.workers[node])?);
+                    }
                     launch_clock = Instant::now();
                     h.timeline.push(json!({"event":"paused","pages":pages,"rows":rows,"us":origin.elapsed().as_micros()}));
                 }
             }
             while clients.iter().any(|c| !c.reader.is_finished()) {
-                check.read(context, origin, &mut h.samples)?;
                 if paused.is_some() && node == 1 {
                     if launch_clock.elapsed() >= Duration::from_secs(2) {
                         h.timeline
                             .push(json!({"event":"resume","us":origin.elapsed().as_micros()}));
+                        let (mut connection, prefix) =
+                            correction.take().context("missing correction load")?;
+                        prefix.cancel();
+                        connection.close()?;
                         paused.take().unwrap().1.send(())?;
                     }
                 } else if paused.is_some() {
@@ -545,11 +575,33 @@ impl Probe {
                         }
                     }
                 }
+                // The third reader cannot finish successfully until its growth
+                // wait ends. Keep the original Apply deadlines independent of
+                // the remaining pages on the first reader.
+                if let Some(drain) =
+                    drain_streams.take_if(|_| paused.is_none() && clients[2].reader.is_finished())
+                {
+                    drain(context)?;
+                    h.timeline
+                        .push(json!({"event":"drained_streams","us":origin.elapsed().as_micros()}));
+                }
+                // Check the original registration before making the three
+                // independent network calls. Release immediately on a hit.
+                check.read(context, origin, &mut h.samples)?;
                 pause_for(context, Duration::from_millis(25))?;
+            }
+            if let Some(drain) = drain_streams {
+                drain(context)?;
+                h.timeline
+                    .push(json!({"event":"drained_streams","us":origin.elapsed().as_micros()}));
             }
             check.read(context, origin, &mut h.samples)?;
             Ok(())
         })();
+        if let Some((mut connection, prefix)) = correction {
+            prefix.cancel();
+            result = combine(result, connection.close());
+        }
         if let Some(token) = held_token {
             result = combine(result, pool_drain::release(context, &token, true));
         }

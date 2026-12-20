@@ -20,7 +20,7 @@ use novarocks_connector_types::{
 use novarocks_scalar_types::{CanonicalFactWriter, CharacterKind, ValueKind, ValueTypeRef};
 
 use crate::iceberg::spec::{FormatVersion, NestedField, TableMetadata};
-use crate::schema_mapping::{nominal_declaration::TableNominalDocument, typed_value};
+use crate::schema_mapping::{nominal_declaration, typed_value};
 use crate::typed_read::runtime::IcebergReadProjection;
 
 use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::frozen_snapshot_schema;
@@ -141,7 +141,7 @@ impl IcebergStorageInspector {
                 metadata.identity.table
             ),
         )?;
-        let declarations = TableNominalDocument::from_metadata_checked(&table, &|_| {
+        let declarations = nominal_declaration::from_metadata_checked(&table, &|_| {
             super::validate_context(&context)
         })?;
         let mut bytes = 0;
@@ -184,7 +184,7 @@ pub(crate) fn declare_column(
     table: &TableMetadata,
     field: &NestedField,
     storage: &ConnectorSourceType,
-    declarations: &TableNominalDocument,
+    declarations: &crate::scalar_integer_domain::ScalarIntegerDomains,
     context: &ConnectorRequestContext,
 ) -> Result<MvStorageColumnDeclaration, ConnectorError> {
     let read_projection = IcebergReadProjection::for_state_owner(
@@ -192,24 +192,12 @@ pub(crate) fn declare_column(
     );
     let (read_type, write_type) =
         crate::metadata::with_pure_schema_creation(context, |creation| {
-            let integer = declarations.integers.get(&field.id).copied();
-            let read = typed_value::from_field(
-                field,
-                !field.required,
-                &declarations.nominals,
-                integer,
-                read_projection,
-                creation,
-            )
-            .map_err(crate::metadata::metadata_creation_error)?;
-            let write = typed_value::from_write_field(
-                field,
-                !field.required,
-                &declarations.nominals,
-                integer,
-                creation,
-            )
-            .map_err(crate::metadata::metadata_creation_error)?;
+            let integer = declarations.get(&field.id).copied();
+            let read =
+                typed_value::from_field(field, !field.required, integer, read_projection, creation)
+                    .map_err(crate::metadata::metadata_creation_error)?;
+            let write = typed_value::from_write_field(field, !field.required, integer, creation)
+                .map_err(crate::metadata::metadata_creation_error)?;
             Ok((
                 read.binding.value_type().clone(),
                 write.binding.value_type().clone(),
@@ -321,15 +309,15 @@ fn supports_values(logical: &ValueTypeRef, physical: &ValueTypeRef) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod declarations;
+
     use super::*;
     use crate::iceberg::spec::{PartitionSpec, Schema, SortOrder, TableMetadataBuilder};
     use arrow::datatypes::DataType;
     use novarocks_connector_types::{
         ConnectorColumnDefinition, ConnectorDataType, ConnectorStructField,
     };
-    use novarocks_scalar_types::{
-        CharacterType, FunctionValueType, ValueLogicalType, ValueTypeStorageLifetime,
-    };
+    use novarocks_scalar_types::{ValueLogicalType, ValueTypeStorageLifetime};
     use std::sync::Arc;
 
     fn table(version: FormatVersion) -> TableMetadata {
@@ -343,7 +331,7 @@ mod tests {
                     Box::new(Type::BigInt),
                     Box::new(Type::Struct(vec![ConnectorStructField {
                         name: "bits".into(),
-                        data_type: Type::Bitmap,
+                        data_type: Type::Binary,
                         nullable: true,
                     }])),
                 ),
@@ -364,15 +352,13 @@ mod tests {
             )
             .build()
             .unwrap();
-        let nominal = TableNominalDocument::from_columns(&schema, &columns).unwrap();
-        let meta = crate::schema_mapping::nominal_declaration::PROPERTY;
         TableMetadataBuilder::new(
             schema,
             PartitionSpec::unpartition_spec().into_unbound(),
             SortOrder::unsorted_order(),
             "file:///mv-storage".into(),
             version,
-            [(meta.to_string(), nominal.encode().unwrap())].into(),
+            Default::default(),
         )
         .unwrap()
         .build()
@@ -395,7 +381,7 @@ mod tests {
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
-        let nominal = TableNominalDocument::from_metadata(table).unwrap();
+        let nominal = nominal_declaration::from_metadata(table).unwrap();
         table
             .current_schema()
             .as_struct()
@@ -411,67 +397,6 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_iceberg_declarations_distinguish_opaque_shape_and_order_preserving_text() {
-        let table = table(FormatVersion::V3);
-        let fields = mappings(&table);
-        let types = [
-            fields[0].2.read_type.clone(),
-            ValueTypeRef::try_new(
-                ValueKind::BoundedCharacter(
-                    CharacterType::new(CharacterKind::Varchar, 12).unwrap(),
-                ),
-                false,
-                ValueTypeStorageLifetime::pure(),
-            )
-            .unwrap(),
-            fields[2].2.read_type.clone(),
-            fields[3].2.read_type.clone(),
-        ];
-        assert!(matches!(
-            types[2].kind(),
-            ValueKind::Map { value, .. } if matches!(
-                value.kind(), ValueKind::Struct(fields) if matches!(
-                    fields[0].value_type().kind(), ValueKind::Nominal(ValueLogicalType::Bitmap)
-                )
-            )
-        ));
-        for (i, ((field, storage, declaration), logical_type)) in
-            fields.iter().zip(types).enumerate()
-        {
-            let request = MvStorageColumnRequest {
-                output_ordinal: i as u32,
-                field_id: Bytes::copy_from_slice(&field.id.to_be_bytes()),
-                logical_type,
-            };
-            let mapped = map_column(&request, storage, !field.required, declaration).unwrap();
-            assert_eq!(
-                mapped.pushdown,
-                [
-                    MvStoragePushdownClass::Identity,
-                    MvStoragePushdownClass::OrderPreservingInjective,
-                    MvStoragePushdownClass::Opaque,
-                    MvStoragePushdownClass::Opaque,
-                ][i]
-            );
-            assert_eq!(mapped.declaration.storage_format_version, 3);
-        }
-        let (field, storage, declaration) = &fields[0];
-        let request = MvStorageColumnRequest {
-            output_ordinal: 0,
-            field_id: Bytes::copy_from_slice(&field.id.to_be_bytes()),
-            logical_type: FunctionValueType::new(DataType::Int64, true)
-                .value_type()
-                .clone(),
-        };
-        assert_eq!(
-            map_column(&request, storage, false, declaration)
-                .unwrap_err()
-                .kind(),
-            ConnectorErrorKind::Unsupported
-        );
-    }
-
-    #[test]
     fn ordinary_byte_views_leave_connector_mapping_bytes_stable() {
         let table = table(FormatVersion::V3);
         let fields = mappings(&table);
@@ -483,20 +408,12 @@ mod tests {
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
-        let nominal = TableNominalDocument::from_metadata(&table).unwrap();
         let (field, source, actual) = &fields[1];
         let (offset, view) = crate::metadata::with_pure_schema_creation(&context, |creation| {
             let bind = |projection, creation: &mut _| {
-                typed_value::from_field(
-                    field,
-                    !field.required,
-                    &nominal.nominals,
-                    None,
-                    projection,
-                    creation,
-                )
-                .map(|declared| declared.binding)
-                .map_err(crate::metadata::metadata_creation_error)
+                typed_value::from_field(field, !field.required, None, projection, creation)
+                    .map(|declared| declared.binding)
+                    .map_err(crate::metadata::metadata_creation_error)
             };
             Ok((
                 bind(IcebergReadProjection::Storage, creation)?,

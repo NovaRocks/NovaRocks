@@ -85,8 +85,6 @@ const GRPC_MAX_MESSAGE_BYTES: usize =
 pub struct RpcIngressConfig {
     pub worker_threads: usize,
     pub max_blocking_threads: usize,
-    pub ordinary_running: usize,
-    pub ordinary_waiting: usize,
     pub control_worker_threads: usize,
     pub ordinary_request_max_bytes: usize,
     pub ordinary_response_max_bytes: usize,
@@ -110,8 +108,6 @@ impl Default for RpcIngressConfig {
         Self {
             worker_threads: 8,
             max_blocking_threads: 64,
-            ordinary_running: 8,
-            ordinary_waiting: 8,
             control_worker_threads: 4,
             ordinary_request_max_bytes: GRPC_MAX_MESSAGE_BYTES,
             ordinary_response_max_bytes: GRPC_MAX_MESSAGE_BYTES,
@@ -195,6 +191,8 @@ impl RpcListener {
             None,
             #[cfg(novarocks_dev_controls)]
             None,
+            #[cfg(novarocks_dev_controls)]
+            None,
         )
     }
 
@@ -218,6 +216,9 @@ impl RpcListener {
         class: TransportClass,
         root_results: Option<Arc<crate::root_result_reader::RpcRootResultReader>>,
         observation: Option<novarocks_memory::LaneShards>,
+        #[cfg(novarocks_dev_controls)] controls: Option<
+            Arc<novarocks_worker_execution::test_controls::RpcTestControls>,
+        >,
         #[cfg(novarocks_dev_controls)] probe: Option<
             novarocks_dev_controls::scope::ControlCancellation,
         >,
@@ -239,6 +240,8 @@ impl RpcListener {
             on_authentication_failure,
             on_transport_handshake_failure,
             ingress_config,
+            #[cfg(novarocks_dev_controls)]
+            controls,
             ListenerAdmission {
                 #[cfg(novarocks_dev_controls)]
                 probe,
@@ -270,6 +273,9 @@ impl RpcListener {
         on_authentication_failure: F,
         on_transport_handshake_failure: H,
         ingress_config: RpcIngressConfig,
+        #[cfg(novarocks_dev_controls)] controls: Option<
+            Arc<novarocks_worker_execution::test_controls::RpcTestControls>,
+        >,
         admission: ListenerAdmission,
     ) -> Result<Self, String>
     where
@@ -394,6 +400,8 @@ impl RpcListener {
                                 domain,
                             )
                             .with_lane_streams(Some(admission.admission.clone()));
+                            #[cfg(novarocks_dev_controls)]
+                            let app = app.with_receive_controls(controls);
                             let data_jobs = app.data_jobs();
                             let app = rpc_trust
                                 .server_admission()

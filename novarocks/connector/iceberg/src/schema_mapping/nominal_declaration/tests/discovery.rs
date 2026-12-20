@@ -18,7 +18,7 @@
 //! Observe the private declaration limits, history traversal and the control
 //! error returned by the original observer during discovery.
 
-use super::super::{MAX_DECLARATION_BYTES, MAX_FIELDS, PROPERTY, TableNominalDocument};
+use super::super::{MAX_DECLARATION_BYTES, MAX_FIELDS, PROPERTY, from_metadata_checked};
 use crate::iceberg::spec::{
     FormatVersion, NestedField, PartitionSpec, PrimitiveType, Schema, SortOrder, TableMetadata,
     TableMetadataBuilder,
@@ -66,7 +66,7 @@ fn declarations(count: usize) -> String {
 }
 
 fn assert_rejected(metadata: &TableMetadata, kind: ConnectorErrorKind) {
-    let original = TableNominalDocument::from_metadata(metadata).unwrap_err();
+    let original = super::super::from_metadata(metadata).unwrap_err();
     assert_eq!(original.kind(), kind);
     for data_type in [false, true] {
         let error = discover_columns(
@@ -139,13 +139,12 @@ fn empty_document_skips_schema_validation_after_reserved_version_checks() {
         HashMap::from([(PROPERTY.into(), declarations(0))]),
     ] {
         let metadata = metadata(properties);
-        let document =
-            TableNominalDocument::from_metadata_checked::<ConnectorError>(&metadata, &|point| {
-                assert_eq!(point, CheckPoint::DecodeEntry);
-                Ok(())
-            })
-            .unwrap();
-        assert!(document.nominals.is_empty() && document.integers.is_empty());
+        let document = from_metadata_checked::<ConnectorError>(&metadata, &|point| {
+            assert_eq!(point, CheckPoint::DecodeEntry);
+            Ok(())
+        })
+        .unwrap();
+        assert!(document.is_empty());
     }
     let unknown = metadata(HashMap::from([(
         "novarocks.nominal-types.unknown".into(),
@@ -195,7 +194,7 @@ fn historical_integer_may_be_absent_but_must_be_top_level_when_present() {
     );
 
     // Membership of the original version is still checked and interruptible.
-    let stop = TableNominalDocument::from_metadata_checked::<ConnectorError>(&current, &|point| {
+    let stop = from_metadata_checked::<ConnectorError>(&current, &|point| {
         if point == CheckPoint::ValidationTopLevel {
             return Err(ConnectorError::observed_cancellation(
                 "stop membership check",

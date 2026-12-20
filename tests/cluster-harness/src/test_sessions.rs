@@ -1367,7 +1367,7 @@ fn require_role_controls(
                     action,
                     Some(
                         "ingress-hold"
-                            | "registry-hold"
+                            | "ingress-receive"
                             | "unused-create-disposal-hold"
                             | "node-execution-owner-panic-on-domain-advance"
                             | "node-execution-owner-panic-on-release"
@@ -1657,6 +1657,17 @@ mod tests {
             &mut required,
         );
         assert_eq!(owners(&required), ["novarocks-worker-execution"]);
+        required.clear();
+        require_role_controls(
+            SessionRole::Worker,
+            &[grant("native", "ingress-receive")],
+            &mut required,
+        );
+        assert_eq!(
+            owners(&required),
+            ["novarocks-worker-execution", "novarocks-worker-rpc"]
+        );
+        required.clear();
         require_role_controls(
             SessionRole::Worker,
             &[

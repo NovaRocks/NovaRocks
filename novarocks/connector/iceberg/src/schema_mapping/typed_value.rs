@@ -74,7 +74,6 @@ pub(crate) fn plain_fixed_width(
 
 pub(crate) fn contains_sql_read_projection(
     fields: &[Arc<crate::iceberg::spec::NestedField>],
-    nominals: &super::nominal_declaration::NominalSourceDeclarations,
     projection: IcebergReadProjection,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<bool, Failure> {
@@ -82,29 +81,25 @@ pub(crate) fn contains_sql_read_projection(
         creation.work(1)?;
         let contains = match field.field_type.as_ref() {
             Type::Primitive(primitive) => {
-                (matches!(primitive, PrimitiveType::String | PrimitiveType::Binary)
+                matches!(primitive, PrimitiveType::String | PrimitiveType::Binary)
                     || (matches!(primitive, PrimitiveType::Fixed(_))
-                        && projection.projects_fixed_as_binary()))
-                    && !nominals.contains_key(&field.id)
+                        && projection.projects_fixed_as_binary())
             }
             Type::Struct(fields) => {
-                contains_sql_read_projection(fields.fields(), nominals, projection, creation)?
+                contains_sql_read_projection(fields.fields(), projection, creation)?
             }
             Type::List(list) => contains_sql_read_projection(
                 std::slice::from_ref(&list.element_field),
-                nominals,
                 projection,
                 creation,
             )?,
             Type::Map(map) => {
                 contains_sql_read_projection(
                     std::slice::from_ref(&map.key_field),
-                    nominals,
                     projection,
                     creation,
                 )? || contains_sql_read_projection(
                     std::slice::from_ref(&map.value_field),
-                    nominals,
                     projection,
                     creation,
                 )?
@@ -135,16 +130,13 @@ fn resource() -> Failure {
 pub(crate) fn from_declaration(
     declaration: &Type,
     nullable: bool,
-    nominal: Option<ValueLogicalType>,
     integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<DeclaredValue, Failure> {
-    from_declaration_with_nominals(
+    declare_value(
         declaration,
         nullable,
-        nominal,
         integer,
-        &Default::default(),
         DeclarationPurpose::Storage(StoragePurpose::Catalog),
         creation,
     )
@@ -155,12 +147,10 @@ pub(crate) fn from_system_read_declaration(
     nullable: bool,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<DeclaredValue, Failure> {
-    from_declaration_with_nominals(
+    declare_value(
         declaration,
         nullable,
         None,
-        None,
-        &Default::default(),
         DeclarationPurpose::Read(IcebergReadProjection::Sql),
         creation,
     )
@@ -169,17 +159,14 @@ pub(crate) fn from_system_read_declaration(
 pub(crate) fn from_field(
     field: &crate::iceberg::spec::NestedField,
     nullable: bool,
-    nominals: &super::nominal_declaration::NominalSourceDeclarations,
     integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
     projection: IcebergReadProjection,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<DeclaredValue, Failure> {
-    from_declaration_with_nominals(
+    declare_value(
         &field.field_type,
         nullable,
-        nominals.get(&field.id).map(|domain| domain.logical_type()),
         integer,
-        nominals,
         DeclarationPurpose::Read(projection),
         creation,
     )
@@ -187,17 +174,14 @@ pub(crate) fn from_field(
 
 pub(crate) fn from_storage_field(
     field: &crate::iceberg::spec::NestedField,
-    nominals: &super::nominal_declaration::NominalSourceDeclarations,
     integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
     purpose: StoragePurpose,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<DeclaredValue, Failure> {
-    from_declaration_with_nominals(
+    declare_value(
         &field.field_type,
         !field.required,
-        nominals.get(&field.id).map(|domain| domain.logical_type()),
         integer,
-        nominals,
         DeclarationPurpose::Storage(purpose),
         creation,
     )
@@ -209,40 +193,27 @@ pub(crate) fn from_storage_field(
 pub(crate) fn from_write_field(
     field: &crate::iceberg::spec::NestedField,
     nullable: bool,
-    nominals: &super::nominal_declaration::NominalSourceDeclarations,
     integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<DeclaredValue, Failure> {
-    from_declaration_with_nominals(
+    declare_value(
         &field.field_type,
         nullable,
-        nominals.get(&field.id).map(|domain| domain.logical_type()),
         integer,
-        nominals,
         DeclarationPurpose::CanonicalWriteInput,
         creation,
     )
 }
 
-fn from_declaration_with_nominals(
+fn declare_value(
     declaration: &Type,
     nullable: bool,
-    nominal: Option<ValueLogicalType>,
     integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
-    nominals: &super::nominal_declaration::NominalSourceDeclarations,
     purpose: DeclarationPurpose,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<DeclaredValue, Failure> {
-    let (source_layout, layout, semantic) = author(
-        declaration,
-        nullable,
-        nominal,
-        integer,
-        nominals,
-        purpose,
-        1,
-        creation,
-    )?;
+    let (source_layout, layout, semantic) =
+        author(declaration, nullable, integer, purpose, 1, creation)?;
     creation.request(ValueLayout::storage_allocation_layout().map_err(|_| resource())?)?;
     let storage = creation.storage();
     let layout = ValueLayout::try_from_normalized_arrow_observed(layout, storage, |units| {
@@ -268,9 +239,7 @@ fn bind_layout(semantic: ValueTypeRef, layout: ValueLayout) -> Result<FunctionVa
 fn author(
     declaration: &Type,
     nullable: bool,
-    nominal: Option<ValueLogicalType>,
     integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
-    nominals: &super::nominal_declaration::NominalSourceDeclarations,
     purpose: DeclarationPurpose,
     depth: usize,
     creation: &mut ConnectorReadSchemaCreation<'_>,
@@ -284,7 +253,7 @@ fn author(
     let storage = creation.storage();
     let (source, layout, kind) = match declaration {
         Type::Primitive(primitive) if crate::temporal::declaration(primitive).is_some() => {
-            if nominal.is_some() || integer.is_some() {
+            if integer.is_some() {
                 return Err(invalid(
                     "Iceberg temporal field carries an unrelated domain",
                 ));
@@ -300,10 +269,10 @@ fn author(
             let (source, domain) = match declaration {
                 Type::Primitive(primitive) => (
                     primitive_layout_for(primitive, integer, purpose)?,
-                    nominal.unwrap_or(match primitive {
+                    match primitive {
                         PrimitiveType::Uuid => ValueLogicalType::Uuid,
                         _ => ValueLogicalType::Physical,
-                    }),
+                    },
                 ),
                 Type::Variant(_) => {
                     if integer.is_some() {
@@ -313,10 +282,7 @@ fn author(
                     }
                     // This is the existing SQL declaration carrier, not an SDK
                     // physical Variant/shredding conversion or writer capability.
-                    (
-                        DataType::LargeBinary,
-                        nominal.unwrap_or(ValueLogicalType::Variant),
-                    )
+                    (DataType::LargeBinary, ValueLogicalType::Variant)
                 }
                 _ => unreachable!("scalar declaration arm"),
             };
@@ -355,7 +321,7 @@ fn author(
             (source, layout, kind)
         }
         Type::Struct(fields) => {
-            if nominal.is_some() || integer.is_some() {
+            if integer.is_some() {
                 return Err(invalid("Iceberg scalar declaration targets a struct"));
             }
             let mut source = creation.reserve::<Arc<Field>>(fields.fields().len())?;
@@ -365,9 +331,7 @@ fn author(
                 let (source_type, layout_type, child) = author(
                     &field.field_type,
                     !field.required,
-                    nominals.get(&field.id).map(|domain| domain.logical_type()),
                     None,
-                    nominals,
                     purpose,
                     depth + 1,
                     creation,
@@ -393,16 +357,14 @@ fn author(
             )
         }
         Type::List(list) => {
-            if nominal.is_some() || integer.is_some() {
+            if integer.is_some() {
                 return Err(invalid("Iceberg scalar declaration targets a list"));
             }
             let item = &list.element_field;
             let (source_type, layout_type, child) = author(
                 &item.field_type,
                 !item.required,
-                nominals.get(&item.id).map(|domain| domain.logical_type()),
                 None,
-                nominals,
                 purpose,
                 depth + 1,
                 creation,
@@ -420,7 +382,7 @@ fn author(
             )
         }
         Type::Map(map) => {
-            if nominal.is_some() || integer.is_some() {
+            if integer.is_some() {
                 return Err(invalid("Iceberg scalar declaration targets a map"));
             }
             let mut sources = creation.reserve::<Arc<Field>>(2)?;
@@ -428,11 +390,7 @@ fn author(
             let (key_source, key_layout, key) = author(
                 &map.key_field.field_type,
                 !map.key_field.required,
-                nominals
-                    .get(&map.key_field.id)
-                    .map(|domain| domain.logical_type()),
                 None,
-                nominals,
                 purpose,
                 depth + 1,
                 creation,
@@ -440,11 +398,7 @@ fn author(
             let (value_source, value_layout, value) = author(
                 &map.value_field.field_type,
                 !map.value_field.required,
-                nominals
-                    .get(&map.value_field.id)
-                    .map(|domain| domain.logical_type()),
                 None,
-                nominals,
                 purpose,
                 depth + 1,
                 creation,

@@ -726,7 +726,6 @@ fn compose_worker_application_services(
     };
     let execution_host = Arc::new(execution_host);
     let resolved = worker_node_config::ResolvedWorkerNodeConfig::try_new(
-        rpc_ingress,
         task_client_timeout,
         task_info_max_age,
         preparation_limits,
@@ -1449,8 +1448,8 @@ impl WorkerApplicationHost {
                 TransportClass::Control,
                 None,
                 readiness_runtime.transport_memory_observation().cloned(),
-#[cfg(novarocks_dev_controls)]
-None,
+#[cfg(novarocks_dev_controls)] None,
+#[cfg(novarocks_dev_controls)] None,
             ).map_err(|error| {
                 WorkerApplicationError::new(
                     WorkerApplicationErrorKind::Start,
@@ -1478,6 +1477,8 @@ None,
                     TransportClass::Data,
                     Some(Arc::new(root_reader)),
                     readiness_runtime.transport_memory_observation().cloned(),
+                    #[cfg(novarocks_dev_controls)]
+                    test_session.as_ref().map(|s| s.rpc_controls.clone()),
                     #[cfg(novarocks_dev_controls)]
                     test_session
                         .as_ref()

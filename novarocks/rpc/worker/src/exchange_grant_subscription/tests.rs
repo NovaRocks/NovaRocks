@@ -1255,8 +1255,6 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         || {},
         crate::rpc_server::RpcIngressConfig {
             worker_threads: 2,
-            ordinary_running: 1,
-            ordinary_waiting: 0,
             max_blocking_threads: 1,
             ..Default::default()
         },

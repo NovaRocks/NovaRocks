@@ -23,7 +23,6 @@ use novarocks_worker::{
     NodeGeometryError, NodeGeometryInputs, NodeWorkers, TaskPreparationLimits,
     control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits, PolicyError},
 };
-use novarocks_worker_rpc::rpc_server::RpcIngressConfig;
 use std::{fmt, num::NonZeroUsize};
 
 #[derive(Debug)]
@@ -57,7 +56,6 @@ impl ResolvedWorkerNodeConfig {
     /// composition. Each physical pool remains independent even when counts
     /// happen to be equal; queue sizes are derived by the original Node owner.
     pub(super) fn try_new(
-        rpc_ingress: RpcIngressConfig,
         client_timeout: std::time::Duration,
         info_max_age: std::time::Duration,
         preparation: TaskPreparationLimits,
@@ -78,8 +76,6 @@ impl ResolvedWorkerNodeConfig {
             "Root holder geometry must be positive",
         ))?;
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
-            ordinary_running: rpc_ingress.ordinary_running,
-            ordinary_waiting: rpc_ingress.ordinary_waiting,
             root_read_holders: root_holders.get(),
         })
         .map_err(WorkerNodeConfigError::Policy)?;

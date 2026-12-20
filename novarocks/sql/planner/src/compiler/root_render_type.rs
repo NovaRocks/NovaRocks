@@ -271,8 +271,6 @@ fn kind(value: &ValueTypeRef, layout: &D) -> Result<Kind, String> {
             (V::Variant, D::LargeBinary) => N::Variant,
             (V::LargeInt, D::FixedSizeBinary(16)) => N::LargeInt,
             (V::Uuid, D::FixedSizeBinary(16)) => N::Uuid,
-            (V::Hll, D::Binary) => N::Opaque(O::Hll),
-            (V::Bitmap, D::Binary) => N::Opaque(O::Bitmap),
             (V::Object, D::Binary) => N::Opaque(O::Object),
             (V::Percentile, D::Binary) => N::Opaque(O::Percentile),
             _ => return Err(invalid()),
@@ -554,8 +552,6 @@ mod tests {
             Domain::Plain => V::Physical,
             Domain::Json => V::Json,
             Domain::Variant => V::Variant,
-            Domain::Hll => V::Hll,
-            Domain::Bitmap => V::Bitmap,
             Domain::Object => V::Object,
             Domain::Percentile => V::Percentile,
         };
@@ -621,8 +617,8 @@ mod tests {
     #[test]
     fn repeated_values_keep_ordered_occurrences_and_names_never_infer_domains() {
         let mut fields = vec![
-            output("bitmap", D::Binary, Domain::Plain),
-            output("same", D::Binary, Domain::Bitmap),
+            output("percentile", D::Binary, Domain::Plain),
+            output("same", D::Binary, Domain::Percentile),
             output("same", D::LargeBinary, Domain::Json),
         ];
         fields[1].alias = Some("display".into());
@@ -630,7 +626,7 @@ mod tests {
             schema(&fields),
             Err(ClientRenderSchemaError::UnsupportedClientType {
                 column: "display".into(),
-                render_type: N::Opaque(O::Bitmap),
+                render_type: N::Opaque(O::Percentile),
             })
         );
         fields[1] = output("same", D::Binary, Domain::Plain);
@@ -1029,8 +1025,6 @@ mod tests {
             ),
         ];
         for (logical, domain, opaque) in [
-            (V::Hll, Domain::Hll, O::Hll),
-            (V::Bitmap, Domain::Bitmap, O::Bitmap),
             (V::Object, Domain::Object, O::Object),
             (V::Percentile, Domain::Percentile, O::Percentile),
         ] {

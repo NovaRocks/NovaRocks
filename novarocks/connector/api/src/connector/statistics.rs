@@ -1192,8 +1192,6 @@ mod tests {
             (ValueLogicalType::Physical, DataType::Int64),
             (ValueLogicalType::Json, DataType::LargeBinary),
             (ValueLogicalType::Variant, DataType::LargeBinary),
-            (ValueLogicalType::Hll, DataType::Binary),
-            (ValueLogicalType::Bitmap, DataType::LargeBinary),
             (ValueLogicalType::Object, DataType::Binary),
             (ValueLogicalType::Percentile, DataType::LargeBinary),
             (ValueLogicalType::LargeInt, DataType::FixedSizeBinary(16)),
@@ -1327,8 +1325,6 @@ mod tests {
         for logical_type in [
             ValueLogicalType::Json,
             ValueLogicalType::Variant,
-            ValueLogicalType::Hll,
-            ValueLogicalType::Bitmap,
             ValueLogicalType::Object,
             ValueLogicalType::Percentile,
             ValueLogicalType::LargeInt,

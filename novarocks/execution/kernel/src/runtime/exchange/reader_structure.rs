@@ -115,7 +115,7 @@ mod tests {
         let field = Field::new_dict("wire_json", array.data_type().clone(), false, 271, false)
             .with_metadata(HashMap::from([(
                 "novarocks.logical_type".to_owned(),
-                "bitmap".to_owned(),
+                "object".to_owned(),
             )]));
         make_unit(expected, factory, field, array)
     }
@@ -151,7 +151,7 @@ mod tests {
         let expected = declaration(ValueLogicalType::Json);
         let null_document = b"\x02\x20".as_slice();
         let wire_field = Field::new("wire", DataType::LargeBinary, false).with_metadata(
-            HashMap::from([("novarocks.logical_type".to_owned(), "bitmap".to_owned())]),
+            HashMap::from([("novarocks.logical_type".to_owned(), "object".to_owned())]),
         );
         let (recipe, source) = make_unit(
             &expected,

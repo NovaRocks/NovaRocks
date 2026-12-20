@@ -186,17 +186,6 @@ pub enum ConnectorTableColumnVisibility {
     Hidden,
 }
 
-/// SQL semantic kind whose meaning cannot be recovered from the Arrow storage
-/// type alone.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum ConnectorTableColumnSemanticKind {
-    #[default]
-    None,
-    Bitmap,
-    Hll,
-}
-
 /// Connector-owned role of one field in the frozen Arrow schema.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -273,7 +262,6 @@ pub enum ConnectorColumnDefault {
 pub struct ConnectorTableColumnPlanningFact {
     field_ordinal: u32,
     visibility: ConnectorTableColumnVisibility,
-    semantic_kind: ConnectorTableColumnSemanticKind,
     role: ConnectorTableColumnRole,
     write_default: Option<ConnectorColumnDefault>,
     write_input: Option<super::ConnectorWriteFieldRequest>,
@@ -283,13 +271,11 @@ impl ConnectorTableColumnPlanningFact {
     pub const fn new(
         field_ordinal: u32,
         visibility: ConnectorTableColumnVisibility,
-        semantic_kind: ConnectorTableColumnSemanticKind,
         role: ConnectorTableColumnRole,
     ) -> Self {
         Self {
             field_ordinal,
             visibility,
-            semantic_kind,
             role,
             write_default: None,
             write_input: None,
@@ -313,10 +299,6 @@ impl ConnectorTableColumnPlanningFact {
 
     pub const fn visibility(&self) -> ConnectorTableColumnVisibility {
         self.visibility
-    }
-
-    pub const fn semantic_kind(&self) -> ConnectorTableColumnSemanticKind {
-        self.semantic_kind
     }
 
     pub const fn role(&self) -> ConnectorTableColumnRole {

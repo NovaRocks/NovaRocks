@@ -122,8 +122,6 @@ impl OutputContract {
                         }
                         D::Json => complete == L::Json,
                         D::Variant => complete == L::Variant,
-                        D::Hll => complete == L::Hll,
-                        D::Bitmap => complete == L::Bitmap,
                         D::Object => complete == L::Object,
                         D::Percentile => complete == L::Percentile,
                     };

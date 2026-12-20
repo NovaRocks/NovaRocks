@@ -96,7 +96,7 @@ pub(crate) fn discover_columns(
     Vec<novarocks_connector_api::connector::DiscoveredColumn>,
     novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
 > {
-    use crate::schema_mapping::{nominal_declaration::TableNominalDocument, typed_value};
+    use crate::schema_mapping::{nominal_declaration, typed_value};
     use novarocks_connector_api::connector::DiscoveredColumn;
     use novarocks_connector_types::PureConnectorCompileError;
 
@@ -107,7 +107,7 @@ pub(crate) fn discover_columns(
         // Only the declaration validator authors connector errors here. Keep
         // caller interruptions distinct even inside the Serde visitor.
         let work = std::cell::RefCell::new(creation.observers().1);
-        TableNominalDocument::from_metadata_checked(metadata, &|_| {
+        nominal_declaration::from_metadata_checked(metadata, &|_| {
             work.borrow_mut()(1).map_err(PureConnectorCompileError::<ConnectorError>::Control)
         })
         .map_err(|error| match error {
@@ -119,8 +119,7 @@ pub(crate) fn discover_columns(
         creation.work(1)?;
         let data_type = typed_value::from_storage_field(
             field,
-            &document.nominals,
-            document.integers.get(&field.id).copied(),
+            document.get(&field.id).copied(),
             typed_value::StoragePurpose::Discovery,
             creation,
         )?

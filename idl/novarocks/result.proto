@@ -58,8 +58,8 @@ enum RenderTimeUnit {
 }
 enum OpaqueKind {
   OPAQUE_KIND_UNSPECIFIED = 0;
-  HLL = 1;
-  BITMAP = 2;
+  reserved 1, 2;
+  reserved "HLL", "BITMAP";
   OBJECT = 3;
   PERCENTILE = 4;
 }

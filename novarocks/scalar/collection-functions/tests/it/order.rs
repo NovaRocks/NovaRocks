@@ -20,23 +20,25 @@ use std::sync::Arc;
 use super::{
     catalogue,
     map::list,
-    prepare,
+    nullable_argument, prepare,
     relation::{cancel_long_row, check},
+    resolve_exact_scalar, scalar_result,
 };
 use arrow_array::{
     ArrayRef, Float64Array, ListArray,
     types::{Float64Type, Int32Type, Int64Type},
 };
 use arrow_schema::{DataType, Field};
+use novarocks_collection_functions::CollectionFunctions;
 use novarocks_functions::{
-    FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionValueType,
-    PureKernelAbi,
+    FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionKind,
+    FunctionValueType, PureKernelAbi, binding_test_control,
     testkit::{
-        CallBinding, CallCase, CompileRecorder,
+        CallBinding, CallCase, CompileRecorder, bundle_metadata,
         scalar::ExpectedRow::{SqlNull, Value},
     },
 };
-use novarocks_scalar_types::ValueLogicalType;
+use novarocks_scalar_types::{ValueKind, ValueLogicalType};
 
 #[test]
 fn natural_sort_and_comparator_have_separate_installed_abis() {
@@ -117,6 +119,104 @@ fn natural_sort_and_comparator_have_separate_installed_abis() {
         selected.admitted_execution_abi,
         Some(PureKernelAbi::HigherOrderV1)
     );
+}
+
+#[test]
+fn array_ordering_binding_closes_comparator_domain() {
+    use novarocks_scalar_types::{
+        TemporalPrecision, TemporalType, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
+    };
+
+    let catalog = bundle_metadata(&[&CollectionFunctions]);
+    let control = binding_test_control();
+    let list = |ty| DataType::List(Arc::new(Field::new_list_field(ty, true)));
+    let row = |ty| DataType::Struct(vec![Field::new("x", ty, true)].into());
+    let map = DataType::Map(
+        Arc::new(Field::new(
+            "entries",
+            DataType::Struct(
+                vec![
+                    Field::new("key", DataType::Int64, false),
+                    Field::new("value", DataType::Int64, true),
+                ]
+                .into(),
+            ),
+            false,
+        )),
+        false,
+    );
+    for item in [map.clone(), row(list(map))] {
+        let arguments = [nullable_argument(list(item))];
+        let request = FunctionBindingRequest {
+            expected_result_type: None,
+            arguments: &arguments,
+            logical_argument_count: 1,
+        };
+        for name in ["array_sort", "array_min", "array_max"] {
+            assert!(
+                matches!(
+                    catalog.resolve_bound_user(name, FunctionKind::Scalar, request, control),
+                    Err(FunctionBindingError::NoMatchingOverload)
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    let mut admitted = [
+        DataType::Null,
+        DataType::Int8,
+        DataType::Date32,
+        DataType::Decimal128(38, 2),
+        DataType::Decimal256(60, 2),
+        DataType::FixedSizeBinary(16),
+        list(row(DataType::Int64)),
+        row(list(DataType::Int64)),
+    ]
+    .map(|item| FunctionValueType::from_legacy_declared_projection(item, true))
+    .to_vec();
+    let temporal = TemporalType::TimestampWithTimeZone(TemporalPrecision::PICOSECONDS);
+    let storage = ValueTypeStorageLifetime::pure();
+    admitted.push(
+        FunctionValueType::try_from_value(
+            ValueTypeRef::try_new(ValueKind::Temporal(temporal), true, storage.clone()).unwrap(),
+            ValueLayout::try_new(&temporal.carrier(), storage).unwrap(),
+        )
+        .unwrap(),
+    );
+    for item in admitted {
+        let storage = ValueTypeStorageLifetime::pure();
+        let array = FunctionValueType::try_from_value(
+            ValueTypeRef::try_new(
+                ValueKind::List(item.value_type().clone()),
+                true,
+                storage.clone(),
+            )
+            .unwrap(),
+            ValueLayout::try_new(&list(item.data_type().clone()), storage).unwrap(),
+        )
+        .unwrap();
+        let arguments = [FunctionArgument::Value {
+            value_type: array.clone(),
+            constant: None,
+        }];
+        for name in ["array_sort", "array_min", "array_max"] {
+            let bound = resolve_exact_scalar(&catalog, name, &arguments);
+            catalog
+                .validate_bound(
+                    &bound,
+                    FunctionBindingRequest {
+                        expected_result_type: None,
+                        arguments: &arguments,
+                        logical_argument_count: 1,
+                    },
+                    control,
+                )
+                .unwrap();
+            let expected = if name == "array_sort" { &array } else { &item };
+            assert_eq!(scalar_result(&bound), expected, "{name}");
+        }
+    }
 }
 
 #[test]

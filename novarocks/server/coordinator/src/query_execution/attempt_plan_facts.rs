@@ -70,8 +70,6 @@ pub(crate) fn declared_test_value(
             D::Plain => L::Physical,
             D::Json => L::Json,
             D::Variant => L::Variant,
-            D::Hll => L::Hll,
-            D::Bitmap => L::Bitmap,
             D::Object => L::Object,
             D::Percentile => L::Percentile,
         },

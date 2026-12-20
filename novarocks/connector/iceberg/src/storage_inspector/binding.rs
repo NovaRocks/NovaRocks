@@ -39,8 +39,8 @@ use crate::iceberg::spec::{
     Literal, NestedField, Schema, StructType, TableMetadata, TableProperties, Type,
 };
 use crate::metadata::TableMetadataProjection;
-use crate::scalar_integer_domain::ScalarIntegerDomain;
-use crate::schema_mapping::nominal_declaration::{NominalSourceDomain, TableNominalDocument};
+use crate::scalar_integer_domain::{ScalarIntegerDomain, ScalarIntegerDomains};
+use crate::schema_mapping::nominal_declaration;
 use crate::schema_mapping::{ReadNameMapping, encode_name_mapping, parse_name_mapping};
 use crate::source_type::project_source_type;
 
@@ -171,9 +171,9 @@ fn project_source_binding(
         reserve_bytes(context, &mut budget, bytes)
     })?;
     let nominal = if paths.is_empty() {
-        TableNominalDocument::default()
+        ScalarIntegerDomains::default()
     } else {
-        TableNominalDocument::from_metadata_checked(table, &|_| control.check_active())?
+        nominal_declaration::from_metadata_checked(table, &|_| control.check_active())?
     };
     let mut resolved = Vec::new();
     let mut bindings = Vec::new();
@@ -368,9 +368,10 @@ fn write_ids(writer: &mut CanonicalFactWriter, ids: &[i32]) {
     }
 }
 
+// Design: ADR-0358 (docs/adr/ADR-0358-separate-iceberg-column-declarations-from-distinct-state.md)
 fn read_declarations<'a>(
     mut fact: CanonicalFactWriter,
-    declarations: &TableNominalDocument,
+    declarations: &ScalarIntegerDomains,
     paths: impl Iterator<Item = &'a ResolvedPath<'a>> + Clone,
     control: &dyn ConnectorOperationControl,
     context: &ConnectorRequestContext,
@@ -381,26 +382,21 @@ fn read_declarations<'a>(
         add_consumed_subtree(path.leaf(), &mut consumed, control, context, budget)?;
     }
 
-    let fields = consumed.iter().filter(|(id, field)| {
-        declarations.nominals.contains_key(*id)
-            || declarations.integers.contains_key(*id)
-            || field.initial_default.is_some()
-    });
+    let fields = consumed
+        .iter()
+        .filter(|(id, field)| declarations.contains_key(*id) || field.initial_default.is_some());
     fact.sequence(fields.clone().count());
     for (id, field) in fields {
         control.check_active()?;
         fact.i32(*id);
-        fact.u32(match declarations.nominals.get(id) {
-            None => 0,
-            Some(NominalSourceDomain::Hll) => 1,
-            Some(NominalSourceDomain::Bitmap) => 2,
-        });
-        fact.u32(match declarations.integers.get(id) {
+        // v1 reserves tags 1 through 3 in this slot.
+        fact.u32(0);
+        fact.u32(match declarations.get(id) {
             None => 0,
             Some(ScalarIntegerDomain::Int8) => 1,
             Some(ScalarIntegerDomain::Int16) => 2,
         });
-        // Preserve the v1 flag for every valid field. Domain tag 3 stays reserved.
+        // Preserve the v1 flag for every valid field.
         fact.boolean(false);
         write_typed_default(
             &mut fact,
