@@ -214,7 +214,7 @@ enum PasswordAuthenticator {
     Ldap(Box<LdapAuthenticator>),
 }
 
-// Design: ADR-0356 (docs/adr/ADR-0356-own-directory-logins-and-verification-keys-per-role.md)
+// Design: ADR-0357 (docs/adr/ADR-0357-own-directory-logins-and-verification-keys-per-role.md)
 // Design: ADR-0334 (docs/adr/ADR-0334-authenticate-http-requests-and-freeze-statement-identities.md)
 pub struct RoleAuthentication {
     config: Arc<Prepared>,
