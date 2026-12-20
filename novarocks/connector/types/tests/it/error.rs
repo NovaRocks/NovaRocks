@@ -15,22 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#[cfg(test)]
-mod tests {
-    use crate::CatalogName;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
-    #[test]
-    fn catalog_admission_normalizes_but_wire_ingress_requires_canonical_form() {
-        assert_eq!(
-            CatalogName::parse("MyCatalog.Analytics").unwrap().as_str(),
-            "mycatalog.analytics"
-        );
-        assert!(CatalogName::try_from_canonical("MyCatalog.Analytics").is_err());
-        assert_eq!(
-            CatalogName::try_from_canonical("mycatalog.analytics")
-                .unwrap()
-                .as_str(),
-            "mycatalog.analytics"
-        );
-    }
+#[test]
+fn cleanup_context_never_replaces_the_primary_read_error() {
+    let error = ConnectorError::new(ConnectorErrorKind::Unavailable, "reader failed")
+        .with_retryable_before_progress()
+        .with_cleanup_context("close failed");
+
+    assert_eq!(error.kind(), ConnectorErrorKind::Unavailable);
+    assert!(error.retryable_before_progress());
+    assert!(error.to_string().contains("cleanup: close failed"));
 }

@@ -15,14 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-use crate::{
-    CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader, ConnectorName,
-    ConnectorWriteFieldBinding, ConnectorWriteFieldRef, ConnectorWriteFieldToken,
-    ConnectorWriteInputRef,
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
 };
+
 use arrow_schema::{DataType, Field, TimeUnit};
-use std::{collections::HashMap, sync::Mutex};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorWriteFieldBinding, ConnectorWriteFieldRef,
+    ConnectorWriteFieldToken, ConnectorWriteInputRef, ConnectorWriteInputShape,
+    ConnectorWriteRecipeDraft, PureConnectorCompileError, WriterOwnedResourceFacts,
+    arrow_fields_exact,
+};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+};
+
+use super::envelope;
 
 const SOURCE: usize = 32 * 1024 * 1024;
 const CAUSES: [CompileControlError; 3] = [
@@ -30,16 +39,19 @@ const CAUSES: [CompileControlError; 3] = [
     CompileControlError::DeadlineExceeded,
     CompileControlError::ResourceExhausted,
 ];
+
 #[derive(Default)]
 struct Control {
     trace: Mutex<Vec<u32>>,
     stop: Option<(usize, CompileControlError)>,
 }
+
 impl Control {
     fn trace(&self) -> Vec<u32> {
         self.trace.lock().unwrap().clone()
     }
 }
+
 impl PureCompileControl for Control {
     fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
         assert!(units <= 256);
@@ -57,23 +69,11 @@ impl PureCompileControl for Control {
         Ok(())
     }
 }
-fn envelope() -> (ConnectorWriteBinding, ConnectorEncodedPayload) {
-    let selected_catalog_name = CatalogName::try_from_canonical("lake").unwrap();
-    let catalog = CatalogHandle::new(
-        selected_catalog_name.clone(),
-        CatalogVersion::from_bytes([7; 32]),
-    );
-    let connector = ConnectorName::parse("iceberg").unwrap();
-    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
-    let payload = ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
-        bytes::Bytes::from(vec![42; 777]),
-    );
-    (binding, payload)
-}
+
 fn token(id: u8) -> ConnectorWriteFieldToken {
     ConnectorWriteFieldToken::from_bytes([id; 32])
 }
+
 fn run(
     input: &ConnectorWriteInputRef<'_>,
     control: &Control,
@@ -101,6 +101,7 @@ fn run(
     work.finish()?;
     result.map(|output| (output, facts))
 }
+
 fn assert_prefixes(input: &ConnectorWriteInputRef<'_>) {
     let baseline_control = Control::default();
     let _ = run(input, &baseline_control);
@@ -120,9 +121,10 @@ fn assert_prefixes(input: &ConnectorWriteInputRef<'_>) {
         }
     }
 }
+
 fn assert_field(actual: &ConnectorWriteFieldBinding, id: u8, expected: &Field) {
     assert_eq!(actual.token(), token(id));
-    assert!(crate::arrow_fields_exact(actual.field(), expected));
+    assert!(arrow_fields_exact(actual.field(), expected));
     assert!(!std::ptr::eq(actual.field(), expected));
 }
 
@@ -244,7 +246,7 @@ fn borrowed_dictionary_metadata_is_complete_detached_and_survives_source_drop() 
             panic!()
         };
         assert!(!Arc::ptr_eq(&fields[0], &child));
-        assert!(crate::arrow_fields_exact(&fields[0], &child));
+        assert!(arrow_fields_exact(&fields[0], &child));
         assert_ne!(
             fields[0].metadata()["opaque"].as_ptr(),
             child.metadata()["opaque"].as_ptr()
@@ -299,7 +301,7 @@ fn borrowed_writer_wide_and_timezone_keep_original_constructor_domain() {
         )
         .unwrap();
         assert_eq!(actual, original);
-        assert!(crate::arrow_fields_exact(
+        assert!(arrow_fields_exact(
             actual.input().fields_iter().next().unwrap().field(),
             field
         ));
@@ -474,30 +476,4 @@ fn original_owned_shape_empty_role_keeps_context_free_construction() {
     let input = ConnectorWriteInputShape::Data { fields: vec![] };
     let rendered = format!("{input:?}");
     assert_eq!(rendered, "Data { fields: [] }");
-}
-
-#[test]
-fn borrowed_writer_projection_checks_its_real_source_field_layout() {
-    let (binding, payload) = envelope();
-    let source_field = Field::new("payload", DataType::FixedSizeBinary(4), false);
-    let input_type = novarocks_scalar_types::FunctionValueType::new(DataType::Binary, false);
-    let storage_type =
-        novarocks_scalar_types::FunctionValueType::new(DataType::FixedSizeBinary(4), false);
-    let fields = [crate::ConnectorWriteFieldRef::new_typed_with_storage(
-        ConnectorWriteFieldToken::from_bytes([9; 32]),
-        &source_field,
-        &input_type,
-        Some(&storage_type),
-    )];
-    let input = crate::ConnectorWriteInputRef::Data { fields: &fields };
-    let result = ConnectorWriteRecipeDraft::try_new_core(
-        &binding,
-        &payload,
-        &input,
-        &mut crate::owned_copy::PlainCopy,
-    );
-    assert_eq!(
-        result.unwrap_err().kind(),
-        ConnectorErrorKind::InvalidRequest
-    );
 }

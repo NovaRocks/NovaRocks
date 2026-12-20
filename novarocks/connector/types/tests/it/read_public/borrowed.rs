@@ -1,30 +1,44 @@
 // Licensed to the Apache Software Foundation (ASF) under one
-// or more contributor license agreements. See the NOTICE file
+// or more contributor license agreements.  See the NOTICE file
 // distributed with this work for additional information
-// regarding copyright ownership. The ASF licenses this file
+// regarding copyright ownership.  The ASF licenses this file
 // to you under the Apache License, Version 2.0 (the
 // "License"); you may not use this file except in compliance
-// with the License. You may obtain a copy of the License at
+// with the License.  You may obtain a copy of the License at
 //
 //   http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing,
 // software distributed under the License is distributed on an
 // "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied. See the License for the
+// KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-use novarocks_scalar_types::{CompilePhase, PureCompileControl};
-use std::{alloc::Layout, collections::HashMap, sync::Mutex};
+use std::{
+    alloc::Layout,
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+use arrow_schema::{DataType, Field, Schema};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorReadPublicFacts, PureConnectorCompileError,
+    WriterOwnedResourceFacts, arrow_fields_exact, testkit,
+};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
+    ValueLogicalType,
+};
 
 const SOURCE: usize = 2 * 1024 * 1024;
+
 #[derive(Default)]
 struct Control {
     trace: Mutex<Vec<u32>>,
     stop: Option<(usize, CompileControlError)>,
 }
+
 impl PureCompileControl for Control {
     fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
         assert!(units <= 256);
@@ -39,6 +53,7 @@ impl PureCompileControl for Control {
         Ok(())
     }
 }
+
 fn invoke(
     schema: &Schema,
     logical: Vec<ValueLogicalType>,
@@ -46,7 +61,7 @@ fn invoke(
     control: &Control,
     admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
 ) -> Result<ConnectorReadPublicFacts, PureConnectorCompileError<ConnectorError>> {
-    let source = super::tests::source();
+    let source = testkit::source();
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
     let result = ConnectorReadPublicFacts::try_new_from_borrowed_schema_observed(
         source,
@@ -67,9 +82,11 @@ fn invoke(
         }
     }
 }
+
 fn primitive() -> Schema {
     Schema::new(vec![Field::new("v", DataType::Int64, false)])
 }
+
 fn facts(schema: &Schema) -> (ConnectorReadPublicFacts, WriterOwnedResourceFacts) {
     let mut facts = WriterOwnedResourceFacts::default();
     let output = invoke(
@@ -85,6 +102,7 @@ fn facts(schema: &Schema) -> (ConnectorReadPublicFacts, WriterOwnedResourceFacts
     .unwrap();
     (output, facts)
 }
+
 #[test]
 fn borrowed_read_schema_detaches_root_nested_dictionary_and_metadata_backing() {
     let mut child_metadata = HashMap::with_capacity(4096);
@@ -109,7 +127,7 @@ fn borrowed_read_schema_detaches_root_nested_dictionary_and_metadata_backing() {
     metadata.insert("schema".to_owned(), "x".repeat(16 * 1024));
     let schema = Schema::new_with_metadata(vec![root.clone()], metadata);
     let expected = ConnectorReadPublicFacts::try_new(
-        super::tests::source(),
+        testkit::source(),
         None,
         schema.clone(),
         vec![ValueLogicalType::Physical],
@@ -123,7 +141,7 @@ fn borrowed_read_schema_detaches_root_nested_dictionary_and_metadata_backing() {
         panic!()
     };
     assert!(!Arc::ptr_eq(&fields[0], &child));
-    assert!(crate::arrow_fields_exact(&fields[0], &child));
+    assert!(arrow_fields_exact(&fields[0], &child));
     #[allow(deprecated)]
     {
         assert_eq!(fields[0].dict_id(), Some(777));
@@ -140,6 +158,7 @@ fn borrowed_read_schema_detaches_root_nested_dictionary_and_metadata_backing() {
     ));
     assert_eq!(invoice.coexistence_bytes, SOURCE + invoice.requested_bytes);
 }
+
 #[test]
 fn borrowed_read_preserves_original_logical_and_structural_error_categories() {
     let bad_label = Field::new("v", DataType::Int64, false).with_metadata(HashMap::from([(
@@ -150,7 +169,7 @@ fn borrowed_read_preserves_original_logical_and_structural_error_categories() {
     for schema in schemas {
         let logical = vec![ValueLogicalType::Physical; schema.fields().len()];
         let expected = ConnectorReadPublicFacts::try_new(
-            super::tests::source(),
+            testkit::source(),
             None,
             schema.clone(),
             logical.clone(),
@@ -194,6 +213,7 @@ fn borrowed_read_preserves_original_logical_and_structural_error_categories() {
         )
     );
 }
+
 #[test]
 fn borrowed_read_primitive_requests_match_independent_layout_inventory() {
     let (_, invoice) = facts(&primitive());
@@ -216,6 +236,7 @@ fn borrowed_read_primitive_requests_match_independent_layout_inventory() {
     assert!(invoice.source_floor > 0);
     assert!(invoice.source_floor <= SOURCE);
 }
+
 #[test]
 fn borrowed_read_each_request_work_and_coexistence_gate_accepts_exact_and_refuses_under() {
     let schema = primitive();
@@ -260,6 +281,7 @@ fn borrowed_read_each_request_work_and_coexistence_gate_accepts_exact_and_refuse
         }
     }
 }
+
 #[test]
 fn borrowed_read_small_success_and_ordinary_failures_preserve_every_control_prefix() {
     let invalid = Schema::new(vec![Field::new("v", DataType::Int64, false).with_metadata(
@@ -312,6 +334,7 @@ fn borrowed_read_small_success_and_ordinary_failures_preserve_every_control_pref
         }
     }
 }
+
 #[test]
 fn borrowed_read_understated_source_invoice_is_not_an_allocation_grant() {
     let control = Control::default();
@@ -328,7 +351,11 @@ fn borrowed_read_understated_source_invoice_is_not_an_allocation_grant() {
     assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
     assert_eq!(
         error.to_string(),
-        invalid("writer retained source invoice is understated").to_string()
+        ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "writer retained source invoice is understated"
+        )
+        .to_string()
     );
     assert_eq!(*control.trace.lock().unwrap(), [0, 0]);
 }
@@ -350,7 +377,7 @@ fn borrowed_read_known_request_refusal_precedes_pending_255_late_control() {
             work.step().unwrap();
         }
         let result = ConnectorReadPublicFacts::try_new_from_borrowed_schema_observed(
-            super::tests::source(),
+            testkit::source(),
             None,
             &primitive(),
             vec![ValueLogicalType::Physical],
@@ -373,6 +400,7 @@ fn borrowed_read_known_request_refusal_precedes_pending_255_late_control() {
         assert_eq!(*control.trace.lock().unwrap(), [0]);
     }
 }
+
 #[test]
 fn borrowed_read_wide_real_string_copy_observes_quantum_without_schema_retagging() {
     let mut value = "中国\0".repeat(100);

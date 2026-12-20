@@ -1,32 +1,100 @@
 // Licensed to the Apache Software Foundation (ASF) under one
-// or more contributor license agreements. See the NOTICE file
+// or more contributor license agreements.  See the NOTICE file
 // distributed with this work for additional information
-// regarding copyright ownership. The ASF licenses this file
+// regarding copyright ownership.  The ASF licenses this file
 // to you under the Apache License, Version 2.0 (the
 // "License"); you may not use this file except in compliance
-// with the License. You may obtain a copy of the License at
+// with the License.  You may obtain a copy of the License at
 //
 //   http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing,
 // software distributed under the License is distributed on an
 // "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied. See the License for the
+// KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-use crate::{ConnectorEnvelopeHeader, ConnectorReadRelationKind};
-use bytes::Bytes;
-use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::{alloc::Layout, sync::Mutex};
 
+use bytes::Bytes;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+    ConnectorCodecContractError, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
+    ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
+    ConnectorReadRelationRecipeDraft, ConnectorReadRelationRecipeError, PureConnectorCompileError,
+    ReadRecipeOwnedError, WriterOwnedResourceFacts,
+};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+};
+
+fn binding(version: u8) -> ConnectorReadBinding {
+    let catalog_name = CatalogName::try_from_canonical("lake").unwrap();
+    ConnectorReadBinding::new(
+        CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([version; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
+    )
+}
+
+fn payload(
+    binding: &ConnectorReadBinding,
+    category: ConnectorCodecCategory,
+    bytes: Bytes,
+) -> ConnectorEncodedPayload {
+    ConnectorEncodedPayload::new(
+        ConnectorEnvelopeHeader::new(
+            binding.connector_name().clone(),
+            binding.catalog_handle().clone(),
+            category,
+        ),
+        bytes,
+    )
+}
+
+#[test]
+fn draft_rejects_cross_generation_and_charges_large_payload() {
+    let current = binding(1);
+    let other = binding(2);
+    let relation = ConnectorReadRelationPayload::new(
+        ConnectorReadRelationKind::Table,
+        payload(&current, ConnectorCodecCategory::ReadTable, Bytes::new()),
+        payload(
+            &other,
+            ConnectorCodecCategory::ReadView,
+            Bytes::from_static(b"view"),
+        ),
+    );
+    assert_eq!(
+        ConnectorReadRelationRecipeDraft::try_new(current.clone(), relation, vec![]),
+        Err(ConnectorReadRelationRecipeError::Header(
+            ConnectorCodecContractError::CatalogMismatch
+        ))
+    );
+    let len = 16 * 1024 * 1024 + 1;
+    let large = payload(
+        &current,
+        ConnectorCodecCategory::ReadTable,
+        Bytes::from(vec![0; len]),
+    );
+    let relation = ConnectorReadRelationPayload::new(
+        ConnectorReadRelationKind::Table,
+        large,
+        payload(&current, ConnectorCodecCategory::ReadView, Bytes::new()),
+    );
+    let draft = ConnectorReadRelationRecipeDraft::try_new(current, relation, vec![]).unwrap();
+    assert_eq!(draft.payload_bytes(), len);
+    assert!(draft.charged_bytes() > len);
+}
+
 const SOURCE: usize = 128 * 1024 * 1024;
+
 #[derive(Default)]
 struct Control {
     trace: Mutex<Vec<u32>>,
     stop: Option<(usize, CompileControlError)>,
 }
+
 impl PureCompileControl for Control {
     fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
         assert!(units <= 256);
@@ -41,6 +109,7 @@ impl PureCompileControl for Control {
         Ok(())
     }
 }
+
 fn relation(
     binding: &ConnectorReadBinding,
     table: Bytes,
@@ -48,10 +117,11 @@ fn relation(
 ) -> ConnectorReadRelationPayload {
     ConnectorReadRelationPayload::new(
         ConnectorReadRelationKind::Table,
-        super::tests::payload(binding, ConnectorCodecCategory::ReadTable, table),
-        super::tests::payload(binding, ConnectorCodecCategory::ReadView, view),
+        payload(binding, ConnectorCodecCategory::ReadTable, table),
+        payload(binding, ConnectorCodecCategory::ReadView, view),
     )
 }
+
 fn invoke(
     binding: &ConnectorReadBinding,
     relation: ConnectorReadRelationPayload,
@@ -73,24 +143,26 @@ fn invoke(
         }
     }
 }
+
 fn fixture() -> (
     ConnectorReadBinding,
     ConnectorReadRelationPayload,
     Vec<ConnectorEncodedPayload>,
 ) {
-    let binding = super::tests::binding(1);
+    let binding = self::binding(1);
     let relation = relation(
         &binding,
         Bytes::from_static(b"table"),
         Bytes::from_static(b"view"),
     );
-    let columns = vec![super::tests::payload(
+    let columns = vec![payload(
         &binding,
         ConnectorCodecCategory::ReadColumn,
         Bytes::from_static(b"col"),
     )];
     (binding, relation, columns)
 }
+
 #[test]
 fn observed_read_recipe_preserves_ordered_bytes_and_detaches_short_sliced_backing() {
     let (binding, _, _) = fixture();
@@ -98,7 +170,7 @@ fn observed_read_recipe_preserves_ordered_bytes_and_detaches_short_sliced_backin
     let table = backing.slice(17..22);
     let view = Bytes::from_static(b"view");
     let input = relation(&binding, table.clone(), view.clone());
-    let column = super::tests::payload(
+    let column = payload(
         &binding,
         ConnectorCodecCategory::ReadColumn,
         backing.slice(51..58),
@@ -129,14 +201,15 @@ fn observed_read_recipe_preserves_ordered_bytes_and_detaches_short_sliced_backin
         actual.columns()[1].payload().as_ptr()
     );
 }
+
 #[test]
 fn observed_read_recipe_retains_original_header_errors_without_string_reclassification() {
     let (binding, input, columns) = fixture();
-    let other = super::tests::binding(2);
+    let other = self::binding(2);
     let wrong = ConnectorReadRelationPayload::new(
         input.kind(),
         input.table().clone(),
-        super::tests::payload(&other, ConnectorCodecCategory::ReadView, Bytes::new()),
+        payload(&other, ConnectorCodecCategory::ReadView, Bytes::new()),
     );
     let wide = vec![columns[0].clone(); 4097];
     let recipe = invoke(&binding, input, wide, &Control::default(), &mut |_| Ok(())).unwrap();
@@ -160,12 +233,12 @@ fn observed_read_recipe_retains_original_header_errors_without_string_reclassifi
     }
     let bad_category = ConnectorReadRelationPayload::new(
         ConnectorReadRelationKind::Table,
-        super::tests::payload(
+        payload(
             &binding,
             ConnectorCodecCategory::ReadView,
             Bytes::from_static(b"wrong"),
         ),
-        super::tests::payload(&binding, ConnectorCodecCategory::ReadView, Bytes::new()),
+        payload(&binding, ConnectorCodecCategory::ReadView, Bytes::new()),
     );
     assert!(matches!(
         invoke(
@@ -185,7 +258,7 @@ fn observed_read_recipe_retains_original_header_errors_without_string_reclassifi
     let wrong = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
             binding.connector_name().clone(),
-            super::tests::binding(2).catalog_handle().clone(),
+            self::binding(2).catalog_handle().clone(),
             ConnectorCodecCategory::ReadColumn,
         ),
         Bytes::new(),
@@ -206,9 +279,10 @@ fn observed_read_recipe_retains_original_header_errors_without_string_reclassifi
         ))
     ));
 }
+
 #[test]
 fn observed_read_recipe_all_relation_kinds_and_empty_columns_keep_empty_arc_request() {
-    let binding = super::tests::binding(1);
+    let binding = self::binding(1);
     for kind in [
         ConnectorReadRelationKind::Table,
         ConnectorReadRelationKind::TableFunction,
@@ -240,6 +314,7 @@ fn observed_read_recipe_all_relation_kinds_and_empty_columns_keep_empty_arc_requ
         );
     }
 }
+
 #[test]
 fn observed_read_recipe_hand_layout_and_each_axis_exact_under_cover_complete_copy() {
     let (binding, input, columns) = fixture();
@@ -301,14 +376,15 @@ fn observed_read_recipe_hand_layout_and_each_axis_exact_under_cover_complete_cop
         }
     }
 }
+
 #[test]
 fn observed_read_recipe_success_and_ordinary_failure_keep_all_three_actual_control_prefixes() {
     let (binding, input, columns) = fixture();
     let wrong = ConnectorReadRelationPayload::new(
         input.kind(),
         input.table().clone(),
-        super::tests::payload(
-            &super::tests::binding(2),
+        payload(
+            &self::binding(2),
             ConnectorCodecCategory::ReadView,
             Bytes::new(),
         ),
@@ -349,6 +425,7 @@ fn observed_read_recipe_success_and_ordinary_failure_keep_all_three_actual_contr
         }
     }
 }
+
 #[test]
 fn observed_read_recipe_numeric_request_refusal_precedes_pending_255_next_control() {
     let (binding, input, columns) = fixture();
@@ -389,11 +466,12 @@ fn observed_read_recipe_numeric_request_refusal_precedes_pending_255_next_contro
         assert_eq!(*control.trace.lock().unwrap(), [0]);
     }
 }
+
 #[test]
 fn observed_read_recipe_actual_wide_chunk_copy_and_source_counts_observe_quantum() {
-    let binding = super::tests::binding(1);
+    let binding = self::binding(1);
     let input = relation(&binding, Bytes::from(vec![19; 260 * 256]), Bytes::new());
-    let column = super::tests::payload(
+    let column = payload(
         &binding,
         ConnectorCodecCategory::ReadColumn,
         Bytes::from_static(b"c"),

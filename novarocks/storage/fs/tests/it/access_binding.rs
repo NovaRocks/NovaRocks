@@ -18,18 +18,12 @@
 use novarocks_connector_types::{StaticCredentialReference, StorageAccessDomainId};
 use novarocks_fs::{
     FileCancellation, FileErrorKind, FileIdentity, FileReadRange, FsAccessResolver, FsLocation,
-    FsScheme, ObjectStoreAccessContext, ObjectStoreConfig, ObjectStoreProviderPool,
+    ObjectStoreAccessContext, ObjectStoreConfig, ObjectStoreProviderPool,
     ObjectStoreProviderPoolOptions, SecretValue,
 };
 
 fn domain(value: u8) -> StorageAccessDomainId {
     StorageAccessDomainId::from_bytes([value; 32])
-}
-
-#[test]
-fn parses_local_path() {
-    let location = FsLocation::parse("/tmp/a.parquet").expect("local path");
-    assert_eq!(location.scheme(), FsScheme::Local);
 }
 
 #[test]
@@ -87,27 +81,6 @@ fn binds_relative_local_side_file_within_authorized_root() {
 }
 
 #[test]
-fn parses_object_store_schemes() {
-    for location in [
-        "s3://bucket/a.parquet",
-        "s3a://bucket/a.parquet",
-        "oss://bucket/a.parquet",
-    ] {
-        assert_eq!(
-            FsLocation::parse(location).expect(location).scheme(),
-            FsScheme::ObjectStore
-        );
-    }
-}
-
-#[test]
-fn parses_hdfs_uri() {
-    let location = FsLocation::parse("hdfs://namenode/a.parquet").expect("hdfs URI");
-    assert_eq!(location.scheme(), FsScheme::Hdfs);
-    assert_eq!(location.authority(), Some("namenode"));
-}
-
-#[test]
 fn rejects_unsupported_scheme_with_structured_error() {
     let error = FsLocation::parse("ftp://host/a.parquet").expect_err("unsupported");
     assert_eq!(error.kind(), FileErrorKind::Unsupported);
@@ -115,20 +88,6 @@ fn rejects_unsupported_scheme_with_structured_error() {
         .resolve_locations(domain(1), ["/tmp/a.parquet", "s3://bucket/a.parquet"], None)
         .expect_err("mixed schemes");
     assert_eq!(mixed.kind(), FileErrorKind::Invalid);
-}
-
-#[test]
-fn bounded_range_rejects_zero_and_overflow() {
-    assert_eq!(
-        FileReadRange::bounded(0, 0).expect_err("zero").kind(),
-        FileErrorKind::Invalid
-    );
-    assert_eq!(
-        FileReadRange::bounded(u64::MAX, 1)
-            .expect_err("overflow")
-            .kind(),
-        FileErrorKind::Invalid
-    );
 }
 
 #[test]

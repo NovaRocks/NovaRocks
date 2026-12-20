@@ -454,13 +454,19 @@ fn binding_and_real_type_mismatch_are_rejected_before_connector_calls() {
         ),
         other_connector.binding.connector_name().clone(),
     );
-    let other = ReadRuntimeAdapter::new(Arc::new(other_connector));
+    let other_connector = Arc::new(other_connector);
+    let other = ReadRuntimeAdapter::new(other_connector.clone());
+    let before = other_connector.metadata_calls.load(Ordering::SeqCst);
     let error = other
         .get_column_bindings(&session(), &alpha_table)
         .expect_err("different binding must fail");
     assert_eq!(
         error.kind(),
         novarocks_connector_types::ConnectorErrorKind::InvalidRequest
+    );
+    assert_eq!(
+        other_connector.metadata_calls.load(Ordering::SeqCst),
+        before
     );
 }
 

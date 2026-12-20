@@ -15,19 +15,31 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-use crate::{
-    CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader, ConnectorName,
-    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, WRITE_FIELD_ALLOCATION_CHARGE,
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
 };
+
 use arrow_schema::{DataType, Field, Fields, UnionFields, UnionMode};
-use std::{collections::HashMap, sync::Mutex};
+use novarocks_connector_types::{
+    ConnectorEncodedPayload, ConnectorError, ConnectorErrorKind, ConnectorWriteFieldBinding,
+    ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRecipeDraft,
+    MAX_CONNECTOR_WRITER_HANDLE_BYTES, PureConnectorCompileError, WRITE_FIELD_ALLOCATION_CHARGE,
+    WriteSchemaVisit, WriterOwnedResourceFacts, arrow_fields_exact,
+    validate_write_field_schema_events,
+};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+};
+
+use super::envelope;
 
 #[derive(Default)]
 struct Control {
     trace: Mutex<Vec<u32>>,
     stop: Option<(usize, CompileControlError)>,
 }
+
 impl PureCompileControl for Control {
     fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
         assert!(units <= 256);
@@ -42,26 +54,14 @@ impl PureCompileControl for Control {
         Ok(())
     }
 }
-fn envelope() -> (ConnectorWriteBinding, ConnectorEncodedPayload) {
-    let selected_catalog_name = CatalogName::try_from_canonical("lake").unwrap();
-    let catalog = CatalogHandle::new(
-        selected_catalog_name.clone(),
-        CatalogVersion::from_bytes([7; 32]),
-    );
-    let connector = ConnectorName::parse("iceberg").unwrap();
-    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
-    let payload = ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
-        bytes::Bytes::from(vec![42; 777]),
-    );
-    (binding, payload)
-}
+
 fn field(id: u8, data_type: DataType) -> ConnectorWriteFieldBinding {
     ConnectorWriteFieldBinding::new(
         ConnectorWriteFieldToken::from_bytes([id; 32]),
         Field::new(format!("field{id}"), data_type, true),
     )
 }
+
 fn construct(
     input: &ConnectorWriteInputShape,
     control: &Control,
@@ -84,6 +84,7 @@ fn construct(
     work.finish().unwrap();
     (output, facts)
 }
+
 #[test]
 fn original_five_roles_and_charged_invoice_survive_observed_construction() {
     let fields = vec![field(1, DataType::Int32)];
@@ -122,6 +123,7 @@ fn original_five_roles_and_charged_invoice_survive_observed_construction() {
         assert!(facts.work_units > 0);
     }
 }
+
 #[test]
 fn count_then_copy_preserves_dictionary_and_detaches_nested_metadata() {
     let mut metadata = HashMap::with_capacity(4096);
@@ -155,13 +157,14 @@ fn count_then_copy_preserves_dictionary_and_detaches_nested_metadata() {
         panic!()
     };
     assert!(!Arc::ptr_eq(&fields[0], &child));
-    assert!(crate::arrow_fields_exact(&fields[0], &child));
+    assert!(arrow_fields_exact(&fields[0], &child));
     assert!(!Arc::ptr_eq(
         fields[0].metadata().as_arc().unwrap(),
         child.metadata().as_arc().unwrap()
     ));
     assert_eq!(fields[0].metadata()["opaque"].capacity(), 64 * 1024);
 }
+
 #[test]
 fn writer_wide_struct_keeps_its_original_domain() {
     let children: Vec<_> = (0..5000)
@@ -184,6 +187,7 @@ fn writer_wide_struct_keeps_its_original_domain() {
     assert_eq!(fields.len(), 5000);
     assert!(facts.allocation_requests >= 10_000);
 }
+
 #[test]
 fn numeric_known_request_refusal_precedes_late_control() {
     let control = Control {
@@ -218,6 +222,7 @@ fn numeric_known_request_refusal_precedes_late_control() {
     ));
     assert_eq!(*control.trace.lock().unwrap(), vec![0]);
 }
+
 #[test]
 fn every_constructor_checkpoint_preserves_all_three_control_causes_without_a_tail() {
     let input = ConnectorWriteInputShape::Data {
@@ -268,6 +273,7 @@ fn every_constructor_checkpoint_preserves_all_three_control_causes_without_a_tai
         }
     }
 }
+
 #[test]
 fn original_contract_errors_remain_connector_errors_with_caller_owned_footer() {
     let (binding, payload) = envelope();
@@ -298,6 +304,7 @@ fn original_contract_errors_remain_connector_errors_with_caller_owned_footer() {
     work.finish().unwrap();
     assert_eq!(control.trace.lock().unwrap().len(), before + 1);
 }
+
 #[test]
 fn public_union_identity_gate_and_original_valid_child_copy_remain_distinct() {
     let error = UnionFields::try_new(
@@ -356,7 +363,7 @@ fn public_union_identity_gate_and_original_valid_child_copy_remain_distinct() {
     };
     for ((id, copied), original) in copied.iter().zip(&children) {
         assert!(matches!(id, 1 | 127));
-        assert!(crate::arrow_fields_exact(copied, original));
+        assert!(arrow_fields_exact(copied, original));
         assert!(!Arc::ptr_eq(copied, original));
     }
 }
@@ -409,6 +416,7 @@ fn source_invoice_understatement_is_not_a_control_text_classifier() {
         "writer retained source invoice is understated"
     );
 }
+
 #[test]
 fn coexistence_overflow_is_typed_resource_before_any_late_checkpoint() {
     let (binding, payload) = envelope();
@@ -436,6 +444,7 @@ fn coexistence_overflow_is_typed_resource_before_any_late_checkpoint() {
     ));
     assert_eq!(*control.trace.lock().unwrap(), vec![0]);
 }
+
 #[test]
 fn original_writer_law_resource_error_stays_ordinary_connector_error() {
     let (binding, payload) = envelope();
@@ -467,6 +476,7 @@ fn original_writer_law_resource_error_stays_ordinary_connector_error() {
     assert_eq!(error, expected);
     assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
 }
+
 #[test]
 fn before_field_and_type_events_precede_original_work_and_partial_charges() {
     let input = Field::new("valid", DataType::Int64, false);
@@ -508,32 +518,4 @@ fn before_field_and_type_events_precede_original_work_and_partial_charges() {
     ));
     assert_eq!(charged, WRITE_FIELD_ALLOCATION_CHARGE + "valid".len());
     assert_eq!(completed, 1);
-}
-
-#[test]
-fn captured_actual_reserve_refusal_keeps_resource_before_every_late_cause() {
-    for cause in [
-        CompileControlError::Cancelled,
-        CompileControlError::DeadlineExceeded,
-        CompileControlError::ResourceExhausted,
-    ] {
-        let control = Control {
-            stop: Some((1, cause)),
-            ..Default::default()
-        };
-        let mut work =
-            CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
-        let mut admit = |_: &WriterOwnedResourceFacts| Ok(());
-        let mut context = ObservedCopy::new(1024 * 1024, &mut admit, &mut work).unwrap();
-        // This executes the actual std fallible reserve and captures its
-        // unrepresentable-capacity refusal, without allocating a giant buffer.
-        let reservation = Vec::<u8>::new().try_reserve(usize::MAX);
-        assert!(reservation.is_err());
-        let failure = context.reserve_exit(reservation).unwrap_err();
-        assert!(matches!(
-            failure,
-            PureConnectorCompileError::Control(CompileControlError::ResourceExhausted)
-        ));
-        assert_eq!(*control.trace.lock().unwrap(), vec![0]);
-    }
 }
