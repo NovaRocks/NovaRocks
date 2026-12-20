@@ -53,3 +53,7 @@ mod window_inputs;
 mod skeleton_equivalence;
 
 mod scalar_catalogue;
+#[cfg(debug_assertions)]
+mod sort;
+#[cfg(debug_assertions)]
+mod statistics_materializer;

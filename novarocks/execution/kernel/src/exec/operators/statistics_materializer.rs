@@ -22,8 +22,6 @@
 use crate::exec::pipeline::operator::OperatorLifecycle;
 use crate::runtime::task::{ExecutionFailure, ExecutionReason, ExecutionResult};
 
-#[cfg(test)]
-use crate::runtime::runtime_state::RuntimeState;
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -1197,5 +1195,10 @@ fn statistics_extent(label: &'static str, required: u128, limit: usize) -> Execu
         limit,
     })
 }
+
+#[cfg(novarocks_dev_controls)]
+pub use test_support::StatisticsMaterializerForTest;
+#[cfg(any(test, novarocks_dev_controls))]
+mod test_support;
 #[cfg(test)]
 mod tests;

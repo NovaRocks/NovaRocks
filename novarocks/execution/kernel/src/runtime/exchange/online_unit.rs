@@ -583,7 +583,7 @@ pub(crate) fn encode(
         .map_err(|error| codec_error(error, failure::ArrowOperation::Encode))
 }
 
-#[cfg(test)]
+#[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn decode(
     recipe: &ExchangeRecipe,
     bytes: &[u8],

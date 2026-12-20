@@ -66,11 +66,11 @@ chrono.workspace = true
 hex.workspace = true
 serde = { workspace = true, features = ["derive"] }
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
-prost.workspace = true
 novarocks-workload-control.workspace = true
 novarocks-query.workspace = true
 novarocks-local-compiler.workspace = true
 novarocks-physical-plan.workspace = true
+novarocks-physical-plan-testkit.workspace = true
 novarocks-iceberg-functions.workspace = true
 novarocks-plan-codec = { workspace = true }
 novarocks-sql = { workspace = true }

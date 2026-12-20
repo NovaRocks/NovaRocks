@@ -764,6 +764,15 @@ fn run_compiled_component_with_writers(
         None,
         Some(runtime),
     ));
+    run_compiled_component_with_state(program, state, writers)
+}
+
+#[cfg(any(test, novarocks_dev_controls))]
+pub(crate) fn run_compiled_component_with_state(
+    program: Arc<novarocks_local_program::LocalProgram>,
+    state: Arc<RuntimeState>,
+    writers: crate::runtime::task::CompiledWriterBindings,
+) -> ExecutionResult<Vec<crate::exec::chunk::Chunk>> {
     let output = crate::exec::operators::ResultSinkBuffer::new();
     let sink = crate::exec::operators::ResultSinkFactory::new(output.clone());
     let dop = i32::try_from(program.graph().profile().pipeline_dop().get())
