@@ -16,7 +16,7 @@
 // under the License.
 
 //! OS-observed lifecycle correctness, without a NovaRocks runtime or fixture.
-//! The test-support owner runs this target when process helpers change. Raw
+//! The test-support owner runs this module when process helpers change. Raw
 //! helper children are owned and actually waited by the outer test; only the
 //! managed payload is owned by its independent monitor.
 use novarocks_test_support::{ManagedCommand, ManagedProcess, ReadyMarker, capture_command_until};
@@ -213,19 +213,15 @@ impl Drop for Helper {
     }
 }
 
-fn test_path(name: &str) -> String {
-    match module_path!().split_once("::") {
-        Some((_, module)) => format!("{module}::{name}"),
-        None => name.to_owned(),
-    }
-}
-
 fn helper(directory: &Directory) -> Helper {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args([
             "--exact",
-            &test_path("caller_death_is_cleaned_by_an_independent_monitor_with_original_record"),
+            &super::test_path(
+                module_path!(),
+                "caller_death_is_cleaned_by_an_independent_monitor_with_original_record",
+            ),
             "--nocapture",
         ])
         .env_clear()
@@ -329,7 +325,10 @@ fn caller_drop_settles_with_a_full_unread_stderr_pipe() {
         command
             .args([
                 "--exact",
-                &test_path("caller_drop_settles_with_a_full_unread_stderr_pipe"),
+                &super::test_path(
+                    module_path!(),
+                    "caller_drop_settles_with_a_full_unread_stderr_pipe",
+                ),
                 "--nocapture",
             ])
             .env_clear()

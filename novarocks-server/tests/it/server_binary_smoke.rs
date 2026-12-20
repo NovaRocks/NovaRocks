@@ -19,7 +19,7 @@
 //!
 //! The fixtures deliberately build a normal FE/BE deployable pair. That exact
 //! pair must work both as two processes and under the Server-owned all-in-one
-//! supervisor; this target must never revive a third application role or a
+//! supervisor; these tests must never revive a third application role or a
 //! single all-in-one configuration shape.
 
 use std::io::{Read, Write};
@@ -31,8 +31,7 @@ use std::time::{Duration, Instant};
 use novarocks_observation_markers::READY;
 use novarocks_test_support::{ManagedCommand, ManagedProcess, ReadyMarker};
 
-mod support;
-use support::*;
+use super::support::*;
 
 const LIFECYCLE_DEBUG_PATH: &str = "/debug/query-lifecycle/latest";
 

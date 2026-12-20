@@ -26,13 +26,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const WATCHDOG: Duration = Duration::from_secs(30);
-fn test_path(name: &str) -> String {
-    match module_path!().split_once("::") {
-        Some((_, module)) => format!("{module}::{name}"),
-        None => name.to_owned(),
-    }
-}
-
 struct Evidence {
     root: PathBuf,
     next_helper: usize,
@@ -67,8 +60,10 @@ impl Evidence {
         self.next_helper += 1;
         fs::create_dir(&directory).unwrap();
         let executable = std::env::current_exe().unwrap();
-        let entry =
-            test_path("ordinary_default_keeps_three_completed_runs_and_excludes_an_active_pin");
+        let entry = super::test_path(
+            module_path!(),
+            "ordinary_default_keeps_three_completed_runs_and_excludes_an_active_pin",
+        );
         let arguments = ["--exact", &entry, "--nocapture"];
         let mut command = Command::new(&executable);
         command
