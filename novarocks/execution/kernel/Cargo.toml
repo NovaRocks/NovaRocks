@@ -59,7 +59,6 @@ novarocks-numeric-functions.workspace = true
 novarocks-string-functions.workspace = true
 novarocks-value-functions.workspace = true
 novarocks-iceberg = { workspace = true, features = ["reader-test-fixture"] }
-novarocks-test-compile-to-execute.workspace = true
 hex.workspace = true
 serde = { workspace = true, features = ["derive"] }
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
@@ -69,8 +68,6 @@ novarocks-local-compiler.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-physical-plan-testkit.workspace = true
 novarocks-iceberg-functions.workspace = true
-novarocks-plan-codec = { workspace = true }
-novarocks-sql = { workspace = true }
 
 [package.metadata.novarocks.test]
 runtime-inputs = []
