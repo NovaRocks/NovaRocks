@@ -72,3 +72,5 @@ SELECT * FROM lake.demo_shop.sales ORDER BY id;
 ```
 
 MERGE 的计数为 1，保留 (1,9)。如果来源只用于筛选，这种形式可以避免在 DELETE 谓词中直接放入当前不支持的子查询。仍需满足 V3 要求并先排除重复匹配。
+
+参见[文本金额写入实测](../connectors/iceberg/dml.md#文本金额会写成什么)，对照 NaN、无穷值、无法解析的文本与必填列拒绝时的快照。

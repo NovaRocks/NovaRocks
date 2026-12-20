@@ -23,6 +23,8 @@ under the License.
 
 按列定义建一张空表，也可以只复制已有表的列。要在建表时保存查询结果，使用 [CTAS](create-table-as.md)。
 
+[普通表 WITH 属性](../connectors/iceberg/table-property-index.md)按名称列出类型、默认值和受限项。
+
 ## 语法
 
 ```text

@@ -144,12 +144,16 @@ impl RuntimeKernelControl {
     pub(crate) fn query_memory(&self) -> Option<&crate::runtime::query_memory::QueryMemoryBinding> {
         self.query_memory.as_ref()
     }
-    #[cfg(test)]
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn observe_allocations(
         &mut self,
         probe: Arc<crate::runtime::layout_probe::LayoutProbe>,
     ) {
-        self.allocator = crate::runtime::tracked_state_allocator::expression_allocation_host(probe);
+        self.allocator =
+            crate::runtime::tracked_state_allocator::expression_allocation_host_with_creation(
+                Some(probe),
+                (),
+            );
     }
     pub(crate) fn state_host(
         &self,

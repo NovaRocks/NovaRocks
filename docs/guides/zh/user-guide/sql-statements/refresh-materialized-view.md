@@ -50,3 +50,5 @@ SELECT sum(amount) FROM lake.demo_shop.mv_sales;
 ## 相关操作
 
 [ALTER MATERIALIZED VIEW](alter-materialized-view.md) · [运维核查](../administration/mv-management-continuation.md)
+
+[同一笔订单的四次检查](../connectors/iceberg/materialized-views.md#一笔订单何时进入报表)对比点名、普通视图、原 SQL 和改写计划。

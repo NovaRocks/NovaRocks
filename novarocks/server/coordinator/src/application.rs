@@ -811,6 +811,7 @@ impl StatementClock {
         Ok((
             time,
             novarocks_scalar_types::StatementTimeEnvironment {
+                locale: novarocks_scalar_types::TemporalLocale::English,
                 start,
                 zone: self.default_zone,
             },
@@ -821,6 +822,7 @@ impl StatementClock {
 #[cfg(test)]
 pub(crate) fn test_statement_time() -> novarocks_scalar_types::StatementTimeEnvironment {
     novarocks_scalar_types::StatementTimeEnvironment {
+        locale: novarocks_scalar_types::TemporalLocale::English,
         start: novarocks_scalar_types::StatementStartUtc::try_new(1, 234_567_890).unwrap(),
         zone: novarocks_scalar_types::TimeZoneKey::UTC,
     }

@@ -667,6 +667,7 @@ impl<C> JsonPathCall<C> {
                 let slot = match reference.expected_key {
                     SemanticParameterKey::StatementStartUtc => 0,
                     SemanticParameterKey::TimeZone => 1,
+                    SemanticParameterKey::Locale => return Err(JsonPathContractError::Environment),
                 };
                 if let Some(prior) = result[slot]
                     && prior != reference
@@ -923,6 +924,19 @@ mod tests {
             ]
         };
         assert!(call(parts(nodes(dynamic))).is_ok());
+
+        let foreign = JsonPathDispatch::Dynamic(JsonPathDynamicDispatch {
+            domain: JsonPathTypeDomain::Numeric,
+            rules: JsonPathDispatchRules::Arithmetic,
+            failure: JsonPathDataFailure::Path,
+            environment: Box::new([SemanticParameterRef::STATEMENT_LOCALE]),
+        });
+        let path = call(parts(nodes(foreign))).unwrap();
+        let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
+        assert_eq!(
+            path.environment_observed(&mut work),
+            Err(JsonPathContractError::Environment)
+        );
 
         let value_type = FunctionValueType::new(arrow_schema::DataType::Int64, false);
         let operation = JsonPathScalarRecipe {

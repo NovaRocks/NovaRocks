@@ -15,11 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod access_binding;
+mod access_path;
 mod async_reader;
 mod common;
 mod dictionary_representation;
 mod lifecycle;
+mod native_oss;
 mod parquet_policy;
+mod parquet_probe;
 mod parquet_session;
 mod reader;
 mod reader_sizing;

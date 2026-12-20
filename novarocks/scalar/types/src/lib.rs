@@ -182,6 +182,7 @@ pub use semantics::{
     MAX_SEMANTIC_PARAMETERS, SemanticParameterError, SemanticParameterId, SemanticParameterKey,
     SemanticParameterProjectionError, SemanticParameterProjectionVisit, SemanticParameterRef,
     SemanticParameterValue, SemanticParameters, StatementStartUtc, StatementTimeEnvironment,
+    TemporalLocale,
 };
 pub use temporal_source::*;
 mod temporal_type;

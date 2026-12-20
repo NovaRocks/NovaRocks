@@ -52,12 +52,48 @@ SELECT current_groups(1);
 
 要修改公开能力，先在实际声明和实现处解释变化，更新相关断言，再按[维护生成资料](../contributing/README.md#维护生成资料)重建并检查差异。只修改讲解时核对示例即可。
 
+## 在独立副本重放改动
+
+从[一次连接的真实进程](../architecture/join.md)挑出需要修改的层次。后续练习使用该版本已有的实现。先准备 [Rust、构建依赖和 SQL 客户端](../../user-guide/getting-started/README.md#1-准备源码和客户端)。下列命令在同一个 Bash 终端执行。构建目录可能需要数十 GiB，先查剩余空间。使用一次性检出，避免把练习名字、实验断言或未接好的分支带进产品。
+
+```bash
+SOURCE=$(git rev-parse --show-toplevel)
+cd "$SOURCE"
+mkdir -p logs/experiments
+LAB=$(mktemp -d "$SOURCE/logs/experiments/guide.XXXXXXXX")
+git worktree add --detach "$LAB/tree" HEAD
+cd "$LAB/tree"
+export CARGO_TARGET_DIR="$PWD/target"
+git rev-parse HEAD
+git status --short
+cargo build --locked -p novarocks-server --bin novarocks
+"$CARGO_TARGET_DIR/debug/novarocks" --build-info
+```
+
+起点只包含 HEAD 中已提交的文件。核对 `--build-info` 的 `source_commit`，另存本次 `git diff`。同一提交上未提交的改动不会改变这个哈希。若后续版本调整了符号，先在副本按现有入口核对，别把整段旧实现覆盖上去。
+
+1. 在 `$LAB` 下另建运行目录。按[独立进程部署](../../user-guide/deployment/README.md)配置 1 FE 和 3 BE，给它们专用端口、数据和日志，直接用本次 `$CARGO_TARGET_DIR/debug/novarocks` 启动各角色。涉及 Iceberg 时[给每个角色装 lake](../../user-guide/getting-started/first-iceberg-table.md#为每个角色安装-lake)，使用独占 Schema。不要把其他集群的配置或机密放入工作树。
+2. 先查成员与当前结果。修改 Rust 后，在副本执行相同的 `cargo build`。先停齐原角色，再用新构件逐个启动，核对三个 BE 都已就绪。运行中的进程不会因覆盖磁盘文件而自动加载新实现。SQL 请求分别保留成功值、错误名和输出列元数据，方法见[HTTP 客户端](../../user-guide/clients/http.md)。
+3. 做参考检查时在副本执行 `npm --prefix tools/ci/docs-links ci`，使用仓库锁文件。`tools/ci/docs-reference.sh check` 从本检出的 Rust 声明重建后比较。只跑已提交 Markdown 的检查无法证明声明没变。
+4. 每个练习结束先清理自己的表，按[正常停机](../../user-guide/deployment/README.md#正常停机)退出各进程，确认端口释放。逐个检查并撤销本练习的文件。连续做下一例时要确保 `git status --short` 为空，重新构建并确认入口已还原。
+
+最后一次结束，确认不再需要副本内的未跟踪资料和构件，检查没有未保存改动再移除这一个 worktree。`$LAB` 下运行目录的日志和证据仍在，按需保留并妥善清理本次凭据。
+
+```bash
+git diff --check
+git status --short
+cd "$SOURCE"
+git worktree remove "$LAB/tree"
+```
+
 ## 继续实践
 
-- 了解[重载选择、行函数和空值](functions.md)，比较同一名字在两个函数包中的实现。
-- 沿[优化器、计划包和算子](plans.md)检查计划变化会影响哪些执行阶段。
-- 从[Iceberg 读取与提交](iceberg.md)追踪分片、字段身份和实际可见结果。
-- 对照[调试步骤](debugging.md)和[测试用例](../testing/cases.md)把现场现象写成回归。
+| 主题 | 从哪里读实现 | 在副本里做什么 |
+|---|---|---|
+| 标量函数 | [重载选择、行函数和空值](functions.md) | [安装一个文本标量并检查签名覆盖](scalar-practice.md) |
+| SQL 语法与分析 | [TABLE 用法与限制](../../user-guide/sql-statements/table.md) | [补回 TABLE 的输出列并逐层验证](table-practice.md) |
+| 优化器 | [规则、计划包和算子](plans.md) | [重放内连接的非空推导并保护外连接的保留行](join-rule-practice.md) |
+| Iceberg | [分片、字段身份与提交](iceberg.md) | [验证表级大小覆盖是否真的影响新文件](iceberg-practice.md) |
 
 ## 其他模块
 

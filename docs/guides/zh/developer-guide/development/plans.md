@@ -21,6 +21,8 @@ under the License.
 
 [架构](../architecture/README.md) · [计划包约束](compiled-package-admission.md) · [类型边界](typed-execution-types.md)
 
+用[内连接非空推导](join-rule-practice.md)练习从规则测试追到真实计划。
+
 ## 先判定是结果问题还是计划问题
 
 ```sql

@@ -94,6 +94,34 @@ fn repeated_zones(count: usize) -> wire::SemanticParameters {
 }
 
 #[test]
+fn temporal_locales_round_trip_and_reject_unspecified_or_unknown_wire_values() {
+    use wire::semantic_parameter::Value;
+    let control = Control::default();
+    let reference = SemanticParameterRef::STATEMENT_LOCALE;
+    for locale in [
+        TemporalLocale::English,
+        TemporalLocale::Chinese,
+        TemporalLocale::French,
+        TemporalLocale::Unsupported,
+    ] {
+        let table =
+            SemanticParameters::try_new([(reference.id, SemanticParameterValue::Locale(locale))])
+                .unwrap();
+        let dto = encode(&table, &control).unwrap();
+        assert_eq!(decode(&dto, &control).unwrap(), table);
+    }
+    for invalid in [0, -1, 5, i32::MAX] {
+        let dto = wire::SemanticParameters {
+            entries: vec![entry(reference.id.get(), Value::Locale(invalid))],
+        };
+        assert!(matches!(
+            decode(&dto, &control),
+            Err(SemanticsCodecError::InvalidShape(_))
+        ));
+    }
+}
+
+#[test]
 fn parameter_projection_preserves_exact_values_without_clamps() {
     use wire::semantic_parameter::Value;
     let dto = wire::SemanticParameters {
@@ -215,15 +243,15 @@ fn parameter_reference_projection_rejects_absence_and_nonclosed_keys() {
             wire::SemanticParameterKey::TimeZone,
         ),
         (
-            SemanticParameterKey::StatementStartUtc,
-            wire::SemanticParameterKey::StatementStartUtc,
+            SemanticParameterKey::Locale,
+            wire::SemanticParameterKey::Locale,
         ),
     ];
     for (typed, wire_key) in key_pairs {
         assert_eq!(encode_key(typed), wire_key as i32);
         assert_eq!(decode_key(wire_key as i32).unwrap(), typed);
     }
-    for bad_key in [0, -1, 3, 4, 7, i32::MAX] {
+    for bad_key in [0, -1, 3, 4, 5, 6, 8, i32::MAX] {
         let reference = wire::SemanticParameterRef {
             id: Some(0),
             expected_key: bad_key,

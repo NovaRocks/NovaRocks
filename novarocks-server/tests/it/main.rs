@@ -16,9 +16,6 @@
 // under the License.
 
 mod print_config;
-#[allow(
-    dead_code,
-    reason = "The smoke target also uses the worker half of the role pair"
-)]
+mod server_binary_smoke;
 #[path = "../support/mod.rs"]
 mod support;

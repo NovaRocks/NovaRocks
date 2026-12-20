@@ -11,11 +11,10 @@ workspace = true
 doctest = false
 
 [dependencies]
-novarocks-connector-api.workspace = true
 arrow.workspace = true
 novarocks-sql.workspace = true
+novarocks-sql-testkit.workspace = true
 novarocks-physical-plan.workspace = true
-novarocks-connector-types.workspace = true
 novarocks-local-compiler.workspace = true
 novarocks-local-program.workspace = true
 novarocks-expression.workspace = true
@@ -29,20 +28,25 @@ env-inputs = []
 
 [dev-dependencies]
 novarocks-aggregate-functions.workspace = true
+novarocks-cluster-types.workspace = true
+novarocks-conversion-functions.workspace = true
+novarocks-execution-types.workspace = true
 novarocks-failure-types.workspace = true
+novarocks-json-functions.workspace = true
 novarocks-numeric-functions.workspace = true
 novarocks-physical-plan-testkit.workspace = true
 novarocks-result-types.workspace = true
 novarocks-value-arrays.workspace = true
 novarocks-value-functions.workspace = true
+novarocks-window-functions.workspace = true
 novarocks-builtin-functions.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-iceberg-functions.workspace = true
 novarocks-sql-parser.workspace = true
 novarocks-connector-api.workspace = true
+novarocks-connector-types.workspace = true
 novarocks-execution.workspace = true
 novarocks-memory.workspace = true
-novarocks-sql-testkit.workspace = true
 novarocks-plan-codec.workspace = true
 novarocks-proto.workspace = true
 prost.workspace = true

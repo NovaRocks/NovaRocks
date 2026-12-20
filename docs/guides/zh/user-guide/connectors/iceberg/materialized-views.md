@@ -93,7 +93,7 @@ AS SELECT order_key, amount FROM ice_rest.analytics.orders;
 
 语句按自己的开始时刻比较宽限，时间起点为适用发布的刷新开始时刻。超过宽限后，`INLINE` 展开当前定义，`FAIL` 返回 `VIEW_IS_STALE`。版本不符也适用点名读取的宽限，但透明改写只使用版本相符的候选。`SHOW CREATE MATERIALIZED VIEW` 显示有效策略。替换定义时，省略的策略项恢复各自的默认值；改列注释保留策略。
 
-查询改写只在候选 MV 的定义、输入与输出版本、列绑定和查询语义都能证明匹配时使用。可以在 session 中开启并用 `EXPLAIN` 检查是否命中：
+是否改写还取决于候选定义、版本、列绑定、查询语义和允许的时效。非零宽限内，直接写基表名也可能读到上次发布，见[四行与五行的对照](#有宽限时为什么直查也只有四行)。可以在 session 中开启并用 `EXPLAIN` 检查是否命中：
 
 ```sql
 SET SESSION novarocks_enable_materialized_view_rewrite = true;
@@ -119,3 +119,93 @@ NovaRocks 在结果表快照上发布标准 `refresh-state`，在公开 View 上
 3. 比较目标直读与关闭改写后的基表行袋，核对实际发布和输入快照后再开放业务流量。
 
 Iceberg 的行谱系、增量窗口和原发布的选择条件参见[湖上对象与条件发布](../../../../../adr/ADR-0282-materialized-view-mutations-use-lake-evidence.md)。
+
+## 一笔订单何时进入报表
+
+先按[存储表配置](#先启用存储表能力)准备支持普通视图和受管 MV 的 REST Catalog，重启相关角色后核对实际目录。在独占 Schema 中使用全新名称，需要创建和删除表、两种视图及执行刷新的权限。保持改写开关为默认 true。沿用[四笔订单](changes.md#分开核对三个引用)，只取初始行，不建立其他引用。
+
+```sql
+CREATE TABLE sales (id INTEGER, amount DECIMAL(9,2), region VARCHAR)
+WITH (format_version=3, partitioning=ARRAY['region']);
+INSERT INTO sales VALUES (1,12.30,'A'),(2,6.60,'A'),(3,0.01,'B'),(4,1.09,'B');
+CREATE VIEW sales_by_region AS SELECT region,sum(amount) AS revenue FROM sales GROUP BY region;
+CREATE MATERIALIZED VIEW mv_sales AS SELECT region,sum(amount) AS revenue FROM sales GROUP BY region;
+SHOW CREATE VIEW sales_by_region;
+SHOW CREATE MATERIALIZED VIEW mv_sales;
+```
+
+### 每一步都做同一组检查
+
+记下基表头，再比较三个入口。EXPLAIN 使用同样的聚合，省去最终展示顺序。
+
+```sql
+SELECT snapshot_id FROM "sales$refs";
+SELECT * FROM sales_by_region ORDER BY region;
+SELECT * FROM mv_sales ORDER BY region;
+SELECT region,sum(amount) AS revenue FROM sales GROUP BY region ORDER BY region;
+EXPLAIN SELECT region,sum(amount) AS revenue FROM sales GROUP BY region;
+```
+
+刚建好先检查一次。下面每组命令结束后再做一次。前两次出现的快照号记为 S，追加后的新头记为 T。
+
+```sql
+EXPLAIN REFRESH MATERIALIZED VIEW mv_sales;
+REFRESH MATERIALIZED VIEW mv_sales;
+```
+
+```sql
+INSERT INTO sales VALUES (5,2.00,'A');
+```
+
+```sql
+EXPLAIN REFRESH MATERIALIZED VIEW mv_sales;
+REFRESH MATERIALIZED VIEW mv_sales;
+```
+
+| 检查时点 | 基表头 | 普通视图 A | 点名 MV 的 A | 原 SQL 的 A | 原 SQL 的计划 |
+|---|---|---:|---:|---:|---|
+| 创建后 | S | 18.90 | 18.90 | 18.90 | 扫 sales，再聚合 |
+| 首次刷新后 | S | 18.90 | 18.90 | 18.90 | 读取存储表，命中 mv_sales |
+| 追加订单 5 后 | T | 20.90 | 20.90 | 20.90 | 扫 sales，再聚合 |
+| 再次刷新后 | T | 20.90 | 20.90 | 20.90 | 读取存储表，命中 mv_sales |
+
+B 始终是 1.10。点名读取采用默认零宽限和 INLINE，数据最新也可能只是重新执行了定义。两次刷新计划均显示 `MV refresh: FullReplace`，各返回 2，对应两个地区。输入不变再刷新返回 0。普通查询是否复用结果看 `rewritten with mv: mv_sales` 与 SCAN 的目标，不能靠刷新计数判断。存储表名称由系统管理，不要直接对其执行写入、维护或删除。
+
+在这次验证中，保持三台 BE 进程运行、用原配置重启本机独立 FE，待三台重新具备调度资格后，点查结果及改写标记均恢复。其他环境发现时间可能不同。没命中时先核对会话开关、定义、基表头、刷新计划和时效，再查[重新发现](../../administration/mv-management-continuation.md#改写候选何时恢复)。准备重建前保留两份 SHOW CREATE、查询 ID、两组结果、计划与原快照号，先核对是否有未决发布。
+
+确认只涉及本次对象，依次执行 `DROP MATERIALIZED VIEW mv_sales`、`DROP VIEW sales_by_region`、`DROP TABLE sales`。
+
+## 有宽限时为什么直查也只有四行
+
+换新 Schema 和新连接。沿用前面的配置。此处显式指定五分钟宽限，必须在刷新开始后的五分钟内比较。`sorted_by` 在此属于 MV 的存储设置，[同名普通表属性](table-properties.md#sorted_by)会被拒绝。首个 SELECT 预期返回 `VIEW_IS_STALE`，因为还没有可用发布，按语句分开运行。
+
+```sql
+CREATE TABLE sales (id INTEGER, amount DECIMAL(9,2), region VARCHAR)
+WITH (format_version=3, partitioning=ARRAY['region']);
+INSERT INTO sales VALUES (1,12.30,'A'),(2,6.60,'A'),(3,0.01,'B'),(4,1.09,'B');
+CREATE MATERIALIZED VIEW orders_with_grace
+GRACE PERIOD INTERVAL '5' MINUTE WHEN STALE FAIL
+WITH (sorted_by=ARRAY['id'])
+AS SELECT id,amount FROM sales;
+SELECT * FROM orders_with_grace ORDER BY id;
+SHOW CREATE MATERIALIZED VIEW orders_with_grace;
+REFRESH MATERIALIZED VIEW orders_with_grace;
+INSERT INTO sales VALUES (5,2.00,'A');
+SELECT * FROM orders_with_grace ORDER BY id;
+SELECT id,amount FROM sales ORDER BY id;
+EXPLAIN SELECT id,amount FROM sales;
+```
+
+点名和直接写 sales 的投影都只看到前四行，计划显示 `rewritten with mv: orders_with_grace`。**需要以当前基表为准时，先核对计划。** 在同一演练连接执行下面的对照，检查实际扫描目标。
+
+```sql
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
+EXPLAIN SELECT id,amount FROM sales;
+SELECT id,amount FROM sales ORDER BY id;
+SELECT * FROM orders_with_grace ORDER BY id;
+RESET SESSION novarocks_enable_materialized_view_rewrite;
+REFRESH MATERIALIZED VIEW orders_with_grace;
+SELECT * FROM orders_with_grace ORDER BY id;
+```
+
+关闭透明改写后，SCAN 指向 sales，读出五行。点名读仍是四行，它受自己的宽限约束。恢复会话默认值，再次刷新后点查得到五行。若耗时超过宽限，旧发布可能返回过时错误，不可据此推断数据已删除。核对后执行 `DROP MATERIALIZED VIEW orders_with_grace` 和 `DROP TABLE sales`。

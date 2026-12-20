@@ -118,7 +118,7 @@ fn parts(
 fn public_typed_read_separates_source_identity_from_complete_execution_binding() {
     let (execution, source, ty) = parts(17);
     let first = ConnectorReadPublicFacts::try_new_typed(
-        super::super::tests::source(),
+        crate::testkit::source(),
         None,
         execution.clone(),
         source,
@@ -127,7 +127,7 @@ fn public_typed_read_separates_source_identity_from_complete_execution_binding()
     .unwrap();
     let (_, other_source, _) = parts(18);
     let second = ConnectorReadPublicFacts::try_new_typed(
-        super::super::tests::source(),
+        crate::testkit::source(),
         None,
         execution,
         other_source,
@@ -170,7 +170,7 @@ fn typed_public_facts_allow_zero_columns_without_guessing_reader_business_laws()
     let source =
         ConnectorSourceSchemaFacts::try_new(shape, HashMap::new(), Box::default(), pure()).unwrap();
     let facts = ConnectorReadPublicFacts::try_new_typed(
-        super::super::tests::source(),
+        crate::testkit::source(),
         None,
         execution,
         source,
@@ -217,7 +217,7 @@ fn invoke(
     let (execution, source, _) = parts(17);
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
     let result = ConnectorReadPublicFacts::try_new_typed_observed(
-        super::super::tests::source(),
+        crate::testkit::source(),
         None,
         &execution,
         &source,
@@ -307,7 +307,7 @@ fn pure_typed_publication_keeps_complete_semantics_and_every_original_control_pr
     let (execution, source, ty) = parts(17);
     let invoke = |control: &Control| {
         ConnectorReadPublicFacts::try_new_typed_with_control(
-            super::super::tests::source(),
+            crate::testkit::source(),
             None,
             &execution,
             &source,
@@ -393,7 +393,7 @@ fn typed_public_creator_first_refusal_keeps_borrowed_host_cause_and_control_pref
     let mut work =
         CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
     let result = ConnectorReadPublicFacts::try_new_typed_with_creator(
-        super::super::tests::source(),
+        crate::testkit::source(),
         None,
         &execution,
         &source,
@@ -441,7 +441,7 @@ fn last_typed_public_reference_keeps_created_labels_and_original_schema_independ
     let mut work =
         CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
     let facts = ConnectorReadPublicFacts::try_new_typed_with_creator(
-        super::super::tests::source(),
+        crate::testkit::source(),
         None,
         &execution,
         &source,
