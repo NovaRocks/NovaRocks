@@ -229,7 +229,6 @@ fn materialize_requests<'a>(
             request,
             inputs.environment.constants,
             work,
-            novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS,
         )
         .map_err(materialization_error)?;
         requests.insert(source.id, materialized);

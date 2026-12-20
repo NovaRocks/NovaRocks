@@ -224,6 +224,7 @@ fn expression(
             expression(body, false, out)?;
             out.append(")")
         }
+        ExprKind::StaticMark => out.append("<static mark>"),
         ExprKind::LocalValue(binding) => out.append(&format!("v{}", binding.0)),
         ExprKind::LambdaParamRef { name, .. } => out.append(name),
         ExprKind::Literal(value) => match value {

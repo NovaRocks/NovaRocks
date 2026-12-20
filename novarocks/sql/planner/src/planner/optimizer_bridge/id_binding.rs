@@ -491,7 +491,8 @@ fn verify_expr(expr: &TypedExpr, input: &HashSet<ColumnId>, context: &str) -> Re
             }
             verify_input_id(*column_id, input, &format!("{context} `{column}`"))
         }
-        ExprKind::LocalValue(_)
+        ExprKind::StaticMark
+        | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)
         | ExprKind::Constant(_) => Ok(()),

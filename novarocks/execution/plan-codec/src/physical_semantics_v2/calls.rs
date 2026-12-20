@@ -402,15 +402,12 @@ fn decode_null_positions<P: CallProjection>(
         }
         return Ok(decode_null(input.null_behavior)?);
     }
-    validate_strict_position_count(positions.len())?;
     if positions.is_empty() {
         return Err(E::InvalidShape("positional null behavior has no strict ordinal").into());
     }
     let mut output = resources.reserve(positions.len(), work)?;
     for &ordinal in positions {
-        if ordinal as usize >= novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS
-            || output.last().is_some_and(|previous| *previous >= ordinal)
-        {
+        if ordinal == u32::MAX || output.last().is_some_and(|previous| *previous >= ordinal) {
             return Err(E::InvalidShape("invalid strict argument ordinal").into());
         }
         output.push(ordinal);
@@ -419,13 +416,6 @@ fn decode_null_positions<P: CallProjection>(
     Ok(FunctionNullBehavior::StrictPositions(
         resources.boxed(output, work)?,
     ))
-}
-
-fn validate_strict_position_count(count: usize) -> Result<(), E> {
-    if count > novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
-        return Err(E::InvalidShape("too many strict argument ordinals"));
-    }
-    Ok(())
 }
 
 fn encode_effects<P: CallProjection>(
@@ -691,7 +681,6 @@ fn encode_calls_core(
     // Guard the cumulative component footprint before output allocation.
     for call in input.entries().values() {
         let strict = call.effects.null_behavior.strict_positions().len();
-        validate_strict_position_count(strict)?;
         count = count_dynamic_items(
             count_references(count, call.effects.environment.len())?,
             strict,
@@ -766,7 +755,6 @@ fn prepare_decode_calls_prefix(
             .as_ref()
             .ok_or(E::InvalidShape("missing call effects"))?;
         let strict = effects.strict_argument_ordinals.len();
-        validate_strict_position_count(strict)?;
         count = count_dynamic_items(count_references(count, effects.environment.len())?, strict)?;
         resources.items(strict)?;
         resources.buffers::<u32>(strict, 2)?;
@@ -1056,7 +1044,6 @@ pub(crate) fn encode_expression_claims_in(
             )?;
         }
         let strict = call.effects.null_behavior.strict_positions().len();
-        validate_strict_position_count(strict)?;
         count = count_dynamic_items(
             count_references(count, call.effects.environment.len())?,
             strict,
@@ -1101,7 +1088,6 @@ fn prepare_expression_claims_decode(
             resources.known::<i32>(source.cast_chain.capacity())?;
         }
         let strict = effects.strict_argument_ordinals.len();
-        validate_strict_position_count(strict)?;
         count = count_dynamic_items(count_references(count, effects.environment.len())?, strict)?;
         resources.items(strict)?;
         resources.buffers::<u32>(strict, 2)?;

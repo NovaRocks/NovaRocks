@@ -151,9 +151,6 @@ fn use_location(location: SqlMvUseLocation) -> BoundUseLocation {
         Sql::OrderBy(index) => Bound::OrderBy(index),
         Sql::JoinCondition => Bound::JoinCondition,
         Sql::ScalarProbe(index) => Bound::ScalarProbe(index),
-        Sql::RelationMarkProjection(index, projection) => {
-            Bound::RelationMarkProjection(index, projection)
-        }
         Sql::RelationMarkPredicate(index) => Bound::RelationMarkPredicate(index),
         Sql::PredicateProbe(index) => Bound::PredicateProbe(index),
     }

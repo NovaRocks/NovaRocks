@@ -124,7 +124,7 @@ pub(crate) fn validate_core<'a, H>(
                         "dependency crosses a lambda lexical scope",
                     ));
                 }
-                creation.reserve(&mut ordered, 1, work)?;
+                creation.reserve_push(&mut ordered, work)?;
                 ordered.push(reference);
                 work.step()?;
                 Ok::<_, ValidationFailure<'a, H>>(())
@@ -134,7 +134,7 @@ pub(crate) fn validate_core<'a, H>(
         validation_types::expression_parent_references(expression, &mut references);
         for (reference, role) in references {
             let target = &mut parents[reference.get() as usize];
-            creation.reserve(target, 1, work)?;
+            creation.reserve_push(target, work)?;
             target.push(ExpressionParentReference {
                 parent: expression.id,
                 role,
@@ -191,7 +191,7 @@ pub(crate) fn validate_core<'a, H>(
             if fresh {
                 remaining[expression.id.get() as usize] += 1;
                 let users = &mut dependents[child.get() as usize];
-                creation.reserve(users, 1, work)?;
+                creation.reserve_push(users, work)?;
                 users.push(expression.id);
                 work.step()?;
             }
@@ -354,7 +354,7 @@ pub(crate) fn validate_core<'a, H>(
         work.flush()?;
         let mut visited = BTreeSet::new();
         let mut pending = Vec::new();
-        creation.reserve(&mut pending, 1, work)?;
+        creation.reserve_push(&mut pending, work)?;
         pending.push(root.definition);
         while let Some(id) = pending.pop() {
             work.flush()?;
@@ -388,8 +388,8 @@ pub(crate) fn validate_core<'a, H>(
                     ));
                 }
             }
-            creation.reserve(&mut pending, children[id.get() as usize].len(), work)?;
             for &child in &children[id.get() as usize] {
+                creation.reserve_push(&mut pending, work)?;
                 pending.push(child);
                 work.step()?;
             }

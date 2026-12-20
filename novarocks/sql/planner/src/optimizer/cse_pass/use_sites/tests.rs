@@ -185,6 +185,26 @@ fn no_arguments_call_contributes_no_uses_and_keeps_its_original_arguments() {
         LiteralValue::String("item".into()),
         FunctionValueType::new(DataType::Utf8, false),
     );
+    let mark = arena.intern(
+        ScalarNode::StaticMark,
+        FunctionValueType::new(DataType::Boolean, true),
+    );
+    let static_call = call(
+        &mut arena,
+        "__array_struct_subfield",
+        vec![list, field_name, mark],
+    );
+    let sites = UseSites::inspect(
+        &arena,
+        vec![UseRoot::value(static_call)],
+        test_optimizer_control(),
+    )
+    .unwrap();
+    assert!(sites.unchanged_call_arguments().contains(&static_call));
+    let ScalarNode::FunctionCall { args, .. } = arena.node(static_call) else {
+        panic!("parent call")
+    };
+    assert_eq!(args, &[list, field_name, mark]);
     let no_arguments = call(
         &mut arena,
         "__array_struct_subfield",

@@ -444,7 +444,7 @@ fn window_journal_foreign_owner_refuses_before_request_and_direct_component_stay
 
 #[test]
 fn window_journal_wide_order_channels_observe_real_comparison_quantum() {
-    let orders = (0..320)
+    let orders = (0..4096)
         .map(|_| SortItem {
             expr: integer(41),
             asc: true,
@@ -458,7 +458,7 @@ fn window_journal_wide_order_channels_observe_real_comparison_quantum() {
         seen += 1;
         let baseline = Control::default();
         let authored = run_emission(&entry, &baseline).unwrap();
-        assert_eq!(authored.request().arguments.len(), 321);
+        assert_eq!(authored.request().arguments.len(), 4097);
         assert_eq!(authored.request().logical_argument_count, 1);
         assert!(std::ptr::eq(
             authored.request().arguments,

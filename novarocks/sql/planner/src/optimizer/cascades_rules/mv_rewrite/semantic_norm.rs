@@ -179,6 +179,7 @@ fn normalize_inner(
                 required!(normalize_inner(arena, *body, base_names, control, work)?),
             ],
         ),
+        ScalarNode::StaticMark => return Ok(None),
         ScalarNode::LocalValue(binding) => call(&format!("local_{}", binding.0), vec![]),
         ScalarNode::ColumnRef(column_id) => NormExpr::Column {
             name: required!(base_names.get(column_id)).clone(),

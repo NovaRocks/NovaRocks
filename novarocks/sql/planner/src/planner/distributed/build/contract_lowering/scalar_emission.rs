@@ -387,6 +387,12 @@ impl ScalarEmission<'_, '_> {
             }
             ExprKind::Literal(_) => unreachable!("literal expressions return before dispatch"),
             ExprKind::Constant(value) => return self.lower_constant_expression(value, ty),
+            // Static arguments still need a physical definition. Only after
+            // logical capture can we allocate this unread Boolean slot. Its
+            // original channel remains ValueWithoutConstant.
+            ExprKind::StaticMark => {
+                return self.author_literal_expression(&LiteralValue::Bool(false), ty);
+            }
             ExprKind::BooleanConnective {
                 op: op @ (crate::common::BooleanOp::And | crate::common::BooleanOp::Or),
                 ..
@@ -519,11 +525,7 @@ impl ScalarEmission<'_, '_> {
                     .map_err(|_| CompileControlError::ResourceExhausted)?;
                 self.work.step()?;
                 self.work.flush()?;
-                let mut channels = if grouped {
-                    reserve_ordered_channels(self.work, args.len())?
-                } else {
-                    self.reserve_call_channels(args.len())?
-                };
+                let mut channels = self.reserve_call_channels(args.len())?;
                 for (ordinal, argument) in args.iter().enumerate() {
                     let outer_not = ordinal == 0
                         && crate::common::negation::is_boolean_not(&binding.function_id);
@@ -1607,16 +1609,6 @@ pub(super) fn original_emission_channel(
 }
 
 pub(super) fn reserve_call_channels(
-    work: &mut CompileCheckpoints<'_>,
-    count: usize,
-) -> Result<Vec<LoweredOperationalChannel>, ContractLoweringError> {
-    if count > novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
-    reserve_ordered_channels(work, count)
-}
-
-fn reserve_ordered_channels(
     work: &mut CompileCheckpoints<'_>,
     count: usize,
 ) -> Result<Vec<LoweredOperationalChannel>, ContractLoweringError> {

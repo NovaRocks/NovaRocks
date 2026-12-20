@@ -90,7 +90,6 @@ pub(crate) mod write_assignment;
 pub use resolve_from::TableNameView;
 mod scope;
 mod subquery_rewrite;
-pub(crate) use subquery_rewrite::case_for_mark_demand;
 
 pub mod iceberg_metadata;
 #[cfg(test)]
@@ -3874,6 +3873,7 @@ fn contains_subquery_placeholder(expr: &TypedExpr) -> bool {
                     .any(|item| contains_subquery_placeholder(&item.expr))
         }
         ExprKind::ColumnRef { .. }
+        | ExprKind::StaticMark
         | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)
@@ -6012,7 +6012,7 @@ mod tests {
     }
 
     #[test]
-    fn json_mark_prefix_keeps_the_original_boolean_demand() {
+    fn json_mark_preserves_the_user_connective_and_its_real_probe() {
         let guard = "case when o_orderkey = 99 then cast(null as boolean) else true end";
         let mark = "json_parse(cast(o_orderkey as varchar)) in (select JSON '1')";
         for (sql, clause) in [
@@ -6030,32 +6030,127 @@ mod tests {
             let select = select_body(&resolved);
             let spec = only_scalar_spec(select);
             assert_eq!(spec.clause, clause);
-            let bindings = spec.mark_key_bindings.as_ref().unwrap();
-            let [prefix, demand] = &bindings.demand_projections[..] else {
-                panic!("one prefix value and one materialized guard")
-            };
-            let ExprKind::Case { when_then, .. } = &spec.mark_probe.as_ref().unwrap().kind else {
-                panic!("probe must be a guarded projection")
-            };
-            let ExprKind::ColumnRef { column_id, .. } = when_then[0].0.kind else {
-                panic!("guard must reuse its already evaluated column")
-            };
-            assert_eq!(column_id, demand.output_column_id);
-            match clause {
-                ApplyClause::Where => {
-                    assert!(!prefix.expr.value_type.nullable());
-                    assert!(matches!(
-                        crate::common::binary_operator::typed_operands(&demand.expr),
-                        Some((novarocks_scalar_types::OperatorFunction::Identical, _))
-                    ));
-                }
-                ApplyClause::Projection => {
-                    assert!(prefix.expr.value_type.nullable());
-                    assert!(crate::common::negation::typed_boolean_operand(&demand.expr).is_some());
-                }
+            assert!(spec.mark_key_bindings.is_some());
+            assert!(matches!(
+                spec.mark_probe.as_ref().unwrap().kind,
+                ExprKind::FunctionCall { .. }
+            ));
+            let root = match clause {
+                ApplyClause::Where => select.filter.as_ref().unwrap(),
+                ApplyClause::Projection => &select.projection[0].expr,
                 _ => unreachable!(),
-            }
+            };
+            let ExprKind::BooleanConnective { left, right, .. } = &root.kind else {
+                panic!("original conjunction")
+            };
+            assert!(matches!(left.kind, ExprKind::Case { .. }));
+            assert!(
+                matches!(right.kind, ExprKind::ColumnRef { column_id, .. } if column_id == spec.output_column.column_id)
+            );
         }
+    }
+
+    #[test]
+    fn json_mark_replacement_preserves_case_logical_types_and_the_original_call() {
+        let mark = "json_parse(txt) IN (SELECT JSON '1')";
+        let functions = sql_catalog![Text, Value, Json, Numeric, Conversion, Collection];
+        for (condition, otherwise) in [
+            ("flag", "JSON '2'"),
+            ("flag", "CAST(NULL AS JSON)"),
+            (mark, "JSON '2'"),
+        ] {
+            let sql = format!(
+                "SELECT COALESCE(json_format(CASE WHEN {condition} THEN JSON '1' ELSE {otherwise} END), IF({mark}, 'T', 'F')) FROM (VALUES (true, '1'), (false, '3')) t(flag, txt)"
+            );
+            let resolved = parse_and_analyze(functions, &sql).unwrap();
+            let select = select_body(&resolved);
+            assert_eq!(
+                select.apply_specs.len(),
+                if condition == mark { 2 } else { 1 }
+            );
+            let ExprKind::FunctionCall { args, .. } = &select.projection[0].expr.kind else {
+                panic!("coalesce")
+            };
+            let ExprKind::FunctionCall { args, binding, .. } = &args[0].kind else {
+                panic!("json_format")
+            };
+            let case = &args[0];
+            assert_eq!(
+                case.value_type.logical_type(),
+                novarocks_scalar_types::ValueLogicalType::Json
+            );
+            let control_sql = format!(
+                "SELECT json_format(CASE WHEN flag THEN JSON '1' ELSE {otherwise} END) FROM (VALUES (true), (false)) t(flag)"
+            );
+            let original = parse_and_analyze(functions, &control_sql).unwrap();
+            let ExprKind::FunctionCall {
+                args: original_args,
+                binding: original_binding,
+                ..
+            } = &select_body(&original).projection[0].expr.kind
+            else {
+                panic!("original json_format")
+            };
+            assert_eq!(case.value_type, original_args[0].value_type);
+            assert_eq!(binding, original_binding);
+            assert_eq!(
+                binding.selected.argument_types[0],
+                novarocks_functions::FunctionArgumentType::Value(case.value_type.clone())
+            );
+            let ExprKind::Case {
+                when_then,
+                else_expr,
+                ..
+            } = &case.kind
+            else {
+                panic!("original CASE")
+            };
+            assert!(matches!(when_then[0].0.kind, ExprKind::ColumnRef { .. }));
+            assert_eq!(
+                else_expr.as_ref().unwrap().value_type.logical_type(),
+                case.value_type.logical_type()
+            );
+        }
+    }
+
+    #[test]
+    fn specialized_no_arguments_keeps_typed_mark_without_apply() {
+        let functions = sql_catalog![Text, Value, Json, Numeric, Conversion, Collection];
+        let sql = "SELECT __array_struct_subfield(ARRAY[CAST(ROW(1) AS ROW(id INTEGER))], 'id', json_parse(txt) IN (SELECT JSON '1')) FROM (VALUES ('bad'), ('1')) t(txt)";
+        let resolved = parse_and_analyze(functions, sql).unwrap();
+        let select = select_body(&resolved);
+        assert!(select.apply_specs.is_empty());
+        let ExprKind::FunctionCall { args, binding, .. } = &select.projection[0].expr.kind else {
+            panic!("parent call")
+        };
+        assert_eq!(args.len(), 3);
+        assert!(matches!(args[2].kind, ExprKind::StaticMark));
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let captured = crate::binding::capture_logical_call_arguments(
+            binding,
+            args.len(),
+            args.iter(),
+            crate::constant::test_constant_policy(),
+            &control,
+        )
+        .unwrap();
+        let request = captured.request();
+        assert_eq!(request.logical_argument_count, 3);
+        assert!(
+            matches!(&request.arguments[2], novarocks_functions::FunctionArgument::Value { value_type, constant: None } if value_type.nullable() && value_type.data_type() == &DataType::Boolean)
+        );
+        let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
+            functions: Some(functions),
+            control: &control,
+        };
+        assert_eq!(
+            effects
+                .scalar_call(binding)
+                .unwrap()
+                .unwrap()
+                .argument_control,
+            novarocks_scalar_types::ArgumentControl::NoArguments
+        );
     }
 
     #[test]
@@ -7651,6 +7746,7 @@ mod tests {
                         .find_map(|item| find_grouping_ref_id(&item.expr, name))
                 }),
             ExprKind::ColumnRef { .. }
+            | ExprKind::StaticMark
             | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)
@@ -7713,7 +7809,8 @@ mod tests {
                         .iter()
                         .any(|item| expr_contains_column_id(&item.expr, target))
             }
-            ExprKind::LocalValue(_)
+            ExprKind::StaticMark
+            | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)
             | ExprKind::Constant(_)
@@ -7774,6 +7871,7 @@ mod tests {
                         .any(|item| contains_grouping_marker_literal(&item.expr))
             }
             ExprKind::ColumnRef { .. }
+            | ExprKind::StaticMark
             | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)

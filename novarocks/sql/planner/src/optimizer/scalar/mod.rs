@@ -95,6 +95,7 @@ pub(crate) enum ScalarNode {
         initializer: ScalarId,
         body: ScalarId,
     },
+    StaticMark,
     LocalValue(crate::analysis::LocalBindingId),
 
     LambdaParamRef {

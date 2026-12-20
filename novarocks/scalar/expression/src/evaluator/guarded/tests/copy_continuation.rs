@@ -632,3 +632,148 @@ fn finite_constant_needs_host_only_when_its_actual_array_is_copied() {
     drop((a, b));
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn coalesce_releases_unused_sources_and_preserves_hit_backing_through_last_buffer() {
+    use crate::evaluator::mapped::{self, MappedValues};
+    use novarocks_functions::ScalarInvocationActivation;
+
+    let allocator = Arc::new(CountingAllocator::new(usize::MAX));
+    let host: Arc<dyn AggregateStateAllocator> = allocator.clone();
+    let observed = ObservedControl {
+        original: &Control,
+        refused: false.into(),
+        operation_aborted: false.into(),
+    };
+    let mut work: Work<'_, '_> = Work {
+        control: &observed,
+        pending: 0,
+        scalar_host: None,
+    };
+    let rows = [1, 3, 5, 7];
+    let domain = input_source::ActualInvocationDomain::elements(&rows, 8, &host, &Control).unwrap();
+    let mut frame = Frame::new(
+        (),
+        ControlShape::Coalesce,
+        &DataType::Int64,
+        rows.to_vec(),
+        Arc::new(domain),
+        false,
+        ScalarInvocationActivation::Activated,
+        vec![],
+        None,
+        &mut work,
+    )
+    .unwrap();
+
+    let shared: ArrayRef = Arc::new(Int64Array::from(vec![10, 20, 30, 40]));
+    let backing = Arc::downgrade(&shared);
+    // Empty, one mapped hit, one materialized hit, empty, all remaining
+    // rows. Only the three nonempty rounds may own output sources.
+    for (index, matches) in [&[][..], &[2], &[0], &[], &[1, 3]].into_iter().enumerate() {
+        let ordinals = frame
+            .next_ordinals(ControlShape::Coalesce, 5, 8, &mut work)
+            .unwrap()
+            .unwrap();
+        frame.next += 1;
+        let count = ordinals.len();
+        let before = allocator.outstanding();
+        let unused: ArrayRef = Arc::new(BooleanArray::from(vec![true; count]));
+        let discarded = Arc::downgrade(&unused);
+        let value = if index == 1 || index == 3 {
+            let mut mapped = MappedValues::new(&DataType::Int64, 2, count, Some(&host)).unwrap();
+            mapped.push_source(unused).unwrap();
+            let source = mapped.push_source(shared.clone()).unwrap();
+            for &parent in &ordinals {
+                mapped
+                    .push(matches.contains(&parent).then_some((source, parent)))
+                    .unwrap();
+            }
+            OwnedValue::Mapped(mapped)
+        } else {
+            drop(unused);
+            let values = Int64Array::from_iter(ordinals.iter().map(|&parent| {
+                matches
+                    .contains(&parent)
+                    .then_some(10 * (1 + parent as i64))
+            }));
+            OwnedValue::Selected(Arc::new(values), Box::default())
+        };
+        let owner = input_source::ArrayContinuation::capture(&shared, &host, &Control).unwrap();
+        let child = Child {
+            ordinals,
+            ordinal_storage: mapped::reserve(Some(&host), mapped::bytes::<usize>(count).unwrap())
+                .unwrap(),
+            value: value.with_continuation(Some(owner)),
+        };
+        frame
+            .attach_coalesce(child, 8, &mut work, Some(&host))
+            .unwrap();
+        assert!(discarded.upgrade().is_none());
+        if matches.is_empty() {
+            assert_eq!(allocator.outstanding(), before);
+            continue;
+        }
+        let saved = frame.children.last().unwrap();
+        assert_eq!(saved.ordinals.capacity(), 0);
+        assert!(saved.ordinal_storage.is_none());
+        match saved.value.uncontinued() {
+            OwnedValue::Selected(values, _) => assert_eq!(values.len(), matches.len()),
+            OwnedValue::Mapped(values) => {
+                assert_eq!(values.len(), matches.len());
+                assert_eq!(values.sources().len(), 1);
+                assert_eq!(values.address(0), Some((0, 0)));
+                assert_eq!(values.sources()[0].len(), 1);
+            }
+            _ => panic!("missing compact result"),
+        }
+    }
+    assert!(frame.remaining.is_empty());
+    assert_eq!(frame.children.len(), 3);
+    assert_eq!(
+        frame.choices,
+        [Some((1, 0)), Some((2, 0)), Some((0, 0)), Some((2, 1))]
+    );
+    let selection = Selection::try_sparse(8, &rows).unwrap();
+    let owners = frame
+        .children
+        .iter()
+        .filter_map(|child| child.value.continuation())
+        .collect();
+    let result = assemble(
+        &frame.children,
+        &frame.choices,
+        &mut frame.errors,
+        &DataType::Int64,
+        selection,
+        &mut work,
+    )
+    .unwrap()
+    .retaining_children(owners, Some(&host), &Control)
+    .unwrap()
+    .into_value(selection, &mut work)
+    .unwrap()
+    .materialize(selection, &DataType::Int64, &mut work)
+    .unwrap();
+    drop((shared, frame));
+    let array = result
+        .values()
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap();
+    assert_eq!(
+        array.iter().collect::<Vec<_>>(),
+        [Some(10), Some(20), Some(30), Some(40)]
+    );
+    let slice = array.slice(1, 2);
+    let buffer = slice.values().inner().clone();
+    drop(result);
+    assert!(backing.upgrade().is_some());
+    drop(slice);
+    assert!(backing.upgrade().is_some());
+    drop(buffer);
+    assert!(backing.upgrade().is_none());
+    assert_eq!(allocator.outstanding(), 0);
+    let (reserved, refunded) = allocator.reservation_totals();
+    assert_eq!(reserved, refunded);
+}

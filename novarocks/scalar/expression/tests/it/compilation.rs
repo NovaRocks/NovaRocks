@@ -3147,7 +3147,7 @@ fn sparse_non_dfs_nested_shared_calls_keep_actual_edges_claims_and_compile_prefi
     );
     let pools = ConstantPools::empty();
     let request =
-        materialize_call_request_observed(&sealed.requests()[&rand], &pools, &mut work, 0).unwrap();
+        materialize_call_request_observed(&sealed.requests()[&rand], &pools, &mut work).unwrap();
     let bound = catalog
         .metadata()
         .resolve_bound_user("rand", FunctionKind::Scalar, request.request(), &c)
