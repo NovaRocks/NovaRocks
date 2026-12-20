@@ -26,8 +26,12 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const WATCHDOG: Duration = Duration::from_secs(30);
-const RETENTION_CHILD_TEST: &str =
-    "ordinary_default_keeps_three_completed_runs_and_excludes_an_active_pin";
+fn test_path(name: &str) -> String {
+    match module_path!().split_once("::") {
+        Some((_, module)) => format!("{module}::{name}"),
+        None => name.to_owned(),
+    }
+}
 
 struct Evidence {
     root: PathBuf,
@@ -63,9 +67,12 @@ impl Evidence {
         self.next_helper += 1;
         fs::create_dir(&directory).unwrap();
         let executable = std::env::current_exe().unwrap();
+        let entry =
+            test_path("ordinary_default_keeps_three_completed_runs_and_excludes_an_active_pin");
+        let arguments = ["--exact", &entry, "--nocapture"];
         let mut command = Command::new(&executable);
         command
-            .args(["--exact", RETENTION_CHILD_TEST, "--nocapture"])
+            .args(arguments)
             .env_clear()
             .env("HOME", self.root.join("home"))
             .env("XDG_STATE_HOME", self.root.join("state"))
@@ -89,7 +96,7 @@ impl Evidence {
             directory.join("command.json"),
             serde_json::to_vec_pretty(&json!({
                 "program": executable,
-                "arguments": ["--exact", RETENTION_CHILD_TEST, "--nocapture"],
+                "arguments": arguments,
                 "environment_cleared": true,
                 "environment": {
                     "HOME": self.root.join("home"),

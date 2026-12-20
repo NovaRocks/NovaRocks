@@ -1797,6 +1797,11 @@ mod lifecycle_tests {
         assert_eq!(records[0]["failure"]["class"], "load");
         assert_eq!(records[1]["inputs_stable"], false);
     }
+    fn test_path(name: &str) -> String {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        format!("{module}::{name}")
+    }
+
     fn in_cli_test_process(name: &str, test: impl FnOnce(&Path)) {
         const CHILD: &str = "NOVAROCKS_RESULTS_RECORD_TEST_CHILD";
         const ROOT: &str = "NOVAROCKS_RESULTS_RECORD_TEST_ROOT";
@@ -1882,7 +1887,7 @@ mod lifecycle_tests {
     #[test]
     fn incompatible_profile_is_reported_before_any_run_output() {
         in_cli_test_process(
-            "results_record::lifecycle_tests::incompatible_profile_is_reported_before_any_run_output",
+            &test_path("incompatible_profile_is_reported_before_any_run_output"),
             |root| {
                 use clap::Parser;
                 let (config, sql_dir, result_dir) = local_cli_inputs(
@@ -1931,7 +1936,7 @@ mod lifecycle_tests {
     #[test]
     fn statement_detail_backend_bound_is_rejected_by_native_input_preflight() {
         in_cli_test_process(
-            "results_record::lifecycle_tests::statement_detail_backend_bound_is_rejected_by_native_input_preflight",
+            &test_path("statement_detail_backend_bound_is_rejected_by_native_input_preflight"),
             |root| {
                 use clap::Parser;
                 let (config, sql_dir, result_dir) = local_cli_inputs(
@@ -2426,7 +2431,7 @@ mod lifecycle_tests {
     #[test]
     fn cli_float_epsilon_records_effective_policy_and_still_compares() {
         in_cli_test_process(
-            "results_record::lifecycle_tests::cli_float_epsilon_records_effective_policy_and_still_compares",
+            &test_path("cli_float_epsilon_records_effective_policy_and_still_compares"),
             |root| {
                 use clap::Parser;
                 let (config, sql_dir, result_dir) =
@@ -2556,6 +2561,8 @@ mod lifecycle_tests {
     fn selected_program_paths_and_verification_owner_are_recorded() {
         use clap::Parser;
         const CHILD: &str = "NOVAROCKS_RESULTS_RECORD_PROGRAM_CHILD";
+        const ENTERED: &str = "results-record-program";
+        const INVOCATION: &str = "NOVA_VERIFY_INVOCATION_ID";
         if std::env::var_os(CHILD).is_none() {
             let dir = tempfile::tempdir().unwrap();
             let binary = dir.path().join("novarocks");
@@ -2568,17 +2575,33 @@ mod lifecycle_tests {
             // Isolate environment observation from every parallel in-process test.
             let mut command = std::process::Command::new(std::env::current_exe().unwrap());
             command
-                .args(["--exact", "results_record::lifecycle_tests::selected_program_paths_and_verification_owner_are_recorded"])
+                .args([
+                    "--exact",
+                    &test_path("selected_program_paths_and_verification_owner_are_recorded"),
+                    "--nocapture",
+                ])
                 .env(CHILD, "1")
                 .env("NOVAROCKS_BIN", &binary)
                 .env("NOVA_VERIFY_RUN_ID", "run-a")
-                .env("NOVA_VERIFY_ATTEMPT_ID", "attempt-b")
-                .env_remove("NOVA_VERIFY_INVOCATION_ID");
-            assert!(command.status().unwrap().success());
-            command.env("NOVA_VERIFY_INVOCATION_ID", "0001-optimizer");
-            assert!(command.status().unwrap().success());
+                .env("NOVA_VERIFY_ATTEMPT_ID", "attempt-b");
+            for invocation in [None, Some("0001-optimizer")] {
+                command.env_remove(INVOCATION);
+                if let Some(id) = invocation {
+                    command.env(INVOCATION, id);
+                }
+                let output = command.output().unwrap();
+                let marker = format!("{ENTERED} {invocation:?}");
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(
+                    stderr.lines().any(|line| line == marker),
+                    "{marker} missing: {stderr}"
+                );
+                assert!(output.status.success(), "{stderr}");
+            }
             return;
         }
+        let invocation = std::env::var(INVOCATION).ok();
+        eprintln!("{ENTERED} {invocation:?}");
         let cli = crate::Cli::try_parse_from([
             "sql-test",
             "--suite",
@@ -2607,7 +2630,7 @@ mod lifecycle_tests {
             record["runner"],
             json!({"path":std::env::current_exe().unwrap()})
         );
-        if std::env::var_os("NOVA_VERIFY_INVOCATION_ID").is_some() {
+        if invocation.is_some() {
             assert_eq!(
                 record["verification_run"],
                 json!({"run_id":"run-a", "attempt_id":"attempt-b", "invocation_id":"0001-optimizer"})

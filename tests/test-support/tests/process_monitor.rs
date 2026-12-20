@@ -213,12 +213,19 @@ impl Drop for Helper {
     }
 }
 
+fn test_path(name: &str) -> String {
+    match module_path!().split_once("::") {
+        Some((_, module)) => format!("{module}::{name}"),
+        None => name.to_owned(),
+    }
+}
+
 fn helper(directory: &Directory) -> Helper {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args([
             "--exact",
-            "caller_death_is_cleaned_by_an_independent_monitor_with_original_record",
+            &test_path("caller_death_is_cleaned_by_an_independent_monitor_with_original_record"),
             "--nocapture",
         ])
         .env_clear()
@@ -322,7 +329,7 @@ fn caller_drop_settles_with_a_full_unread_stderr_pipe() {
         command
             .args([
                 "--exact",
-                "caller_drop_settles_with_a_full_unread_stderr_pipe",
+                &test_path("caller_drop_settles_with_a_full_unread_stderr_pipe"),
                 "--nocapture",
             ])
             .env_clear()
