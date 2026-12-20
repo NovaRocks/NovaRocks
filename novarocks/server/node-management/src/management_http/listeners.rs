@@ -105,7 +105,7 @@ impl PrimaryHttpServers {
         Ok(servers)
     }
 
-    // Design: ADR-0354 (docs/adr/ADR-0354-own-directory-logins-and-verification-keys-per-role.md)
+    // Design: ADR-0356 (docs/adr/ADR-0356-own-directory-logins-and-verification-keys-per-role.md)
     #[expect(
         clippy::disallowed_methods,
         reason = "The role joins this refresh before closing the primary listeners."
