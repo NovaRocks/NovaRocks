@@ -155,6 +155,7 @@ primary = "scalar-function.string"
 
 [case_functions.function_to_datetime]
 primary = "sql.cast"
+secondary = ["scalar-function.temporal"]
 
 [case_functions.function_translate]
 primary = "scalar-function.string"

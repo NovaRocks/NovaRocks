@@ -19,16 +19,12 @@
 //! without opening a writer, resolving credentials or retaining a runtime handle.
 
 use crate::owned_copy::{CreatedWriteCopy, ObservedCopy, OwnedCopy, PlainCopy};
-#[cfg(test)]
-use crate::validate_write_field_schema_events;
 use crate::{
     ConnectorCodecCategory, ConnectorCodecContractError, ConnectorEncodedPayload, ConnectorError,
     ConnectorErrorKind, ConnectorWriteBinding, ConnectorWriteInputRef, ConnectorWriteInputShape,
     PureConnectorCompileError, WriteSchemaVisit, WriterOwnedResourceFacts,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
-#[cfg(test)]
-use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::sync::Arc;
 
 pub const MAX_CONNECTOR_WRITER_HANDLE_BYTES: usize = 16 * 1024 * 1024;
@@ -347,9 +343,4 @@ fn resource(message: &'static str) -> ConnectorError {
 }
 
 #[cfg(test)]
-#[path = "write_recipe/owned_tests.rs"]
-mod owned_tests;
-
-#[cfg(test)]
-#[path = "write_recipe/borrowed_tests.rs"]
-mod borrowed_tests;
+mod tests;

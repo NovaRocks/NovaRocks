@@ -23,7 +23,6 @@ use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
 mod custody;
-mod invocation;
 mod wrappers;
 
 fn bound() -> QueryMemoryBinding {

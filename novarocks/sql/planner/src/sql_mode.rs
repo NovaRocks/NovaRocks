@@ -448,6 +448,7 @@ mod tests {
             Some("analytics".into()),
         );
         let time = StatementTimeEnvironment {
+            locale: novarocks_scalar_types::TemporalLocale::English,
             start: StatementStartUtc::try_new(1_700_000_000, 0).unwrap(),
             zone: TimeZoneKey::UTC,
         };

@@ -229,6 +229,87 @@ fn statement_clocks_share_one_start_and_round_only_for_the_selected_precision() 
 }
 
 #[test]
+fn temporal_template_preparation_requires_exact_environment_references() {
+    use novarocks_scalar_types::TemporalLocale;
+
+    const LOCALE: Ref = Ref::STATEMENT_LOCALE;
+    const PARSE: &[Ref] = &[CLOCK[0], CLOCK[1], LOCALE];
+    let catalog = installed();
+    let control = CompileRecorder::new(None);
+    let arguments = args(&[text(10, DataType::Utf8), text(10, DataType::Utf8)]);
+    let mut call = CallCase::scalar(
+        "parse_datetime",
+        &catalog,
+        CallBinding::User("parse_datetime"),
+        &arguments,
+    );
+    let bound = call.bind(&control).unwrap();
+    call.environment = PARSE;
+    call.parameters = Cow::Owned(parameters());
+    assert!(call.prepare_fresh(&bound, &control).is_err());
+    let clock = parameters();
+    call.parameters = Cow::Owned(
+        SemanticParameters::try_new(
+            clock
+                .entries()
+                .iter()
+                .map(|(id, value)| (*id, value.clone()))
+                .chain([(LOCALE.id, Param::Locale(TemporalLocale::French))]),
+        )
+        .unwrap(),
+    );
+    let fresh = call.prepare_fresh(&bound, &control).unwrap();
+    let effects = fresh.call_contract().effects();
+    call.prepare_frozen(&bound, effects, &control).unwrap();
+    const INVALID: &[&[Ref]] = &[
+        CLOCK,
+        &[CLOCK[0], CLOCK[1], CLOCK[1]],
+        &[CLOCK[0], CLOCK[1], LOCALE, LOCALE],
+        &[
+            CLOCK[0],
+            CLOCK[1],
+            Ref {
+                id: CLOCK[1].id,
+                ..LOCALE
+            },
+        ],
+    ];
+    for &invalid in INVALID {
+        call.environment = invalid;
+        assert!(call.prepare_fresh(&bound, &control).is_err(), "{invalid:?}");
+        let mut tampered = effects.clone();
+        tampered.environment = invalid.into();
+        assert!(
+            call.prepare_frozen(&bound, &tampered, &control).is_err(),
+            "{invalid:?}"
+        );
+    }
+
+    let format_args = args(&[
+        temporal_type(T::Timestamp(P::DEFAULT)),
+        text(4, DataType::Utf8),
+    ]);
+    let mut format = CallCase::scalar(
+        "format_datetime",
+        &catalog,
+        CallBinding::User("format_datetime"),
+        &format_args,
+    );
+    format.parameters = call.parameters;
+    format.environment = &[LOCALE];
+    let bound = format.bind(&control).unwrap();
+    let prepared = format.prepare_fresh(&bound, &control).unwrap();
+    let novarocks_functions::PreparedPureKernel::Scalar(kernel) = prepared.prepared() else {
+        panic!("expected a scalar format_datetime kernel");
+    };
+    let facts =
+        novarocks_functions::temporal_cast::Facts::from_contract(kernel.contract()).unwrap();
+    assert_eq!(facts.locale, Some(TemporalLocale::French));
+    assert_eq!(facts.zone, None);
+    assert_eq!(facts.start, None);
+}
+
+#[test]
 fn unknowns_and_explicit_intervals_select_real_public_signatures() {
     let catalog = installed();
     let zone = text(3, DataType::Utf8);

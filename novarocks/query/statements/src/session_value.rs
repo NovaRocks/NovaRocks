@@ -111,6 +111,7 @@ pub struct SessionValue {
     pub(crate) schema: Option<String>,
     pub(crate) properties: Vec<(String, String)>,
     pub(crate) time_zone: Option<SessionTimeZone>,
+    language: Option<String>,
     pub(crate) presentation: ClientPresentationFamily,
     prepared_statements: PreparedStatementSnapshot,
 }
@@ -138,10 +139,21 @@ impl SessionValue {
             schema,
             properties,
             time_zone,
+            language: None,
             presentation,
             prepared_statements: PreparedStatementSnapshot::default(),
         })
     }
+    /// Preserve the exact optional header until statement admission.
+    pub fn language(&self) -> Option<&str> {
+        self.language.as_deref()
+    }
+
+    pub fn with_language(mut self, language: Option<String>) -> Self {
+        self.language = language;
+        self
+    }
+
     pub fn with_prepared_statements(
         mut self,
         prepared_statements: PreparedStatementSnapshot,
@@ -229,6 +241,65 @@ mod tests {
         }
     }
     #[test]
+    fn temporal_locale_is_frozen_from_the_exact_statement_language_tag() {
+        use crate::sql::session::{SessionSqlState, registry::SessionPropertyRegistry};
+        use novarocks_scalar_types::{
+            StatementStartUtc, StatementTimeEnvironment, TemporalLocale::*,
+        };
+
+        let registry = SessionPropertyRegistry::new().unwrap();
+        let admitted = StatementTimeEnvironment {
+            start: StatementStartUtc::try_new(1, 2).unwrap(),
+            zone: SessionTimeZone::UTC,
+            locale: English,
+        };
+        let session = SessionValue::try_new(
+            None,
+            None,
+            vec![],
+            Some("Asia/Shanghai"),
+            ClientPresentationFamily::TrinoJson(novarocks_result_types::TrinoJsonFacts {
+                parametric_datetime: true,
+                parametric_interval: false,
+                variant: true,
+                variant_binary: true,
+                number: false,
+            }),
+        )
+        .unwrap();
+        for (tag, expected) in [
+            (None, English),
+            (Some("EN"), English),
+            (Some("EN-us"), English),
+            (Some("zh"), Chinese),
+            (Some("ZH-cn"), Chinese),
+            (Some("zh-Hans"), Chinese),
+            (Some("zh-hANS-cN"), Chinese),
+            (Some("Fr"), French),
+            (Some("FR-fr"), French),
+            (Some(""), Unsupported),
+            (Some("en-GB"), Unsupported),
+            (Some("fr-CA"), Unsupported),
+            (Some("zh-TW"), Unsupported),
+            (Some("zh-Hant"), Unsupported),
+            (Some("en_US"), Unsupported),
+            (Some("ar"), Unsupported),
+            (Some(" zh"), Unsupported),
+        ] {
+            let input = session.clone().with_language(tag.map(str::to_owned));
+            let state =
+                SessionSqlState::from_session_value(input, &registry, &NoCatalogAccess).unwrap();
+            let frozen = state
+                .statement_sql_semantics(admitted)
+                .statement_time()
+                .unwrap();
+            assert_eq!(frozen.locale, expected, "{tag:?}");
+            assert_eq!(frozen.start, admitted.start);
+            assert_eq!(frozen.zone.name(), "Asia/Shanghai");
+        }
+    }
+
+    #[test]
     fn effective_zone_prefers_the_typed_override_then_the_header_then_the_config() {
         use crate::session_effects::SessionEffects;
         use crate::sql::session::{SessionSqlState, registry::SessionPropertyRegistry};
@@ -236,6 +307,7 @@ mod tests {
 
         let registry = SessionPropertyRegistry::new().unwrap();
         let admitted = StatementTimeEnvironment {
+            locale: novarocks_scalar_types::TemporalLocale::English,
             start: StatementStartUtc::try_new(-1, 987_654_321).unwrap(),
             zone: SessionTimeZone::parse("America/New_York").unwrap(),
         };

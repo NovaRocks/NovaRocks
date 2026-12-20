@@ -5,27 +5,24 @@ module filter such as `dictionary_representation::` after `--test it` for a
 single behavior. The workspace development runner also selects this target
 with `package(=novarocks-fs)`.
 
-| Target | Behavior protected |
+| Module | Behavior protected |
 | --- | --- |
-| `access_conformance` | Bound file identity, access domains, authorized ranges, and error redaction. |
+| `it::access_path` | Local, object-store and HDFS path parsing, plus rejection of empty and overflowing read ranges. |
+| `it::access_binding` | Bound local file reads, relative side files confined to the authorized root, unsupported and mixed schemes, secret redaction, and the file identity cache tail. |
+| `it::native_oss` | A loopback HTTP service checks signed list and ordinary write requests. The client checks unsupported presigning and distinguishes the two 409 responses and the 429 response. |
 | `it::lifecycle` | Cancellation, deadlines, close, and prevention of I/O after termination. |
 | `it::reader` | Parquet projection, row group/page selection, absolute positions, and existing cache behavior; typed ORC refusal with its recovery condition. |
 | `it::async_reader` | Sync/async equivalence for decoded rows, absolute positions, and authorized range I/O. |
 | `it::parquet_policy` | Standard and Arrow-hinted schemas use their own interpretation cache entries. |
 | `it::reader_sizing` | Exact fixed-width batch sizing, the zero-byte target, zero-column batches, empty selections, and absolute positions. |
 | `it::dictionary_representation` | Dictionary value object identity, fallback pages, absent statistics, compact string views, and policy-aware prepared/cold readers. |
-| `parquet_probe_conformance` | Object-store Parquet read and metadata probe. |
+| `it::parquet_probe` | OpenDAL reads a local Parquet file directly. The Parquet reader checks for three rows in one row group. |
 | `it::writer_corpus` (UEA-4A-2 I00) | Frozen Spark/parquet-mr, PyArrow, Trino, and Flink files read through the current production FS reader with row-value and absolute-position oracles. |
 | `it::parquet_session` (UEA-4A-2 I02) | One identity-bound footer across runs, incremental index capability, projected column/page planning without a decoder, small-file one-read reuse, and absolute positions. |
-| `range_read_conformance` (UEA-4A-2) | Demand priority, query/source fairness, bounded request dispatch, exact segment assembly, access, and actual drain. |
-| `prefetch_conformance` (UEA-4A-2) | Byte and candidate windows, partial promotion, retained and reclaimed inputs, operation generations, and late completion. |
 
-The session, range, and prefetch targets are added with their corresponding production slices.
-The existing targets are retained as regression checks; a new target must
-exercise behavior through the public filesystem boundary rather than assert an
-implementation symbol or a source-file shape. Iceberg run, runtime-filter,
-delete, and split-claim behavior is verified in its connector and Worker tests;
-1FE+3BE behavior is verified by the system-test runner.
+Add public filesystem checks to the corresponding module in `tests/it`.
+Iceberg and Worker tests cover run, runtime-filter, delete and split-claim
+behavior. The system-test runner verifies 1FE+3BE behavior.
 
 ## UEA-4A-2 I01 停止信号实现者
 

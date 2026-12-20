@@ -426,3 +426,44 @@ fn duration_errors_are_local_to_selected_rows_and_catchable_by_try() {
         [Some(0), None, None, Some(43)]
     );
 }
+
+#[test]
+fn temporal_templates_use_frozen_locale_and_iso_rendering_uses_the_value_zone() {
+    use novarocks_scalar_types::TemporalLocale;
+
+    let functions = installed(&[&Temporal, &Conversion, &Value]);
+    let clock = statement_parameters();
+    for (locale, month) in [
+        (TemporalLocale::English, "March"),
+        (TemporalLocale::Chinese, "三月"),
+        (TemporalLocale::French, "mars"),
+    ] {
+        let parameters = SemanticParameters::try_new(
+            clock
+                .entries()
+                .iter()
+                .map(|(id, value)| (*id, value.clone()))
+                .chain([(
+                    SemanticParameterId::new(31),
+                    SemanticParameterValue::Locale(locale),
+                )]),
+        )
+        .unwrap();
+        let ctx = context(&functions, &parameters);
+        assert_text(
+            "format_datetime(TIMESTAMP '2024-03-01 00:00:00', 'MMMM')",
+            month,
+            &ctx,
+        );
+        assert_text(
+            &format!("to_iso8601(parse_datetime('01 {month} 2024','dd MMMM yyyy'))"),
+            "2024-03-01T00:00:00.000-05:00",
+            &ctx,
+        );
+        assert_text(
+            "to_iso8601(from_iso8601_timestamp_nanos('2024-03-01T00:00:00.123456789+05:30'))",
+            "2024-03-01T00:00:00.123456789+05:30",
+            &ctx,
+        );
+    }
+}

@@ -398,7 +398,13 @@ Execution 保有算子与真实宿主绑定的原边界。接缝 package 的允�
    说明真实编译产物具有那份输入所假设的形状。拆分要给出断言对应。
 3. 只有性质本身跨接缝、无法拆开时，才在那一侧加开发 cfg 门控的 `*_for_test` 薄入口。
 
-**过渡期的依赖。** Execution 的部分存量测试仍使用 SQL testkit 和跨模块编译产物，例如[标量内存的 SQL 输入](../../../../../novarocks/execution/kernel/src/exec/expr/runtime_scalar_memory_actual_sql_tests.rs)。现有 dev 依赖可从 [Cargo 清单](../../../../../novarocks/execution/kernel/Cargo.toml)核对。新测试按上面的生产者表和接缝规则选择输入，避免继承跨层依赖。旧测试迁移后，检查能否删除已没有使用方的依赖。
+[窗口输入](../../../../../tests/compile-to-execute/tests/it/window_inputs.rs)是第 3 步的例子。
+它在同一份真实 SQL 编译产物上切换查询内存绑定，先检查输入阶段没有输出，再发送 EOS 并核对全部结果。
+[JSON 对象求值](../../../../../tests/compile-to-execute/tests/it/json_object/runtime.rs)在同一求值实例上切换宿主，检查首次错误和最后一份别名的释放。
+这两类观察都依赖原实例。测试借用 Execution 开发构建中的驱动或控制对象，断言留在接缝。
+在接收端启用对应的 `debug_assertions` 条件，核对开发配置的实际发现与执行，并检查 release 库没有引入这些入口。
+
+**过渡期的依赖。** Execution 的部分存量测试仍使用 SQL testkit 和跨模块编译产物，例如[运行时过滤的 SQL 输入](../../../../../novarocks/execution/kernel/src/exec/pipeline/builder/compiled_runtime_filter_tests.rs)。现有 dev 依赖可从 [Cargo 清单](../../../../../novarocks/execution/kernel/Cargo.toml)核对。新测试按上面的生产者表和接缝规则选择输入，避免继承跨层依赖。旧测试迁移后，检查能否删除已没有使用方的依赖。
 
 ## fixture 归属阶梯
 
@@ -628,7 +634,7 @@ fn concat_is_strict_on_null() {
 - 迁移带自定义 harness、全局 allocator 或 `required-features` 的 target；
 - 合并只为 Miri、资源组或超时而存在的 target，把 `.config/nextest.toml` 与 Miri 包装器里按 binary 的选择改写成按测试名选择；
 - 处置清单的 Rust 单元键随测试身份改名；
-- 接缝测试三步次序中的第 2、3 步；
+- 接缝测试三步次序中的第 2 步；
 - 新建门控 testkit 模块。
 
 ## 移动或删除测试时的同步

@@ -519,8 +519,11 @@ fn temporal_fold_reads_the_selected_statement_time_facts() {
     let probe = Arc::new(FoldProbe::default());
     let zone = TimeZoneKey::parse("America/New_York").unwrap();
     let start = StatementStartUtc::try_new(1_704_067_200, 123_456_789).unwrap();
-    let semantics = SqlSemanticSettings::default()
-        .with_statement_time(StatementTimeEnvironment { start, zone });
+    let semantics = SqlSemanticSettings::default().with_statement_time(StatementTimeEnvironment {
+        start,
+        zone,
+        locale: novarocks_scalar_types::TemporalLocale::English,
+    });
     let physical = compile_table_free(
         installed![Temporal],
         "SELECT CURRENT_TIMESTAMP(12)",
@@ -559,6 +562,65 @@ fn temporal_fold_reads_the_selected_statement_time_facts() {
 }
 
 #[test]
+fn temporal_template_folds_use_only_the_original_selected_statement_facts() {
+    use novarocks_scalar_types::{
+        SemanticParameterValue as Param, StatementStartUtc, StatementTimeEnvironment,
+        TemporalLocale, TimeZoneKey,
+    };
+    let start = StatementStartUtc::try_new(1_704_067_200, 0).unwrap();
+    for (locale, zone, month) in [
+        (TemporalLocale::English, TimeZoneKey::UTC, "March"),
+        (
+            TemporalLocale::French,
+            TimeZoneKey::parse("Europe/Paris").unwrap(),
+            "mars",
+        ),
+    ] {
+        let probe = Arc::new(FoldProbe::default());
+        let semantics =
+            SqlSemanticSettings::default().with_statement_time(StatementTimeEnvironment {
+                start,
+                zone,
+                locale,
+            });
+        compile_table_free(
+            installed![Temporal, Conversion],
+            "SELECT parse_datetime('2024-03-01', 'yyyy-MM-dd'),
+                    format_datetime(TIMESTAMP '2024-03-01 00:00:00', 'MMMM')",
+            session(semantics, true),
+            &probe.control(),
+        )
+        .unwrap();
+        let receipts = probe.receipts.lock().unwrap();
+        let find = |name: &str| {
+            receipts
+                .iter()
+                .find(|receipt| {
+                    matches!(&receipt.root().kind, ExprKind::FunctionCall { function, .. }
+                    if function.function_id.as_str() == name)
+                })
+                .unwrap_or_else(|| panic!("missing fold for {name}"))
+        };
+        let parsed = find("builtin.scalar/parse_datetime/v1");
+        assert_eq!(
+            parsed.parameters.entries().values().collect::<Vec<_>>(),
+            [
+                &Param::StatementStartUtc(start),
+                &Param::TimeZone(zone),
+                &Param::Locale(locale)
+            ]
+        );
+        assert!(parsed.result.is_some());
+        let formatted = find("builtin.scalar/format_datetime/v1");
+        assert_eq!(
+            formatted.parameters.entries().values().collect::<Vec<_>>(),
+            [&Param::Locale(locale)]
+        );
+        assert_eq!(text(formatted.result.as_ref().unwrap()), month);
+    }
+}
+
+#[test]
 fn temporal_at_local_fold_keeps_the_original_zone_during_source_admission() {
     use novarocks_scalar_types::{
         SemanticParameterValue, StatementStartUtc, StatementTimeEnvironment, TemporalMicros,
@@ -567,8 +629,11 @@ fn temporal_at_local_fold_keeps_the_original_zone_during_source_admission() {
     let probe = Arc::new(FoldProbe::default());
     let zone = TimeZoneKey::parse("America/New_York").unwrap();
     let start = StatementStartUtc::try_new(1_704_067_200, 123_456_789).unwrap();
-    let semantics = SqlSemanticSettings::default()
-        .with_statement_time(StatementTimeEnvironment { start, zone });
+    let semantics = SqlSemanticSettings::default().with_statement_time(StatementTimeEnvironment {
+        start,
+        zone,
+        locale: novarocks_scalar_types::TemporalLocale::English,
+    });
     compile_table_free(
         installed![Temporal, Conversion],
         "SELECT TIMESTAMP '2024-01-01 00:00:00.000000000001' AT LOCAL",

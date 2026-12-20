@@ -1178,10 +1178,6 @@ impl HllAccumulator {
  */
 
 #[cfg(test)]
-#[path = "datasketches_hll_original_tests.rs"]
-mod original_tests;
-
-#[cfg(test)]
 mod typed_generation_failure_tests {
     use super::*;
     use crate::KernelFailure;

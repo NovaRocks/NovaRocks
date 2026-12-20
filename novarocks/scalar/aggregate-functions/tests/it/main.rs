@@ -17,5 +17,6 @@
 
 mod aggregate_values;
 mod approximate_aggregates;
+mod binding;
 mod catalogue;
 mod listagg;
