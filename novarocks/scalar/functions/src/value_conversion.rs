@@ -118,6 +118,7 @@ fn recipe_family(
         target.data_type(),
     ) {
         (_, _, DataType::Null, _) => NullLift,
+        (_, ValueLogicalType::JsonPath, _, _) => TextJsonPath,
         (ValueLogicalType::LargeInt, _, _, dt) => match dt {
             DataType::Decimal128(..) | DataType::Decimal256(..) => LargeIntDecimal,
             DataType::Float32 | DataType::Float64 => LargeIntFloat,
@@ -319,6 +320,11 @@ fn relation(id: Conversion, source: &FunctionValueType, target: &FunctionValueTy
                 && source.data_type() == &DataType::FixedSizeBinary(16)
                 && target.logical_type() == ValueLogicalType::Physical
                 && target.data_type() == &DataType::Utf8
+        }
+        Conversion::TextJsonPath | Conversion::TryTextJsonPath => {
+            crate::json_sql::is_text(source)
+                && target.logical_type() == ValueLogicalType::JsonPath
+                && (target.nullable() || (!source.nullable() && id == Conversion::TextJsonPath))
         }
         Conversion::TextLargeInt => {
             source.logical_type() == ValueLogicalType::Physical

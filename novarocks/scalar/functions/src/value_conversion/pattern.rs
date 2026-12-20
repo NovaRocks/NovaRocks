@@ -44,11 +44,15 @@ pub enum Conversion {
     ArrayCommon,
     TemporalWriteAssignment,
     OperatorDecimalFloat,
+    TextJsonPath,
+    TryTextJsonPath,
 }
 
 impl Conversion {
     pub(crate) fn canonical(self) -> &'static str {
         match self {
+            Self::TextJsonPath => "cast(character(x))->jsonpath",
+            Self::TryTextJsonPath => "try_cast(character(x))->jsonpath",
             Self::OpaqueBinary => "erase(opaque_tree)->binary_tree",
             Self::SignedLargeInt => "cast(signed)->largeint",
             Self::BooleanLargeInt => "cast(boolean)->largeint",
@@ -78,7 +82,8 @@ impl Conversion {
     pub(crate) fn automatic(self) -> bool {
         !matches!(
             self,
-            Self::TryTemporal
+            Self::TryTextJsonPath
+                | Self::TryTemporal
                 | Self::TryTemporalZone
                 | Self::TryTemporalClock
                 | Self::ArrayCommon

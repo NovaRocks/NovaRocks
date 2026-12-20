@@ -124,6 +124,7 @@ mod json_object_core;
 mod json_object_resources;
 pub mod json_path;
 pub mod json_value;
+pub mod legacy_json_path;
 mod number_hash;
 pub use number_hash::number_xxhash64;
 pub mod kernel_control;

@@ -104,6 +104,26 @@ pub(super) fn cast_with_trino_mode(
 
     super::helpers::validate_value_type(&source.value_type, control)?;
     super::helpers::validate_value_type(&target, control)?;
+    use novarocks_scalar_types::ValueLogicalType::JsonPath;
+    if target.logical_type() == JsonPath || source.value_type.logical_type() == JsonPath {
+        if target.logical_type() == source.value_type.logical_type() {
+            return Ok(source);
+        }
+        if target.logical_type() != JsonPath
+            || !(novarocks_functions::json_sql::is_text(&source.value_type)
+                || source.value_type.data_type() == &DataType::Null)
+        {
+            return Err(AnalyzeError::type_mismatch(
+                "Unsupported JsonPath conversion".to_owned(),
+                span,
+            ));
+        }
+        let safe = mode == novarocks_scalar_types::TrinoCastMode::Try;
+        let target = target
+            .with_nullable(safe || source.value_type.nullable())
+            .map_err(|error| AnalyzeError::internal(error.to_string()))?;
+        return convert_domain(finalizer, source, target, constant_policy, span, safe);
+    }
     if mode == novarocks_scalar_types::TrinoCastMode::Implicit
         && target.logical_type() == novarocks_scalar_types::ValueLogicalType::Json
         && matches!(&source.kind, ExprKind::Literal(LiteralValue::Null))
@@ -305,6 +325,17 @@ pub(super) fn convert_value_domain(
     constant_policy: novarocks_functions::ConstantValidation,
     span: Span,
 ) -> Result<TypedExpr, AnalyzeError> {
+    convert_domain(finalizer, source, target, constant_policy, span, false)
+}
+
+fn convert_domain(
+    finalizer: &BindingFinalizer<'_>,
+    source: TypedExpr,
+    target: FunctionValueType,
+    constant_policy: novarocks_functions::ConstantValidation,
+    span: Span,
+    try_path: bool,
+) -> Result<TypedExpr, AnalyzeError> {
     let control = finalizer.control;
     control
         .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)
@@ -324,10 +355,29 @@ pub(super) fn convert_value_domain(
     })?;
     let argument = function_argument(&source, constant_policy, control)
         .map_err(AnalyzeError::function_binding)?;
-    let binding = finalizer
-        .catalog
-        .resolve_value_conversion_binding(&argument, &intermediate, control)
-        .map_err(AnalyzeError::function_binding)?;
+    let binding = if try_path {
+        use novarocks_functions::{
+            FunctionBindingRequest, authoring::ExactPattern, value_conversion::Conversion,
+        };
+        let pattern = ExactPattern::Conversion(Conversion::TryTextJsonPath);
+        finalizer.catalog.finish_scalar_binding(
+            &pattern
+                .function_id()
+                .map_err(AnalyzeError::function_binding)?,
+            &pattern.identity().map_err(AnalyzeError::function_binding)?,
+            FunctionBindingRequest {
+                arguments: std::slice::from_ref(&argument),
+                logical_argument_count: 1,
+                expected_result_type: Some(&intermediate),
+            },
+            control,
+        )
+    } else {
+        finalizer
+            .catalog
+            .resolve_value_conversion_binding(&argument, &intermediate, control)
+    }
+    .map_err(AnalyzeError::function_binding)?;
     let novarocks_functions::FunctionResultType::Scalar(result) = &binding.selected.result_type
     else {
         return Err(AnalyzeError::internal(

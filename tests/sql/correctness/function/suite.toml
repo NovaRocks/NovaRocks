@@ -172,3 +172,6 @@ primary = "aggregate"
 
 [case_functions.strict_unary_nullable_argument]
 primary = "scalar-function.control"
+
+[case_functions.trc11_legacy_json]
+primary = "json"

@@ -162,6 +162,7 @@ pub enum SqlType {
     String,
     BoundedCharacter(novarocks_scalar_types::CharacterType),
     Json,
+    JsonPath,
     Binary,
     Bitmap,
     Hll,

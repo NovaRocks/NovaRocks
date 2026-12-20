@@ -31,6 +31,7 @@ pub enum ValueLogicalType {
     LargeInt,
     Uuid,
     Number,
+    JsonPath,
 }
 
 pub const NR_LOGICAL_TYPE_KEY: &str = "nr_logical_type";
@@ -49,6 +50,7 @@ impl ValueLogicalType {
             Self::LargeInt => Some("largeint"),
             Self::Uuid => Some("uuid"),
             Self::Number => Some("number"),
+            Self::JsonPath => Some("jsonpath"),
         }
     }
 
@@ -63,6 +65,7 @@ impl ValueLogicalType {
             "largeint" => Ok(Self::LargeInt),
             "uuid" => Ok(Self::Uuid),
             "number" => Ok(Self::Number),
+            "jsonpath" => Ok(Self::JsonPath),
             _ => Err(ValueTypeError::UnknownLogicalMetadata),
         }
     }
@@ -95,7 +98,9 @@ impl ValueLogicalType {
     pub fn validate_carrier(self, data_type: &DataType) -> Result<(), ValueTypeError> {
         let valid = match self {
             Self::Physical => true,
-            Self::Json | Self::Variant | Self::Number => matches!(data_type, DataType::LargeBinary),
+            Self::Json | Self::Variant | Self::JsonPath | Self::Number => {
+                matches!(data_type, DataType::LargeBinary)
+            }
             Self::Hll | Self::Bitmap | Self::Object | Self::Percentile => {
                 matches!(data_type, DataType::Binary | DataType::LargeBinary)
             }
@@ -631,6 +636,7 @@ mod tests {
             ValueLogicalType::LargeInt,
             ValueLogicalType::Uuid,
             ValueLogicalType::Number,
+            ValueLogicalType::JsonPath,
         ] {
             let canonical = logical.metadata_value().unwrap();
             assert_eq!(
@@ -644,6 +650,7 @@ mod tests {
                     | ValueLogicalType::Variant
                     | ValueLogicalType::Uuid
                     | ValueLogicalType::Number
+                    | ValueLogicalType::JsonPath
             ) {
                 Err(ValueTypeError::UnknownLogicalMetadata)
             } else {
@@ -672,6 +679,7 @@ mod tests {
             (ValueLogicalType::Json, DataType::LargeBinary),
             (ValueLogicalType::Variant, DataType::LargeBinary),
             (ValueLogicalType::Number, DataType::LargeBinary),
+            (ValueLogicalType::JsonPath, DataType::LargeBinary),
             (ValueLogicalType::Hll, DataType::Binary),
             (ValueLogicalType::Bitmap, DataType::Binary),
             (ValueLogicalType::Object, DataType::LargeBinary),

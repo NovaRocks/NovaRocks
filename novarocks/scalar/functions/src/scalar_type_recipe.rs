@@ -160,6 +160,7 @@ impl<'a> ScalarTypeRecipe<'a> {
                     TypeSpec::LargeInt => ValueLogicalType::LargeInt,
                     TypeSpec::Bitmap => ValueLogicalType::Bitmap,
                     TypeSpec::Number => ValueLogicalType::Number,
+                    TypeSpec::JsonPath => ValueLogicalType::JsonPath,
                     TypeSpec::Json => ValueLogicalType::Json,
                     TypeSpec::Variant => ValueLogicalType::Variant,
                     TypeSpec::Uuid => ValueLogicalType::Uuid,

@@ -1468,6 +1468,8 @@ fn hidden_conversions_install_each_exact_purpose_once() {
         LargeIntFloat,
         LargeIntText,
         TextLargeInt,
+        TextJsonPath,
+        TryTextJsonPath,
         NullLift,
         Temporal,
         TemporalWiden,
@@ -2715,4 +2717,44 @@ fn temporal_text_overloads_replay_exact_widths_and_environment_references() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn legacy_json_is_installed_with_nominal_paths_and_distinct_widths() {
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let names = [
+        "is_json_scalar",
+        "json_array_length",
+        "json_array_get",
+        "json_array_contains",
+        "json_extract_scalar",
+        "json_size",
+    ];
+    let control = CompileRecorder::new(None);
+    let mut counts = [0; 6];
+    for row in catalogue.public_function_overloads() {
+        let Some(i) = names.iter().position(|&n| n == row.name) else {
+            continue;
+        };
+        counts[i] += 1;
+        let installed = catalogue
+            .installed_overload_observed(
+                row.function_id,
+                FunctionKind::Scalar,
+                row.overload_id,
+                &control,
+            )
+            .unwrap();
+        assert!(installed.checked_installation().is_some());
+        if i >= 4 {
+            assert!(row.argument_types.ends_with(", jsonpath"));
+        }
+        if i == 4 && row.argument_types.starts_with("varchar(x)") {
+            assert_eq!(row.return_type, "varchar(x)");
+        }
+        if i == 3 && row.argument_types.starts_with("varchar(x), varchar") {
+            assert_eq!(row.argument_types, "varchar(x), varchar(y)");
+        }
+    }
+    assert_eq!(counts, [2, 2, 2, 8, 2, 2]);
 }

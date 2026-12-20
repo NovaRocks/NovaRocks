@@ -180,6 +180,7 @@ pub fn sql_type_from_execution_value_observed<E: From<ExecutionColumnTypeError>>
                 ValueLogicalType::LargeInt => SqlType::LargeInt,
                 ValueLogicalType::Uuid => SqlType::Uuid,
                 ValueLogicalType::Number => SqlType::Number,
+                ValueLogicalType::JsonPath => SqlType::JsonPath,
                 ValueLogicalType::Physical => {
                     return Err(ExecutionColumnTypeError::UnrepresentableValue(
                         "Physical is not an authored semantic domain",
@@ -265,6 +266,7 @@ fn nominal_domain(declaration: &SqlType) -> Option<ValueLogicalType> {
         SqlType::LargeInt => Some(ValueLogicalType::LargeInt),
         SqlType::Uuid => Some(ValueLogicalType::Uuid),
         SqlType::Number => Some(ValueLogicalType::Number),
+        SqlType::JsonPath => Some(ValueLogicalType::JsonPath),
         _ => None,
     }
 }

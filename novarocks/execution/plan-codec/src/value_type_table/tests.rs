@@ -188,6 +188,40 @@ fn scalar(kind: wire::ScalarKind) -> Kind {
 }
 
 #[test]
+fn jsonpath_nominal_identity_survives_nested_round_trip() {
+    let id = super::scalars::encode_nominal::<HostCause>(ValueLogicalType::JsonPath).unwrap();
+    assert_eq!(id, 10);
+    assert_eq!(
+        super::scalars::nominal::<HostCause>(id).unwrap(),
+        ValueLogicalType::JsonPath
+    );
+    assert!(super::scalars::nominal::<HostCause>(i32::MAX).is_err());
+    for nullable in [false, true] {
+        let item = value(ValueKind::Nominal(ValueLogicalType::JsonPath), nullable);
+        let root = value(ValueKind::List(item), false);
+        let definitions = encode(
+            &[LogicalTypeRoot {
+                id: 0,
+                value: &root,
+            }],
+            &Control::good(),
+            &mut allow,
+        )
+        .unwrap();
+        let decoded = decode(
+            &definitions,
+            ValueTypeStorageLifetime::pure(),
+            &Control::good(),
+            &mut allow,
+        )
+        .unwrap();
+        let control = Control::good();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        assert_eq!(decoded.get_observed(0, &mut work).unwrap(), Some(&root));
+    }
+}
+
+#[test]
 fn bounded_character_logical_types_keep_width_under_recursive_declarations() {
     use novarocks_scalar_types::{CharacterKind, CharacterType};
 

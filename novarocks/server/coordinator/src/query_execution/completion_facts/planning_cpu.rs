@@ -48,7 +48,8 @@ fn client_render_schema_error(
     error: novarocks_sql::compiler::ClientRenderSchemaError,
 ) -> CoordinatorQueryCompilerError {
     match error {
-        error @ novarocks_sql::compiler::ClientRenderSchemaError::UnsupportedClientType {
+        error @ novarocks_sql::compiler::ClientRenderSchemaError::UnsupportedJsonPath { .. }
+        | error @ novarocks_sql::compiler::ClientRenderSchemaError::UnsupportedClientType {
             ..
         } => CoordinatorQueryCompilerError::Application(
             novarocks_query::session_error::QueryServiceError::from_user_error(

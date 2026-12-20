@@ -19,6 +19,7 @@
 
 mod constructors;
 mod encoding;
+mod legacy;
 mod scalar;
 
 mod document;
@@ -52,6 +53,7 @@ impl FunctionBundleContributor for JsonFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        legacy::register(builder)?;
         document::register(builder)?;
         json_path_owner::register(builder)?;
         json_canonical_owner::register(builder)?;

@@ -1510,6 +1510,14 @@ impl<'a> AnalyzerContext<'a> {
                 &rc.value_type,
                 self.control,
             )?;
+            if value_type.value_type().contains_json_path_leaf()
+                && (operator != ast::SetOperator::Union || distinct)
+            {
+                return Err(AnalyzeError::type_mismatch(
+                    "Set comparison cannot use a non-comparable JsonPath key",
+                    span,
+                ));
+            }
             if value_type.value_type().contains_json_leaf()
                 && (operator != ast::SetOperator::Union
                     || distinct
@@ -1871,6 +1879,12 @@ impl<'a> AnalyzerContext<'a> {
         // have no comparable scalar identity. Reject upfront so the user
         // sees a clear error before lowering / codegen.
         for (ordinal, gb) in group_by.iter().enumerate() {
+            if gb.value_type.value_type().contains_json_path_leaf() {
+                return Err(AnalyzeError::type_mismatch(
+                    "GROUP BY cannot use a non-comparable JsonPath key",
+                    select.span,
+                ));
+            }
             if gb.value_type.value_type().contains_json_leaf()
                 && gb.value_type.logical_type() != novarocks_scalar_types::ValueLogicalType::Json
             {
@@ -1950,6 +1964,12 @@ impl<'a> AnalyzerContext<'a> {
         if distinct {
             for (ordinal, item) in projection.iter().enumerate() {
                 let ty = &item.expr.value_type;
+                if ty.value_type().contains_json_path_leaf() {
+                    return Err(AnalyzeError::type_mismatch(
+                        "SELECT DISTINCT cannot use a non-comparable JsonPath key",
+                        select.span,
+                    ));
+                }
                 if ty.value_type().contains_json_leaf()
                     && ty.logical_type() != novarocks_scalar_types::ValueLogicalType::Json
                 {
@@ -3527,6 +3547,12 @@ impl<'a> AnalyzerContext<'a> {
                 Some(from_scope) => self.rebind_order_by_agg_args(typed, from_scope, false),
                 None => typed,
             };
+            if typed.value_type.value_type().contains_json_path_leaf() {
+                return Err(AnalyzeError::type_mismatch(
+                    "ORDER BY cannot use a non-comparable JsonPath key",
+                    ob.sort_key.span(),
+                ));
+            }
             if typed.value_type.value_type().contains_json_leaf() {
                 return Err(AnalyzeError::type_mismatch(
                     "ORDER BY requires an orderable type; the sort key contains JSON",

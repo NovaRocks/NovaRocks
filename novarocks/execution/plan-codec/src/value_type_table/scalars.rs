@@ -52,6 +52,7 @@ fn interval<H>(unit: i32) -> Result<IntervalUnit, Failure<H>> {
 }
 pub(crate) fn nominal<H>(value: i32) -> Result<ValueLogicalType, Failure<H>> {
     Ok(match wire::NominalValue::try_from(value).ok() {
+        Some(wire::NominalValue::JsonPath) => ValueLogicalType::JsonPath,
         Some(wire::NominalValue::Json) => ValueLogicalType::Json,
         Some(wire::NominalValue::Variant) => ValueLogicalType::Variant,
         Some(wire::NominalValue::Hll) => ValueLogicalType::Hll,
@@ -66,6 +67,7 @@ pub(crate) fn nominal<H>(value: i32) -> Result<ValueLogicalType, Failure<H>> {
 }
 pub(crate) fn encode_nominal<H>(value: ValueLogicalType) -> Result<i32, Failure<H>> {
     Ok(match value {
+        ValueLogicalType::JsonPath => wire::NominalValue::JsonPath,
         ValueLogicalType::Json => wire::NominalValue::Json,
         ValueLogicalType::Variant => wire::NominalValue::Variant,
         ValueLogicalType::Hll => wire::NominalValue::Hll,

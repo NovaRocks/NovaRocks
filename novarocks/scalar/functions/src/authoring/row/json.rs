@@ -94,6 +94,8 @@ impl JsonWork for JsonRowWork<'_, '_> {
 
 /// A nominal SQL JSON document, never plain VARBINARY.
 pub struct Json;
+/// A declared legacy path. Its bytes cannot bind as JSON or VARBINARY.
+pub struct JsonPath;
 /// Text and binary parser inputs are scanned by the operation itself.
 pub struct JsonText;
 pub struct JsonBinary;
@@ -163,7 +165,9 @@ impl<'a> Reader<'a> {
             ValueKind::Nominal(ValueLogicalType::Number) => {
                 Self::Number(super::number::NumberReader::bind(ty, array)?)
             }
-            ValueKind::Nominal(ValueLogicalType::Json) => Self::Document(downcast(array)?),
+            ValueKind::Nominal(ValueLogicalType::Json | ValueLogicalType::JsonPath) => {
+                Self::Document(downcast(array)?)
+            }
             ValueKind::Temporal(temporal) => Self::Temporal(
                 PreparedTemporalArray::bind(*temporal, array, ty.nullable())
                     .map_err(|_| invalid("invalid JSON temporal input carrier"))?,
@@ -294,6 +298,10 @@ macro_rules! unary {
     };
 }
 
+fn is_path(ty: &FunctionValueType) -> bool {
+    ty.logical_type() == ValueLogicalType::JsonPath
+}
+unary!(JsonPath, &'batch [u8], is_path, bytes);
 unary!(JsonText, &'batch str, is_text, text);
 unary!(JsonBinary, &'batch [u8], binary, bytes);
 unary!(Json, &'batch [u8], is_json, bytes);

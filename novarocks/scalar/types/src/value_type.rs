@@ -725,6 +725,14 @@ impl ValueTypeRef {
             })
     }
 
+    pub fn contains_json_path_leaf(&self) -> bool {
+        self.domain() == Some(ValueLogicalType::JsonPath)
+            || (0..self.child_count()).any(|index| {
+                self.child_type_at(index)
+                    .is_some_and(Self::contains_json_path_leaf)
+            })
+    }
+
     pub fn contains_number_leaf(&self) -> bool {
         self.domain() == Some(ValueLogicalType::Number)
             || (0..self.child_count()).any(|index| {

@@ -255,6 +255,7 @@ impl ColumnRefFactory {
         use novarocks_scalar_types::ValueLogicalType;
         match self.value_type(id)?.logical_type() {
             ValueLogicalType::Json => Some(SqlType::Json),
+            ValueLogicalType::JsonPath => Some(SqlType::JsonPath),
             ValueLogicalType::Hll => Some(SqlType::Hll),
             ValueLogicalType::Bitmap => Some(SqlType::Bitmap),
             ValueLogicalType::Variant => Some(SqlType::Variant),

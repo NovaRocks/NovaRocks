@@ -164,11 +164,29 @@ fn probe_show_signatures(actor: &TrinoClient) -> Result<()> {
     Ok(())
 }
 
-fn check_temporal_forms(rows: &[Value]) -> Result<()> {
+fn check_scalar_forms(rows: &[Value]) -> Result<()> {
     // Trino 484 emits duplicate alias rows. NovaRocks publishes each spelling once.
     let expected = [
         ("current_timezone", "", "varchar"),
         ("human_readable_seconds", "double", "varchar"),
+        ("is_json_scalar", "json", "boolean"),
+        ("is_json_scalar", "varchar(x)", "boolean"),
+        ("json_array_contains", "json, bigint", "boolean"),
+        ("json_array_contains", "json, boolean", "boolean"),
+        ("json_array_contains", "json, double", "boolean"),
+        ("json_array_contains", "json, varchar(x)", "boolean"),
+        ("json_array_contains", "varchar(x), bigint", "boolean"),
+        ("json_array_contains", "varchar(x), boolean", "boolean"),
+        ("json_array_contains", "varchar(x), double", "boolean"),
+        ("json_array_contains", "varchar(x), varchar(y)", "boolean"),
+        ("json_array_get", "json, bigint", "json"),
+        ("json_array_get", "varchar(x), bigint", "json"),
+        ("json_array_length", "json", "bigint"),
+        ("json_array_length", "varchar(x)", "bigint"),
+        ("json_extract_scalar", "json, jsonpath", "varchar"),
+        ("json_extract_scalar", "varchar(x), jsonpath", "varchar(x)"),
+        ("json_size", "json, jsonpath", "bigint"),
+        ("json_size", "varchar(x), jsonpath", "bigint"),
         ("millisecond", "interval day to second", "bigint"),
         ("millisecond", "time(p)", "bigint"),
         ("millisecond", "time(p) with time zone", "bigint"),
@@ -199,25 +217,25 @@ fn check_temporal_forms(rows: &[Value]) -> Result<()> {
         if expected.iter().any(|(target, _, _)| *target == name) {
             ensure!(
                 row[3] == "scalar" && row[4] == true,
-                "Unexpected temporal function metadata: {row}"
+                "Unexpected scalar function metadata: {row}"
             );
             actual.push((
                 name,
-                row[2].as_str().context("temporal function arguments")?,
-                row[1].as_str().context("temporal function result")?,
+                row[2].as_str().context("scalar function arguments")?,
+                row[1].as_str().context("scalar function result")?,
             ));
         }
     }
     actual.sort_unstable();
     ensure!(
         actual == expected,
-        "Unexpected public temporal forms: {actual:?}"
+        "Unexpected public scalar forms: {actual:?}"
     );
     Ok(())
 }
 
 fn check_public_forms(rows: &[Value]) -> Result<()> {
-    check_temporal_forms(rows)?;
+    check_scalar_forms(rows)?;
     for (name, args, result) in [
         ("count", "", "bigint"),
         (
@@ -301,6 +319,11 @@ fn probe_number_signatures(actor: &TrinoClient) -> Result<()> {
                ARRAY[NUMBER '1.5', NULL] AS a, \
                MAP(ARRAY['x'], ARRAY[NUMBER '1.5']) AS m, CAST(NULL AS NUMBER) AS z";
     let capable = actor.with_session(&[("x-trino-client-capabilities", "NUMBER")]);
+    let digits = "9".repeat(210);
+    let selected = format!(
+        "SELECT json_format(x), json_extract_scalar(x, '$'), CAST(x AS NUMBER), x = json_parse('{digits}') \
+         FROM (VALUES json_array_get('[{digits}]', 0)) t(x)"
+    );
     for (client, leaf_name) in [(actor, "varchar"), (&capable, "number")] {
         let (columns, rows) = query(client, sql)?;
         let leaf = json!({"rawType": leaf_name, "arguments": []});
@@ -326,7 +349,7 @@ fn probe_number_signatures(actor: &TrinoClient) -> Result<()> {
                     {"kind": "TYPE", "value": key}, {"kind": "TYPE", "value": leaf.clone()}
                 ]}),
             ),
-            ("z", leaf_name.to_owned(), leaf),
+            ("z", leaf_name.to_owned(), leaf.clone()),
         ];
         ensure!(columns.len() == expected.len(), "{columns:?}");
         for (column, (name, ty, signature)) in columns.into_iter().zip(expected) {
@@ -335,6 +358,39 @@ fn probe_number_signatures(actor: &TrinoClient) -> Result<()> {
         }
         ensure!(
             rows == [json!(["1.5", ["1.5"], ["1.5", null], {"x": "1.5"}, null])],
+            "{rows:?}"
+        );
+
+        // A NUMBER rendered for a client without the capability has a bare
+        // varchar signature, unlike the unbounded SQL VARCHAR beside it.
+        let (columns, rows) = query(client, &selected)?;
+        ensure!(columns.len() == 4, "{columns:?}");
+        ensure!(
+            columns[2]["type"] == leaf_name && columns[2]["typeSignature"] == leaf,
+            "{columns:?}"
+        );
+        ensure!(
+            rows == [json!([digits, digits, "1E+210", true])],
+            "{rows:?}"
+        );
+
+        let (columns, rows) = query(
+            client,
+            r#"SELECT CAST(JSON 'null' AS NUMBER), CAST(JSON 'true' AS NUMBER),
+                      CAST(JSON 'false' AS NUMBER), CAST(JSON '" 42.0 "' AS NUMBER),
+                      CAST(JSON '1.50' AS NUMBER), TRY_CAST(JSON '{}' AS NUMBER),
+                      CAST(json_array_get(json_array(REAL '1.2'), 0) AS NUMBER),
+                      CAST(json_array_get(json_array(DOUBLE '1.2'), 0) AS NUMBER)"#,
+        )?;
+        ensure!(
+            columns.len() == 8
+                && columns
+                    .iter()
+                    .all(|c| c["type"] == leaf_name && c["typeSignature"] == leaf),
+            "{columns:?}"
+        );
+        ensure!(
+            rows == [json!([null, "1", "0", "42", "1.5", null, "1.2", "1.2"])],
             "{rows:?}"
         );
     }

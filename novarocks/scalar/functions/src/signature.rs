@@ -94,6 +94,7 @@ pub enum TypeSpec {
     Character(CharacterKind, CharacterWidth),
     /// Explicit JSON semantics carried by the versioned LargeBinary value.
     Json,
+    JsonPath,
     Variant,
     Uuid,
     Binary,
@@ -379,6 +380,7 @@ impl TypeSpec {
             Self::Utf8 => output.push_str("varchar"),
             Self::Character(_, _) => self.write_canonical(output),
             Self::Json | Self::JsonDocument => output.push_str("json"),
+            Self::JsonPath => output.push_str("jsonpath"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
             Self::Binary | Self::JsonBinary => output.push_str("varbinary"),
@@ -494,6 +496,7 @@ impl TypeSpec {
                 .expect("writing to a String cannot fail");
             }
             Self::Json => output.push_str("json"),
+            Self::JsonPath => output.push_str("jsonpath"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
             Self::Binary => output.push_str("binary"),
@@ -637,7 +640,10 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
         (TypeSpec::Float64, DataType::Float64) => true,
         (TypeSpec::Utf8, DataType::Utf8) => true,
         (TypeSpec::Utf8, DataType::LargeUtf8 | DataType::Utf8View) => true,
-        (TypeSpec::Json | TypeSpec::Variant | TypeSpec::Number, DataType::LargeBinary) => true,
+        (
+            TypeSpec::Json | TypeSpec::JsonPath | TypeSpec::Variant | TypeSpec::Number,
+            DataType::LargeBinary,
+        ) => true,
         (TypeSpec::Uuid, DataType::FixedSizeBinary(16)) => true,
         (TypeSpec::Bitmap, DataType::Binary) => true,
         (TypeSpec::Binary, DataType::Binary) => true,
@@ -769,7 +775,7 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataTy
         TypeSpec::Float32 => DataType::Float32,
         TypeSpec::Float64 => DataType::Float64,
         TypeSpec::Utf8 => DataType::Utf8View,
-        TypeSpec::Json | TypeSpec::Variant => DataType::LargeBinary,
+        TypeSpec::Json | TypeSpec::JsonPath | TypeSpec::Variant => DataType::LargeBinary,
         TypeSpec::Uuid => DataType::FixedSizeBinary(16),
         TypeSpec::Character(..) => {
             return Err("character declarations require complete SQL value types".into());
@@ -1626,6 +1632,11 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
         TypeSpec::SqlDecimal => matches!(ty.value_type().kind(),
             ValueKind::Scalar(DataType::Decimal128(p, s)) if sql_decimal(*p, *s)),
         TypeSpec::Unknown => ty.data_type() == &DataType::Null,
+        TypeSpec::JsonPath => {
+            ty.logical_type() == ValueLogicalType::JsonPath
+                || (matches!(mode, BindMode::TrinoCoercion)
+                    && (crate::json_sql::is_text(ty) || ty.data_type() == &DataType::Null))
+        }
         TypeSpec::Number => ty.logical_type() == ValueLogicalType::Number,
         TypeSpec::JsonBinary => crate::json_sql::is_binary(ty) || ty.data_type() == &DataType::Null,
         TypeSpec::JsonDocument => crate::json_sql::is_json(ty) || ty.data_type() == &DataType::Null,

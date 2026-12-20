@@ -140,7 +140,7 @@ impl ResultValueDomain {
     pub fn from_logical_type(logical: novarocks_scalar_types::ValueLogicalType) -> Self {
         use novarocks_scalar_types::ValueLogicalType as V;
         match logical {
-            V::Physical | V::LargeInt | V::Uuid | V::Number => Self::Plain,
+            V::Physical | V::LargeInt | V::Uuid | V::Number | V::JsonPath => Self::Plain,
             V::Json => Self::Json,
             V::Variant => Self::Variant,
             V::Hll => Self::Hll,

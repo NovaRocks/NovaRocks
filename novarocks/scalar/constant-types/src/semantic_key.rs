@@ -85,6 +85,7 @@ fn logical_bucket(logical: ValueLogicalType) -> u8 {
         ValueLogicalType::LargeInt => 7,
         ValueLogicalType::Uuid => 8,
         ValueLogicalType::Number => 9,
+        ValueLogicalType::JsonPath => 10,
     }
 }
 
@@ -555,6 +556,35 @@ mod tests {
             left.equals_observed(&right, CompilePhase::Validate, &Control::good())
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn jsonpath_constant_identity_does_not_alias_binary() {
+        let array = arrow_array::LargeBinaryArray::from(vec![b"$[0]".as_slice()]);
+        let physical = value(Arc::new(array.clone()), false);
+        let path = ConstantPool::try_new(
+            Arc::new(Field::new("literal", DataType::LargeBinary, false)),
+            FunctionValueType::try_with_logical_type(
+                DataType::LargeBinary,
+                false,
+                ValueLogicalType::JsonPath,
+            )
+            .unwrap(),
+            array.to_data(),
+            policy(),
+            CompilePhase::Validate,
+            &Control::good(),
+        )
+        .unwrap()
+        .value(0)
+        .unwrap();
+        assert!(
+            !physical
+                .equals_observed(&path, CompilePhase::Validate, &Control::good())
+                .unwrap()
+        );
+        assert_ne!(key(&physical), key(&path));
+        assert_equal_keys(&path, &path.clone());
     }
 
     #[test]

@@ -946,7 +946,9 @@ JSON value identity, field and path access, and SQL conversion semantics
 - `sql-case:complex-type/f7_json_relations`
 - `sql-case:complex-type/json_list_semantic_schema`
 - `sql-case:complex-type/json_path_array_lambda`
+- `sql-case:complex-type/trc11_legacy_json_exchange`
 - `sql-case:function/json_path_scalar`
+- `sql-case:function/trc11_legacy_json`
 - `sql-case:sql-reject/json_path_analyze_error`
 
 **System primary**

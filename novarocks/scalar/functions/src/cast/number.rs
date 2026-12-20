@@ -37,13 +37,17 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Operation {
     ParseText,
+    FromJson,
     FromNumeric(trino::Numeric),
     ToVarchar(Option<u32>),
 }
 
 impl Operation {
     pub(super) const fn may_raise(self) -> bool {
-        matches!(self, Self::ParseText | Self::ToVarchar(Some(_)))
+        matches!(
+            self,
+            Self::ParseText | Self::FromJson | Self::ToVarchar(Some(_))
+        )
     }
 }
 
@@ -67,6 +71,13 @@ pub(super) fn prepare(
     }
     if result.logical_type() != ValueLogicalType::Number {
         return Ok(None);
+    }
+    if source.logical_type() == ValueLogicalType::Json {
+        return if source.data_type() == &DataType::LargeBinary {
+            Ok(Some(Operation::FromJson))
+        } else {
+            Err(CastPrepareError::Unsupported)
+        };
     }
     if varchar(source).is_some() {
         return if trino::text_carrier(source.data_type()) {
@@ -123,9 +134,11 @@ pub(super) fn evaluate<'a>(
         }
         let allocator = HostAggregateAllocator::try_new(Arc::clone(host))?;
         match operation {
-            Operation::ParseText | Operation::FromNumeric(_) => assemble_bytes::<i64, Vec<u8>>(
-                ty, selection, inherited, suppress, &allocator, host, &mut work, row,
-            ),
+            Operation::ParseText | Operation::FromJson | Operation::FromNumeric(_) => {
+                assemble_bytes::<i64, Vec<u8>>(
+                    ty, selection, inherited, suppress, &allocator, host, &mut work, row,
+                )
+            }
             Operation::ToVarchar(_) => assemble_bytes::<i32, Vec<u8>>(
                 ty, selection, inherited, suppress, &allocator, host, &mut work, row,
             ),
@@ -161,8 +174,41 @@ pub(super) fn evaluate_row(
     // digits, bounding the temporary magnitude and exposed output extent.
     let _scratch = work.reserve(1024)?;
     let output = match operation {
-        Operation::ParseText => {
-            let text = trino::read_text(values, row)?;
+        Operation::ParseText | Operation::FromJson => {
+            use super::json_mode::{checked_json, encode_failure, failed_cast};
+            use crate::json_value::{Kind, Scalar, write_scalar_cast};
+
+            let mut canonical = FixedText::<216>::new();
+            let floating;
+            let text = if operation == Operation::ParseText {
+                trino::read_text(values, row)?
+            } else {
+                match checked_json(values, row, work.work)? {
+                    Kind::Null => return Ok(None),
+                    Kind::Scalar(Scalar::String(text)) => text,
+                    Kind::Scalar(Scalar::Boolean(value)) => {
+                        if value {
+                            "1"
+                        } else {
+                            "0"
+                        }
+                    }
+                    Kind::Scalar(value @ (Scalar::Real(_) | Scalar::Double(_))) => {
+                        floating = trino::json_float_number_text(value)?;
+                        floating.as_str()
+                    }
+                    Kind::Scalar(Scalar::Date(_) | Scalar::Temporal { .. }) => {
+                        return Err(failed_cast());
+                    }
+                    Kind::Scalar(value) => {
+                        // Cast the stored numeric value, independent of its optional JSON spelling.
+                        write_scalar_cast(&mut canonical, value, work.work)
+                            .map_err(encode_failure)?;
+                        canonical.as_str()
+                    }
+                    _ => return Err(failed_cast()),
+                }
+            };
             let number = parse(text, work).map_err(|cause| match cause {
                 ParseFailure::Invalid => RowFailure::Data {
                     reason: kernel_reason::INVALID_CAST_ARGUMENT,

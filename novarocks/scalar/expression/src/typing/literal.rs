@@ -34,7 +34,7 @@ use novarocks_scalar_types::{
 };
 use novarocks_sql_parser::ast;
 
-use super::{CarrierConversion, LiteralValue, TypingError, admit_syntax_constant};
+use super::{Conversion, LiteralValue, TypingError, admit_syntax_constant};
 
 // Pure literal author checks the actual allocation layout and compile work.
 // JSON owns its parser and output backing through the normal construction path.
@@ -114,7 +114,7 @@ pub enum LiteralEmission {
     Cast {
         input: TypedLiteral,
         declared_result: FunctionValueType,
-        conversion: CarrierConversion,
+        conversion: Conversion,
     },
 }
 
@@ -285,6 +285,22 @@ pub(super) fn type_literal(
                 .map(LiteralEmission::Direct);
             }
             let input = string_literal(context, value, ordinary_execution, work)?;
+            if target.logical_type() == ValueLogicalType::JsonPath {
+                // A typed string has the same demand and error boundary as
+                // the corresponding cast, including in an unselected branch.
+                let child = super::ChildTyping {
+                    value_type: input.value_type.clone(),
+                    constant: Some(input.constant.clone()),
+                    form: super::ChildForm::Other,
+                };
+                let conversion =
+                    super::conversion::coerce_argument(context, &child, &target, work)?;
+                return Ok(LiteralEmission::Cast {
+                    input,
+                    declared_result: target,
+                    conversion,
+                });
+            }
             let conversion = super::type_cast(
                 context,
                 &input.value_type,
@@ -295,7 +311,7 @@ pub(super) fn type_literal(
             return Ok(LiteralEmission::Cast {
                 input,
                 declared_result: conversion.target.clone(),
-                conversion,
+                conversion: Conversion::Cast(conversion),
             });
         }
         LiteralSyntax::Interval(interval) => {

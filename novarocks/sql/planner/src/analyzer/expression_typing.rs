@@ -511,8 +511,16 @@ impl AnalyzerContext<'_> {
                     declared_result,
                     conversion,
                 } => {
-                    let mut expression =
-                        cast_expression(literal_expression(input, false), conversion);
+                    let mut expression = apply_conversions(
+                        vec![literal_expression(input, false)],
+                        vec![conversion],
+                        &self.binding_finalizer(),
+                        &[],
+                        literal.span,
+                        work,
+                    )?
+                    .pop()
+                    .expect("one typed string operand");
                     expression.value_type = declared_result;
                     expression
                 }

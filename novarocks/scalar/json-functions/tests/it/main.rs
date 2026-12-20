@@ -17,6 +17,7 @@
 
 mod constructors;
 mod encoding;
+mod legacy;
 mod scalar;
 
 use arrow_array::{Array, ArrayRef, LargeBinaryArray, NullArray, StringArray, StringViewArray};
