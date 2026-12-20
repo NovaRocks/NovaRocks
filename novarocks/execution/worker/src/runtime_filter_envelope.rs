@@ -89,7 +89,7 @@ pub trait WorkerRuntimeFilterEnvelopeIngress: Send + Sync {
         _route: WorkerRpcContributionRouteIdentity,
         _claim: crate::test_controls::RpcFaultClaim,
     ) -> Result<(), String> {
-        Ok(())
+        Err("Runtime filter ingress does not support a contribution rendezvous".into())
     }
 }
 

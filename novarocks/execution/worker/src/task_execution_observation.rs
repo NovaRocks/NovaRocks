@@ -111,16 +111,21 @@ fn emit_node_execution_with(
     node_execution: NodeExecutionRef,
     extra: &str,
 ) {
+    observer.observe(&node_execution_line(name, node_execution, extra));
+}
+
+#[cfg(novarocks_dev_controls)]
+fn node_execution_line(name: &str, node_execution: NodeExecutionRef, extra: &str) -> String {
     let execution = node_execution.query_execution_id();
     let separator = if extra.is_empty() { "" } else { " " };
-    observer.observe(&format!(
+    format!(
         "{name} execution_id={}:{}:{} coordinator={} backend={}{separator}{extra}",
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
         node_execution.coordinator_process_id(),
         node_execution.worker_process_id(),
-    ));
+    )
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -217,22 +222,33 @@ fn emit(
     if !controls.owns_backend(process) {
         return;
     }
-    let Some(observer) = resolve_observer(controls, execution) else {
+    use novarocks_dev_controls::target_binding::TaskObservationFact;
+    let Some(observer) = controls.task_observer(execution) else {
         return;
     };
     match event {
         TaskProtocolEvent::NodeExecutionCreationHeaderApplied { node_execution } => {
-            emit_node_execution(
-                observer.as_ref(),
-                novarocks_observation_markers::NODE_EXECUTION_HEADER_APPLIED,
-                node_execution,
+            observer.observe_task(
+                Some(&node_execution_line(
+                    novarocks_observation_markers::NODE_EXECUTION_HEADER_APPLIED,
+                    node_execution,
+                    "",
+                )),
+                TaskObservationFact::HeaderApplied {
+                    coordinator: node_execution.coordinator_process_id().to_string(),
+                },
             );
         }
         TaskProtocolEvent::NodeExecutionCreationHeaderIdempotent { node_execution } => {
-            emit_node_execution(
-                observer.as_ref(),
-                novarocks_observation_markers::NODE_EXECUTION_HEADER_IDEMPOTENT,
-                node_execution,
+            observer.observe_task(
+                Some(&node_execution_line(
+                    novarocks_observation_markers::NODE_EXECUTION_HEADER_IDEMPOTENT,
+                    node_execution,
+                    "",
+                )),
+                TaskObservationFact::HeaderIdempotent {
+                    coordinator: node_execution.coordinator_process_id().to_string(),
+                },
             );
         }
         TaskProtocolEvent::NodeExecutionCreationHeaderConflict { node_execution } => {
@@ -275,28 +291,35 @@ fn emit(
         }
         TaskProtocolEvent::TaskTerminalRetained { identity, state } => {
             let execution = identity.query_execution_id();
-            observer.observe(&format!(
-                "{} execution_id={}:{}:{} stage={} task={} backend={} state={state}",
-                novarocks_observation_markers::TASK_TERMINAL_RETAINED,
-                execution.query_id().high(),
-                execution.query_id().low(),
-                execution.attempt_id().get(),
-                identity.stage_id().get(),
-                identity.task_id().get(),
-                identity.worker_process_id(),
-            ));
+            observer.observe_task(
+                Some(&format!(
+                    "{} execution_id={}:{}:{} stage={} task={} backend={} state={state}",
+                    novarocks_observation_markers::TASK_TERMINAL_RETAINED,
+                    execution.query_id().high(),
+                    execution.query_id().low(),
+                    execution.attempt_id().get(),
+                    identity.stage_id().get(),
+                    identity.task_id().get(),
+                    identity.worker_process_id(),
+                )),
+                TaskObservationFact::TerminalRetained {
+                    stage: identity.stage_id().get(),
+                    task: identity.task_id().get(),
+                    state: state.to_string(),
+                },
+            );
         }
         TaskProtocolEvent::NodeExecutionAbortApplied { node_execution } => {
-            let execution = node_execution.query_execution_id();
-            observer.observe(&format!(
-                "{} execution_id={}:{}:{} coordinator={} backend={}",
-                novarocks_observation_markers::NODE_EXECUTION_ABORT_APPLIED,
-                execution.query_id().high(),
-                execution.query_id().low(),
-                execution.attempt_id().get(),
-                node_execution.coordinator_process_id(),
-                node_execution.worker_process_id(),
-            ));
+            observer.observe_task(
+                Some(&node_execution_line(
+                    novarocks_observation_markers::NODE_EXECUTION_ABORT_APPLIED,
+                    node_execution,
+                    "",
+                )),
+                TaskObservationFact::AbortApplied {
+                    coordinator: node_execution.coordinator_process_id().to_string(),
+                },
+            );
         }
     }
 }
@@ -530,3 +553,6 @@ fn task_observer(
     }
     resolve_observer(controls, identity.query_execution_id())
 }
+
+#[cfg(all(test, novarocks_dev_controls))]
+mod tests;

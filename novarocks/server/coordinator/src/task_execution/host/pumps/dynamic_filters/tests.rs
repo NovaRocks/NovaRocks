@@ -92,7 +92,12 @@ async fn assert_read_during_stop(feedback_closed: bool, rejection: Option<tonic:
         CoordinatorRuntimeFilterFeedbackDeclaration::default(),
     )
     .unwrap();
-    let records = DynamicFilterRecords::new(Arc::new(transport), Arc::new(feedback));
+    let records = DynamicFilterRecords::new(
+        Arc::new(transport),
+        Arc::new(feedback),
+        #[cfg(novarocks_dev_controls)]
+        None,
+    );
 
     let ledger = RuntimeLedger::new(ResourceVector::default());
     let generation = Generation::new(1).unwrap();

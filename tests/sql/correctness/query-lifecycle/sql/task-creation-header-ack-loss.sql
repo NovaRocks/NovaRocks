@@ -23,11 +23,9 @@
 -- progression exists to survive: the resend is recognised as an identical
 -- replay rather than admitted a second time or refused as a conflict.
 --
--- Both halves are asserted because either alone passes for the wrong reason.
--- Counting only APPLIED across three backends would also pass if the fault
--- never fired, and counting only IDEMPOTENT would pass if a backend that
--- should have applied the header never did. The result assertions are what make the
--- whole thing mean "and the query was still answered correctly".
+-- Check first application on three backends and idempotent receipt on the
+-- selected backend for this submission. Both queries must also return their
+-- original results.
 
 -- query 1
 -- @skip_result_check=true
@@ -53,10 +51,6 @@ INSERT INTO ${case_db}.ack_loss VALUES ROW(3, 30);
 -- @result_contains=1	10
 -- @result_contains=2	20
 -- @result_contains=3	30
--- @be_log_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_APPLIED,3
--- @be_log_be_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_APPLIED,3
--- @be_log_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_ACK_DROPPED,1
--- @be_log_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_IDEMPOTENT,1
 SELECT id, payload
 FROM ${case_db}.ack_loss
 ORDER BY id;
@@ -64,10 +58,6 @@ ORDER BY id;
 -- query 6
 -- @query_lifecycle_fault=node-execution-creation-header-ack-drop,2
 -- @result_contains=60
--- @be_log_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_APPLIED,3
--- @be_log_be_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_APPLIED,3
--- @be_log_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_ACK_DROPPED,1
--- @be_log_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_IDEMPOTENT,1
 SELECT SUM(left_side.payload) AS total
 FROM ${case_db}.ack_loss left_side
 JOIN ${case_db}.ack_loss right_side

@@ -343,13 +343,14 @@ impl RuntimeFilterFeedbackState {
         publisher_process: WorkerProcessId,
     ) -> Result<RuntimeFilterFeedbackAdmission, String> {
         self.admit_feedback_from(feedback, publisher_process, None)
+            .map_err(|error| error.to_string())
     }
 
     pub(crate) fn admit_task_feedback_from(
         &self,
         feedback: &TaskRuntimeFilterFeedback,
         publisher: TaskIdentity,
-    ) -> Result<RuntimeFilterFeedbackAdmission, String> {
+    ) -> Result<RuntimeFilterFeedbackAdmission, FeedbackAdmissionError> {
         self.admit_feedback_from(feedback, publisher.worker_process_id(), Some(publisher))
     }
 
@@ -358,7 +359,7 @@ impl RuntimeFilterFeedbackState {
         feedback: &TaskRuntimeFilterFeedback,
         publisher_process: WorkerProcessId,
         publisher: Option<TaskIdentity>,
-    ) -> Result<RuntimeFilterFeedbackAdmission, String> {
+    ) -> Result<RuntimeFilterFeedbackAdmission, FeedbackAdmissionError> {
         if feedback.query_id() != self.execution_id.query_id() {
             return Ok(RuntimeFilterFeedbackAdmission::IgnoredForeignQuery);
         }
@@ -384,11 +385,9 @@ impl RuntimeFilterFeedbackState {
         &self,
         facts: &TerminalFeedbackFacts<'_>,
         outcome: TerminalFeedback<'_>,
-    ) -> Result<RuntimeFilterFeedbackAdmission, String> {
+    ) -> Result<RuntimeFilterFeedbackAdmission, FeedbackAdmissionError> {
         if facts.deployment_epoch != self.execution_id.attempt_id().get() {
-            return Err(
-                "runtime filter feedback deployment epoch differs from active attempt".into(),
-            );
+            return Err(FeedbackAdmissionError::ForeignAttempt);
         }
         let mut state = self.state.lock().expect("runtime filter feedback state");
         if state.closed {
@@ -399,7 +398,7 @@ impl RuntimeFilterFeedbackState {
             .get_mut(&facts.channel_id)
             .ok_or("runtime filter feedback channel is not declared for this attempt")?;
         if facts.contract_digest != channel.contract_digest {
-            return Err("runtime filter feedback contract digest differs from declaration".into());
+            return Err(FeedbackAdmissionError::ContractDigest);
         }
         let participant_id = channel
             .publishers
@@ -469,6 +468,37 @@ impl RuntimeFilterFeedbackState {
                 Ok(RuntimeFilterFeedbackAdmission::Applied)
             }
         }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FeedbackAdmissionError {
+    ForeignAttempt,
+    ContractDigest,
+    Other(String),
+}
+
+impl From<String> for FeedbackAdmissionError {
+    fn from(detail: String) -> Self {
+        Self::Other(detail)
+    }
+}
+impl From<&str> for FeedbackAdmissionError {
+    fn from(detail: &str) -> Self {
+        Self::Other(detail.into())
+    }
+}
+impl std::fmt::Display for FeedbackAdmissionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ForeignAttempt => {
+                "runtime filter feedback deployment epoch differs from active attempt"
+            }
+            Self::ContractDigest => {
+                "runtime filter feedback contract digest differs from declaration"
+            }
+            Self::Other(detail) => detail,
+        })
     }
 }
 
@@ -1036,6 +1066,47 @@ mod tests {
             schema_digest: digest.to_vec(),
             payload,
             producer_open: None,
+        }
+    }
+
+    #[test]
+    fn wrong_attempt_and_digest_leave_the_channel_open_for_the_first_valid_winner() {
+        let execution = execution_id();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
+        let valid = task_envelope(execution, 7, [9; 32], exact(41));
+        let mut foreign = valid.clone();
+        foreign.deployment_epoch += 1;
+        for (invalid, expected) in [
+            (foreign, FeedbackAdmissionError::ForeignAttempt),
+            (
+                task_envelope(execution, 7, [1; 32], exact(41)),
+                FeedbackAdmissionError::ContractDigest,
+            ),
+        ] {
+            let state = RuntimeFilterFeedbackState::new(execution, declaration(process)).unwrap();
+            let feedback = TaskRuntimeFilterFeedback::parse(&invalid).unwrap();
+            assert_eq!(
+                state.admit_feedback_from(&feedback, process, None),
+                Err(expected)
+            );
+            {
+                let locked = state.state.lock().unwrap();
+                let channel = &locked.channels[&7];
+                assert!(
+                    channel.winner.is_none()
+                        && channel.unavailable.is_empty()
+                        && !channel.is_terminal()
+                );
+            }
+            let good = TaskRuntimeFilterFeedback::parse(&valid).unwrap();
+            assert_eq!(
+                state.admit_task_feedback(&good, process),
+                Ok(RuntimeFilterFeedbackAdmission::Applied)
+            );
+            assert_eq!(
+                state.state.lock().unwrap().channels[&7].winner,
+                Some(exact(41))
+            );
         }
     }
 

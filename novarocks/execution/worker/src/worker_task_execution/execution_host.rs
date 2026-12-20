@@ -1920,22 +1920,24 @@ impl WorkerTaskExecutionHost {
         // Only this successful, open-queue duplicate path can release input.
         // Closed/retired answers and an Idempotent registry verdict cannot.
         #[cfg(novarocks_dev_controls)]
-        if let Some(gate) = runtime
-            .replay_gate
-            .lock()
-            .expect("task replay gate lock")
-            .as_ref()
-            && assignment.no_more_splits()
+        if assignment.no_more_splits()
             && !sequences.is_empty()
             && preflight.duplicate_sequences().len() == sequences.len()
         {
-            gate.observe_duplicate(
-                identity,
-                _operation,
-                node,
-                sequences.first().expect("nonempty").sequence_id(),
-                sequences.last().expect("nonempty").sequence_id(),
-            );
+            let gate = runtime
+                .replay_gate
+                .lock()
+                .expect("task replay gate lock")
+                .clone();
+            if let Some(gate) = gate {
+                gate.observe_duplicate(
+                    identity,
+                    _operation,
+                    node,
+                    sequences.first().expect("nonempty").sequence_id(),
+                    sequences.last().expect("nonempty").sequence_id(),
+                );
+            }
         }
         Ok(queue.stats().queued_splits as u64)
     }

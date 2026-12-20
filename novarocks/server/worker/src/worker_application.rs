@@ -1042,7 +1042,7 @@ impl WorkerApplicationHost {
             node_result,
             self.test_session
                 .as_mut()
-                .map_or(Ok(()), |session| session.join_node_execution_output()),
+                .map_or(Ok(()), |session| session.finish_after_worker_exit()),
         );
         let metrics_result = self.metrics_http_server.stop();
         Some(
@@ -1542,7 +1542,7 @@ None,
                     workers,
                     test_session
                         .as_mut()
-                        .map_or(Ok(()), |session| session.join_node_execution_output()),
+                        .map_or(Ok(()), |session| session.finish_after_worker_exit()),
                 );
                 let metrics = metrics_http_server.map_or(
                     Ok(()),
@@ -1706,7 +1706,7 @@ fn append_cleanup_results(
     primary
 }
 
-fn combine_shutdown_results(
+pub(crate) fn combine_shutdown_results(
     listener: Result<(), String>,
     sweep: Result<(), String>,
 ) -> Result<(), String> {

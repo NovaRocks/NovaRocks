@@ -26,6 +26,36 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::path::Path;
 
+mod task_observation;
+pub use task_observation::{TaskObservationFact, TaskObservationKind, TaskObservationRecord};
+
+/// Reported only by the coordinator admitting the selected Task feedback.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedbackRejection {
+    ContractDigest,
+    ForeignAttempt,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RejectedFeedback {
+    pub publisher: String,
+    pub reason: FeedbackRejection,
+}
+
+/// The first transition out of a selected replay rendezvous.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayExit {
+    Matched,
+    ActionEnded,
+    AuthorizationEnded,
+    TaskStopped,
+    Closed,
+    RolledBack,
+}
+
 const MAX_BINDING_BYTES: usize = 4096;
 
 // Both typed writers validate and serialize their own envelope before this I/O.

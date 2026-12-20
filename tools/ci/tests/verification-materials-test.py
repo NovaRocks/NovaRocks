@@ -157,6 +157,21 @@ class Materials(unittest.TestCase):
         records[2]['oracle']['executed'] = []
         self.assertEqual(self.sql_verdict(records)[0], 'diagnostic_only')
 
+    def test_native_fault_requires_one_verdict_for_each_original_sql_step(self):
+        records = self.sql()
+        required = {'step': 12, 'kind': 'native_fault'}
+        passed = dict(required, outcome='pass', policy={})
+        failed = dict(passed, outcome='fail')
+        records[2]['oracle'] = {'required': [required], 'executed': [passed]}
+        self.assertEqual(self.sql_verdict(records)[0], 'satisfied')
+        for expected, actual in [([required], []), ([], [passed]),
+                                 ([required, required], [passed]), ([required], [passed, passed]),
+                                 ([required], [failed]), ([required], [failed, passed]),
+                                 ([required], [dict(passed, step=13)])]:
+            with self.subTest(expected=expected, actual=actual):
+                records[2]['oracle'] = {'required': expected, 'executed': actual}
+                self.assertEqual(self.sql_verdict(records)[0], 'diagnostic_only')
+
     def test_sql_requires_both_statement_statistics_oracles(self):
         records = self.sql()
         required = [{'step': 1, 'kind': kind}

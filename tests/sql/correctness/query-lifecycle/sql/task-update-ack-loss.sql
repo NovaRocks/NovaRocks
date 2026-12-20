@@ -76,9 +76,6 @@ SELECT SUM(id) AS total FROM ${case_db}.task_update_ack_loss;
 -- @task_update_replay_barrier=true
 -- @result_contains=45
 -- @statement_stats=nodes>=3
--- @be_log_contains=NOVAROCKS_TASK_UPDATE_TERMINAL_ACK_DROPPED
--- @be_log_contains=NOVAROCKS_TASK_SPLIT_ASSIGNMENT_ACCEPTED
--- @be_log_contains=NOVAROCKS_TASK_SPLIT_ASSIGNMENT_DUPLICATE
 SELECT SUM(id) AS total FROM ${case_db}.task_update_ack_loss;
 
 -- query 13

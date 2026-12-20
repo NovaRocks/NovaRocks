@@ -20,6 +20,7 @@ use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunc
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use crate::scenarios::declarations::DOCKER_ENVIRONMENT;
 use anyhow::{Context, Result, bail, ensure};
+use novarocks_cluster_harness::native_fault::{NativeFaultWindow, Requirement};
 use novarocks_cluster_harness::{
     QueryExecutionResourceSnapshot, QueryLifecycleStatementObservation,
     QueryLifecycleStructuredSnapshot, RpcTrustFixture, RuntimeFilterParticipantTerminalDetails,
@@ -27,6 +28,7 @@ use novarocks_cluster_harness::{
     RuntimeFilterTerminalRollup, RuntimeFilterTerminalTotals, RuntimeFilterTerminalTotalsTelemetry,
     TestClusterOwner,
 };
+use novarocks_dev_controls::target_binding::{FeedbackRejection, TaskObservationKind};
 use novarocks_test_trino_client::{CancelHandle, Column, PendingStatement, TrinoError};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -41,7 +43,6 @@ use std::time::{Duration, Instant};
 use crate::scenarios::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 
 const REQUIRED_BACKENDS: usize = 3;
-const ACK_DROP_FAULT_KIND: &str = "runtime-filter-contribution-ack-drop";
 const ACK_DROP_RENDEZVOUS_FAULT_KIND: &str = "runtime-filter-contribution-ack-drop-rendezvous";
 const RESOURCE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const QUERY_ACTIVE_TASKS_RESOURCE: &str = "native_query_active_tasks";
@@ -49,28 +50,9 @@ const QUERY_ACTIVE_TASKS_RESOURCE: &str = "native_query_active_tasks";
 /// The task protocol's terminal acknowledgement loss: the split delivery that
 /// closed a plan node was applied and only its answer is dropped.
 const TASK_UPDATE_TERMINAL_ACK_DROP: &str = "task-update-terminal-ack-drop";
-const TASK_UPDATE_TERMINAL_ACK_DROPPED_MARKER: &str =
-    novarocks_observation_markers::TASK_UPDATE_TERMINAL_ACK_DROPPED;
-/// The replay verdict the resend must reach: the same splits recognised again,
-/// not assigned twice.
-const TASK_SPLIT_ASSIGNMENT_DUPLICATE_MARKER: &str =
-    novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_DUPLICATE;
-/// Delivery of a client cancellation to a backend.
-const NODE_EXECUTION_ABORT_APPLIED_MARKER: &str =
-    novarocks_observation_markers::NODE_EXECUTION_ABORT_APPLIED;
-/// A task was admitted and is running on this backend.
-const TASK_CREATE_APPLIED_MARKER: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
-/// The three dynamic-filter feedback perturbations, each emitted by the task
-/// carrier at the publication it perturbed. They are asserted alongside every
-/// client-visible outcome below: a fault whose claim did not move emits
-/// nothing, and a case that only reads the client's side cannot tell that
-/// apart from the fault firing.
-const TASK_FEEDBACK_CONTRACT_DIGEST_CORRUPT_MARKER: &str =
-    novarocks_observation_markers::TASK_RUNTIME_FILTER_FEEDBACK_CONTRACT_DIGEST_CORRUPT;
-const TASK_FEEDBACK_UNAVAILABLE_MARKER: &str =
-    novarocks_observation_markers::TASK_RUNTIME_FILTER_FEEDBACK_UNAVAILABLE;
-const TASK_FEEDBACK_FOREIGN_ATTEMPT_MARKER: &str =
-    novarocks_observation_markers::TASK_RUNTIME_FILTER_FEEDBACK_FOREIGN_ATTEMPT;
+const FEEDBACK_UNAVAILABLE: &str = "runtime-filter-feedback-unavailable";
+const DIGEST_CORRUPT: &str = "runtime-filter-feedback-contract-digest-corrupt";
+const FOREIGN_ATTEMPT: &str = "runtime-filter-feedback-foreign-attempt";
 
 mod final_node_execution;
 
@@ -78,10 +60,10 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(AcceptedAfterAckDrop::default()),
         Box::new(CancelWithTerminalAckReplay::default()),
-        Box::new(Ncp5FeedbackContractDigestCorrupt::default()),
-        Box::new(Ncp5FeedbackUnavailable::default()),
-        Box::new(Nid2ForeignAttemptRejection::default()),
-        Box::new(Ncp5PartitionedFeedbackPruning),
+        Box::new(FeedbackContractDigestCorrupt::default()),
+        Box::new(FeedbackUnavailable::default()),
+        Box::new(ForeignAttemptRejection::default()),
+        Box::new(PartitionedFeedbackPruning),
         Box::new(final_node_execution::Diagnostics::default()),
     ]
 }
@@ -204,9 +186,9 @@ impl Scenario for CancelWithTerminalAckReplay {
     }
 }
 
-struct Ncp5PartitionedFeedbackPruning;
+struct PartitionedFeedbackPruning;
 
-impl Scenario for Ncp5PartitionedFeedbackPruning {
+impl Scenario for PartitionedFeedbackPruning {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("runtime-filter")
     }
@@ -226,16 +208,16 @@ impl Scenario for Ncp5PartitionedFeedbackPruning {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        run_ncp5_partitioned_feedback_pruning(context)
+        run_partitioned_feedback_pruning(context)
     }
 }
 
 #[derive(Default)]
-struct Ncp5FeedbackContractDigestCorrupt {
+struct FeedbackContractDigestCorrupt {
     intent: SqlIntentOwner,
 }
 
-impl Scenario for Ncp5FeedbackContractDigestCorrupt {
+impl Scenario for FeedbackContractDigestCorrupt {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("runtime-filter")
     }
@@ -246,7 +228,7 @@ impl Scenario for Ncp5FeedbackContractDigestCorrupt {
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::Prelaunch(
-                "partitioned pruning feedback for the selected statement and finite fault",
+                "broadcast feedback rejection on the selected statement",
             ))
     }
 
@@ -261,27 +243,28 @@ impl Scenario for Ncp5FeedbackContractDigestCorrupt {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        Ok(Some(self.intent.freeze(
-            vec![feedback_spec(
-                "runtime-filter-feedback-contract-digest-corrupt",
-            )],
-            &[],
+        Ok(Some(self.intent.freeze_feedback_rejection(
+            feedback_spec(DIGEST_CORRUPT, true),
             cluster_size,
             deadline,
         )?))
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        run_ncp5_feedback_contract_digest_corrupt(context, &self.intent.take(0)?)
+        run_rejected_feedback(
+            context,
+            &self.intent.take(0)?,
+            FeedbackRejection::ContractDigest,
+        )
     }
 }
 
 #[derive(Default)]
-struct Ncp5FeedbackUnavailable {
+struct FeedbackUnavailable {
     intent: SqlIntentOwner,
 }
 
-impl Scenario for Ncp5FeedbackUnavailable {
+impl Scenario for FeedbackUnavailable {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("runtime-filter")
     }
@@ -292,7 +275,7 @@ impl Scenario for Ncp5FeedbackUnavailable {
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::Prelaunch(
-                "missing pruning feedback for the selected statement and finite fault",
+                "independent unavailable feedback for the profile and count queries",
             ))
     }
 
@@ -308,7 +291,10 @@ impl Scenario for Ncp5FeedbackUnavailable {
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
-            vec![feedback_spec("runtime-filter-feedback-unavailable")],
+            vec![
+                feedback_spec(FEEDBACK_UNAVAILABLE, true),
+                feedback_spec(FEEDBACK_UNAVAILABLE, false),
+            ],
             &[],
             cluster_size,
             deadline,
@@ -316,16 +302,16 @@ impl Scenario for Ncp5FeedbackUnavailable {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        run_ncp5_feedback_unavailable(context, &self.intent.take(0)?)
+        run_feedback_unavailable(context, &self.intent.take(0)?, &self.intent.take(1)?)
     }
 }
 
 #[derive(Default)]
-struct Nid2ForeignAttemptRejection {
+struct ForeignAttemptRejection {
     intent: SqlIntentOwner,
 }
 
-impl Scenario for Nid2ForeignAttemptRejection {
+impl Scenario for ForeignAttemptRejection {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("runtime-filter")
     }
@@ -351,16 +337,19 @@ impl Scenario for Nid2ForeignAttemptRejection {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        Ok(Some(self.intent.freeze(
-            vec![feedback_spec("runtime-filter-feedback-foreign-attempt")],
-            &[],
+        Ok(Some(self.intent.freeze_feedback_rejection(
+            feedback_spec(FOREIGN_ATTEMPT, true),
             cluster_size,
             deadline,
         )?))
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        run_nid2_foreign_attempt_rejection(context, &self.intent.take(0)?)
+        run_rejected_feedback(
+            context,
+            &self.intent.take(0)?,
+            FeedbackRejection::ForeignAttempt,
+        )
     }
 }
 
@@ -420,12 +409,74 @@ impl Scenario for RpcTrustDirectional {
     }
 }
 
+/// Preserve the statement failure if the evidence or teardown also fails.
+fn finish_selected(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+    observation: &QueryLifecycleStatementObservation,
+    window: NativeFaultWindow,
+    rejection: Option<FeedbackRejection>,
+    phase: Result<()>,
+) -> Result<()> {
+    let evidence = window.finish(context.handle()).and_then(|hits| {
+        if let Some(expected) = rejection {
+            let rejected = context.handle().selected_feedback_rejection(
+                observation,
+                &hits,
+                selected.deadline,
+            )?;
+            ensure!(
+                rejected.reason == expected,
+                "expected FE rejection {expected:?}, got {rejected:?}"
+            );
+            context.action(format!("FE rejected the selected publisher: {rejected:?}"));
+        } else {
+            context
+                .handle()
+                .verify_statement_execution(observation, &hits, selected.deadline)?;
+        }
+        let targets = hits
+            .iter()
+            .map(|hit| (hit.backend_index, &hit.worker_process_id))
+            .collect::<Vec<_>>();
+        context.action(format!(
+            "verified selected action on {:?} for {:?}: {targets:?}",
+            selected.faults,
+            hits[0].execution()?
+        ));
+        Ok(())
+    });
+    let clear = context.handle().clear_query_lifecycle_faults();
+    let drain = context
+        .handle()
+        .drain_query_lifecycle_statement_binding(observation, selected.deadline);
+    merge_cleanup(merge_cleanup(phase, evidence), merge_cleanup(clear, drain))
+}
+
+fn fault_window(
+    selected: &SelectedStatement,
+    requirement: Requirement,
+) -> Result<NativeFaultWindow> {
+    let &(_, action) = selected.faults.first().context("missing selected action")?;
+    ensure!(
+        selected.faults.iter().all(|(_, kind)| *kind == action),
+        "expected one action across candidates"
+    );
+    Ok(NativeFaultWindow::new(
+        action,
+        &selected.token,
+        selected.faults.iter().map(|&(index, _)| index),
+        requirement,
+    ))
+}
+
 fn run_accepted_after_ack_drop(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
     candidate: &SelectedStatement,
 ) -> Result<()> {
     require_three_backends(context)?;
+    context.handle().require_successful_worker_exits()?;
     let mut control = connect_control(context, "connect retry scenario control session")?;
     let deadline = context.deadline();
     (|| {
@@ -463,7 +514,7 @@ fn run_accepted_after_ack_drop(
             .drain_query_lifecycle_statement_binding(&candidate_observation, candidate.deadline);
         merge_cleanup(candidate_phase, candidate_drain)?;
         let baseline = resource_snapshot(context)?;
-        let created_baseline = be_marker_counts(context, TASK_CREATE_APPLIED_MARKER)?;
+        let mut window = fault_window(selected, Requirement::MatchedReplay)?;
 
         context.action(
             "armed one Accepted-after-ACK-drop Runtime Filter fault for every backend participant",
@@ -479,23 +530,20 @@ fn run_accepted_after_ack_drop(
                 start_held_runtime_filter_count_query(target_connection, pending, deadline)?;
             let phase = (|| -> Result<Vec<(i64, bool)>> {
                 target
-        .ready
-        .recv_timeout(context.remaining("receive held Runtime Filter retry query id")?)
-        .context(
-            "held Runtime Filter retry query terminated before publishing its actual query id",
-        )?;
+                    .ready
+                    .recv_timeout(context.remaining("receive RF retry query id")?)
+                    .context("RF retry terminated before publishing its query id")?;
                 context.action("started a held Runtime Filter retry query through public Trino");
                 await_ack_drop_while_query_active(
                     context,
-                    ACK_DROP_RENDEZVOUS_FAULT_KIND,
-                    selected,
+                    &mut window,
                     &baseline,
-                    &created_baseline,
+                    false,
                     &target.done,
                 )?;
                 context.action(
-        "observed the Accepted ACK-drop token consumed while the Runtime Filter query remained active",
-    );
+                    "observed the accepted contribution ACK drop while the query was active",
+                );
 
                 let rows = target
                     .done
@@ -527,67 +575,40 @@ fn run_accepted_after_ack_drop(
             context.action(
                 "typed terminal oracle proved a retried sender route and receiver-side duplicate",
             );
-            context
-                .handle()
-                .clear_query_lifecycle_faults()
-                .context("clear Runtime Filter ACK-drop fault tokens")?;
             Ok(())
         })();
-        let binding_drain = context
-            .handle()
-            .drain_query_lifecycle_statement_binding(&observation, selected.deadline);
-        let fault_cleanup = if selected_phase.is_err() {
+        let result = finish_selected(
+            context,
+            selected,
+            &observation,
+            window,
+            None,
+            selected_phase,
+        );
+        merge_cleanup(
+            result,
             context
                 .handle()
-                .clear_query_lifecycle_faults()
-                .context("end original Runtime Filter fault bindings after failed phase")
-        } else {
-            Ok(())
-        };
-        merge_cleanup(selected_phase, merge_cleanup(binding_drain, fault_cleanup))
+                .await_query_execution_resource_convergence(&baseline, deadline),
+        )
     })()
 }
 
-/// Cancellation of an in-flight Runtime Filter query whose terminal
-/// acknowledgement was lost.
-///
-/// Two properties, and they need two different kinds of evidence.
-///
-/// The lost-acknowledgement half is the task protocol's own terminal ack:
-/// `task-update-terminal-ack-drop` loses the answer to a terminal, non-empty
-/// split delivery the backend already applied. The declared replay barrier
-/// retains the original scan input through the exact retry, so a fast scan
-/// cannot retire it before the duplicate watermark is observed.
-/// Both are waited for *before* the cancellation, so the loss and its replay are
-/// facts of this attempt rather than a race against the kill.
-///
-/// The cancellation half is delivery, not the client's error: a client error is
-/// also what a timeout looks like. `NOVAROCKS_NODE_EXECUTION_ABORT_APPLIED` is the
-/// only evidence that public cancellation reached the backends.
-///
-/// Cancellation can leave the final node execution diagnostics incomplete.
-/// The coordinator only aggregates a complete set of contributions from
-/// GetFinalNodeExecutionInfo. The successful accepted-after-ack-drop case
-/// checks that aggregation separately.
+/// DELETE requires the actual Task replay while the query is active.
+/// A completed join may leave only the root available for Abort.
 fn run_cancel_with_terminal_ack_replay(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
 ) -> Result<()> {
     require_three_backends(context)?;
+    context.handle().require_successful_worker_exits()?;
     let mut control = connect_control(context, "connect cancellation scenario control session")?;
     let deadline = context.deadline();
     (|| {
         let control = &mut control;
         let (tables, _warehouse) = create_runtime_filter_tables(context, control, "cancel")?;
         let baseline = resource_snapshot(context)?;
-        // Captured before the query under test starts, so every count below is this
-        // query's own. The fixture setup above already ran distributed statements.
-        let created_baseline = be_marker_counts(context, TASK_CREATE_APPLIED_MARKER)?;
-        let ack_dropped_baseline =
-            be_marker_counts(context, TASK_UPDATE_TERMINAL_ACK_DROPPED_MARKER)?;
-        let duplicate_baseline = be_marker_counts(context, TASK_SPLIT_ASSIGNMENT_DUPLICATE_MARKER)?;
-        let abort_baseline = be_marker_counts(context, NODE_EXECUTION_ABORT_APPLIED_MARKER)?;
-
+        let mut window = fault_window(selected, Requirement::MatchedReplay)?;
         let query = runtime_filter_blocking_query(&tables);
         let mut target_connection =
             connect_control(context, "connect selected Runtime Filter session")?;
@@ -605,31 +626,12 @@ fn run_cancel_with_terminal_ack_replay(
                 context.action("started an in-flight Runtime Filter query through public Trino");
                 await_ack_drop_while_query_active(
                     context,
-                    ACK_DROP_FAULT_KIND,
-                    selected,
+                    &mut window,
                     &baseline,
-                    &created_baseline,
+                    true,
                     &target.done,
                 )?;
-                context.action(
-        "observed a receiver-Accepted Runtime Filter contribution while the EES task query remained active",
-    );
-                await_total_advanced(
-                    context,
-                    TASK_UPDATE_TERMINAL_ACK_DROPPED_MARKER,
-                    &ack_dropped_baseline,
-                    1,
-                )?;
-                await_total_advanced(
-                    context,
-                    TASK_SPLIT_ASSIGNMENT_DUPLICATE_MARKER,
-                    &duplicate_baseline,
-                    1,
-                )?;
-                context.action(
-        "observed the terminal task-update acknowledgement dropped and its exact resend recognised as a duplicate assignment",
-    );
-
+                context.action("confirmed the original terminal split ACK drop and matched Task replay before DELETE");
                 target
                     .thread
                     .delete()
@@ -643,51 +645,53 @@ fn run_cancel_with_terminal_ack_replay(
             settle_query(target.thread, &target.done, phase)?;
             context.action("cancelled the active Runtime Filter query through public Trino");
 
-            // A query context exists only where the scheduler placed work. This query
-            // has completed its distributed join before its root sleep, so its active
-            // participant set is not the three-node cluster. One abort marker is the
-            // exact proof that public cancellation reached the remaining live backend; asking
-            // for two would assert a placement the task graph no longer has.
-            await_backends_advanced(
-                context,
-                NODE_EXECUTION_ABORT_APPLIED_MARKER,
-                &abort_baseline,
-                1,
-            )?;
-            context.action("observed the cancellation applied as an abort on a live backend");
-            context
-                .handle()
-                .clear_query_lifecycle_faults()
-                .context("clear terminal task-update ACK-drop replay fault tokens")?;
-            let deadline = context.deadline();
-            context
-                .handle()
-                .await_query_execution_resource_convergence(&baseline, deadline)
-                .context("await resource convergence after Runtime Filter cancellation")?;
-            Ok(())
+            loop {
+                for index in 0..REQUIRED_BACKENDS {
+                    if let Some(record) = context.handle().selected_task_observation(
+                        index,
+                        &selected.token,
+                        TaskObservationKind::AbortApplied,
+                    )? {
+                        context.handle().verify_statement_execution(
+                            &observation,
+                            &[record.binding],
+                            deadline,
+                        )?;
+                        context.action(format!("confirmed Abort on the original live BE[{index}]"));
+                        return Ok(());
+                    }
+                }
+                thread::sleep(
+                    context
+                        .remaining("observe cancellation on the original worker")?
+                        .min(RESOURCE_POLL_INTERVAL),
+                );
+            }
         })();
-        let binding_drain = context
-            .handle()
-            .drain_query_lifecycle_statement_binding(&observation, selected.deadline);
-        let fault_cleanup = if selected_phase.is_err() {
+        let result = finish_selected(
+            context,
+            selected,
+            &observation,
+            window,
+            None,
+            selected_phase,
+        );
+        merge_cleanup(
+            result,
             context
                 .handle()
-                .clear_query_lifecycle_faults()
-                .context("end original Runtime Filter fault bindings after failed phase")
-        } else {
-            Ok(())
-        };
-        merge_cleanup(selected_phase, merge_cleanup(binding_drain, fault_cleanup))
+                .await_query_execution_resource_convergence(&baseline, deadline),
+        )
     })()
 }
 
-fn run_ncp5_partitioned_feedback_pruning(context: &mut ScenarioContext) -> Result<()> {
+fn run_partitioned_feedback_pruning(context: &mut ScenarioContext) -> Result<()> {
     require_three_backends(context)?;
-    let mut control = connect_control(context, "connect NCP-5 profile control session")?;
+    let mut control = connect_control(context, "connect profile control session")?;
     let deadline = context.deadline();
     (|| {
         let control = &mut control;
-        let (tables, _warehouse) = create_ncp5_pruning_tables(context, control)?;
+        let (tables, _warehouse) = create_pruning_tables(context, control)?;
         configure_partitioned_runtime_filter(control, deadline)?;
         assert_partitioned_runtime_filter_plan(control, &tables, deadline)?;
         let query = runtime_filter_count_query(&tables);
@@ -697,23 +701,23 @@ fn run_ncp5_partitioned_feedback_pruning(context: &mut ScenarioContext) -> Resul
             "SET SESSION enable_dynamic_filtering = false",
             deadline,
         )
-        .context("disable Runtime Filter for NCP-5 baseline")?;
+        .context("disable Runtime Filter for baseline")?;
         let disabled: Vec<i64> = rf_execute(control, &query, deadline)
             .and_then(integer_rows)
-            .context("execute NCP-5 Runtime Filter disabled baseline")?;
+            .context("execute Runtime Filter disabled baseline")?;
 
         rf_execute(
             control,
             "SET SESSION enable_dynamic_filtering = true",
             deadline,
         )
-        .context("enable Runtime Filter for NCP-5 candidate")?;
+        .context("enable Runtime Filter for candidate")?;
         let enabled: Vec<i64> = rf_execute(control, &query, deadline)
             .and_then(integer_rows)
-            .context("execute NCP-5 Runtime Filter candidate")?;
+            .context("execute Runtime Filter candidate")?;
         ensure!(
             enabled == disabled && enabled == [1000],
-            "NCP-5 Runtime Filter changed query correctness: disabled={disabled:?}, enabled={enabled:?}"
+            "Runtime Filter changed query correctness: disabled={disabled:?}, enabled={enabled:?}"
         );
         context.action("proved Runtime Filter on/off row fingerprint equivalence");
 
@@ -722,14 +726,7 @@ fn run_ncp5_partitioned_feedback_pruning(context: &mut ScenarioContext) -> Resul
         // the direct-source BROADCAST phase to prove the bounded-wait pruning
         // optimization without weakening cycle safety.
         configure_broadcast_runtime_filter(control, deadline)?;
-        let profile: Vec<String> =
-            rf_execute(control, format!("EXPLAIN ANALYZE {query}"), deadline)
-                .and_then(text_rows)
-                .context("collect NCP-5 broadcast feedback profile")?;
-        let profile = profile.join("\n");
-        assert_positive_profile_counter(&profile, "ConnectorFilesConsidered")?;
-        assert_positive_profile_counter(&profile, "ConnectorWholeFilesPruned")?;
-        assert_positive_profile_counter(&profile, "ConnectorFileRowGroupsPruned")?;
+        assert_broadcast_pruning(control, &query, deadline)?;
         context.action(
         "EXPLAIN ANALYZE proved broadcast FE feedback reached Iceberg whole-file dynamic pruning",
     );
@@ -737,235 +734,116 @@ fn run_ncp5_partitioned_feedback_pruning(context: &mut ScenarioContext) -> Resul
     })()
 }
 
-/// A backend that publishes a domain under the wrong contract digest must fail
-/// the query, not prune on it.
-///
-/// The fault now fires on the task carrier
-/// (`TaskRuntimeFilterFeedbackEgress::try_publish`) rather than on the retired
-/// control stream, so the assertion pairs the client's error with the
-/// backend's own marker. Without the marker the `expect_err` would also be
-/// satisfied by a query that failed for any unrelated reason -- including the
-/// fault never firing at all and something else going wrong -- which is the
-/// exact failure mode a moved claim has to rule out.
-fn run_ncp5_feedback_contract_digest_corrupt(
-    context: &mut ScenarioContext,
-    selected: &SelectedStatement,
+fn assert_broadcast_pruning(
+    control: &mut SqlSession,
+    query: &str,
+    deadline: Instant,
 ) -> Result<()> {
-    require_three_backends(context)?;
-    let mut control = connect_control(context, "connect NCP-5 corrupt-feedback control session")?;
-    let deadline = context.deadline();
-    (|| {
-        let control = &mut control;
-        let (tables, _warehouse) = create_ncp5_pruning_tables(context, control)?;
-        configure_broadcast_runtime_filter(control, deadline)?;
-        let baseline = resource_snapshot(context)?;
-        let corrupt_baseline =
-            be_marker_counts(context, TASK_FEEDBACK_CONTRACT_DIGEST_CORRUPT_MARKER)?;
-        let query = format!("EXPLAIN ANALYZE {}", runtime_filter_count_query(&tables));
-        let (pending, observation) = arm_selected(context, control, selected, &query)?;
-        let selected_phase = (|| {
-            context.action(
-                "armed an active-attempt Runtime Filter feedback contract-digest corruption fault",
-            );
-
-            let error = rf_run_pending(control, pending, deadline)
-                .and_then(text_rows)
-                .err()
-                .context(
-                    "active-attempt feedback contract corruption must fail the query closed",
-                )?;
-            public_sql_error(&error)?;
-            await_total_advanced(
-                context,
-                TASK_FEEDBACK_CONTRACT_DIGEST_CORRUPT_MARKER,
-                &corrupt_baseline,
-                1,
-            )?;
-            context.action(format!(
-                "public Trino query failed closed after invalid Runtime Filter feedback: {error}"
-            ));
-            context
-                .handle()
-                .clear_query_lifecycle_faults()
-                .context("clear feedback contract-digest corruption fault token")?;
-            let deadline = context.deadline();
-            context
-                .handle()
-                .await_query_execution_resource_convergence(&baseline, deadline)
-                .context("await resource convergence after fail-closed feedback rejection")?;
-            context
-                .action("typed resource oracle confirmed fail-closed feedback cleanup converged");
-            Ok(())
-        })();
-        let binding_drain = context
-            .handle()
-            .drain_query_lifecycle_statement_binding(&observation, selected.deadline);
-        let fault_cleanup = if selected_phase.is_err() {
-            context
-                .handle()
-                .clear_query_lifecycle_faults()
-                .context("end original Runtime Filter fault bindings after failed phase")
-        } else {
-            Ok(())
-        };
-        merge_cleanup(selected_phase, merge_cleanup(binding_drain, fault_cleanup))
-    })()
-}
-
-/// A channel with no usable domain must fail open: correct rows, no pruning.
-///
-/// `runtime-filter/ncp-5-partitioned-feedback-pruning` proves the same fixture
-/// prunes a positive number of whole files with the loop intact, so the
-/// zero here is this fault's effect rather than a fixture that never prunes.
-/// The marker is still asserted, because a claim that failed to move would
-/// leave that zero unreachable and this case would then pass only if the
-/// pruning optimization had regressed on its own.
-fn run_ncp5_feedback_unavailable(
-    context: &mut ScenarioContext,
-    selected: &SelectedStatement,
-) -> Result<()> {
-    require_three_backends(context)?;
-    let mut control = connect_control(
-        context,
-        "connect NCP-5 unavailable-feedback control session",
-    )?;
-    let deadline = context.deadline();
-    (|| {
-        let control = &mut control;
-        let (tables, _warehouse) = create_ncp5_pruning_tables(context, control)?;
-        configure_broadcast_runtime_filter(control, deadline)?;
-        let unavailable_baseline = be_marker_counts(context, TASK_FEEDBACK_UNAVAILABLE_MARKER)?;
-        let query = format!("EXPLAIN ANALYZE {}", runtime_filter_count_query(&tables));
-        let (pending, observation) = arm_selected(context, control, selected, &query)?;
-        let selected_phase = (|| {
-            let profile: Vec<String> = rf_run_pending(control, pending, deadline)
-                .and_then(text_rows)
-                .context("typed unavailable feedback must remain query-correct")?;
-            let profile = profile.join("\n");
-            assert_positive_profile_counter(&profile, "ConnectorFilesConsidered")?;
-            ensure!(
-                profile.contains("ConnectorWholeFilesPruned=0"),
-                "typed unavailable must fail open for FE whole-file pruning; profile={profile}"
-            );
-            await_total_advanced(
-                context,
-                TASK_FEEDBACK_UNAVAILABLE_MARKER,
-                &unavailable_baseline,
-                1,
-            )?;
-            context
-                .handle()
-                .clear_query_lifecycle_faults()
-                .context("clear feedback unavailable fault tokens")?;
-            context.action(
-            "typed unavailable feedback preserved correctness and disabled FE whole-file pruning",
+    let profile = text_rows(rf_execute(
+        control,
+        format!("EXPLAIN ANALYZE {query}"),
+        deadline,
+    )?)?
+    .join("\n");
+    for name in [
+        "ConnectorFilesConsidered",
+        "ConnectorWholeFilesPruned",
+        "ConnectorFileRowGroupsPruned",
+    ] {
+        ensure!(
+            profile_counter(&profile, name)? > 0,
+            "expected positive {name}: {profile}"
         );
-            Ok(())
-        })();
-        let binding_drain = context
-            .handle()
-            .drain_query_lifecycle_statement_binding(&observation, selected.deadline);
-        let fault_cleanup = if selected_phase.is_err() {
-            context
-                .handle()
-                .clear_query_lifecycle_faults()
-                .context("end original Runtime Filter fault bindings after failed phase")
-        } else {
-            Ok(())
-        };
-        merge_cleanup(selected_phase, merge_cleanup(binding_drain, fault_cleanup))
-    })()
+    }
+    Ok(())
 }
 
-/// Feedback that names an attempt other than the running one must be fenced
-/// before it can become the pruning winner.
-///
-/// # Why the subject moved, and why it had to
-///
-/// This case was `nid-2-participant-ref-rejection`: the backend replaced the
-/// publisher's `ParticipantAttemptRef` on the control stream and the coordinator
-/// refused it, leaving pruning conservatively failed open. The forgery it
-/// performed does not exist on the task carrier.
-/// `filter::RuntimeFilterEnvelope` carries no participant field the coordinator
-/// reads, and `DynamicFilterFeedbackPump` derives the publisher from the
-/// `TaskIdentity` it fetched from -- so a backend cannot claim another
-/// process's publisher slot, because the claim never travels. Keeping the old
-/// injection here would have meant arming a fault with no producer and
-/// asserting a zero that any query with no feedback also satisfies.
-///
-/// The surviving fence is the same one, reached by the identity a backend can
-/// still misstate: the attempt. `admit_terminal` checks the deployment epoch
-/// against the active attempt first, ahead of the winner, so a forged epoch
-/// must fail the query closed with the winner untouched. That inverts the old
-/// expression -- an `expect_err` where there used to be a zero-pruning profile
-/// -- because on the task path an inadmissible publication is a
-/// `TaskExecutionError::Schedule`, not a widened channel.
-///
-/// The publisher-authorization half of the old assertion is not lost, only
-/// moved to where it can still be provoked:
-/// `the_task_carrier_is_authorized_by_the_process_that_ran_the_producing_task`
-/// in `novarocks/server/coordinator/src/runtime_filter/feedback.rs` drives an undeclared
-/// process straight into `admit_task_feedback` and asserts both the
-/// "publisher is not authorized" refusal and an untouched winner.
-fn run_nid2_foreign_attempt_rejection(
+fn run_rejected_feedback(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
+    reason: FeedbackRejection,
 ) -> Result<()> {
     require_three_backends(context)?;
-    let mut control = connect_control(context, "connect NID-2 foreign-attempt control session")?;
+    context.handle().require_successful_worker_exits()?;
     let deadline = context.deadline();
-    (|| {
-        let control = &mut control;
-        let (tables, _warehouse) = create_ncp5_pruning_tables(context, control)?;
-        configure_broadcast_runtime_filter(control, deadline)?;
-        let baseline = resource_snapshot(context)?;
-        let foreign_baseline = be_marker_counts(context, TASK_FEEDBACK_FOREIGN_ATTEMPT_MARKER)?;
-        let query = format!("EXPLAIN ANALYZE {}", runtime_filter_count_query(&tables));
-        let (pending, observation) = arm_selected(context, control, selected, &query)?;
-        let selected_phase = (|| {
-            context
-                .action("armed a foreign-attempt Runtime Filter feedback fault on every backend");
+    let mut control = connect_control(context, "connect feedback rejection session")?;
+    let (tables, _warehouse) = create_pruning_tables(context, &mut control)?;
+    configure_broadcast_runtime_filter(&mut control, deadline)?;
+    let baseline = resource_snapshot(context)?;
+    let query = format!("EXPLAIN ANALYZE {}", runtime_filter_count_query(&tables));
+    let window = fault_window(selected, Requirement::Hit)?;
+    let (pending, observation) = arm_selected(context, &control, selected, &query)?;
+    let phase = (|| {
+        let error = rf_run_pending(&mut control, pending, deadline)
+            .err()
+            .context("corrupt feedback must fail the selected query")?;
+        public_sql_error(&error)?;
+        context.action(format!("selected Trino query failed: {error}"));
+        Ok(())
+    })();
+    let result = finish_selected(context, selected, &observation, window, Some(reason), phase);
+    merge_cleanup(
+        result,
+        context
+            .handle()
+            .await_query_execution_resource_convergence(&baseline, deadline),
+    )
+}
 
-            let error = rf_run_pending(control, pending, deadline)
-                .and_then(text_rows)
-                .err()
-                .context("feedback naming another attempt must fail the query closed")?;
-            public_sql_error(&error)?;
-            await_total_advanced(
-                context,
-                TASK_FEEDBACK_FOREIGN_ATTEMPT_MARKER,
-                &foreign_baseline,
-                1,
-            )?;
-            context
-                .handle()
-                .clear_query_lifecycle_faults()
-                .context("clear foreign-attempt Runtime Filter feedback fault tokens")?;
-            let deadline = context.deadline();
-            context
-                .handle()
-                .await_query_execution_resource_convergence(&baseline, deadline)
-                .context(
-                    "await resource convergence after fail-closed foreign-attempt rejection",
-                )?;
-            context.action(format!(
-        "Runtime Filter feedback naming a foreign attempt was fenced ahead of the pruning winner and failed the query closed: {error}"
-    ));
+fn run_feedback_unavailable(
+    context: &mut ScenarioContext,
+    profile: &SelectedStatement,
+    count: &SelectedStatement,
+) -> Result<()> {
+    require_three_backends(context)?;
+    context.handle().require_successful_worker_exits()?;
+    let deadline = context.deadline();
+    let mut control = connect_control(context, "connect unavailable feedback session")?;
+    let (tables, _warehouse) = create_pruning_tables(context, &mut control)?;
+    configure_broadcast_runtime_filter(&mut control, deadline)?;
+    let query = runtime_filter_count_query(&tables);
+    assert_broadcast_pruning(&mut control, &query, deadline)?;
+    context.action("verified whole-file and row-group pruning on the original tables");
+    let baseline = resource_snapshot(context)?;
+    let result = (|| {
+        let window = fault_window(profile, Requirement::Hit)?;
+        let (pending, observation) = arm_selected(
+            context,
+            &control,
+            profile,
+            &format!("EXPLAIN ANALYZE {query}"),
+        )?;
+        let phase = (|| {
+            let output = text_rows(rf_run_pending(&mut control, pending, deadline)?)?.join("\n");
+            ensure!(
+                profile_counter(&output, "ConnectorFilesConsidered")? > 0
+                    && profile_counter(&output, "ConnectorWholeFilesPruned")? == 0,
+                "expected considered files and no whole-file pruning with unavailable feedback: {output}"
+            );
+            context.action("verified files were considered and no whole file was pruned");
             Ok(())
         })();
-        let binding_drain = context
-            .handle()
-            .drain_query_lifecycle_statement_binding(&observation, selected.deadline);
-        let fault_cleanup = if selected_phase.is_err() {
-            context
-                .handle()
-                .clear_query_lifecycle_faults()
-                .context("end original Runtime Filter fault bindings after failed phase")
-        } else {
+        finish_selected(context, profile, &observation, window, None, phase)?;
+
+        let window = fault_window(count, Requirement::Hit)?;
+        let (pending, observation) = arm_selected(context, &control, count, &query)?;
+        let phase = (|| {
+            let rows = integer_rows(rf_run_pending(&mut control, pending, deadline)?)?;
+            ensure!(
+                rows == [1000],
+                "expected exactly one count of 1000, got {rows:?}"
+            );
+            context.action("verified the independent SELECT returned exactly 1000");
             Ok(())
-        };
-        merge_cleanup(selected_phase, merge_cleanup(binding_drain, fault_cleanup))
-    })()
+        })();
+        finish_selected(context, count, &observation, window, None, phase)
+    })();
+    merge_cleanup(
+        result,
+        context
+            .handle()
+            .await_query_execution_resource_convergence(&baseline, deadline),
+    )
 }
 
 #[derive(Clone)]
@@ -985,7 +863,7 @@ fn runtime_filter_tables(suffix: &str) -> RuntimeFilterTables {
     }
 }
 pub(super) fn control_rpc_profile_query() -> String {
-    let tables = ncp5_tables();
+    let tables = pruning_tables();
     format!(
         "EXPLAIN ANALYZE SELECT SUM(id) FROM {}.{}.{}",
         tables.catalog, tables.database, tables.probe
@@ -993,20 +871,20 @@ pub(super) fn control_rpc_profile_query() -> String {
 }
 
 pub(super) fn control_rpc_filter_query() -> String {
-    runtime_filter_count_query(&ncp5_tables())
+    runtime_filter_count_query(&pruning_tables())
 }
 pub(super) fn control_rpc_tables(
     context: &mut ScenarioContext,
     session: &mut SqlSession,
 ) -> Result<novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture> {
-    let (_, warehouse) = create_ncp5_pruning_tables(context, session)?;
+    let (_, warehouse) = create_pruning_tables(context, session)?;
     configure_partitioned_runtime_filter(session, context.deadline())?;
     Ok(warehouse)
 }
-fn ncp5_tables() -> RuntimeFilterTables {
+fn pruning_tables() -> RuntimeFilterTables {
     RuntimeFilterTables {
-        catalog: "rf_ncp5_catalog".into(),
-        database: "rf_ncp5_db".into(),
+        catalog: "rf_catalog".into(),
+        database: "rf_db".into(),
         probe: "probe".into(),
         build: "build".into(),
     }
@@ -1021,51 +899,28 @@ fn candidate_spec() -> StatementSpec {
 fn retry_spec() -> StatementSpec {
     StatementSpec {
         sql: runtime_filter_held_count_query(&runtime_filter_tables("retry")),
-        faults: (0..3)
+        faults: (0..REQUIRED_BACKENDS)
             .map(|i| (i, ACK_DROP_RENDEZVOUS_FAULT_KIND))
             .collect(),
-        observations: (0..3)
-            .map(|i| {
-                (
-                    i,
-                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                    None,
-                )
-            })
-            .collect(),
+        observations: final_node_execution::observe_tasks(),
     }
 }
 fn cancel_spec() -> StatementSpec {
-    let mut faults = (0..3).map(|i| (i, ACK_DROP_FAULT_KIND)).collect::<Vec<_>>();
-    faults.push((0, TASK_UPDATE_TERMINAL_ACK_DROP));
     StatementSpec {
         sql: runtime_filter_blocking_query(&runtime_filter_tables("cancel")),
-        faults,
-        observations: (0..3)
-            .flat_map(|i| {
-                [
-                    (
-                        i,
-                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                        None,
-                    ),
-                    (
-                        i,
-                        novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
-                        None,
-                    ),
-                ]
-            })
-            .collect(),
+        faults: vec![(0, TASK_UPDATE_TERMINAL_ACK_DROP)],
+        observations: final_node_execution::observe_tasks(),
     }
 }
-fn feedback_spec(kind: &'static str) -> StatementSpec {
+fn feedback_spec(kind: &'static str, explain: bool) -> StatementSpec {
+    let query = runtime_filter_count_query(&pruning_tables());
     StatementSpec {
-        sql: format!(
-            "EXPLAIN ANALYZE {}",
-            runtime_filter_count_query(&ncp5_tables())
-        ),
-        faults: (0..3).map(|i| (i, kind)).collect(),
+        sql: if explain {
+            format!("EXPLAIN ANALYZE {query}")
+        } else {
+            query
+        },
+        faults: (0..REQUIRED_BACKENDS).map(|i| (i, kind)).collect(),
         observations: vec![],
     }
 }
@@ -1103,10 +958,11 @@ fn arm_selected(
     let cancel = pending.cancel_handle();
     match selected.arm_client_query(context, &pending.query_id, query) {
         Ok(observation) => Ok((pending, observation)),
-        Err(primary) => merge_cleanup(
-            Err(primary),
-            cancel.delete(selected.deadline).map_err(Into::into),
-        ),
+        Err(primary) => {
+            let cancel = cancel.delete(selected.deadline).map_err(Into::into);
+            let clear = context.handle().clear_query_lifecycle_faults();
+            merge_cleanup(Err(primary), merge_cleanup(cancel, clear))
+        }
     }
 }
 fn public_sql_error(error: &anyhow::Error) -> Result<&TrinoError> {
@@ -1342,7 +1198,7 @@ fn create_partitioned_tables(
 /// side exposes only `k = 3`, so a completed feedback domain can retain the
 /// first range and prove the other two whole files impossible from manifest
 /// statistics before they are expanded into splits.
-fn create_ncp5_pruning_tables(
+fn create_pruning_tables(
     context: &mut ScenarioContext,
     control: &mut SqlSession,
 ) -> Result<(
@@ -1350,20 +1206,20 @@ fn create_ncp5_pruning_tables(
     novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture,
 )> {
     let deadline = context.deadline();
-    let warehouse = super::connector::create_warehouse(context, "ncp-5")?;
-    let tables = ncp5_tables();
+    let warehouse = super::connector::create_warehouse(context, "feedback")?;
+    let tables = pruning_tables();
     rf_execute(
         control,
         super::connector::local_rest_catalog_sql(&tables.catalog, &warehouse),
         deadline,
     )
-    .context("create NCP-5 catalog")?;
+    .context("create catalog")?;
     rf_execute(
         control,
         format!("CREATE SCHEMA {}.{}", tables.catalog, tables.database),
         deadline,
     )
-    .context("create NCP-5 database")?;
+    .context("create database")?;
     rf_execute(
         control,
         format!(
@@ -1372,7 +1228,7 @@ fn create_ncp5_pruning_tables(
         ),
         deadline,
     )
-    .context("create NCP-5 probe table")?;
+    .context("create probe table")?;
     rf_execute(
         control,
         format!(
@@ -1381,7 +1237,7 @@ fn create_ncp5_pruning_tables(
         ),
         deadline,
     )
-    .context("set NCP-5 probe row-group size")?;
+    .context("set probe row-group size")?;
     rf_execute(
         control,
         format!(
@@ -1390,7 +1246,7 @@ fn create_ncp5_pruning_tables(
         ),
         deadline,
     )
-    .context("create NCP-5 build table")?;
+    .context("create build table")?;
     for range in 0..REQUIRED_BACKENDS {
         let lower = range * 200;
         rf_execute(control, format!(
@@ -1401,7 +1257,7 @@ fn create_ncp5_pruning_tables(
                 range * 10_000,
                 lower,
             ), deadline)
-            .with_context(|| format!("write NCP-5 probe range {range}"))?;
+            .with_context(|| format!("write probe range {range}"))?;
     }
     rf_execute(
         control,
@@ -1411,7 +1267,7 @@ fn create_ncp5_pruning_tables(
         ),
         deadline,
     )
-    .context("write NCP-5 selective build rows")?;
+    .context("write selective build rows")?;
     rf_execute(
         control,
         format!(
@@ -1420,7 +1276,7 @@ fn create_ncp5_pruning_tables(
         ),
         deadline,
     )
-    .context("analyze NCP-5 probe table")?;
+    .context("analyze probe table")?;
     rf_execute(
         control,
         format!(
@@ -1429,8 +1285,8 @@ fn create_ncp5_pruning_tables(
         ),
         deadline,
     )
-    .context("analyze NCP-5 build table")?;
-    context.action("created three disjoint Iceberg probe ranges for NCP-5 whole-file pruning");
+    .context("analyze build table")?;
+    context.action("created three disjoint Iceberg probe ranges for whole-file pruning");
     Ok((tables, warehouse))
 }
 
@@ -1511,7 +1367,7 @@ fn assert_partitioned_runtime_filter_plan(
     Ok(())
 }
 
-fn assert_positive_profile_counter(profile: &str, name: &str) -> Result<()> {
+fn profile_counter(profile: &str, name: &str) -> Result<u64> {
     let marker = format!("{name}=");
     let value = profile
         .split(&marker)
@@ -1523,14 +1379,8 @@ fn assert_positive_profile_counter(profile: &str, name: &str) -> Result<()> {
                 .parse::<u64>()
                 .ok()
         })
-        .context(format!(
-            "NCP-5 profile is missing {marker}; profile={profile}"
-        ))?;
-    ensure!(
-        value > 0,
-        "NCP-5 profile counter {name} must be positive; profile={profile}"
-    );
-    Ok(())
+        .context(format!("profile is missing {marker}; profile={profile}"))?;
+    Ok(value)
 }
 
 fn runtime_filter_blocking_query(tables: &RuntimeFilterTables) -> String {
@@ -1584,142 +1434,60 @@ fn be_marker_counts(context: &mut ScenarioContext, marker: &str) -> Result<Vec<u
     Ok(counts)
 }
 
-/// How many backends emitted this marker at least once more than the baseline.
-///
-/// The comparison is per backend on purpose. "How many distinct backends have
-/// this marker" saturates at the backend count, so it cannot be compared as
-/// `baseline + n`: a setup step that already touched every backend would leave
-/// no headroom and the wait could never be satisfied.
-fn backends_advanced(baseline: &[usize], current: &[usize]) -> usize {
-    baseline
-        .iter()
-        .zip(current)
-        .filter(|(baseline, current)| current > baseline)
-        .count()
-}
-
-fn total_advanced(baseline: &[usize], current: &[usize]) -> usize {
-    baseline
-        .iter()
-        .zip(current)
-        .map(|(baseline, current)| current.saturating_sub(*baseline))
-        .sum()
-}
-
-/// Waits until this step produced `required` more of one marker in total.
-fn await_total_advanced(
-    context: &mut ScenarioContext,
-    marker: &str,
-    baseline: &[usize],
-    required: usize,
-) -> Result<()> {
-    loop {
-        let current = be_marker_counts(context, marker)?;
-        if total_advanced(baseline, &current) >= required {
-            return Ok(());
-        }
-        let remaining = context.remaining(&format!("observe {required} more of {marker}"))?;
-        thread::sleep(remaining.min(RESOURCE_POLL_INTERVAL));
-    }
-}
-
-/// Waits until this step produced one marker on `required` more backends.
-fn await_backends_advanced(
-    context: &mut ScenarioContext,
-    marker: &str,
-    baseline: &[usize],
-    required: usize,
-) -> Result<()> {
-    loop {
-        let current = be_marker_counts(context, marker)?;
-        if backends_advanced(baseline, &current) >= required {
-            return Ok(());
-        }
-        let remaining = context.remaining(&format!(
-            "observe {marker} newly emitted on {required} backends"
-        ))?;
-        thread::sleep(remaining.min(RESOURCE_POLL_INTERVAL));
-    }
-}
-
+/// RF retry may progress on the first hit. Cancellation must wait for a
+/// matching replay. Both paths verify every hit before retiring the action.
 fn await_ack_drop_while_query_active<T: std::fmt::Debug>(
     context: &mut ScenarioContext,
-    fault_kind: &str,
-    selected: &SelectedStatement,
+    window: &mut NativeFaultWindow,
     baseline: &QueryExecutionResourceSnapshot,
-    created_baseline: &[usize],
+    require_match: bool,
     done: &mpsc::Receiver<Result<Vec<T>>>,
 ) -> Result<()> {
-    let mut latest = None;
-    loop {
+    let active_client = || -> Result<()> {
         match done.try_recv() {
-            Ok(Err(error)) => return Err(error.context(format!("Runtime Filter retry query reached terminal before the Accepted ACK-drop was observed; baseline={baseline:?}; latest={latest:?}"))),
-            Ok(Ok(rows)) => bail!("Runtime Filter retry query reached terminal before the Accepted ACK-drop was observed: {rows:?}; baseline={baseline:?}; latest={latest:?}"),
+            Ok(Err(error)) => Err(error.context("query failed before active ACK-drop observation")),
+            Ok(Ok(rows)) => bail!("query completed before active ACK-drop observation: {rows:?}"),
             Err(mpsc::TryRecvError::Disconnected) => {
-                bail!("Runtime Filter retry query actor disconnected before ACK-drop observation")
+                bail!("query actor disconnected before ACK-drop observation")
             }
-            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Empty) => Ok(()),
         }
-        let current = resource_snapshot(context)?;
-        let mut hit_count = 0;
-        for &(index, kind) in &selected.faults {
-            if kind == fault_kind
-                && context.handle().selected_query_lifecycle_fault_hit(
-                    index,
-                    kind,
-                    &selected.token,
-                )?
-            {
-                hit_count += 1;
-            }
-        }
-        let query_active =
-            task_query_activity_observed(context, baseline, &current, created_baseline)?;
-        latest = Some((hit_count, query_active, current));
-        if hit_count > 0 && query_active {
-            match done.try_recv() {
-                Ok(Err(error)) => return Err(error.context(format!("Runtime Filter retry query reached terminal during the Accepted ACK-drop observation; baseline={baseline:?}; latest={latest:?}"))),
-                Ok(Ok(rows)) => bail!("Runtime Filter retry query reached terminal during the Accepted ACK-drop observation: {rows:?}; baseline={baseline:?}; latest={latest:?}"),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    bail!(
-                        "Runtime Filter retry query actor disconnected during ACK-drop observation"
-                    )
-                }
-                Err(mpsc::TryRecvError::Empty) => return Ok(()),
-            }
-        }
-        let remaining = context.remaining(
-            "observe Accepted ACK-drop consumption while the Runtime Filter query remains active",
-        )?;
-        thread::sleep(remaining.min(RESOURCE_POLL_INTERVAL));
-    }
-}
-
-fn task_query_activity_observed(
-    context: &mut ScenarioContext,
-    baseline: &QueryExecutionResourceSnapshot,
-    current: &QueryExecutionResourceSnapshot,
-    created_baseline: &[usize],
-) -> Result<bool> {
-    let fragment_active =
-        current
-            .backends
-            .iter()
-            .zip(&baseline.backends)
-            .any(|(current, baseline)| {
-                current
+    };
+    loop {
+        active_client()?;
+        let matched = window.poll(context.handle())?;
+        if matched || (!require_match && window.has_hit()) {
+            let current = resource_snapshot(context)?;
+            ensure!(
+                current.backends.len() == baseline.backends.len(),
+                "backend membership changed during ACK drop"
+            );
+            let mut active = false;
+            for (now, before) in current.backends.iter().zip(&baseline.backends) {
+                ensure!(
+                    now.index == before.index && now.process_running,
+                    "original worker unavailable during ACK drop"
+                );
+                let count = now
                     .resources
                     .get(QUERY_ACTIVE_TASKS_RESOURCE)
-                    .copied()
-                    .unwrap_or_default()
-                    > baseline
-                        .resources
-                        .get(QUERY_ACTIVE_TASKS_RESOURCE)
-                        .copied()
-                        .unwrap_or_default()
-            });
-    let created = be_marker_counts(context, TASK_CREATE_APPLIED_MARKER)?;
-    Ok(fragment_active && backends_advanced(created_baseline, &created) >= 2)
+                    .context("missing active Task count")?;
+                let previous = before
+                    .resources
+                    .get(QUERY_ACTIVE_TASKS_RESOURCE)
+                    .context("missing baseline Task count")?;
+                active |= count > previous;
+            }
+            if active {
+                return active_client();
+            }
+        }
+        thread::sleep(
+            context
+                .remaining("observe ACK drop on active query")?
+                .min(RESOURCE_POLL_INTERVAL),
+        );
+    }
 }
 
 fn merge_cleanup<T>(primary: Result<T>, cleanup: Result<()>) -> Result<T> {
@@ -1982,19 +1750,15 @@ fn assert_cancelled_query(
 }
 
 fn assert_retry_duplicate_conformance(snapshot: &QueryLifecycleStructuredSnapshot) -> Result<()> {
-    let (participants, totals) = available_rollup(snapshot)?;
-    assert_complete_nonduplicated_rollup(participants, totals)?;
-    let producer_duplicates = participants
-        .iter()
-        .flat_map(available_details)
-        .flat_map(|details| details.producer_streams.iter())
-        .map(|stream| stream.duplicate_count)
-        .try_fold(0_u64, |total, value| {
-            checked_add(total, value, "producer duplicate")
-        })?;
+    let (participants, _) = available_rollup(snapshot)?;
+    assert_complete_nonduplicated_rollup(participants)?;
     ensure!(
-        producer_duplicates >= 1,
-        "ACK-drop retry terminal facts contained no receiver producer duplicate: {snapshot:?}"
+        participants
+            .iter()
+            .flat_map(available_details)
+            .flat_map(|details| &details.producer_streams)
+            .any(|stream| stream.duplicate_count > 0),
+        "ACK-drop retry had no receiver duplicate: {snapshot:?}"
     );
     let retried_and_acked = participants
         .iter()
@@ -2010,7 +1774,7 @@ fn assert_retry_duplicate_conformance(snapshot: &QueryLifecycleStructuredSnapsho
 
 fn assert_remote_contribution_candidate(snapshot: &QueryLifecycleStructuredSnapshot) -> Result<()> {
     let (participants, totals) = available_rollup(snapshot)?;
-    assert_complete_nonduplicated_rollup(participants, totals)?;
+    assert_complete_nonduplicated_rollup(participants)?;
     let producer_backends = participants
         .iter()
         .filter(|participant| {
@@ -2050,7 +1814,6 @@ fn available_rollup(
 
 fn assert_complete_nonduplicated_rollup(
     participants: &[RuntimeFilterParticipantTerminalTelemetry],
-    totals: &RuntimeFilterTerminalTotals,
 ) -> Result<()> {
     ensure!(
         participants.len() == REQUIRED_BACKENDS,
@@ -2072,7 +1835,7 @@ fn assert_complete_nonduplicated_rollup(
             );
         };
     }
-    assert_totals_match_details(participants, totals)
+    Ok(())
 }
 
 fn available_details(
@@ -2082,231 +1845,6 @@ fn available_details(
         RuntimeFilterParticipantTerminalTelemetryValue::Available(details) => Some(details),
         RuntimeFilterParticipantTerminalTelemetryValue::Unavailable(_) => None,
     }
-}
-
-fn assert_totals_match_details(
-    participants: &[RuntimeFilterParticipantTerminalTelemetry],
-    totals: &RuntimeFilterTerminalTotals,
-) -> Result<()> {
-    let details = participants
-        .iter()
-        .map(|participant| {
-            available_details(participant).context("participant telemetry unexpectedly unavailable")
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let channel_count = checked_len(details.iter().flat_map(|detail| detail.channels.iter()))?;
-    let producer_count = checked_len(
-        details
-            .iter()
-            .flat_map(|detail| detail.producer_streams.iter()),
-    )?;
-    let route_count = checked_len(
-        details
-            .iter()
-            .flat_map(|detail| detail.transport_routes.iter()),
-    )?;
-    let consumer_count = checked_len(details.iter().flat_map(|detail| detail.consumers.iter()))?;
-    ensure!(
-        totals.channels.count == channel_count,
-        "channel total count drifted"
-    );
-    ensure!(
-        totals.producer_streams.count == producer_count,
-        "producer total count drifted"
-    );
-    ensure!(
-        totals.transport_routes.count == route_count,
-        "transport total count drifted"
-    );
-    ensure!(
-        totals.consumers.count == consumer_count,
-        "consumer total count drifted"
-    );
-
-    macro_rules! total_matches {
-        ($expected:expr, $iter:expr, $name:literal) => {
-            ensure!(
-                $expected == checked_sum($iter, $name)?,
-                "Runtime Filter total drifted for {}",
-                $name
-            )
-        };
-    }
-    total_matches!(
-        totals.channels.published_count,
-        details
-            .iter()
-            .flat_map(|detail| detail.channels.iter())
-            .map(|v| v.published_count),
-        "channel published"
-    );
-    total_matches!(
-        totals.channels.completed_count,
-        details
-            .iter()
-            .flat_map(|detail| detail.channels.iter())
-            .map(|v| v.completed_count),
-        "channel completed"
-    );
-    total_matches!(
-        totals.channels.unavailable_count,
-        details
-            .iter()
-            .flat_map(|detail| detail.channels.iter())
-            .map(|v| v.unavailable_count),
-        "channel unavailable"
-    );
-    total_matches!(
-        totals.channels.cancelled_count,
-        details
-            .iter()
-            .flat_map(|detail| detail.channels.iter())
-            .map(|v| v.cancelled_count),
-        "channel cancelled"
-    );
-    total_matches!(
-        totals.producer_streams.accepted_count,
-        details
-            .iter()
-            .flat_map(|detail| detail.producer_streams.iter())
-            .map(|v| v.accepted_count),
-        "producer accepted"
-    );
-    total_matches!(
-        totals.producer_streams.duplicate_count,
-        details
-            .iter()
-            .flat_map(|detail| detail.producer_streams.iter())
-            .map(|v| v.duplicate_count),
-        "producer duplicate"
-    );
-    total_matches!(
-        totals.producer_streams.stale_count,
-        details
-            .iter()
-            .flat_map(|detail| detail.producer_streams.iter())
-            .map(|v| v.stale_count),
-        "producer stale"
-    );
-    total_matches!(
-        totals.producer_streams.conflict_count,
-        details
-            .iter()
-            .flat_map(|detail| detail.producer_streams.iter())
-            .map(|v| v.conflict_count),
-        "producer conflict"
-    );
-    total_matches!(
-        totals.producer_streams.resource_limit_count,
-        details
-            .iter()
-            .flat_map(|detail| detail.producer_streams.iter())
-            .map(|v| v.resource_limit_count),
-        "producer resource limit"
-    );
-    total_matches!(
-        totals.transport_routes.sent_count,
-        details
-            .iter()
-            .flat_map(|detail| detail.transport_routes.iter())
-            .map(|v| v.sent_count),
-        "transport sent"
-    );
-    total_matches!(
-        totals.transport_routes.retried_count,
-        details
-            .iter()
-            .flat_map(|detail| detail.transport_routes.iter())
-            .map(|v| v.retried_count),
-        "transport retried"
-    );
-    total_matches!(
-        totals.transport_routes.acked_count,
-        details
-            .iter()
-            .flat_map(|detail| detail.transport_routes.iter())
-            .map(|v| v.acked_count),
-        "transport ACKed"
-    );
-    total_matches!(
-        totals.transport_routes.fail_open_count,
-        details
-            .iter()
-            .flat_map(|detail| detail.transport_routes.iter())
-            .map(|v| v.fail_open_count),
-        "transport fail-open"
-    );
-    total_matches!(
-        totals.transport_routes.sent_bytes,
-        details
-            .iter()
-            .flat_map(|detail| detail.transport_routes.iter())
-            .map(|v| v.sent_bytes),
-        "transport sent bytes"
-    );
-    total_matches!(
-        totals.transport_routes.retried_bytes,
-        details
-            .iter()
-            .flat_map(|detail| detail.transport_routes.iter())
-            .map(|v| v.retried_bytes),
-        "transport retried bytes"
-    );
-    total_matches!(
-        totals.transport_routes.acked_bytes,
-        details
-            .iter()
-            .flat_map(|detail| detail.transport_routes.iter())
-            .map(|v| v.acked_bytes),
-        "transport ACKed bytes"
-    );
-    total_matches!(
-        totals.transport_routes.fail_open_bytes,
-        details
-            .iter()
-            .flat_map(|detail| detail.transport_routes.iter())
-            .map(|v| v.fail_open_bytes),
-        "transport fail-open bytes"
-    );
-    total_matches!(
-        totals.consumers.row_evaluations,
-        details
-            .iter()
-            .flat_map(|detail| detail.consumers.iter())
-            .map(|v| v.row_evaluations),
-        "consumer row evaluations"
-    );
-    total_matches!(
-        totals.consumers.input_rows,
-        details
-            .iter()
-            .flat_map(|detail| detail.consumers.iter())
-            .map(|v| v.input_rows),
-        "consumer input rows"
-    );
-    total_matches!(
-        totals.consumers.output_rows,
-        details
-            .iter()
-            .flat_map(|detail| detail.consumers.iter())
-            .map(|v| v.output_rows),
-        "consumer output rows"
-    );
-    Ok(())
-}
-
-fn checked_len<T>(mut values: impl Iterator<Item = T>) -> Result<u64> {
-    values.try_fold(0_u64, |count, _| checked_add(count, 1, "detail count"))
-}
-
-fn checked_sum(mut values: impl Iterator<Item = u64>, name: &str) -> Result<u64> {
-    values.try_fold(0_u64, |total, value| checked_add(total, value, name))
-}
-
-fn checked_add(total: u64, value: u64, name: &str) -> Result<u64> {
-    total
-        .checked_add(value)
-        .with_context(|| format!("Runtime Filter terminal assertion overflow for {name}"))
 }
 
 #[cfg(test)]

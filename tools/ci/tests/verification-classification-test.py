@@ -244,6 +244,24 @@ class Classification(unittest.TestCase):
                 self.records[2]['failure']['error_code']=code
                 self.assertEqual(self.evaluate()['status'],'FAIL')
 
+    def test_native_fault_cannot_hide_a_product_failure_or_be_erased_by_a_retry(self):
+        self.fail_a()
+        required = {'step': 1, 'kind': 'native_fault'}
+        oracle = self.records[2]['oracle']
+        oracle['required'].append(required)
+        # The product refusal may prevent the selected action from running.
+        result = self.evaluate()
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertTrue(result['rows'][0]['native_failure'])
+        self.assertEqual(result['rows'][0]['failure']['error_code'], 'NR-EXACT')
+        self.records[2].update(status='pass', failure=None)
+        self.records[-1]['exit_code'] = 0
+        oracle['executed'] = [dict(oracle['required'][0], outcome='pass'),
+                              dict(required, outcome='fail'), dict(required, outcome='pass')]
+        result = self.evaluate()
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertFalse(result['composition']['layer_ok'])
+
     def test_negative_oracle_failure_cannot_inherit_the_observed_error_code(self):
         self.known_a()
         self.records[2]['oracle']={'required':[{'step':1,'kind':'expected_error'}],

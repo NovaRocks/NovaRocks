@@ -19,17 +19,17 @@
 
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_dev_controls::scope::{ActionClaim, GrantHandle, ProcessBinding};
-#[cfg(test)]
 use novarocks_dev_controls::target_binding::{
-    StatementExecutionBinding, StatementInputNomination, StatementWorkNomination,
+    StatementExecutionBinding, TaskObservationFact, TaskObservationKind, TaskObservationRecord,
 };
+#[cfg(test)]
+use novarocks_dev_controls::target_binding::{StatementInputNomination, StatementWorkNomination};
 use novarocks_execution::runtime::exchange::TestEventObserver;
 use novarocks_execution_types::QueryExecutionId;
 #[cfg(test)]
 use novarocks_observation_markers::ObservationAction;
-#[cfg(test)]
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 mod node_execution;
@@ -46,6 +46,7 @@ pub struct WorkerObservationControls {
     actions: Vec<Authorized>,
 
     observations: Vec<Mutex<Option<Arc<GrantedObservation>>>>,
+    failure: Arc<OnceLock<String>>,
 }
 impl std::fmt::Debug for WorkerObservationControls {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -64,6 +65,7 @@ impl WorkerObservationControls {
             process,
             actions,
             observations,
+            failure: Arc::default(),
             writer_fragment_path_digest: None,
         })
     }
@@ -103,7 +105,35 @@ impl WorkerObservationControls {
         action: &str,
         execution: QueryExecutionId,
     ) -> Result<Option<Arc<dyn TestEventObserver>>, String> {
-        let action = Action::parse(action)?;
+        Ok(self
+            .granted(Action::parse(action)?, execution)?
+            .map(|observer| observer as Arc<dyn TestEventObserver>))
+    }
+
+    pub fn observation_result(&self) -> Result<(), String> {
+        self.failure
+            .get()
+            .map_or(Ok(()), |error| Err(error.clone()))
+    }
+
+    pub(crate) fn task_observer(
+        &self,
+        execution: QueryExecutionId,
+    ) -> Option<Arc<GrantedObservation>> {
+        self.granted(Action::TaskProtocol, execution)
+            .inspect_err(|error| {
+                self.failure
+                    .get_or_init(|| format!("resolve Task observation for {execution:?}: {error}"));
+            })
+            .ok()
+            .flatten()
+    }
+
+    fn granted(
+        &self,
+        action: Action,
+        execution: QueryExecutionId,
+    ) -> Result<Option<Arc<GrantedObservation>>, String> {
         if action.injection() {
             return Err("catalog injection cannot be granted by observation".into());
         }
@@ -120,23 +150,40 @@ impl WorkerObservationControls {
             let mut cached = slot
                 .lock()
                 .map_err(|_| "Execution observation state lock failed")?;
-            let observation = cached
-                .get_or_insert_with(|| {
-                    Arc::new(GrantedObservation {
-                        grant: authorized.grant.clone(),
-                        process: self.process,
-                        max_events: authorized.max_events,
-                        state: Mutex::new(ObservationState {
-                            claim: None,
-                            events: 0,
-                        }),
-                        execution,
-                        writer_fragment_path_digest: self
-                            .writer_fragment_path_digest
-                            .filter(|_| action == Action::ExchangeSnapshot),
-                    })
-                })
-                .clone();
+            if cached.is_none() {
+                let task_output =
+                    if action == Action::TaskProtocol && authorized.direct_execution.is_none() {
+                        let ProcessBinding::Worker(process) = self.process else {
+                            return Err("Task observation requires a BE role".into());
+                        };
+                        Some(TaskOutput {
+                            binding: StatementExecutionBinding::new(
+                                authorized.target_session_id.clone(),
+                                authorized.run_token.clone(),
+                                authorized.backend_index,
+                                process,
+                                execution,
+                            )
+                            .map_err(|error| error.to_string())?,
+                            path: authorized.binding_path(),
+                            failure: Arc::clone(&self.failure),
+                        })
+                    } else {
+                        None
+                    };
+                *cached = Some(Arc::new(GrantedObservation {
+                    grant: authorized.grant.clone(),
+                    process: self.process,
+                    max_events: authorized.max_events,
+                    state: Mutex::new(ObservationState::default()),
+                    task_output,
+                    execution,
+                    writer_fragment_path_digest: self
+                        .writer_fragment_path_digest
+                        .filter(|_| action == Action::ExchangeSnapshot),
+                }));
+            }
+            let observation = Arc::clone(cached.as_ref().expect("initialized observation"));
             if observation.execution != execution {
                 return Err(
                     "Execution observation was already bound to another query attempt".into(),
@@ -216,11 +263,20 @@ impl WorkerObservationControls {
     }
 }
 
+struct TaskOutput {
+    binding: StatementExecutionBinding,
+    path: PathBuf,
+    failure: Arc<OnceLock<String>>,
+}
+
+#[derive(Default)]
 struct ObservationState {
+    published: Vec<TaskObservationKind>,
     claim: Option<ActionClaim>,
     events: usize,
 }
-struct GrantedObservation {
+pub(crate) struct GrantedObservation {
+    task_output: Option<TaskOutput>,
     grant: GrantHandle,
     process: ProcessBinding,
     execution: QueryExecutionId,
@@ -249,26 +305,83 @@ impl TestEventObserver for GrantedObservation {
     }
 
     fn observe(&self, event: &str) {
-        let Ok(mut state) = self.state.lock() else {
+        let _ = self.record(Some(event), None);
+    }
+}
+
+impl GrantedObservation {
+    pub(crate) fn observes_statement(&self, binding: &StatementExecutionBinding) -> bool {
+        self.task_output
+            .as_ref()
+            .is_some_and(|output| &output.binding == binding)
+    }
+
+    // The diagnostic marker and the private evidence consume a single event
+    // of the original TaskProtocol grant. Direct RPC grants have no statement.
+    pub(crate) fn observe_task(&self, marker: Option<&str>, fact: TaskObservationFact) {
+        let Some(output) = &self.task_output else {
+            if let Some(marker) = marker {
+                self.observe(marker);
+            }
             return;
         };
-        if !self.grant.cancellation().is_active() || state.events >= self.max_events {
-            return;
+        if let Err(error) = self.record(marker, Some(fact)) {
+            output.failure.get_or_init(|| {
+                format!(
+                    "BE[{}] Task observation for {:?} on {}: {error}",
+                    output.binding.backend_index, self.execution, output.binding.worker_process_id
+                )
+            });
+        }
+    }
+
+    fn record(
+        &self,
+        marker: Option<&str>,
+        fact: Option<TaskObservationFact>,
+    ) -> Result<(), String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "Execution observation state lock failed")?;
+        let cancellation = self.grant.cancellation();
+        if !cancellation.is_active() || state.events >= self.max_events {
+            return Ok(());
         }
         if state.claim.is_none() {
-            let Ok(claim) = self.grant.claim_once(self.process) else {
-                return;
-            };
-            state.claim = Some(claim);
+            state.claim = Some(
+                self.grant
+                    .claim_once(self.process)
+                    .map_err(|error| error.to_string())?,
+            );
         }
-        println!("{event}");
-        let _ = std::io::Write::flush(&mut std::io::stdout());
+        if let Some(marker) = marker {
+            println!("{marker}");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+        }
         if state.events == 0
             && let Some(claim) = state.claim.as_mut()
         {
-            let _ = claim.record_hit();
+            claim.record_hit().map_err(|error| error.to_string())?;
         }
         state.events += 1;
+        if let (Some(output), Some(fact)) = (&self.task_output, fact)
+            && !state.published.contains(&fact.kind())
+        {
+            // Only the first fact of each kind publishes. Keep disk I/O
+            // outside the observer lock, even if publication fails.
+            state.published.push(fact.kind());
+            drop(state);
+            TaskObservationRecord {
+                binding: output.binding.clone(),
+                grant_id: self.grant.grant_id().to_owned(),
+                launch_id: cancellation.launch_id().to_owned(),
+                fact,
+            }
+            .write_private(&output.path)
+            .map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 }
 

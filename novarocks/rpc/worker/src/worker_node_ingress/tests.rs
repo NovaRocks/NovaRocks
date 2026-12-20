@@ -71,3 +71,6 @@ fn diagnostic_reply_uses_the_exact_frame_or_a_capacity_refusal() {
         tonic::Code::ResourceExhausted
     );
 }
+
+#[cfg(novarocks_dev_controls)]
+mod task_update_ack;

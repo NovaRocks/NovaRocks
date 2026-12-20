@@ -33,11 +33,9 @@ INSERT INTO ${case_db}.subscription_recovery VALUES ROW(1, 15);
 
 -- query 3
 -- @query_lifecycle_fault=task-status-subscription-drop,0
--- @skip_result_check=true
--- @be_log_count_at_least=NOVAROCKS_TASK_STATUS_SUBSCRIPTION_DROPPED,1
--- @be_log_count_at_least=NOVAROCKS_TASK_STATUS_SUBSCRIPTION_RECOVERED,1
--- @be_log_count_at_least=NOVAROCKS_TASK_TERMINAL_RETAINED,1
-SELECT COUNT(*)
+-- @result_rows_where=recovered_count=1
+-- @result_rows_count=1
+SELECT COUNT(*) AS recovered_count
 FROM ${case_db}.subscription_recovery
 WHERE sleep(delay_s);
 

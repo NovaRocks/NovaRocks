@@ -22,6 +22,7 @@ mod primary;
 pub use announcement_proxy::AnnouncementObservation;
 pub use primary::PrimaryFixture;
 mod effective_launch_config;
+pub mod native_fault;
 pub mod test_sessions;
 use test_sessions::{ClusterTestSessionPlan, RoleSlot};
 #[cfg(unix)]
@@ -103,6 +104,7 @@ pub fn statement_lifecycle_observation_environment() -> Result<CrossProcessChild
 
 #[derive(serde::Deserialize)]
 struct StatementLifecycleObservationWire {
+    rejected_feedback: Option<novarocks_dev_controls::target_binding::RejectedFeedback>,
     finish_invocations: Option<usize>,
     schema_version: u8,
     run_token: String,
@@ -3064,6 +3066,14 @@ pub trait TestClusterOwner: Send {
     ) -> Result<bool> {
         bail!("selected Action observation is unsupported by this server mode")
     }
+    fn native_fault_evidence(
+        &self,
+        _index: usize,
+        _kind: &'static str,
+        _run_token: &str,
+    ) -> Result<test_sessions::NativeFaultEvidence> {
+        bail!("native fault evidence is unsupported by this server mode")
+    }
     fn selected_split_hold(
         &self,
         _index: usize,
@@ -3078,6 +3088,14 @@ pub trait TestClusterOwner: Send {
         _run_token: &str,
     ) -> Result<Option<novarocks_dev_controls::target_binding::StatementTaskBinding>> {
         bail!("selected Task observation is unsupported by this server mode")
+    }
+    fn selected_task_observation(
+        &self,
+        _index: usize,
+        _run_token: &str,
+        _kind: novarocks_dev_controls::target_binding::TaskObservationKind,
+    ) -> Result<Option<novarocks_dev_controls::target_binding::TaskObservationRecord>> {
+        bail!("Task protocol observation is unsupported by this server mode")
     }
     fn selected_execution_observation_binding(
         &self,
@@ -3104,6 +3122,14 @@ pub trait TestClusterOwner: Send {
         _deadline: Instant,
     ) -> Result<(u64, u64)> {
         bail!("exact statement token observation is unsupported by this server mode")
+    }
+    fn verify_statement_execution(
+        &mut self,
+        _observation: &QueryLifecycleStatementObservation,
+        _bindings: &[novarocks_dev_controls::target_binding::StatementExecutionBinding],
+        _deadline: Instant,
+    ) -> Result<()> {
+        bail!("exact statement execution verification is unsupported by this server mode")
     }
     /// Read only a settled write session on the original statement, before its drain.
     fn statement_finish_invocations(
@@ -3380,6 +3406,8 @@ pub struct CrossProcessCluster {
     test_sessions: Option<ClusterTestSessionPlan>,
     role_build_information: RoleBuildInformationEvidence,
     role_sessions_joined: bool,
+    required_worker_exits: Option<Vec<process_resources::ProcessLaunchIdentity>>,
+    worker_exit_failures: Vec<String>,
     unconfirmed_role_launch: bool,
     scenario_deadline: Option<Instant>,
 }
@@ -3504,6 +3532,68 @@ impl Drop for RuntimeDirGuard {
 }
 
 impl CrossProcessCluster {
+    /// Compare the actual selected BE receipts with the original FE journal.
+    fn selected_statement_execution(
+        &self,
+        observation: &QueryLifecycleStatementObservation,
+        bindings: &[novarocks_dev_controls::target_binding::StatementExecutionBinding],
+        deadline: Instant,
+    ) -> Result<StatementLifecycleObservationWire> {
+        ensure!(
+            !bindings.is_empty(),
+            "selected statement has no worker evidence"
+        );
+        let value = self
+            .statement_observation_control(
+                "peek",
+                &serde_json::json!({"run_token":observation.token}),
+                deadline,
+            )?
+            .context("statement execution peek returned no document")?;
+        let wire: StatementLifecycleObservationWire = serde_json::from_value(value)?;
+        validate_statement_observation_binding(&observation.token, &observation.target, &wire)?;
+        let execution = wire
+            .execution_id
+            .as_ref()
+            .context("selected statement lacks an execution")?;
+        for binding in bindings {
+            binding.validate()?;
+            ensure!(
+                binding.statement_run_token == observation.token
+                    && execution
+                        == &format!(
+                            "{}:{}:{}",
+                            binding.query_id_hi, binding.query_id_lo, binding.attempt_id
+                        ),
+                "BE[{}] evidence differs from the selected FE submission or attempt",
+                binding.backend_index
+            );
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "statement verification exceeded the original deadline"
+        );
+        Ok(wire)
+    }
+
+    pub fn selected_feedback_rejection(
+        &self,
+        observation: &QueryLifecycleStatementObservation,
+        hits: &[novarocks_dev_controls::target_binding::StatementExecutionBinding],
+        deadline: Instant,
+    ) -> Result<novarocks_dev_controls::target_binding::RejectedFeedback> {
+        let rejected = self
+            .selected_statement_execution(observation, hits, deadline)?
+            .rejected_feedback
+            .context("selected execution lacks an FE feedback rejection")?;
+        ensure!(
+            hits.iter()
+                .any(|hit| hit.worker_process_id == rejected.publisher),
+            "FE rejected feedback from a different publisher"
+        );
+        Ok(rejected)
+    }
+
     fn statement_observation_control(
         &self,
         operation: &str,
@@ -4119,6 +4209,8 @@ impl CrossProcessCluster {
             test_sessions,
             role_build_information: RoleBuildInformationEvidence::default(),
             role_sessions_joined: false,
+            required_worker_exits: None,
+            worker_exit_failures: Vec::new(),
             unconfirmed_role_launch: false,
             scenario_deadline,
         })
@@ -4746,6 +4838,19 @@ impl CrossProcessCluster {
         self.role_build_information.value(&self.runtime_dir)
     }
 
+    /// Candidate misses are valid only if all original Workers report a
+    /// successful test-session shutdown. Repeated requests pin the same set.
+    pub fn require_successful_worker_exits(&mut self) -> Result<()> {
+        let original = self
+            .required_worker_exits
+            .get_or_insert_with(|| self.be_launch_identities.clone());
+        ensure!(
+            *original == self.be_launch_identities,
+            "selected Worker launches changed"
+        );
+        Ok(())
+    }
+
     /// Stop this cluster explicitly. Retained artifacts remain available.
     pub fn shutdown(&mut self) -> Result<()> {
         let mut failures = Vec::new();
@@ -4772,11 +4877,26 @@ impl CrossProcessCluster {
         if let Err(error) = self.fe_process.stop() {
             failures.push(format!("stop cross-process FE: {error:#}"));
         }
+        let required = self.required_worker_exits.take();
+        if let Some(original) = &required
+            && original != &self.be_launch_identities
+        {
+            self.worker_exit_failures
+                .push("selected Worker launches changed before shutdown".to_string());
+        }
         for (index, process) in self.be_processes.iter_mut().enumerate() {
-            if let Err(error) = process.stop() {
+            if required.is_some() {
+                if let Err(error) = process.stop_requiring_success() {
+                    self.worker_exit_failures.push(format!(
+                        "stop original BE[{index}] pid={}: {error:#}",
+                        process.pid()
+                    ));
+                }
+            } else if let Err(error) = process.stop() {
                 failures.push(format!("stop cross-process BE[{index}]: {error:#}"));
             }
         }
+        failures.extend(self.worker_exit_failures.iter().cloned());
         self.fault_proxies.stop();
         if let Some(mut proxy) = self.announcement_proxy.take()
             && let Err(error) = proxy.stop()
@@ -5269,6 +5389,24 @@ impl TestClusterOwner for CrossProcessCluster {
             .context("Action observation has no role session")?
             .rpc_fault_hit(index, kind, run_token)
     }
+    fn native_fault_evidence(
+        &self,
+        index: usize,
+        kind: &'static str,
+        run_token: &str,
+    ) -> Result<test_sessions::NativeFaultEvidence> {
+        self.ensure_be_index(index)?;
+        ensure!(
+            self.query_lifecycle_fault_tokens
+                .get(&(index, kind))
+                .is_some_and(|armed| armed == run_token),
+            "native fault observation differs from armed submission"
+        );
+        self.test_sessions
+            .as_ref()
+            .context("native fault has no role session")?
+            .read_rpc_evidence(index, kind, run_token, true)
+    }
     fn selected_split_hold(
         &self,
         index: usize,
@@ -5298,6 +5436,18 @@ impl TestClusterOwner for CrossProcessCluster {
             .as_ref()
             .context("Task observation has no role session")?
             .rpc_fault_task_binding(index, kind, run_token)
+    }
+    fn selected_task_observation(
+        &self,
+        index: usize,
+        run_token: &str,
+        kind: novarocks_dev_controls::target_binding::TaskObservationKind,
+    ) -> Result<Option<novarocks_dev_controls::target_binding::TaskObservationRecord>> {
+        self.ensure_be_index(index)?;
+        self.test_sessions
+            .as_ref()
+            .context("Task observation has no role session")?
+            .selected_task_observation(index, run_token, kind)
     }
     fn selected_execution_observation_binding(
         &self,
@@ -5379,6 +5529,16 @@ impl TestClusterOwner for CrossProcessCluster {
             .context("statement token peek returned no document")?;
         let wire: StatementLifecycleObservationWire = serde_json::from_value(value)?;
         validate_statement_observation_binding(&observation.token, &observation.target, &wire)
+    }
+
+    fn verify_statement_execution(
+        &mut self,
+        observation: &QueryLifecycleStatementObservation,
+        bindings: &[novarocks_dev_controls::target_binding::StatementExecutionBinding],
+        deadline: Instant,
+    ) -> Result<()> {
+        self.selected_statement_execution(observation, bindings, deadline)
+            .map(|_| ())
     }
 
     fn statement_finish_invocations(

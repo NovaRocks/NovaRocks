@@ -275,6 +275,7 @@ pub(super) fn raw_unary_until<M: Message, R: Message + Default>(
 pub(super) struct RawUnaryResponse<R> {
     pub(super) grpc_status: u16,
     pub(super) grpc_message: Option<String>,
+    pub(super) ingress_rejection: Option<String>,
     pub(super) message: Option<R>,
 }
 
@@ -557,7 +558,7 @@ impl RawUnaryClient {
             );
             let header_status = grpc_status(response.headers());
             let header_message = grpc_message(response.headers());
-            let mut body = response.into_body();
+            let (head, mut body) = response.into_parts();
             let mut bytes = Vec::new();
             while let Some(chunk) = body.data().await {
                 let chunk = chunk?;
@@ -565,6 +566,17 @@ impl RawUnaryClient {
                 body.flow_control().release_capacity(chunk.len())?;
             }
             let trailers = body.trailers().await?;
+            let mut rejections = std::iter::once(&head.headers)
+                .chain(trailers.iter())
+                .flat_map(|headers| headers.get_all("x-novarocks-ingress-rejection"));
+            let ingress_rejection = rejections
+                .next()
+                .map(|v| v.to_str().map(str::to_owned))
+                .transpose()?;
+            ensure!(
+                rejections.next().is_none(),
+                "ambiguous RPC ingress rejection"
+            );
             let status = header_status
                 .or_else(|| trailers.as_ref().and_then(grpc_status))
                 .context("raw RPC omitted grpc-status")?;
@@ -586,6 +598,7 @@ impl RawUnaryClient {
             };
             Ok(RawUnaryResponse {
                 grpc_status: status,
+                ingress_rejection,
                 grpc_message: message,
                 message: decoded,
             })
