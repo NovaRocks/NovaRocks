@@ -262,10 +262,12 @@ impl FunctionEffectDeclaration {
         // range or a new limit on declarations.
         let mut statement_start_utc = false;
         let mut time_zone = false;
+        let mut locale = false;
         for key in &self.environment_dependencies {
             let seen = match key {
                 SemanticParameterKey::StatementStartUtc => &mut statement_start_utc,
                 SemanticParameterKey::TimeZone => &mut time_zone,
+                SemanticParameterKey::Locale => &mut locale,
             };
             if std::mem::replace(seen, true) {
                 return Err(EffectContractError::DuplicateEnvironmentKey.into());

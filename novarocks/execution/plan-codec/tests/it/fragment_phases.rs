@@ -15,140 +15,37 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_expression_types::{ExprKind, RootScope};
+use super::fixtures::{Control, i64_constant, package_with_input};
+use novarocks_expression_types::RootScope;
 use novarocks_physical_plan as p;
 use novarocks_plan_codec::{
     physical_package_v2::*, resource_preflight_v2::FragmentDecodeResourceModel,
 };
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
-};
+use novarocks_scalar_types::EvaluationDemand;
 use prost::Message;
-use std::{collections::BTreeMap, sync::Arc};
-struct Control;
-impl PureCompileControl for Control {
-    fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert!(units <= 256);
-        Ok(())
-    }
-}
-fn install(builder: &mut p::FragmentBuilder, node: p::NodeId) {
-    let ports = builder.node_ports(node).unwrap();
-    let draft = builder.take_unit_builder(node).unwrap();
-    let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
-    let unit = draft
-        .seal(ports, &mut work)
-        .unwrap()
-        .finish(BTreeMap::new(), &mut work)
-        .unwrap();
-    work.finish().unwrap();
-    builder.install_unit(node, Arc::new(unit)).unwrap();
-}
 
 fn topn_package(phase: p::TopNPhase) -> p::FragmentPackage {
-    let policy = CONSTANT_POLICY_FIXTURE;
-    let ty = p::ValueType::new(arrow::datatypes::DataType::Int64, false);
-    let cv = p::ConstantValue::from_i64(
-        Arc::new(ty.try_to_field("exact").unwrap()),
-        ty.clone(),
-        41,
-        policy,
-        CompilePhase::Validate,
-        &Control,
-    )
-    .unwrap();
-    let ty = cv.value_type().clone();
-    let address = p::ConstantReference {
-        pool: p::ConstantPoolId::new(u32::MAX),
-        ordinal: cv.ordinal(),
-    };
-    let mut pools = p::ConstantPools::empty();
-    pools.insert(address.pool, cv.pool().clone()).unwrap();
-    let mut builder = p::FragmentBuilder::new(p::FragmentId::new(0));
-    let values = builder.reserve_node_id().unwrap();
-    let value = builder
-        .add_value(
-            ty.clone(),
-            p::ValueOrigin::NodeOutput {
-                node: values,
-                output_ordinal: 0,
-            },
-        )
-        .unwrap();
-    let definition = builder
-        .unit(values)
-        .unwrap()
-        .add(None, ty.clone(), ExprKind::Constant(address))
-        .unwrap();
-    let root = builder
-        .unit(values)
-        .unwrap()
-        .root(definition, EvaluationDemand::Value, RootScope::AllPorts)
-        .unwrap();
-    builder
-        .add_values(
-            values,
-            vec![vec![root].into_boxed_slice()].into_boxed_slice(),
-            vec![value].into_boxed_slice(),
-        )
-        .unwrap();
-    install(&mut builder, values);
-    let topn = builder.reserve_node_id().unwrap();
-    let definition = builder
-        .unit(topn)
-        .unwrap()
-        .add(None, ty.clone(), ExprKind::input(value))
-        .unwrap();
-
-    let key = builder
-        .unit(topn)
-        .unwrap()
-        .root(definition, EvaluationDemand::Value, RootScope::Port(0))
-        .unwrap();
-    builder
-        .add_top_n(
-            topn,
-            values,
-            Box::new([p::SortExpr {
-                expr: key,
-                direction: p::SortDirection::Descending,
-                null_ordering: p::NullOrdering::Last,
-            }]),
-            3,
-            0,
-            phase,
-        )
-        .unwrap();
-    install(&mut builder, topn);
-    let fragment = builder
-        .finish_definition(
-            topn,
-            p::FragmentSink::Noop,
-            p::PipelineDopDomain {
-                min: 1,
-                max: 1,
-                requires_power_of_two: false,
-            },
-            p::StagePlacementPolicy::Singleton,
-        )
-        .unwrap();
-    let mut plan =
-        p::PlanBuilder::new(p::PlanVersionId::try_new([1; 16]).unwrap()).with_constant_pools(pools);
-    plan.add_fragment(fragment).unwrap();
-    let plan = plan.finish_observed(&Control).unwrap();
-    let fragments = p::extract_fragment_packages(
-        &plan,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &BTreeMap::from([(
-            p::FragmentId::new(0),
-            p::FrozenFragmentPruning::try_new(p::FragmentId::new(0), vec![], &Control).unwrap(),
-        )]),
-        &BTreeMap::from([(p::FragmentId::new(0), PACKAGE_ADMISSION_FIXTURE)]),
-        &Control,
-    )
-    .unwrap();
-    fragments.into_values().next().unwrap()
+    package_with_input(i64_constant(), |builder, values, topn, definition, _| {
+        let key = builder
+            .unit(topn)
+            .unwrap()
+            .root(definition, EvaluationDemand::Value, RootScope::Port(0))
+            .unwrap();
+        builder
+            .add_top_n(
+                topn,
+                values,
+                Box::new([p::SortExpr {
+                    expr: key,
+                    direction: p::SortDirection::Descending,
+                    null_ordering: p::NullOrdering::Last,
+                }]),
+                3,
+                0,
+                phase,
+            )
+            .unwrap();
+    })
 }
 
 #[test]
@@ -184,5 +81,189 @@ fn topn_stages_round_trip_and_require_an_explicit_phase() {
             .unwrap();
         node.phase = None;
         assert!(decode(&encoded.encode_to_vec()).is_err());
+    }
+}
+
+#[test]
+fn limit_phases_roundtrip_actual_packages_and_prove_the_local_cut() {
+    use novarocks_plan_codec::physical_package_v2::testkit::{decode_limits, roundtrip::*};
+    use novarocks_proto::physical_package_v2 as wire;
+    use p::{
+        DeliveryRequirement, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind,
+        EdgePartitioning, EdgeSource, FragmentBuilder, FragmentId, FragmentOutputPort,
+        FragmentSink, LimitPhase, LimitSequenceId, NodeKind, OutputRole, PipelineDopDomain,
+        PlanBuilder, PlanVersionId, RowMultiplicity, StagePlacementPolicy,
+    };
+    let [producer, consumer] = [FragmentId::new(1), FragmentId::new(2)];
+    let gather = EdgeId::new(1);
+    let sequence = LimitSequenceId::new(0);
+    let dop = PipelineDopDomain {
+        min: 1,
+        max: 4,
+        requires_power_of_two: false,
+    };
+    let mut source = FragmentBuilder::new(producer);
+    let values = source.reserve_node_id().unwrap();
+    source
+        .add_values(
+            values,
+            Box::from([Box::<[novarocks_expression_types::RootOrdinal]>::default()]),
+            Box::default(),
+        )
+        .unwrap();
+    let single = source.reserve_node_id().unwrap();
+    source
+        .add_limit(single, values, Some(30), 0, LimitPhase::Single)
+        .unwrap();
+    let partial = source.reserve_node_id().unwrap();
+    source
+        .add_limit(
+            partial,
+            single,
+            Some(15),
+            0,
+            LimitPhase::Partial { sequence },
+        )
+        .unwrap();
+
+    let mut receiver = FragmentBuilder::new(consumer);
+    let exchange = receiver.reserve_node_id().unwrap();
+    receiver
+        .add_exchange_source(
+            exchange,
+            gather,
+            Box::default(),
+            Box::default(),
+            Distribution::Singleton,
+            RowMultiplicity::SingleCopy,
+        )
+        .unwrap();
+    let final_node = receiver.reserve_node_id().unwrap();
+    receiver
+        .add_limit(
+            final_node,
+            exchange,
+            Some(10),
+            5,
+            LimitPhase::Final { sequence },
+        )
+        .unwrap();
+
+    let mut plan = PlanBuilder::new(PlanVersionId::try_new([18; 16]).unwrap());
+    plan.add_fragment(
+        source
+            .finish_definition(
+                partial,
+                FragmentSink::Stream { edge: gather },
+                dop,
+                StagePlacementPolicy::Singleton,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    plan.add_fragment(
+        receiver
+            .finish_definition(
+                final_node,
+                FragmentSink::Noop,
+                dop,
+                StagePlacementPolicy::Singleton,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    plan.add_edge(Edge {
+        id: gather,
+        role: OutputRole::Relational,
+        kind: EdgeKind::Stream,
+        delivery: DeliveryRequirement::DemandDriven,
+        source: EdgeSource {
+            fragment: producer,
+            port: FragmentOutputPort::Root,
+            projection: Box::default(),
+        },
+        destination: EdgeDestination {
+            fragment: consumer,
+            node: exchange,
+            receive_mapping: Box::default(),
+        },
+        partitioning: EdgePartitioning {
+            source: Distribution::Singleton,
+            destination: Distribution::Singleton,
+            source_multiplicity: RowMultiplicity::SingleCopy,
+            destination_multiplicity: RowMultiplicity::SingleCopy,
+            routing_only: Box::default(),
+        },
+    })
+    .unwrap();
+    let packages = plan_packages(&plan.finish().unwrap());
+    for (fragment, nodes) in [
+        (
+            producer,
+            vec![
+                (single, LimitPhase::Single, 30, 0),
+                (partial, LimitPhase::Partial { sequence }, 15, 0),
+            ],
+        ),
+        (
+            consumer,
+            vec![(final_node, LimitPhase::Final { sequence }, 10, 5)],
+        ),
+    ] {
+        let package = &packages[&fragment];
+        let bytes = encode(package).unwrap();
+        let decoded =
+            decode_fragment_package(&bytes, &model(), &decode_limits(), &Control::default())
+                .unwrap();
+        for (node, phase, limit, offset) in nodes {
+            assert_eq!(
+                decoded.fragment().nodes()[&node].kind,
+                NodeKind::Limit {
+                    phase,
+                    limit: Some(limit),
+                    offset
+                }
+            );
+        }
+        assert_eq!(encode(&decoded).unwrap(), bytes);
+
+        let withheld = mutated(package, |dto| {
+            let cuts = dto.cuts.as_mut().unwrap();
+            let must_drain = wire::DeliveryRequirement::MustDrain as i32;
+            if fragment == producer {
+                cuts.outbound[0].delivery = must_drain;
+            } else {
+                cuts.inbound[0].delivery = must_drain;
+            }
+        });
+        assert!(
+            refused(&withheld)
+                .to_string()
+                .contains("demand-driven ordinary gather")
+        );
+        for phase in [None, Some(wire::LimitPhase { kind: None })] {
+            let without_phase = mutated(package, |dto| {
+                let root = dto
+                    .fragment
+                    .as_mut()
+                    .unwrap()
+                    .nodes
+                    .iter_mut()
+                    .find(|node| {
+                        node.id
+                            == if fragment == producer {
+                                partial.get()
+                            } else {
+                                final_node.get()
+                            }
+                    })
+                    .unwrap();
+                let Some(wire::physical_node::Kind::Limit(limit)) = &mut root.kind else {
+                    panic!("limit fixture")
+                };
+                limit.phase = phase;
+            });
+            assert!(refused(&without_phase).to_string().contains("limit phase"));
+        }
     }
 }

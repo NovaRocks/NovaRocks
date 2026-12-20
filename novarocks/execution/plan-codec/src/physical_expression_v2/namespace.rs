@@ -1306,5 +1306,4 @@ fn count_work(
 }
 
 #[cfg(test)]
-#[path = "namespace_tests.rs"]
 mod tests;

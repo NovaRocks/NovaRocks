@@ -1521,7 +1521,8 @@ mod tests {
 
     #[tokio::test]
     async fn request_deadline_and_stop_refuse_real_rest_calls_without_empty_success() {
-        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::ConnectorRequestContext;
+        use novarocks_resource_api::stop::StopSource;
         use std::time::Instant;
         for cancelled in [false, true] {
             let server = PagedTablesServer::start_response(|_| {
@@ -1529,7 +1530,7 @@ mod tests {
                 r#"{"identifiers":[]}"#.into()
             });
             let catalog = server.catalog().await;
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_millis(10),
                 stop.view(),
@@ -1579,9 +1580,10 @@ mod tests {
 
     #[tokio::test]
     async fn advancing_empty_pages_end_on_the_original_stop() {
-        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::ConnectorRequestContext;
+        use novarocks_resource_api::stop::StopSource;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let stop = Arc::new(ConnectorStopOwner::new());
+        let stop = Arc::new(StopSource::new());
         let requests = Arc::new(AtomicUsize::new(0));
         let source_stop = stop.clone();
         let source_requests = requests.clone();
@@ -1678,12 +1680,12 @@ mod tests {
             ConnectorWriteBeginRequest, ConnectorWriteControl, ConnectorWriteSessionFlavor,
         };
         use novarocks_connector_api::connector::{
-            ConnectorRequestContext, ConnectorStopOwner, ConnectorWriteInputRequest,
-            ConnectorWriteTargetRef,
+            ConnectorRequestContext, ConnectorWriteInputRequest, ConnectorWriteTargetRef,
         };
         use novarocks_connector_types::{
             CatalogHandle, CatalogName, CatalogVersion, ConnectorName, ConnectorWriteFieldRequest,
         };
+        use novarocks_resource_api::stop::StopSource;
         let response = serde_json::json!({
             "metadata-location": "file:///tmp/novarocks-insert-admission/metadata.json",
             "metadata": metadata,
@@ -1758,7 +1760,7 @@ mod tests {
             flavor: ConnectorWriteSessionFlavor::Ordinary,
             context: ConnectorRequestContext::try_new(
                 std::time::Instant::now() + Duration::from_secs(30),
-                ConnectorStopOwner::new().view(),
+                StopSource::new().view(),
                 64 * 1024,
                 1024 * 1024,
                 novarocks_connector_types::testkit::statement_operation_identity(),
@@ -1903,13 +1905,13 @@ mod tests {
         use novarocks_connector_api::connector::{
             ConnectorCatalogMutation, ConnectorCatalogMutationOperation,
             ConnectorCatalogMutationRequest, ConnectorDropTableDataDisposition,
-            ConnectorRequestContext, ConnectorStopOwner, ExternalMutationEffect,
-            ExternalMutationOutcome,
+            ConnectorRequestContext, ExternalMutationEffect, ExternalMutationOutcome,
         };
         use novarocks_connector_types::{
             ConnectorColumnDefinition, ConnectorDataType, CreatePolicy, DropPolicy,
         };
         use novarocks_connector_types::{ConnectorTableIdentity, LocalConnectorBindingKey};
+        use novarocks_resource_api::stop::StopSource;
         let response = existence_response();
         let server = PagedTablesServer::start_http_response(move |request| {
             assert!(
@@ -1969,7 +1971,7 @@ mod tests {
             },
         ];
         for operation in operations {
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let context = ConnectorRequestContext::try_new(
                 std::time::Instant::now() + Duration::from_secs(30),
                 stop.view(),
@@ -2085,7 +2087,7 @@ mod evidence_tests {
         let request = request.freeze(operation.to_bytes()).unwrap();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             64 * 1024,
             1024 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -2184,7 +2186,7 @@ mod evidence_tests {
             let owner: Arc<dyn NovaRocksCatalog> = Arc::new(owner(&server).await);
             let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
-                novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+                novarocks_resource_api::stop::StopSource::new().view(),
                 64 * 1024,
                 1024 * 1024,
                 novarocks_connector_types::testkit::statement_operation_identity(),
@@ -2686,7 +2688,7 @@ mod evidence_tests {
             .unwrap();
             let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
-                novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+                novarocks_resource_api::stop::StopSource::new().view(),
                 64 * 1024,
                 1024 * 1024,
                 novarocks_connector_types::testkit::statement_operation_identity(),

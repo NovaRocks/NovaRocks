@@ -141,7 +141,11 @@ impl CoordinatorQuerySession {
             ));
         }
         let mut waiter = waiter.expect("published original observer");
-        drop(self.service.command_runtime.spawn(waiter.monitor()));
+        self.service.query_reaper.monitor(
+            decision.query_id().clone(),
+            novarocks_query::reclaim::QueryWorkKind::Statement,
+            waiter.monitor(),
+        );
         let receipt = match (&mut waiter).await {
             Ok(receipt) => receipt,
             Err(StatementActionWaitError::Stopped { external_effect }) => {

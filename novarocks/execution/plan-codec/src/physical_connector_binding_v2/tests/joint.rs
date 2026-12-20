@@ -1,0 +1,663 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::super::*;
+use novarocks_connector_types::ConnectorWriteBinding;
+use std::sync::Mutex;
+
+const SOURCE: usize = 1024 * 1024;
+const CAUSES: [CompileControlError; 3] = [
+    CompileControlError::Cancelled,
+    CompileControlError::DeadlineExceeded,
+    CompileControlError::ResourceExhausted,
+];
+#[derive(Default)]
+struct Control {
+    trace: Mutex<Vec<(CompilePhase, u32)>>,
+    stop: Option<(usize, CompileControlError)>,
+}
+impl PureCompileControl for Control {
+    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+        assert!(units <= 256);
+        let mut trace = self.trace.lock().unwrap();
+        let at = trace.len();
+        if let Some((stop, _)) = self.stop {
+            assert!(at <= stop, "callback after refusal");
+        }
+        trace.push((phase, units));
+        match self.stop.clone() {
+            Some((stop, cause)) if at == stop => Err(cause),
+            _ => Ok(()),
+        }
+    }
+}
+fn trace(c: &Control) -> Vec<(CompilePhase, u32)> {
+    c.trace.lock().unwrap().clone()
+}
+fn limits() -> ConnectorBindingProjectionLimits {
+    ConnectorBindingProjectionLimits {
+        max_definitions: 1024,
+        max_allocation_requests: 8192,
+        max_allocation_request_bytes: 4 * SOURCE,
+        max_coexisting_source_and_request_bytes: 8 * SOURCE,
+        max_work: 64 * SOURCE,
+    }
+}
+fn read(name: &str) -> ConnectorReadBinding {
+    ConnectorReadBinding::new(
+        CatalogHandle::new(
+            CatalogName::try_from_canonical(name).unwrap(),
+            CatalogVersion::from_bytes([17; 32]),
+        ),
+        ConnectorName::parse("iceberg").unwrap(),
+    )
+}
+fn write(name: &str) -> ConnectorWriteBinding {
+    let r = read(name);
+    ConnectorWriteBinding::new(r.catalog_handle().clone(), r.connector_name().clone())
+}
+fn expected(id: u32, name: &str) -> wire::ConnectorBindingDefinition {
+    wire::ConnectorBindingDefinition {
+        id,
+        connector_name: "iceberg".into(),
+        catalog: Some(catalog::CatalogHandle {
+            catalog_name: name.into(),
+            version: vec![17; 32],
+        }),
+    }
+}
+fn exact(f: ConnectorBindingProjectionFacts) -> ConnectorBindingProjectionLimits {
+    ConnectorBindingProjectionLimits {
+        max_definitions: f.definition_count,
+        max_allocation_requests: f.allocation_requests_upper_bound,
+        max_allocation_request_bytes: f.allocation_request_bytes_upper_bound,
+        max_coexisting_source_and_request_bytes: f.coexisting_source_and_request_bytes_upper_bound,
+        max_work: f.cumulative_work_upper_bound,
+    }
+}
+fn under(mut l: ConnectorBindingProjectionLimits, axis: usize) -> ConnectorBindingProjectionLimits {
+    let n = match axis {
+        0 => &mut l.max_definitions,
+        1 => &mut l.max_allocation_requests,
+        2 => &mut l.max_allocation_request_bytes,
+        3 => &mut l.max_coexisting_source_and_request_bytes,
+        _ => &mut l.max_work,
+    };
+    *n -= 1;
+    l
+}
+fn all_prefixes(
+    mut invoke: impl FnMut(&Control) -> Result<(), Error>,
+    ordinary: bool,
+    phase: CompilePhase,
+) {
+    let baseline = Control::default();
+    assert_eq!(invoke(&baseline).is_err(), ordinary);
+    let positive = trace(&baseline);
+    assert!(!positive.is_empty());
+    assert!(positive.iter().all(|(p, _)| *p == phase));
+    for at in 0..positive.len() {
+        for cause in CAUSES {
+            let c = Control {
+                stop: Some((at, cause.clone())),
+                ..Control::default()
+            };
+            assert!(matches!(invoke(&c),Err(Error::Control(actual)) if actual==cause));
+            assert_eq!(trace(&c), positive[..=at]);
+        }
+    }
+}
+fn array_bytes<T>(n: usize) -> usize {
+    Layout::array::<T>(n).unwrap().size()
+}
+fn arc_bytes(n: usize) -> usize {
+    n
+}
+
+#[test]
+fn joint_connector_mixed_wire_and_role_exact_loans_preserve_sparse_order() {
+    let r = read("catalog_r");
+    let w = write("catalog_w");
+    let inputs = [
+        (u32::MAX, ConnectorBindingSource::Write(&w)),
+        (0, ConnectorBindingSource::Read(&r)),
+    ];
+    let c = Control::default();
+    let encoded = encode_joint_connector_bindings(&inputs, SOURCE, limits(), &c).unwrap();
+    assert_eq!(
+        encoded.as_wire(),
+        [expected(u32::MAX, "catalog_w"), expected(0, "catalog_r")]
+    );
+    assert!(std::ptr::eq(
+        encoded.original_control(),
+        &c as &dyn PureCompileControl
+    ));
+    assert!(std::ptr::eq(encoded.binding(0).unwrap().unwrap(), &r));
+    assert!(std::ptr::eq(
+        encoded.write_binding(u32::MAX).unwrap().unwrap(),
+        &w
+    ));
+    assert!(encoded.binding(u32::MAX).unwrap().is_none());
+    assert!(encoded.write_binding(0).unwrap().is_none());
+    assert_eq!(encoded.source_id(&r).unwrap(), 0);
+    assert_eq!(encoded.write_source_id(&w).unwrap(), u32::MAX);
+    let decoded = decode_joint_connector_bindings(encoded.as_wire(), SOURCE, limits(), &c).unwrap();
+    assert!(std::ptr::eq(decoded.as_wire(), encoded.as_wire()));
+    for (id, name) in [(u32::MAX, "catalog_w"), (0, "catalog_r")] {
+        let r = decoded.binding(id).unwrap().unwrap();
+        let w = decoded.write_binding(id).unwrap().unwrap();
+        assert_eq!(r.connector_name(), w.connector_name());
+        assert_eq!(r.catalog_handle(), w.catalog_handle());
+        assert_eq!(w.catalog_handle().catalog_name().as_str(), name);
+        assert_eq!(w.catalog_handle().version().as_bytes(), &[17; 32]);
+        assert!(std::ptr::eq(
+            r.connector_name().as_str(),
+            w.connector_name().as_str()
+        ));
+        assert!(std::ptr::eq(
+            r.catalog_handle().catalog_name().as_str(),
+            w.catalog_handle().catalog_name().as_str()
+        ));
+    }
+    assert!(decoded.binding(42).unwrap().is_none());
+    assert!(decoded.write_binding(42).unwrap().is_none());
+}
+
+#[test]
+fn joint_connector_cross_role_duplicate_and_exact_pointer_ambiguity_never_fall_through() {
+    let r = read("lake");
+    let w = write("lake");
+    let foreign_r = read("lake");
+    let foreign_w = write("lake");
+    let c = Control::default();
+    let duplicate = [
+        (0, ConnectorBindingSource::Read(&r)),
+        (0, ConnectorBindingSource::Write(&w)),
+    ];
+    assert!(matches!(
+        encode_joint_connector_bindings(&duplicate, SOURCE, limits(), &c),
+        Err(Error::Index(_))
+    ));
+    let aliases = [
+        (u32::MAX, ConnectorBindingSource::Read(&r)),
+        (0, ConnectorBindingSource::Read(&r)),
+        (7, ConnectorBindingSource::Write(&w)),
+        (9, ConnectorBindingSource::Write(&w)),
+    ];
+    let e = encode_joint_connector_bindings(&aliases, SOURCE, limits(), &c).unwrap();
+    assert!(matches!(
+        e.source_id(&r),
+        Err(Error::InvalidShape(
+            "connector binding source association is ambiguous"
+        ))
+    ));
+    assert!(matches!(
+        e.write_source_id(&w),
+        Err(Error::InvalidShape(
+            "connector binding source association is ambiguous"
+        ))
+    ));
+    assert!(matches!(
+        e.source_id(&foreign_r),
+        Err(Error::InvalidShape(_))
+    ));
+    assert!(matches!(
+        e.write_source_id(&foreign_w),
+        Err(Error::InvalidShape(_))
+    ));
+    let write_only = [(0, ConnectorBindingSource::Write(&w))];
+    let e = encode_joint_connector_bindings(&write_only, SOURCE, limits(), &c).unwrap();
+    assert!(e.binding(0).unwrap().is_none());
+    assert!(e.source_id(&r).is_err());
+    let raw = [expected(0, "lake"), expected(0, "lake")];
+    assert!(matches!(
+        decode_joint_connector_bindings(&raw, SOURCE, limits(), &c),
+        Err(Error::Index(_))
+    ));
+}
+
+#[test]
+fn joint_connector_independent_request_layout_shares_two_arcs_once_and_preserves_read_facade() {
+    let r = read("lake");
+    let w = write("lake");
+    let c = Control::default();
+    let inputs = [
+        (0, ConnectorBindingSource::Read(&r)),
+        (u32::MAX, ConnectorBindingSource::Write(&w)),
+    ];
+    let e = encode_joint_connector_bindings(&inputs, SOURCE, limits(), &c).unwrap();
+    let ebytes = array_bytes::<usize>(2)
+        + array_bytes::<wire::ConnectorBindingDefinition>(2)
+        + 2 * (7 + 4 + 32);
+    assert_eq!(e.facts().allocation_requests_upper_bound, 8);
+    assert_eq!(e.facts().allocation_request_bytes_upper_bound, ebytes);
+    assert_eq!(
+        e.facts().coexisting_source_and_request_bytes_upper_bound,
+        SOURCE + ebytes
+    );
+    let d = decode_joint_connector_bindings(e.as_wire(), SOURCE, limits(), &c).unwrap();
+    let dbytes = array_bytes::<usize>(2)
+        + array_bytes::<ConnectorReadBinding>(2)
+        + array_bytes::<ConnectorWriteBinding>(2)
+        + 2 * (arc_bytes(7) + arc_bytes(4));
+    assert_eq!(d.facts().allocation_requests_upper_bound, 7);
+    assert_eq!(d.facts().allocation_request_bytes_upper_bound, dbytes);
+    assert_eq!(
+        d.facts().coexisting_source_and_request_bytes_upper_bound,
+        SOURCE + dbytes
+    );
+    // The receiving pair shares identities; retained lower floor bills their backing once.
+    let retained = SOURCE
+        + size_of::<DecodedConnectorBindings<'_, '_>>()
+        + array_bytes::<usize>(2)
+        + array_bytes::<ConnectorReadBinding>(d.bindings.capacity())
+        + array_bytes::<ConnectorWriteBinding>(d.write_bindings.capacity())
+        + 2 * (arc_bytes(7) + arc_bytes(4));
+    assert_eq!(d.retained_invoice_floor().unwrap(), retained);
+    let old_inputs = [(0, &r)];
+    let joint_inputs = [(0, ConnectorBindingSource::Read(&r))];
+    let old = encode_connector_bindings(&old_inputs, SOURCE, limits(), &c).unwrap();
+    let joint = encode_joint_connector_bindings(&joint_inputs, SOURCE, limits(), &c).unwrap();
+    assert_eq!(old.as_wire(), joint.as_wire());
+    assert_eq!(old.facts(), joint.facts());
+    let old = decode_connector_bindings(joint.as_wire(), SOURCE, limits(), &c).unwrap();
+    assert!(old.write_binding(0).unwrap().is_none());
+    assert_eq!(old.facts().allocation_requests_upper_bound, 4);
+    let empty = encode_joint_connector_bindings(&[], 0, limits(), &c).unwrap();
+    assert_eq!(empty.facts().allocation_requests_upper_bound, 0);
+    let empty = decode_joint_connector_bindings(&[], 0, limits(), &c).unwrap();
+    assert_eq!(empty.facts().allocation_requests_upper_bound, 0);
+    assert!(empty.write_binding(u32::MAX).unwrap().is_none());
+}
+
+#[test]
+fn joint_connector_all_five_exact_under_limits_keep_numeric_resource_primary() {
+    let r = read("lake");
+    let w = write("lake");
+    let inputs = [
+        (0, ConnectorBindingSource::Read(&r)),
+        (u32::MAX, ConnectorBindingSource::Write(&w)),
+    ];
+    let c = Control::default();
+    let e = encode_joint_connector_bindings(&inputs, SOURCE, limits(), &c).unwrap();
+    let raw = e.as_wire();
+    let d = decode_joint_connector_bindings(raw, SOURCE, limits(), &c).unwrap();
+    for direction in 0..2 {
+        let exact = exact(if direction == 0 {
+            *e.facts()
+        } else {
+            *d.facts()
+        });
+        let invoke = |control: &Control, l| {
+            if direction == 0 {
+                encode_joint_connector_bindings(&inputs, SOURCE, l, control).map(|_| ())
+            } else {
+                decode_joint_connector_bindings(raw, SOURCE, l, control).map(|_| ())
+            }
+        };
+        assert!(invoke(&Control::default(), exact).is_ok());
+        for axis in 0..5 {
+            let l = under(exact, axis);
+            let baseline = Control::default();
+            assert!(matches!(
+                invoke(&baseline, l),
+                Err(Error::Control(CompileControlError::ResourceExhausted))
+            ));
+            let positive = trace(&baseline);
+            for cause in CAUSES {
+                let late = Control {
+                    stop: Some((positive.len(), cause)),
+                    ..Control::default()
+                };
+                assert!(matches!(
+                    invoke(&late, l),
+                    Err(Error::Control(CompileControlError::ResourceExhausted))
+                ));
+                assert_eq!(trace(&late), positive);
+            }
+        }
+    }
+    assert!(matches!(
+        encode_joint_connector_bindings(&inputs, 0, limits(), &c),
+        Err(Error::InvalidShape(_))
+    ));
+    let mut raw = expected(0, "lake");
+    raw.catalog.as_mut().unwrap().catalog_name.reserve(8192);
+    assert!(matches!(
+        decode_joint_connector_bindings(
+            &[raw],
+            size_of::<wire::ConnectorBindingDefinition>(),
+            limits(),
+            &c
+        ),
+        Err(Error::InvalidShape(_))
+    ));
+}
+
+#[test]
+fn joint_connector_small_success_and_ordinary_tails_keep_every_original_control_prefix() {
+    let r = read("lake");
+    let w = write("catalog");
+    let inputs = [
+        (u32::MAX, ConnectorBindingSource::Write(&w)),
+        (0, ConnectorBindingSource::Read(&r)),
+    ];
+    all_prefixes(
+        |c| encode_joint_connector_bindings(&inputs, SOURCE, limits(), c).map(|_| ()),
+        false,
+        CompilePhase::Encode,
+    );
+    let raw = [expected(u32::MAX, "catalog"), expected(0, "lake")];
+    all_prefixes(
+        |c| decode_joint_connector_bindings(&raw, SOURCE, limits(), c).map(|_| ()),
+        false,
+        CompilePhase::Decode,
+    );
+    let duplicate = [
+        (0, ConnectorBindingSource::Read(&r)),
+        (0, ConnectorBindingSource::Write(&w)),
+    ];
+    all_prefixes(
+        |c| encode_joint_connector_bindings(&duplicate, SOURCE, limits(), c).map(|_| ()),
+        true,
+        CompilePhase::Encode,
+    );
+    let mut absent = expected(0, "lake");
+    absent.catalog = None;
+    all_prefixes(
+        |c| {
+            decode_joint_connector_bindings(std::slice::from_ref(&absent), SOURCE, limits(), c)
+                .map(|_| ())
+        },
+        true,
+        CompilePhase::Decode,
+    );
+    let invalid = expected(0, "UPPER");
+    all_prefixes(
+        |c| {
+            decode_joint_connector_bindings(std::slice::from_ref(&invalid), SOURCE, limits(), c)
+                .map(|_| ())
+        },
+        true,
+        CompilePhase::Decode,
+    );
+    for n in [0, 31, 33] {
+        let mut invalid = expected(0, "lake");
+        invalid.catalog.as_mut().unwrap().version = vec![17; n];
+        assert!(matches!(
+            decode_joint_connector_bindings(&[invalid], SOURCE, limits(), &Control::default()),
+            Err(Error::InvalidShape(_))
+        ));
+    }
+}
+
+#[test]
+fn joint_connector_real_mixed_320_source_loops_observe_quantum_and_keep_ordered_views() {
+    let r = read("catalog_r");
+    let w = write("catalog_w");
+    let inputs: Vec<_> = (0..320)
+        .rev()
+        .map(|id| {
+            (
+                if id == 319 { u32::MAX } else { id },
+                if id.is_multiple_of(2) {
+                    ConnectorBindingSource::Read(&r)
+                } else {
+                    ConnectorBindingSource::Write(&w)
+                },
+            )
+        })
+        .collect();
+    let baseline = Control::default();
+    let e = encode_joint_connector_bindings(&inputs, SOURCE, limits(), &baseline).unwrap();
+    for (at, raw) in e.as_wire().iter().enumerate() {
+        let id = 319 - at as u32;
+        assert_eq!(
+            *raw,
+            expected(
+                if id == 319 { u32::MAX } else { id },
+                if id.is_multiple_of(2) {
+                    "catalog_r"
+                } else {
+                    "catalog_w"
+                }
+            )
+        );
+    }
+    let encode_trace = trace(&baseline);
+    let baseline = Control::default();
+    let d = decode_joint_connector_bindings(e.as_wire(), SOURCE, limits(), &baseline).unwrap();
+    let decode_trace = trace(&baseline);
+    assert_eq!(d.source_count(), 320);
+    for direction in 0..2 {
+        let positive = if direction == 0 {
+            &encode_trace
+        } else {
+            &decode_trace
+        };
+        let quantum = positive
+            .iter()
+            .position(|(_, units)| *units == 256)
+            .expect("actual owned-loop quantum");
+        for at in [0, quantum, positive.len() - 1] {
+            for cause in CAUSES {
+                let c = Control {
+                    stop: Some((at, cause.clone())),
+                    ..Control::default()
+                };
+                let result = if direction == 0 {
+                    encode_joint_connector_bindings(&inputs, SOURCE, limits(), &c).map(|_| ())
+                } else {
+                    decode_joint_connector_bindings(e.as_wire(), SOURCE, limits(), &c).map(|_| ())
+                };
+                assert!(matches!(result,Err(Error::Control(actual)) if actual==cause));
+                assert_eq!(trace(&c), positive[..=at]);
+            }
+        }
+    }
+    assert!(e.binding(u32::MAX).unwrap().is_none());
+    assert!(e.write_binding(u32::MAX).unwrap().is_some());
+    assert!(d.binding(u32::MAX).unwrap().is_some());
+    assert!(d.write_binding(u32::MAX).unwrap().is_some());
+}
+
+#[test]
+fn joint_connector_sealed_lookup_and_retained_floor_use_original_controller() {
+    let r = read("lake");
+    let w = write("catalog");
+    let inputs = [
+        (0, ConnectorBindingSource::Read(&r)),
+        (u32::MAX, ConnectorBindingSource::Write(&w)),
+    ];
+    let raw = [expected(0, "lake"), expected(u32::MAX, "catalog")];
+    for direction in 0..2 {
+        for operation in 0..5 {
+            if direction == 1 && operation >= 3 {
+                continue;
+            }
+            let invoke = |c: &Control| -> Result<usize, Error> {
+                if direction == 0 {
+                    let token = encode_joint_connector_bindings(&inputs, SOURCE, limits(), c)?;
+                    let before = trace(c).len();
+                    match operation {
+                        0 => {
+                            token.binding(0)?;
+                        }
+                        1 => {
+                            token.write_binding(u32::MAX)?;
+                        }
+                        2 => {
+                            token.source_id(&r)?;
+                        }
+                        3 => {
+                            token.write_source_id(&w)?;
+                        }
+                        _ => {
+                            token.retained_invoice_floor()?;
+                        }
+                    }
+                    Ok(before)
+                } else {
+                    let token = decode_joint_connector_bindings(&raw, SOURCE, limits(), c)?;
+                    let before = trace(c).len();
+                    match operation {
+                        0 => {
+                            token.binding(0)?;
+                        }
+                        1 => {
+                            token.write_binding(u32::MAX)?;
+                        }
+                        _ => {
+                            token.retained_invoice_floor()?;
+                        }
+                    }
+                    Ok(before)
+                }
+            };
+            let baseline = Control::default();
+            let before = invoke(&baseline).unwrap();
+            let positive = trace(&baseline);
+            for at in before..positive.len() {
+                for cause in CAUSES {
+                    let c = Control {
+                        stop: Some((at, cause.clone())),
+                        ..Control::default()
+                    };
+                    assert!(matches!(invoke(&c),Err(Error::Control(actual)) if actual==cause));
+                    assert_eq!(trace(&c), positive[..=at]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn joint_connector_known_facts_gate_precedes_pending_quantum_and_read_facade_trace_is_identical() {
+    // This isolates the numerical author's known-facts boundary, not a forged
+    // source namespace or a claim about callbacks inside standard libraries.
+    let requests = Requests {
+        observed: false,
+        count: 10,
+        bytes: 256,
+    };
+    let known = numerical_facts(2, 30, &requests, SOURCE).unwrap();
+    for axis in 0..5 {
+        for cause in CAUSES {
+            let c = Control {
+                stop: Some((1, cause)),
+                ..Control::default()
+            };
+            let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Encode).unwrap();
+            for _ in 0..255 {
+                work.step().unwrap();
+            }
+            let result = facts(
+                2,
+                30,
+                Requests {
+                    observed: false,
+                    count: 10,
+                    bytes: 256,
+                },
+                SOURCE,
+                Some(under(exact(known), axis)),
+                &mut None,
+                &mut work,
+            );
+            assert!(matches!(
+                result,
+                Err(Error::Control(CompileControlError::ResourceExhausted))
+            ));
+            assert_eq!(trace(&c), [(CompilePhase::Encode, 0)]);
+        }
+    }
+    let c = Control::default();
+    let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Encode).unwrap();
+    for _ in 0..255 {
+        work.step().unwrap();
+    }
+    assert_eq!(
+        facts(
+            2,
+            30,
+            Requests {
+                observed: false,
+                count: 10,
+                bytes: 256
+            },
+            SOURCE,
+            Some(exact(known)),
+            &mut None,
+            &mut work
+        )
+        .unwrap(),
+        known
+    );
+    work.finish().unwrap();
+    assert_eq!(
+        trace(&c),
+        [
+            (CompilePhase::Encode, 0),
+            (CompilePhase::Encode, 256),
+            (CompilePhase::Encode, 3)
+        ]
+    );
+    let r = read("lake");
+    for ordinary in [false, true] {
+        let read_inputs = if ordinary {
+            vec![(0, &r), (0, &r)]
+        } else {
+            vec![(u32::MAX, &r), (0, &r)]
+        };
+        let joint_inputs: Vec<_> = read_inputs
+            .iter()
+            .map(|(id, r)| (*id, ConnectorBindingSource::Read(r)))
+            .collect();
+        let old_control = Control::default();
+        let joint_control = Control::default();
+        let old = encode_connector_bindings(&read_inputs, SOURCE, limits(), &old_control);
+        let joint =
+            encode_joint_connector_bindings(&joint_inputs, SOURCE, limits(), &joint_control);
+        assert_eq!(old.is_err(), ordinary);
+        assert_eq!(joint.is_err(), ordinary);
+        assert_eq!(trace(&old_control), trace(&joint_control));
+        if !ordinary {
+            assert_eq!(
+                old.as_ref().unwrap().as_wire(),
+                joint.as_ref().unwrap().as_wire()
+            );
+            assert_eq!(old.unwrap().facts(), joint.unwrap().facts());
+        }
+    }
+    // The joint tuple's actual enum layout, including the role discriminant,
+    // belongs to the source invoice even though output requests are identical.
+    let instance = CatalogName::try_from_canonical("lake").unwrap();
+    let shared = ConnectorWriteBinding::new(
+        CatalogHandle::new(instance, CatalogVersion::from_bytes([17; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
+    );
+    let inputs = [(0, ConnectorBindingSource::Write(&shared))];
+    let known = array_bytes::<(u32, ConnectorBindingSource<'_>)>(1)
+        + size_of::<ConnectorWriteBinding>()
+        + arc_bytes(7)
+        + arc_bytes(4);
+    assert!(encode_joint_connector_bindings(&inputs, known, limits(), &Control::default()).is_ok());
+    assert!(matches!(
+        encode_joint_connector_bindings(&inputs, known - 1, limits(), &Control::default()),
+        Err(Error::InvalidShape(_))
+    ));
+}

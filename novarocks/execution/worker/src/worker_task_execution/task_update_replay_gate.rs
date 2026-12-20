@@ -22,12 +22,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use novarocks_connector_api::connector::ConnectorStopView;
 use novarocks_dev_controls::scope::{ControlCancellation, ProcessBinding};
 use novarocks_dev_controls::target_binding::ReplayExit;
 use novarocks_execution::connector::SplitQueues;
 use novarocks_execution::connector::scan_queue::TestSplitConsumptionGate;
 use novarocks_execution_types::{TaskDomainUpdate, TaskIdentity, TaskOperationId, UpdateTask};
+use novarocks_resource_api::stop::StopToken;
 use novarocks_worker::TestTaskUpdateConsumptionReservation;
 use tokio::sync::Notify;
 
@@ -120,7 +120,7 @@ pub(super) struct TaskUpdateReplayGate {
     state: Mutex<State>,
     inputs: Vec<Arc<TestSplitConsumptionGate>>,
     control: ControlCancellation,
-    task_stop: ConnectorStopView,
+    task_stop: StopToken,
     released: Arc<Notify>,
     monitor: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -130,7 +130,7 @@ impl TaskUpdateReplayGate {
         request: &UpdateTask,
         queues: &SplitQueues<S>,
         control: ControlCancellation,
-        task_stop: ConnectorStopView,
+        task_stop: StopToken,
     ) -> Result<Arc<Self>, ReplayReservationFailure> {
         if control.process() != ProcessBinding::Worker(request.identity().worker_process_id())
             || !control.is_active()

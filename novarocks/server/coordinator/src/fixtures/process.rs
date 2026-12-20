@@ -103,6 +103,9 @@ impl Process {
                         tokio::runtime::Handle::current(),
                     ),
                     termination.clone(),
+                    &novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                        tokio::runtime::Handle::current(),
+                    ),
                 )),
                 termination,
                 registration_open: Mutex::new(true),

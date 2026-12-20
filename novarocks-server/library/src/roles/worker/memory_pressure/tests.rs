@@ -359,6 +359,7 @@ async fn worker_drain_and_deadline_do_not_wait_for_reclamation() {
             connectors.clone(),
             resources,
             runtime.clone(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(runtime.clone()),
             &scan.services(),
             #[cfg(novarocks_dev_controls)]
             None,

@@ -300,7 +300,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
             || Ok(binding),
         )
         .expect("original binding store token");
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(10),
         stop.view(),

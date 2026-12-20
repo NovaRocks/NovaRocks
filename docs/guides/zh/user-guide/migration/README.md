@@ -19,9 +19,11 @@ under the License.
 
 # 从 Trino 迁移查询
 
+[按源端名称找差异](compatibility.md) · [排序、重复行、时间与 JSON](results.md) · [迁移一张 Iceberg 表](cutover.md)
+
 [语句索引](../sql-statements/README.md) · [客户端](../clients/README.md)
 
-本文以 Trino 484 方言为参照，核对 NovaRocks 源码版本 `d76fa284cb`。先用 `novarocks --build-info` 记录自己的版本。能连接客户端、能解析 SQL、能在某个 Catalog 上执行，分别需要验证。
+本文以 Trino 484 方言为参照，核对 NovaRocks 源码版本 `8a8a46725f`。先用 `novarocks --build-info` 记录自己的版本。能连接客户端、能解析 SQL、能在某个 Catalog 上执行，分别需要验证。
 
 ## 先复现一个结果差异
 
@@ -40,10 +42,10 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 |---|---|---|
 | `FETCH FIRST`、`WITH TIES` | FETCH FIRST 当前返回 NOT_SUPPORTED | 需要固定行数时用 ORDER BY 和 LIMIT。保留并列边界用 [rank](../functions/window.md) |
 | `INTERSECT ALL`、`EXCEPT ALL` | 当前只支持去重形式 | 重复次数影响结果时，先按键计数核对。不能直接删掉 ALL |
-| `> ALL (...)`、`= ANY (...)` | 当前不支持这组量词比较 | 等值成员判断可先试 IN。遇到空集、空值和相关子查询要单独验证 |
+| `> ALL (...)`、`= ANY (...)` | 当前不支持这组量词比较 | 先核实 [IN 的单列投影和空值](results.md#量词与空值)。相关子查询另验 |
 | 命名窗口、窗口聚合 FILTER | 返回 NOT_SUPPORTED | 将窗口条件写在 OVER 中，条件求和用 [CASE](../functions/window.md) |
 | 单独的 UNNEST、WITH ORDINALITY、直接展开 MAP | 当前有输入关系、参数和序号限制 | 将数组放在左侧关系，映射先转 `map_entries`。依赖位置时先显式提供序号，见[集合示例](../functions/collections.md) |
-| `json_extract_scalar` | 当前返回 FUNCTION_NOT_FOUND | 按[路径与空值](../functions/json.md)改用 JSON_VALUE，检查类型、空路径和转换错误 |
+| `json_extract_scalar` | 当前返回 FUNCTION_NOT_FOUND | 先查 [JSON 的五类输入](results.md#json-路径与空值)，再决定是否采用 JSON_VALUE |
 | `EXPLAIN (TYPE IO)`、`TYPE VALIDATE`、`FORMAT JSON` | 对 SELECT 的这些选项返回 NOT_SUPPORTED | 先看文本计划和实际扫描指标，依赖 JSON 结构的工具需要单独适配 |
 | 用 CREATE OR REPLACE TABLE 替换表 | 返回 NOT_SUPPORTED，CTAS 也一样 | 建新表，校验内容与依赖后再安排切换。分步操作不提供原子替换。 |
 | 在 HMS 连接中写数据 | HMS 仅提供只读兼容访问 | 使用可写的 REST Catalog，按节点部署凭据。 |

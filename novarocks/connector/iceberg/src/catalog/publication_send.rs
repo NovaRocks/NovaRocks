@@ -163,7 +163,8 @@ impl EvidenceContext {
         novarocks_connector_types::ConnectorError,
     > {
         use crate::catalog::publication::EvidencePhase;
-        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::ConnectorRequestContext;
+        use novarocks_resource_api::stop::StopSource;
         let inherited = original.necessary_finalization_deadline_cap();
         let deadline = match self.phase() {
             EvidencePhase::Reclamation => self.deadline(),
@@ -176,7 +177,7 @@ impl EvidenceContext {
             // business stop. A nested publication must not replace it.
             original.stop().clone()
         } else {
-            ConnectorStopOwner::new().view()
+            StopSource::new().view()
         };
         let mut request = if original.io_admission().is_some() {
             original
@@ -289,10 +290,11 @@ pub(crate) mod tests {
     use crate::catalog::publication::CatalogEvidencePolicy;
     use novarocks_connector_api::connector::{
         ConnectorIoAdmissionPort, ConnectorIoRequest, ConnectorOperationControl,
-        ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorStopOwner,
-        ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest,
+        ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorStorageResolver,
+        ResolvedVendedS3Access, StorageAccessRequest,
     };
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorRangeScope};
+    use novarocks_resource_api::stop::StopSource;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -354,7 +356,7 @@ pub(crate) mod tests {
     }
 
     fn check_phase_projection(admission: Option<Arc<dyn ConnectorIoAdmissionPort>>) {
-        let business_stop = ConnectorStopOwner::new();
+        let business_stop = StopSource::new();
         let original = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             business_stop.view(),
@@ -393,7 +395,7 @@ pub(crate) mod tests {
 
         // The original phase may carry a host-owned stop. Only this stop,
         // never the already-cancelled business stop, survives nesting.
-        let phase_stop = ConnectorStopOwner::new();
+        let phase_stop = StopSource::new();
         let necessary = necessary.with_additional_stop(phase_stop.view());
         let nested = policy.begin_evidence(&necessary).unwrap();
         assert_eq!(nested.deadline(), grant.deadline());

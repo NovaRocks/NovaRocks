@@ -83,8 +83,8 @@ impl Scenario for SubscriptionLiveness {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        // Only slot zero owns the FE exchange opening probe. Reserve it for
-        // the query whose Data connection will be paused after capacity checks.
+        // Only the first statement is granted FE exchange-open receipts.
+        // Reserve it for the partition, even though capacity runs first.
         let candidates = std::iter::once(spec(SILENT))
             .chain((0..CANDIDATES).map(|_| spec(HELD)))
             .collect();
@@ -312,10 +312,9 @@ impl SubscriptionLiveness {
         context: &mut ScenarioContext,
         baseline: &QueryExecutionResourceSnapshot,
     ) -> Result<()> {
-        let opening_deadline = Instant::now() + OPEN;
         let original = Held::open(context, self.intent.take(0)?)?;
         let stream = original.stream.clone();
-        await_exchange_open(context, &stream, opening_deadline)?;
+        await_exchange_open(context, &stream, OPEN)?;
         let index = stream.index;
         let proxy = context.handle().rpc_data_fault_proxy(index)?;
         let advertised = context.handle().rpc_be_endpoint(index)?;

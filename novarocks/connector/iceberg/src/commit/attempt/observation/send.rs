@@ -778,7 +778,7 @@ mod tests {
     #[tokio::test]
     async fn duplicate_call_and_statement_stop_do_not_replace_the_live_requests_evidence() {
         let (journal, preparation) = super::super::tests::catalog_journal();
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let entered = Arc::new(Notify::new());
         let exit = Arc::new(Notify::new());
@@ -892,7 +892,7 @@ mod tests {
     #[tokio::test]
     async fn preparation_waits_for_started_work_to_exit_and_preserves_cancellation_kind() {
         let (journal, preparation) = super::super::tests::catalog_journal();
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let gate = Arc::new(crate::catalog::publication_send::test_authority::Gate::default());
         let preparation = preparation
             .with_statement_publication(Some(gate.clone()))
@@ -1081,7 +1081,7 @@ mod tests {
         let (mut journal, preparation) = super::super::tests::catalog_journal();
         let root = activity_scope();
         journal.activity = Some(root.generation());
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let entered = Arc::new(Notify::new());
         let exit = Arc::new(Notify::new());
@@ -1164,7 +1164,7 @@ mod tests {
             let (mut journal, preparation) = super::super::tests::catalog_journal();
             let root = activity_scope();
             journal.activity = Some(root.generation());
-            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+            let stop = novarocks_resource_api::stop::StopSource::new();
             let preparation = preparation.with_additional_stop(stop.view());
             if cancelled {
                 stop.request_stop();
@@ -1199,7 +1199,7 @@ mod tests {
         let (mut journal, preparation) = super::super::tests::catalog_journal();
         let root = activity_scope();
         journal.activity = Some(root.generation());
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let claim = journal.claim_send().unwrap();
         let entry = claim
@@ -1278,7 +1278,7 @@ mod tests {
             .publication_generation
             .bind(journal.current_checked().unwrap().evidence.incarnation())
             .unwrap();
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let active = journal.clone();
         let task = tokio::spawn(async move {
@@ -1381,7 +1381,7 @@ mod tests {
     #[tokio::test]
     async fn nested_publication_cannot_extend_the_original_positive_finalization() {
         let (parent, preparation) = super::super::tests::catalog_journal();
-        let business_stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let business_stop = novarocks_resource_api::stop::StopSource::new();
         let preparation = preparation.with_additional_stop(business_stop.view());
         let parent_grants = Arc::new(std::sync::Mutex::new(Vec::new()));
         let send = CapturedGrantSend {
@@ -1931,10 +1931,11 @@ mod tests {
     async fn catalog_applied_receiving_survives_ready_child_drop_and_noop_grants_nothing() {
         use novarocks_connector_api::connector::{
             ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
-            ConnectorCatalogMutationRequest, ConnectorCatalogMutationSession, ConnectorStopOwner,
+            ConnectorCatalogMutationRequest, ConnectorCatalogMutationSession,
         };
         use novarocks_connector_types::DropPolicy;
         use novarocks_connector_types::{ConnectorNamespaceIdentity, LocalConnectorBindingKey};
+        use novarocks_resource_api::stop::StopSource;
         for (no_op, panic_on_drop) in [(false, false), (false, true), (true, false)] {
             let descriptor = CatalogConnectorBinding {
                 connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
@@ -1963,7 +1964,7 @@ mod tests {
             .unwrap();
             let context = ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
-                ConnectorStopOwner::new().view(),
+                StopSource::new().view(),
                 1024,
                 4096,
                 novarocks_connector_types::testkit::statement_operation_identity(),

@@ -19,6 +19,10 @@ under the License.
 
 # 提交改动
 
+[如何核对改名和新增重载](references.md#用检查器演示缺一个重载)
+
+[编写和校验参考条目](references.md)
+
 [开发者手册](../README.md) · [选择验证方式](../testing/README.md) · [仓库约定](../../../../../AGENTS.md)
 
 ## 明确改动范围
@@ -27,7 +31,7 @@ under the License.
 
 ## 维护生成资料
 
-下面的命令在仓库根目录运行，沿用[开发环境](../getting-started/README.md)。修改下表任一来源后重新生成。仅检查当前源码和页面是否一致时，直接运行 `check`。
+先按[参考条目说明](references.md#验证一次修改)安装文档工具依赖。下面的命令在仓库根目录运行，沿用[开发环境](../getting-started/README.md)。修改下表任一来源后重新生成。仅检查当前源码和页面是否一致时，直接运行 `check`。
 
 | 发布页面 | 来源 |
 |---|---|
@@ -74,3 +78,7 @@ git diff --cached
 ```
 
 确认暂存区只有预期内容再提交，例如 `git commit -m "Clarify array indexing in the scalar function guide"`。按 [PR 模板](../../../../../.github/PULL_REQUEST_TEMPLATE.md)说明变更、命令、结果、未运行项及 ADR 影响。推送后核对 PR 的实际提交和检查结果，区分[本地验证、PR 检查和合并队列](../testing/test-governance.md#pr-准入链路)。
+
+## 审查一项跨章改动
+
+从用户能看到的差异开始。新增重载时先点开索引对应的签名，检查正常值、NULL、错误和结果类型。再从开发者页找到贡献函数、测试和生成入口。变动部署和会话项时核对实际消费者、适用角色、默认来源及撤销方法。改名或移动页时搜索源码中的诊断文字、文档输入和普通入链。把需要专用服务的验证单列，交代是否实际执行以及用的版本。

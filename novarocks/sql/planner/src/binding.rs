@@ -115,6 +115,7 @@ struct SqlFunctionCallFacts {
 
     statement_start: Option<novarocks_scalar_types::StatementStartUtc>,
     time_zone: Option<novarocks_scalar_types::TimeZoneKey>,
+    locale: Option<novarocks_scalar_types::TemporalLocale>,
     aggregate_state_source: Option<Arc<novarocks_scalar_types::AggregateStateInterpretation>>,
     json_path_identity: Option<JsonPathIdentity>,
 }
@@ -187,6 +188,7 @@ impl SqlFunctionBinding {
                 result_constraint_origin,
                 statement_start: None,
                 time_zone: None,
+                locale: None,
                 aggregate_state_source: None,
                 json_path_identity: None,
             },
@@ -291,7 +293,8 @@ impl SqlFunctionBinding {
         use novarocks_scalar_types::SemanticParameterKey as K;
         let start = dependencies.contains(&K::StatementStartUtc);
         let zone = dependencies.contains(&K::TimeZone);
-        if start || zone {
+        let locale = dependencies.contains(&K::Locale);
+        if start || zone || locale {
             let environment = environment.ok_or_else(|| {
                 novarocks_functions::FunctionBindingError::UnavailableImplementation(
                     self.selected.overload.clone(),
@@ -300,13 +303,32 @@ impl SqlFunctionBinding {
             let facts = &mut Arc::make_mut(&mut self.0).facts;
             facts.statement_start = start.then_some(environment.start);
             facts.time_zone = zone.then_some(environment.zone);
+            facts.locale = locale.then_some(environment.locale);
         }
         Ok(self)
     }
 
-    /// IDs 0–3 were reserved for retired parameter sources. A statement
-    /// body has one original instant and one effective time zone; required
-    /// property constants use their own environment and parameter table.
+    /// Bind in declaration order. Each optional slot is a frozen fact of
+    /// this call, independent of which other values the statement carries.
+    fn statement_time_slots(
+        &self,
+    ) -> [Option<(
+        novarocks_scalar_types::SemanticParameterRef,
+        novarocks_scalar_types::SemanticParameterValue,
+    )>; 3] {
+        use novarocks_scalar_types::{SemanticParameterRef as R, SemanticParameterValue as V};
+        let facts = &self.0.facts;
+        [
+            facts
+                .statement_start
+                .map(|v| (R::STATEMENT_START, V::StatementStartUtc(v))),
+            facts
+                .time_zone
+                .map(|v| (R::STATEMENT_TIME_ZONE, V::TimeZone(v))),
+            facts.locale.map(|v| (R::STATEMENT_LOCALE, V::Locale(v))),
+        ]
+    }
+
     pub(crate) fn statement_time_parameters(
         &self,
     ) -> impl Iterator<
@@ -315,27 +337,26 @@ impl SqlFunctionBinding {
             novarocks_scalar_types::SemanticParameterValue,
         ),
     > {
-        use novarocks_scalar_types::{
-            SemanticParameterId as I, SemanticParameterRef as R, SemanticParameterValue as V,
-        };
-        [
-            self.0
-                .facts
-                .statement_start
-                .map(|start| (4, V::StatementStartUtc(start))),
-            self.0.facts.time_zone.map(|zone| (5, V::TimeZone(zone))),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|(id, value)| {
-            (
-                R {
-                    id: I::new(id),
-                    expected_key: value.key(),
-                },
-                value,
-            )
-        })
+        self.statement_time_slots().into_iter().flatten()
+    }
+
+    /// Lend only the occupied slots without allocating a vector for every call.
+    pub(crate) fn with_statement_time_references<T>(
+        &self,
+        visit: impl FnOnce(&[novarocks_scalar_types::SemanticParameterRef]) -> T,
+    ) -> T {
+        let slots = self.statement_time_slots();
+        let mut references = slots
+            .each_ref()
+            .map(|_| novarocks_scalar_types::SemanticParameterRef::STATEMENT_START);
+        let len = slots
+            .into_iter()
+            .flatten()
+            .fold(0, |index, (reference, _)| {
+                references[index] = reference;
+                index + 1
+            });
+        visit(&references[..len])
     }
 
     pub fn result_constraint(&self) -> Option<&novarocks_functions::FunctionValueType> {

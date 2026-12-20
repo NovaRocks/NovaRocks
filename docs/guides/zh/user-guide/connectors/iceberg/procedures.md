@@ -1,0 +1,76 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# Iceberg 表过程参数与执行检查
+
+[操作与版本](README.md) · [DDL](../../sql-statements/alter-table.md) · [提交结果](lake-publication.md)
+
+使用 `ALTER TABLE lake.demo_shop.sales EXECUTE 过程名(参数名 => 值)`。本页列出可写 REST 表上的入口。先确认用户有相应读取、写入和删除权限，目标不属于受保护的物化视图存储。先记录 SHOW CREATE TABLE、当前快照和 `$refs`。没有通用的撤销命令。网络中断后要先[判定提交状态](lake-publication.md)，再决定是否重试。
+
+## 整理和登记
+
+### `optimize`
+
+`file_size_threshold` 是大小文本，省略时为 `'100MB'`。不用 WHERE，当前不能通过 `sorted_by` 指定写出排序。文件大小影响选择，挂有删除记录的文件即便超过阈值也可能被改写。选中原文件后规划与提交之间若出现分区规范变化，重读定义后再发起。返回重写数据文件、移除删除文件、新增数据文件的三个计数。核对行集、活跃文件和行血缘，原文件是否还可读取决于快照保留。参阅[两次追加练习](snapshot-audit.md)。
+
+### `optimize_manifests`
+
+没有参数。整理清单布局，数据文件内容保持原样。没有可合并清单时可无行返回。实际改写时读四项指标，分别是改写、新增、保留的 manifest 数以及处理的条目数。对照 `$manifests` 和基表行集，重新提交前先核对上一次提交的快照。
+
+### `add_files`
+
+必填 `location` 和 `format => 'PARQUET'`。`recursive_directory` 是文本，默认 `'fail'`，发现可见子目录文件即失败，`'true'` 递归纳入，`'false'` 跳过子目录。需启用过程，目标为非分区 V1 或 V2 的 main。按[文件登记条件](dml.md#登记已有-parquet-文件)核对字段 ID、路径、权限和当前快照中的存活记录。
+
+登记把现有文件纳入表管理，调用前确认生产方已封存文件，且不与其他表共用清理路径。对照 `$files` 和数据行，失败后查每条候选路径再决定是否重新登记。不要直接删除已登记的对象。
+
+## 快照和物理清理
+
+### `expire_snapshots`
+
+`retention_threshold` 默认 `'7d'`，须满足目录的有效下限。`retain_last` 至少为 1，省略则使用表属性 `history.expire.min-snapshots-to-keep`，通常为 1。`clean_expired_metadata` 默认 false，为 true 时还可能清除无用的旧 Schema 和分区规范。`gc.enabled=false` 时拒绝。
+
+先对照各分支和标签的保留设置。过期提交会改变可读历史，随后才回收文件，成功无结果行。查 `$snapshots`、`$refs` 和回收日志。已经删除的文件只有在另有完整副本和对应元数据时才具备恢复前提。
+
+### `remove_orphan_files`
+
+唯一参数 `retention_threshold` 默认 `'7d'`，此过程有独立的最小保留期。按[完整扫描规则](maintenance.md)核对目录所有权、活跃引用、对象时间和仍在写入的文件。共享目录、未完成的长写入或无法核对的发布结果都应先排查。该操作可直接删除未被引用的物理对象。逐项检查处理的 manifest、活跃和扫描文件数、删除数及字节数。误删未提交文件不能靠时间旅行恢复。
+
+## 定义和列序
+
+| 过程 | 必填项和缺省 | 操作后的检查与恢复条件 |
+|---|---|---|
+| `move_column` | `column`、`position`，位置为 FIRST 时不需要参照列，BEFORE 或 AFTER 需 `reference` | 对照 SHOW COLUMNS 和旧列序。按位置写入前重新核对目标列。恢复要知道原相邻列 |
+| `set_column_not_null` | `column`，可指定受支持的嵌套字段路径 | 对历史数据先查 NULL 并确保后续写入符合约束。核对定义，解除用 ALTER COLUMN DROP NOT NULL，已拒绝的写入需单独处理 |
+| `unset_extra_properties` | `keys` 为键名数组，`if_exists` 默认 false，缺键时失败 | 先保存原键值，重新读取属性确认逐项移除。需要恢复时只能重新设置可写的属性 |
+
+例子及受保护的键见[模式演进](schema-evolution.md)。调整列和属性不保证既有文件被重写，建议选一份旧文件和一次新写入分别验证。
+
+## 快照名称
+
+### `create_tag`
+
+`name` 必填。`snapshot_id` 省略时选当前快照。`replace` 和 `if_not_exists` 默认都为 false，选择替换或跳过之一。先记下同名标签原先的快照号，修改后在 `$refs` 核对类型、目标和按标签读取的行集。跳过同名对象不代表它已指向预期快照。
+
+### `drop_tag`
+
+`name` 必填，`if_exists` 默认 false。删除的是标签，后续过期可能使原快照不可读。确认分支、消费任务和保留要求。只有原快照尚在时才可按记下的 ID [重建标签](branches-and-tags.md)。
+
+## 仅开发构建
+
+`add_equality_delete` 使用 `columns` 字段名数组与 `rows` 行数组构造等值删除文件，两项都需要。值的数量和类型应与字段顺序匹配。该入口服务于隔离测试，改变可见行集。用 V2 独占表核对命中行、其余行及历史快照。正常应用按 [DELETE](../../sql-statements/delete.md) 的语义变更数据。

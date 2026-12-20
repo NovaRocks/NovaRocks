@@ -9,6 +9,7 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
+novarocks-coordination-runtime.workspace = true
 novarocks-worker-rpc.workspace = true
 novarocks-worker-execution.workspace = true
 novarocks-rpc-transport.workspace = true
@@ -40,6 +41,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 tower = { workspace = true, features = ["util"] }
 tonic = { workspace = true, features = ["transport"] }
 prost.workspace = true

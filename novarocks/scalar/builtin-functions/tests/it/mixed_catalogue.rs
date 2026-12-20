@@ -2468,3 +2468,251 @@ fn retired_dround_does_not_install_a_public_binding() {
             .is_none()
     );
 }
+
+#[test]
+fn calendar_and_duration_overloads_replay_with_only_the_selected_environment() {
+    use novarocks_functions::{
+        FunctionArgumentType, FunctionResultType, testkit::PreparedCallPair,
+    };
+    use novarocks_scalar_types::{
+        IntervalField::{Day, Second},
+        IntervalQualifier, SemanticParameterRef as Ref, SemanticParameterValue, SemanticParameters,
+        TemporalPrecision as P, TemporalType as T, TimeZoneKey,
+    };
+    use std::borrow::Cow;
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let bigint = FunctionValueType::new(DataType::Int64, false);
+    let text = FunctionValueType::new(DataType::Utf8View, false);
+    let stamp = temporal_type(T::Timestamp(P::PICOSECONDS));
+    let zoned = temporal_type(T::TimestampWithTimeZone(P::DEFAULT));
+    let offset = temporal_type(T::TimeWithTimeZone(P::NANOSECONDS));
+    let interval = temporal_type(T::Interval(
+        IntervalQualifier::new(Day, Second, 9, P::MICROSECONDS).unwrap(),
+    ));
+    let mut cases = vec![
+        ("current_timezone", None, &text),
+        (
+            "human_readable_seconds",
+            Some(FunctionValueType::new(DataType::Float64, false)),
+            &text,
+        ),
+        ("parse_duration", Some(text.clone()), &interval),
+        ("to_milliseconds", Some(interval.clone()), &bigint),
+    ];
+    for input in [
+        FunctionValueType::new(DataType::Date32, false),
+        stamp.clone(),
+        zoned.clone(),
+    ] {
+        for name in ["year_of_week", "yow"] {
+            cases.push((name, Some(input.clone()), &bigint));
+        }
+    }
+    for input in [offset.clone(), zoned.clone()] {
+        cases.push(("timezone", Some(input.clone()), &text));
+        for name in ["timezone_hour", "timezone_minute"] {
+            cases.push((name, Some(input.clone()), &bigint));
+        }
+    }
+    for input in [
+        temporal_type(T::Time(P::DEFAULT)),
+        offset,
+        stamp,
+        zoned,
+        interval.clone(),
+    ] {
+        cases.push(("millisecond", Some(input), &bigint));
+    }
+    let zone = Ref::STATEMENT_TIME_ZONE;
+    let parameters = SemanticParameters::try_new([(
+        zone.id,
+        SemanticParameterValue::TimeZone(TimeZoneKey::UTC),
+    )])
+    .unwrap();
+    for (name, input, expected) in cases {
+        let arguments = input
+            .iter()
+            .map(|ty| FunctionArgument::Value {
+                value_type: ty.clone(),
+                constant: None,
+            })
+            .collect::<Vec<_>>();
+        let call = CallCase::scalar(name, &catalogue, CallBinding::User(name), &arguments);
+        let bound = call.bind(&control).unwrap();
+        assert_eq!(
+            bound.selected.result_type,
+            FunctionResultType::Scalar(expected.clone()),
+            "{name}"
+        );
+        assert_eq!(
+            bound.selected.argument_types.as_ref(),
+            input
+                .into_iter()
+                .map(FunctionArgumentType::Value)
+                .collect::<Vec<_>>(),
+            "{name}"
+        );
+        let mut exact = CallCase::scalar(
+            name,
+            &catalogue,
+            CallBinding::Exact {
+                function: &bound.function_id,
+                overload: &bound.selected.overload,
+            },
+            &arguments,
+        );
+        exact.request.expected_result_type = Some(expected);
+        if name == "current_timezone" {
+            exact.environment = std::slice::from_ref(&zone);
+            exact.parameters = Cow::Borrowed(&parameters);
+        }
+        let replay = exact.bind(&control).unwrap();
+        assert_eq!(replay.selected, bound.selected, "{name}");
+        let fresh = exact.prepare_fresh(&replay, &control).unwrap();
+        let frozen = exact
+            .prepare_frozen(&replay, fresh.call_contract().effects(), &control)
+            .unwrap();
+        let pair = PreparedCallPair::try_new(replay, fresh, frozen).unwrap();
+        assert_eq!(
+            pair.call_effects().environment.as_ref(),
+            exact.environment,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn temporal_text_overloads_replay_exact_widths_and_environment_references() {
+    use novarocks_functions::{FunctionResultType, testkit::PreparedCallPair};
+    use novarocks_scalar_types::{
+        CharacterKind, CharacterType, SemanticParameterRef as Ref, SemanticParameterValue as Param,
+        SemanticParameters, StatementStartUtc, TemporalLocale, TemporalPrecision as P,
+        TemporalType as T, TimeZoneKey, ValueKind, ValueLayout, ValueTypeRef,
+        ValueTypeStorageLifetime,
+    };
+    use std::borrow::Cow;
+
+    let bounded = |n| {
+        let storage = ValueTypeStorageLifetime::pure();
+        FunctionValueType::try_from_value(
+            ValueTypeRef::try_new(
+                ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, n).unwrap()),
+                false,
+                storage.clone(),
+            )
+            .unwrap(),
+            ValueLayout::try_new(&DataType::Utf8View, storage).unwrap(),
+        )
+        .unwrap()
+    };
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let start = Ref::STATEMENT_START;
+    let zone = Ref::STATEMENT_TIME_ZONE;
+    let locale = Ref::STATEMENT_LOCALE;
+    let parameters = SemanticParameters::try_new([
+        (
+            start.id,
+            Param::StatementStartUtc(StatementStartUtc::try_new(0, 0).unwrap()),
+        ),
+        (zone.id, Param::TimeZone(TimeZoneKey::UTC)),
+        (locale.id, Param::Locale(TemporalLocale::Chinese)),
+    ])
+    .unwrap();
+    let zoned = temporal_type(T::TimestampWithTimeZone(P::DEFAULT));
+    let nanos = temporal_type(T::TimestampWithTimeZone(P::NANOSECONDS));
+    let local = temporal_type(T::Timestamp(P::PICOSECONDS));
+    let date = FunctionValueType::new(DataType::Date32, false);
+    let text = FunctionValueType::new(DataType::Utf8View, false);
+    let bigint = FunctionValueType::new(DataType::Int64, false);
+    let decimal = FunctionValueType::new(DataType::Decimal128(38, 2), false);
+
+    for (name, inputs, result, environment) in [
+        ("from_iso8601_date", vec![bounded(10)], date.clone(), vec![]),
+        (
+            "from_iso8601_timestamp",
+            vec![bounded(20)],
+            zoned.clone(),
+            vec![zone],
+        ),
+        (
+            "from_iso8601_timestamp_nanos",
+            vec![bounded(30)],
+            nanos.clone(),
+            vec![zone],
+        ),
+        (
+            "from_unixtime_nanos",
+            vec![bigint],
+            nanos.clone(),
+            vec![zone],
+        ),
+        (
+            "from_unixtime_nanos",
+            vec![decimal],
+            nanos.clone(),
+            vec![zone],
+        ),
+        ("to_iso8601", vec![date], bounded(16), vec![]),
+        ("to_iso8601", vec![local.clone()], bounded(35), vec![]),
+        ("to_iso8601", vec![nanos], bounded(38), vec![]),
+        (
+            "parse_datetime",
+            vec![bounded(12), bounded(10)],
+            zoned.clone(),
+            vec![start, zone, locale],
+        ),
+        (
+            "format_datetime",
+            vec![local, bounded(4)],
+            text.clone(),
+            vec![locale],
+        ),
+        (
+            "format_datetime",
+            vec![zoned, bounded(4)],
+            text,
+            vec![locale],
+        ),
+    ] {
+        let arguments = inputs
+            .into_iter()
+            .map(|value_type| FunctionArgument::Value {
+                value_type,
+                constant: None,
+            })
+            .collect::<Vec<_>>();
+        let call = CallCase::scalar(name, &catalogue, CallBinding::User(name), &arguments);
+        let bound = call.bind(&control).unwrap();
+        assert_eq!(
+            bound.selected.result_type,
+            FunctionResultType::Scalar(result.clone()),
+            "{name}"
+        );
+        let mut exact = CallCase::scalar(
+            name,
+            &catalogue,
+            CallBinding::Exact {
+                function: &bound.function_id,
+                overload: &bound.selected.overload,
+            },
+            &arguments,
+        );
+        exact.request.expected_result_type = Some(&result);
+        exact.environment = &environment;
+        exact.parameters = Cow::Borrowed(&parameters);
+        let replay = exact.bind(&control).unwrap();
+        assert_eq!(replay.selected, bound.selected, "{name}");
+        let fresh = exact.prepare_fresh(&replay, &control).unwrap();
+        let frozen = exact
+            .prepare_frozen(&replay, fresh.call_contract().effects(), &control)
+            .unwrap();
+        let pair = PreparedCallPair::try_new(replay, fresh, frozen).unwrap();
+        assert_eq!(
+            pair.call_effects().environment.as_ref(),
+            environment,
+            "{name}"
+        );
+    }
+}

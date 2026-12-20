@@ -584,13 +584,13 @@ mod tests {
         ConnectorReadDynamicFilter, ConnectorTurn, OwnedConnectorPageStream, PageSourceMetrics,
         SourcePage,
     };
-    use novarocks_connector_api::connector::{ConnectorStopOwner, ConnectorStopView};
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_execution::connector::{SplitQueueConfig, SplitQueueKey, SplitQueueRegistry};
     use novarocks_execution::exec::pipeline::driver_step::ConnectorTurnControl;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_local_program::SlotId;
     use novarocks_proto::connector_read as dto;
+    use novarocks_resource_api::stop::{StopSource, StopToken};
     use novarocks_rpc_codec::FieldPath;
     use novarocks_rpc_codec::connector_read::ConnectorReadDecoder;
     use novarocks_rpc_codec::connector_read::ConnectorTableScanSource;
@@ -892,7 +892,7 @@ mod tests {
         )
     }
 
-    fn request(cancellation: ConnectorStopView) -> ConnectorRequestContext {
+    fn request(cancellation: StopToken) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
             cancellation,
@@ -1276,11 +1276,8 @@ mod tests {
                     true,
                 )
                 .unwrap();
-            let source = stream_source_with(
-                provider.clone(),
-                queues,
-                request(ConnectorStopOwner::new().view()),
-            );
+            let source =
+                stream_source_with(provider.clone(), queues, request(StopSource::new().view()));
             let op = bind(&source);
             let (mut host, turn) = ConnectorTurnControl::new();
             host.begin(Instant::now() + Duration::from_secs(3600));
@@ -1302,11 +1299,7 @@ mod tests {
             .queue(NODE)
             .offer_splits(NODE, vec![read_unit()], true)
             .unwrap();
-        let source = stream_source_with(
-            single.clone(),
-            queues,
-            request(ConnectorStopOwner::new().view()),
-        );
+        let source = stream_source_with(single.clone(), queues, request(StopSource::new().view()));
         let op = bind(&source);
         let (mut host, turn) = ConnectorTurnControl::new();
         host.begin(Instant::now() + Duration::from_secs(3600));
@@ -1324,7 +1317,7 @@ mod tests {
         let source = stream_source_with(
             Arc::clone(&provider) as Arc<dyn ConnectorPageSourceProvider>,
             Arc::clone(&queues),
-            request(ConnectorStopOwner::new().view()),
+            request(StopSource::new().view()),
         );
         let op = bind(&source);
         let (mut host, turn) = ConnectorTurnControl::new();
@@ -1363,7 +1356,7 @@ mod tests {
         let source = stream_source_with(
             Arc::clone(&provider) as Arc<dyn ConnectorPageSourceProvider>,
             Arc::clone(&queues),
-            request(ConnectorStopOwner::new().view()),
+            request(StopSource::new().view()),
         );
         let op = bind(&source);
         queues
@@ -1405,7 +1398,7 @@ mod tests {
         let source = stream_source_with(
             Arc::clone(&provider) as Arc<dyn ConnectorPageSourceProvider>,
             Arc::clone(&queues),
-            request(ConnectorStopOwner::new().view()),
+            request(StopSource::new().view()),
         );
         let op = bind(&source);
         queues
@@ -1440,7 +1433,7 @@ mod tests {
         let source = stream_source_with(
             Arc::clone(&provider) as Arc<dyn ConnectorPageSourceProvider>,
             Arc::clone(&queues),
-            request(ConnectorStopOwner::new().view()),
+            request(StopSource::new().view()),
         );
         let op = bind(&source);
         queues
@@ -1483,7 +1476,7 @@ mod tests {
         let source = stream_source_with(
             Arc::clone(&provider) as Arc<dyn ConnectorPageSourceProvider>,
             Arc::clone(&queues),
-            request(ConnectorStopOwner::new().view()),
+            request(StopSource::new().view()),
         );
         let op = bind(&source);
         queues
@@ -1523,7 +1516,7 @@ mod tests {
         let source = stream_source_with(
             Arc::clone(&provider) as Arc<dyn ConnectorPageSourceProvider>,
             Arc::clone(&queues),
-            request(ConnectorStopOwner::new().view()),
+            request(StopSource::new().view()),
         );
         let op = bind(&source);
         queues
@@ -1557,7 +1550,7 @@ mod tests {
         let source = stream_source_with(
             Arc::clone(&provider) as Arc<dyn ConnectorPageSourceProvider>,
             Arc::clone(&queues),
-            request(ConnectorStopOwner::new().view()),
+            request(StopSource::new().view()),
         );
         let op = bind(&source);
         queues
@@ -1585,7 +1578,7 @@ mod tests {
         let source = stream_source_with(
             Arc::clone(&provider) as Arc<dyn ConnectorPageSourceProvider>,
             Arc::clone(&queues),
-            request(ConnectorStopOwner::new().view()),
+            request(StopSource::new().view()),
         );
         let op = bind(&source);
         let (mut host, turn) = ConnectorTurnControl::new();
@@ -1598,7 +1591,7 @@ mod tests {
     #[test]
     fn a_cancelled_attempt_opens_no_connector() {
         let provider = ScriptedStreamProvider::new(vec![vec![Some(int_page(vec![1]))]]);
-        let owner = ConnectorStopOwner::new();
+        let owner = StopSource::new();
         owner.request_stop();
         let source = stream_source_with(
             Arc::clone(&provider) as Arc<dyn ConnectorPageSourceProvider>,
@@ -1623,7 +1616,7 @@ mod tests {
         let source = stream_source_with(
             Arc::clone(&provider) as Arc<dyn ConnectorPageSourceProvider>,
             Arc::clone(&queues),
-            request(ConnectorStopOwner::new().view()),
+            request(StopSource::new().view()),
         );
         let op = bind(&source);
         queues
@@ -1653,7 +1646,7 @@ mod tests {
         let source = stream_source_with(
             Arc::clone(&provider) as Arc<dyn ConnectorPageSourceProvider>,
             Arc::clone(&queues),
-            request(ConnectorStopOwner::new().view()),
+            request(StopSource::new().view()),
         )
         .with_backend_dynamic_filter(Arc::new(CompleteAllDynamicFilter::new(covered)));
         let op = bind(&source);
@@ -1687,7 +1680,7 @@ mod tests {
         let source = stream_source_with(
             provider.clone(),
             queues.clone(),
-            request(ConnectorStopOwner::new().view()),
+            request(StopSource::new().view()),
         );
         let op = bind(&source);
         queues
@@ -1733,7 +1726,7 @@ mod tests {
         let source = stream_source_with(
             ScriptedStreamProvider::new(Vec::new()) as Arc<dyn ConnectorPageSourceProvider>,
             attempt_queues(),
-            request(ConnectorStopOwner::new().view()),
+            request(StopSource::new().view()),
         );
         let op = bind(&source);
         let (mut host, turn) = ConnectorTurnControl::new();

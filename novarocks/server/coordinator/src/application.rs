@@ -690,6 +690,7 @@ pub struct CoordinatorApplicationHost {
     query_runtime: CoordinatorQueryRuntimeConfig,
     execution_runtime_owner: CoordinatorExecutionRuntimeOwner,
     execution_role: novarocks_cluster_types::ClusterRole,
+    coordination: novarocks_coordination_runtime::CoordinationExecutor,
     data_runtime: CoordinatorDataRuntime,
     control_runtime: Option<CoordinatorControlRuntime>,
     control_membership_failure: Option<Arc<MembershipShutdownError>>,
@@ -810,6 +811,7 @@ impl StatementClock {
         Ok((
             time,
             novarocks_scalar_types::StatementTimeEnvironment {
+                locale: novarocks_scalar_types::TemporalLocale::English,
                 start,
                 zone: self.default_zone,
             },
@@ -820,6 +822,7 @@ impl StatementClock {
 #[cfg(test)]
 pub(crate) fn test_statement_time() -> novarocks_scalar_types::StatementTimeEnvironment {
     novarocks_scalar_types::StatementTimeEnvironment {
+        locale: novarocks_scalar_types::TemporalLocale::English,
         start: novarocks_scalar_types::StatementStartUtc::try_new(1, 234_567_890).unwrap(),
         zone: novarocks_scalar_types::TimeZoneKey::UTC,
     }
@@ -1141,6 +1144,7 @@ impl CoordinatorApplicationHost {
         execution: CoordinatorExecutionConfig,
         backend: ClusterWorkerOpenConfig,
         data_runtime: Handle,
+        coordination: novarocks_coordination_runtime::CoordinationExecutor,
         rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
@@ -1150,6 +1154,7 @@ impl CoordinatorApplicationHost {
             backend,
             Vec::new(),
             data_runtime,
+            coordination,
             rpc_trust,
             rpc_transport,
         )
@@ -1162,6 +1167,7 @@ impl CoordinatorApplicationHost {
         backend: ClusterWorkerOpenConfig,
         connector_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
         data_runtime: Handle,
+        coordination: novarocks_coordination_runtime::CoordinationExecutor,
         rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
@@ -1175,6 +1181,7 @@ impl CoordinatorApplicationHost {
             backend,
             connector_role_factories,
             data_runtime,
+            coordination,
             rpc_trust,
             rpc_transport,
         )?);
@@ -1191,6 +1198,7 @@ impl CoordinatorApplicationHost {
         backend: ClusterWorkerOpenConfig,
         connector_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
         data_runtime: Handle,
+        coordination: novarocks_coordination_runtime::CoordinationExecutor,
         rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
@@ -1209,6 +1217,7 @@ impl CoordinatorApplicationHost {
             backend,
             connector_control,
             data_runtime,
+            coordination,
             rpc_trust,
             rpc_transport,
         )
@@ -1219,6 +1228,7 @@ impl CoordinatorApplicationHost {
         backend: ClusterWorkerOpenConfig,
         connector_control: Arc<ConnectorControlHost>,
         data_runtime: Handle,
+        coordination: novarocks_coordination_runtime::CoordinationExecutor,
         rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
@@ -1264,6 +1274,7 @@ impl CoordinatorApplicationHost {
         })?;
         let data_runtime = CoordinatorDataRuntime::new_with_rpc_trust(
             data_runtime,
+            coordination.transport(),
             rpc_trust,
             rpc_transport,
             execution.transport_budget.into_codec(),
@@ -1326,6 +1337,7 @@ impl CoordinatorApplicationHost {
             },
             execution_runtime_owner,
             execution_role,
+            coordination,
             data_runtime,
             control_runtime: None,
             control_membership_failure: None,
@@ -1481,12 +1493,8 @@ impl CoordinatorApplicationHost {
                     .await);
             }
         }
-        match CoordinatorNodeManager::open(
-            backend,
-            tokio::runtime::Handle::current(),
-            host.data_runtime.clone(),
-        )
-        .await
+        match CoordinatorNodeManager::open(backend, &host.coordination, host.data_runtime.clone())
+            .await
         {
             Ok(topology) => host.topology = Some(topology),
             Err(error) => {
@@ -1514,14 +1522,6 @@ impl CoordinatorApplicationHost {
         }
         host.catalog_role_runtime_mut().prune = Some(catalog_prune);
 
-        if let Err(error) = host.topology().start_heartbeat_manager().map_err(|error| {
-            CoordinatorApplicationError::new(
-                CoordinatorApplicationErrorKind::ClusterWorkerOpen,
-                error,
-            )
-        }) {
-            return Err(host.cleanup_open_error(error).await);
-        }
         let process_observation =
             Arc::clone(host.topology()) as novarocks_query::api::WorkerProcessObservationService;
         let pollers = NonZeroUsize::new(host.data_runtime.handle().metrics().num_workers())
@@ -1534,6 +1534,7 @@ impl CoordinatorApplicationHost {
                 history: None,
             },
             &host.data_runtime,
+            &host.coordination,
             process_observation,
         ) {
             Ok(runtime) => host.control_runtime = Some(runtime),
@@ -2037,10 +2038,6 @@ impl CoordinatorApplicationHost {
         })
     }
 
-    /// Releases process-local join ownership after bounded graceful shutdown
-    /// failed and the production runner has irrevocably committed to FE process
-    /// exit. This is not a reusable shutdown path: admission remains closed and
-    /// the Host must be dropped immediately after the runner returns.
     /// Releases process-local join ownership only after the Server role runner
     /// has exhausted its bounded convergence attempts and committed to exit.
     pub fn abandon_for_process_exit(&mut self) {
@@ -2048,13 +2045,8 @@ impl CoordinatorApplicationHost {
         if let Some(runtime) = self.control_runtime.take() {
             runtime.retain_until_process_exit();
         }
-        if let Some(topology) = self.topology.as_ref()
-            && let Err(error) = topology.request_heartbeat_stop_for_process_exit()
-        {
-            tracing::error!(
-                %error,
-                "failed to signal coordinator heartbeat manager before process exit"
-            );
+        if let Some(topology) = self.topology.as_ref() {
+            topology.request_stop(Instant::now());
         }
         self.data_runtime
             .request_connector_io_shutdown_for_process_exit();
@@ -2134,7 +2126,7 @@ impl CoordinatorApplicationHost {
         }
         trace_shutdown_stage("heartbeat_join_started");
         let heartbeat_error = match self.topology.as_ref() {
-            Some(topology) => topology.stop_heartbeat_manager_until(deadline).await.err(),
+            Some(topology) => topology.shutdown_until(deadline).await.err(),
             None => None,
         };
         trace_shutdown_stage("heartbeat_join_returned");
@@ -2457,6 +2449,9 @@ mod tests {
             backend,
             Vec::new(),
             tokio::runtime::Handle::current(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
             test_rpc_trust(),
             RpcClientTransport::plaintext(),
         )
@@ -2565,6 +2560,9 @@ mod tests {
             backend,
             Vec::new(),
             tokio::runtime::Handle::current(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
             test_rpc_trust(),
             RpcClientTransport::plaintext(),
         )

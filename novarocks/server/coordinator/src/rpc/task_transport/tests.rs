@@ -2614,7 +2614,7 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
     let HeartbeatOutcome::Ok {
         descriptor: observed,
         ..
-    } = outcome.outcome
+    } = outcome.outcome.expect("no local probe failure")
     else {
         panic!("control heartbeat must complete");
     };
@@ -2724,7 +2724,7 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
     let HeartbeatOutcome::Ok {
         descriptor: observed,
         ..
-    } = outcome.outcome
+    } = outcome.outcome.expect("no local probe failure")
     else {
         panic!("authorized same-version worker must report its complete descriptor");
     };
@@ -2745,7 +2745,8 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
             .node_id = node_id;
         let outcome = probe().await;
         assert!(outcome.channel.is_none());
-        let HeartbeatOutcome::Failed { err } = outcome.outcome else {
+        let HeartbeatOutcome::Failed { err } = outcome.outcome.expect("no local probe failure")
+        else {
             panic!("invalid same-version descriptor must be rejected");
         };
         assert!(err.contains("worker_process_descriptor.node_id"), "{err}");
@@ -2762,7 +2763,7 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
     let HeartbeatOutcome::Ok {
         descriptor: observed,
         ..
-    } = outcome.outcome
+    } = outcome.outcome.expect("no local probe failure")
     else {
         panic!("authorized identifiable foreign worker remains observable");
     };

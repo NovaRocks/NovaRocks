@@ -287,7 +287,7 @@ fn rest_concurrent_registration_rechecks_paths_and_reuses_added_manifests() {
             &first,
             &target.connector,
             a_location.clone(),
-            context(&ConnectorStopOwner::new()),
+            context(&novarocks_resource_api::stop::StopSource::new()),
             &budget,
         );
         let (first_commit, a_manifest) = std::thread::scope(|scope| {
@@ -404,7 +404,7 @@ fn rest_lost_registration_response_retains_exact_evidence_until_reconciliation()
         &adapter,
         &target.connector,
         format!("file://{}", path.display()),
-        context(&ConnectorStopOwner::new()),
+        context(&novarocks_resource_api::stop::StopSource::new()),
         &budget,
     );
     let plan = execution.plan.clone();

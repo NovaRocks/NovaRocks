@@ -75,3 +75,147 @@ SELECT count(DISTINCT x), approx_distinct(x),
 ```
 
 原始值有 3 种，中间一项是 2，2 出现 3 次。可在小数据上用这些值校对参数，近似函数处理大数据时可能存在误差。需要精确去重时继续用 `count(DISTINCT x)`。
+
+## 方差和相关性逐项查阅
+
+单列计算忽略 NULL。两列计算只保留两侧都有效的成对输入。设剩余数为 n，样本量不足 2 时样本方差和样本协方差为空。空输入的总体统计也没有值。下例按所示小数位比较浮点近似结果。
+
+### `var_pop`
+
+<!-- doc:function -->
+
+`var_pop(double) → double`
+
+总体方差，离均差平方和除以 n。
+
+`SELECT round(var_pop(x),4) FROM (VALUES 1e0,2e0,3e0) t(x)` 得到 `0.6667`。
+
+### `var_samp`
+
+<!-- doc:function -->
+
+`var_samp(double) → double`
+
+样本方差，分母为 n−1。
+
+`SELECT var_samp(x) FROM (VALUES 1e0,2e0,3e0) t(x)` 得到 `1`。
+
+### `variance`
+
+<!-- doc:function -->
+
+`variance(double) → double`
+
+与 [var_samp](#var_samp) 同义。只有一个样本时无法估计。
+
+`SELECT variance(x) FROM (VALUES 1e0) t(x)` 得到 NULL。
+
+### `stddev_pop`
+
+<!-- doc:function -->
+
+`stddev_pop(double) → double`
+
+总体方差的平方根，量纲与输入相同。
+
+`SELECT round(stddev_pop(x),4) FROM (VALUES 1e0,2e0,3e0) t(x)` 得到 `0.8165`。
+
+### `stddev_samp`
+
+<!-- doc:function -->
+
+`stddev_samp(double) → double`
+
+样本方差的平方根。
+
+`SELECT stddev_samp(x) FROM (VALUES 1e0,2e0,3e0) t(x)` 得到 `1`。
+
+### `stddev`
+
+<!-- doc:function -->
+
+`stddev(double) → double`
+
+与 [stddev_samp](#stddev_samp) 同义。
+
+`SELECT stddev(x) FROM (VALUES 1e0,2e0,3e0) t(x)` 得到 `1`。
+
+### `covar_pop`
+
+<!-- doc:function -->
+
+`covar_pop(double, double) → double`
+
+成对离均差乘积之和除以有效对数。
+
+`SELECT covar_pop(x,y) FROM (VALUES (1e0,2e0),(3e0,6e0)) t(x,y)` 得到 `2`。
+
+### `covar_samp`
+
+<!-- doc:function -->
+
+`covar_samp(double, double) → double`
+
+成对离均差乘积之和除以有效对数减一。
+
+`SELECT covar_samp(x,y) FROM (VALUES (1e0,2e0),(3e0,6e0)) t(x,y)` 得到 `4`。
+
+### `corr`
+
+<!-- doc:function -->
+
+`corr(double, double) → double`
+
+衡量线性相关程度。需要足够多的有效对，并检查两列是否都有变化。
+
+`SELECT round(corr(x,y),4) FROM (VALUES (1e0,2e0),(3e0,6e0)) t(x,y)` 得到 `1`。
+
+## 近似聚合逐项查阅
+
+估算结果用于描述分布。下面检查范围、类型和结果形状，精确结算时应另行核对原始数据。
+
+### `approx_distinct`
+
+<!-- doc:function -->
+
+`approx_distinct(T) → bigint`、`approx_distinct(T, double) → bigint`、`approx_distinct(boolean) → bigint`、`approx_distinct(boolean, double) → bigint`、`approx_distinct(unknown) → bigint`、`approx_distinct(unknown, double) → bigint`
+
+估计不同非空值数量，可选第二项指定最大标准误差，允许 0.0040625 至 0.26。这是统计误差指标，单次结果未必落在相同比例以内。全空为 0。
+
+`SELECT approx_distinct(x) FROM (VALUES CAST(NULL AS BIGINT)) t(x)` 得到 `0`。
+
+### `approx_most_frequent`
+
+<!-- doc:function -->
+
+`approx_most_frequent(bigint, bigint, bigint) → map(bigint,bigint)`、`approx_most_frequent(bigint, varchar, bigint) → map(varchar,bigint)`
+
+依次指定返回桶数、值和跟踪容量。桶数至少为 2，容量至少为 1，均不超过 2147483647。用较大的跟踪容量保留更多候选。结果为值到估计次数的映射。
+
+`SELECT cardinality(approx_most_frequent(2,x,10)) <= 2 FROM (VALUES 'a','a','b','c') t(x)` 得到 `true`。
+
+### `approx_percentile`
+
+<!-- doc:function -->
+
+`approx_percentile(bigint, array(double)) → array(bigint)`、`approx_percentile(bigint, double) → bigint`、`approx_percentile(bigint, double, array(double)) → array(bigint)`、`approx_percentile(bigint, double, double) → bigint`、`approx_percentile(double, array(double)) → array(double)`、`approx_percentile(double, double) → double`、`approx_percentile(double, double, array(double)) → array(double)`、`approx_percentile(double, double, double) → double`、`approx_percentile(real, array(double)) → array(real)`、`approx_percentile(real, double) → real`、`approx_percentile(real, double, array(double)) → array(real)`、`approx_percentile(real, double, double) → real`
+
+值可以是 BIGINT、REAL 或 DOUBLE。每种值对应下表四种形态，分位点 p 和权重 w 均为 DOUBLE。无有效值时为 NULL。
+
+`SELECT approx_percentile(x,0.5e0) BETWEEN 1 AND 9 FROM (VALUES BIGINT '1', BIGINT '7', BIGINT '9') t(x)` 得到 `true`。
+
+| 调用 | 读法 | 返回类型 |
+|---|---|---|
+| `approx_percentile(x,p)` | 每行等权，取一个分位点 | x 的类型 |
+| `approx_percentile(x,ps)` | 每行等权，按 ps 顺序取多个分位点 | x 的类型组成的数组 |
+| `approx_percentile(x,w,p)` | 先传行权重再传分位点 | x 的类型 |
+| `approx_percentile(x,w,ps)` | 行权重与分位点数组同时使用 | x 的类型组成的数组 |
+
+分位点在闭区间 [0,1] 内，组内使用同一个分位点或同一组分位点。权重必须有限且至少是 1，可以是 1.5。0.5 作为权重会失败，作为分位点则表示中位数。给出有限的观测值，排除缺失观测和缺失权重后再计算。
+
+```sql
+WITH t(x,w) AS (VALUES (BIGINT '1',1e0),(BIGINT '7',3e0),(BIGINT '9',1e0))
+SELECT approx_percentile(x,w,ARRAY[1e0,0e0,0.5e0]) FROM t;
+```
+
+检查三项依次对应高端、低端、中间位置。结果保留传参顺序，第三项应落在前两项之间。测试精度时使用业务允许的误差，避免把小样本的具体中位数写成通用保证。

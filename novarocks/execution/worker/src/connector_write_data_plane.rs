@@ -608,12 +608,13 @@ mod tests {
             array::{Array, Int64Array, RecordBatch},
             datatypes::{DataType, Field, Schema},
         };
+        use novarocks_connector_api::connector::ConnectorRequestContext;
         use novarocks_connector_api::connector::write_stack::{
             ConnectorBatchWriter, ConnectorOpenWriterRequest, ConnectorWriteExecution,
             ConnectorWriterPhysicalContext,
         };
-        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
         use novarocks_connector_types::CatalogHandle;
+        use novarocks_resource_api::stop::StopSource;
         use novarocks_worker::connector_write_runtime::ObservedConnectorWriteExecution;
         use std::{
             future::Future,
@@ -701,7 +702,7 @@ mod tests {
                 observer,
                 None,
             );
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let deadline = Instant::now()
                 + match release {
                     Release::OriginalDeadline => Duration::from_millis(100),

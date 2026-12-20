@@ -19,6 +19,8 @@ under the License.
 
 # Iceberg 操作与格式版本
 
+[两次追加与维护实操](snapshot-audit.md) · [逐项查表过程](procedures.md) · [按任务定位条件](#先确定读写条件)
+
 [数据源](../README.md) · [创建第一张表](../../getting-started/first-iceberg-table.md) · [存储](../../storage/README.md)
 
 先确定 Catalog，再看表版本。**写入使用 Iceberg REST**。Hive Metastore 提供只读兼容访问，可读取已有表、元数据和历史快照，变更或维护请求会被拒绝。列举出的名称也可能属于 Hive 表，详见 [Catalog 和认证](catalog.md)。
@@ -74,3 +76,18 @@ sql "ALTER TABLE $T EXECUTE optimize(sorted_by => ARRAY['region'])"
 3. `sorted_by` 尚不支持，返回 `NOT_SUPPORTED`。调整大小不能启用排序写入。
 
 用 `sql "SELECT count(*), sum(amount) FROM $T"` 复核三行合计 600，完成后回到[清理步骤](../../getting-started/first-iceberg-table.md#清理)。
+
+## 先确定读写条件
+
+| 读者手上的信息 | 下一步 | 还需要核实 |
+|---|---|---|
+| 只知道 Catalog | [REST 与 HMS](catalog.md) → [列举 Schema、表和字段](../../sql-statements/metadata.md) | 目录、对象存储和执行节点的访问条件分别核对。[Paimon](../paimon.md) 仍暂停读取 |
+| 拿到建表定义 | [列映射](data-types.md) → [默认值](default-values.md) → [演进](schema-evolution.md) | 新建使用 Parquet。ORC、AVRO 建表和 sorted_by 属性目前拒绝。查询 ORDER BY 不会设置文件排序 |
+| 打算删改行 | [变更与版本对照](../../sql-statements/mutation-checks.md) → [删除文件](deletion-vectors.md) → [行血缘](row-lineage.md) | V1 要证明整文件命中，V2 可按文件路径和位置删除，V3 需核对删除向量与已有删除记录，更新时检查行标识和最后更新序号 |
+| 知道某次发布或快照 | [分支和标签](branches-and-tags.md) → [时间旅行](time-travel.md) → [逐文件核实](metadata-tables.md) | 保留历史还需要保留关联的数据和删除文件。整理前后用同一业务查询对照 |
+| 需要估计行数和分布 | [SHOW STATS](../../sql-statements/show-stats.md) → [ANALYZE](../../sql-statements/analyze.md) | 列统计的空项、统计发布和文件级行数含义不同 |
+| 想复用查询 | [普通视图和结果表](../../sql-statements/views.md) → [物化视图](materialized-views.md) | 普通视图读取源查询。物化视图还要核对存储扩展、刷新、过期策略和改写条件 |
+
+### 视图数据不一致时
+
+先在同一目录读基表和普通视图，再查询物化视图以及 [system 中的状态](../../sql-statements/system-tables.md)。基表发生追加时，INLINE 可以回到源查询，因此结果最新也不能证明存储已经刷新。过期且设置 FAIL 的定义可能拒绝读取。保存刷新前后源表版本、刷新返回值和实际行集。只有实际计划使用该存储时才判定命中了改写。定义漂移或依赖变化时按[物化视图处理流程](materialized-views.md)重新核对可用性。

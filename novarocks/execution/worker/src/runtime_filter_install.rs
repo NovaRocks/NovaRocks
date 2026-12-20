@@ -2437,12 +2437,12 @@ mod typed_domain_creation_tests {
     }
 
     use super::*;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_execution::runtime::layout_probe::LayoutProbe;
     use novarocks_functions::FunctionValueType;
     use novarocks_plan_codec::execution_type_table::{
         ExecutionTypeRoot, ExecutionTypeTableBuilder, ExecutionTypeTableLimits,
     };
+    use novarocks_resource_api::stop::StopSource;
     use novarocks_scalar_types::{
         CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueLogicalType,
     };
@@ -2498,7 +2498,7 @@ mod typed_domain_creation_tests {
         let wire = domain(&source);
         let tracker = LayoutProbe::new("RF complete domain fixture");
         tracker.reject_above(1024 * 1024);
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let control = crate::execution_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);
         let mut resources = TypeDecodeResources::try_new(&creation).unwrap();
@@ -2548,7 +2548,7 @@ mod typed_domain_creation_tests {
             let wire = domain(&source);
             let tracker = LayoutProbe::new("RF namespace fixture");
             tracker.reject_above(1024 * 1024);
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let control = crate::execution_test_support::PureConnectorCompileControl(stop.view());
             let creation = creator(tracker, &control);
             let mut resources = TypeDecodeResources::try_new(&creation).unwrap();
@@ -2635,7 +2635,7 @@ mod typed_domain_creation_tests {
         semantic.fields[0].value_type_id = Some(selected_id);
         wire.logical_domain.as_mut().unwrap().execution_types = Some(table);
         let tracker = LayoutProbe::new("RF scoped child");
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let control = crate::execution_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);
         let mut resources = TypeDecodeResources::try_new(&creation).unwrap();
@@ -2673,7 +2673,7 @@ mod typed_domain_creation_tests {
         );
         let wire = domain(&source);
         let tracker = LayoutProbe::new("RF canonical scope");
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let control = crate::execution_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);
         let mut resources = TypeDecodeResources::try_new(&creation).unwrap();

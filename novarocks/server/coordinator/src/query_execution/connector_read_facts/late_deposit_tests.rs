@@ -863,7 +863,7 @@ fn original_connector_completion_fixture(
             },
         )
         .unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(10),
         stop.view(),

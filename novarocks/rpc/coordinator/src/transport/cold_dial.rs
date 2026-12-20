@@ -193,3 +193,215 @@ async fn actual_cold_handoff_bootstraps_endpoint_h2_and_reuses_exact_ready_gener
     // No replacement assert unwinds across the original opaque causes here.
     std::panic::panic_any(failure);
 }
+
+/// A single admitted socket per round. The peer is polled beside the
+/// callers, so ending the round closes the original IO even on panic.
+pub(super) struct ControlPeer {
+    pub(super) listener: tokio::net::TcpListener,
+    pub(super) descriptor: FrozenBackendDescriptor,
+    pub(super) generation: HeartbeatChannelGeneration,
+    pub(super) incoming: novarocks_rpc_trust::RpcIncomingAdapter,
+    pub(super) calls: WorkerCalls,
+}
+
+impl ControlPeer {
+    pub(super) async fn new(data: tokio::runtime::Handle) -> Self {
+        use novarocks_rpc_trust::{AutomaticTlsMaterial, RpcIncomingAdapter};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = RuntimeEndpoint::from_socket_addr(listener.local_addr().unwrap());
+        let address = endpoint.rpc_endpoint();
+        let trust = RpcTrust::new(
+            DeploymentId::parse("control-dial").unwrap(),
+            ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
+                .unwrap(),
+            RpcCallerSubject::parse("fe@127.0.0.1:19040").unwrap(),
+            RpcTransportMode::Automatic,
+        );
+        let material = AutomaticTlsMaterial::for_endpoint(trust.clone(), address.clone()).unwrap();
+        let incoming = RpcIncomingAdapter::automatic(&material);
+        let calls = WorkerCalls::with_admission(
+            data,
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            )
+            .transport(),
+            Arc::new(trust),
+            material.client_transport(),
+            novarocks_rpc_codec::TransportBudget::DEFAULT,
+            novarocks_rpc_transport::rpc_transport_admission::RpcTransportAdmission::coordinator(
+                None,
+            )
+            .unwrap(),
+        );
+        let descriptor = FrozenBackendDescriptor::try_new(
+            novarocks_cluster_types::testkit::worker_process_id(),
+            RuntimeEndpoint::new("data.test.invalid", 19060).unwrap(),
+            endpoint.clone(),
+            calls.rpc_trust().deployment_id().as_str(),
+            "control-dial-test",
+            NodeVersion::try_new("control-test").unwrap(),
+            Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
+        )
+        .unwrap();
+        let generation = HeartbeatChannelGeneration::new();
+        calls.register_heartbeat_channel(address, &generation);
+        let client = Client::for_backend(descriptor.clone(), calls.clone());
+        let key = client.channel_key(RpcMethod::GetMemoryInfo).unwrap();
+        assert_eq!(key.peer, RpcChannelPeer::Heartbeat(generation.clone()));
+        assert_eq!(
+            key,
+            client
+                .channel_key(RpcMethod::ApplyTaskControlOperations)
+                .unwrap()
+        );
+        assert_eq!(calls.cached_connections(&key), 0);
+        Self {
+            listener,
+            descriptor,
+            generation,
+            incoming,
+            calls,
+        }
+    }
+
+    pub(super) fn address(&self) -> RpcEndpoint {
+        self.descriptor.control_endpoint().rpc_endpoint().clone()
+    }
+
+    pub(super) async fn probe(&self) -> CachedRpcChannel {
+        let reply = heartbeat(
+            &self.calls,
+            self.address(),
+            self.generation.clone(),
+            Duration::from_secs(5),
+            self.descriptor.node_version(),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.descriptor, self.descriptor);
+        reply.channel.unwrap()
+    }
+
+    pub(super) async fn serve(&self, socket: tokio::net::TcpStream, expected: &[RpcMethod]) {
+        use novarocks_proto::novarocks as wire;
+        use novarocks_rpc_codec::memory_info::MemoryInfoRequest;
+        use prost::Message;
+        use std::num::NonZeroUsize;
+
+        let io = self.incoming.accept(socket).await.unwrap();
+        let mut connection = h2::server::handshake(io).await.unwrap();
+        for &method in expected {
+            let (request, mut reply) = connection.accept().await.unwrap().unwrap();
+            assert_eq!(request.uri().path(), method.contract().path);
+            assert!(request.headers().contains_key("grpc-timeout"));
+            let payload = match method {
+                RpcMethod::Heartbeat => wire::HeartbeatResponse {
+                    descriptor: Some(
+                        WorkerProcessDescriptor::from_contract(self.descriptor.clone())
+                            .as_proto()
+                            .clone(),
+                    ),
+                    num_cores: 8,
+                    reported_state: wire::WorkerReportedState::Running as i32,
+                }
+                .encode_to_vec(),
+                RpcMethod::GetMemoryInfo => MemoryInfoRequest::new(
+                    self.descriptor.process_id(),
+                    NonZeroUsize::new(2048).unwrap(),
+                )
+                .respond(2048, 0, 0, [])
+                .unwrap()
+                .encode_to_vec(),
+                RpcMethod::ApplyTaskControlOperations => {
+                    // A submitted request with no receipt has an unknown effect.
+                    let headers = http::Response::builder()
+                        .header("content-type", "application/grpc")
+                        .header("grpc-status", "14")
+                        .body(())
+                        .unwrap();
+                    reply.send_response(headers, true).unwrap();
+                    continue;
+                }
+                _ => panic!("unexpected control call"),
+            };
+            let headers = http::Response::builder()
+                .header("content-type", "application/grpc")
+                .body(())
+                .unwrap();
+            let mut stream = reply.send_response(headers, false).unwrap();
+            let mut frame = vec![0];
+            frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            frame.extend_from_slice(&payload);
+            stream.send_data(frame.into(), false).unwrap();
+            let mut trailers = http::HeaderMap::new();
+            trailers.insert("grpc-status", http::HeaderValue::from_static("0"));
+            stream.send_trailers(trailers).unwrap();
+        }
+        // Continue flushing the last response until its caller has observed it.
+        if let Some(next) = connection.accept().await {
+            assert!(
+                next.is_err(),
+                "the same business request was submitted twice"
+            );
+        }
+        std::future::pending::<()>().await;
+    }
+
+    pub(super) async fn drain(&self) {
+        self.calls
+            .drain_rpc_outgoing_until(std::time::Instant::now() + Duration::from_secs(5))
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn control_apply_reports_one_submission_and_preserves_unknown_effect() {
+    use crate::apply::EncodedMethodRequest;
+    use novarocks_coordination_types::OperationDispatchResult;
+    use novarocks_proto::novarocks as wire;
+    let peer = ControlPeer::new(tokio::runtime::Handle::current()).await;
+    let client = Client::for_backend(peer.descriptor.clone(), peer.calls.clone());
+    let method = RpcMethod::ApplyTaskControlOperations;
+    let deadline = DialDeadline::now() + Duration::from_secs(5);
+    let count = AtomicUsize::new(0);
+    let operation = async {
+        let ready = client.ready_apply(method, deadline).await.unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        let request = EncodedMethodRequest::Control(wire::ApplyTaskControlOperationsRequest {
+            operations: vec![wire::TaskControlOperation {
+                control: Some(wire::task_control_operation::Control::CancelTask(
+                    Default::default(),
+                )),
+                ..Default::default()
+            }],
+            response_max_bytes: client.method_message_limits(method).1 as u64,
+        });
+        let outcome = ready
+            .submit(request, 1, deadline, || {
+                count.fetch_add(1, Ordering::SeqCst);
+            })
+            .await;
+        assert!(matches!(
+            outcome,
+            Err(OperationDispatchResult::TransportUnknown)
+        ));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            peer.calls
+                .cached_connections(&client.channel_key(method).unwrap()),
+            0
+        );
+    };
+    let server = async {
+        let (socket, _) = peer.listener.accept().await.unwrap();
+        peer.serve(socket, &[method]).await;
+    };
+    tokio::select! {
+        _ = server => unreachable!(),
+        _ = operation => {}
+        _ = tokio::time::sleep_until(deadline) => panic!("control Apply stalled"),
+    }
+    peer.drain().await;
+}

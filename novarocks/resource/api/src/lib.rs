@@ -21,6 +21,7 @@
 //! governance consumes that fact without resolving catalog names or DNS aliases.
 
 mod retention;
+pub mod stop;
 pub use retention::{ExistingOwnerRetentionPin, RetentionOwner, RetentionPinError};
 
 use std::{fmt, sync::Arc};

@@ -2815,7 +2815,8 @@ mod tests {
         use crate::commit::overwrite::preparer_tests::data;
         use crate::commit::staging::StagingEngine;
         use crate::iceberg::spec::Struct;
-        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::ConnectorRequestContext;
+        use novarocks_resource_api::stop::StopSource;
         use std::time::{Duration, Instant};
 
         for behavior in [
@@ -2833,7 +2834,7 @@ mod tests {
                 novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
                 Arc::new(novarocks_fs::TokioFileIoSpawner::new(runtime.clone())),
             );
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let operation = IcebergCommitOperation::new(
                 fixture.operation.token(),
                 metadata.location(),
@@ -3095,7 +3096,7 @@ mod tests {
         operation: OperationToken,
         attribution: AttributionPlan,
     ) -> (PublicationJournal<String>, ConnectorRequestContext) {
-        use novarocks_connector_api::connector::ConnectorStopOwner;
+        use novarocks_resource_api::stop::StopSource;
         let journal = PublicationJournal::new(operation);
         let evidence = ExternalMutationEvidence::try_new(
             2,
@@ -3111,7 +3112,7 @@ mod tests {
         .unwrap();
         let preparation = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             64,
             128,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -3855,7 +3856,7 @@ mod tests {
             }
         }
         let (journal, preparation) = catalog_journal();
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let barrier = Arc::new(Held {
             entered: tokio::sync::Notify::new(),

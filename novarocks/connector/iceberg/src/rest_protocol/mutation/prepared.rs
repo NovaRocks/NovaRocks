@@ -243,7 +243,7 @@ impl PreparedRestMutation {
         {
             self.original.stop().clone()
         } else {
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view()
+            novarocks_resource_api::stop::StopSource::new().view()
         };
         let original = self
             .original
@@ -360,7 +360,8 @@ mod tests {
     use crate::catalog::publication::CatalogEvidencePolicy;
     use crate::commit::publication_descriptor::AttributionPlan;
     use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_resource_api::stop::StopSource;
     use std::time::{Duration, Instant};
 
     async fn endpoints(server: &TestServer) -> Arc<RestEndpoints> {
@@ -372,7 +373,7 @@ mod tests {
         .await
         .unwrap()
     }
-    fn context(stop: &ConnectorStopOwner) -> ConnectorRequestContext {
+    fn context(stop: &StopSource) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
@@ -408,7 +409,7 @@ mod tests {
             .on("GET", "/v1/config", Reply::json(200, &serde_json::json!({"defaults":{},"overrides":{"header.Idempotency-Key":"server-forgery"},"idempotency-key-lifetime":"PT0.000000001S"})))
             .on("POST", "/v1/namespaces/db/tables/t", Reply::json(200, &reply).with_delay(Duration::from_millis(50))));
         let endpoints = endpoints(&server).await;
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let preparation = context(&stop);
         let descriptor = descriptor();
         let generation = novarocks_connector_types::testkit::local_connector_binding_epoch();
@@ -476,7 +477,7 @@ mod tests {
             .on("GET", "/v1/config", Reply::json(200, &serde_json::json!({"defaults":{},"overrides":{},"idempotency-key-lifetime":"PT1H"})))
             .on("POST", PATH, Reply::status(409)));
         let endpoints = endpoints(&server).await;
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let preparation = context(&stop);
         let generation = novarocks_connector_types::testkit::local_connector_binding_epoch();
         endpoints.publication_generation.bind(generation).unwrap();
@@ -558,7 +559,7 @@ mod tests {
                     .on("GET", "/v1/config", Reply::json(200, &config))
                     .on("POST", "/v1/namespaces/db/tables/t", Reply::NeverAnswer),
             );
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let preparation = context(&stop);
             let endpoints = endpoints(&server).await;
             let generation = novarocks_connector_types::testkit::local_connector_binding_epoch();
@@ -611,7 +612,7 @@ mod tests {
         let original = novarocks_connector_types::testkit::local_connector_binding_epoch();
         endpoints.publication_generation.bind(original).unwrap();
         let before = server.requests().len();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let error = PreparedRestMutation::prepare(
             endpoints.clone(),
             route(),
@@ -681,7 +682,7 @@ mod tests {
             })
             .unwrap()
         };
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let before = server.requests().len();
         let descriptor = PublicationDescriptor::frozen(&request()).unwrap();
         let prepared = owner

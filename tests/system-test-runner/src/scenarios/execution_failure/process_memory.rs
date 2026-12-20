@@ -33,23 +33,54 @@ pub(super) fn loads() -> Vec<Load> {
         Load {
             name: "normal",
             queries: vec![
-                Query::holder(NORMAL_WIDTH_KIB, 14, 0),
-                Query::holder(3072, 4, 0),
+                Query::holder(NORMAL_WIDTH_KIB, 14, 0, "x"),
+                Query::holder(3072, 4, 0, "x"),
             ],
         },
         Load {
             name: "slow",
-            queries: vec![sorting(12289), Query::holder(1536, 14, 1450)],
+            queries: vec![sorting(12289), Query::holder(1536, 14, 1450, "x")],
         },
         Load {
             name: "rising",
             queries: vec![
                 sorting(12293),
-                Query::holder(1536, 14, 1450),
-                Query::holder(640, 3, 0),
+                Query::holder(1536, 14, 1450, "x"),
+                // Grow the same payload in chunks. Appending one byte at a
+                // time can outlast the interval between protection rounds.
+                Query::holder(640, 3, 0, &"x".repeat(64)),
             ],
         },
     ]
+}
+
+const MIN_SUBMISSION_NS: u64 = 500_000_000;
+
+// FE acts on the previous poll every second. Two 500 ms BE intervals
+// plus sampling delays can exceed that second if FE sees growth right
+// after the first submission. Use the second half of the first interval
+// to allow for sampling delays and still grow before the second submission.
+pub(super) fn growth_window(cycles: &[Value]) -> Result<Option<u64>> {
+    let mut submissions = cycles
+        .iter()
+        .filter_map(|cycle| cycle["protection"]["submission"]["at_ns"].as_u64());
+    let Some(first) = submissions.next() else {
+        return Ok(None);
+    };
+    ensure!(
+        submissions.next().is_none(),
+        "second protection preceded the additional allocation"
+    );
+    let latest = cycles.last().context("missing Worker cycle")?;
+    let elapsed = num(latest, "at_ns")?.saturating_sub(first);
+    if elapsed < MIN_SUBMISSION_NS / 2 {
+        return Ok(None);
+    }
+    ensure!(
+        latest["purge"] == "succeeded" && num(&latest["after"], "j")? >= num(latest, "p")?,
+        "pressure cleared before the additional allocation"
+    );
+    Ok(Some(elapsed))
 }
 
 fn size(bytes: u64) -> String {
@@ -139,7 +170,8 @@ pub(super) fn verify(h: &History, name: &str) -> Result<()> {
         );
         if let Some(&(previous, _, _)) = issued.last() {
             ensure!(
-                at >= previous + 500_000_000 && num(cycle, "spacing_ns")? >= 500_000_000,
+                at >= previous + MIN_SUBMISSION_NS
+                    && num(cycle, "spacing_ns")? >= MIN_SUBMISSION_NS,
                 "submission spacing violated"
             );
         }

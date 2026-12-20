@@ -296,6 +296,7 @@ fn json_path_datetime_template_completes_year_and_validates_all_field_domains() 
 fn json_path_datetime_mixed_comparison_uses_original_statement_temporal_facts() {
     let read = |text| evaluate(text, &mut Row::default()).unwrap().unwrap();
     let local = Facts {
+        locale: None,
         zone: Some(TimeZoneKey::parse("America/Los_Angeles").unwrap()),
         start: StatementStartUtc::try_new(1_736_899_200, 0),
     };

@@ -845,8 +845,7 @@ fn wide_ordered_keys_and_utf8_copy_reach_actual_quantum_without_after_refusal() 
     });
 }
 
-#[path = "owned_tests.rs"]
-mod owned_tests;
+mod owned;
 
 #[test]
 fn applicability_is_one_original_reference_without_a_new_buffer() {

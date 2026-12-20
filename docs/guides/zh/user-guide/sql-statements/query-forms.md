@@ -104,3 +104,13 @@ ORDER BY x OFFSET 1 LIMIT 1;
 ```
 
 跳过第一行，得到 2。对真实表用唯一键补全排序，并考虑翻页期间的写入。`FETCH FIRST` 和 `TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。`LIMIT` 只能截取指定行数，需要保留边界并列值时用[窗口排名](../functions/window.md)再筛选。
+
+## 集合运算的规则
+
+两侧按列的位置对应，列数相同，对应位置必须能共同定型。第一项决定结果列名。`UNION ALL` 保留重复，`UNION` 合并后去重。`INTERSECT` 留下两侧共有的值，`EXCEPT` 保留只在左侧出现的值。后两者暂不支持 ALL。按名称自动对齐的 CORRESPONDING 也会被拒绝，先显式排列各列。
+
+```sql
+SELECT 42 AS v UNION ALL SELECT 43 INTERSECT SELECT 43 ORDER BY 1;
+```
+
+INTERSECT 结合得更紧，结果是 42 和 43 两行。需要改变组合时使用括号。去重时重复 NULL 归为一项，详见 [VALUES 的空值例子](values.md)。

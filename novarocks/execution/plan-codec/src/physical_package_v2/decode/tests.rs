@@ -22,37 +22,12 @@ use crate::physical_package_v2::definition_sources::tests::{
     values_package, values_package_with_pool, writer_constant_package, writer_finish_package,
 };
 use crate::physical_package_v2::encode::{PackageEncodeError, encode_fragment_package};
-use crate::physical_package_v2::test_support::decode_limits;
+use crate::physical_package_v2::testkit::decode_limits;
+use crate::physical_package_v2::testkit::roundtrip::*;
 use crate::physical_type_v2::PackageTypeMaterializationScope;
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
-};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
 use prost::Message;
 use std::sync::Mutex;
-
-#[derive(Default)]
-struct Control {
-    stop: Option<(usize, CompileControlError)>,
-    trace: Mutex<Vec<(CompilePhase, u32)>>,
-}
-impl PureCompileControl for Control {
-    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        let mut trace = self.trace.lock().unwrap();
-        let at = trace.len();
-        trace.push((phase, units));
-        match self.stop.clone() {
-            Some((stop, cause)) if stop == at => Err(cause),
-            _ => Ok(()),
-        }
-    }
-}
-
-fn model() -> FragmentDecodeResourceModel {
-    FragmentDecodeResourceModel::try_new(&Control::default()).unwrap()
-}
-fn encode(package: &p::FragmentPackage) -> Result<Vec<u8>, PackageEncodeError> {
-    Ok(encode_fragment_package(package, &Control::default())?.encode_to_vec())
-}
 
 #[test]
 fn json_constants_validate_only_reachable_nominal_cells() {
@@ -471,19 +446,6 @@ fn caller_scope_package_admission_charges_nested_field_lookups_linearly() {
     // for each nested field.
     let per_field_quadratic = source.saturating_mul(2).saturating_mul(source);
     assert!(peak < per_field_quadratic / 1024, "peak work {peak}");
-}
-
-fn mutated(
-    package: &p::FragmentPackage,
-    change: impl FnOnce(&mut wire::FragmentPackage),
-) -> Vec<u8> {
-    let mut dto = encode_fragment_package(package, &Control::default()).unwrap();
-    change(&mut dto);
-    dto.encode_to_vec()
-}
-fn refused(bytes: &[u8]) -> PackageDecodeError {
-    decode_fragment_package(bytes, &model(), &decode_limits(), &Control::default())
-        .expect_err("receiver must refuse")
 }
 
 #[test]
@@ -1074,48 +1036,13 @@ fn caller_control_cause_stays_primary_across_the_receiver() {
     }
 }
 
-/// Every checked package of one plan that reads and writes nothing: eager
-/// node-local units already sealed by its author and explicit empty pruning tables.
-fn plan_packages(plan: &p::PhysicalPlan) -> BTreeMap<p::FragmentId, p::FragmentPackage> {
-    let setup = Control::default();
-    let mut pruning = BTreeMap::new();
-    let mut admissions = BTreeMap::new();
-    for id in plan.fragments().keys() {
-        pruning.insert(
-            *id,
-            p::FrozenFragmentPruning::try_new(*id, vec![], &setup).unwrap(),
-        );
-        admissions.insert(
-            *id,
-            p::FragmentPackageAdmission {
-                plan_limits: p::PlanLimits::FROZEN,
-                source_retained_bytes: 128 * 1024 * 1024,
-                property_projection_limits: p::PropertyProofProjectionLimits {
-                    max_request_bytes: 64 * 1024 * 1024,
-                    max_coexisting_bytes: 512 * 1024 * 1024,
-                    max_projection_work: 128 * 1024 * 1024,
-                },
-            },
-        );
-    }
-    p::extract_fragment_packages(
-        plan,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &pruning,
-        &admissions,
-        &setup,
-    )
-    .unwrap()
-}
-
 // Each package carries its own slice of the plan-global runtime-filter
 // binding numbering. The whole-package wire preserves it exactly, and the
 // receiver's package law refuses identities the plan never gave the slice.
 #[test]
 fn runtime_filter_package_roundtrips_its_plan_binding_slice_byte_identically() {
     use p::RuntimeFilterBindingRole::{Consumer, Producer};
-    let plan = crate::runtime_filter_test_support::finish_ordered_join_build_filter_plan();
+    let plan = runtime_filter::finish_ordered_join_build_filter_plan();
     let numbered = p::runtime_filter_bindings(&plan).unwrap();
     let join_fragment = p::FragmentId::new(42);
     let filter = p::RuntimeFilterId::new(40);
@@ -1609,184 +1536,4 @@ fn number_constants_roundtrip_and_reject_damaged_carriers() {
     decode_fragment_package(&bytes, &model, &decode_limits(), &control).unwrap();
 }
 
-#[test]
-fn limit_phases_roundtrip_actual_packages_and_prove_the_local_cut() {
-    use p::{
-        DeliveryRequirement, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind,
-        EdgePartitioning, EdgeSource, FragmentBuilder, FragmentId, FragmentOutputPort,
-        FragmentSink, LimitPhase, LimitSequenceId, NodeKind, OutputRole, PipelineDopDomain,
-        PlanBuilder, PlanVersionId, RowMultiplicity, StagePlacementPolicy,
-    };
-    let [producer, consumer] = [FragmentId::new(1), FragmentId::new(2)];
-    let gather = EdgeId::new(1);
-    let sequence = LimitSequenceId::new(0);
-    let dop = PipelineDopDomain {
-        min: 1,
-        max: 4,
-        requires_power_of_two: false,
-    };
-    let mut source = FragmentBuilder::new(producer);
-    let values = source.reserve_node_id().unwrap();
-    source
-        .add_values(
-            values,
-            Box::from([Box::<[novarocks_expression_types::RootOrdinal]>::default()]),
-            Box::default(),
-        )
-        .unwrap();
-    let single = source.reserve_node_id().unwrap();
-    source
-        .add_limit(single, values, Some(30), 0, LimitPhase::Single)
-        .unwrap();
-    let partial = source.reserve_node_id().unwrap();
-    source
-        .add_limit(
-            partial,
-            single,
-            Some(15),
-            0,
-            LimitPhase::Partial { sequence },
-        )
-        .unwrap();
-
-    let mut receiver = FragmentBuilder::new(consumer);
-    let exchange = receiver.reserve_node_id().unwrap();
-    receiver
-        .add_exchange_source(
-            exchange,
-            gather,
-            Box::default(),
-            Box::default(),
-            Distribution::Singleton,
-            RowMultiplicity::SingleCopy,
-        )
-        .unwrap();
-    let final_node = receiver.reserve_node_id().unwrap();
-    receiver
-        .add_limit(
-            final_node,
-            exchange,
-            Some(10),
-            5,
-            LimitPhase::Final { sequence },
-        )
-        .unwrap();
-
-    let mut plan = PlanBuilder::new(PlanVersionId::try_new([18; 16]).unwrap());
-    plan.add_fragment(
-        source
-            .finish_definition(
-                partial,
-                FragmentSink::Stream { edge: gather },
-                dop,
-                StagePlacementPolicy::Singleton,
-            )
-            .unwrap(),
-    )
-    .unwrap();
-    plan.add_fragment(
-        receiver
-            .finish_definition(
-                final_node,
-                FragmentSink::Noop,
-                dop,
-                StagePlacementPolicy::Singleton,
-            )
-            .unwrap(),
-    )
-    .unwrap();
-    plan.add_edge(Edge {
-        id: gather,
-        role: OutputRole::Relational,
-        kind: EdgeKind::Stream,
-        delivery: DeliveryRequirement::DemandDriven,
-        source: EdgeSource {
-            fragment: producer,
-            port: FragmentOutputPort::Root,
-            projection: Box::default(),
-        },
-        destination: EdgeDestination {
-            fragment: consumer,
-            node: exchange,
-            receive_mapping: Box::default(),
-        },
-        partitioning: EdgePartitioning {
-            source: Distribution::Singleton,
-            destination: Distribution::Singleton,
-            source_multiplicity: RowMultiplicity::SingleCopy,
-            destination_multiplicity: RowMultiplicity::SingleCopy,
-            routing_only: Box::default(),
-        },
-    })
-    .unwrap();
-    let packages = plan_packages(&plan.finish().unwrap());
-    for (fragment, nodes) in [
-        (
-            producer,
-            vec![
-                (single, LimitPhase::Single, 30, 0),
-                (partial, LimitPhase::Partial { sequence }, 15, 0),
-            ],
-        ),
-        (
-            consumer,
-            vec![(final_node, LimitPhase::Final { sequence }, 10, 5)],
-        ),
-    ] {
-        let package = &packages[&fragment];
-        let bytes = encode(package).unwrap();
-        let decoded =
-            decode_fragment_package(&bytes, &model(), &decode_limits(), &Control::default())
-                .unwrap();
-        for (node, phase, limit, offset) in nodes {
-            assert_eq!(
-                decoded.fragment().nodes()[&node].kind,
-                NodeKind::Limit {
-                    phase,
-                    limit: Some(limit),
-                    offset
-                }
-            );
-        }
-        assert_eq!(encode(&decoded).unwrap(), bytes);
-
-        let withheld = mutated(package, |dto| {
-            let cuts = dto.cuts.as_mut().unwrap();
-            let must_drain = wire::DeliveryRequirement::MustDrain as i32;
-            if fragment == producer {
-                cuts.outbound[0].delivery = must_drain;
-            } else {
-                cuts.inbound[0].delivery = must_drain;
-            }
-        });
-        assert!(
-            refused(&withheld)
-                .to_string()
-                .contains("demand-driven ordinary gather")
-        );
-        for phase in [None, Some(wire::LimitPhase { kind: None })] {
-            let without_phase = mutated(package, |dto| {
-                let root = dto
-                    .fragment
-                    .as_mut()
-                    .unwrap()
-                    .nodes
-                    .iter_mut()
-                    .find(|node| {
-                        node.id
-                            == if fragment == producer {
-                                partial.get()
-                            } else {
-                                final_node.get()
-                            }
-                    })
-                    .unwrap();
-                let Some(wire::physical_node::Kind::Limit(limit)) = &mut root.kind else {
-                    panic!("limit fixture")
-                };
-                limit.phase = phase;
-            });
-            assert!(refused(&without_phase).to_string().contains("limit phase"));
-        }
-    }
-}
+mod runtime_filter;

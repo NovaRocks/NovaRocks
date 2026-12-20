@@ -172,9 +172,9 @@ pub fn memory_receipt(
 ) {
     use novarocks_connector_api::connector::{
         ConnectorPublicationAuthority, ConnectorPublicationOperation, ConnectorRequestContext,
-        ConnectorStopOwner,
     };
     use novarocks_connector_types::LakePublicationDisposition;
+    use novarocks_resource_api::stop::StopSource;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Clone)]
@@ -206,7 +206,7 @@ pub fn memory_receipt(
     let commits = Arc::new(AtomicUsize::new(0));
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(10),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
         1024,
         4096,
         novarocks_connector_types::testkit::statement_operation_identity(),

@@ -636,7 +636,6 @@ impl PreparedLogicalComputation {
 #[cfg(test)]
 mod initial_reservation_tests {
     use super::*;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_connector_types::{
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
@@ -645,6 +644,7 @@ mod initial_reservation_tests {
         api::{LogicalBackendOpenRequest, LogicalExecutionBackendPort},
         coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
     };
+    use novarocks_resource_api::stop::StopSource;
     use std::{
         num::NonZeroUsize,
         time::{Duration, Instant},
@@ -682,7 +682,7 @@ mod initial_reservation_tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),

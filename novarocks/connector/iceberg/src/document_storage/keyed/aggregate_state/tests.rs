@@ -23,14 +23,15 @@ use crate::iceberg::TableUpdate;
 use crate::iceberg::spec::{PartitionSpec, Schema, SortOrder, Summary, TableMetadataBuilder};
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
-    ConnectorDocumentVersion, ConnectorRequestContext, ConnectorStopOwner,
-    KeyedDocumentObservationRequest, KeyedPublication, aggregate_state_create_documents,
+    ConnectorDocumentVersion, ConnectorRequestContext, KeyedDocumentObservationRequest,
+    KeyedPublication, aggregate_state_create_documents,
 };
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorDocumentFormat, ConnectorTableIdentity,
     LocalConnectorBinding,
 };
+use novarocks_resource_api::stop::StopSource;
 
 fn storage() -> ConnectorTableObjectId {
     ConnectorTableObjectId::try_new(Bytes::from_static(b"00000000-0000-0000-0000-000000000003"))
@@ -173,7 +174,7 @@ fn request(metadata: &TableMetadata) -> KeyedDocumentObservationRequest {
             .unwrap(),
         context: ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
-            ConnectorStopOwner::default().view(),
+            StopSource::default().view(),
             1024,
             4096,
             novarocks_connector_types::testkit::statement_operation_identity(),

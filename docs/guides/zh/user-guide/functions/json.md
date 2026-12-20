@@ -61,3 +61,81 @@ SELECT variant_is_null(CAST(NULL AS VARIANT));
 ```
 
 得到对象 `{"id":7,"name":"sh"}` 和数组 `[1,2]`。第二条依次为 true、文本 `null` 和 false。最后一条把 SQL NULL 传给 `variant_is_null`，结果仍为 SQL NULL。判断列本身缺失要用 `IS NULL`，检测 Variant 内的空值再用 `variant_is_null`。
+
+## 普通函数与 Variant
+
+JSON 值和包含相同字样的 VARCHAR 是两种类型。可用 typeof 检查结果，用 json_format 查看实际引号。以下普通函数没有 SQL/JSON 路径参数。
+
+### `json_parse`
+
+<!-- doc:function -->
+
+`json_parse(varchar(x)) → json`
+
+读取一份完整的 JSON 文档，不能将非法文本变成字符串。允许忽略解析错误时用 TRY 包住本次调用。
+
+`SELECT TRY(json_parse('bad')) IS NULL` 得到 `true`。
+
+### `json_format`
+
+<!-- doc:function -->
+
+`json_format(json) → varchar`
+
+把 JSON 值序列化为文本。对于 JSON null 得到四个字符，SQL NULL 则仍然为 NULL。
+
+`SELECT json_format(json_parse('null'))` 得到 `"null"`。
+
+### `json_scalar`
+
+<!-- doc:function -->
+
+`json_scalar(bigint) → json`、`json_scalar(boolean) → json`、`json_scalar(char(x)) → json`、`json_scalar(date) → json`、`json_scalar(decimal(p,s)) → json`、`json_scalar(double) → json`、`json_scalar(integer) → json`、`json_scalar(number) → json`、`json_scalar(real) → json`、`json_scalar(smallint) → json`、`json_scalar(time(p)) → json`、`json_scalar(time(p) with time zone) → json`、`json_scalar(timestamp(p)) → json`、`json_scalar(timestamp(p) with time zone) → json`、`json_scalar(tinyint) → json`、`json_scalar(unknown) → json`、`json_scalar(varchar(x)) → json`
+
+把单个 SQL 标量转成 JSON。字符串保留为带引号的字符串，传入 SQL NULL 得到 SQL NULL。日期时间输入要留意文本形式与时区。
+
+`SELECT json_format(json_scalar('hi'))` 得到 `"\"hi\""`。
+
+### `variant_is_null`
+
+<!-- doc:function -->
+
+`variant_is_null(variant) → boolean`
+
+判断 Variant 内部的 null。Variant 列为 SQL NULL 时函数也返回 SQL NULL。可写类型及读取嵌套限制见 [Iceberg Variant](../connectors/iceberg/variant.md)。
+
+`SELECT variant_is_null(CAST(json_parse('null') AS VARIANT)),variant_is_null(CAST(NULL AS VARIANT))` 得到 `[true,null]`。
+
+## SQL/JSON 取值对照
+
+以下是语法结构。路径从 `$` 开始，`.a` 取成员，`[0]` 取第一项，`[*]` 选取所有数组项。这里的数组路径从零开始。`lax` 可以在成员缺失时得到空序列，`strict` 路径缺成员可触发结构错误。
+
+| 需要的结果 | 写法 | 处理选择 |
+|---|---|---|
+| 是否有路径匹配 | `JSON_EXISTS(input, path)` | 即使项目是 JSON null 也算匹配。错误可选 TRUE、FALSE、UNKNOWN 或 ERROR ON ERROR |
+| 一个 SQL 值 | `JSON_VALUE(input, path RETURNING type)` | 默认取文本。零项用 ON EMPTY，多个结果、结构错误或类型转换失败用 ON ERROR。两处可选 NULL、ERROR 或 DEFAULT 值 |
+| JSON 子文档 | `JSON_QUERY(input, path)` | 多项可用 WITH ARRAY WRAPPER，单个字符串可用 OMIT QUOTES ON SCALAR STRING。注意返回的是序列化结果 |
+
+```sql
+SELECT json_exists('{"a":null}', 'lax $.a'),
+       json_value('{"a":null}', 'lax $.a' DEFAULT 'missing' ON EMPTY),
+       json_query('{"a":null}', 'lax $.a'),
+       json_value('{}', 'lax $.a' DEFAULT 'missing' ON EMPTY);
+SELECT json_value('{}', 'strict $.a' DEFAULT 'err' ON ERROR),
+       json_exists('bad', 'lax $.a' UNKNOWN ON ERROR);
+SELECT json_query('{"a":[1,2]}', 'lax $.a[*]' WITH ARRAY WRAPPER),
+       json_query('{"a":"s"}', 'lax $.a' OMIT QUOTES ON SCALAR STRING);
+```
+
+第一条依次是 true、SQL NULL、文本 `null` 和 `missing`。第二条分别得到 err 和 SQL NULL。第三条为文本 `[1,2]` 和 `s`，后者不带 JSON 引号。用不同标记分别统计缺值与错误时，要避免标记与真实数据重合。
+
+### 构造对象和数组
+
+`JSON_OBJECT` 的每个成员有键和值，`JSON_ARRAY` 的元素按给定顺序排列。需要保留占位时显式写 NULL ON NULL，省略成员或数组项时用 ABSENT ON NULL。
+
+```sql
+SELECT json_object('id': 1, 'v': NULL ABSENT ON NULL),
+       json_array(1, NULL, 2 NULL ON NULL);
+```
+
+结果分别是 `{"id":1}` 和 `[1,null,2]`。后一项若删去 NULL ON NULL 就只剩两个元素，原第 3 项的路径下标也随之变化。

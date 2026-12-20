@@ -52,3 +52,9 @@ coordinator 在 `novarocks.properties` 中分别使用 `novarocks.server.coordin
 
 - 整组重启。先停用当前部署的新查询入口并等待已有查询完成，再停止 coordinator 和 worker。用同一新版本启动所有角色，等待 coordinator 的 `/cluster-readyz` 返回 200，并核对预期 worker 都已可调度，然后恢复客户端路由。
 - 外部蓝绿。新旧部署各用独立发现端点和部署共享秘密。先等待新集群 `/cluster-readyz` 返回 200 并核对预期 worker，再在负载均衡器或 Trino Gateway 激活新集群，确认已健康且可路由。随后停用旧集群的新查询路由，让已提交查询的后续请求按 query id 回到原 coordinator。确认原部署排队与运行查询归零后关停。详见[蓝绿排空](disposable-frontend.md#probes-与蓝绿-drain)。
+
+## 退出码是 0，还需要看什么
+
+在隔离的 1 FE + 3 BE 测试中，有两种异常输入值得分开记录。一组是[仅用 void 分区的追加](../connectors/iceberg/partitioning.md#核对-void-分区)，另一组是[同一目标行被重复匹配的 MERGE](../sql-statements/merge-into.md)。前一组读回空表，后一组目标行未变。两次清理临时对象后，FE 在收到正常停机信号约 330 秒时都打印了 `NOVAROCKS_ROLE_FINAL_TIMEOUT status=0`。只测试同一 void 建表和读取、不执行追加的对照组正常退出。
+
+保留原查询 ID、`NOVAROCKS_DETACHED_WORK`、排空开始时间和最后一条关闭阶段日志。本例的末段报告 coordinator workload 关闭超过期限。分别记录客户端收到的结论、表中能验证的结果、进程退出码、超时标记和实际监听状态。仅凭同一次运行中的先后顺序无法判断超时根因。见[查询停止后仍在运行的工作](metrics-migration.md#查询停止后仍在运行的工作)。

@@ -21,9 +21,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use novarocks_connector_api::connector::{
-    ConnectorIoCleanupFuture, ConnectorRequestContext, ConnectorStopOwner,
-};
+use novarocks_connector_api::connector::{ConnectorIoCleanupFuture, ConnectorRequestContext};
+use novarocks_resource_api::stop::StopSource;
 
 use crate::commit::write_stack::domain::IcebergCreationReceipt;
 
@@ -111,7 +110,7 @@ impl StagedStreamExit {
 
 struct CleanupRequest {
     context: ConnectorRequestContext,
-    _stop: ConnectorStopOwner,
+    _stop: StopSource,
 }
 
 impl std::fmt::Debug for StagedPathJournal {
@@ -139,7 +138,7 @@ impl StagedPathJournal {
         self.cleanup
             .get_or_init(|| {
                 let budget = crate::commit::operation::OperationLimits::default().cleanup;
-                let stop = ConnectorStopOwner::new();
+                let stop = StopSource::new();
                 let context =
                     original.for_existing_obligation(Instant::now() + budget.time, stop.view());
                 CleanupRequest {
@@ -498,7 +497,7 @@ mod tests {
 
     #[test]
     fn attribution_and_later_cleanup_share_the_first_immutable_deadline() {
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let original = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
             stop.view(),

@@ -19,6 +19,8 @@ under the License.
 
 # 查询队列、内存与通信资源
 
+[资源等待实操](queue.md) · [内存和压力的恢复判断](recovery.md)
+
 [集群运维](README.md) · [安全配置](../security/README.md)
 
 ## 默认资源组与语句排队

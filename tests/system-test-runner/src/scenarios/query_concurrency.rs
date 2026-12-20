@@ -1225,7 +1225,7 @@ fn await_partition_point(
     await_exchange_open(
         context,
         &stream,
-        Instant::now() + Duration::from_secs(TERMINAL_TIMEOUT_SECONDS),
+        Duration::from_secs(TERMINAL_TIMEOUT_SECONDS),
     )?;
     Ok(stream)
 }
@@ -1233,10 +1233,11 @@ fn await_partition_point(
 fn await_exchange_open(
     context: &mut ScenarioContext,
     stream: &Stream,
-    deadline: Instant,
+    budget: Duration,
 ) -> Result<()> {
     // A caught-up subscription can precede the opening UpdateTask reply.
     // Pausing that reply would test the shorter RPC timeout instead.
+    let started = Instant::now();
     loop {
         let log = context.handle().fe_log_contents()?;
         if log
@@ -1250,8 +1251,8 @@ fn await_exchange_open(
             return Ok(());
         }
         ensure!(
-            Instant::now() < deadline,
-            "no exchange opening receipt before the deadline: {stream:?}"
+            started.elapsed() < budget,
+            "no exchange opening receipt before the original SQL deadline: {stream:?}"
         );
         node_execution::wait(context, "observe original exchange opening reply")?;
     }

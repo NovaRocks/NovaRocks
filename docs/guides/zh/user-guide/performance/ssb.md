@@ -45,6 +45,18 @@ docker info --format '{{.NCPU}} {{.MemTotal}}'
 
 FE 与三个 BE 共享宿主机资源。Docker Desktop 中的存储、REST 和 Spark 共用虚拟机配额，也消耗宿主资源。若全部角色都在容器里，还要把引擎纳入同一虚拟机预算，见[容器配置](#linux-容器中的差异)。
 
+### 留下可比较的环境记录
+
+记录宿主型号、CPU、内存、负载、构建模式和 `source_commit`。`git rev-parse HEAD` 表示工作树基准，已安装程序以 `--build-info` 为准。再记 Docker 虚拟机的总 CPU、内存和各服务的单独限额。这里 CLI 和四个 NovaRocks 进程直接运行在宿主机，数据服务在 Docker 内。
+
+| 证据 | 何时保存 | 两组应当如何对应 |
+|---|---|---|
+| revision、build-info、节点与资源 | 启动后、测量前 | 同一构建、同三个 BE 进程，记录背景负载差异 |
+| ready.json、ssb.json 和 register 文件 | 注册成功时 | 每张表的 metadata_uri、行数、当前快照 ID 相同 |
+| 四张输入表的 `.stats` 和计划里的统计来源 | 比较前 | 同一份统计，组间不执行 ANALYZE。customer 已登记但 Q2.1 不读 |
+| 各 BE 的文件缓存开关、命中和占用 | 预热前后及计时结束后 | 按[分角色采样](../administration/observations.md#每轮采样比较什么)保存。即使 BE 文件缓存关闭，操作系统和 MinIO 仍可能已预热 |
+| 会话实际值、结果、计划和各轮耗时 | 每组运行时 | 唯一有意改变的条件是搜索阈值。保留三轮时间 |
+
 ## 2. 准备 SSB SF1
 
 仓库的[共享测试环境](../../../../../docker/iceberg-rest/README.md)提供数据服务。
@@ -230,6 +242,30 @@ grep -E 'HASH JOIN|PORT 1 |SCAN .*\.lineorder ' "$RUN/default.plan" "$RUN/thresh
 3. `diff` 也会列出计划 ID 等变化。若树形、连接键和分布相同，记录“本次未改变连接计划”，避免将耗时差归因于重排。
 
 例如，一次本机 dev 构建的 SF1 实验中，默认计划从事实表开始依次连接 `dates → part → supplier`，对照计划为 `part → supplier → dates`。判断依据是从内到外的连接键依次为 `d_datekey → p_partkey → s_suppkey` 和 `p_partkey → s_suppkey → d_datekey`。实际顺序随统计和优化器版本变化。
+
+### 复核快照和结果行
+
+注册成功并取得两组结果后，用原始 JSON 的整数读取当前快照 ID，避免将长整数转换成双精度数。完整 REST 响应可能含存储配置，不要直接贴到工单。两组 TSV 不含表头，应与仓库预期逐行相同。
+
+```bash
+python3 - "$RUN" <<'PY'
+from pathlib import Path
+import json
+import sys
+root = Path(sys.argv[1])
+for table in json.loads((root / 'ssb.json').read_text())['tables']:
+    name = table['name']
+    reg = json.loads((root / f'register-{name}.json').read_text())
+    assert reg['metadata-location'] == table['metadata_uri']
+    print(name, table['rows'], reg['metadata']['current-snapshot-id'])
+expected = (root / 'expected.tsv').read_bytes()
+for group in ('default', 'threshold3'):
+    assert (root / (group + '.tsv')).read_bytes() == expected
+print(len(expected.splitlines()))
+PY
+```
+
+本版 SF1 的预期文件有 280 行。计划的成本项是估算，不能当成实际扫描字节。若需解释单条 SQL 内部时间，单独按[同一投影](walkthrough.md)取 EXPLAIN ANALYZE，保留对应查询 ID。不要将打印计划的时间算入下方六次计时。
 
 ### 记录客户端时间
 

@@ -100,7 +100,7 @@ fn a_same_version_requires_a_manifest_and_a_different_version_is_excluded() {
         CatalogManifestCommitment::new(CatalogManagementMode::Static, manifest("foreign").root());
     let foreign = backend(9101, "novarocks-00000007", Some(commitment));
     observe(&strict, &foreign);
-    let state = strict.state.lock().unwrap();
+    let state = strict.published.borrow();
     let row = &state.registrations[foreign.control_endpoint().rpc_endpoint()];
     let facts = row.process.as_ref().unwrap();
     assert!(facts.exact_identity_verified);
@@ -167,7 +167,7 @@ fn replacement_is_observed_before_placement_and_cannot_use_an_old_manifest() {
     let retired = backend(9100, LOCAL_VERSION, Some(commitment));
     observe(&service, &retired);
     let pending_manifest = |process: &WorkerProcessDescriptor| {
-        let state = service.state.lock().unwrap();
+        let state = service.published.borrow();
         ManifestSource::from_registration(
             &state.registrations[process.control_endpoint().rpc_endpoint()],
         )
@@ -265,9 +265,44 @@ async fn wait_target(service: &CoordinatorNodeManager, target: WorkerProcessId) 
     .unwrap();
 }
 
+type Responders = Arc<parking_lot::Mutex<BTreeMap<RpcEndpoint, (WorkerProcessDescriptor, usize)>>>;
+
+fn managed() -> (Arc<CoordinatorNodeManager>, Responders) {
+    let mut manager = service(true);
+    let responders = Responders::default();
+    let replies = responders.clone();
+    Arc::get_mut(&mut manager).unwrap().heartbeat_probe = Arc::new(move |endpoint, _| {
+        let mut rows = replies.lock();
+        let (descriptor, count) = rows.get_mut(&endpoint).unwrap();
+        *count += 1;
+        let outcome = crate::topology::test_heartbeat(descriptor);
+        Box::pin(async move { outcome.into() })
+    });
+    (manager, responders)
+}
+
+async fn announce(
+    service: &CoordinatorNodeManager,
+    responders: &Responders,
+    descriptor: &WorkerProcessDescriptor,
+) {
+    let endpoint = descriptor.control_endpoint().rpc_endpoint().clone();
+    responders
+        .lock()
+        .insert(endpoint.clone(), (descriptor.clone(), 0));
+    service
+        .register_backend(endpoint, descriptor.process_id())
+        .await
+        .unwrap();
+}
+
+fn coordination() -> crate::topology::CoordinationExecutor {
+    crate::topology::CoordinationExecutor::for_test(tokio::runtime::Handle::current())
+}
+
 #[tokio::test]
 async fn a_partial_slow_manifest_does_not_block_another_process_and_is_cancelled_on_replacement() {
-    let service = service(true);
+    let (service, responders) = managed();
     let slow_manifest = manifest(&"x".repeat(200));
     let fast_manifest = manifest("fast");
     let slow_commitment =
@@ -283,36 +318,32 @@ async fn a_partial_slow_manifest_does_not_block_another_process_and_is_cancelled
     let read_exited = Arc::new(Notify::new());
     let blocked = blocked_on_second_page.clone();
     let exited = read_exited.clone();
-    let owner = Arc::clone(&service);
     let limits = CatalogManifestFetchLimits {
         response_bytes: NonZeroUsize::new(96).unwrap(),
     };
-    let task = tokio::spawn(
-        owner.run_catalog_manifest_collector(limits, move |_, request, _| {
-            let slow_manifest = slow_manifest.clone();
-            let fast_manifest = fast_manifest.clone();
-            let blocked = blocked.clone();
-            let exited = exited.clone();
-            async move {
-                if request.process_id() == slow_id && request.to_proto().offset != 0 {
-                    let _guard = ReportDrop(exited);
-                    blocked.notify_one();
-                    return std::future::pending().await;
-                }
-                let manifest = if request.process_id() == slow_id {
-                    slow_manifest
-                } else {
-                    fast_manifest
-                };
-                request
-                    .respond(request.process_id(), &manifest, 96)
-                    .map_err(|err| err.to_string())
+    service.start(&coordination(), limits, move |_, request, _| {
+        let slow_manifest = slow_manifest.clone();
+        let fast_manifest = fast_manifest.clone();
+        let blocked = blocked.clone();
+        let exited = exited.clone();
+        async move {
+            if request.process_id() == slow_id && request.to_proto().offset != 0 {
+                let _guard = ReportDrop(exited);
+                blocked.notify_one();
+                return std::future::pending().await;
             }
-        }),
-    );
-    *service.catalog_manifest_task.lock().unwrap() = Some(task);
-    observe(&service, &slow);
-    observe(&service, &fast);
+            let manifest = if request.process_id() == slow_id {
+                slow_manifest
+            } else {
+                fast_manifest
+            };
+            request
+                .respond(request.process_id(), &manifest, 96)
+                .map_err(|err| err.to_string())
+        }
+    });
+    announce(&service, &responders, &slow).await;
+    announce(&service, &responders, &fast).await;
     tokio::time::timeout(Duration::from_secs(4), blocked_on_second_page.notified())
         .await
         .unwrap();
@@ -324,7 +355,14 @@ async fn a_partial_slow_manifest_does_not_block_another_process_and_is_cancelled
         fast.process_id()
     );
 
-    observe(&service, &replacement);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while responders.lock()[slow.control_endpoint().rpc_endpoint()].1 < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    announce(&service, &responders, &replacement).await;
     tokio::time::timeout(Duration::from_secs(4), read_exited.notified())
         .await
         .unwrap();
@@ -338,15 +376,15 @@ async fn a_partial_slow_manifest_does_not_block_another_process_and_is_cancelled
             .all(|target| target.process_id().unwrap() != slow_id)
     );
     service
-        .stop_heartbeat_manager_until(Instant::now() + Duration::from_secs(2))
+        .shutdown_until(Instant::now() + Duration::from_secs(2))
         .await
         .unwrap();
-    assert!(service.catalog_manifest_task.lock().unwrap().is_none());
+    assert!(service.root.lock().await.is_none());
 }
 
 #[tokio::test]
 async fn thirty_two_blocked_processes_do_not_hold_the_next_manifest() {
-    let service = service(true);
+    let (service, responders) = managed();
     let data = manifest("next");
     let commitment = CatalogManifestCommitment::new(CatalogManagementMode::Static, data.root());
     let fast = backend(9900, LOCAL_VERSION, Some(commitment));
@@ -356,7 +394,8 @@ async fn thirty_two_blocked_processes_do_not_hold_the_next_manifest() {
     // Each pending page keeps its own position until its future exits.
     let positions = Arc::new(tokio::sync::Semaphore::new(32));
     let waiting = positions.clone();
-    let task = tokio::spawn(service.clone().run_catalog_manifest_collector(
+    service.start(
+        &coordination(),
         CatalogManifestFetchLimits {
             response_bytes: NonZeroUsize::new(96).unwrap(),
         },
@@ -375,28 +414,72 @@ async fn thirty_two_blocked_processes_do_not_hold_the_next_manifest() {
                     .map_err(|err| err.to_string())
             }
         },
-    ));
-    *service.catalog_manifest_task.lock().unwrap() = Some(task);
+    );
     for index in 0..32 {
-        observe(
+        announce(
             &service,
+            &responders,
             &backend(9200 + index, LOCAL_VERSION, Some(commitment)),
-        );
+        )
+        .await;
     }
     tokio::time::timeout(Duration::from_secs(4), blocked.acquire_many(32))
         .await
         .unwrap()
         .unwrap()
         .forget();
-    observe(&service, &fast);
+    announce(&service, &responders, &fast).await;
     wait_target(&service, fast_id).await;
     assert_eq!(blocked.available_permits(), 0);
     assert_eq!(positions.available_permits(), 0);
     assert_eq!(service.snapshot().unwrap().targets().len(), 1);
     service
-        .stop_heartbeat_manager_until(Instant::now() + Duration::from_secs(2))
+        .shutdown_until(Instant::now() + Duration::from_secs(2))
         .await
         .unwrap();
     assert_eq!(positions.available_permits(), 32);
-    assert!(service.catalog_manifest_task.lock().unwrap().is_none());
+    assert!(service.root.lock().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_collection_starts_at_page_zero_after_the_observation_period() {
+    let (service, responders) = managed();
+    let material = manifest(&"x".repeat(200));
+    let commitment = CatalogManifestCommitment::new(CatalogManagementMode::Static, material.root());
+    let process = backend(9200, LOCAL_VERSION, Some(commitment));
+    let attempts = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let recorded = attempts.clone();
+    service.start(
+        &coordination(),
+        CatalogManifestFetchLimits::test(),
+        move |_, request, _| {
+            let material = material.clone();
+            let recorded = recorded.clone();
+            async move {
+                let offset = request.to_proto().offset;
+                let mut pages = recorded.lock();
+                pages.push((offset, tokio::time::Instant::now()));
+                assert!(
+                    pages.len() != 2,
+                    "page reader failed after a partial manifest"
+                );
+                request
+                    .respond(request.process_id(), &material, 96)
+                    .map_err(|err| err.to_string())
+            }
+        },
+    );
+    announce(&service, &responders, &process).await;
+    wait_target(&service, process.process_id()).await;
+    {
+        let pages = attempts.lock();
+        assert_eq!(pages[0].0, 0);
+        assert_ne!(pages[1].0, 0);
+        assert_eq!(pages[2].0, 0);
+        assert!(pages[2].1 >= pages[1].1 + Duration::from_secs(1));
+    }
+    service
+        .shutdown_until((tokio::time::Instant::now() + Duration::from_secs(1)).into_std())
+        .await
+        .unwrap();
 }

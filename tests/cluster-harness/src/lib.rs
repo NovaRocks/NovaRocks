@@ -2005,7 +2005,6 @@ pub struct WorkerTopologyRow {
     pub grpc_port: Option<u16>,
     pub state: String,
     pub alive: bool,
-    pub scheduled_fragments: u64,
     pub build_identity: Option<String>,
     pub node_version: Option<String>,
     pub version_status: String,
@@ -2058,7 +2057,6 @@ struct CoordinatorWorkerRowWire {
     identity_verified: bool,
     endpoint: Option<String>,
     eligible: bool,
-    scheduled_fragments: u64,
     build_identity: Option<String>,
     node_version: Option<String>,
     version_status: String,
@@ -2070,7 +2068,7 @@ fn decode_coordinator_worker_topology(
     wire: CoordinatorWorkerTopologyWire,
 ) -> Result<Vec<WorkerTopologyRow>> {
     ensure!(
-        wire.schema_version == 4,
+        wire.schema_version == 5,
         "unsupported coordinator backend topology schema"
     );
     wire.workers
@@ -2105,7 +2103,6 @@ fn decode_coordinator_worker_topology(
                 grpc_port,
                 state: row.diagnostic_status,
                 alive: row.eligible,
-                scheduled_fragments: row.scheduled_fragments,
                 build_identity: row.build_identity,
                 node_version: row.node_version,
                 version_status: row.version_status,
@@ -2423,8 +2420,7 @@ fn scrape_prometheus_metrics(
     Ok(response.text()?)
 }
 
-const COORDINATOR_METRIC_FAMILIES: [&str; 8] = [
-    "novarocks_task_scheduled_total",
+const COORDINATOR_METRIC_FAMILIES: [&str; 7] = [
     "novarocks_heartbeat_rtt_seconds",
     "novarocks_worker_registrations",
     "novarocks_worker_identity_verified",
@@ -8019,7 +8015,6 @@ mod tests {
             grpc_port: Some(grpc_port),
             state: state.to_string(),
             alive,
-            scheduled_fragments: 0,
             build_identity: Some("test-build-identity".to_string()),
             node_version: Some("novarocks-test".to_string()),
             version_status: "Match".to_string(),
@@ -8132,7 +8127,7 @@ mod tests {
     #[test]
     fn coordinator_backend_projection_parses_membership_diagnostics_by_name() {
         let wire = serde_json::from_value(serde_json::json!({
-            "schema_version": 4,
+            "schema_version": 5,
             "conflicts": [],
             "workers": [{
                 "node_id": "worker-west",
@@ -8143,7 +8138,7 @@ mod tests {
                 "consecutive_heartbeat_failures": 0, "last_heartbeat_result": "Success",
                 "identity_verified": true, "reported_state": "Running",
                 "endpoint_owned": true, "eligible": true,
-                "scheduled_fragments": 41, "last_heartbeat_ms": 1001,
+                "last_heartbeat_ms": 1001,
                 "build_identity": "test-build-identity", "node_version": "novarocks-test", "version_status": "Match",
                 "diagnostic_status": "Live", "status_detail": ""
             }]
@@ -8158,7 +8153,6 @@ mod tests {
         assert_eq!(row.grpc_port, Some(19070));
         assert_eq!(row.state, "Live");
         assert!(row.alive);
-        assert_eq!(row.scheduled_fragments, 41);
         assert_eq!(row.build_identity.as_deref(), Some("test-build-identity"));
         assert_eq!(row.node_version.as_deref(), Some("novarocks-test"));
         assert_eq!(row.version_status, "Match");
@@ -8207,7 +8201,7 @@ mod tests {
                     .unwrap()
                     .starts_with("GET /novarocks/v1/workers HTTP/1.1\r\n")
             );
-            let body = r#"{"schema_version":4,"workers":[],"conflicts":[]}"#;
+            let body = r#"{"schema_version":5,"workers":[],"conflicts":[]}"#;
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
         });
         let rows =
@@ -8224,8 +8218,8 @@ mod tests {
         };
         assert!(decode_coordinator_worker_topology(schema).is_err());
         assert!(serde_json::from_value::<CoordinatorWorkerTopologyWire>(serde_json::json!({
-            "schema_version":4,"workers":[{"node_id":null,"process_id":"p","endpoint":"127.0.0.1:1",
-            "eligible":"true","scheduled_fragments":0,"build_identity":"b","node_version":"v","version_status":"Match",
+            "schema_version":5,"workers":[{"node_id":null,"process_id":"p","endpoint":"127.0.0.1:1",
+            "eligible":"true","build_identity":"b","node_version":"v","version_status":"Match",
             "diagnostic_status":"Live","status_detail":""}]
         })).is_err());
     }

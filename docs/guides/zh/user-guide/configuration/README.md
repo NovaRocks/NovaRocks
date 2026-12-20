@@ -19,6 +19,12 @@ under the License.
 
 # 配置文件和 Session 属性
 
+[逐项设置会话属性与检查实际效果](session-usage.md)
+
+[节点与内部通信](node-keys.md) · [监听、身份、日志](http-keys.md) · [语句和内存](query-keys.md) · [运行时配置](runtime-keys.md) · [Catalog 选项](connector-keys.md) · [存储项](../storage/properties.md)
+
+[按文件和键查部署配置](keys.md) · [设置方法与状态](lookup.md)
+
 [用户手册](../README.md) · [Catalog 部署配置](catalogs.md) · [部署配置支持矩阵](config-support.md) · [Session 属性索引](session.md)
 
 部署时先按文件和角色查矩阵。运行中只想改变当前连接的行为时，查 Session 属性。两个列表覆盖不同的入口，名称也可能不同。
@@ -27,7 +33,7 @@ under the License.
 
 ## 启动时读取的文件
 
-每个角色使用单独的 `--etc-dir`。例如 `node.id` 放在 `node.properties`，放进 `config.properties` 会被拒绝。在矩阵中搜索键后先核对 File 和 Roles，再看 Status 与拒绝时的处理提示。
+每个角色使用单独的 `--etc-dir`。将 `node.id` 放在 `node.properties`，不要在多个文件中重复声明。两个公共文件有[来源优先级](lookup.md#nodeid)。在矩阵中搜索键后先核对 File 和 Roles，再看 Status 与拒绝时的处理提示。
 
 | 相对角色目录 | 用途 | 示例 |
 |---|---|---|

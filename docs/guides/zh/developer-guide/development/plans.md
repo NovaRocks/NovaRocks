@@ -58,5 +58,5 @@ ORDER BY l.k, r.w;
 ## 为新行为选测试
 
 - 优化器规则同时给出匹配和不能改写的例子。验证目标关系以及实际的列和重复次数，不要仅匹配一整段带动态编号的计划文本。
-- 计划包或本地编译改动要加入错误输入，确认失败发生在预期的边界。已有 [Join 本地编译测试](../../../../../novarocks/execution/local-compiler/src/join_lowering_tests.rs)和[流水线测试](../../../../../novarocks/execution/kernel/src/exec/pipeline/builder/compiled_join_tests.rs)可作入口。
+- 计划包或本地编译改动要加入错误输入，确认失败发生在预期的边界。已有 [Join 本地编译测试](../../../../../novarocks/execution/local-compiler/tests/it/join.rs)和[流水线测试](../../../../../novarocks/execution/kernel/src/exec/pipeline/builder/compiled_join_tests.rs)可作入口。
 - 涉及跨 BE 的分发、过滤器或数据交换时，保留独立 1 FE + 3 BE 证据。观察实际任务与接收方。不要从本机组合进程的通过结果推断分布式行为。

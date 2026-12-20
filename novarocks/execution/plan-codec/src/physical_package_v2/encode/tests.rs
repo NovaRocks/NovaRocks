@@ -193,7 +193,7 @@ fn whole_sender_preserves_original_control() {
 
 #[test]
 fn whole_package_preserves_declared_keyed_assertion_violation() {
-    use crate::physical_package_v2::{decode_fragment_package, test_support};
+    use crate::physical_package_v2::{decode_fragment_package, testkit};
     use novarocks_failure_types::sql_reason;
     let control = Control::default();
     let model = FragmentDecodeResourceModel::try_new(&control).unwrap();
@@ -245,7 +245,7 @@ fn whole_package_preserves_declared_keyed_assertion_violation() {
         let decoded = decode_fragment_package(
             &wire.encode_to_vec(),
             &model,
-            &test_support::decode_limits(),
+            &testkit::decode_limits(),
             &control,
         )
         .unwrap();
@@ -257,7 +257,7 @@ fn whole_package_preserves_declared_keyed_assertion_violation() {
         let roundtrip = decode_fragment_package(
             &encoded.encode_to_vec(),
             &model,
-            &test_support::decode_limits(),
+            &testkit::decode_limits(),
             &control,
         )
         .unwrap();

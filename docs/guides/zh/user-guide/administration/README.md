@@ -19,6 +19,8 @@ under the License.
 
 # 集群运维
 
+[排队与取消实操](queue.md) · [管理端点与指标](observations.md) · [按故障恢复](recovery.md)
+
 [用户手册](../README.md) · [部署集群](../deployment/README.md) · [身份与安全](../security/README.md)
 
 排查前记录请求时间、访问的主机和端口、HTTP 状态码及查询 ID。先确认请求到了哪个进程，再看查询能否在所需的节点上运行。
@@ -36,7 +38,7 @@ under the License.
 
 ## 演练一个计算节点缺席
 
-仅在自己搭建的空闲测试集群操作。沿用[独立进程部署](../deployment/README.md)的三个 BE，保留原终端的 `L`、`RUN` 和共享密钥。下面的 HTTP 自报用户仅用于回环测试。先记录三个 BE的安装名和进程 ID。
+仅在自己搭建的空闲测试集群操作。沿用[独立进程部署](../deployment/README.md)的三个 BE，保留原终端的 `L`、`RUN` 和共享密钥。下面的 HTTP 自报用户仅用于回环测试。先记录三个 BE 的安装名和进程 ID。
 
 ```bash
 FE=http://127.0.0.1:18040
@@ -50,7 +52,7 @@ show_demo_workers
 curl -sS -o /dev/null -w '%{http_code}\n' "$FE/cluster-readyz"
 ```
 
-等 FE 观察到变化后再调用 `show_demo_workers`。旧进程可能仍有一行。检查 `identity_verified`、`eligible` 和进程 ID，此时符合条件的只有 `demo-be1` 和 `demo-be2`。只要 FE 就绪并有一个合格 BE，集群探针仍会返回 200。用 CLI 执行 `SELECT count(*) FROM (VALUES (1), (2)) AS t(x)`，应得到 2。
+等 FE 观察到变化后再调用 `show_demo_workers`。旧进程可能仍有一行。检查 `identity_verified`、`eligible` 和进程 ID，此时符合条件的只有 `demo-be1` 和 `demo-be2`。基础就绪后，至少一个同版 BE 合格时 `/cluster-readyz` 仍返回 200。`/readyz` 本身只检查 FE 基础就绪。用 CLI 执行 `SELECT count(*) FROM (VALUES (1), (2)) AS t(x)`，应得到 2。
 
 ```bash
 "$L" start --etc-dir "$RUN/be3"

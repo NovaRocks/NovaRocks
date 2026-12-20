@@ -976,5 +976,4 @@ impl<'a, 'f> RecursiveConstantStream<'a, 'f> {
 }
 
 #[cfg(test)]
-#[path = "ipc_recursive_stream_v2_tests.rs"]
 mod tests;

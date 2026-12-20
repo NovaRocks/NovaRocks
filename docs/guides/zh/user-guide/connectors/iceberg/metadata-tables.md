@@ -19,6 +19,8 @@ under the License.
 
 # Iceberg 元数据表
 
+[记录一次追加的文件和快照](snapshot-audit.md)
+
 [Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
 
 在表名后加 `$` 和元数据表名，用双引号包住整个名称。想知道谁引用了某次提交，可以先从 `"orders$snapshots"` 取快照 ID，再查 `"orders$refs"`。想知道哪些文件仍然有效，可以从 `"orders$files"` 查起。每条语句按它绑定的表元数据读取，并发提交可能改变下一条语句看到的结果。

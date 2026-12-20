@@ -26,11 +26,12 @@ use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 #[test]
 fn runtime_stream_requires_the_actual_task_source_before_construction() {
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_execution_types::failure::{FailureClass, FailureProjection};
+    use novarocks_resource_api::stop::StopSource;
     let request = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
         1 << 20,
         1 << 22,
         novarocks_connector_types::OperationIdentity::Statement(
@@ -177,6 +178,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
     use arrow::datatypes::{DataType, Field, Int32Type};
     use futures::StreamExt;
     use novarocks_cluster_types::UniqueId;
+    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_api::connector::read_stack::adapter::{
         ReadRuntimeAdapter, TypedConnectorReadRuntime,
     };
@@ -186,7 +188,6 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
         ConnectorReadRelation, ConnectorReadSplit, ConnectorSession, ConnectorSplit,
         PageSourceMetrics,
     };
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use novarocks_connector_types::ConnectorReadRelationKind;
     use novarocks_connector_types::ConnectorValueType;
     use novarocks_connector_types::{
@@ -202,6 +203,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
     };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_local_program::SlotId;
+    use novarocks_resource_api::stop::StopSource;
     use novarocks_scalar_types::FunctionValueType;
     use std::collections::BTreeMap;
     use std::time::{Duration, Instant, SystemTime};
@@ -460,7 +462,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
             .unwrap();
         let request = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             1 << 20,
             1 << 22,
             novarocks_connector_types::OperationIdentity::Statement(

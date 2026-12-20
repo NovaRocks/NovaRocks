@@ -30,7 +30,7 @@ M06a-14 收回原清单中的表达式迁移项。运算符经共享定型选定
 | 隐藏转换与时间语法 | `ExactPattern` 按原用途和完整类型定稿。普通时间重载使用有序候选，JSON 标量与构造器从族声明安装，路径保留独立调用协议。见 [ADR-0332](../../../../adr/ADR-0332-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md)。 |
 | 公开标量与专用语法 | 普通公开调用、字符转换和参数校验由已安装作者定稿。解析器保留 ROW、日期时间与其它专用语法的原投影。时间调用保留已冻结的时区、精度和语句环境。见 [ADR-0256](../../../../adr/ADR-0256-temporal-calls-freeze-overloads-and-selected-row-effects.md)。 |
 | 聚合、窗口、表函数与 MV 状态 | SQL 读取原目录及稳定重载。实参转换、生命周期与准备仍沿实际关系调用 ABI。MV 状态算法保留自己的输入和产物责任。 |
-| 高阶函数与 lambda | 已装重载走共享两段定型。原 HigherOrderV1 负责父行的下一体请求和受检结果。none_match、reduce、zip_with、map_zip_with 保留具名能力拒绝。 |
+| 高阶函数与 Lambda | 按参数位置绑定每个 Lambda 的形参、返回类型和捕获列。例如 [`reduce`](../../user-guide/functions/collections.md#reduce) 按数组顺序传递状态，更新函数和结果函数分开绑定。见 [ADR-0354](../../../../adr/ADR-0354-bind-ordered-lambda-arguments-and-carry-state-between-requests.md)。 |
 | AST 整数常量 | 窗口界和内部快照范围共享解析后受检求值。两个入口保留各自原位置与错误投影。公开 VERSION AS OF 沿原字面量合同。 |
 
 Unary、Binary、InList、Between、Like 和 IsTruthValue 已退出冻结表达式词汇。原 wire 标签永久保留。老版本的值需求、行错误与 MV 刷新影响见 [ADR-0281 的版本影响](../../../../adr/ADR-0281-argument-demand-preserves-sql-errors.md#版本影响)。

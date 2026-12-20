@@ -57,7 +57,7 @@ impl KernelEvaluationControl for Control {
 fn json_path_package_qualifies_dispatch_and_effects_after_decode() {
     use novarocks_plan_codec::{
         physical_package_v2::{
-            decode_fragment_package, encode_fragment_package, test_support::decode_limits,
+            decode_fragment_package, encode_fragment_package, testkit::decode_limits,
         },
         resource_preflight_v2::FragmentDecodeResourceModel,
     };

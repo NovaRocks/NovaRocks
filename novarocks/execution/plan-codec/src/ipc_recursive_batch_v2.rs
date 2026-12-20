@@ -192,5 +192,4 @@ pub(crate) fn preflight_verified_recursive_record_batch_profile<'a, E: ReaderGeo
 }
 
 #[cfg(test)]
-#[path = "ipc_recursive_batch_v2_tests.rs"]
 mod tests;

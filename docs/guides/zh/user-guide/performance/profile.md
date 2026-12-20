@@ -19,6 +19,8 @@ under the License.
 
 # 从慢查询的时间和行数定位瓶颈
 
+[同一投影的完整对照](walkthrough.md) · [统计、分布和调优条件](comparisons.md)
+
 [执行计划入门](README.md) · [查询排障](../administration/troubleshooting.md) · [多表连接实验](ssb.md)
 
 先记下原查询 ID、表的快照、会话属性、实际 BE 数、机器负载和客户端计时范围。下列例子沿用[执行计划入门](README.md#先核对数据)中尚未清理的 `lake.plan_demo.l` 和 `r`。如果原表已经删除，先在独占 Schema 重建。替换下文全部表名。

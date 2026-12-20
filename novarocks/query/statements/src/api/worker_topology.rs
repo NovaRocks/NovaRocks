@@ -42,11 +42,6 @@ pub trait WorkerTopologyPort: Send + Sync + 'static {
         &self,
         expected: &WorkerTopologySnapshot,
     ) -> Result<(), WorkerTopologyValidationError>;
-
-    /// Records one successfully acknowledged Stage batch.  `fragment_count`
-    /// remains separate from the batch boundary so service-only participants
-    /// are visible to lifecycle accounting without inflating fragment counts.
-    fn record_successful_stage(&self, worker_index: usize, fragment_count: usize);
 }
 
 pub type WorkerTopologyService = Arc<dyn WorkerTopologyPort>;
@@ -433,8 +428,6 @@ impl WorkerTopologyPort for NoopWorkerTopologyPort {
             )
         }
     }
-
-    fn record_successful_stage(&self, _worker_index: usize, _fragment_count: usize) {}
 }
 
 #[cfg(test)]

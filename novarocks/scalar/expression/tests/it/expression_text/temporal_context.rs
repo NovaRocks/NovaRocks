@@ -344,3 +344,126 @@ fn offset_formals_follow_the_selected_sql_entrypoint() {
         assert!(!constant(sql, &context).batch.values.is_null(0));
     }
 }
+
+#[test]
+fn temporal_zones_belong_to_the_selected_call_or_its_implicit_conversion() {
+    let functions = installed(&[&Temporal, &Conversion, &Value]);
+    let params = statement_parameters();
+    let ctx = context(&functions, &params);
+    for (sql, expected, needs_zone) in [
+        ("current_timezone()", "America/New_York", true),
+        (
+            "timezone(TIMESTAMP '2021-01-01 00:00:00')",
+            "America/New_York",
+            true,
+        ),
+        (
+            "timezone(TIMESTAMP '2021-01-01 00:00:00 Asia/Tokyo')",
+            "Asia/Tokyo",
+            false,
+        ),
+        ("timezone(TIME '12:00:00-00:30')", "-00:30", false),
+    ] {
+        assert_text(sql, expected, &ctx);
+        let typed = compile(sql, &[], &ctx);
+        let keys = typed
+            .environment()
+            .parameters
+            .entries()
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            if needs_zone {
+                vec![SemanticParameterId::new(21)]
+            } else {
+                vec![]
+            },
+            "{sql}"
+        );
+    }
+    for sql in ["millisecond(NULL)", "timezone(NULL)", "year_of_week(NULL)"] {
+        assert!(constant(sql, &ctx).batch.values.is_null(0), "{sql}");
+    }
+}
+
+#[test]
+fn duration_errors_are_local_to_selected_rows_and_catchable_by_try() {
+    let functions = installed(&[&Temporal, &Conversion, &Value]);
+    let params = statement_parameters();
+    let ctx = context(&functions, &params);
+    let columns = [
+        column("duration_text", 5, DataType::Utf8, true),
+        column("enabled", 6, DataType::Boolean, false),
+    ];
+    let input = batch(
+        &columns,
+        vec![
+            Arc::new(StringArray::from(vec![
+                Some("bad"),
+                Some("9223372036855s"),
+                None,
+                Some("42.8ms"),
+            ])),
+            Arc::new(BooleanArray::from(vec![false, true, true, true])),
+        ],
+    );
+    let sql = "IF(enabled, to_milliseconds(parse_duration(duration_text)), BIGINT '0')";
+    let result = evaluate(&compile(sql, &columns, &ctx), &input);
+    assert_eq!(result.batch.errors.len(), 1);
+    assert_eq!(result.batch.errors[0].selected_ordinal(), 1);
+    let caught = evaluate(&compile(&format!("TRY({sql})"), &columns, &ctx), &input);
+    assert!(caught.batch.errors.is_empty());
+    let values = caught
+        .batch
+        .values
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap();
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        [Some(0), None, None, Some(43)]
+    );
+}
+
+#[test]
+fn temporal_templates_use_frozen_locale_and_iso_rendering_uses_the_value_zone() {
+    use novarocks_scalar_types::TemporalLocale;
+
+    let functions = installed(&[&Temporal, &Conversion, &Value]);
+    let clock = statement_parameters();
+    for (locale, month) in [
+        (TemporalLocale::English, "March"),
+        (TemporalLocale::Chinese, "三月"),
+        (TemporalLocale::French, "mars"),
+    ] {
+        let parameters = SemanticParameters::try_new(
+            clock
+                .entries()
+                .iter()
+                .map(|(id, value)| (*id, value.clone()))
+                .chain([(
+                    SemanticParameterId::new(31),
+                    SemanticParameterValue::Locale(locale),
+                )]),
+        )
+        .unwrap();
+        let ctx = context(&functions, &parameters);
+        assert_text(
+            "format_datetime(TIMESTAMP '2024-03-01 00:00:00', 'MMMM')",
+            month,
+            &ctx,
+        );
+        assert_text(
+            &format!("to_iso8601(parse_datetime('01 {month} 2024','dd MMMM yyyy'))"),
+            "2024-03-01T00:00:00.000-05:00",
+            &ctx,
+        );
+        assert_text(
+            "to_iso8601(from_iso8601_timestamp_nanos('2024-03-01T00:00:00.123456789+05:30'))",
+            "2024-03-01T00:00:00.123456789+05:30",
+            &ctx,
+        );
+    }
+}

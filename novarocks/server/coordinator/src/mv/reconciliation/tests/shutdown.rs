@@ -18,8 +18,8 @@
 //! Poll the original REST participants explicitly so stopping the waiter cannot
 //! be mistaken for completion of a shared session initializer.
 use super::*;
-use novarocks_connector_api::connector::ConnectorStopOwner;
 use novarocks_iceberg::testkit::rest_catalog::hold_request;
+use novarocks_resource_api::stop::StopSource;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_drops_inflight_view_or_storage_read_before_retirement() {
@@ -108,7 +108,7 @@ async fn joined_background_treats_foreground_admission_cancellation_as_a_catalog
         )),
         false,
     );
-    let context = crate::connector::connector_request_context(ConnectorStopOwner::new().view())
+    let context = crate::connector::connector_request_context(StopSource::new().view())
         .unwrap()
         .with_io_admission(port.clone());
     let mut frontend = pin

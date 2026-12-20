@@ -22,7 +22,7 @@ use novarocks_plan_codec::{
     host_projection_v2::ProjectionFailure,
     physical_package_v2::{
         prepare_package_wire_in,
-        test_support::{node_projection_limits, types_projection_limits},
+        testkit::{node_projection_limits, types_projection_limits},
     },
     physical_public_source_schema_v2::decode_public_source_schemas_with_factory_in,
     physical_schema_v2::{SchemaCodecError, decode_schemas_with_factory_in},

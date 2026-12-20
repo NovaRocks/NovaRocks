@@ -1393,9 +1393,7 @@ fn cumulative_calls_and_environment_bounds_precede_output_allocation() {
         Err(E::InvalidShape(_))
     ));
 }
-mod observed_resources_tests {
-    include!("../owned_resources/tests.rs");
-}
+mod observed_resources;
 
 #[test]
 fn ordered_null_argument_effect_roundtrips_as_its_own_wire_variant() {
@@ -1410,3 +1408,6 @@ fn ordered_null_argument_effect_roundtrips_as_its_own_wire_variant() {
     );
     assert_ne!(encoded, encode_argument_control(ArgumentControl::Eager));
 }
+
+mod temporal_source_codec;
+mod writer_projection_creator;

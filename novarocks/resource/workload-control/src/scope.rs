@@ -1585,6 +1585,7 @@ mod tests {
         assert!(matches!(scope.admit_query(), Err(WorkError::NotReady)));
         assert!(matches!(scope.child_inherited(), Err(WorkError::NotReady)));
 
+        let token = view.stop_token();
         let role_timer = control.deadline_expiry_handle();
         let revision = role_timer.progress_revision();
         assert_eq!(role_timer.next_deadline(), None);
@@ -1635,7 +1636,9 @@ mod tests {
         assert_eq!(control.snapshot().root_responsibilities, 1);
 
         tokio::time::advance(Duration::from_secs(3)).await;
+        assert!(!token.is_stopped());
         role_timer.expire_deadlines();
+        assert!(token.is_stopped());
         assert!(matches!(
             waiting.as_mut().poll(&mut view_context),
             std::task::Poll::Ready(CancellationReason::DeadlineExceeded)

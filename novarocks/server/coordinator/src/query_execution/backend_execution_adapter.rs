@@ -1528,8 +1528,7 @@ impl ProductionManifestAttemptProjection {
                 .map_err(projection_failure)?,
             None => RoundCredentialLeaseSource::fresh(execution),
         });
-        let connector_context = crate::connector::query_connector_request_context_on_runtime(
-            self.runtime.data_runtime.handle(),
+        let connector_context = crate::connector::query_connector_request_context(
             deadline,
             novarocks_query::cancellation::QueryCancellationView::governed(
                 cancellation.clone(),

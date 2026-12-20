@@ -290,7 +290,7 @@ mod tests {
         let context = || {
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
-                novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+                novarocks_resource_api::stop::StopSource::new().view(),
                 MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
                 MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 novarocks_connector_types::testkit::statement_operation_identity(),

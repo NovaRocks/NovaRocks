@@ -688,7 +688,7 @@ mod tests {
         ConnectorManagedPublicationShape, ConnectorWriteSessionFlavor,
     };
     use novarocks_connector_api::connector::{
-        ConnectorStopOwner, ConnectorWriteBaseVersion, ConnectorWriteControl, ConnectorWriteIntent,
+        ConnectorWriteBaseVersion, ConnectorWriteControl, ConnectorWriteIntent,
         ConnectorWritePreparation, ConnectorWritePreparationOutcome,
         ConnectorWritePreparationRequest,
     };
@@ -699,6 +699,7 @@ mod tests {
     };
     use novarocks_mv::product::{MvIncrementalRewriteEvidence, MvRefreshAttemptIdentity, MvTarget};
     use novarocks_mv::publication::MvRefreshPublicationBase;
+    use novarocks_resource_api::stop::StopSource;
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -959,7 +960,7 @@ mod tests {
             || {},
         )
         .unwrap();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             stop.view(),
@@ -1067,15 +1068,16 @@ mod tests {
     #[test]
     fn publication_write_base_calls_the_exact_lease_once_and_preserves_original_refusal() {
         use novarocks_connector_api::connector::{
-            ConnectorRequestContext, ConnectorStopOwner, ConnectorWrite,
-            ConnectorWriteAdmissionPurpose, ConnectorWriteControl,
-            ConnectorWritePreparationOutcome, ConnectorWritePreparationRequest,
+            ConnectorRequestContext, ConnectorWrite, ConnectorWriteAdmissionPurpose,
+            ConnectorWriteControl, ConnectorWritePreparationOutcome,
+            ConnectorWritePreparationRequest,
         };
         use novarocks_connector_types::{
             CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableHandle,
             LocalConnectorBindingEpoch, LocalConnectorBindingKey,
         };
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
+        use novarocks_resource_api::stop::StopSource;
         use std::sync::{
             Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
@@ -1153,7 +1155,7 @@ mod tests {
             let input = ConnectorWriteInputRequest::Data {
                 fields: fields.clone(),
             };
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let context = ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(60),
                 stop.view(),

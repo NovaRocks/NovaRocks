@@ -664,7 +664,19 @@ impl BundleFixture {
         let waker = preparation.readiness_waker();
         let (admission, task_key) = preparation.admission_for_test();
         let roles = preparation.take_capture().unwrap();
-        let before = self.inventory(identity);
+        let mut expected = self.inventory(identity);
+        let mut assert_same_bundle = |message: &str| {
+            let current = self.inventory(identity);
+            // The Node can poll take_production_activation before installation
+            // while this host owns the capture. Only that visit count can advance.
+            let checks_before_body_exit = current.activation.1;
+            assert!(
+                checks_before_body_exit >= expected.activation.1,
+                "preparation activation checks went backwards: {message}"
+            );
+            expected.activation.1 = checks_before_body_exit;
+            assert_eq!(current, expected, "{message}");
+        };
         let wrong_identity = TaskIdentity::new(
             identity.query_execution_id(),
             identity.stage_id(),
@@ -687,21 +699,15 @@ impl BundleFixture {
             Ok(_) => panic!("wrong child must return the whole original bundle"),
         };
         assert!(returned.matches(identity));
-        assert_eq!(
-            self.inventory(identity),
-            before,
-            "wrong-child refusal cannot change original role IDs, inventory or payment"
+        assert_same_bundle(
+            "wrong-child refusal cannot change original role IDs, inventory or payment",
         );
         self.whole_refusals.fetch_add(1, Ordering::SeqCst);
         let mut rebound = TaskPreparationContext::from_admitted(
             owner, &children, returned, waker, admission, task_key,
         )
         .unwrap_or_else(|_| panic!("the returned whole bundle binds to its original children"));
-        assert_eq!(
-            self.inventory(identity),
-            before,
-            "rebinding moves originals without reserving replacement roles"
-        );
+        assert_same_bundle("rebinding moves originals without reserving replacement roles");
         let original = rebound.take_capture().unwrap();
         assert!(original.matches(identity));
         assert!(matches!(
@@ -712,11 +718,7 @@ impl BundleFixture {
             preparation.take_capture(),
             Err(crate::TaskPreparationCaptureTaken)
         ));
-        assert_eq!(
-            self.inventory(identity),
-            before,
-            "a repeated take cannot issue another original role"
-        );
+        assert_same_bundle("a repeated take cannot issue another original role");
         self.transfers.fetch_add(1, Ordering::SeqCst);
         self.second_take_refusals.fetch_add(1, Ordering::SeqCst);
         if let Some(gate) = self.after_capture.get() {

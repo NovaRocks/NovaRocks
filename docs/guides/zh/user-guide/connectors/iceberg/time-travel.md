@@ -19,6 +19,8 @@ under the License.
 
 # 查询历史快照与引用
 
+[用实际编号和标签核对新增行](snapshot-audit.md)
+
 [操作与版本](README.md) · [分支和标签](branches-and-tags.md) · [快照保留](maintenance.md)
 
 ## 找到要读的版本

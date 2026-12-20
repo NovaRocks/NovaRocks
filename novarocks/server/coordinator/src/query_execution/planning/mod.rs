@@ -79,7 +79,7 @@ pub(crate) fn sql_compile_control_from_execution(
 }
 
 struct ConnectorCancellationObservation {
-    stop: novarocks_connector_api::connector::ConnectorStopView,
+    stop: novarocks_resource_api::stop::StopToken,
 }
 
 impl SqlCancellationObservation for ConnectorCancellationObservation {
@@ -125,13 +125,14 @@ pub(crate) struct QueryPlanningInputs<'a> {
 #[cfg(test)]
 mod tests {
     use super::sql_compile_control_from_connector_request;
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_resource_api::stop::StopSource;
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use std::time::{Duration, Instant};
 
     #[test]
     fn connector_compile_projection_observes_the_same_stop_and_deadline() {
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let deadline = Instant::now() + Duration::from_secs(60);
         let context = ConnectorRequestContext::try_new(
             deadline,
@@ -154,7 +155,7 @@ mod tests {
         let expired = Instant::now() - Duration::from_secs(1);
         let context = ConnectorRequestContext::try_new(
             expired,
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             1,
             1,
             novarocks_connector_types::testkit::statement_operation_identity(),

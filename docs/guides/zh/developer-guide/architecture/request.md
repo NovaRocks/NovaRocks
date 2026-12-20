@@ -19,6 +19,8 @@ under the License.
 
 # 一条查询怎样到达 BE 并返回结果
 
+[跟踪广播连接和动态过滤](join.md)
+
 [架构索引](README.md) · [应用职责](application-domains.md) · [调试步骤](../development/debugging.md)
 
 使用[本机集群](../../user-guide/deployment/README.md)和同一个客户端，分别执行下面三条独立语句。要调试分布式调用，请启动独立 FE 和 BE。

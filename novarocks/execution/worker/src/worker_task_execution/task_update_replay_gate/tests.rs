@@ -22,7 +22,6 @@ use crate::test_controls::testkit::{
     Controlled, bind_fixture, controlled, controlled_replay, end_fixture, task,
 };
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_api::connector::ConnectorStopOwner;
 use novarocks_dev_controls::QueryLifecycleFaultKind;
 use novarocks_execution::connector::{
     ScheduledSplitFacts, SplitPoll, SplitQueueConfig, SplitQueueKey, SplitQueueRegistry,
@@ -31,6 +30,7 @@ use novarocks_execution_types::{
     CodecOwnedContent, ContentFingerprint, PlanNodeId, SplitAssignmentIntent, SplitOffer,
     SplitSequence,
 };
+use novarocks_resource_api::stop::StopSource;
 
 #[derive(Debug)]
 struct Content;
@@ -158,7 +158,7 @@ fn claimed_ack_drop_keeps_real_input_until_only_its_exact_live_duplicate() {
         &request,
         &queues,
         target.cancellation(),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
     )
     .unwrap();
     let runtime = runtime();
@@ -264,7 +264,7 @@ fn a_refused_update_rolls_back_before_claiming_the_single_fault() {
         &request,
         &queues,
         target.cancellation(),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
     )
     .unwrap();
     let runtime = runtime();
@@ -324,7 +324,7 @@ fn a_duplicate_between_acceptance_and_activation_is_not_lost_or_a_second_claim()
         &request,
         &queues,
         target.cancellation(),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
     )
     .unwrap();
     let queue = queues.queue(0);
@@ -397,7 +397,7 @@ fn actual_action_end_session_eof_and_original_control_deadline_release_input() {
             .unwrap()
             .unwrap();
         let queues = queues(&fixture);
-        let task_stop = ConnectorStopOwner::new();
+        let task_stop = StopSource::new();
         let gate = TaskUpdateReplayGate::reserve(
             &request,
             &queues,
@@ -481,7 +481,7 @@ fn the_original_deadline_also_bounds_a_reservation_not_yet_accepted() {
         &request,
         &queues,
         target.cancellation(),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
     )
     .unwrap();
     let runtime = runtime();
@@ -515,7 +515,7 @@ fn failure_to_publish_the_real_fault_rolls_back_an_activated_reservation() {
         &request,
         &queues,
         target.cancellation(),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
     )
     .unwrap();
     let runtime = runtime();
@@ -601,7 +601,7 @@ fn every_target_range_is_required_and_a_duplicate_counts_once() {
         &request,
         &queues,
         target.cancellation(),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
     )
     .unwrap();
     let runtime = runtime();
@@ -646,7 +646,7 @@ fn abandoning_a_claim_even_with_all_duplicates_cannot_transfer_or_match() {
         &request,
         &queues,
         target.cancellation(),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
     )
     .unwrap();
     let runtime = runtime();
@@ -692,7 +692,7 @@ fn an_exit_publication_failure_releases_input_and_fails_the_session() {
         &request,
         &queues,
         target.cancellation(),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
     )
     .unwrap();
     let runtime = runtime();

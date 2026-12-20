@@ -431,6 +431,7 @@ pub(crate) fn compose_worker_server_config(
     connector_manifest: std::sync::Arc<ConnectorManifest>,
     worker: WorkerResources,
     runtime: tokio::runtime::Handle,
+    coordination: novarocks_coordination_runtime::CoordinationExecutor,
     scan_io: &ScanIoServices,
     #[cfg(novarocks_dev_controls)] test_session: Option<
         novarocks_dev_controls::liveness::PreparedRoleSession,
@@ -478,6 +479,7 @@ pub(crate) fn compose_worker_server_config(
         }
     };
     Ok(WorkerServerConfig {
+        coordination,
         build_identity: build.build_identity.to_owned(),
         started_at,
         catalog_deployment: Some(catalog_deployment),
@@ -652,6 +654,7 @@ pub(crate) fn compose_coordinator_role_config(
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
     connector_manifest: std::sync::Arc<ConnectorManifest>,
     runtime: tokio::runtime::Handle,
+    coordination: novarocks_coordination_runtime::CoordinationExecutor,
     filesystem: FsAccessResources,
     #[cfg(novarocks_dev_controls)] test_session: Option<
         novarocks_dev_controls::liveness::PreparedRoleSession,
@@ -785,6 +788,7 @@ pub(crate) fn compose_coordinator_role_config(
     };
     Ok(CoordinatorRoleConfig {
         application: CoordinatorApplicationOpenConfig {
+            coordination,
             execution,
             backend_open,
             connector_control_role_factories: connector_manifest.compose_control_factories(

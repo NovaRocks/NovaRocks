@@ -130,3 +130,35 @@ fn assert_refusal(loaded: anyhow::Result<NovaRocksConfig>, expected: &str) {
         "expected {expected:?}, got {error:?}"
     );
 }
+
+#[test]
+fn tokio_environment_cannot_override_role_coordination_threads() -> anyhow::Result<()> {
+    const ROOT: &str = "NOVAROCKS_TEST_COORDINATION_ROOT";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let configured = load(Path::new(&root))?
+            .runtime
+            .coordination_runtime_worker_threads;
+        assert_eq!(configured.get(), 2);
+        let runtime = novarocks_coordination_runtime::CoordinationRuntime::new(
+            configured,
+            2 * 1024 * 1024,
+            || {},
+        )?;
+        assert_eq!(runtime.executor().worker_threads(), 2);
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    write_role(
+        temp.path(),
+        "coordinator=true\ninternal-communication.shared-secret=0123456789abcdef0123456789abcdef\n",
+        "novarocks.runtime.coordination-runtime-worker-threads=2\n",
+    )?;
+    let result = Command::new(std::env::current_exe()?)
+        .arg("--exact")
+        .arg("role_environment::tokio_environment_cannot_override_role_coordination_threads")
+        .env(ROOT, temp.path())
+        .env("TOKIO_WORKER_THREADS", "7")
+        .output()?;
+    assert!(result.status.success(), "{result:?}");
+    Ok(())
+}

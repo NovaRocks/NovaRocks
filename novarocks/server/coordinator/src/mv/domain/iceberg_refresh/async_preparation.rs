@@ -2045,10 +2045,9 @@ mod partition_planning_tests {
     };
     use crate::wake::StatusIntakeWake;
     use mv_schema::{MvPartitionContract, MvPartitionFieldContract, MvPartitionTransformContract};
-    use novarocks_connector_api::connector::{
-        ConnectorControlResolver, ConnectorRequestContext, ConnectorStopOwner,
-    };
+    use novarocks_connector_api::connector::{ConnectorControlResolver, ConnectorRequestContext};
     use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
+    use novarocks_resource_api::stop::StopSource;
     use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
     use std::{
         future::{Future, poll_fn},
@@ -2157,7 +2156,7 @@ mod partition_planning_tests {
         .await;
         let capacity = io.root_capacity().unwrap();
         let window = capacity.try_window_alias().unwrap();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),

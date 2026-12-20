@@ -16,12 +16,12 @@
 // under the License.
 
 use super::*;
-use novarocks_connector_api::connector::ConnectorStopOwner;
+use novarocks_resource_api::stop::StopSource;
 use novarocks_scalar_types::{ValueKind, ValueTypeRef};
 
 #[test]
 fn ordinary_creation_checks_control_without_a_layout_probe() {
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let control = crate::execution_test_support::PureConnectorCompileControl(stop.view());
     let creation = TypeConstruction::try_with_control(&control).unwrap();
     assert!(creation.reservation.is_none());
@@ -31,7 +31,7 @@ fn ordinary_creation_checks_control_without_a_layout_probe() {
 #[test]
 fn independent_type_keeps_actual_creation_requests_until_its_last_reference() {
     let tracker = LayoutProbe::new("type creation test");
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let control = crate::execution_test_support::PureConnectorCompileControl(stop.view());
     let creator = TypeConstruction::try_observed(tracker.clone(), &control).unwrap();
     creator
@@ -52,7 +52,7 @@ fn independent_type_keeps_actual_creation_requests_until_its_last_reference() {
 #[test]
 fn original_stop_and_failed_capacity_preserve_prior_successful_requests() {
     let tracker = LayoutProbe::new("type refusal test");
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let control = crate::execution_test_support::PureConnectorCompileControl(stop.view());
     let creator = TypeConstruction::try_observed(tracker.clone(), &control).unwrap();
     let held = tracker.current();
@@ -108,7 +108,7 @@ fn observed_control(dropped: Arc<std::sync::atomic::AtomicUsize>) -> ObservedCon
 #[test]
 fn scoped_scratch_exits_without_retaining_its_parent_or_requests() {
     let tracker = LayoutProbe::new("scratch scope");
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let control = crate::execution_test_support::PureConnectorCompileControl(stop.view());
     let creator = TypeConstruction::try_observed(tracker.clone(), &control).unwrap();
     let parent = tracker.current();

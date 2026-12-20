@@ -23,8 +23,7 @@ use std::{
 };
 
 use novarocks_connector_api::connector::{
-    ConnectorMetadataCpuInput, ConnectorOriginalResultScopeCheck, ConnectorStopOwner,
-    OriginalResultCheckError,
+    ConnectorMetadataCpuInput, ConnectorOriginalResultScopeCheck, OriginalResultCheckError,
 };
 use novarocks_connector_types::{
     CatalogName, ConnectorMaintenanceDuration, ConnectorName, ConnectorOrphanCleanupMetrics,
@@ -32,6 +31,7 @@ use novarocks_connector_types::{
 use novarocks_failure_types::connector_reason::{
     ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
 };
+use novarocks_resource_api::stop::StopSource;
 
 use super::*;
 use crate::catalog_config::parse_catalog_configuration;
@@ -95,7 +95,7 @@ struct Fixture {
     descriptor: CatalogConnectorBinding,
     cpu: Arc<dyn ConnectorMetadataCpuPort>,
     scope: ConnectorOriginalResultScope,
-    stop: ConnectorStopOwner,
+    stop: StopSource,
     context: ConnectorRequestContext,
     admission: ListingAdmission,
     deletions: Deletions,
@@ -131,7 +131,7 @@ impl Fixture {
         )
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             deadline,
             stop.view(),

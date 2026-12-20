@@ -955,19 +955,19 @@ pub(in crate::physical_package_v2) fn values_package_with_pool(
     .unwrap()
 }
 pub(in crate::physical_package_v2) fn writer_package() -> p::FragmentPackage {
-    crate::physical_type_v2::sender_tests::checked_writer_package(writer_recipe())
+    crate::physical_type_v2::tests::sender::checked_writer_package(writer_recipe())
 }
 /// The same checked writer producer with its Values row as a pool reference.
 pub(in crate::physical_package_v2) fn writer_constant_package() -> p::FragmentPackage {
-    crate::physical_type_v2::sender_tests::checked_writer_package_with(writer_recipe(), true)
+    crate::physical_type_v2::tests::sender::checked_writer_package_with(writer_recipe(), true)
 }
 /// The finisher of the same checked plan: the writer's multiplexed result
 /// relation arrives over an ExchangeSource and feeds a TableFinish.
 pub(in crate::physical_package_v2) fn writer_finish_package() -> p::FragmentPackage {
-    crate::physical_type_v2::sender_tests::checked_finish_package_with(writer_recipe(), true)
+    crate::physical_type_v2::tests::sender::checked_finish_package_with(writer_recipe(), true)
 }
 pub(in crate::physical_package_v2) fn change_stream_packages() -> Vec<p::FragmentPackage> {
-    crate::physical_type_v2::sender_tests::checked_change_stream_packages(writer_recipe())
+    crate::physical_type_v2::tests::sender::checked_change_stream_packages(writer_recipe())
         .into_values()
         .collect()
 }
@@ -993,7 +993,7 @@ pub(in crate::physical_package_v2) fn repeated_change_stream_packages() -> Vec<p
         },
     )
     .unwrap();
-    crate::physical_type_v2::sender_tests::checked_change_stream_packages(recipe)
+    crate::physical_type_v2::tests::sender::checked_change_stream_packages(recipe)
         .into_values()
         .collect()
 }
@@ -2170,7 +2170,7 @@ fn original_definition_sources_keep_storage_field_occurrences_after_each_input()
     .unwrap();
     // The existing checked producer must propagate its original recipe T into
     // WriterTargetField; it must never synthesize T from the field carrier.
-    let package = crate::physical_type_v2::sender_tests::checked_writer_package(recipe);
+    let package = crate::physical_type_v2::tests::sender::checked_writer_package(recipe);
     let target = package
         .fragment()
         .nodes()

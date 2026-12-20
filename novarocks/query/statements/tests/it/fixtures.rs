@@ -14,6 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_coordination_types::ExecutionEffect;
 use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
 use novarocks_query::api::QueryExecutionKind;
@@ -21,11 +22,22 @@ use novarocks_query::preparation::{
     CompletedPhysicalPlanCandidate, ExecutionResourceRequirements, FrozenCostEstimate,
     FrozenEstimateUnknownReason, FrozenExecutionDescription, OutputContract,
 };
+use novarocks_query::{
+    identity::StatementIdentity,
+    query_control::{
+        ClientQueryRegistration, ClientQueryStart, ClientQueryTime, QueryApplicationControl,
+    },
+    session_control::{
+        GovernedQueryStatementOwner, QueryControlService, QuerySessionLease, SessionIdentity,
+    },
+};
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
     SqlCompileProgress, SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment,
     SqlSessionContext, SqlStatementInput,
 };
+use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
+use std::sync::Arc;
 pub(super) fn table_free_sql(sql: &str) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
     let control = SqlCompileControl::unbounded();
     let functions = novarocks_functions::testkit::installed_bundles(&[
@@ -138,4 +150,67 @@ pub(super) fn freeze(
         FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
         ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
     )
+}
+
+pub(super) fn governed_control() -> (
+    Arc<QueryApplicationControl>,
+    QueryControlService,
+    WorkloadControl,
+) {
+    let process = CoordinatorProcessId::try_from_bytes([
+        0, 0, 0, 0, 0, 1, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1,
+    ])
+    .unwrap();
+    let control = Arc::new(QueryApplicationControl::new(process));
+    let service = QueryControlService::new(control.clone());
+    let workload = WorkloadControl::try_new_counted(WorkloadConfig {
+        query_concurrency_limit: 1,
+        ..Default::default()
+    })
+    .unwrap()
+    .owner;
+    workload.mark_ready().unwrap();
+    (control, service, workload)
+}
+
+pub(super) async fn active_client_statement(
+    service: &QueryControlService,
+    workload: &WorkloadControl,
+) -> (
+    ClientQueryRegistration,
+    QuerySessionLease,
+    GovernedQueryStatementOwner,
+) {
+    let user = StatementIdentity::declared("guest").unwrap();
+    let registration = service
+        .register_client_query(
+            service.mint_client_query_id(),
+            user.clone(),
+            None,
+            None,
+            ClientQueryTime::now(),
+        )
+        .unwrap();
+    let ClientQueryStart::Claimed(claim) =
+        service.claim_client_query(&registration, ClientQueryTime::now())
+    else {
+        panic!("claim")
+    };
+    let lease = service
+        .register_claimed_session(
+            SessionIdentity::client_statement(registration.id().clone(), user),
+            claim,
+        )
+        .unwrap();
+    let statement = service
+        .begin_queued_governed_query_statement(
+            lease.token(),
+            &workload.root_admission(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    (registration, lease, statement)
 }

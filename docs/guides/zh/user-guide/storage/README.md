@@ -19,6 +19,8 @@ under the License.
 
 # 对象存储与 FileIO
 
+[逐项查存储配置](properties.md) · [分步验证读取、发布和清理](verify.md)
+
 [数据源](../connectors/README.md) · [第一张 Iceberg 表](../getting-started/first-iceberg-table.md)
 
 表的位置、元数据和实际文件可能使用不同的路径。先核对每个 URI 的协议和存储端点，再核对 FE 与参与的 BE 的身份和文件权限。下列支持范围按 NovaRocks 的 Iceberg 访问路径整理，不代表任意云存储兼容。
@@ -65,7 +67,7 @@ s3.aws-secret-key=${ENV:AWS_S3_SECRET_ACCESS_KEY}
 
 ## 阿里云 OSS
 
-在每个角色的 catalog 属性中声明 `fs.s3.enabled=true`、`s3.endpoint=https://oss-cn-beijing-internal.aliyuncs.com`、`s3.region=cn-beijing` 和 `s3.path-style-access=false`。在 REST 或 HMS 的同名 NovaRocks 扩展中显式声明 `s3.storage-protocol=oss`。AWS S3 与 MinIO 继续使用缺省协议 `s3`。`s3://` 与 `oss://` 路径均使用 catalog 声明的协议。
+在每个角色的 catalog 属性中声明 `fs.s3.enabled=true`、`s3.endpoint=${ENV:OSS_ENDPOINT}`、`s3.region=${ENV:OSS_REGION}` 和 `s3.path-style-access=false`。在 REST 或 HMS 的同名 NovaRocks 扩展中显式声明 `s3.storage-protocol=oss`。AWS S3 与 MinIO 继续使用缺省协议 `s3`。`s3://` 与 `oss://` 路径均使用 catalog 声明的协议。
 
 原生 OSS 的能力表将条件创建与预签名（presign）标为不支持。直接调用 OSS 预签名接口会返回 `Unsupported`。REST catalog 由服务端提交表元数据，受管数据文件通过普通对象写入。
 
