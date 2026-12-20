@@ -134,6 +134,8 @@ FE=http://127.0.0.1:18040
 
 第一条查询返回数值 1。最后一条命令进入交互提示符，粘贴以下 SQL。
 
+<!-- example:first-query -->
+
 ```sql
 SELECT region, sum(amount) AS revenue
 FROM (VALUES ('Asia', 100), ('Europe', 200), ('Asia', 300)) AS sales(region, amount)

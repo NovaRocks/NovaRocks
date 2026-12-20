@@ -25,6 +25,8 @@ under the License.
 
 本文以 Trino 484 方言为参照，核对 NovaRocks 源码版本 `8a8a46725f`。先用 `novarocks --build-info` 记录自己的版本。能连接客户端、能解析 SQL、能在某个 Catalog 上执行，分别需要验证。
 
+迁移含 `sorted_by` 的 DDL 时先查[普通表受限项](../connectors/iceberg/table-properties.md#sorted_by)，不要套用物化视图的存储属性。
+
 ## 先复现一个结果差异
 
 ```sql
@@ -55,6 +57,12 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 | SHOW BRANCHES | 返回 NOT_SUPPORTED | 在已有表查询 `"sales$refs"`，对照分支和标签。 |
 | START TRANSACTION 后提交多条语句 | 不支持该事务流程，COMMIT、ROLLBACK 不能建立事务 | 逐条核对提交效果，避免把多条语句当作一次提交。 |
 | 使用 GRANT、REVOKE、CREATE ROLE 等维护权限 | 语句准入不支持这组权限管理命令 | 核实部署的认证和访问控制边界，不假定默认身份具有特定 SQL 角色。 |
+
+### `regexp_like`
+
+本版未安装此名称。沿[模式与错误分类](../functions/strings.md#先分清函数名模式和参数错误)区分查找与整串校验。涉及前后查找或反向引用时先核对被消费的字符，无法证明等价时保留在源端。
+
+用[销售月报的两端对照](monthly-report.md)从第 5 笔坏金额和第 6 笔跨月订单定位差异。
 
 ## 如何验收迁移
 

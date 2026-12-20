@@ -39,6 +39,20 @@ under the License.
 
 使用仓库[指定的 Rust 工具链](../../../../rust-toolchain.toml)，按[构建说明](../../../../README.md#build)在仓库根目录编译。默认开发构建的程序位于 `target/debug/novarocks`。要了解程序怎样选择角色，先看 [CLI 入口](../../../../novarocks-server/src/main.rs)，再看[服务组装与启动](../../../../novarocks-server/library/src/)。
 
+## 动手复现一次改动
+
+先做第一项，学会从客户端结果找到实际参与的进程。其余练习可以任选一项，按[独立副本的准备和清理步骤](development/README.md#在独立副本重放改动)操作。修改前先记下预期，观察哪个用例能发现差异，最后恢复并重新运行。
+
+| 从哪个问题开始 | 用什么核实 |
+|---|---|
+| [同一条连接怎么从两行变成五行](architecture/join.md#把这两行追到实际进程) | 用原请求 ID 找任务和进程，逐行解释键 2 的四对组合 |
+| [增加一个按码点计数的函数](development/scalar-practice.md) | 核对中文、空串、NULL 和错误重载，再让[参考检查](contributing/references.md#用检查器演示缺一个重载)发现漏写的签名 |
+| [TABLE 可以解析，结果列去了哪里](development/table-practice.md) | 分开验证语法往返、列展开和执行结果 |
+| [给内连接推导非空条件](development/join-rule-practice.md) | 对照规则启用、禁用和恢复时的计划，检查重复键与外连接的保留行 |
+| [表属性显示正确，新文件为什么没变](development/iceberg-practice.md) | 从属性声明追到写入器，核对文件数、行数和总和 |
+
+改了手册示例时，再按[复核执行示例](contributing/README.md#复核执行示例)选择检查。预算预检只验证目录与配置，写入效果需要真实表。
+
 ## 沿一次读表查询找源码
 
 以[按地区汇总销售额](../user-guide/overview/README.md#一条查询如何读取数据)为例，在[查询路径](architecture/README.md)中选择首次出现差异的环节。跨模块改动先核对[应用领域与执行所有权](architecture/application-domains.md)，涉及算子或计划包再查[模块约束](development/README.md#其他模块)。

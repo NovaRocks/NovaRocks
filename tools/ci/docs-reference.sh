@@ -30,4 +30,6 @@ cargo run --locked -p novarocks-server --bin novarocks -- --config-support > "$t
 cargo run --locked -p novarocks-server-application --example documentation -- session > "$tmp/session.md"
 cargo run --locked -p novarocks-server-application --example documentation -- functions > "$tmp/index.md"
 
+cargo run --locked -p novarocks-server-application --example documentation -- table > "$tmp/table-property-index.md"
+
 node tools/ci/docs-links/references.js "$mode" "$tmp"
