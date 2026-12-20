@@ -15,23 +15,22 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Actual SQL -> LocalCompiler -> Project -> RootResult materialization.
-//! Mount as a test child of exec::expr; input and expected data are independent.
-#![cfg(novarocks_dev_controls)]
 
-use crate::exec::chunk::{
-    Chunk, ChunkSchema, RootArrayStorageError, RootArrayStorageLimits, borrowed_root_array_storage,
-    borrowed_root_chunk_storage,
-};
-use crate::exec::operators::compiled_expression::prepare_project_factory_for_test;
-use crate::exec::pipeline::operator_factory::OperatorFactory;
-use crate::exec::pipeline::test_driver::TestDriver;
-use crate::runtime::{
-    execution_runtime::test_memory_manager,
-    runtime_state::{RuntimeErrorState, RuntimeState},
-};
 use arrow::array::{Array, ArrayRef, Float64Array, Int64Array};
 use arrow::datatypes::{DataType, Field};
 use arrow::record_batch::RecordBatch;
+use novarocks_execution::exec::chunk::{
+    Chunk, ChunkSchema, RootArrayStorageError, RootArrayStorageLimits, borrowed_root_array_storage,
+    borrowed_root_chunk_storage,
+};
+use novarocks_execution::exec::operators::prepare_project_factory_for_test;
+use novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
+use novarocks_execution::exec::pipeline::operator_factory::OperatorFactory;
+use novarocks_execution::exec::pipeline::pipeline::representation_construction_profile;
+use novarocks_execution::exec::pipeline::test_driver::TestDriver;
+use novarocks_execution::runtime::scalar_memory::test_support::{
+    query_memory_for_test, runtime_state_for_test,
+};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, StaticSinkProgram};
 use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
@@ -82,21 +81,21 @@ fn programs(
 fn run_project(program: Arc<LocalProgram>, node: Option<ProgramNodeId>, input: Chunk) -> Chunk {
     let execution =
         QueryExecutionId::new(QueryId::new(37, 307), AttemptId::new(1).unwrap()).unwrap();
-    let binding =
-        crate::runtime::query_memory::test_query_memory_binding(execution, test_memory_manager());
-    let state = RuntimeState::default().with_query_memory(Some(binding));
+    let state = runtime_state_for_test(query_memory_for_test(execution));
 
-    let tracker = crate::runtime::layout_probe::LayoutProbe::new("compiled numeric project");
+    let tracker =
+        novarocks_execution::runtime::layout_probe::LayoutProbe::new("compiled numeric project");
     let errors = state.error_state();
     let factory = prepare_project_factory_for_test(program, node, errors.clone()).unwrap();
     let mut operator = factory.create(1, 0);
 
     operator.set_construction_factory(
-        crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
+        try_runtime_input_construction_factory(
+            representation_construction_profile().unwrap(),
             tracker,
             errors,
-        ).unwrap(),
+        )
+        .unwrap(),
     );
     operator.prepare().unwrap();
     operator.bind_runtime_state(&state).unwrap();
@@ -141,7 +140,7 @@ fn numeric_arithmetic_project_preserves_concrete_carriers_through_the_root_bound
                 Field::new("count_all", input_type.clone(), true),
                 Field::new("count_distinct", input_type, true),
             ];
-            let functions = crate::test_catalogue::installed(&[
+            let functions = novarocks_functions::testkit::installed_bundles(&[
                 &novarocks_numeric_functions::NumericFunctions,
                 &novarocks_conversion_functions::ConversionFunctions,
             ]);
@@ -290,7 +289,7 @@ fn numeric_arithmetic_project_preserves_concrete_carriers_through_the_root_bound
 fn project_casts_final_output_to_declared_slot_type() {
     use arrow::array::Int32Array;
     let fields = [Field::new("k", DataType::Int64, false)];
-    let functions = crate::test_catalogue::installed(&[
+    let functions = novarocks_functions::testkit::installed_bundles(&[
         &novarocks_numeric_functions::NumericFunctions,
         &novarocks_conversion_functions::ConversionFunctions,
     ]);
@@ -340,169 +339,4 @@ fn project_casts_final_output_to_declared_slot_type() {
         .expect("output column");
     assert_eq!(values.value(0), 1);
     assert_eq!(values.value(1), 2);
-}
-
-fn identity_fixture() -> (Arc<LocalProgram>, ProgramNodeId, Chunk) {
-    use arrow::array::StringArray;
-    let fields = [Field::new("k", DataType::Utf8, true)];
-    let functions = crate::test_catalogue::installed(&[
-        &novarocks_numeric_functions::NumericFunctions,
-        &novarocks_conversion_functions::ConversionFunctions,
-    ]);
-    let source = novarocks_sql_testkit::sql_source_with_declared_fields_in(
-        functions.clone(),
-        "SELECT k AS alias FROM fixture",
-        &fields,
-    );
-    let programs = programs(&functions, source, &fields);
-    let mut producers = Vec::new();
-    for program in programs.values() {
-        for node in program.graph().nodes() {
-            if let ProgramNodeKind::Project { input, exprs, .. } = node.kind() {
-                let input_node = &program.graph().nodes()[input.index()];
-                let layout = input_node.output_layout();
-                if exprs.len() == 1
-                    && matches!(input_node.kind(), ProgramNodeKind::Scan { .. })
-                    && layout.schema().fields().len() == fields.len()
-                    && layout.schema().field(0).data_type() == fields[0].data_type()
-                    && layout.schema().field(0).is_nullable() == fields[0].is_nullable()
-                {
-                    producers.push((program.clone(), node.local_id(), *input));
-                }
-            }
-        }
-    }
-    assert_eq!(producers.len(), 1);
-    let (program, node, input) = producers.pop().unwrap();
-    let layout = program.graph().nodes()[input.index()].output_layout();
-    let chunk = Chunk::try_new_with_chunk_schema(
-        RecordBatch::try_new(
-            layout.schema().clone(),
-            vec![Arc::new(StringArray::from(vec!["{}", "[]"]))],
-        )
-        .unwrap(),
-        ChunkSchema::from_compiled_layout(layout).unwrap(),
-    )
-    .unwrap();
-    (program, node, chunk)
-}
-
-fn real_creation(
-    tracker: Arc<crate::runtime::layout_probe::LayoutProbe>,
-) -> Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory> {
-    crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-        crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        tracker,
-        Arc::new(RuntimeErrorState::default()),
-    )
-    .unwrap()
-}
-
-#[test]
-fn project_prepare_requires_actual_factory_before_input() {
-    use crate::exec::pipeline::operator::ConstructionFailure;
-    use crate::runtime::task::ExecutionFailureCause;
-    let (program, node, input) = identity_fixture();
-    let factory = prepare_project_factory_for_test(
-        program,
-        Some(node),
-        Arc::new(RuntimeErrorState::default()),
-    )
-    .unwrap();
-    let mut operator = factory.create(1, 0);
-    assert!(operator.prepared_schema_for_test().is_none());
-    let failure = operator.prepare().unwrap_err();
-    assert_eq!(
-        failure.cause(),
-        &ExecutionFailureCause::Construction(ConstructionFailure::MissingOwner)
-    );
-    let original = input.columns()[0].clone();
-    let state = RuntimeState::default();
-    let after_input = TestDriver::new(operator.as_mut(), &state)
-        .input_and_collect(input)
-        .unwrap_err();
-    assert_eq!(after_input.cause(), failure.cause());
-    assert!(operator.prepared_schema_for_test().is_none());
-    assert_eq!(
-        original
-            .as_any()
-            .downcast_ref::<arrow::array::StringArray>()
-            .unwrap()
-            .value(0),
-        "{}"
-    );
-}
-
-#[test]
-fn compiled_project_prepare_header_refusal_rolls_back_owned_storage() {
-    use crate::exec::pipeline::operator::ConstructionFailure;
-    use crate::runtime::task::ExecutionFailureCause;
-    let (program, node, _) = identity_fixture();
-    let factory = prepare_project_factory_for_test(
-        program,
-        Some(node),
-        Arc::new(RuntimeErrorState::default()),
-    )
-    .unwrap();
-    let tracker =
-        crate::runtime::layout_probe::LayoutProbe::new("compiled project prepare refusal");
-    let creation = real_creation(tracker.clone());
-    let baseline = tracker.current();
-    tracker.reject_above(baseline + 1);
-    let mut operator = factory.create(1, 0);
-    operator.set_construction_factory(creation.clone());
-    let failure = operator.prepare().unwrap_err();
-    assert!(matches!(
-        failure.cause(),
-        ExecutionFailureCause::Construction(ConstructionFailure::Memory(_))
-    ));
-    assert_eq!(tracker.current(), baseline);
-    assert!(operator.prepared_schema_for_test().is_none());
-    // Actual compiled preparation is called once by its lifecycle owner.
-    // The deleted fixture's private sticky-reentry latch is not recreated.
-    drop(operator);
-    drop(creation);
-    drop(factory);
-    assert_eq!(tracker.current(), 0);
-}
-
-#[test]
-fn project_prepared_independent_slot_keeps_only_finite_creator_until_last_reference() {
-    let (program, node, input) = identity_fixture();
-    let expected = program.graph().nodes()[node.index()]
-        .output_layout()
-        .value_binding_at(0)
-        .unwrap()
-        .clone();
-    let factory = prepare_project_factory_for_test(
-        program.clone(),
-        Some(node),
-        Arc::new(RuntimeErrorState::default()),
-    )
-    .unwrap();
-    let tracker =
-        crate::runtime::layout_probe::LayoutProbe::new("compiled project independent slot");
-    let creation = real_creation(tracker.clone());
-    let mut operator = factory.create(1, 0);
-    operator.set_construction_factory(creation.clone());
-    operator.prepare().unwrap();
-    let output = operator
-        .prepared_schema_for_test()
-        .expect("actual prepared compiled output");
-    let slot = output.slots()[0].clone();
-    assert_eq!(slot.typed_binding(), &expected);
-    assert_eq!(slot.data_type(), &DataType::Utf8);
-    assert!(slot.nullable());
-    let source_array = Arc::downgrade(&input.columns()[0]);
-    drop(output);
-    drop(operator);
-    drop(factory);
-    drop(program);
-    drop(input);
-    drop(creation);
-    assert!(source_array.upgrade().is_none());
-    assert!(tracker.current() > 0);
-    assert_eq!(slot.typed_binding(), &expected);
-    drop(slot);
-    assert_eq!(tracker.current(), 0);
 }

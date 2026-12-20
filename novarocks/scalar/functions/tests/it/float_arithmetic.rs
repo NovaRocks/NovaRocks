@@ -15,40 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Permanent independent IEEE/carrier expectations for required Float arithmetic.
-//! Historical test names retain the P12/P13 trace. The retired dual-author
-//! arithmetic NaN payload comparator is not an IEEE payload contract; only
-//! arithmetic NaN uses a semantic assertion. Stored payload bits remain exact.
-use super::float_arithmetic_independent_fixture as raw;
-use arrow::{
-    array::{Array, ArrayRef, Float32Array, Float64Array},
-    datatypes::DataType,
-};
+//! Arithmetic NaNs compare semantically. Stored payloads retain their exact bits.
+
+mod fixtures;
+
+use self::fixtures as raw;
+use crate::fixtures::{CONSTANT_VALIDATION, RecipeControl};
+use arrow_array::{Array, ArrayRef, Float32Array, Float64Array};
+use arrow_schema::DataType;
 use novarocks_functions::{
-    ArithmeticRowResult, EvaluatedArgument, KernelEvaluationControl, KernelFailure,
-    PreparedArithmeticRecipe, SelectedValues, Selection,
+    ArithmeticRowResult, EvaluatedArgument, PreparedArithmeticRecipe, SelectedValues, Selection,
 };
 use novarocks_scalar_types::{
-    ArithmeticOperator, CompileControlError, CompilePhase, DecimalOverflowPolicy,
-    FunctionValueType, PureCompileControl, arithmetic_result_value_type_with_op,
+    ArithmeticOperator, CompilePhase, DecimalOverflowPolicy, FunctionValueType,
+    arithmetic_result_value_type_with_op,
 };
-use std::{sync::Arc, time::Duration};
-struct Control;
-impl PureCompileControl for Control {
-    fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert!(units <= 256);
-        Ok(())
-    }
-}
-impl KernelEvaluationControl for Control {
-    fn checkpoint(&self, units: u32) -> Result<(), KernelFailure> {
-        assert!(units <= 256);
-        Ok(())
-    }
-    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-        panic!("Float arithmetic never waits")
-    }
-}
+use std::sync::Arc;
+
 fn recipe(
     op: ArithmeticOperator,
     left: &ArrayRef,
@@ -64,8 +47,9 @@ fn recipe(
         result.nullable(),
         "strict nullable input declaration is retained"
     );
-    PreparedArithmeticRecipe::try_new(op, &l, &r, &result, policy, allow, &Control).unwrap()
+    PreparedArithmeticRecipe::try_new(op, &l, &r, &result, policy, allow, &RecipeControl).unwrap()
 }
+
 fn compare(row: ArithmeticRowResult, expected: &[raw::Expected; 12], address: usize) {
     match (row, expected[address]) {
         (ArithmeticRowResult::Null, raw::Expected::Null) => {}
@@ -170,7 +154,7 @@ fn float_arithmetic_required_original_equality_complete_float_numeric_axes() {
                                     EvaluatedArgument::Column(&right),
                                     row,
                                     row,
-                                    &Control,
+                                    &RecipeControl,
                                 )
                                 .unwrap(),
                             expected,
@@ -182,6 +166,7 @@ fn float_arithmetic_required_original_equality_complete_float_numeric_axes() {
         }
     }
 }
+
 #[test]
 fn float_arithmetic_required_original_equality_compact_scalar_null_and_policy_addresses() {
     let rows = [0, 2, 3, 6, 10, 11];
@@ -230,7 +215,7 @@ fn float_arithmetic_required_original_equality_compact_scalar_null_and_policy_ad
                                     EvaluatedArgument::Scalar(&scalar),
                                     ordinal,
                                     row,
-                                    &Control,
+                                    &RecipeControl,
                                 )
                                 .unwrap(),
                             expected,
@@ -248,8 +233,7 @@ fn float_arithmetic_required_original_equality_nonzero_constant_pool_and_hidden_
     let left = raw::f64_values();
     let rows = [0, 2, 3, 6, 10, 11];
     assert_stored_float_payloads();
-    // Indices address the independently fixed scalar table; no evaluator is
-    // called to produce expected values for either constant operand order.
+    // Indices address the independent scalar table for both operand orders.
     for (rhs_index, rhs) in [
         (2, Some(2.0)),
         (1, Some(-0.0)),
@@ -274,9 +258,9 @@ fn float_arithmetic_required_original_equality_nonzero_constant_pool_and_hidden_
             Arc::new(ty.try_to_field("original-float-pool").unwrap()),
             ty,
             backing.to_data(),
-            super::test_support::constant_policy(),
+            CONSTANT_VALIDATION,
             CompilePhase::FunctionSpecialization,
-            &Control,
+            &RecipeControl,
         )
         .unwrap();
         let value = pool.value(1).unwrap();
@@ -317,7 +301,7 @@ fn float_arithmetic_required_original_equality_nonzero_constant_pool_and_hidden_
                     };
                     compare(
                         prepared
-                            .evaluate_row(a, ordinal, row, b, ordinal, row, &Control)
+                            .evaluate_row(a, ordinal, row, b, ordinal, row, &RecipeControl)
                             .unwrap(),
                         expected,
                         row,

@@ -15,19 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::exec::operators::compiled_expression::{RuntimeKernelControl, evaluate_all};
-#[cfg(test)]
-use crate::runtime::layout_probe::LayoutProbe;
-use crate::runtime::{
-    runtime_state::RuntimeState,
-    scalar_memory::RuntimeScalarMemoryScope,
-    task::{ExecutionFailure, ExecutionFailureCause},
-};
+//! Evaluate the roots selected by SQL with the original execution host.
+
+use std::sync::Arc;
+
 use arrow::{
     array::{Array, ArrayRef, BooleanArray, Int64Array, LargeBinaryArray, StringArray},
     datatypes::{DataType, Field},
     record_batch::RecordBatch,
 };
+use novarocks_aggregate_functions::AggregateFunctions;
+use novarocks_conversion_functions::ConversionFunctions;
+use novarocks_execution::runtime::{
+    layout_probe::LayoutProbe,
+    scalar_memory::test_support::{RuntimeScalarControlForTest, query_memory_for_test},
+    task::{ExecutionFailure, ExecutionFailureCause},
+};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_expression::{
     CompiledExpressionInstance, CompiledFilterConjunctionInstance, EvaluationInput, StaticExprKind,
     evaluator_view::{UnitStateTemplate, state_template},
@@ -35,25 +39,14 @@ use novarocks_expression::{
 use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
 use novarocks_functions::{
     DataFailureReason, KernelFailure, RowDataError, ScalarInvocationActivation as Activation,
-    ScalarInvocationScope, Selection,
-    json_sql::JsonFunction,
-    json_value::{JsonWork, format},
+    ScalarInvocationScope, Selection, json_sql::JsonFunction, testkit::installed_bundles,
 };
+use novarocks_json_functions::JsonFunctions;
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef, ProgramUnitId};
 use novarocks_test_compile_to_execute::compiler_results::compiler_results;
-use std::sync::Arc;
+use novarocks_value_functions::ValueFunctions;
 
 const PROJECT_SQL: &str = "SELECT JSON_OBJECT(k VALUE v FORMAT JSON RETURNING JSON) AS j FROM t";
-
-fn runtime_control(tracker: Option<Arc<LayoutProbe>>) -> RuntimeKernelControl {
-    let state = RuntimeState::default();
-    let mut control = RuntimeKernelControl::new(state.error_state());
-    control.bind_runtime_memory(&state);
-    if let Some(probe) = tracker {
-        control.observe_allocations(probe);
-    }
-    control
-}
 
 fn programs(sql: &str) -> Vec<Arc<LocalProgram>> {
     let fields = [
@@ -62,11 +55,11 @@ fn programs(sql: &str) -> Vec<Arc<LocalProgram>> {
         Field::new("n", DataType::Int64, true),
         Field::new("flag", DataType::Boolean, true),
     ];
-    let functions = crate::test_catalogue::installed(&[
-        &novarocks_json_functions::JsonFunctions,
-        &novarocks_conversion_functions::ConversionFunctions,
-        &novarocks_value_functions::ValueFunctions,
-        &crate::test_catalogue::AggregateFunctions,
+    let functions = installed_bundles(&[
+        &JsonFunctions,
+        &ConversionFunctions,
+        &ValueFunctions,
+        &AggregateFunctions,
     ]);
     let source =
         novarocks_sql_testkit::sql_source_with_declared_fields_in(functions.clone(), sql, &fields);
@@ -161,13 +154,13 @@ fn project(values: [&str; 3]) -> (Arc<LocalProgram>, ProgramRootRef, RecordBatch
 fn frame(
     program: &LocalProgram,
     site: ProgramRootRef,
-    control: &RuntimeKernelControl,
+    host: &RuntimeScalarControlForTest,
 ) -> CompiledExpressionInstance {
     CompiledExpressionInstance::try_new_with_allocator(
         program.unit(site.unit).unwrap().clone(),
         site.root,
-        control,
-        control.allocator(),
+        host.control(),
+        host.allocator(),
     )
     .unwrap()
 }
@@ -181,29 +174,15 @@ fn assert_null_key(error: &RowDataError) {
 }
 
 fn text(bytes: &[u8]) -> String {
-    struct RenderWork;
-    impl JsonWork for RenderWork {
-        type Reservation = ();
-
-        fn step(&mut self) -> Result<(), KernelFailure> {
-            Ok(())
-        }
-        fn reserve(&mut self, _bytes: usize) -> Result<(), KernelFailure> {
-            Ok(())
-        }
-        fn reserve_output(&mut self, _bytes: usize) -> Result<(), KernelFailure> {
-            Ok(())
-        }
-    }
-    format(bytes, &mut RenderWork).unwrap()
+    novarocks_functions::json_value::format(bytes, &mut super::FrameControl).unwrap()
 }
 
 #[test]
 fn runtime_json_object_actual_sql_keeps_selected_data_and_required_row() {
     let (program, site, input) = project(["[1,2]", "null", "true"]);
     let tracker = LayoutProbe::new("json-value-selected");
-    let control = runtime_control(Some(tracker));
-    let mut actual = frame(&program, site, &control);
+    let host = RuntimeScalarControlForTest::new(None, Some(tracker));
+    let mut actual = frame(&program, site, &host);
 
     let all = Selection::all(3);
     let rows = [1, 2];
@@ -216,8 +195,8 @@ fn runtime_json_object_actual_sql_keeps_selected_data_and_required_row() {
             },
             ScalarInvocationScope::new(all, demand),
             Activation::Activated,
-            &control,
-            &mut RuntimeScalarMemoryScope::new(&control),
+            host.control(),
+            &mut host.scope(),
         )
         .unwrap();
     let json = selected
@@ -233,7 +212,7 @@ fn runtime_json_object_actual_sql_keeps_selected_data_and_required_row() {
     assert_eq!(error.selected_ordinal(), 0);
     assert_null_key(error);
 
-    let failure = evaluate_all(&mut actual, site, &input, &control).unwrap_err();
+    let failure = host.evaluate_all(&mut actual, site, &input).unwrap_err();
     let ExecutionFailureCause::RequiredRow(row) = failure.cause() else {
         panic!("expected original typed row error: {failure:?}");
     };
@@ -246,9 +225,9 @@ fn runtime_json_object_actual_sql_keeps_selected_data_and_required_row() {
 fn runtime_json_object_keeps_original_tracker_through_last_backing_alias() {
     let (program, site, input) = project(["[1,2]", "null", "true"]);
     let tracker = LayoutProbe::new("json-value-original");
-    let original = runtime_control(Some(tracker.clone()));
+    let original = RuntimeScalarControlForTest::new(None, Some(tracker.clone()));
     let substitute_tracker = LayoutProbe::new("json-value-unrelated");
-    let substitute = runtime_control(Some(substitute_tracker.clone()));
+    let substitute = RuntimeScalarControlForTest::new(None, Some(substitute_tracker.clone()));
     let mut actual = frame(&program, site, &original);
 
     let rows = [0, 1, 2];
@@ -256,7 +235,7 @@ fn runtime_json_object_keeps_original_tracker_through_last_backing_alias() {
     // Prepare the actual instance under the original control before changing
     // the evaluation control. The instance and escaped Arrow buffers keep
     // their original allocation host.
-    let evaluate = |actual: &mut CompiledExpressionInstance, control: &RuntimeKernelControl| {
+    let evaluate = |actual: &mut CompiledExpressionInstance, host: &RuntimeScalarControlForTest| {
         actual.evaluate(
             EvaluationInput::Batch {
                 batch: &input,
@@ -264,8 +243,8 @@ fn runtime_json_object_keeps_original_tracker_through_last_backing_alias() {
             },
             ScalarInvocationScope::new(selection, selection),
             Activation::Activated,
-            control,
-            &mut RuntimeScalarMemoryScope::new(control),
+            host.control(),
+            &mut host.scope(),
         )
     };
     drop(evaluate(&mut actual, &original).unwrap());
@@ -304,11 +283,11 @@ fn runtime_json_object_keeps_original_tracker_through_last_backing_alias() {
 #[test]
 fn runtime_json_object_missing_host_is_lazy_and_latches_first_demand() {
     let (program, site, input) = project(["[1,2]", "null", "true"]);
-    let control = runtime_control(None);
+    let host = RuntimeScalarControlForTest::new(None, None);
     let mut actual = CompiledExpressionInstance::try_new_with_allocator(
         program.unit(site.unit).unwrap().clone(),
         site.root,
-        &control,
+        host.control(),
         None,
     )
     .unwrap();
@@ -323,19 +302,19 @@ fn runtime_json_object_missing_host_is_lazy_and_latches_first_demand() {
             },
             ScalarInvocationScope::new(all, empty),
             Activation::ValidateOnly,
-            &control,
-            &mut RuntimeScalarMemoryScope::new(&control),
+            host.control(),
+            &mut host.scope(),
         )
         .unwrap();
     assert_eq!(output.values().len(), 0);
     assert!(matches!(
-        evaluate_all(&mut actual, site, &input, &control)
+        host.evaluate_all(&mut actual, site, &input)
             .unwrap_err()
             .cause(),
         ExecutionFailureCause::Kernel(KernelFailure::InvalidProgram(_))
     ));
     assert!(matches!(
-        evaluate_all(&mut actual, site, &input, &control)
+        host.evaluate_all(&mut actual, site, &input)
             .unwrap_err()
             .cause(),
         ExecutionFailureCause::Kernel(KernelFailure::InstanceFailed)
@@ -349,15 +328,15 @@ fn runtime_json_object_rolls_back_capacity_failure_before_publication() {
     let tracker = LayoutProbe::new("json-value-capacity");
     // The first JSON string alone exceeds this fixture's task tracker limit.
     tracker.reject_above(64 * 1024);
-    let control = runtime_control(Some(tracker.clone()));
-    let mut actual = frame(&program, site, &control);
-    let failure = evaluate_all(&mut actual, site, &input, &control).unwrap_err();
+    let host = RuntimeScalarControlForTest::new(None, Some(tracker.clone()));
+    let mut actual = frame(&program, site, &host);
+    let failure = host.evaluate_all(&mut actual, site, &input).unwrap_err();
     assert!(matches!(
         failure.cause(),
         ExecutionFailureCause::Kernel(KernelFailure::Capacity(_))
     ));
     assert!(matches!(
-        evaluate_all(&mut actual, site, &input, &control)
+        host.evaluate_all(&mut actual, site, &input)
             .unwrap_err()
             .cause(),
         ExecutionFailureCause::Kernel(KernelFailure::InstanceFailed)
@@ -391,11 +370,13 @@ fn runtime_json_object_ordered_filter_suppresses_and_maps_selected_errors() {
     }
     let (sites, schema) = scan.expect("ordered Scan residuals");
     for demanded in [false, true] {
-        let memory = demanded.then(super::bound);
-        let mut control = super::control(memory.as_ref(), Arc::default());
-        if demanded {
-            control.observe_allocations(LayoutProbe::new("json-value-filter"));
-        }
+        let memory = demanded.then(|| {
+            query_memory_for_test(
+                QueryExecutionId::new(QueryId::new(37, 301), AttemptId::new(1).unwrap()).unwrap(),
+            )
+        });
+        let probe = demanded.then(|| LayoutProbe::new("json-value-filter"));
+        let host = RuntimeScalarControlForTest::new(memory, probe);
         let columns = schema
             .fields()
             .iter()
@@ -413,8 +394,8 @@ fn runtime_json_object_ordered_filter_suppresses_and_maps_selected_errors() {
         let input = RecordBatch::try_new(schema.clone(), columns).unwrap();
         let mut actual = CompiledFilterConjunctionInstance::try_new_with_allocator(
             &sites,
-            &control,
-            control.allocator(),
+            host.control(),
+            host.allocator(),
         )
         .unwrap();
 
@@ -425,8 +406,8 @@ fn runtime_json_object_ordered_filter_suppresses_and_maps_selected_errors() {
                     source: None,
                 },
                 Selection::all(3),
-                &control,
-                &mut RuntimeScalarMemoryScope::new(&control),
+                host.control(),
+                &mut host.scope(),
             )
             .map_err(ExecutionFailure::from);
         if demanded {
@@ -528,8 +509,8 @@ fn runtime_json_in_uses_constant_proof_and_keeps_later_rhs_errors() {
         }
     }
     let (program, site, input) = fixture.expect("actual SQL IN project");
-    let control = runtime_control(Some(LayoutProbe::new("json-value-in")));
-    let mut instance = frame(&program, site, &control);
+    let host = RuntimeScalarControlForTest::new(None, Some(LayoutProbe::new("json-value-in")));
+    let mut instance = frame(&program, site, &host);
 
     let all = Selection::all(6);
     let successful = [2, 3, 4, 5];
@@ -550,8 +531,8 @@ fn runtime_json_in_uses_constant_proof_and_keeps_later_rhs_errors() {
                 },
                 ScalarInvocationScope::new(all, selection),
                 Activation::Activated,
-                &control,
-                &mut RuntimeScalarMemoryScope::new(&control),
+                host.control(),
+                &mut host.scope(),
             )
             .unwrap();
         let values = output

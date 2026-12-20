@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod fixtures;
+
 mod byte_writer;
 mod cast;
 mod comparison;
@@ -29,4 +31,5 @@ mod time_text_cast;
 #[cfg(novarocks_dev_controls)]
 mod operator_functions;
 
+mod float_arithmetic;
 mod temporal_zone_rules;

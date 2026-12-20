@@ -15,103 +15,65 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Full float-to-DATE profiles with fixed IEEE/calendar corpus expectations.
-use arrow::array::{Array, ArrayRef, Float32Array, Float64Array};
-use arrow::datatypes::DataType;
+//! Calendar literals and errors keyed by the input IEEE representation.
+
+use super::input;
+use crate::cast::fixtures::day;
+use crate::fixtures::RecipeControl;
+use arrow_array::{Array, ArrayRef, Float32Array, Float64Array};
+use arrow_schema::DataType;
 use novarocks_functions::{
-    CastOperation, CastRowResult, EvaluatedArgument, KernelEvaluationControl, KernelFailure,
-    PreparedCastRecipe, Selection,
+    CastOperation, CastRowResult, EvaluatedArgument, PreparedCastRecipe, Selection,
 };
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionValueType, PureCompileControl,
-};
-use std::{sync::Arc, time::Duration};
-struct Control;
-impl PureCompileControl for Control {
-    fn checkpoint(&self, _: CompilePhase, n: u32) -> Result<(), CompileControlError> {
-        assert!(n <= 256);
-        Ok(())
-    }
-}
-impl KernelEvaluationControl for Control {
-    fn checkpoint(&self, n: u32) -> Result<(), KernelFailure> {
-        assert!(n <= 256);
-        Ok(())
-    }
-    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-        panic!("float DATE does not wait")
-    }
-}
-// Pure source/corpus helpers remain available to retained sibling tests.
-use chrono::{Datelike, NaiveDate};
-pub(super) fn days(year: i32, month: u32, day: u32) -> i32 {
-    NaiveDate::from_ymd_opt(year, month, day)
-        .unwrap()
-        .num_days_from_ce()
-        - 719163
-}
-pub(super) fn input(wide: bool, values: Vec<Option<f64>>) -> ArrayRef {
-    if wide {
-        Arc::new(Float64Array::from(values))
-    } else {
-        Arc::new(Float32Array::from(
-            values
-                .into_iter()
-                .map(|v| v.map(|v| v as f32))
-                .collect::<Vec<_>>(),
-        ))
-    }
-}
-pub(super) fn cases(wide: bool) -> Vec<(f64, &'static str)> {
+use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
+use std::sync::Arc;
+
+fn cases(wide: bool) -> Vec<f64> {
     let mut cases = vec![
-        (0.0, "0"),
-        (-0.0, "0"),
-        (f64::from_bits(1), "0"),
-        (-f64::from_bits(1), "0"),
-        (100.999, "100"),
-        (-101.9, "-101"),
-        (691232.0, "691232"),
-        (700100.0, "700100"),
-        (20240230.0, "20240230"),
-        (20241301.0, "20241300"),
-        (f64::NAN, "NaN"),
-        (f64::INFINITY, "inf"),
-        (f64::NEG_INFINITY, "-inf"),
-        (f64::MAX, "9223372036854775807"),
-        (-f64::MAX, "-9223372036854775808"),
-        (9223372036854775808.0, "9223372036854775807"),
-        (-9223372036854775808.0, "-9223372036854775808"),
+        0.0,
+        -0.0,
+        f64::from_bits(1),
+        -f64::from_bits(1),
+        100.999,
+        -101.9,
+        691232.0,
+        700100.0,
+        20240230.0,
+        20241301.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MAX,
+        -f64::MAX,
+        9223372036854775808.0,
+        -9223372036854775808.0,
     ];
     if wide {
-        // F64-to-i64 truncation does not validate the fractional part before the original grammar.
-        cases.retain(|(value, _)| *value != 20241301.0);
+        // Float64 represents 20241301 exactly. Float32 rounds it to 20241300.
+        cases.retain(|value| *value != 20241301.0);
         cases.extend([
-            (20241301.0, "20241301"),
-            (20240229240000.0, "20240229240000"),
-            (20240229126000.0, "20240229126000"),
-            (20240229123460.0, "20240229123460"),
-            (99999999999999.0, "99999999999999"),
-            (100000000000000.0, "100000000000000"),
+            20241301.0,
+            20240229240000.0,
+            20240229126000.0,
+            20240229123460.0,
+            99999999999999.0,
+            100000000000000.0,
         ]);
     } else {
-        // Use actual finite f32 extrema; f64::MAX would already be an infinite f32 source.
-        cases.retain(|(value, _)| value.abs() != f64::MAX);
-        cases.extend([
-            (f32::MAX as f64, "9223372036854775807"),
-            (-(f32::MAX as f64), "-9223372036854775808"),
-            (20240101.0, "20240100"),
-            (99991231.0, "99991232"),
-        ]);
+        // Use finite Float32 extrema because f64::MAX becomes infinity in Float32.
+        cases.retain(|value| value.abs() != f64::MAX);
+        cases.extend([f32::MAX as f64, -(f32::MAX as f64), 20240101.0, 99991231.0]);
     }
     cases
 }
+
 #[derive(Clone, Copy)]
 enum Expected {
     Day(i32),
     Invalid(&'static str),
 }
+
 // Fixed source IEEE bits -> explicit Gregorian date or rejected literal.
-// No runtime numeric-date parser, old evaluator or product author is an oracle.
 fn expected(a: &ArrayRef, row: usize) -> Option<Expected> {
     if a.is_null(row) {
         return None;
@@ -121,7 +83,7 @@ fn expected(a: &ArrayRef, row: usize) -> Option<Expected> {
             false,
             u64::from(
                 a.as_any()
-                    .downcast_ref::<arrow::array::Float32Array>()
+                    .downcast_ref::<Float32Array>()
                     .unwrap()
                     .value(row)
                     .to_bits(),
@@ -130,7 +92,7 @@ fn expected(a: &ArrayRef, row: usize) -> Option<Expected> {
         DataType::Float64 => (
             true,
             a.as_any()
-                .downcast_ref::<arrow::array::Float64Array>()
+                .downcast_ref::<Float64Array>()
                 .unwrap()
                 .value(row)
                 .to_bits(),
@@ -327,6 +289,7 @@ fn expected(a: &ArrayRef, row: usize) -> Option<Expected> {
         _ => panic!("float-date corpus needs a fixed independent expected row"),
     })
 }
+
 fn recipe(
     wide: bool,
     nullable: bool,
@@ -348,21 +311,20 @@ fn recipe(
         policy,
         allow,
         None,
-        &Control,
+        &RecipeControl,
     )
     .unwrap()
 }
-fn compare_value(
-    r: &PreparedCastRecipe,
-    array: &ArrayRef,
-    ordinal: usize,
-    row: usize,
-    policy: DecimalOverflowPolicy,
-    allow: bool,
-) {
-    let _ = (policy, allow); // Invalid dates remain strict under every frozen mode.
+
+fn compare_value(r: &PreparedCastRecipe, array: &ArrayRef, ordinal: usize, row: usize) {
+    // Invalid dates remain strict for every policy.
     let value = r
-        .evaluate_row(EvaluatedArgument::Column(array), ordinal, row, &Control)
+        .evaluate_row(
+            EvaluatedArgument::Column(array),
+            ordinal,
+            row,
+            &RecipeControl,
+        )
         .unwrap();
     match expected(array, row) {
         None => assert_eq!(value, CastRowResult::Null),
@@ -404,8 +366,8 @@ fn complete(wide: bool) {
         Some(20240229123456.0),
         Some(99991231235959.0),
     ];
-    values.extend(cases(wide).into_iter().map(|(value, _)| Some(value)));
-    // Deliberately include every grammar region and precision boundary; no source shape is excluded.
+    values.extend(cases(wide).into_iter().map(Some));
+    // Include each grammar region and its precision boundaries.
     for value in [
         1.0,
         100.0,
@@ -452,41 +414,41 @@ fn complete(wide: bool) {
                 for allow in [false, true] {
                     let r = recipe(wide, source_nullable, result_nullable, policy, allow);
                     for row in 0..array.len() {
-                        compare_value(&r, &array, row, row, policy, allow);
+                        compare_value(&r, &array, row, row);
                     }
                     let slice = array.slice(1, array.len() - 1);
                     for row in 0..slice.len() {
-                        compare_value(&r, &slice, row, row, policy, allow);
+                        compare_value(&r, &slice, row, row);
                     }
                     let empty = array.slice(0, 0);
                     assert_eq!(empty.len(), 0);
                     for row in Selection::all(0).iter() {
-                        compare_value(&r, &empty, row, row, policy, allow);
+                        compare_value(&r, &empty, row, row);
                     }
                     let indices = [0, 2, array.len() - 1];
                     let selection = Selection::try_sparse(array.len(), &indices).unwrap();
                     for (ordinal, row) in selection.iter().enumerate() {
-                        compare_value(&r, &array, ordinal, row, policy, allow);
+                        compare_value(&r, &array, ordinal, row);
                     }
-                    // Nonzero Scalar source addresses are not logical-row lookups.
+                    // Broadcast the scalar from its nonzero source address.
                     let scalar = array.slice(2, 1);
-                    assert_eq!(days(1970, 1, 1), 0);
+                    assert_eq!(day(1970, 1, 1), 0);
                     assert_eq!(
-                        r.evaluate_row(EvaluatedArgument::Scalar(&scalar), 33, 999, &Control)
+                        r.evaluate_row(EvaluatedArgument::Scalar(&scalar), 33, 999, &RecipeControl)
                             .unwrap(),
-                        CastRowResult::Signed(i64::from(days(1970, 1, 1)))
+                        CastRowResult::Signed(i64::from(day(1970, 1, 1)))
                     );
                 }
             }
         }
     }
     let hidden: ArrayRef = if wide {
-        Arc::new(arrow::array::Float64Array::new(
+        Arc::new(Float64Array::new(
             vec![f64::NAN, 20240228.0].into(),
             Some(arrow_buffer::NullBuffer::from(vec![false, true])),
         ))
     } else {
-        Arc::new(arrow::array::Float32Array::new(
+        Arc::new(Float32Array::new(
             vec![f32::NAN, 20240228.0].into(),
             Some(arrow_buffer::NullBuffer::from(vec![false, true])),
         ))
@@ -497,15 +459,17 @@ fn complete(wide: bool) {
     ] {
         for allow in [false, true] {
             let r = recipe(wide, true, true, policy, allow);
-            compare_value(&r, &hidden, 0, 0, policy, allow);
-            compare_value(&r, &hidden, 1, 1, policy, allow);
+            compare_value(&r, &hidden, 0, 0);
+            compare_value(&r, &hidden, 1, 1);
         }
     }
 }
+
 #[test]
 fn float_date_oracle_complete_float32_date32_profile() {
     complete(false);
 }
+
 #[test]
 fn float_date_oracle_complete_float64_date32_profile() {
     complete(true);

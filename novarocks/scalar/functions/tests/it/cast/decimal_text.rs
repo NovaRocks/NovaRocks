@@ -15,54 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Decimal text recipe with fixed coefficient/scale strings and exact metadata coverage.
-use arrow::array::{Array, ArrayRef, Decimal128Array, Decimal256Array};
-use arrow::datatypes::DataType;
+//! Fixed decimal spellings over the full precision and scale matrix.
+
+use super::fixtures::decimal_input;
+use crate::fixtures::RecipeControl;
+use arrow_array::{Array, ArrayRef, Decimal256Array};
 use arrow_buffer::i256;
+use arrow_schema::DataType;
 use novarocks_functions::{
-    CastOperation, CastRowResult, EvaluatedArgument, KernelEvaluationControl, KernelFailure,
-    PreparedCastRecipe, Selection,
+    CastOperation, CastRowResult, EvaluatedArgument, PreparedCastRecipe, Selection,
 };
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionValueType, PureCompileControl,
-};
-use std::{sync::Arc, time::Duration};
-struct Control;
-impl PureCompileControl for Control {
-    fn checkpoint(&self, _: CompilePhase, n: u32) -> Result<(), CompileControlError> {
-        assert!(n <= 256);
-        Ok(())
-    }
-}
-impl KernelEvaluationControl for Control {
-    fn checkpoint(&self, n: u32) -> Result<(), KernelFailure> {
-        assert!(n <= 256);
-        Ok(())
-    }
-    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-        panic!("decimal text never waits")
-    }
-}
-pub(super) fn raw(wide: bool, p: u8, s: i8, values: Vec<Option<i128>>) -> ArrayRef {
-    if wide {
-        Arc::new(
-            Decimal256Array::from(
-                values
-                    .into_iter()
-                    .map(|v| v.map(i256::from_i128))
-                    .collect::<Vec<_>>(),
-            )
-            .with_precision_and_scale(p, s)
-            .unwrap(),
-        )
-    } else {
-        Arc::new(
-            Decimal128Array::from(values)
-                .with_precision_and_scale(p, s)
-                .unwrap(),
-        )
-    }
-}
+use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
+use std::sync::Arc;
+
 fn recipe(input: &ArrayRef, policy: DecimalOverflowPolicy, allow: bool) -> PreparedCastRecipe {
     PreparedCastRecipe::try_new(
         CastOperation::Carrier,
@@ -71,10 +36,11 @@ fn recipe(input: &ArrayRef, policy: DecimalOverflowPolicy, allow: bool) -> Prepa
         policy,
         allow,
         None,
-        &Control,
+        &RecipeControl,
     )
     .unwrap()
 }
+
 // Exact decimal spelling of coefficient 0/+1/-1 for each positive scale.
 // Nonpositive scales retain raw coefficient text under the frozen text contract.
 const UNIT_TEXT: [[&str; 3]; 77] = [
@@ -412,6 +378,7 @@ fn compare(
 ) {
     compare_with_nullability(input, expected, true, policy, allow);
 }
+
 fn compare_with_nullability(
     input: &ArrayRef,
     expected: &[Option<&str>],
@@ -427,19 +394,20 @@ fn compare_with_nullability(
         policy,
         allow,
         None,
-        &Control,
+        &RecipeControl,
     )
     .unwrap();
     for (row, expected) in expected.iter().enumerate() {
         let expected =
             expected.map_or(CastRowResult::Null, |text| CastRowResult::Text(text.into()));
         assert_eq!(
-            r.evaluate_row(EvaluatedArgument::Column(input), row, row, &Control)
+            r.evaluate_row(EvaluatedArgument::Column(input), row, row, &RecipeControl)
                 .unwrap(),
             expected
         );
     }
 }
+
 #[test]
 fn decimal_text_oracle_all_legal_precision_scale_metadata_matrix() {
     for wide in [false, true] {
@@ -451,7 +419,7 @@ fn decimal_text_oracle_all_legal_precision_scale_metadata_matrix() {
                     if nullable {
                         values.push(None);
                     }
-                    let input = raw(wide, p, s, values);
+                    let input = decimal_input(wide, p, s, values);
                     let mut expected = UNIT_TEXT[s.max(0) as usize].map(Some).to_vec();
                     if nullable {
                         expected.push(None);
@@ -469,10 +437,11 @@ fn decimal_text_oracle_all_legal_precision_scale_metadata_matrix() {
         }
     }
 }
+
 #[test]
 fn decimal_text_oracle_slice_empty_and_unselected_min_preserve_v1_visitation() {
     for wide in [false, true] {
-        let input = raw(
+        let input = decimal_input(
             wide,
             if wide { 76 } else { 38 },
             2,
@@ -499,20 +468,26 @@ fn decimal_text_oracle_slice_empty_and_unselected_min_preserve_v1_visitation() {
                 CastRowResult::Null
             };
             assert_eq!(
-                r.evaluate_row(EvaluatedArgument::Column(&input), ordinal, row, &Control)
-                    .unwrap(),
+                r.evaluate_row(
+                    EvaluatedArgument::Column(&input),
+                    ordinal,
+                    row,
+                    &RecipeControl
+                )
+                .unwrap(),
                 expected
             );
         }
     }
 }
+
 #[test]
 fn decimal_text_oracle_decimal128_minimum_formats_without_profile_dependent_overflow() {
-    let input = raw(false, 38, 2, vec![Some(i128::MIN)]);
+    let input = decimal_input(false, 38, 2, vec![Some(i128::MIN)]);
     let r = recipe(&input, DecimalOverflowPolicy::OutputNull, false);
     let expected = "-1701411834604692317316873037158841057.28";
     assert_eq!(
-        r.evaluate_row(EvaluatedArgument::Column(&input), 0, 0, &Control)
+        r.evaluate_row(EvaluatedArgument::Column(&input), 0, 0, &RecipeControl)
             .unwrap(),
         CastRowResult::Text(expected.into())
     );
@@ -554,7 +529,7 @@ fn decimal_text_oracle_original_full_width_decimal256_min_double_sign() {
     );
     assert_eq!(
         recipe(&input, DecimalOverflowPolicy::ReportError, true)
-            .evaluate_row(EvaluatedArgument::Column(&input), 0, 0, &Control)
+            .evaluate_row(EvaluatedArgument::Column(&input), 0, 0, &RecipeControl)
             .unwrap(),
         CastRowResult::Text(
             "--578960446186580977117854925043439539266349923328202820197287920039565648199.68"
