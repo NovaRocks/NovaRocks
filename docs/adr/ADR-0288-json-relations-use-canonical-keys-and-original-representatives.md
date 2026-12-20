@@ -6,7 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - "ADR-0356: decision 1, outer scalar guards on extracted membership probes only"
+  - "ADR-0357: decision 1, outer scalar guards on extracted membership probes only"
 date: 2026-11-30
 provenance:
   - "discussion: 2026-11-30 JSON value equality and distributed grouping"

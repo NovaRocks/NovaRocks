@@ -4758,7 +4758,7 @@ fn is_nested_placeholder(expression: &TypedExpr, subquery: usize) -> bool {
     }
 }
 
-// Design: ADR-0356 (docs/adr/ADR-0356-separate-call-arity-scalar-demand-and-relational-probes.md)
+// Design: ADR-0357 (docs/adr/ADR-0357-separate-call-arity-scalar-demand-and-relational-probes.md)
 /// A relational input is evaluated on the rows reaching its Apply. The enclosing
 /// scalar still controls reads of the resulting mark, never the input projection.
 struct MarkRewrite<'a, 'b> {

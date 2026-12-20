@@ -1,5 +1,5 @@
 ---
-id: ADR-0356
+id: ADR-0357
 title: "Separate call arity, scalar demand and relational probe inputs"
 domain: [sql-compiler, join-execution]
 status: active

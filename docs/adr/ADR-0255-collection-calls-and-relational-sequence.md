@@ -6,7 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - "ADR-0356: decision 5, outer scalar guards on extracted membership probes only"
+  - "ADR-0357: decision 5, outer scalar guards on extracted membership probes only"
 partially-supersedes:
   - "ADR-0183: MAP construction key identity and failure author; key domain and merge policy remain"
 date: 2026-11-22
