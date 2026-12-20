@@ -958,7 +958,7 @@ mod tests {
     pub(super) fn test_context() -> novarocks_connector_api::connector::ConnectorRequestContext {
         novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             65536,
             262144,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -1531,7 +1531,8 @@ mod tests {
         #[test]
         fn namespace_occupancy_preserves_view_listing_denial_stop_and_deadline() {
             use crate::rest_protocol::test_server::wait_until_requests;
-            use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+            use novarocks_connector_api::connector::ConnectorRequestContext;
+            use novarocks_resource_api::stop::StopSource;
             use std::time::{Duration, Instant};
 
             for (view_reply, expected) in [
@@ -1547,7 +1548,7 @@ mod tests {
                 );
                 let (executor, runtime) = rest_runtime(&server);
                 let connector = view_connector(runtime);
-                let stop = ConnectorStopOwner::new();
+                let stop = StopSource::new();
                 let budget = if expected == ConnectorErrorKind::DeadlineExceeded {
                     Duration::from_secs(2)
                 } else {
@@ -1848,7 +1849,7 @@ mod tests {
             .expect_err("the exact connector owner is checked before catalog work");
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
 
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let stopped = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             stop.view(),
@@ -1868,7 +1869,7 @@ mod tests {
 
         let expired = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             65536,
             262144,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -1908,7 +1909,7 @@ mod tests {
             view.catalog_name == connector.descriptor().catalog_name
                 && view.namespace == request.namespace.namespace
         }));
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let stopped = listing_request(
             &connector,
             novarocks_connector_api::connector::ConnectorRequestContext::try_new(
@@ -1935,7 +1936,7 @@ mod tests {
 
         let (_executor, _warehouse, runtime) = rest_runtime();
         let connector = view_connector(runtime);
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let request = listing_request(
             &connector,
             novarocks_connector_api::connector::ConnectorRequestContext::try_new(

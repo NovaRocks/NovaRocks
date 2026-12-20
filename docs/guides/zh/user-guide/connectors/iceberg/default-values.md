@@ -17,104 +17,47 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# Default Value（V3）
+# V3 列默认值
 
-[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+[操作与版本](README.md) · [列类型](data-types.md) · [新增列](schema-evolution.md)
 
-> Iceberg v3 spec 让每一列声明两套默认值：`initial-default` 给老 data file 读取时回填，`write-default` 给新写入回填。NovaRocks 已实现 DDL 解析、读端 backfill、INSERT 显式列表写端 fill。
+旧数据文件缺少新列时，按列的 `initial-default` 读取。后续写入显式列清单但省略该列时，使用 `write-default`。显式写入 SQL NULL 会保留这个空值，前提是列允许为空。
 
-| 能力 | 状态 | 备注 |
-| --- | --- | --- |
-| CREATE TABLE 列上 `DEFAULT <literal>` | ✅ | |
-| ALTER TABLE ADD COLUMN `DEFAULT <literal>` | ✅ | |
-| `DEFAULT NULL` 显式 | ✅ | |
-| V2 表硬拒非 NULL DEFAULT | ✅ | format-version 必须为 3 |
-| 读端按 `initial-default` backfill 老文件 | ✅ | |
-| INSERT 显式列表（`INSERT INTO t (a, b) ...`）按 `write-default` 自动 fill 缺省列 | ✅ | |
-| INSERT 全列表（`INSERT INTO t VALUES ...`）写端 fill | 🚧 | 仅显式列表形式自动 fill；全列表需要传齐 |
-| `DEFAULT <expression>`（非字面量） | ❌ | 仅字面量 |
-| `DEFAULT CURRENT_TIMESTAMP` / 函数调用 | ❌ | |
+## 比较三次写入
 
-
----
-
-## ✅ CREATE TABLE 列默认值
+在可写 REST Catalog 的新 Schema 中操作，替换 `demo_shop` 并确认不存在同名表。
 
 ```sql
-CREATE TABLE orders (
-  id        BIGINT,
-  user_id   BIGINT,
-  amount    DECIMAL(18, 2) DEFAULT 0.00,
-  status    VARCHAR         DEFAULT 'pending',
-  created   TIMESTAMP      DEFAULT '2026-01-01 00:00:00',
-  is_active BOOLEAN        DEFAULT true,
-  raw_blob  VARBINARY         DEFAULT X'cafebabe'
+CREATE TABLE lake.demo_shop.t (
+  id BIGINT, v VARCHAR DEFAULT 'new'
 ) WITH (format_version = 3);
+INSERT INTO lake.demo_shop.t (id) VALUES (1);
+ALTER TABLE lake.demo_shop.t ADD COLUMN region VARCHAR DEFAULT 'CN';
+INSERT INTO lake.demo_shop.t (id, v) VALUES (2, NULL);
+INSERT INTO lake.demo_shop.t VALUES (3, 'shipped', NULL);
+SELECT id, v, region FROM lake.demo_shop.t ORDER BY id;
 ```
 
-支持的字面量：
+| id | v | region | 原因 |
+|---:|---|---|---|
+| 1 | new | CN | 省略 v，旧文件还没有 region，读取时补 CN |
+| 2 | NULL | CN | v 显式给空，写入没有指定 region |
+| 3 | shipped | NULL | 按全表列顺序写入，region 显式给空 |
 
-- bool（`TRUE` / `FALSE`）
-- 整数（含 `TINYINT` / `SMALLINT` / `INT` / `BIGINT`，按列类型校验范围）
-- 浮点（`REAL` / `DOUBLE`）
-- decimal（按列 `(P, S)` 校验 scale）
-- 字符串（`STRING`，含 date / datetime parsing：`'2026-01-01'` 给 DATE，`'2026-01-01 00:00:00'` 给 TIMESTAMP）
-- hex binary（`X'cafebabe'` 给 `BINARY`/`FIXED`）
-- 负数字面量
+更新前后可用 `SHOW CREATE TABLE` 对照列顺序。以后即使增加列，明确列清单也能表达哪些列使用默认值。
 
-类型不匹配（如 `TINYINT DEFAULT 999`）在 parse 阶段直接 reject。
+## 失败条件
 
-## ✅ ALTER TABLE ADD COLUMN 列默认值
+| 输入 | 结果和处理 |
+|---|---|
+| `INSERT INTO lake.demo_shop.t VALUES (4)` | 全列写入缺两个值。需要默认值时写 `INSERT INTO lake.demo_shop.t (id) VALUES (4)` |
+| V1 或 V2 非空默认值 | 不支持。需要旧文件回填与非空写入默认值时先选 V3 |
+| `DEFAULT NULL` | 可空列可显式声明空值。无法满足必填列的非空要求 |
+| `DEFAULT CURRENT_TIMESTAMP`、函数调用或其他列的表达式 | 此处只接收字面量。需要当前时间时在写入查询中计算，明确目标列的精度和时区 |
+| `ALTER COLUMN … SET DEFAULT`、`DROP DEFAULT` | 当前不支持。在 CREATE TABLE 或 ADD COLUMN 时给出与列类型匹配的字面量 |
+
+可用布尔、整数、小数、文本、十六进制字节等字面量。值要符合目标类型和范围。完成后只删除本例创建的表。
 
 ```sql
-ALTER TABLE orders ADD COLUMN region VARCHAR DEFAULT 'CN';
-ALTER TABLE orders ADD COLUMN refund_amount DECIMAL(18, 2) DEFAULT 0.00;
-ALTER TABLE orders ADD COLUMN note VARCHAR DEFAULT NULL;     -- 等价于不写 DEFAULT
+DROP TABLE lake.demo_shop.t;
 ```
-
-写入 `initial-default`（用于老文件读取回填）+ `write-default`（用于新写入回填）。
-
-## ✅ V2 表硬拒非 NULL DEFAULT
-
-```sql
--- v2 表：DEFAULT NULL 允许，非 NULL DEFAULT 报错
-CREATE TABLE t_v2 (id BIGINT, c VARCHAR DEFAULT 'x') WITH (format_version = 2);
--- ERROR: non-NULL DEFAULT requires format-version >= 3
-```
-
-## ✅ 读端 backfill
-
-老 data file 不含某列（在该 file 写出之后才 ADD COLUMN），读端按 `initial-default` 回填：
-
-```sql
--- 将参数绑定到老 snapshot 中的行 ID；老文件读出的 region 为 'CN'
-SELECT id, region FROM orders WHERE id < ?;
-```
-
-## ✅ INSERT 显式列表写端 fill
-
-```sql
--- amount / status / created / is_active 都按 write-default 自动 fill
-INSERT INTO orders (id, user_id) VALUES (1, 1001);
-```
-
-## 🚧 INSERT 全列表写端 fill
-
-```sql
--- 全列表形式：必须传齐所有列，否则报"column count mismatch"
-INSERT INTO orders VALUES (1, 1001);   -- 不会自动 fill 默认值
-```
-
-**TODO**：让 INSERT 全列表形式也支持"行内填 NULL，let write-default 接管"的语义。当前必须用显式列表形式才能享受 default fill。
-
-## ❌ DEFAULT 表达式（非字面量）
-
-```sql
--- 暂未实现
-ALTER TABLE orders ADD COLUMN created TIMESTAMP DEFAULT CURRENT_TIMESTAMP();
-ALTER TABLE orders ADD COLUMN id_str VARCHAR DEFAULT CAST(id AS VARCHAR);
-```
-
-Spec 在 v3 中定义了 `DEFAULT <expr>` 形式（含函数调用、引用其他列），NovaRocks 仅支持字面量。
-
-**TODO**：未实现。如果要"插入时间戳"，目前需要在 SQL 写入端显式传 `CURRENT_TIMESTAMP()`。

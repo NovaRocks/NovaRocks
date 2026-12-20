@@ -1937,8 +1937,7 @@ fn relational_empty_payloads_and_optional_predicates_remain_representation_only(
     );
 }
 
-#[path = "owned_tests.rs"]
-mod owned_tests;
+mod owned;
 
 fn naa_source() -> p::PhysicalNode {
     let mut node = source(0);

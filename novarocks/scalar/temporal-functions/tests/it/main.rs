@@ -314,3 +314,4 @@ fn instant(
 mod calendar;
 mod cases;
 mod context;
+mod duration;

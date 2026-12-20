@@ -19,6 +19,8 @@ under the License.
 
 # 函数与运算符
 
+[按返回值选择函数](#按返回值选择函数) · [所有公开签名](index.md) · [UNNEST 展开规则](collections.md#unnest)
+
 [用户手册](../README.md) · [按名称查全部签名](index.md)
 
 按输入和期望的结果选择函数。下面的查询只需要能执行 SQL 的[本地实例](../getting-started/README.md)，无需建表。
@@ -32,6 +34,21 @@ under the License.
 | 比较或转换值 | [表达式和运算符](../sql-language/README.md) | 处理 NULL、类型转换和条件 |
 
 想把几种函数放在同一条查询里，可以用[月度销售报表](../sql-statements/monthly-sales.md)练习转换文本金额、统计异常笔数和处理零目标。
+
+## 按数据类型和任务查找
+
+| 输入或任务 | 如何选择 |
+|---|---|
+| 数值与区间 | [取整、进制、随机数、位运算和概率分布](math.md) |
+| 客户名称、编号、日志和网址 | [字符串、正则与 URL](strings.md) |
+| 原始字节 | [UTF-8、Base64、整数编码和摘要](binary.md) |
+| 日历、时区与 Unix 秒 | [日期与时间](datetime.md) |
+| 数组、映射、向量 | [操作集合、按元素计算与展开](collections.md) |
+| JSON 文档 | [路径、构造和空值](json.md) |
+| 每组的统计结果 | [有序聚合、极值、方差与分位数](statistics.md) |
+| 每行与前后的关系 | [相邻行、窗口帧和累计占比](window-frame.md) |
+| NULL 或不合法的输入 | [CASE、IF、NULLIF、COALESCE 与 TRY](../sql-language/predicates.md) |
+| 会话与诊断 | [组、类型、UUID 和等待](#查询环境和诊断) |
 
 ## 按名称查签名
 
@@ -69,6 +86,26 @@ ORDER BY item;
 
 得到两行，依次是 7 和 42。标量函数 `cardinality` 对同一数组只返回一个值 2。
 
+## 查询环境和诊断
+
+```sql
+SELECT typeof(uuid()), ifnull(CAST(NULL AS INTEGER), 3), sleep(0);
+```
+
+`uuid()` 每次生成标识符，示例只检查返回类型 uuid。`if` 按条件选择分支，`ifnull` 接受两个候选值，本例返回 3。需要多个候选值时用 `coalesce`。`sleep` 接受整数秒，完成时返回 true。这里使用 0 秒。非零等待会占用查询时间，在多行上反复调用可能大幅延长执行时间。查看当前身份可参阅 [current_groups](#按名称查签名) 和[会话上下文](../sql-statements/metadata.md)。
+
 ## 特殊语法
 
 `CASE WHEN ... END`、`CAST(x AS type)`、`x IS NULL` 和 `x + y` 按 SQL 语法书写。公开签名索引不枚举语法结构。遇到类型错误时，先按[类型与 NULL 规则](../sql-language/README.md)核对输入，再查相关函数支持的参数。
+
+## 按返回值选择函数
+
+| 需要的结果 | 代表用法 |
+|---|---|
+| 每行一个值 | [条件函数](../sql-language/predicates.md)、[文本长度](strings.md#length-文本)、[字节长度](binary.md#length-字节)、[类型](scalar.md#typeof) |
+| 保留集合结构 | [数组变换](collections.md#transform)、[键值合并](collections.md#map_zip_with)、[JSON 标量](json.md#json_scalar) |
+| 每组一行 | [行数](aggregate.md#count)、[有序数组](aggregate.md#array_agg)、[近似分位数](statistics.md#approx_percentile) |
+| 保留明细并查前后行 | [窗口](window.md#lag)与[窗口帧](window-frame.md) |
+| 每个元素输出一行 | [UNNEST](collections.md#unnest) |
+
+完整签名表中每一行的函数名都能打开对应说明。类型相同而语义不同的参数要按说明中的位置传入。表中列出的是声明，`current_date`、`listagg` 和 `count(*)` 等以示例里的 SQL 语法为准。

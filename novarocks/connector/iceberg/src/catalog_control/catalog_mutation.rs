@@ -3773,7 +3773,7 @@ mod tests {
     ) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             64 * 1024,
             256 * 1024,
             identity,
@@ -4533,7 +4533,7 @@ mod tests {
             );
             let (_executor, connector) = variant_definition_connector(&server.url());
             let mut request = namespace_request(&connector, true, false);
-            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+            let stop = novarocks_resource_api::stop::StopSource::new();
             request.context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
                 stop.view(),
@@ -5436,7 +5436,7 @@ mod tests {
                     ),
             );
             let (_executor, connector) = variant_definition_connector(&server.url());
-            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+            let stop = novarocks_resource_api::stop::StopSource::new();
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
                 stop.view(),
@@ -5567,7 +5567,7 @@ mod tests {
                         "create"
                     },
                 );
-                let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+                let stop = novarocks_resource_api::stop::StopSource::new();
                 request.context = ConnectorRequestContext::try_new(
                     Instant::now()
                         + if cancel {
@@ -6090,7 +6090,7 @@ mod tests {
                     Reply::json(200, &serde_json::json!({"metadata-location":"memory://metadata/old.json", "metadata":test_metadata(HashMap::new())})).with_delay(Duration::from_secs(2))])
                 .on("DELETE", path, Reply::status(204)));
             let (_executor, connector) = variant_definition_connector(&server.url());
-            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+            let stop = novarocks_resource_api::stop::StopSource::new();
             let mut request = drop_request(&connector, DropPolicy::FailIfMissing, true);
             request.context = ConnectorRequestContext::try_new(
                 Instant::now()
@@ -6413,7 +6413,7 @@ mod tests {
                 let (server, _) = server(&base, "new", false);
                 let (_executor, connector) = variant_definition_connector(&server.url());
                 let original = unknown(connector.execute(request(&connector, "schema")).unwrap());
-                let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+                let stop = novarocks_resource_api::stop::StopSource::new();
                 let context = ConnectorRequestContext::try_new(
                     if expired {
                         Instant::now() - Duration::from_secs(1)
@@ -6451,7 +6451,7 @@ mod tests {
             let (_executor, connector) = variant_definition_connector(&server.url());
             let original = unknown(connector.execute(request(&connector, "schema")).unwrap());
             let wire = original.1.without_process_local_payload();
-            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+            let stop = novarocks_resource_api::stop::StopSource::new();
             stop.request_stop();
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
@@ -6599,7 +6599,7 @@ mod tests {
             ));
             let evidence = journal.entry_evidence(entry).unwrap();
             let reads = server.count("GET", PATH);
-            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+            let stop = novarocks_resource_api::stop::StopSource::new();
             stop.request_stop();
             let stopped = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
@@ -6715,7 +6715,7 @@ mod tests {
                         ),
                 );
                 let (_executor, connector) = variant_definition_connector(&server.url());
-                let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+                let stop = novarocks_resource_api::stop::StopSource::new();
                 let mut request = create_request(
                     &connector,
                     novarocks_connector_types::testkit::connector_mutation_operation_id(),
@@ -7911,7 +7911,7 @@ mod tests {
                     "drop" => drop_request(&connector, DropPolicy::FailIfMissing, false),
                     _ => view_request(&connector, "create"),
                 };
-                let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+                let stop = novarocks_resource_api::stop::StopSource::new();
                 request.context = ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(if timed_out { 2 } else { 20 }),
                     stop.view(),
@@ -8001,13 +8001,14 @@ mod tests {
         connector: IcebergMetadata,
         request: ConnectorCatalogMutationRequest,
         operation_id: ConnectorMutationOperationId,
-        stop: novarocks_connector_api::connector::ConnectorStopOwner,
+        stop: novarocks_resource_api::stop::StopSource,
         entered_rx: std::sync::mpsc::Receiver<()>,
     }
 
     fn keyed_finalization_fixture(projection_error: bool) -> KeyedFinalizationFixture {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_connector_api::connector::{CatalogScopeIdentity, ConnectorStopOwner};
+        use novarocks_connector_api::connector::CatalogScopeIdentity;
+        use novarocks_resource_api::stop::StopSource;
         struct ReplyState {
             before: serde_json::Value,
             after: Option<serde_json::Value>,
@@ -8158,7 +8159,7 @@ mod tests {
         };
         let mut request = keyed_channel_request(&connector, &table, keyed_configuration_change());
         let operation_id = request.operation_id;
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         request.context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(20),
             stop.view(),
@@ -9325,7 +9326,7 @@ mod tests {
             unreachable!()
         };
         *columns = vec![definition_column(ConnectorDataType::Variant)];
-        let stopped = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stopped = novarocks_resource_api::stop::StopSource::new();
         stopped.request_stop();
         let mut cancelled = request.clone();
         cancelled.context = ConnectorRequestContext::try_new(
@@ -9345,7 +9346,7 @@ mod tests {
         let mut expired = request.clone();
         expired.context = ConnectorRequestContext::try_new(
             Instant::now() - Duration::from_secs(1),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             64 * 1024,
             256 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -12567,7 +12568,7 @@ mod tests {
         let (executor, connector) = variant_definition_connector(&server.url());
         let planning = document_control_planning_pin(&connector);
         let lease = planning.derive_mutation_lease().unwrap();
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let mut request = create_request(
             &connector,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),

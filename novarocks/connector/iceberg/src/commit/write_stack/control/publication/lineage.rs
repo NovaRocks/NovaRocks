@@ -29,14 +29,13 @@ use novarocks_connector_api::connector::write_stack::{
     ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriteQueryIdentity,
     ConnectorWriterPhysicalContext,
 };
-use novarocks_connector_api::connector::{
-    ConnectorRequestContext, ConnectorStopOwner, ConnectorWriteAdmissionPurpose,
-};
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorWriteAdmissionPurpose};
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{
     CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorError,
     ConnectorName,
 };
+use novarocks_resource_api::stop::StopSource;
 
 use crate::commit::dependency::ValidationInputs;
 use crate::commit::model::{
@@ -218,7 +217,7 @@ async fn real_writer_fragment(
         ],
     )
     .unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let execution = IcebergWriteStackExecution::new(catalog, adapter.clone(), binding);
     let mut writer = execution
         .open_writer(ConnectorOpenWriterRequest {

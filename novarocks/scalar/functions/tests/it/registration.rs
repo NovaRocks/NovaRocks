@@ -3187,7 +3187,7 @@ fn diagnostic_subsets_do_not_add_candidates_or_installations() {
         builder
             .register_name_diagnostic(
                 "missing",
-                NameDiagnostic::UnavailableLambda(
+                NameDiagnostic::UnavailableSignature(
                     novarocks_functions::FunctionOverloadId::try_new("test.missing/(T)->T")
                         .unwrap()
                 )

@@ -193,5 +193,4 @@ pub(crate) fn copy_aggregate_binding_observed(
 }
 
 #[cfg(test)]
-#[path = "signature_copy_tests.rs"]
 mod tests;

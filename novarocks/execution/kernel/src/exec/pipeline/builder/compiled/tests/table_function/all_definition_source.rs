@@ -25,16 +25,12 @@ use novarocks_expression_types::{BoundFunction, DefinitionControl, ExpressionCal
 use novarocks_functions::{
     CallArgumentUses, EngineFunctionCatalog, FunctionSpecializationFailure, ScopedExpressionEffects,
 };
-use novarocks_physical_plan::{FrozenCallError, PhysicalCallBinding};
-use novarocks_plan_codec::physical_package_v2::{
-    FragmentDefinitionSource, visit_fragment_definitions_observed,
-};
-use novarocks_plan_codec::physical_type_v2::{
-    PackageTypeProjectionLimits, TypeProjectionLimits, decode_type_table,
-    encode_borrowed_type_table_writer_sources_in,
+use novarocks_physical_plan::{
+    FragmentDefinitionSource, FrozenCallError, PhysicalCallBinding,
+    visit_fragment_definitions_observed,
 };
 use novarocks_scalar_types::ControlShape;
-use novarocks_scalar_types::{CompileControlError, PureCompileControl, ValueLogicalType};
+use novarocks_scalar_types::{CompileControlError, PureCompileControl};
 
 struct SourceFixture {
     fragment: crate::exec::operators::family_fixture::constant_sources::Fragment,
@@ -723,102 +719,6 @@ fn all_definition_source_uses_real_unnest_relational_binding_author() {
     assert_eq!(bindings[0].2, function.function_id);
     assert_eq!(bindings[0].3, function.overload);
     work.finish().unwrap();
-}
-
-#[test]
-#[allow(deprecated)]
-fn all_definition_source_borrowed_type_encoder_keeps_nested_connector_and_nominal_identity() {
-    // Connector attributes and dictionary descriptors use SourceFieldTable.
-    // Their exact original (-37, ordered=true) source round-trip is covered by
-    // physical_type_v2::source_fields_tests::original_nested_connector_source_attributes_and_dictionary_identity.
-    let dictionary = Arc::new(Field::new("dictionary", DataType::Utf8, false));
-    let nested = Arc::new(Field::new(
-        "nested",
-        DataType::List(Arc::new(Field::new("", DataType::Utf8, true))),
-        true,
-    ));
-    let root = Arc::new(Field::new(
-        "original_root",
-        DataType::Struct(vec![dictionary.clone(), nested].into()),
-        false,
-    ));
-    let physical = FunctionValueType::new(root.data_type().clone(), false);
-    let nominal = FunctionValueType::try_with_logical_type(
-        DataType::FixedSizeBinary(16),
-        true,
-        ValueLogicalType::LargeInt,
-    )
-    .unwrap();
-    let values = [(5, &physical), (900, &nominal)];
-    let fields = [(17, &root), (9, &dictionary)];
-    let limits = PackageTypeProjectionLimits {
-        max_definitions: 64,
-        max_expanded_nodes: 128,
-        max_string_bytes: 65536,
-        max_allocation_requests: 16384,
-        max_allocation_request_bytes: 16 * 1024 * 1024,
-        max_coexisting_source_and_request_bytes: 32 * 1024 * 1024,
-        max_work: 128 * 1024 * 1024,
-    };
-    let mut work = CompileCheckpoints::try_new(&FixtureControl, CompilePhase::Encode).unwrap();
-    let mut last_admission = None;
-    let encoded = encode_borrowed_type_table_writer_sources_in(
-        &values,
-        &fields,
-        &[],
-        64 * 1024,
-        limits,
-        &mut |facts| {
-            last_admission = Some(*facts);
-            Ok(())
-        },
-        &mut work,
-    )
-    .unwrap_or_else(|error| {
-        panic!("borrowed type projection failed: {error:?}; last admission: {last_admission:?}")
-    });
-    work.finish().unwrap();
-    let facts = last_admission.expect("original encoder must admit its completed projection");
-    // The old >64 count included retired inline source descriptors. Keep
-    // the real recursive expansion and the same numeric receiving ceiling.
-    assert!(facts.expanded_node_count > values.len() + fields.len());
-    assert!(facts.expanded_node_count <= limits.max_expanded_nodes);
-    let decoded = decode_type_table(
-        encoded.as_wire(),
-        TypeProjectionLimits {
-            max_definitions: 1024,
-            max_expanded_nodes: 4096,
-            max_string_bytes: 65536,
-        },
-        &FixtureControl,
-    )
-    .unwrap();
-    assert_eq!(decoded.value_type(5).unwrap(), &physical);
-    assert_eq!(decoded.value_type(900).unwrap(), &nominal);
-    assert!(novarocks_scalar_types::arrow_fields_exact(
-        &root,
-        decoded.field(17).unwrap()
-    ));
-    assert!(novarocks_scalar_types::arrow_fields_exact(
-        &dictionary,
-        decoded.field(9).unwrap()
-    ));
-    assert_eq!(decoded.field(9).unwrap().dict_id(), None);
-    assert_eq!(decoded.field(9).unwrap().dict_is_ordered(), None);
-    assert!(decoded.field(17).unwrap().metadata().as_arc().is_none());
-    assert!(decoded.field(9).unwrap().metadata().as_arc().is_none());
-    assert_eq!(
-        decoded.value_type(900).unwrap().logical_type(),
-        ValueLogicalType::LargeInt
-    );
-    assert!(!decoded.field(17).unwrap().is_nullable());
-    let DataType::Struct(children) = decoded.field(17).unwrap().data_type() else {
-        panic!("Struct")
-    };
-    assert_eq!(children[0].name(), "dictionary");
-    assert!(!children[0].is_nullable());
-    assert_eq!(children[1].name(), "nested");
-    assert!(children[1].is_nullable());
 }
 
 #[test]

@@ -889,8 +889,6 @@ fn relation_namespace_normalized_type_keeps_original_structural_floor_without_al
     check_original_owned_backing_floor(true);
 }
 
-mod materialization_tests;
+mod materialization;
 
-mod caller_owned_tests {
-    include!("caller_owned_tests.rs");
-}
+mod caller_owned;

@@ -304,12 +304,15 @@ pub(crate) fn validate_core<'a, H>(
             }
             work.step()?;
         }
-        if let (ExprKind::FunctionCall { args, .. }, ControlShape::HigherOrder { body_ordinal, .. }) =
+        if let (ExprKind::FunctionCall { args, .. }, ControlShape::HigherOrder { layout }) =
             (&node.kind, invocation.control)
-            && !args
-                .get(body_ordinal as usize)
-                .and_then(|id| parts.definitions.get(id.get() as usize))
-                .is_some_and(|body| matches!(body.kind, ExprKind::Lambda { .. }))
+            && args.iter().enumerate().any(|(ordinal, id)| {
+                layout.demand(ordinal).is_some()
+                    != parts
+                        .definitions
+                        .get(id.get() as usize)
+                        .is_some_and(|body| matches!(body.kind, ExprKind::Lambda { .. }))
+            })
         {
             return Err(ValidationFailure::invalid(
                 Some(node.id),

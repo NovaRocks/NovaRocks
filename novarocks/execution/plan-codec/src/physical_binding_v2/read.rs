@@ -515,6 +515,3 @@ pub fn prepare_function_binding_headers_in<'loan, 'control: 'loan>(
         work,
     )
 }
-
-#[cfg(test)]
-mod tests;

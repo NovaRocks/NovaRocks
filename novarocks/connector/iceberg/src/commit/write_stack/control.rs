@@ -4589,7 +4589,7 @@ mod eager_attempt_io_tests {
         async fn commit(&mut self) -> CatalogOutcome<CommitProof> {
             let context = ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
-                novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+                novarocks_resource_api::stop::StopSource::new().view(),
                 64 * 1024,
                 1024 * 1024,
                 novarocks_connector_types::testkit::statement_operation_identity(),
@@ -5023,7 +5023,7 @@ mod eager_attempt_io_tests {
         );
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() - std::time::Duration::from_millis(1),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             64 * 1024,
             1024 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -5208,14 +5208,15 @@ mod terminal_finalization_tests {
             CatalogSendEvidence, MemoryCatalogSendBarrier, PublicationJournal,
         };
         use crate::commit::model::OperationToken;
-        use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorStopOwner};
+        use novarocks_connector_api::connector::ConnectorOperationControl;
+        use novarocks_resource_api::stop::StopSource;
         let handle = handle();
         let token = OperationToken::from_write(
             novarocks_connector_types::ConnectorWriteOperationId::from_bytes(
                 handle.session_id().to_bytes(),
             ),
         );
-        let business_stop = ConnectorStopOwner::new();
+        let business_stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             business_stop.view(),
@@ -5483,7 +5484,7 @@ mod terminal_finalization_tests {
         let journal = PublicationJournal::new(token);
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             65536,
             262144,
             novarocks_connector_types::testkit::statement_operation_identity(),

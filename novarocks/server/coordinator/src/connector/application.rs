@@ -24,13 +24,15 @@ use std::time::{Duration, Instant};
 use novarocks_connector_api::connector::{
     ConnectorPublicationAuthority, ConnectorPublicationOperation,
     ConnectorReadReferenceFactsRequest, ConnectorRequestContext, ConnectorRequestInitiation,
-    ConnectorStopOwner, ConnectorTableRequest, ConnectorTableResolution,
+    ConnectorTableRequest, ConnectorTableResolution,
 };
 use novarocks_connector_types::ConnectorReadReferenceFacts;
 use novarocks_connector_types::{
     CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableIdentity,
     LakePublicationDisposition,
 };
+#[cfg(test)]
+use novarocks_resource_api::stop::StopSource;
 
 struct QueryPublication(novarocks_query::api::StatementPublication);
 struct QueryOperation(novarocks_query::cancellation::PublicationOperation);
@@ -62,63 +64,31 @@ impl ConnectorPublicationOperation for QueryOperation {
     }
 }
 
-struct QueryStopRelay {
-    relay: Option<tokio::task::AbortHandle>,
-}
-
-impl Drop for QueryStopRelay {
-    fn drop(&mut self) {
-        if let Some(relay) = self.relay.take() {
-            relay.abort();
-        }
-    }
-}
-
-pub(crate) fn query_connector_request_context_on_runtime(
-    runtime: &tokio::runtime::Handle,
+pub(crate) fn query_connector_request_context(
     deadline: Instant,
     cancellation: novarocks_query::cancellation::QueryCancellationView,
     identity: novarocks_connector_types::OperationIdentity,
 ) -> Result<ConnectorRequestContext, String> {
-    let stop = ConnectorStopOwner::new();
-    let relay = if cancellation.is_cancelled() {
-        stop.request_stop();
-        None
-    } else {
-        let source = cancellation.clone();
-        let owner = stop.clone();
-        Some(
-            runtime
-                .spawn(async move {
-                    source.cancelled().await;
-                    owner.request_stop();
-                })
-                .abort_handle(),
-        )
-    };
     ConnectorRequestContext::try_new(
         deadline,
-        stop.view(),
+        cancellation.stop_token(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         identity,
     )
-    .map(|request| {
-        let request = request.with_stop_lifetime(Arc::new(QueryStopRelay { relay }));
-        match request.initiation() {
-            ConnectorRequestInitiation::Statement => {
-                request.with_statement_publication(cancellation.publication().map(|original| {
-                    Arc::new(QueryPublication(original)) as Arc<dyn ConnectorPublicationAuthority>
-                }))
-            }
-            ConnectorRequestInitiation::Background => request,
+    .map(|request| match request.initiation() {
+        ConnectorRequestInitiation::Statement => {
+            request.with_statement_publication(cancellation.publication().map(|original| {
+                Arc::new(QueryPublication(original)) as Arc<dyn ConnectorPublicationAuthority>
+            }))
         }
+        ConnectorRequestInitiation::Background => request,
     })
     .map_err(|error| error.to_string())
 }
 
 pub(crate) fn background_request_context(
-    stop: novarocks_connector_api::connector::ConnectorStopView,
+    stop: novarocks_resource_api::stop::StopToken,
 ) -> Result<ConnectorRequestContext, ConnectorError> {
     ConnectorRequestContext::try_new(
         ungoverned_connector_deadline(),
@@ -131,7 +101,7 @@ pub(crate) fn background_request_context(
 
 #[cfg(test)]
 pub fn connector_request_context(
-    stop: novarocks_connector_api::connector::ConnectorStopView,
+    stop: novarocks_resource_api::stop::StopToken,
 ) -> Result<ConnectorRequestContext, String> {
     ConnectorRequestContext::try_new(
         ungoverned_connector_deadline(),
@@ -151,22 +121,17 @@ pub fn connector_request_context(
 pub fn connector_request_context_for_query(
     cancellation: novarocks_query::cancellation::QueryCancellationView,
 ) -> Result<ConnectorRequestContext, String> {
-    let runtime = tokio::runtime::Handle::try_current()
-        .map_err(|_| "connector query cancellation requires the FE runtime".to_string())?;
-    connector_request_context_for_query_on_runtime(
-        &runtime,
+    statement_request_context(
         cancellation,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
 }
 
-pub(crate) fn connector_request_context_for_query_on_runtime(
-    runtime: &tokio::runtime::Handle,
+pub(crate) fn statement_request_context(
     cancellation: novarocks_query::cancellation::QueryCancellationView,
     identity: novarocks_connector_types::OperationIdentity,
 ) -> Result<ConnectorRequestContext, String> {
-    query_connector_request_context_on_runtime(
-        runtime,
+    query_connector_request_context(
         cancellation
             .deadline()
             .unwrap_or_else(ungoverned_connector_deadline),
@@ -181,16 +146,6 @@ pub(crate) fn connector_request_context_for_query_on_runtime(
 pub fn connector_request_context_for_execution(
     query_options: Option<&QueryOptions>,
     execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
-) -> Result<ConnectorRequestContext, String> {
-    let runtime = tokio::runtime::Handle::try_current()
-        .map_err(|_| "connector query cancellation requires the FE runtime".to_string())?;
-    connector_request_context_for_execution_on_runtime(query_options, execution, &runtime)
-}
-
-pub(crate) fn connector_request_context_for_execution_on_runtime(
-    query_options: Option<&QueryOptions>,
-    execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
-    runtime: &tokio::runtime::Handle,
 ) -> Result<ConnectorRequestContext, String> {
     let deadline = match execution
         .deadline()
@@ -207,8 +162,7 @@ pub(crate) fn connector_request_context_for_execution_on_runtime(
     let caller = execution
         .connector_identity()
         .ok_or("Missing admitted statement identity")?;
-    let context = query_connector_request_context_on_runtime(
-        runtime,
+    let context = query_connector_request_context(
         deadline,
         execution.cancellation().clone(),
         novarocks_connector_types::OperationIdentity::Statement(caller.clone()),
@@ -261,237 +215,11 @@ pub(crate) fn test_statement_settings() -> novarocks_sql::sql_mode::SqlSemanticS
 
 #[cfg(test)]
 pub fn test_request_context() -> ConnectorRequestContext {
-    connector_request_context(ConnectorStopOwner::new().view())
-        .expect("test connector request context")
+    connector_request_context(StopSource::new().view()).expect("test connector request context")
 }
 
 #[cfg(test)]
-mod request_context_tests {
-    use std::time::{Duration, Instant};
-
-    use super::connector_request_context_for_execution;
-    use novarocks_cluster_types::ClusterRole;
-    use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
-    use novarocks_query::api::WorkerTopologySnapshot;
-    use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
-    use novarocks_sql::compiler::SessionOptimizerSettings;
-
-    #[tokio::test]
-    async fn registered_publication_follows_the_original_decision_across_stop_replacement() {
-        use novarocks_query::{
-            api::StatementExternalEffectDisposition as Effect,
-            query_control::QueryApplicationControl,
-            session_control::{QueryControlService, SessionIdentity},
-        };
-        use novarocks_workload_control::{ResultWindowClass, WorkloadConfig, WorkloadControl};
-        use std::sync::Arc;
-        let service = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
-        let session = service
-            .register_session(SessionIdentity::client_statement(
-                service.mint_client_query_id(),
-                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
-            ))
-            .unwrap();
-        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        workload.mark_ready().unwrap();
-        let owner = service
-            .begin_queued_governed_query_statement_with_result(
-                session.token(),
-                &workload.root_admission(),
-                None,
-                None,
-                None,
-                ResultWindowClass::Local,
-            )
-            .await
-            .unwrap();
-        let context =
-            super::connector_request_context_for_query(owner.query_cancellation()).unwrap();
-        let projected = context
-            .for_existing_obligation(context.deadline(), super::ConnectorStopOwner::new().view())
-            .after_external_effect();
-        let operation = projected.open_publication().unwrap();
-        assert_eq!(
-            owner.decision().facts().disposition,
-            Some(Effect::KnownUncommitted)
-        );
-        operation.authorize().unwrap();
-        operation.observe(
-            Some(super::LakePublicationDisposition::KnownCommitted),
-            true,
-            false,
-        );
-        operation.authorize().unwrap();
-        let (_, frozen) = owner.decision().freeze().unwrap();
-        assert_eq!(frozen.disposition, Some(Effect::CommitUnknown));
-        assert!(frozen.confirmed_deletion);
-        operation.observe(
-            Some(super::LakePublicationDisposition::KnownCommitted),
-            true,
-            true,
-        );
-        assert_eq!(owner.decision().facts(), frozen);
-        assert!(operation.authorize().is_err());
-        assert!(context.open_publication().is_err());
-        let _ = owner.protocol_fail();
-    }
-
-    #[tokio::test]
-    async fn connector_context_preserves_admitted_deadline_and_cancellation() {
-        let cancellation = QueryCancellationSource::new();
-        let deadline = Instant::now() + Duration::from_secs(17);
-        let request = RequestContext::admit(RequestAdmission::new(
-            None,
-            "db".to_string(),
-            ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(41),
-            Some(deadline),
-            cancellation.view(),
-            SessionOptimizerSettings::default(),
-            crate::connector::test_statement_settings(),
-            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: false,
-                },
-            )),
-        ));
-
-        let configured =
-            super::QueryOptions::from_proto(novarocks_proto::novarocks::QueryOptions {
-                query_max_run_time_ms: Some(50),
-                ..Default::default()
-            });
-        let connector =
-            connector_request_context_for_execution(Some(&configured), request.execution())
-                .unwrap();
-        assert_eq!(
-            connector.identity(),
-            &novarocks_connector_types::OperationIdentity::Statement(
-                request.connector_identity().unwrap().clone()
-            )
-        );
-        assert_eq!(
-            crate::query_execution::compiler::connector_session(&connector)
-                .unwrap()
-                .user(),
-            "alice"
-        );
-        assert_eq!(connector.deadline(), deadline);
-        assert!(
-            matches!(connector.open_publication(), Err(error) if error.kind() == super::ConnectorErrorKind::InvalidRequest),
-            "read-only SQL context has no mutation authority"
-        );
-        assert!(!connector.is_cancelled());
-        let stop = connector.stop().clone();
-        let stopped = stop.stopped();
-
-        cancellation.request(QueryCancellationReason::ClientDisconnected);
-        tokio::time::timeout(Duration::from_secs(1), stopped)
-            .await
-            .expect("query cancellation wakes connector stop");
-        assert!(request.execution().cancellation().is_cancelled());
-        assert!(connector.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn connector_context_without_admitted_deadline_uses_bounded_fallback() {
-        let request = RequestContext::admit(RequestAdmission::new(
-            None,
-            "db".to_string(),
-            ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(43),
-            None,
-            QueryCancellationSource::new().view(),
-            SessionOptimizerSettings::default(),
-            crate::connector::test_statement_settings(),
-            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: false,
-                },
-            )),
-        ));
-        let before = Instant::now();
-        let connector = connector_request_context_for_execution(None, request.execution()).unwrap();
-        assert!(connector.deadline() > before);
-        assert!(!connector.stop().is_stopped());
-
-        let configured =
-            super::QueryOptions::from_proto(novarocks_proto::novarocks::QueryOptions {
-                query_max_run_time_ms: Some(50),
-                ..Default::default()
-            });
-        let missing =
-            connector_request_context_for_execution(Some(&configured), request.execution())
-                .err()
-                .expect("an explicit query run time needs the admitted deadline");
-        assert_eq!(
-            missing,
-            "configured query run time has no admitted deadline"
-        );
-    }
-
-    #[tokio::test]
-    async fn post_effect_context_keeps_query_stop_relay_alive() {
-        let cancellation = QueryCancellationSource::new();
-        let request = super::connector_request_context_for_query(cancellation.view())
-            .expect("query connector context");
-        let post_effect = request.after_external_effect();
-        let stop = post_effect.stop().clone();
-
-        cancellation.request(QueryCancellationReason::ClientDisconnected);
-        tokio::time::timeout(Duration::from_secs(1), stop.stopped())
-            .await
-            .expect("post-effect request keeps cancellation relay alive");
-        assert!(post_effect.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn cloned_context_keeps_query_stop_relay_alive() {
-        let cancellation = QueryCancellationSource::new();
-        let request = super::connector_request_context_for_query(cancellation.view())
-            .expect("query connector context");
-        let retained = request.clone();
-        drop(request);
-
-        cancellation.request(QueryCancellationReason::ClientDisconnected);
-        tokio::time::timeout(Duration::from_secs(1), retained.stop().stopped())
-            .await
-            .expect("cloned request keeps cancellation relay alive");
-        assert!(retained.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn pre_cancelled_query_installs_stopped_context_immediately() {
-        let cancellation = QueryCancellationSource::new();
-        cancellation.request(QueryCancellationReason::ClientDisconnected);
-
-        let request = super::connector_request_context_for_query(cancellation.view())
-            .expect("query connector context");
-        assert!(request.is_cancelled());
-        tokio::time::timeout(Duration::from_secs(1), request.stop().stopped())
-            .await
-            .expect("pre-cancelled query stop is immediately observable");
-    }
-
-    #[test]
-    fn query_context_without_runtime_fails_explicitly() {
-        let cancellation = QueryCancellationSource::new();
-        let error = super::connector_request_context_for_query(cancellation.view())
-            .err()
-            .expect("query context must reject absent runtime");
-        assert!(error.contains("requires the FE runtime"));
-    }
-}
+mod tests;
 
 fn metadata_binding(
     controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,

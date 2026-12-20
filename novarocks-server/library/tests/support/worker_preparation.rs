@@ -85,7 +85,7 @@ pub(super) fn observe_preparation(
     runtime: Arc<novarocks_execution::runtime::execution_runtime::ExecutionRuntime>,
 ) -> novarocks_worker_execution::worker_task_execution::WorkerPreparationMemoryObservation {
     use novarocks_plan_codec::{
-        physical_package_v2::test_support::decode_limits,
+        physical_package_v2::testkit::decode_limits,
         resource_preflight_v2::FragmentDecodeResourceModel,
     };
     use novarocks_worker_execution::worker_task_execution::{

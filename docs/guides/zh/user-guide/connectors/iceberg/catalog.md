@@ -31,6 +31,8 @@ Catalog 负责按名称查找表定义和提交快照。按[角色配置与类�
 
 需要配置独立凭据服务时，看[静态部署示例](#iceberg-rest-和独立凭据服务)和[凭据续期边界](../../../../../adr/ADR-0151-credential-renewal-is-driven-by-the-consumer.md)。
 
+如果计划创建受管物化视图，请先核对[REST 端点与存储表开关](materialized-views.md#先启用存储表能力)。普通视图能创建并不足以验证这项能力。
+
 ## 列清单缺少表时
 
 `ice_rest.information_schema.columns` 和 `system.jdbc.columns` 只列出能加载并完整解释列定义的 Iceberg 基表。某张表加载失败，或声明、列类型、写入默认值无法解释时，两份清单都省略这张表的全部列。即使只取列名、执行 `count(*)` 或用表名等值筛选，规则也相同。其他表保留原列序号。
@@ -51,9 +53,9 @@ SELECT id FROM ice_rest.sales.orders LIMIT 1;
 
 **写入前请核对清单。** 用这两份清单做 CTAS 或 INSERT 的源时，只会写入本次查询返回的行。所有候选表都被省略时，源可以为空，客户端没有额外的缺表警告。
 
-## ADD FILES 准入
+## 开启文件登记
 
-`iceberg.add-files-procedure.enabled` 是 Iceberg catalog 的字符串布尔属性，默认 `false`。在支持登记的 catalog 中可以显式设置为 `"true"`。登记要求 Parquet 带嵌入式 field ID。文件缺少 ID 时在准备阶段返回 `NOT_SUPPORTED`。用法与清理边界见 [ADD FILES](dml.md#登记已有-parquet-文件)。
+文件登记默认关闭。确认 Catalog 支持写入后，在协调节点的 `catalog/<名称>.properties` 中设置 `iceberg.add-files-procedure.enabled=true`。登记要求 Parquet 带嵌入式 field ID。文件缺少 ID 时在准备阶段返回 `NOT_SUPPORTED`。用法与清理边界见 [`add_files`](dml.md#登记已有-parquet-文件)。
 
 ## REST 认证
 
@@ -119,7 +121,7 @@ hive.metastore.uri=thrift://metastore.example:9083
 
 `hive.metastore.uri` 只接受一个 Thrift 地址。另在 `novarocks/catalog-extensions/hms.properties` 中设置 `hms.warehouse` 为实际仓库位置。
 
-**Hive Metastore（HMS）是永久只读兼容入口。** NovaRocks 可以读取由 Spark 等外部引擎写入的表，查询元数据表并进行 branch 或 snapshot ID 时间旅行。HMS 上的建库、建表、ALTER、ref/view 变更、CTAS、DML、TRUNCATE、ADD FILES、维护、ANALYZE、OPTIMIZE 与 MV 管理均在第一次外部副作用之前拒绝；不会因为这些请求写出数据或规划文件，也不会建立统计或 OPTIMIZE 作业。HMS 定义由各角色的部署文件管理。
+**Hive Metastore（HMS）是永久只读兼容入口。** NovaRocks 可以读取由 Spark 等外部引擎写入的表，查询元数据表并进行 branch 或 snapshot ID 时间旅行。HMS 上的建库、建表、ALTER、ref/view 变更、CTAS、DML、TRUNCATE、`add_files`、维护、ANALYZE、OPTIMIZE 与 MV 管理均在第一次外部副作用之前拒绝；不会因为这些请求写出数据或规划文件，也不会建立统计或 OPTIMIZE 作业。HMS 定义由各角色的部署文件管理。
 
 被拒绝时，错误会说明 `Hive Metastore catalog is a read-only compatibility entry`，列出操作并提示使用 Iceberg REST catalog 写入。长期边界见 [ADR-0169](../../../../../adr/ADR-0169-read-only-hms-and-single-writer-admission.md)。
 

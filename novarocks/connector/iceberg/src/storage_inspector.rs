@@ -1077,7 +1077,7 @@ mod tests {
     fn context(max_total_payload_bytes: usize) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(10),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             max_total_payload_bytes.min(1024),
             max_total_payload_bytes,
             novarocks_connector_types::testkit::statement_operation_identity(),

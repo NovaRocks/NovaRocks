@@ -632,7 +632,7 @@ fn all_five_shapes_have_independent_wire_and_owned_role_oracles() {
 fn checked_package_large_metadata_projects_and_reassembles_original_constructor() {
     let field = Field::new("v", DataType::Int64, false)
         .with_metadata(HashMap::from([("large".into(), "雪".repeat(6826) + "ab")]));
-    let package = crate::physical_type_v2::sender_tests::checked_writer_package(data(field));
+    let package = crate::physical_type_v2::tests::sender::checked_writer_package(data(field));
     let (node, recipe) = package.writes().iter().next().unwrap();
     let ids = vec![vec![u32::MAX]];
     let raw = raw_with_nodes(std::slice::from_ref(recipe), &ids, &[*node]);
@@ -1501,3 +1501,5 @@ fn explicit_storage_root_retains_nominal_identity_without_reading_field_tags() {
     );
     assert_eq!(actual.field().metadata()["novarocks.logical_type"], "uuid");
 }
+
+mod resource;

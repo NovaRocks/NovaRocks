@@ -24,7 +24,6 @@ use std::time::{Duration, Instant};
 
 use novarocks_connector_api::connector::{
     ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
-    ConnectorStopOwner,
 };
 use novarocks_connector_types::ConnectorAddFilesRecursion;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
@@ -33,6 +32,7 @@ use novarocks_fs::{
     FsAccessResolver, ObjectStoreConfig, SecretValue, TokioFileIoRuntime, TokioFileIoSpawner,
     TokioRefreshExecutor,
 };
+use novarocks_resource_api::stop::StopSource;
 use novarocks_scalar_types::owned_resources::layout::arc_layout;
 
 use crate::access_binding::IcebergReadBinding;
@@ -64,7 +64,7 @@ impl ConnectorPayloadByteBudget for Window {
     }
 }
 
-fn binding(config: Option<ObjectStoreConfig>, stop: &ConnectorStopOwner) -> IcebergReadBinding {
+fn binding(config: Option<ObjectStoreConfig>, stop: &StopSource) -> IcebergReadBinding {
     let runtime = tokio::runtime::Handle::current();
     IcebergReadBinding::new(
         config,
@@ -135,7 +135,7 @@ async fn local_listing_sorts_and_applies_hidden_and_recursion_policy() {
         std::fs::write(dir.path().join(name), b"ordinary file").unwrap();
     }
     let location = format!("file://{}/", dir.path().display());
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let binding = binding(None, &stop);
     let admission = ListingAdmission::default();
     let (paid, author) = author();
@@ -262,7 +262,7 @@ async fn signed_s3_source_keeps_the_probe_page_and_prefers_a_directory_to_head()
             .on("HEAD", "/source-bucket/both", Reply::status(200))
             .on("HEAD", "/source-bucket/exact", Reply::status(200)),
     );
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let binding = binding(Some(store_config(&server)), &stop);
     let admission = ListingAdmission::default();
     let (_, author) = author();
@@ -371,7 +371,7 @@ async fn signed_s3_source_keeps_the_probe_page_and_prefers_a_directory_to_head()
 async fn consuming_a_candidate_moves_its_path_and_original_payment() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("path"), b"source contents").unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let binding = binding(None, &stop);
     let admission = ListingAdmission::default();
     let (paid, author) = author();

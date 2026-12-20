@@ -445,5 +445,4 @@ pub(crate) fn copy_table_signature_observed(
 }
 
 #[cfg(test)]
-#[path = "signature_copy_tests.rs"]
 mod tests;

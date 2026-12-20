@@ -19,6 +19,8 @@ under the License.
 
 # 身份、权限与传输安全
 
+[按请求验证权限](access.md) · [四个进程启用内部 TLS](cluster-tls.md) · [HTTP 和身份配置键](../configuration/http-keys.md)
+
 [用户手册](../README.md) · [内部通信](internal-communication.md)
 
 ## 先确认请求使用哪种身份
@@ -46,9 +48,28 @@ curl -fsSI -H 'X-Trino-User: root' "$FE/v1/statement"
 
 FE 就绪后，第一条请求应返回 200。中间两条没有身份，应返回 401。最后一次带上用户头，应看到 200。再用[客户端](../clients/README.md)完成一次 SQL 并读取终页。如果 HTTP 自报被禁用，请改用部署指定的 HTTPS 和认证方法。
 
+### 对照 SQL 身份、管理权限和数据访问
+
+用与应用相同的连接查询身份。以下示例不访问外部表。
+
+```sql
+SELECT current_user, current_groups();
+```
+
+在没有配置组文件的本机示例中，root 看到自己的名字和空数组。配置组文件后重新提交语句，核实期望成员关系。查询本身的组信息与角色访问对象存储的凭据分开管理。
+
+| 现象 | 验证步骤 |
+|---|---|
+| 探针成功，SQL 失败 | 检查请求实际走 HTTP 还是 HTTPS，有没有在续页请求上沿用身份。用[取页示例](../clients/http.md)对照 |
+| 管理读取成功，SQL 请求缺少身份 | 检查 `management.user`，用真实 SQL 用户重新发起查询。管理读的固定身份只作用于相应接口 |
+| 能列出表，读列失败 | 分别查角色访问 Catalog 与对象存储的权限。核对实际参与的 BE，检查该表的存储端点和路径 |
+| 更换内部密钥后 BE 消失 | 核对各角色进程取得的密钥版本、节点时间、公告地址和 TLS 设置，按[内部密钥轮换](internal-communication.md#安装迁移与轮换)处理 |
+
+保留查询 ID、时间、角色、HTTP 状态和错误名。共享诊断资料前移除凭据、认证请求头、签名 URL 以及包含业务数据的查询文本。不要把节点共用的内部密钥放进 JDBC URL 或 SQL 会话属性。
+
 ## 客户端身份与主监听
 
-FE 在每个启用的主监听上提供 Trino SQL、管理读取、探针和 worker 公告。BE 只提供本角色的管理读取与公共信息。各角色独立安装配置。缺省 HTTP 端口 8080，HTTPS 缺省关闭，启用后端口缺省 8443。端口 0 表示由操作系统分配，READY 只列出实际绑定的 `http_port`、`https_port`。删除原来的 `novarocks.local-client.port`、`.user`、`.default-time-zone` 和对应的公开来源声明。
+FE 在每个启用的主监听上提供 Trino SQL、管理读取、探针和 worker 公告。BE 只提供本角色的管理读取与公共信息。各角色独立安装配置。缺省 HTTP 端口 8080，HTTPS 缺省关闭，启用后端口缺省 8443。端口 0 表示由操作系统分配，READY 只列出实际绑定的 `http_port`、`https_port`。连接客户端时使用 FE 的实际主监听端口。
 
 ### 选择客户端入口
 

@@ -626,3 +626,35 @@ fn failed_activation_before_start_reports_absence_and_waits_for_real_exit() {
         Output::ConvergenceProgress{local_exited:true,closure:None,..})))
     );
 }
+
+#[test]
+fn a_permanent_abort_failure_is_neither_a_close_nor_permission_to_resend() {
+    use crate::operation::IngressRejection as Reason;
+    use LocalDispatchResult as D;
+    for result in [
+        D::NonWorkerRejected,
+        D::UnclassifiedRejection,
+        D::ApplyReplyContractViolation,
+        D::IngressRejected(Reason::BodyLimit),
+        D::IngressRejected(Reason::UnclassifiedCapacity),
+    ] {
+        let (mut core, _) = boot(start());
+        let p = *core.headers.keys().next().unwrap();
+        let op = core.execution.issue_operation_id();
+        let request = AbortNodeExecution::new(op, p, AbortCause::QueryFailed);
+        core.actor_abort(Action::new(id(902)), request).unwrap();
+        let flight = &core.dispatch.active[&op];
+        let mut failure = lost(&flight.operation);
+        let OperationReplyResult::Local {
+            result: dispatch, ..
+        } = &mut failure.result
+        else {
+            unreachable!()
+        };
+        *dispatch = result;
+        core.receive(flight.generation, op, Some(failure)).unwrap();
+        assert!(!core.execution.remote_node_execution(p).unwrap().closed());
+        assert!(!core.convergence.resolved(p));
+        assert!(core.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::AbortSettlement{settlement:AbortIssueSettlement::FailedClosed,..}))), "{result:?}");
+    }
+}

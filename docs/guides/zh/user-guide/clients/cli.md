@@ -1,0 +1,52 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 用 Trino CLI 484 验证连接和批处理
+
+[客户端选择](README.md) · [Trino HTTP](http.md) · [身份与 TLS](../security/README.md)
+
+按[本地试用](../getting-started/README.md)下载 484 版可执行文件并授予执行权限。保留 CLI 变量。下例运行在已启动的本机 FE，使用 JDK 21。先检查版本，再用同一次调用执行多条语句。
+
+```bash
+"$CLI" --version
+"$CLI" --server http://127.0.0.1:18040 --user root \
+  --catalog system --schema runtime --source handbook --timezone UTC \
+  --client-request-timeout 30s --session enable_dynamic_filtering=false \
+  --output-format TSV_HEADER \
+  --execute "SELECT current_catalog, current_schema, current_user;
+             SHOW SESSION LIKE 'enable_dynamic_filtering';
+             PREPARE inc FROM SELECT CAST(? AS INTEGER) + 1;
+             EXECUTE inc USING 41;
+             DEALLOCATE PREPARE inc;"
+```
+
+核对 system、runtime、root 和 false，最后的查询结果是 42。输出中的 PREPARE 等完成标志与数据行应分开处理。检查进程退出码，不能只读标准输出第一行。交互模式省略 `--execute`，文件模式用 `--file` 指定 SQL 文件。
+
+| CLI 参数 | 由谁处理 | 使用条件 |
+|---|---|---|
+| `--server`、`--user` | CLI 连接 FE 并传身份 | 端口是主监听。HTTP 自报仅限可信网络 |
+| `--catalog`、`--schema` | CLI 随请求发送 | 会话中 USE 会影响下一条语句，重新启动 CLI 后重新指定 |
+| `--source`、`--timezone` | CLI 发送来源和时区 | 可在查询记录核对来源，服务端强制时区设置也会影响结果 |
+| `--session` | 每个参数指定一个 `name=value` | 可以重复，目录属性带目录名。用 SHOW SESSION 查看接受的值 |
+| `--client-request-timeout` | CLI 的客户端请求时限 | 服务端运行时间另查 query_max_run_time，脚本还要决定总等待时间和取消方式 |
+| `--password`、`--truststore-path` | CLI 读取密码和信任库 | 使用匹配证书名称的 HTTPS 地址，交互输入密码。此处的明文练习没有验证远端证书链 |
+
+### 多页输出
+
+将[同一条查询](pages.md#三种客户端的核对样本)保存为 rows.sql。用 `"$CLI" --server http://127.0.0.1:18040 --user root --output-format TSV_HEADER --file rows.sql > rows.tsv`。成功退出后应有标题和 8000 条数据。第二列的 NULL 在这种 TSV 输出中显示为空字段，空字符串也可能如此呈现。需要保留两者区别时按 [JDBC](jdbc.md) 或 [HTTP](pages.md) 的类型和值读取。

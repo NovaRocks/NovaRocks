@@ -107,15 +107,15 @@ impl Owner {
                 value_type: i64_type(false),
                 constant: None,
             },
+            FunctionArgument::Value {
+                value_type: i32_type(false),
+                constant: None,
+            },
             FunctionArgument::Lambda {
                 parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                     Box::from([i64_type(false), i32_type(false)]),
                 ),
                 result_type: result,
-            },
-            FunctionArgument::Value {
-                value_type: i32_type(false),
-                constant: None,
             },
         ];
         Self {
@@ -146,8 +146,7 @@ impl Owner {
                 failure_behavior: FunctionFailureBehavior::Propagate,
                 null_behavior: FunctionNullBehavior::ControlDefined,
                 argument_control: ArgumentControl::HigherOrder {
-                    body_ordinal: 1,
-                    body_demand: demand,
+                    layout: novarocks_scalar_types::HigherOrderLayout::strict_single(2, demand),
                 },
                 instance_state: FunctionInstanceState::ScalarInstance,
                 observable_effects: ObservableEffects::NONE,
@@ -191,18 +190,21 @@ impl Owner {
         };
         HigherOrderPreparationOptions {
             arguments: ScopedExpressionEffects::primitive(outer, ExpressionEffects::PURE_VALUE),
-            body_context: inner,
-            body_effects: ScopedExpressionEffects::primitive(
-                inner,
-                ExpressionEffects {
-                    may_raise_invocation_data: false,
-                    value_stability: FunctionVolatility::Stable,
-                    may_raise_row_error: true,
-                    has_instance_state: true,
-                    observable_effects: ObservableEffects::NONE,
-                },
-            ),
-            capture_types: Box::from([i32_type(false), i64_type(false)]),
+            bodies: vec![crate::LambdaBodyPreparation {
+                ordinal: 2,
+                body_context: inner,
+                body_effects: ScopedExpressionEffects::primitive(
+                    inner,
+                    ExpressionEffects {
+                        may_raise_invocation_data: false,
+                        value_stability: FunctionVolatility::Stable,
+                        may_raise_row_error: true,
+                        has_instance_state: true,
+                        observable_effects: ObservableEffects::NONE,
+                    },
+                ),
+                capture_types: Box::from([i32_type(false), i64_type(false)]),
+            }],
         }
     }
     fn fresh(&self) -> HigherOrderSpecialization {
@@ -488,7 +490,7 @@ impl Default for Config {
 #[derive(Debug)]
 struct Prepared {
     contract: Arc<HigherOrderCallContract>,
-    body: Arc<LambdaBodyContract>,
+    body: LambdaBodyContracts,
     config: Arc<Config>,
 }
 impl PureHigherOrderImplementation for Owner {
@@ -496,7 +498,7 @@ impl PureHigherOrderImplementation for Owner {
         &self,
         input: CallEffectInput<'_>,
         contract: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure> {
         control
@@ -511,7 +513,7 @@ impl PureHigherOrderImplementation for Owner {
             contract
         };
         let body = if self.replace == 2 {
-            Arc::new((*body).clone())
+            Arc::from(body.to_vec())
         } else {
             body
         };
@@ -526,7 +528,7 @@ impl PreparedHigherOrderKernel for Prepared {
     fn contract(&self) -> &Arc<HigherOrderCallContract> {
         &self.contract
     }
-    fn body_contract(&self) -> &Arc<LambdaBodyContract> {
+    fn body_contracts(&self) -> &LambdaBodyContracts {
         &self.body
     }
     fn instance_retained_upper_bound(&self) -> usize {
@@ -540,7 +542,7 @@ impl PreparedHigherOrderKernel for Prepared {
         self.config.creates.fetch_add(1, Ordering::Relaxed);
         let mut instance = Instance {
             config: self.config.clone(),
-            body: self.body.clone(),
+            body: self.body[0].clone(),
             calls: 0,
             retained: 64,
         };
@@ -813,7 +815,10 @@ impl<'input> HigherOrderCall<'input> for StagedFixture<'_, 'input> {
             .evaluations
             .fetch_add(1, Ordering::Relaxed);
         let Some(completed) = completed else {
-            return Ok(HigherOrderStep::Request(self.batch.take().unwrap()));
+            return Ok(HigherOrderStep::Request {
+                ordinal: 2,
+                batch: self.batch.take().unwrap(),
+            });
         };
         let evidence = (0..completed.errors().len())
             .map(|index| completed.required_parent_error(index).map(Option::unwrap))
@@ -1067,8 +1072,8 @@ fn real_sparse_collection_expansion_preserves_ordinary_order_capture_samples_and
     let mut second =
         HigherOrderEvaluationInstance::instantiate(prepared.clone(), &RuntimeControl::default())
             .unwrap();
-    let mut body1 = BodyEvaluator::new(prepared.body_contract().clone());
-    let mut body2 = BodyEvaluator::new(prepared.body_contract().clone());
+    let mut body1 = BodyEvaluator::new(prepared.body_contracts()[0].clone());
+    let mut body2 = BodyEvaluator::new(prepared.body_contracts()[0].clone());
     let columns = columns(false);
     let args = values_args(&columns);
     let captures = values_captures(&columns);
@@ -1123,7 +1128,7 @@ fn owner_with(mode: Mode, init: Init) -> Owner {
 }
 fn instantiate(owner: &Owner) -> (HigherOrderEvaluationInstance, BodyEvaluator) {
     let prepared = owner.fresh().into_prepared();
-    let body = BodyEvaluator::new(prepared.body_contract().clone());
+    let body = BodyEvaluator::new(prepared.body_contracts()[0].clone());
     (
         HigherOrderEvaluationInstance::instantiate(prepared, &RuntimeControl::default()).unwrap(),
         body,
@@ -1160,7 +1165,7 @@ fn fresh_frozen_specialization_refines_once_joins_body_full_effects_and_owns_no_
         FunctionIntrinsicRowError::NoRowError
     );
     assert!(Arc::ptr_eq(
-        frozen.prepared().body_contract().call(),
+        frozen.prepared().body_contracts()[0].call(),
         frozen.prepared().contract()
     ));
     assert_eq!(owner.refines.load(Ordering::Relaxed), 1);
@@ -1658,7 +1663,7 @@ fn compile_capture_quantum_and_initialization_entry_postcreate_controls_preserve
     ] {
         let owner = Owner::new(EvaluationDemand::Value);
         let mut options = owner.options();
-        options.capture_types = vec![i32_type(false); 300].into_boxed_slice();
+        options.bodies[0].capture_types = vec![i32_type(false); 300].into_boxed_slice();
         assert!(
             matches!(specialize_higher_order(&owner,owner.input(),owner.selected.clone(),options,&CompileQuantumControl(compile_failure.clone())),Err(FunctionSpecializationFailure::Control(error)) if error==compile_failure)
         );

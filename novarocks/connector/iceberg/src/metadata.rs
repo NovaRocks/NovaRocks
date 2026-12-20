@@ -3148,7 +3148,7 @@ mod plan_splits_pruning_tests {
     pub(super) fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             256 * 1024,
             1024 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),

@@ -373,6 +373,7 @@ fn units(body: usize, sizes: &[u64]) -> (Arc<dyn ConnectorReadWireEncoder>, Vec<
 struct WindowPort {
     latest: Mutex<TargetProgress>,
     sent: Mutex<Vec<novarocks_proto::connector_read::SplitAssignment>>,
+    pending: AtomicBool,
     lose_ack: AtomicBool,
 }
 impl TaskUpdateTransport for WindowPort {
@@ -397,6 +398,9 @@ impl TaskUpdateTransport for WindowPort {
         ticket: TaskUpdateTicket,
         _: &SplitAssignmentStop,
     ) -> Option<Result<TaskUpdateOutcome, TaskUpdateTransportError>> {
+        if self.pending.load(Ordering::SeqCst) {
+            return None;
+        }
         if self.lose_ack.swap(false, Ordering::SeqCst) {
             return Some(Err(TaskUpdateTransportError::retryable_network(
                 "unknown receipt",
@@ -444,6 +448,7 @@ fn window_scheduler(
     let port = Arc::new(WindowPort {
         latest: Mutex::new(latest),
         sent: Mutex::new(Vec::new()),
+        pending: AtomicBool::new(false),
         lose_ack: AtomicBool::new(false),
     });
     let mut scheduler = SplitAssignmentScheduler::new(
@@ -655,4 +660,63 @@ fn split_window_separates_final_seal_and_accepts_large_single() {
     let (mut scheduler, port) = window_scheduler(49 << 20, &[49 << 20], 64 << 20);
     settle(&mut scheduler);
     assert_eq!(port.lengths(), [(1, true)]);
+}
+
+#[test]
+fn pending_split_uses_the_original_ticket_and_only_a_real_loss_starts_the_error_budget() {
+    let (mut scheduler, port) = window_scheduler(64, &[64], 1 << 20);
+    scheduler.retry_policy = TaskUpdateRetryPolicy::try_new(
+        Duration::from_millis(1),
+        Duration::from_millis(5),
+        Duration::from_millis(1),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    assert!(scheduler.drive_delivery().unwrap());
+    port.pending.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(10));
+    for _ in 0..3 {
+        assert!(!scheduler.drive_delivery().unwrap());
+        assert!(scheduler.next_delivery_wake_at().is_none());
+        assert_eq!(port.lengths().len(), 1);
+    }
+    port.pending.store(false, Ordering::SeqCst);
+    settle(&mut scheduler);
+    assert!(scheduler.is_terminal_for(scan(1)));
+    assert_eq!(port.lengths().len(), 1);
+
+    let (mut scheduler, port) = window_scheduler(64, &[64], 1 << 20);
+    assert!(scheduler.drive_delivery().unwrap());
+    replay(&mut scheduler, &port);
+    port.pending.store(true, Ordering::SeqCst);
+    let expiry = scheduler.next_delivery_wake_at().unwrap();
+    assert!(!scheduler.drive_delivery().unwrap());
+    assert_eq!(scheduler.next_delivery_wake_at(), Some(expiry));
+    let current = scheduler
+        .deliveries
+        .front_mut()
+        .unwrap()
+        .current
+        .as_mut()
+        .unwrap();
+    current.first_retryable_error = Some(Instant::now() - scheduler.retry_policy.error_duration());
+    let error = scheduler.drive_delivery().unwrap_err();
+    assert!(
+        matches!(error, SplitAssignmentSchedulerError::Transport { detail, .. } if detail.contains("unknown receipt"))
+    );
+    assert_eq!(port.lengths().len(), 2);
+}
+
+#[test]
+fn stopping_a_pending_split_does_not_restart_it() {
+    let (mut scheduler, port) = window_scheduler(64, &[64], 1 << 20);
+    assert!(scheduler.drive_delivery().unwrap());
+    port.pending.store(true, Ordering::SeqCst);
+    assert!(!scheduler.drive_delivery().unwrap());
+    scheduler.stop.stop();
+    assert!(matches!(
+        scheduler.drive_delivery(),
+        Err(SplitAssignmentSchedulerError::Closed)
+    ));
+    assert_eq!(port.lengths().len(), 1);
 }

@@ -21,9 +21,7 @@
 use super::{ExprCompileError, ExprCompileFailure};
 use crate::creation::ProgramCreation;
 use novarocks_expression_types::{ExprId, ExprKind, ExprNode, ValueId};
-use novarocks_functions::{
-    HigherOrderPreparationOptions, LambdaBodyContract, ScopedExpressionEffects,
-};
+use novarocks_functions::{LambdaBodyContract, LambdaBodyPreparation, ScopedExpressionEffects};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ControlShape, ExpressionControlFlow,
     ExpressionInvocation, ExpressionUseId, FunctionValueType,
@@ -60,7 +58,7 @@ pub enum LambdaReuseScope {
 
 #[derive(Debug, Default)]
 pub(crate) struct CompiledLambdas {
-    pub(crate) bodies: BTreeMap<ExpressionUseId, CompiledLambdaBody>,
+    pub(crate) bodies: BTreeMap<(ExpressionUseId, usize), CompiledLambdaBody>,
     pub(crate) reuse: BTreeMap<ExpressionUseId, LambdaReuseScope>,
 }
 
@@ -317,10 +315,10 @@ impl LexicalReferences {
         flow: &ExpressionControlFlow<ExprId>,
         definition: impl Fn(ExprId) -> Option<&'a ExprNode>,
         effects: &BTreeMap<ExpressionUseId, ScopedExpressionEffects>,
-        arguments: ScopedExpressionEffects,
+        ordinal: usize,
         owner: &mut ProgramCreation<'_, H>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<HigherOrderPreparationOptions, ExprCompileFailure<H>> {
+    ) -> Result<LambdaBodyPreparation, ExprCompileFailure<H>> {
         let body_context = edge.root.context;
         let body_effects = *effects
             .get(&body_context.use_id)
@@ -345,8 +343,8 @@ impl LexicalReferences {
                 work,
             )?;
         }
-        Ok(HigherOrderPreparationOptions {
-            arguments,
+        Ok(LambdaBodyPreparation {
+            ordinal,
             body_context,
             body_effects,
             capture_types: types.into_boxed_slice(),

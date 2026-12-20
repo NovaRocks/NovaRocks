@@ -25,10 +25,29 @@ use std::{
     task::{Wake, Waker},
 };
 
+use super::handoff::{HandoffWait, Source};
+use crate::control_runtime::host_executor::HostSubmitError;
+
+// Siblings share one wake address and FIFO position. Keep their individual
+// refusal revisions until each actual executor has accepted its own job.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(in crate::control_runtime) enum PendingJob {
+    Getter,
+    Comparison,
+    Notification,
+    Observation,
+    Disposal,
+    Domain,
+}
+struct Pending {
+    job: PendingJob,
+    before: u64,
+    pressure: HandoffWait,
+}
 pub(super) struct CapacityWaiters {
     original: ActorRegistration,
     fifo: FairWorkQueue<Address, ()>,
-    before: BTreeMap<Address, u64>,
+    before: BTreeMap<Address, Vec<Pending>>,
     revision: u64,
     remaining: usize,
     rescan: bool,
@@ -101,12 +120,33 @@ impl ControlRequestReady {
         Waker::from(Arc::new(SourceCapacityWake(Arc::downgrade(&self.shared))))
     }
     pub(crate) fn source_capacity_revision(&self) -> u64 {
-        self.shared.source_capacity_revision.load(Ordering::Acquire)
+        // Root Abort work uses the same control executor as hosted Abort.
+        // Both physical tails wake Root. Neither grants a position.
+        let control = self
+            .shared
+            .control_capacity
+            .get()
+            .map_or(0, |signal| signal.revision());
+        self.shared
+            .source_capacity_revision
+            .load(Ordering::Acquire)
+            .checked_add(control)
+            .expect("capacity revision exhausted")
     }
-    pub(crate) fn park_capacity(
+    pub(in crate::control_runtime) fn bind_control_capacity(
+        &self,
+        signal: &crate::control_runtime::task_capacity::TaskCapacitySignal,
+    ) {
+        let bound = self.shared.control_capacity.get_or_init(|| signal.clone());
+        assert!(bound.same_signal(signal));
+    }
+    pub(in crate::control_runtime) fn park_capacity(
         &self,
         slot: &Arc<RequestReadySlot>,
         before: u64,
+        job: PendingJob,
+        source: Option<Source>,
+        error: HostSubmitError,
     ) -> Result<(), ControlRequestError> {
         let mut state = self
             .shared
@@ -135,11 +175,25 @@ impl ControlRequestReady {
         if !row.original.same_registration(&owner) {
             return Err(ControlRequestError::WrongRoot);
         }
-        if row.before.insert(slot.address, before).is_none() {
+        let siblings = row.before.entry(slot.address).or_default();
+        if siblings.is_empty() {
             row.fifo
                 .enqueue(slot.address, ())
                 .expect("original registered capacity position");
         }
+        let pending = if let Some(pending) = siblings.iter_mut().find(|pending| pending.job == job)
+        {
+            pending
+        } else {
+            siblings.push(Pending {
+                job,
+                before,
+                pressure: Default::default(),
+            });
+            siblings.last_mut().expect("new pending job")
+        };
+        pending.before = before;
+        pending.pressure.observe(self, source, error);
         drop(state);
         if matches!(slot.address, Address::Control(_)) && self.source_capacity_revision() != before
         {
@@ -147,9 +201,10 @@ impl ControlRequestReady {
         }
         Ok(())
     }
-    pub(crate) fn clear_capacity_wait(
+    pub(in crate::control_runtime) fn clear_capacity_wait(
         &self,
         slot: &Arc<RequestReadySlot>,
+        job: PendingJob,
     ) -> Result<(), ControlRequestError> {
         let mut state = self
             .shared
@@ -164,7 +219,16 @@ impl ControlRequestReady {
             return Err(ControlRequestError::UnknownReadySlot);
         }
         let actor = registered.owner.actor();
-        remove_capacity_locked(&mut state, actor, slot.address);
+        if let Some(pending) = state
+            .capacity
+            .get_mut(&actor)
+            .and_then(|row| row.before.get_mut(&slot.address))
+        {
+            pending.retain(|p| p.job != job);
+            if pending.is_empty() {
+                remove_capacity_locked(&mut state, actor, slot.address);
+            }
+        }
         Ok(())
     }
     /// Retry at most one frozen FIFO round per actual physical-tail revision.
@@ -208,7 +272,7 @@ impl ControlRequestReady {
                 .finish(address, ())
                 .expect("same original R capacity position");
             row.remaining -= 1;
-            if row.before[&address] < revision {
+            if row.before[&address].iter().any(|p| p.before < revision) {
                 addresses.push(address);
             }
             row.fifo

@@ -153,7 +153,7 @@ fn request_context_rejects_an_unbounded_payload_budget() {
     assert_eq!(
         ConnectorRequestContext::try_new(
             deadline,
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             0,
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -169,7 +169,7 @@ fn request_context_rejects_an_unbounded_payload_budget() {
 fn request_context_allows_a_query_budget_for_multiple_handles() {
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(1),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+        novarocks_resource_api::stop::StopSource::new().view(),
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES * 2,
         novarocks_connector_types::testkit::statement_operation_identity(),

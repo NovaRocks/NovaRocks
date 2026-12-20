@@ -46,7 +46,6 @@ use std::fmt;
 use std::sync::Arc;
 
 use novarocks_connector_api::ConnectorReadProgramRecipe;
-use novarocks_connector_api::connector::ConnectorStopView;
 use novarocks_connector_api::connector::read_stack::runtime::ConnectorReadAssignment;
 use novarocks_connector_api::connector::read_stack::{
     Assignment, CompleteAllDynamicFilter, ConnectorDataCacheOptions,
@@ -65,6 +64,7 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterContractViolationKind, RuntimeFilterSessionRef,
 };
 use novarocks_local_program::{FilterConsumerAtExpr, LocalProgram, ProgramNodeKind, StaticLayout};
+use novarocks_resource_api::stop::StopToken;
 use novarocks_worker::connector_scan_filter::ConnectorScanLiveDynamicFilterFactory;
 use novarocks_worker::connector_scan_source::ConnectorScanSource;
 use novarocks_worker::{ConnectorReadDescriptor, ConnectorScanRuntime};
@@ -87,7 +87,7 @@ pub(crate) struct CompiledScanTaskFacts<'a> {
     pub(crate) scan_sources: novarocks_worker::TaskScanSourceIssuer,
     pub(crate) query_options: &'a QueryOptions,
     pub(crate) identity: &'a novarocks_connector_types::OperationIdentity,
-    pub(crate) stop: ConnectorStopView,
+    pub(crate) stop: StopToken,
     pub(crate) physical_input_bytes: novarocks_connector_api::connector::ConnectorIoBytes,
     /// The runtime-filter bindings the task's package numbers.
     pub(crate) runtime_filters: &'a CompiledRuntimeFilterEndpoints,

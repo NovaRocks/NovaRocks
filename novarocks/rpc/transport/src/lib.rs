@@ -25,6 +25,7 @@
 
 //! Connection lifetimes, stream ownership and codecs common to both RPC clients and listeners.
 
+pub mod ingress;
 pub mod metrics;
 pub mod rpc_channel_cache;
 pub mod rpc_channel_identity;

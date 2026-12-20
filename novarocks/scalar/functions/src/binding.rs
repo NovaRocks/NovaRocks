@@ -719,6 +719,7 @@ pub struct HigherOrderBindingCandidate {
     overload: FunctionOverloadId,
     collection_targets: Box<[FunctionValueType]>,
     parameter_types: FunctionParameterTypes,
+    result_parameters: Option<FunctionParameterTypes>,
 }
 
 impl HigherOrderBindingCandidate {
@@ -734,6 +735,29 @@ impl HigherOrderBindingCandidate {
         &self.collection_targets
     }
 
+    pub fn result_parameters(&self) -> Option<&FunctionParameterTypes> {
+        self.result_parameters.as_ref()
+    }
+
+    /// Reconcile the state update with the initial value before binding the
+    /// result lambda. Only the original overload may introduce a state channel.
+    pub fn refine_lambda_state(
+        &mut self,
+        update: &FunctionValueType,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<bool, FunctionBindingError> {
+        let Some(result_parameters) = &mut self.result_parameters else {
+            return Ok(false);
+        };
+        crate::authoring::collection_lambda::refine_state(
+            &mut self.collection_targets[1],
+            &mut self.parameter_types,
+            result_parameters,
+            update,
+            work,
+        )
+    }
+
     pub fn parameter_types(&self) -> &FunctionParameterTypes {
         &self.parameter_types
     }
@@ -746,6 +770,7 @@ pub struct HigherOrderBindingShape {
     pub overload: FunctionOverloadId,
     pub collection_targets: Box<[FunctionValueType]>,
     pub parameter_types: FunctionParameterTypes,
+    pub result_parameters: Option<FunctionParameterTypes>,
 }
 
 /// FE resolution and BE selected-binding validation are distinct operations.
@@ -756,7 +781,7 @@ pub trait FunctionBindingResolver: Send + Sync {
         &self,
         _ordinary: &[FunctionArgument],
         _lambda_ordinal: usize,
-        _lambda_arity: usize,
+        _lambda_arities: &[usize],
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingShape, FunctionBindingError> {
         control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
@@ -1304,21 +1329,15 @@ impl EngineFunctionCatalog {
         name: &str,
         ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
-        lambda_arity: usize,
+        lambda_arities: &[usize],
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingCandidate, FunctionBindingError> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
         let result = (|| {
             work.step()?;
-            let definition =
-                self.definition(name, FunctionKind::Scalar).ok_or_else(|| {
-                    match self.name_diagnostic(name) {
-                        Some(crate::NameDiagnostic::UnavailableLambda(id)) => {
-                            FunctionBindingError::UnavailableImplementation(id.clone())
-                        }
-                        _ => FunctionBindingError::UnknownFunction,
-                    }
-                })?;
+            let definition = self
+                .definition(name, FunctionKind::Scalar)
+                .ok_or(FunctionBindingError::UnknownFunction)?;
             if definition.visibility == FunctionVisibility::Hidden {
                 return Err(FunctionBindingError::HiddenFunction);
             }
@@ -1332,22 +1351,28 @@ impl EngineFunctionCatalog {
                 },
                 &mut work,
             )?;
-            if lambda_arity > crate::MAX_CALL_EFFECT_ARGUMENTS {
+            if lambda_arities
+                .iter()
+                .any(|&arity| arity > crate::MAX_CALL_EFFECT_ARGUMENTS)
+            {
                 return Err(CompileControlError::ResourceExhausted.into());
             }
             work.flush()?;
             let shape = binding.resolver.pure_author().begin_higher_order_binding(
                 ordinary,
                 lambda_ordinal,
-                lambda_arity,
+                lambda_arities,
                 control,
             )?;
             let effect = binding.declaration.effect_declaration(&shape.overload)?;
             if !matches!(
                 effect.argument_control,
-                novarocks_scalar_types::ArgumentControl::HigherOrder { body_ordinal, .. }
-                    if u32::try_from(lambda_ordinal) == Ok(body_ordinal)
-            ) || shape.parameter_types.len() != lambda_arity
+                novarocks_scalar_types::ArgumentControl::HigherOrder { layout }
+                    if layout.first_body as usize == lambda_ordinal && layout.matches_arity(ordinary.len()+lambda_arities.len())
+            ) || !std::iter::once(&shape.parameter_types)
+                .chain(shape.result_parameters.iter())
+                .map(|params| params.len())
+                .eq(lambda_arities.iter().copied())
                 || shape.collection_targets.len() != ordinary.len()
             {
                 return Err(invalid_binding(
@@ -1359,6 +1384,7 @@ impl EngineFunctionCatalog {
                 overload: shape.overload,
                 collection_targets: shape.collection_targets,
                 parameter_types: shape.parameter_types,
+                result_parameters: shape.result_parameters,
             })
         })();
         finish_binding_work(result, work)
@@ -1382,19 +1408,14 @@ impl EngineFunctionCatalog {
                     "higher-order candidate has a different declaring owner",
                 ));
             }
-            let [
-                ordinary @ ..,
-                FunctionArgument::Lambda {
-                    parameter_types, ..
-                },
-            ] = request.arguments
+            let Some((ordinary, callbacks)) = request
+                .arguments
+                .split_at_checked(candidate.collection_targets.len())
             else {
                 return Err(FunctionBindingError::NoMatchingOverload);
             };
             let mut observe = || work.step().map_err(FunctionBindingError::from);
-            if ordinary.len() != candidate.collection_targets.len()
-                || candidate.parameter_types.len() != parameter_types.len()
-            {
+            if callbacks.len() != 1 + usize::from(candidate.result_parameters.is_some()) {
                 return Err(FunctionBindingError::NoMatchingOverload);
             }
             for (expected, argument) in candidate.collection_targets.iter().zip(ordinary) {
@@ -1405,9 +1426,23 @@ impl EngineFunctionCatalog {
                     return Err(FunctionBindingError::NoMatchingOverload);
                 }
             }
-            for (expected, actual) in candidate.parameter_types.iter().zip(parameter_types.iter()) {
-                if !expected.exactly_equals_checked_observed(actual, &mut observe)? {
+            for (expected, argument) in std::iter::once(&candidate.parameter_types)
+                .chain(candidate.result_parameters.iter())
+                .zip(callbacks)
+            {
+                let FunctionArgument::Lambda {
+                    parameter_types, ..
+                } = argument
+                else {
                     return Err(FunctionBindingError::NoMatchingOverload);
+                };
+                if expected.len() != parameter_types.len() {
+                    return Err(FunctionBindingError::NoMatchingOverload);
+                }
+                for (expected, actual) in expected.iter().zip(parameter_types.iter()) {
+                    if !expected.exactly_equals_checked_observed(actual, &mut observe)? {
+                        return Err(FunctionBindingError::NoMatchingOverload);
+                    }
                 }
             }
             let selected = select_exact_definition(

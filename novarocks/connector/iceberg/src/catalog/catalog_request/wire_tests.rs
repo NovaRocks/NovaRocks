@@ -29,10 +29,11 @@ use crate::rest_protocol::evidence::RestSendStage;
 use crate::rest_protocol::mutation::prepared::PreparedRestMutation;
 use crate::rest_protocol::test_server::{Reply, Script, TestServer};
 use crate::rest_protocol::view_metadata::decode_test_metadata;
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_types::testkit::{
     connector_mutation_operation_id, local_connector_binding_epoch, statement_operation_identity,
 };
+use novarocks_resource_api::stop::StopSource;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -228,7 +229,7 @@ async fn catalog_requests_send_raw_json_and_bind_the_exact_encoded_target() {
         .unwrap();
         frozen.validate_descriptor(&descriptor).unwrap();
         let (route, expectation) = frozen.rest_protocol();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),

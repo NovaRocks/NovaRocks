@@ -2983,6 +2983,10 @@ mod original_failure_tests {
         // No subscription/reaper service and no socket is started by this owner.
         CoordinatorDataRuntime::new_with_rpc_trust(
             tokio::runtime::Handle::current(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            )
+            .transport(),
             Arc::new(trust),
             novarocks_rpc_trust::RpcClientTransport::plaintext(),
             novarocks_rpc_codec::TransportBudget::DEFAULT,

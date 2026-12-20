@@ -19,6 +19,8 @@ under the License.
 
 # 读懂执行计划与实际耗时
 
+[按节点阅读同一条查询](walkthrough.md) · [怎样做单项对照](comparisons.md) · [SSB Q2.1](ssb.md)
+
 [用户手册](../README.md) · [SQL 语句](../sql-statements/README.md) · [SSB SF1 对照实验](ssb.md)
 
 先在两张小表上验证结果，再把同样的读法应用到星型查询。示例使用[第一张 Iceberg 表](../getting-started/first-iceberg-table.md)中的可写 `lake`，通过 FE 的 Trino CLI 逐条执行。按[部署教程](../deployment/README.md)扩到三个 BE 时，确保每个角色都已安装该 Catalog 和访问凭据。
@@ -101,6 +103,8 @@ EXPLAIN ANALYZE SELECT sum(v) FROM lake.plan_demo.l WHERE k BETWEEN 1 AND 2;
 - `RuntimeFilterApply` 出现在连接场景时，比较过滤前后的行数。输出减少不等于少读了一个文件。
 
 若三行落在同一文件、同一行组内，范围 1 到 2 与其上下界重叠。即使最后只留下两行，也可能读取一个行组、裁掉零个。比较条件改动前后，先固定快照、投影、节点、缓存和会话设置。
+
+保留测试表时，可以继续[对照扫描、交换和时间](profile.md)，在独立会话中观察动态过滤开关，再回来清理。
 
 ## 清理与下一步
 

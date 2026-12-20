@@ -1080,11 +1080,9 @@ fn actual_flat_writer_original_control_and_unsupported_tails_never_publish_parti
     }
 }
 
-#[path = "prepared_tests.rs"]
-mod prepared_tests;
+mod prepared;
 
-#[path = "owned_tests.rs"]
-mod owned_tests;
+mod owned;
 
 #[test]
 fn pure_writer_without_source_invoice_uses_the_same_stream_body() {
@@ -1153,3 +1151,5 @@ fn pure_writer_refuses_nonempty_source_attributes_without_real_custody() {
     assert!(prepare_flat_pool_write_pure_in(&pool, &mut work).is_err());
     assert!(pool.source_owner().is_none());
 }
+
+mod envelope;

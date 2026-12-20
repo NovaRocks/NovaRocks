@@ -337,13 +337,16 @@ fn call_inapplicability(
                 PreparedPureKernel::Scalar(_) => Some(CallInapplicability::InstanceState),
                 PreparedPureKernel::ControlIntrinsic(_) => None,
                 PreparedPureKernel::HigherOrder(kernel) => {
-                    let body = kernel.body_contract();
-                    let effects = body
-                        .effects()
-                        .for_use(body.context())
-                        .map_err(|_| TextError::Layout("lambda body effects lost their scope"))?;
-                    (!effects.permits_same_row_kernel_replay())
-                        .then_some(CallInapplicability::WholeInvocation)
+                    let mut reason = None;
+                    for body in kernel.body_contracts().iter() {
+                        let effects = body.effects().for_use(body.context()).map_err(|_| {
+                            TextError::Layout("lambda body effects lost their scope")
+                        })?;
+                        if !effects.permits_same_row_kernel_replay() {
+                            reason = Some(CallInapplicability::WholeInvocation);
+                        }
+                    }
+                    reason
                 }
                 _ => Some(CallInapplicability::WholeInvocation),
             }

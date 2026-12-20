@@ -414,14 +414,14 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         name: &str,
         ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
-        lambda_arity: usize,
+        lambda_arities: &[usize],
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingCandidate, FunctionBindingError> {
         self.original.begin_higher_order_binding(
             name,
             ordinary,
             lambda_ordinal,
-            lambda_arity,
+            lambda_arities,
             control,
         )
     }

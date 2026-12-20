@@ -82,7 +82,13 @@ fn natural_sort_and_comparator_have_separate_installed_abis() {
     };
     let catalog = catalogue().metadata();
     let candidate = catalog
-        .begin_higher_order_binding("array_sort", std::slice::from_ref(&input), 1, 2, &control)
+        .begin_higher_order_binding(
+            "array_sort",
+            std::slice::from_ref(&input),
+            1,
+            &[2],
+            &control,
+        )
         .unwrap();
     assert_eq!(candidate.parameter_types().len(), 2);
     let arguments = [

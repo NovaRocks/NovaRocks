@@ -540,6 +540,4 @@ fn preflight_profile_core<'a, 'f, E: ReaderGeometryFailure>(
 }
 
 #[cfg(test)]
-mod reader_tests;
-#[cfg(test)]
 mod tests;

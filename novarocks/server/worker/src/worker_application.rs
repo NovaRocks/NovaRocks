@@ -82,6 +82,7 @@ use novarocks_worker_rpc::worker_rpc_service::WorkerRpcService;
 // Design: ADR-0353 (docs/adr/ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md)
 const READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct WorkerServerConfig {
+    pub coordination: novarocks_coordination_runtime::CoordinationExecutor,
     /// Executable-frozen diagnostic source identity.
     pub build_identity: String,
     pub started_at: std::time::Instant,
@@ -459,6 +460,30 @@ impl BackendExecutionRuntimeInput {
     }
 }
 
+fn node_workers(
+    rpc_ingress: novarocks_worker_rpc::rpc_server::RpcIngressConfig,
+    preparation_limits: novarocks_worker::TaskPreparationLimits,
+) -> Result<novarocks_worker::NodeWorkers, WorkerApplicationError> {
+    let worker_count = |count| {
+        std::num::NonZeroUsize::new(count).ok_or_else(|| {
+            WorkerApplicationError::new(
+                WorkerApplicationErrorKind::Configuration,
+                "Worker physical executor count must be positive",
+            )
+        })
+    };
+    Ok(novarocks_worker::NodeWorkers {
+        pollers: worker_count(1)?,
+        node_execution_materialization: worker_count(rpc_ingress.control_worker_threads)?,
+        node_execution_cleanup: worker_count(rpc_ingress.control_worker_threads)?,
+        establish_getters: worker_count(rpc_ingress.worker_threads)?,
+        establish_cleanup: worker_count(rpc_ingress.control_worker_threads)?,
+        loading: worker_count(preparation_limits.workers())?,
+        preparation: worker_count(preparation_limits.workers())?,
+        lifecycle: worker_count(rpc_ingress.control_worker_threads)?,
+    })
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Role composition keeps the original retained budget and independent runtime inputs explicit."
@@ -700,29 +725,12 @@ fn compose_worker_application_services(
         None => execution_host,
     };
     let execution_host = Arc::new(execution_host);
-    let worker_count = |count| {
-        std::num::NonZeroUsize::new(count).ok_or_else(|| {
-            WorkerApplicationError::new(
-                WorkerApplicationErrorKind::Configuration,
-                "Worker physical executor count must be positive",
-            )
-        })
-    };
     let resolved = worker_node_config::ResolvedWorkerNodeConfig::try_new(
         rpc_ingress,
         task_client_timeout,
         task_info_max_age,
         preparation_limits,
-        novarocks_worker::NodeWorkers {
-            pollers: worker_count(1)?,
-            node_execution_materialization: worker_count(rpc_ingress.control_worker_threads)?,
-            node_execution_cleanup: worker_count(rpc_ingress.control_worker_threads)?,
-            establish_getters: worker_count(rpc_ingress.worker_threads)?,
-            establish_cleanup: worker_count(rpc_ingress.control_worker_threads)?,
-            loading: worker_count(preparation_limits.workers())?,
-            preparation: worker_count(preparation_limits.workers())?,
-            lifecycle: worker_count(rpc_ingress.control_worker_threads)?,
-        },
+        node_workers(rpc_ingress, preparation_limits)?,
     )
     .map_err(|error| {
         WorkerApplicationError::new(WorkerApplicationErrorKind::Configuration, error.to_string())
@@ -986,6 +994,7 @@ impl WorkerApplicationHost {
     ) -> Option<Result<(), WorkerApplicationError>> {
         let expired = || deadline.is_some_and(|at| std::time::Instant::now() >= at);
         if expired() {
+            self.announce_task.request_stop();
             std::mem::forget(self);
             return None;
         }
@@ -997,10 +1006,14 @@ impl WorkerApplicationHost {
             .as_mut()
             .map_or(Ok(()), |session| session.close_role_and_join());
         if expired() {
+            self.announce_task.request_stop();
             std::mem::forget(self);
             return None;
         }
-        let announce_result = self.announce_task.stop();
+        let Some(announce_result) = self.announce_task.shutdown_before(deadline) else {
+            std::mem::forget(self);
+            return None;
+        };
         observe_shutdown("announce_joined");
         if expired() {
             std::mem::forget(self);
@@ -1050,6 +1063,7 @@ impl WorkerApplicationHost {
         readiness_timeout: Duration,
     ) -> Result<Self, WorkerApplicationError> {
         let WorkerServerConfig {
+            coordination,
             build_identity,
             started_at,
             #[cfg(novarocks_dev_controls)]
@@ -1484,6 +1498,7 @@ None,
                 announce,
                 Arc::clone(&control_endpoint),
                 rpc_trust,
+                coordination,
                 #[cfg(novarocks_dev_controls)]
                 test_session.as_ref().map(|session| session.scope().clone()),
             )
@@ -1708,7 +1723,7 @@ mod application_host_tests;
 
 #[cfg(test)]
 pub(crate) fn test_compiled_static_plan() -> CompiledStaticPlan {
-    let limits = novarocks_plan_codec::physical_package_v2::test_support::decode_limits();
+    let limits = novarocks_plan_codec::physical_package_v2::testkit::decode_limits();
     let model = Arc::new(FragmentDecodeResourceModel::try_new(&CompositionControl).unwrap());
     CompiledStaticPlan {
         compiler: Arc::new(

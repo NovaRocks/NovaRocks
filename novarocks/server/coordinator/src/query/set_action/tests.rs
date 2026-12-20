@@ -681,11 +681,12 @@ async fn trino_system_set_and_reset_do_not_consult_the_catalog() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
     use novarocks_query::session_error::QueryServiceErrorKind;
     use novarocks_query::sql::catalog::{SessionCatalogPort, SessionCatalogService};
     use novarocks_query::sql::trino_admission::UseAdmitError;
+    use novarocks_resource_api::stop::StopSource;
 
     #[derive(Default)]
     struct NamespaceCatalog(Mutex<Vec<String>>);
@@ -748,7 +749,7 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
     let capacity =
         QueryResultCapacityBinding::try_new(&fixture.root.owner.scope(), fixture.window.clone())
             .unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     for (source, current, expected, calls) in [
         (
             r#"USE "LAKE"."MiXeD""#,

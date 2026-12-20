@@ -929,7 +929,6 @@ pub(crate) fn prepare_result_decode<'input, 'values, 'loan, 'wire, 'control>(
     })
 }
 #[cfg(test)]
-#[path = "physical_result_v2/tests.rs"]
 mod tests;
 
 fn encode_domain(domain: p::ResultValueDomain) -> i32 {

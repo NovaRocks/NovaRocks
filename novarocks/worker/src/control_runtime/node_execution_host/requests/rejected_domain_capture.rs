@@ -195,7 +195,7 @@ impl RejectedDomainCapture {
                 self.waiting_revision = None;
                 endpoint
                     .ready()
-                    .clear_capacity_wait(endpoint.external().slot())
+                    .clear_capacity_wait(endpoint.external().slot(), PendingJob::Disposal)
                     .map_err(NodeExecutionRequestError::Ready)?;
             }
             Err((error, original)) => {
@@ -210,7 +210,14 @@ impl RejectedDomainCapture {
                 self.waiting_revision = Some(before);
                 endpoint
                     .ready()
-                    .park_capacity(endpoint.external().slot(), before)
+                    .park_capacity(
+                        endpoint.external().slot(),
+                        before,
+                        PendingJob::Disposal,
+                        (self.owner.class == InputClass::Ordinary)
+                            .then_some(HandoffSource::RejectedUpdate),
+                        error,
+                    )
                     .map_err(NodeExecutionRequestError::Ready)?;
                 capacity
                     .register_waiter(registration, before)

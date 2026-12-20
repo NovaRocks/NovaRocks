@@ -23,7 +23,8 @@ use crate::iceberg::spec::{
     FormatVersion, ListType, PartitionSpec, PrimitiveType, SortOrder, TableMetadataBuilder,
 };
 use crate::schema_mapping::nominal_declaration::PROPERTY;
-use novarocks_connector_api::connector::{ConnectorStopOwner, MvSourceFieldCoordinate};
+use novarocks_connector_api::connector::MvSourceFieldCoordinate;
+use novarocks_resource_api::stop::StopSource;
 
 use super::*;
 
@@ -68,7 +69,7 @@ fn observe(
     metadata: &TableMetadata,
     paths: &[MvSourceFieldPath],
 ) -> Result<MvSourceBindingObservation, ConnectorError> {
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(10),
         stop.view(),

@@ -638,7 +638,7 @@ fn writer_target(plan: &p::PhysicalPlan) -> (p::NodeId, &p::WriterTarget) {
 /// carries it byte-identically.
 #[test]
 fn the_sealing_session_authors_the_written_recipe_the_package_carries() {
-    use novarocks_plan_codec::physical_package_v2::test_support::decode_limits;
+    use novarocks_plan_codec::physical_package_v2::testkit::decode_limits;
     use novarocks_plan_codec::physical_package_v2::{
         decode_fragment_package, encode_fragment_package,
     };

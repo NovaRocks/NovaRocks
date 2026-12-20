@@ -19,6 +19,8 @@ under the License.
 
 # 沿查询定位实现
 
+[从两行结果追到执行模块](join.md) · [扩展接口与边界](../development/extensions.md)
+
 [开发者手册](../README.md) · [应用领域与执行所有权](application-domains.md) · [架构决策](../../../../adr/README.md)
 
 以[按地区汇总销售额](../../user-guide/overview/README.md#一条查询如何读取数据)为例。先确定哪一步首次偏离预期。
@@ -31,6 +33,8 @@ under the License.
 | 任务发给了哪台 BE？ | [FE](../../../../../novarocks/server/coordinator/src/) → [FE 调用](../../../../../novarocks/rpc/coordinator/src/) → [BE 接收](../../../../../novarocks/rpc/worker/src/) → [Worker](../../../../../novarocks/worker/src/) | 查看节点资格、计划包和任务准入，区分协议确认与实际退出 |
 | 文件读错还是计算错误？ | [Iceberg](../../../../../novarocks/connector/iceberg/src/) → [本地编译](../../../../../novarocks/execution/local-compiler/src/)和[执行流水线](../../../../../novarocks/execution/kernel/src/exec/pipeline/) | 按表快照、列映射、表达式输入和算子输出逐段核对 |
 | 谁持有资源？ | [工作负载控制](../../../../../novarocks/resource/workload-control/src/)与[内存](../../../../../novarocks/resource/memory/src/) | 追到具体查询或 Task 的申请、保留和归还 |
+
+用[可复现的请求](request.md)分别跟踪成功结果和行错误。准备修改时，按[计划与执行](../development/plans.md)核对跨层影响。
 
 ## 用一个 Join 解释优化器入口
 

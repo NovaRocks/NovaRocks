@@ -19,11 +19,17 @@ under the License.
 
 # SQL 类型、表达式和 NULL
 
+[运算符优先级与三值逻辑](operators.md) · [逐项查条件函数](predicates.md#条件函数)
+
+[标识符、保留字和作用域](names.md) · [数据类型与声明范围](types.md) · [类型推断与转换](conversion.md)
+
 [函数与运算符](../functions/README.md) · [按名称查公开签名](../functions/index.md)
 
 [用户手册](../README.md) · [语句索引](../sql-statements/README.md) · [迁移检查](../migration/README.md)
 
 SQL 使用 Trino 方言。字符值写成 `'Asia'`，标识符需要引用时用双引号，例如 `"sales$snapshots"`。名字通常写成 `catalog.schema.table`。给表取别名之后，在这一层查询里用别名限定列。
+
+从[字面量、类型与转换](types.md)查找限定名、精度、集合和时间表示，或通过[条件、比较与错误处理](predicates.md)核对范围端点、文本匹配与空值。下列查询都可以在没有外部表的实例中运行。
 
 ## 选择类型
 

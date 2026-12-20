@@ -93,3 +93,149 @@ FROM (VALUES (1, 100), (2, 100), (3, 300)) AS sales(id, amount);
 需要精确人数时用 `count(DISTINCT user_id)`。允许估算时可用 `approx_distinct(user_id)`，也可用 `approx_distinct(user_id, DOUBLE '0.01')` 指定标准误差。标准误差描述估计值的分布，单次结果可能超出这个比例。两种计数都忽略 NULL，空输入和全 NULL 输入都返回 0。
 
 同一人可能出现在多个分组中。计算总人数时，请对全部输入重新去重。直接相加各组的计数会重复计算跨组出现的人。
+
+继续阅读[极值、统计和有序聚合](statistics.md)，比较按键取值、列表聚合、样本方差和近似分位数。
+
+## 分组函数逐项查阅
+
+`GROUP BY` 每个现存的组输出一行。没有 GROUP BY 时，即使没有输入也输出一行汇总。`FILTER (WHERE condition)` 只让条件为 true 的行进入对应聚合，`DISTINCT` 在该聚合里去重。`ORDER BY` 放到支持排序的聚合内部控制元素顺序，外层排序只排汇总行。下面多列结果按 SELECT 列序列出。
+
+### `count`
+
+<!-- doc:function -->
+
+`count() → bigint`、`count(T) → bigint`
+
+`count(*)` 数所有行，指定表达式后只数值非空的行。空输入为 0。`count(DISTINCT x)` 只数不同的非空值。
+
+`SELECT count(*),count(x) FROM (VALUES 1,NULL) t(x)` 得到 `[2,1]`。
+
+### `count_if`
+
+<!-- doc:function -->
+
+`count_if(boolean) → bigint`
+
+只数布尔表达式为 true 的行，false 和 NULL 都不计入。
+
+`SELECT count_if(x>1) FROM (VALUES 1,2,NULL) t(x)` 得到 `1`。
+
+### `sum`
+
+<!-- doc:function -->
+
+`sum(bigint) → bigint`、`sum(decimal(p,s)) → decimal(38,s)`、`sum(double) → double`、`sum(real) → double`
+
+累加非空数值，空输入或全部为空返回 NULL。定点输入按原小数位累加，整数总数需留意溢出。
+
+`SELECT sum(x) FILTER (WHERE x>1) FROM (VALUES 1,2,3) t(x)` 得到 `5`。
+
+### `avg`
+
+<!-- doc:function -->
+
+`avg(bigint) → double`、`avg(decimal(p,s)) → decimal(38,output_scale)`、`avg(double) → double`、`avg(real) → double`
+
+分母按非空项计。没有有效值时返回 NULL。先用零替换 NULL 会改变分母。
+
+`SELECT avg(x) FROM (VALUES 1e0,3e0,NULL) t(x)` 得到 `2`。
+
+### `min`
+
+<!-- doc:function -->
+
+`min(T) → T`、`min(T, bigint) → array(T)`
+
+单参数取最小非空值。给定正整数 n 取最小的 n 项组成升序数组，结果可能少于 n 项。
+
+`SELECT element_at(min(x,2),2) FROM (VALUES 7,2,4) t(x)` 得到 `4`。
+
+### `max`
+
+<!-- doc:function -->
+
+`max(T) → T`、`max(T, bigint) → array(T)`
+
+单参数取最大非空值。给定正整数 n 取最大的 n 项，按降序排列，重复值也占位置。
+
+`SELECT element_at(max(x,2),2) FROM (VALUES 7,2,4) t(x)` 得到 `4`。
+
+### `min_by`
+
+<!-- doc:function -->
+
+`min_by(V, K) → V`
+
+先传要带回的值，再传比较键。取最小有效键对应的值，并列时不要依赖具体胜出行。
+
+`SELECT min_by(v,k) FROM (VALUES ('a',2),('b',1)) t(v,k)` 得到 `"b"`。
+
+### `max_by`
+
+<!-- doc:function -->
+
+`max_by(V, K) → V`
+
+返回最大有效键对应的值。需要明确并列优先级时用 [稳定排序](window.md#每个地区只取一笔)。
+
+`SELECT max_by(v,k) FROM (VALUES ('a',2),('b',1)) t(v,k)` 得到 `"a"`。
+
+### `any_value`
+
+<!-- doc:function -->
+
+`any_value(T) → T`
+
+取任意非空值。只适合组内值相同或可接受任意值的场合。
+
+`SELECT any_value(x) FROM (VALUES NULL,7) t(x)` 得到 `7`。
+
+### `bool_and`
+
+<!-- doc:function -->
+
+`bool_and(boolean) → boolean`
+
+忽略空值，全部有效值为真才得到 true，没有有效值返回 NULL。
+
+`SELECT bool_and(x) FROM (VALUES true,NULL) t(x)` 得到 `true`。
+
+### `bool_or`
+
+<!-- doc:function -->
+
+`bool_or(boolean) → boolean`
+
+忽略空值，有一个真即为 true，没有有效值返回 NULL。
+
+`SELECT bool_or(x) FROM (VALUES false,NULL) t(x)` 得到 `false`。
+
+### `array_agg`
+
+<!-- doc:function -->
+
+`array_agg(T) → array(T)`
+
+按聚合内排序收集，包括空元素。全 NULL 组会形成含空项的数组，没有输入行才返回 NULL。
+
+`SELECT array_join(array_agg(x ORDER BY i),',','?') FROM (VALUES (2,7),(1,NULL)) t(i,x)` 得到 `"?,7"`。
+
+### `map_agg`
+
+<!-- doc:function -->
+
+`map_agg(K, V) → map(K,V)`
+
+第一项为键，第二项为值。传入非空唯一键，重复时先在子查询里按业务规则合并。按键核对结果。
+
+`SELECT element_at(map_agg(k,v),'a') FROM (VALUES ('a',1),('b',2)) t(k,v)` 得到 `1`。
+
+### `listagg`
+
+<!-- doc:function -->
+
+`listagg(varchar, varchar, boolean, varchar, boolean) → varchar`
+
+按 WITHIN GROUP 指定的顺序拼接非空字符串。声明的附加参数对应溢出处理、填充文字和是否带计数，SQL 使用专门语法，通常只需指定值和分隔符。
+
+`SELECT listagg(x,',') WITHIN GROUP (ORDER BY i) FROM (VALUES ('a',2),('b',1)) t(x,i)` 得到 `"b,a"`。

@@ -18,11 +18,11 @@
 //! Pause the first real input of one nominated Task until the runner releases
 //! that exact statement. The delivery thread never waits for the runner.
 use crate::test_controls::RpcTestControls;
-use novarocks_connector_api::connector::ConnectorStopView;
 use novarocks_dev_controls::QueryLifecycleFaultKind;
 use novarocks_execution::connector::ScheduledSplitFacts;
 use novarocks_execution::connector::scan_queue::{SplitQueue, TestSplitConsumptionGate};
 use novarocks_execution_types::TaskIdentity;
+use novarocks_resource_api::stop::StopToken;
 use std::sync::Arc;
 
 struct Held {
@@ -58,7 +58,7 @@ pub(super) fn reserve<S: ScheduledSplitFacts>(
     task: TaskIdentity,
     node: i32,
     queue: &SplitQueue<S>,
-    stop: ConnectorStopView,
+    stop: StopToken,
     runtime: &tokio::runtime::Handle,
 ) -> Result<Option<Pause>, String> {
     let Some(claim) =
@@ -108,8 +108,8 @@ pub(super) fn reserve<S: ScheduledSplitFacts>(
 mod tests {
     use super::*;
     use crate::test_controls::testkit::{bind_fixture, controlled, end_fixture, task};
-    use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_execution::connector::{SplitPoll, SplitQueueConfig};
+    use novarocks_resource_api::stop::StopSource;
     use std::time::Duration;
 
     #[derive(Debug)]
@@ -131,7 +131,7 @@ mod tests {
         let kind = QueryLifecycleFaultKind::SplitConsumptionHold;
         for cancel in [false, true] {
             let fixture = controlled(kind.as_str());
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

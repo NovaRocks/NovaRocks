@@ -4820,7 +4820,7 @@ mod mv_target_selection_tests {
         let (metadata, selection, snapshot) = fixture();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             1024,
             16 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -5379,13 +5379,13 @@ mod attempt_access_tests {
     struct AttemptScopeMarker(u8);
 
     struct TrackedAttemptResources {
-        stop: novarocks_connector_api::connector::ConnectorStopOwner,
+        stop: novarocks_resource_api::stop::StopSource,
     }
 
     impl TrackedAttemptResources {
         fn new() -> Arc<Self> {
             Arc::new(Self {
-                stop: novarocks_connector_api::connector::ConnectorStopOwner::new(),
+                stop: novarocks_resource_api::stop::StopSource::new(),
             })
         }
     }
@@ -6332,7 +6332,7 @@ mod prepared_source_relation_tests {
         );
         let context = ConnectorRequestContext::try_new(
             Instant::now() + std::time::Duration::from_secs(30),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),

@@ -2468,3 +2468,116 @@ fn retired_dround_does_not_install_a_public_binding() {
             .is_none()
     );
 }
+
+#[test]
+fn calendar_and_duration_overloads_replay_with_only_the_selected_environment() {
+    use novarocks_functions::{
+        FunctionArgumentType, FunctionResultType, testkit::PreparedCallPair,
+    };
+    use novarocks_scalar_types::{
+        IntervalField::{Day, Second},
+        IntervalQualifier, SemanticParameterRef as Ref, SemanticParameterValue, SemanticParameters,
+        TemporalPrecision as P, TemporalType as T, TimeZoneKey,
+    };
+    use std::borrow::Cow;
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let bigint = FunctionValueType::new(DataType::Int64, false);
+    let text = FunctionValueType::new(DataType::Utf8View, false);
+    let stamp = temporal_type(T::Timestamp(P::PICOSECONDS));
+    let zoned = temporal_type(T::TimestampWithTimeZone(P::DEFAULT));
+    let offset = temporal_type(T::TimeWithTimeZone(P::NANOSECONDS));
+    let interval = temporal_type(T::Interval(
+        IntervalQualifier::new(Day, Second, 9, P::MICROSECONDS).unwrap(),
+    ));
+    let mut cases = vec![
+        ("current_timezone", None, &text),
+        (
+            "human_readable_seconds",
+            Some(FunctionValueType::new(DataType::Float64, false)),
+            &text,
+        ),
+        ("parse_duration", Some(text.clone()), &interval),
+        ("to_milliseconds", Some(interval.clone()), &bigint),
+    ];
+    for input in [
+        FunctionValueType::new(DataType::Date32, false),
+        stamp.clone(),
+        zoned.clone(),
+    ] {
+        for name in ["year_of_week", "yow"] {
+            cases.push((name, Some(input.clone()), &bigint));
+        }
+    }
+    for input in [offset.clone(), zoned.clone()] {
+        cases.push(("timezone", Some(input.clone()), &text));
+        for name in ["timezone_hour", "timezone_minute"] {
+            cases.push((name, Some(input.clone()), &bigint));
+        }
+    }
+    for input in [
+        temporal_type(T::Time(P::DEFAULT)),
+        offset,
+        stamp,
+        zoned,
+        interval.clone(),
+    ] {
+        cases.push(("millisecond", Some(input), &bigint));
+    }
+    let zone = Ref::STATEMENT_TIME_ZONE;
+    let parameters = SemanticParameters::try_new([(
+        zone.id,
+        SemanticParameterValue::TimeZone(TimeZoneKey::UTC),
+    )])
+    .unwrap();
+    for (name, input, expected) in cases {
+        let arguments = input
+            .iter()
+            .map(|ty| FunctionArgument::Value {
+                value_type: ty.clone(),
+                constant: None,
+            })
+            .collect::<Vec<_>>();
+        let call = CallCase::scalar(name, &catalogue, CallBinding::User(name), &arguments);
+        let bound = call.bind(&control).unwrap();
+        assert_eq!(
+            bound.selected.result_type,
+            FunctionResultType::Scalar(expected.clone()),
+            "{name}"
+        );
+        assert_eq!(
+            bound.selected.argument_types.as_ref(),
+            input
+                .into_iter()
+                .map(FunctionArgumentType::Value)
+                .collect::<Vec<_>>(),
+            "{name}"
+        );
+        let mut exact = CallCase::scalar(
+            name,
+            &catalogue,
+            CallBinding::Exact {
+                function: &bound.function_id,
+                overload: &bound.selected.overload,
+            },
+            &arguments,
+        );
+        exact.request.expected_result_type = Some(expected);
+        if name == "current_timezone" {
+            exact.environment = std::slice::from_ref(&zone);
+            exact.parameters = Cow::Borrowed(&parameters);
+        }
+        let replay = exact.bind(&control).unwrap();
+        assert_eq!(replay.selected, bound.selected, "{name}");
+        let fresh = exact.prepare_fresh(&replay, &control).unwrap();
+        let frozen = exact
+            .prepare_frozen(&replay, fresh.call_contract().effects(), &control)
+            .unwrap();
+        let pair = PreparedCallPair::try_new(replay, fresh, frozen).unwrap();
+        assert_eq!(
+            pair.call_effects().environment.as_ref(),
+            exact.environment,
+            "{name}"
+        );
+    }
+}

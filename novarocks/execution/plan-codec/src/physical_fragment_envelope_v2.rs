@@ -1220,7 +1220,6 @@ pub(crate) fn prepare_fragment_envelope_decode_in<'a, 'control: 'a>(
     })
 }
 #[cfg(test)]
-#[path = "physical_fragment_envelope_v2/tests.rs"]
 mod tests;
 
 // Preserve the fragment-envelope byte weights for schema projection and

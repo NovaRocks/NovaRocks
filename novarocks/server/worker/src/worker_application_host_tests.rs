@@ -31,9 +31,16 @@ fn unused_port() -> u16 {
     port
 }
 
-fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
+fn worker_config(
+    grpc_port: u16,
+    advertise_port: u16,
+    runtime: &tokio::runtime::Runtime,
+) -> WorkerServerConfig {
     let control_grpc_port = unused_port();
     WorkerServerConfig {
+        coordination: novarocks_coordination_runtime::CoordinationExecutor::for_test(
+            runtime.handle().clone(),
+        ),
         wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
         task_client_timeout: std::time::Duration::from_secs(30),
         task_info_max_age: std::time::Duration::from_secs(60),
@@ -121,7 +128,7 @@ fn host_accepts_an_empty_sealed_execution_role_binding_factory_set() {
         .build()
         .expect("build Backend application host runtime");
     let host = WorkerApplicationHost::prepare(
-        worker_config(grpc_port, grpc_port),
+        worker_config(grpc_port, grpc_port, &runtime),
         WorkerDataRuntime::new(
             runtime.handle().clone(),
             test_rpc_trust(),

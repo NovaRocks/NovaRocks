@@ -103,8 +103,10 @@ impl Owner {
             overloads.push(overload(
                 HIGHER,
                 base(ArgumentControl::HigherOrder {
-                    body_ordinal: 1,
-                    body_demand: EvaluationDemand::Value,
+                    layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                        1,
+                        EvaluationDemand::Value,
+                    ),
                 }),
             ));
             implementations.push(PureImplementationDeclaration {
@@ -349,7 +351,7 @@ impl PureHigherOrderImplementation for Owner {
         &self,
         input: CallEffectInput<'_>,
         contract: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure> {
         control
@@ -365,13 +367,13 @@ impl PureHigherOrderImplementation for Owner {
 #[derive(Debug)]
 struct PreparedHigher {
     contract: Arc<HigherOrderCallContract>,
-    body: Arc<LambdaBodyContract>,
+    body: LambdaBodyContracts,
 }
 impl PreparedHigherOrderKernel for PreparedHigher {
     fn contract(&self) -> &Arc<HigherOrderCallContract> {
         &self.contract
     }
-    fn body_contract(&self) -> &Arc<LambdaBodyContract> {
+    fn body_contracts(&self) -> &LambdaBodyContracts {
         &self.body
     }
     fn instance_retained_upper_bound(&self) -> usize {
@@ -445,9 +447,12 @@ fn higher_options() -> PureCallPreparation {
     };
     PureCallPreparation::HigherOrder(HigherOrderPreparationOptions {
         arguments: ScopedExpressionEffects::pure_value(context()),
-        body_context,
-        body_effects: ScopedExpressionEffects::pure_value(body_context),
-        capture_types: Box::new([]),
+        bodies: vec![crate::LambdaBodyPreparation {
+            ordinal: 1,
+            body_context,
+            body_effects: ScopedExpressionEffects::pure_value(body_context),
+            capture_types: Box::new([]),
+        }],
     })
 }
 fn definition(owner: Arc<Owner>, mixed: bool) -> Result<FunctionDefinition, PureCatalogError> {
@@ -936,7 +941,7 @@ fn mixed_scalar_higher_order_owner_chooses_exact_overload_abi_without_cross_life
         panic!("wrong exact ABI")
     };
     assert!(Arc::ptr_eq(
-        prepared.body_contract().call(),
+        prepared.body_contracts()[0].call(),
         prepared.contract()
     ));
     assert!(Arc::ptr_eq(

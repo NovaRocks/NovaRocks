@@ -735,3 +735,50 @@ fn worker_file_cache_capacity_and_pool_share_a_frozen_layout() {
         assert!(message.contains(fact), "{message}");
     }
 }
+
+#[test]
+fn coordination_settings_are_role_local_and_preview_the_resolved_value() {
+    use crate::deployment_config::RuntimeState;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let fe = fixture.path().join("coordinator");
+    let be = fixture.path().join("worker");
+    let key = "novarocks.runtime.coordination-runtime-worker-threads";
+    let automatic = std::thread::available_parallelism()
+        .unwrap_or(std::num::NonZeroUsize::MIN)
+        .get();
+    for (setting, expected) in [
+        (String::new(), automatic),
+        (format!("{key}=0\n"), automatic),
+        (format!("{key}=2\n"), 2),
+    ] {
+        write_config(&fe, true, "127.0.0.1", (19080, 0, 19030), "", &setting);
+        write_config(
+            &be,
+            false,
+            "127.0.0.2",
+            (19080, 0, 19082),
+            "",
+            &format!("{key}=3\n"),
+        );
+        let ResolvedServerLaunch::AllInOne { fe, be } = pair(&fe, &be).unwrap() else {
+            panic!("expected both roles");
+        };
+        for (role, threads) in [(fe, expected), (be, 3)] {
+            let row = role
+                .report
+                .properties
+                .iter()
+                .find(|row| row.property == key)
+                .unwrap();
+            assert_eq!(row.runtime, RuntimeState::Effective(threads.to_string()));
+            assert_eq!(
+                role.config
+                    .runtime
+                    .coordination_runtime_worker_threads
+                    .get(),
+                threads
+            );
+        }
+    }
+}

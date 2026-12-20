@@ -202,14 +202,8 @@ impl FragmentDecodeResourceModel {
     }
 }
 
-#[cfg(test)]
-mod schema_tests;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod request_tests;
-
-#[cfg(test)]
-mod owner_tests;

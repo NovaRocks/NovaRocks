@@ -27,13 +27,13 @@ under the License.
 | --- | --- | --- |
 | `_row_id` 元数据列读 | ✅ | |
 | `_last_updated_sequence_number` 元数据列读 | ✅ | |
-| INSERT / OVERWRITE 实际分配 `first_row_id` 与 snapshot row range | ✅ | 不预测分配量 |
+| INSERT 实际分配 `first_row_id` 与 snapshot row range | ✅ | 不预测分配量 |
 | DELETE 不分配新 `_row_id`（DV 合并保留语义） | ✅ | |
 | MOR UPDATE 复用 `_row_id`，新行版本继承实际提交 | ✅ | `_last_updated_sequence_number` 写 NULL |
 | OPTIMIZE 重写后保留每行 `_row_id`（物理写到 reserved field id `i32::MAX-107` / `-108`） | ✅ | PR #85 |
 | `_row_id` 跨 snapshot 唯一性 invariant 测试（含 OPTIMIZE 后） | ✅ | PR #85（`iceberg_v3_row_lineage_uniqueness.sql`） |
-| Branch / tag 切换 `_row_id` 一致性回归 | ❌ | |
-| Cross-engine `_row_id` 一致性测试（Spark / Trino 混写） | ❌ | 待 §17 cross-engine fixture |
+
+同一行跨分支或版本比较时，固定表和快照，先按业务键找到目标行，再核对两个元数据列。示例见[分支变更与回查](changes.md)。
 
 ---
 
@@ -71,7 +71,7 @@ v2 升级到 v3、尚未发生 v3 提交的旧文件没有 `first_row_id`，其�
 MERGE 按 `_file` 判断匹配，并按物理位置判重，不以可能为空的 `_row_id` 判断是否命中。
 MV 基表另须所选快照带 row range；缺失时先执行一次 v3 提交，例如 OPTIMIZE，再重试。
 
-## ✅ INSERT / OVERWRITE 的 row-id 分配
+## INSERT 的行标识分配
 
 新逻辑行的 `_row_id` 和 entry/manifest first_row_id 留空，由 manifest-list writer 按本轮表级
 next-row-id 分配。没有物理行 ID 时，读端从继承的 first_row_id 与文件内位置推导。

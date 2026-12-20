@@ -1,0 +1,333 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Observe payload copies, per-route retry state and completion channel ownership.
+
+use super::*;
+use novarocks_proto::filter::{
+    RuntimeFilterAcceptStatus, RuntimeFilterContributionRouteIdentity,
+    RuntimeFilterEnvelopeResponse, RuntimeFilterRouteIdentity,
+    runtime_filter_route_identity::Value,
+};
+use novarocks_worker::runtime_filter::domain::BackendAcceptStatus;
+use std::future::Future;
+use std::sync::atomic::AtomicUsize;
+use std::task::{Context, Poll, Waker};
+
+fn contribution_route() -> RuntimeFilterRouteIdentity {
+    RuntimeFilterRouteIdentity {
+        value: Some(Value::Contribution(
+            RuntimeFilterContributionRouteIdentity {
+                producer_binding_id: 17,
+                task_key: Some(novarocks_proto::common::UniqueId { hi: 18, lo: 19 }),
+                partition_id: 0,
+                sequence: 0,
+            },
+        )),
+    }
+}
+
+#[test]
+fn unary_ack_decode_retains_rpc_route_and_strict_status() {
+    let ack = decode_runtime_filter_unary_ack(RuntimeFilterEnvelopeResponse {
+        acked_route_identity: Some(contribution_route()),
+        accept_status: RuntimeFilterAcceptStatus::Duplicate as i32,
+        rejection_reason: String::new(),
+    })
+    .unwrap();
+    assert_eq!(ack.status(), BackendAcceptStatus::Duplicate);
+    assert!(ack.identity().as_contribution().is_some());
+}
+
+#[test]
+fn unary_ack_decode_rejects_success_with_rejection_reason() {
+    let error = decode_runtime_filter_unary_ack(RuntimeFilterEnvelopeResponse {
+        acked_route_identity: Some(contribution_route()),
+        accept_status: RuntimeFilterAcceptStatus::Accepted as i32,
+        rejection_reason: "unexpected".to_string(),
+    })
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        super::WorkerRuntimeFilterUnaryError::Contract(_)
+    ));
+}
+
+#[test]
+fn shutdown_retires_the_owned_runtime_filter_worker_after_actual_exit() {
+    let runtime = test_worker_data_runtime();
+    let mut owner = novarocks_worker::NodeExecutionWorkTestOwner::new();
+    let sink = GrpcRuntimeFilterEnvelopeSink::new(runtime.clone(), owner.runtime_filter_sender());
+    assert!(
+        sink.worker
+            .lock()
+            .expect("runtime filter worker lock")
+            .is_some()
+    );
+    assert!(
+        !owner
+            .poll_finish()
+            .expect("the live sender remains supervised")
+    );
+
+    sink.shutdown();
+
+    assert!(
+        sink.worker
+            .lock()
+            .expect("runtime filter worker lock")
+            .is_none()
+    );
+    drop(sink);
+    runtime.block_on(owner.finish());
+}
+
+struct ScriptedClient {
+    failure: Option<WorkerRuntimeFilterUnaryError>,
+    calls: AtomicUsize,
+}
+#[async_trait::async_trait]
+impl WorkerRuntimeFilterEnvelopeUnaryClient for ScriptedClient {
+    async fn transmit(
+        &self,
+        _: BackendRemoteRoute,
+        envelope: Arc<WorkerRuntimeFilterEnvelope>,
+        _: Duration,
+    ) -> Result<WorkerRuntimeFilterUnaryAck, WorkerRuntimeFilterUnaryError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(failure) = &self.failure {
+            Err(failure.clone())
+        } else {
+            Ok(WorkerRuntimeFilterUnaryAck::new(
+                *envelope.route_identity(),
+                BackendAcceptStatus::Accepted,
+            ))
+        }
+    }
+}
+
+fn request() -> SinkRequest {
+    use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
+    use novarocks_worker::runtime_filter::domain::{
+        BackendEnvelopeKind, BackendProducerOpenMetadata, BackendRouteEdgeId, BackendRouteEndpoint,
+        BackendRoutePeer, BackendRouteRole, BackendRoutingChannel, BackendRoutingEdge,
+        BackendRoutingShard, BackendTransportSequence,
+    };
+    let fixture =
+        novarocks_worker::runtime_filter::fixture::WorkerRuntimeFilterFixture::membership();
+    let producer = fixture.producer_contract();
+    let task = novarocks_cluster_types::UniqueId::new(18, 19);
+    let source = BackendRouteRole::Producer(producer.binding_id());
+    let edge = BackendRoutingEdge::new(
+        BackendRouteEdgeId::new(1),
+        BackendRouteEndpoint::new(1, source).unwrap(),
+        BackendRouteEndpoint::new(2, BackendRouteRole::Aggregator).unwrap(),
+        BackendRoutePeer::Remote {
+            worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
+            participant_id: 2,
+            endpoint: RuntimeEndpoint::new("127.0.0.1", 9072).unwrap(),
+        },
+        [BackendEnvelopeKind::Contribution],
+    )
+    .unwrap();
+    let routing = BackendRoutingShard::new(
+        fixture.identity(),
+        1,
+        [BackendRoutingChannel::new(
+            producer.channel_id(),
+            [source],
+            [],
+            [edge],
+            [((producer.binding_id(), task), 1)],
+        )
+        .unwrap()],
+    )
+    .unwrap();
+    let decision = routing
+        .route_producer(
+            producer.channel_id(),
+            producer.binding_id(),
+            BackendEnvelopeKind::Contribution,
+        )
+        .unwrap();
+    let contribution = fixture.membership_contribution();
+    let envelope = WorkerRuntimeFilterEnvelope::new(
+        BackendEnvelopeKind::Contribution,
+        fixture.identity(),
+        producer.channel_id(),
+        WorkerRpcRouteIdentity::contribution(
+            novarocks_worker_execution::runtime_filter_envelope::WorkerRpcContributionRouteIdentity::new(
+                producer.binding_id(),
+                task,
+                novarocks_execution::runtime_filter::PartitionId::new(0),
+                BackendTransportSequence::new(0),
+            ),
+        ),
+        Some(BackendProducerOpenMetadata::try_new(1).unwrap()),
+        None,
+        contribution.contract_digest(),
+        contribution.canonical_bytes().clone(),
+    )
+    .unwrap();
+    SinkRequest {
+        route: decision.remote_routes()[0].clone(),
+        envelope: BackendRpcRuntimeFilterTransportEnvelope::new(
+            Arc::new(envelope),
+            WorkerRuntimeFilterRetryPolicy::new(
+                Duration::from_millis(1),
+                3,
+                Duration::from_secs(10),
+                1,
+                4096,
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    }
+}
+
+#[test]
+fn runtime_filter_checks_exact_bytes_before_copying() {
+    use prost::Message;
+    let item = request();
+    let envelope = item.envelope.envelope();
+    let actual = encode_runtime_filter_envelope(envelope).encoded_len();
+    let mut copies = 0;
+    for limit in [actual - 1, actual] {
+        let result = checked_request(envelope, limit, |e| {
+            copies += 1;
+            encode_runtime_filter_envelope(e)
+        });
+        if limit == actual {
+            assert_eq!(result.unwrap().encoded_len(), actual);
+            assert_eq!(copies, 1);
+        } else {
+            assert!(matches!(
+                result,
+                Err(WorkerRuntimeFilterUnaryError::Contract(_))
+            ));
+            assert_eq!(copies, 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn runtime_filter_exhausts_only_transient_retries_on_the_original_route() {
+    use WorkerRuntimeFilterSinkCompletion::{Retried, TransportFailure};
+    use WorkerRuntimeFilterTransportFailureReason::{AttemptsExhausted, ContractRejected};
+    use novarocks_rpc_transport::ingress::IngressRejection;
+    for (status, reason, calls) in [
+        (tonic::Status::unavailable("same"), AttemptsExhausted, 3),
+        (
+            IngressRejection::DataJobsFull.status("same"),
+            AttemptsExhausted,
+            3,
+        ),
+        (
+            IngressRejection::BodyLimit.status("same"),
+            ContractRejected,
+            1,
+        ),
+        (
+            tonic::Status::resource_exhausted("same"),
+            ContractRejected,
+            1,
+        ),
+        (tonic::Status::out_of_range("same"), ContractRejected, 1),
+    ] {
+        let item = request();
+        let identity = *item.envelope.envelope().route_identity();
+        let error = unary_failure(PeerRpcFailure::from_status(&AtomicBool::new(true), status));
+        let client = Arc::new(ScriptedClient {
+            failure: Some(error.clone()),
+            calls: AtomicUsize::new(0),
+        });
+        let (send, mut receive) = mpsc::channel(4);
+        let completion = process_request(item, client.clone(), &send, &Notify::new())
+            .await
+            .unwrap();
+        assert_eq!(completion, TransportFailure(identity, error, reason));
+        assert_eq!(client.calls.load(Ordering::SeqCst), calls);
+        for _ in 1..calls {
+            assert_eq!(receive.try_recv().unwrap(), Retried(identity));
+        }
+        assert!(receive.try_recv().is_err());
+    }
+}
+
+#[test]
+fn stop_exits_a_worker_blocked_on_its_full_completion_channel() {
+    full_completion_channel_stops(false);
+}
+
+#[test]
+fn stop_exits_a_worker_blocked_on_its_full_retry_completion_channel() {
+    full_completion_channel_stops(true);
+}
+
+fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+fn full_completion_channel_stops(retry: bool) {
+    let runtime = test_worker_data_runtime();
+    let mut owner = novarocks_worker::NodeExecutionWorkTestOwner::new();
+    let worker = runtime.spawn_with_obligation(owner.runtime_filter_sender(), async move {
+        let request = request();
+        let identity = *request.envelope.envelope().route_identity();
+        let (requests, receiver) = mpsc::channel(1);
+        requests
+            .try_send(request)
+            .unwrap_or_else(|_| panic!("one paid request fits"));
+        let (completions, _receiver) = mpsc::channel(1);
+        completions
+            .try_send(WorkerRuntimeFilterSinkCompletion::Retried(identity))
+            .unwrap();
+        let client = Arc::new(ScriptedClient {
+            failure: retry.then(|| WorkerRuntimeFilterUnaryError::transport("scripted retry")),
+            calls: AtomicUsize::new(0),
+        });
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(Notify::new());
+        let mut future = Box::pin(run_worker(
+            receiver,
+            completions,
+            client.clone(),
+            shutdown.clone(),
+            notify.clone(),
+        ));
+        assert!(poll_once(future.as_mut()).is_pending());
+        if retry {
+            // The first poll armed the retry timer. Once it is due, this
+            // poll reaches the full retry-completion send, not the timer.
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            assert!(poll_once(future.as_mut()).is_pending());
+        }
+        assert_eq!(client.calls.load(Ordering::SeqCst), 1);
+        shutdown.store(true, Ordering::Release);
+        notify.notify_one();
+        assert_eq!(poll_once(future.as_mut()), Poll::Ready(()));
+        drop(future);
+    });
+    runtime.block_on(async {
+        worker
+            .await
+            .expect("the sender task does not panic")
+            .expect("the actual sender exits");
+        owner.finish().await;
+    });
+}

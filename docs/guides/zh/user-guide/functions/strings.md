@@ -1,0 +1,560 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 字符串、正则与网址
+
+[函数分类](README.md) · [完整签名](index.md) · [表达式与类型](../sql-language/README.md)
+
+`VARCHAR` 的位置从 1 起。清洗客户名称时先确定要按字符、字节还是业务分隔符处理。字节操作见[二进制与编码](binary.md)。
+
+## 定位、截取和填充
+
+`length` 统计 Unicode 码点。组合字符可能包含多个码点。`strpos` 找不到时返回 0。`substr` 和 `substring` 都能从指定位置截取。
+
+```sql
+SELECT length('沪A12'), strpos('沪A12', 'A'), strpos('沪A12', 'X'),
+       substr('沪A12', 2, 2), substring('沪A12', -2);
+SELECT starts_with('沪A12','沪'), ends_with('沪A12','12'), reverse('沪A12');
+SELECT lpad('42', 4, '0'), rpad('A', 3, '.'), lpad('12345', 3, '0');
+```
+
+第一条得到 4、2、0、A1、12。第二条得到 true、true、21A沪。宽度过小时填充函数也会截断，第三条得到 0042、A.. 和 123。
+
+## 大小写、替换和规范化
+
+`trim`、`ltrim`、`rtrim` 分别清理两端、左端、右端。`replace` 按整段文本替换，`translate` 按对应位置逐字符映射。
+
+```sql
+SELECT lower(trim('  Ab  ')), upper(ltrim('  ab')), rtrim('ab  '),
+       title_case('new york');
+SELECT replace('a-b-a','a','xy'), translate('a-b-a','ab-','AB');
+SELECT codepoint('A'), chr(65), normalize('ＡＢ', NFKC);
+```
+
+前两种替换得到 xy-b-xy 和 ABA。映射目标较短时，缺少对应位置的源字符会被删除。`normalize` 的第二项写 NFC、NFD、NFKC 或 NFKD 关键字，不能写成带单引号的字符串。全角 AB 经 NFKC 变为半角 AB。
+
+## 拼接、拆分与键值对
+
+`concat` 拼接各段，`concat_ws` 在有效项之间放分隔符。`split` 保留数组，`split_part` 只取某一段。
+
+```sql
+SELECT concat('A','B'), concat_ws('/', 'A', NULL, 'B'),
+       split('a,,b', ','), split_part('a,b', ',', 3);
+SELECT element_at(split_to_map('a:1,b:2', ',', ':'), 'b'),
+       element_at(split_to_multimap('a:1,a:2', ',', ':'), 'a');
+```
+
+第一条得到 AB、A/B、含空字符串的三项数组和 NULL。普通映射要求键唯一。第二条先取文本 2，再取同一个键对应的两个值 1 和 2。
+
+## 正则匹配、提取和替换
+
+用 `regexp_count` 数匹配次数。`regexp_position` 给出起始位置，可指定从哪里开始找和第几次命中。提取函数的组号 1 对应第一个括号。
+
+```sql
+SELECT regexp_count('sku12-34','[0-9]+'),
+       regexp_position('sku12-34','[0-9]+', 1, 2),
+       regexp_extract('sku12-34', 'sku([0-9]+)', 1);
+SELECT regexp_extract_all('sku12-34','[0-9]+'),
+       regexp_replace('sku12-34','[0-9]+','#');
+SELECT regexp_extract('none', '[0-9]+'), regexp_extract_all('none', '[0-9]+');
+```
+
+两处数字从位置 4 和 7 开始，第一条得到 2、7、12。第二条保留两段数字，替换结果为 sku#-#。没有命中时，单次提取返回 NULL，全部提取返回空数组。
+
+## 比较名称和校验编号
+
+`hamming_distance` 比较等长字符串不同的位置数。`levenshtein_distance` 计算插入、删除、替换所需次数。`soundex` 按英文发音编码，`luhn_check` 只核对校验位。
+
+```sql
+SELECT hamming_distance('AB12', 'AC13'), levenshtein_distance('cat','coat'),
+       soundex('Robert'), luhn_check('79927398713');
+```
+
+两个编号有两处差异，cat 插入一个 o 就成为 coat。发音码相同不能作为两条客户记录相同的依据。
+
+## 拆开 URL
+
+先提取协议、主机、端口、路径、查询串、参数与片段。`url_encode` 和 `url_decode` 适合处理单个参数值。
+
+```sql
+WITH t(u) AS (VALUES 'https://shop.example:8443/s?q=pen&n=2#top')
+SELECT url_extract_protocol(u), url_extract_host(u), url_extract_port(u),
+       url_extract_path(u), url_extract_query(u),
+       url_extract_parameter(u, 'q'), url_extract_fragment(u)
+FROM t;
+SELECT url_encode('a b+c'), url_decode('a+b%2Bc');
+```
+
+第一条应分别保留 https、shop.example、8443、/s、q=pen&n=2、pen、top。第二条将 `a b+c` 编码成 `a+b%2Bc`，再解码回原值。
+
+## `reverse` 文本
+
+<!-- doc:function (varchar(x)) -->
+
+`reverse(string)` 按 Unicode 码点倒序，返回与输入长度声明一致的 VARCHAR。`reverse('沪A')` 得到 `A沪`。组合字符的多个码点也会倒序，显示效果可能改变。空串保留，NULL 返回 NULL。按字节处理见[二进制反转](binary.md#reverse-字节)。
+
+## 文本与字节重载
+
+下列形式按字符计算。`x` 等变量代表声明的长度上限。`...` 允许继续追加同类参数。除 concat_ws 跳过的空值等特别说明外，本页标量的空参数值会产生 NULL。需要二进制输入时参阅[字节重载](binary.md#逐字节处理)。
+
+### `length` 文本
+
+<!-- doc:function (char(x)) | (varchar(x)) -->
+
+`length(char(x)) → bigint`、`length(varchar(x)) → bigint`
+
+VARCHAR 返回 Unicode 码点数，CHAR 要考虑定长填充。计算存储字节数时先转 UTF-8。
+
+`SELECT length('沪A12')` 得到 `4`。
+
+### `substr` 文本
+
+<!-- doc:function (char(x), bigint) | (char(x), bigint, bigint) | (varchar(x), bigint) | (varchar(x), bigint, bigint) -->
+
+`substr(char(x), bigint) → varchar(x)`、`substr(char(x), bigint, bigint) → varchar(x)`、`substr(varchar(x), bigint) → varchar(x)`、`substr(varchar(x), bigint, bigint) → varchar(x)`
+
+起点为 1 时从头开始，负数从尾部数，0 返回空串。长度是最多取几个码点，省略时取到末尾。
+
+`SELECT substr('沪A12',-3,2)` 得到 `"A1"`。
+
+### `lpad` 文本
+
+<!-- doc:function (char(x), bigint, varchar(y)) | (varchar(x), bigint, varchar(y)) -->
+
+`lpad(char(x), bigint, varchar(y)) → varchar`、`lpad(varchar(x), bigint, varchar(y)) → varchar`
+
+按目标字符数从左填充，第三项循环使用且不能为空。超宽时只保留原值左侧。
+
+`SELECT lpad('7',3,'0')` 得到 `"007"`。
+
+### `rpad` 文本
+
+<!-- doc:function (varchar(x), bigint, varchar(y)) -->
+
+`rpad(varchar(x), bigint, varchar(y)) → varchar`
+
+在右边循环追加填充串，目标长度不能为负。过长的输入会被截短。
+
+`SELECT rpad('A',4,'bc')` 得到 `"Abcb"`。
+
+### `concat` 文本
+
+<!-- doc:function (char(x), char(y)) | (varchar, varchar, varchar...) -->
+
+`concat(char(x), char(y)) → char(x+y)`、`concat(varchar, varchar, varchar...) → varchar`
+
+顺序连接至少两个字符串。两个 CHAR 的长度相加。任一文本为 NULL 时结果为 NULL。数组重载见[集合](collections.md)。
+
+`SELECT concat('沪','A','12')` 得到 `"沪A12"`。
+
+## 查找和变换
+
+位置以 1 为起点。查找按原字符比较，忽略大小写时可先对两边做相同的大小写转换。
+
+### `substring`
+
+<!-- doc:function -->
+
+`substring(char(x), bigint) → varchar(x)`、`substring(char(x), bigint, bigint) → varchar(x)`、`substring(varchar(x), bigint) → varchar(x)`、`substring(varchar(x), bigint, bigint) → varchar(x)`
+
+文本截取沿用 [substr](#substr-文本) 的正负起点与可选长度规则。
+
+`SELECT substring('沪A12',-2)` 得到 `"12"`。
+
+### `strpos`
+
+<!-- doc:function -->
+
+`strpos(varchar(x), varchar(y)) → bigint`、`strpos(varchar(x), varchar(y), bigint) → bigint`
+
+返回子串首次出现的位置。第三项为第几次命中，负数从右查找，零无效。找不到返回 0。
+
+`SELECT strpos('abcba','b',-1)` 得到 `4`。
+
+### `starts_with`
+
+<!-- doc:function -->
+
+`starts_with(varchar(x), varchar(y)) → boolean`
+
+第二项必须从第一项的起始处完整匹配。
+
+`SELECT starts_with('沪A12','沪')` 得到 `true`。
+
+### `ends_with`
+
+<!-- doc:function -->
+
+`ends_with(varchar(x), varchar(y)) → boolean`
+
+第二项必须与第一项末尾相同。
+
+`SELECT ends_with('沪A12','A')` 得到 `false`。
+
+### `lower`
+
+<!-- doc:function -->
+
+`lower(char(x)) → char(x)`、`lower(varchar(x)) → varchar(x)`
+
+把文本转换为小写。做键归一化时明确语言和字符范围。
+
+`SELECT lower('Ab')` 得到 `"ab"`。
+
+### `upper`
+
+<!-- doc:function -->
+
+`upper(char(x)) → char(x)`、`upper(varchar(x)) → varchar(x)`
+
+把文本转换为大写，保留数字。
+
+`SELECT upper('a2')` 得到 `"A2"`。
+
+### `title_case`
+
+<!-- doc:function -->
+
+`title_case(char(x)) → char(x)`、`title_case(varchar(x)) → varchar(x)`
+
+单词首字母大写，其余转换为小写，适合整理显示标签。
+
+`SELECT title_case('hI a')` 得到 `"Hi A"`。
+
+### `trim`
+
+<!-- doc:function -->
+
+`trim(char(x)) → varchar(x)`、`trim(varchar(x)) → varchar(x)`
+
+去掉两端空白，保留中间的空白。
+
+`SELECT trim(' a b ')` 得到 `"a b"`。
+
+### `ltrim`
+
+<!-- doc:function -->
+
+`ltrim(char(x)) → varchar(x)`、`ltrim(varchar(x)) → varchar(x)`
+
+只删除左侧空白。
+
+`SELECT ltrim(' a ')` 得到 `"a "`。
+
+### `rtrim`
+
+<!-- doc:function -->
+
+`rtrim(char(x)) → varchar(x)`、`rtrim(varchar(x)) → varchar(x)`
+
+只删除右侧空白。
+
+`SELECT rtrim(' a ')` 得到 `" a"`。
+
+### `replace`
+
+<!-- doc:function -->
+
+`replace(varchar(x), varchar(y)) → varchar(x)`、`replace(varchar(x), varchar(y), varchar(z)) → varchar(x+z*(x+1))`
+
+按字面匹配完整子串并替换全部命中，省略第三项则删除。模式替换见 [regexp_replace](#regexp_replace)。
+
+`SELECT replace('a.b','.','-')` 得到 `"a-b"`。
+
+### `translate`
+
+<!-- doc:function -->
+
+`translate(varchar(x), varchar(y), varchar(z)) → varchar`
+
+源字符表和目标字符表按位置映射，缺少目标的源字符会被删除。
+
+`SELECT translate('a-b','ab-','AB')` 得到 `"AB"`。
+
+### `codepoint`
+
+<!-- doc:function -->
+
+`codepoint(varchar(1)) → integer`
+
+输入必须恰好一个 Unicode 码点，返回其整数编号。
+
+`SELECT codepoint('A')` 得到 `65`。
+
+### `chr`
+
+<!-- doc:function -->
+
+`chr(bigint) → varchar(1)`
+
+把合法 Unicode 标量值变为一个字符，越界或代理区取值无效。
+
+`SELECT chr(65)` 得到 `"A"`。
+
+### `normalize`
+
+<!-- doc:function -->
+
+`normalize(varchar(x), varchar(y)) → varchar`
+
+用 NFC、NFD、NFKC、NFKD 关键字选规范化方式。K 表示兼容分解，C 表示再组合，D 保持分解。
+
+`SELECT normalize('Ａ', NFKC)` 得到 `"A"`。
+
+### `hamming_distance`
+
+<!-- doc:function -->
+
+`hamming_distance(varchar(x), varchar(y)) → bigint`
+
+统计两个等长文本相同位置上不同的码点数，长度不同会报错。
+
+`SELECT hamming_distance('ab','ac')` 得到 `1`。
+
+### `levenshtein_distance`
+
+<!-- doc:function -->
+
+`levenshtein_distance(varchar(x), varchar(y)) → bigint`
+
+计算最少的单字插入、删除、替换次数，允许两侧长度不同。
+
+`SELECT levenshtein_distance('cat','coat')` 得到 `1`。
+
+### `soundex`
+
+<!-- doc:function -->
+
+`soundex(varchar) → varchar(4)`
+
+生成供英文发音近似匹配的四字符编码，可能重码。
+
+`SELECT soundex('Robert')` 得到 `"R163"`。
+
+### `luhn_check`
+
+<!-- doc:function -->
+
+`luhn_check(varchar) → boolean`
+
+对数字字符串检查 Luhn 校验位。结果只说明校验关系。
+
+`SELECT luhn_check('79927398713')` 得到 `true`。
+
+## 分隔文本
+
+分隔符按字面匹配。解析键值时第二项分开条目，第三项在条目内分开键和值。两种分隔符应非空且不同，先确认输入的每个条目只有一对键值。
+
+### `concat_ws`
+
+<!-- doc:function -->
+
+`concat_ws(varchar, array(varchar)) → varchar`、`concat_ws(varchar, varchar, varchar...) → varchar`
+
+首项是分隔符，后面为字符串或一个数组。跳过 NULL 项，分隔符为 NULL 时返回 NULL。
+
+`SELECT concat_ws('-',ARRAY['a',NULL,'b'])` 得到 `"a-b"`。
+
+### `split`
+
+<!-- doc:function -->
+
+`split(varchar(x), varchar(y)) → array(varchar(x))`、`split(varchar(x), varchar(y), bigint) → array(varchar(x))`
+
+返回按出现顺序组成的数组，保留空段。可选的正数限制表示最多多少段，最后一项容纳余下部分。
+
+`SELECT element_at(split('a,b,c',',',2),2)` 得到 `"b,c"`。
+
+### `split_part`
+
+<!-- doc:function -->
+
+`split_part(varchar(x), varchar(y), bigint) → varchar(x)`
+
+第三项是从 1 起的段号，超过段数返回 NULL。空段自身是空串。
+
+`SELECT split_part('a,,b',',',2)` 得到 `""`。
+
+### `split_to_map`
+
+<!-- doc:function -->
+
+`split_to_map(varchar, varchar, varchar) → map(varchar,varchar)`
+
+每个键只能出现一次，按键检索可避免依赖映射遍历顺序。
+
+`SELECT element_at(split_to_map('a:1,b:2',',',':'),'b')` 得到 `"2"`。
+
+### `split_to_multimap`
+
+<!-- doc:function -->
+
+`split_to_multimap(varchar, varchar, varchar) → map(varchar,array(varchar))`
+
+重复键对应一个按输入次序累积的数组，取第一个值时再用数组下标。
+
+`SELECT element_at(split_to_multimap('a:1,a:2',',',':'),'a')[2]` 得到 `"2"`。
+
+## 正则表达式
+
+首项是源串，第二项是模式。模式缺右括号或字符组未闭合会触发错误，例如 `regexp_extract('abc','[')` 报 INVALID_FUNCTION_ARGUMENT。没有命中一个合法模式时按下列各函数约定返回。
+
+### `regexp_count`
+
+<!-- doc:function -->
+
+`regexp_count(varchar(x), varchar(p)) → bigint`
+
+计算不重叠的匹配次数，找不到为 0。
+
+`SELECT regexp_count('a12b3','[0-9]+')` 得到 `2`。
+
+### `regexp_position`
+
+<!-- doc:function -->
+
+`regexp_position(varchar(x), varchar(p)) → integer`、`regexp_position(varchar(x), varchar(p), integer) → integer`、`regexp_position(varchar(x), varchar(p), integer, integer) → integer`
+
+返回命中的起始位置。从 1 开始，可继续给出起点和第几次，两者都要求正数。找不到为 −1。
+
+`SELECT regexp_position('a12b3','[0-9]+',1,2)` 得到 `5`。
+
+### `regexp_extract`
+
+<!-- doc:function -->
+
+`regexp_extract(varchar(x), varchar(p)) → varchar(x)`、`regexp_extract(varchar(x), varchar(p), bigint) → varchar(x)`
+
+两项时取第一处完整匹配。第三项 0 也取整体，1 取第一对捕获括号，未命中返回 NULL，组号超出模式的捕获组范围会失败。
+
+`SELECT regexp_extract('A12','A([0-9]+)'),regexp_extract('A12','A([0-9]+)',1)` 得到 `["A12","12"]`。
+
+### `regexp_extract_all`
+
+<!-- doc:function -->
+
+`regexp_extract_all(varchar(x), varchar(p)) → array(varchar(x))`、`regexp_extract_all(varchar(x), varchar(p), bigint) → array(varchar(x))`
+
+取每次匹配的整个文本或给定捕获组，顺序同源串。未命中返回空数组。
+
+`SELECT cardinality(regexp_extract_all('abc','[0-9]+'))` 得到 `0`。
+
+### `regexp_replace`
+
+<!-- doc:function -->
+
+`regexp_replace(varchar(x), varchar(p)) → varchar(x)`、`regexp_replace(varchar(x), varchar(p), varchar(y)) → varchar(x+max(x*y/2,y)*(x+1))`
+
+第三项为替换字符串，省略时删除所有匹配处。只想匹配字面点号时更适合 replace。
+
+`SELECT regexp_replace('a12b3','[0-9]+','*')` 得到 `"a*b*"`。
+
+## URL 组件
+
+取组件时传入完整 URL。`?` 后和 `#` 前是查询串。要对参数值编码时只传值本身，否则分隔符也会被编码。示例使用保留给说明用途的域名，不会访问网络。
+
+### `url_decode`
+
+<!-- doc:function -->
+
+`url_decode(varchar(x)) → varchar(x)`
+
+还原百分号编码并把加号解释为空格。字面加号应编码为 %2B。
+
+`SELECT url_decode('a+b%2Bc')` 得到 `"a b+c"`。
+
+### `url_encode`
+
+<!-- doc:function -->
+
+`url_encode(varchar(x)) → varchar(x*12)`
+
+将空格编码为加号，其他需要转义的字符按 UTF-8 字节编码。
+
+`SELECT url_encode('a b+c')` 得到 `"a+b%2Bc"`。
+
+### `url_extract_protocol`
+
+<!-- doc:function -->
+
+`url_extract_protocol(varchar(x)) → varchar(x)`
+
+取协议名，不含冒号。
+
+`SELECT url_extract_protocol('https://a.example/x')` 得到 `"https"`。
+
+### `url_extract_host`
+
+<!-- doc:function -->
+
+`url_extract_host(varchar(x)) → varchar(x)`
+
+取主机名，排除协议、端口和路径。
+
+`SELECT url_extract_host('https://a.example:8443/x')` 得到 `"a.example"`。
+
+### `url_extract_port`
+
+<!-- doc:function -->
+
+`url_extract_port(varchar(x)) → bigint`
+
+取显式端口号，未写端口返回 NULL。
+
+`SELECT url_extract_port('https://a.example/x')` 得到 NULL。
+
+### `url_extract_path`
+
+<!-- doc:function -->
+
+`url_extract_path(varchar(x)) → varchar(x)`
+
+取路径，保留开头的斜线，去掉查询和片段。
+
+`SELECT url_extract_path('https://a.example/x?q=7')` 得到 `"/x"`。
+
+### `url_extract_parameter`
+
+<!-- doc:function -->
+
+`url_extract_parameter(varchar(x), varchar(y)) → varchar(x)`
+
+按名称查第一个匹配的参数，缺少该参数返回 NULL。
+
+`SELECT url_extract_parameter('https://a.example/?id=7&id=8','id')` 得到 `"7"`。
+
+### `url_extract_query`
+
+<!-- doc:function -->
+
+`url_extract_query(varchar(x)) → varchar(x)`
+
+取完整查询部分，不带问号和片段。
+
+`SELECT url_extract_query('https://a.example/x?q=7#top')` 得到 `"q=7"`。
+
+### `url_extract_fragment`
+
+<!-- doc:function -->
+
+`url_extract_fragment(varchar(x)) → varchar(x)`
+
+取井号后的片段文本。
+
+`SELECT url_extract_fragment('https://a.example/x?q=7#top')` 得到 `"top"`。

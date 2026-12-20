@@ -57,13 +57,111 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
     );
     let (entered, occupied) = tokio::sync::oneshot::channel();
     let (release, blocked) = std::sync::mpsc::channel::<()>();
-    let job = super::serve_blocking_on(&data.runtime_handle(), None, move || {
-        entered.send(()).unwrap();
-        // Dropping the sender on failure unblocks the listener's join.
-        let _ = blocked.recv();
-    });
+    let jobs = data.data_jobs.clone().unwrap();
+    assert!(control.data_jobs.is_none());
+    let job = {
+        let handle = data.runtime_handle();
+        let _entered = handle.enter();
+        super::submit_data_job(
+            &jobs,
+            "exchange_unit",
+            std::time::Instant::now() + Duration::from_secs(8),
+            None,
+            move || {
+                entered.send(()).unwrap();
+                // Dropping the sender on failure unblocks the listener's join.
+                let _ = blocked.recv();
+                Ok(())
+            },
+        )
+        .unwrap()
+    };
     let result = tokio::time::timeout(Duration::from_secs(8), async {
         occupied.await.unwrap();
+        use novarocks_rpc_codec::catalog_manifest::{
+            CatalogManifestPageRequest, CatalogManifestPageResponse,
+        };
+        use novarocks_rpc_transport::generated::worker_service_client::WorkerServiceClient;
+        use novarocks_rpc_transport::ingress::IngressRejection;
+        use novarocks_rpc_trust::RpcProcessIdentity;
+        let trust = crate::worker_test_support::test_backend_rpc_trust();
+        trust
+            .bind_process_identity(RpcProcessIdentity::Coordinator(
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+            ))
+            .unwrap();
+        let connect = |addr| async move {
+            tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
+                .unwrap()
+                .connect()
+                .await
+                .unwrap()
+        };
+        let mut fe = WorkerServiceClient::with_interceptor(
+            connect(control.bound_addr()).await,
+            trust.client_interceptor(),
+        );
+        assert!(
+            fe.heartbeat(super::proto::HeartbeatRequest {})
+                .await
+                .unwrap()
+                .into_inner()
+                .descriptor
+                .is_some()
+        );
+        let manifest = novarocks_execution_types::CatalogManifest::try_from_handles([]).unwrap();
+        let page = CatalogManifestPageRequest::new(
+            stream.destination().worker_process_id(),
+            manifest.root(),
+            0,
+            std::num::NonZeroUsize::new(1024).unwrap(),
+        );
+        let reply = fe
+            .fetch_catalog_manifest_page(page.to_proto())
+            .await
+            .unwrap()
+            .into_inner();
+        CatalogManifestPageResponse::parse_for_request(reply, page).unwrap();
+        drop(fe);
+
+        // This occupies a real executor position without taking an ordinary
+        // body permit, so the other data handlers can reach their submit step.
+        let mut fe = WorkerServiceClient::with_interceptor(
+            connect(data.bound_addr()).await,
+            trust.client_interceptor(),
+        );
+        let prune = novarocks_rpc_codec::catalog::PruneCatalogsRequest::new([]).unwrap();
+        let error = fe
+            .prune_catalogs(prune.as_proto().clone())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            IngressRejection::from_status(&error),
+            Some(IngressRejection::DataJobsFull)
+        );
+        drop(fe);
+        let peer = crate::worker_test_support::test_backend_rpc_trust();
+        peer.bind_process_identity(RpcProcessIdentity::Worker(
+            stream.source().task().worker_process_id(),
+        ))
+        .unwrap();
+        let mut sender = WorkerServiceClient::with_interceptor(
+            connect(data.bound_addr()).await,
+            peer.client_interceptor(),
+        );
+        let error = sender
+            .transmit_runtime_filter_envelope(
+                crate::runtime_filter_rpc::tests::valid_wire_envelope(
+                    super::filter::RuntimeFilterEnvelopeKind::Contribution,
+                ),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            IngressRejection::from_status(&error),
+            Some(IngressRejection::DataJobsFull)
+        );
+        drop(sender);
         let subscription = subscription(stream, 1);
         let mut live = client
             .subscribe_exchange_grants_async(
@@ -118,7 +216,7 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
         assert_eq!(flow.granted_not_received_bytes, unit.wire_bytes);
         assert!(!job.is_finished());
         release.send(()).unwrap();
-        job.await.unwrap();
+        job.await.unwrap().unwrap();
 
         let reply = client
             .deliver_exchange_unit_async(
@@ -154,6 +252,167 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
     drop(release);
     fixture.port.cancel(fixture.key);
     data.stop().unwrap();
+    assert!(
+        matches!(jobs.try_submit("exchange_unit",std::time::Instant::now()+Duration::from_secs(1)),Err(status) if status.code()==tonic::Code::Unavailable)
+    );
     control.stop().unwrap();
     result.expect("blocked Data Exchange test exceeded the failure watchdog");
+}
+
+#[tokio::test]
+async fn data_job_lives_through_a_dropped_rpc_and_only_full_returns_busy() {
+    use super::{DataJobs, submit_data_job};
+    use novarocks_rpc_transport::ingress::IngressRejection;
+    use std::time::{Duration, Instant};
+    let jobs = DataJobs::new(1);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let (finished, done) = tokio::sync::oneshot::channel();
+    let first = submit_data_job(&jobs, "exchange_unit", deadline, None, move || {
+        entered.send(()).unwrap();
+        let _ = blocked.recv();
+        finished.send(()).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    waiting.await.unwrap();
+    // The caller's wait expires after business entry. Its JoinHandle is
+    // dropped with the timeout while the actual handler is still running.
+    assert!(
+        tokio::time::timeout(std::time::Duration::ZERO, first)
+            .await
+            .is_err()
+    );
+    let registry = prometheus::Registry::new();
+    crate::metrics::register(&registry).unwrap();
+    let metrics = || crate::metrics::render_metrics(&registry).unwrap();
+    // Other RPC listeners may publish to this process registry too.
+    // The admission checks below observe this specific listener.
+    assert!(metrics().contains(r#"novarocks_rpc_data_jobs{method="exchange_unit"}"#));
+    for method in ["exchange_unit", "runtime_filter", "prune_catalogs"] {
+        let err =
+            submit_data_job::<()>(&jobs, method, deadline, None, || panic!("busy handler ran"))
+                .unwrap_err();
+        assert_eq!(
+            IngressRejection::from_status(&err),
+            Some(IngressRejection::DataJobsFull)
+        );
+        let err = submit_data_job::<()>(&jobs, method, Instant::now(), None, || {
+            panic!("expired handler ran")
+        })
+        .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::DeadlineExceeded);
+        assert_eq!(IngressRejection::from_status(&err), None);
+    }
+    assert!(
+        metrics().contains(
+            r#"novarocks_rpc_data_job_events_total{event="full",method="runtime_filter"}"#
+        )
+    );
+    release.send(()).unwrap();
+    done.await.unwrap();
+    tokio::time::timeout_at(deadline.into(), async {
+        loop {
+            match submit_data_job(&jobs, "runtime_filter", deadline, None, || Ok(42)) {
+                Ok(task) => {
+                    assert_eq!(task.await.unwrap().unwrap(), 42);
+                    assert!(metrics().contains(r#"novarocks_rpc_data_job_events_total{event="exited",method="exchange_unit"}"#));
+                    break;
+                }
+                Err(error) => assert_eq!(
+                    IngressRejection::from_status(&error),
+                    Some(IngressRejection::DataJobsFull)
+                ),
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+fn a_job_that_expires_on_the_executor_never_enters_the_handler() {
+    use super::{DataJobs, submit_data_job};
+    use std::time::{Duration, Instant};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let jobs = DataJobs::new(1);
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let first = super::serve_blocking(None, move || {
+            entered.send(()).unwrap();
+            let _ = blocked.recv();
+        });
+        waiting.await.unwrap();
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let queued = submit_data_job::<()>(&jobs, "prune_catalogs", deadline, None, || {
+            panic!("expired handler ran")
+        })
+        .unwrap();
+        tokio::time::sleep_until(deadline.into()).await;
+        release.send(()).unwrap();
+        first.await.unwrap();
+        assert_eq!(
+            queued.await.unwrap().unwrap_err().code(),
+            tonic::Code::DeadlineExceeded
+        );
+        let next = submit_data_job(
+            &jobs,
+            "exchange_unit",
+            Instant::now() + Duration::from_secs(2),
+            None,
+            || Ok(42),
+        )
+        .unwrap();
+        assert_eq!(next.await.unwrap().unwrap(), 42);
+    });
+}
+
+#[test]
+fn decoded_catalog_prune_past_deadline_cannot_reach_the_authority() {
+    let request = novarocks_rpc_codec::catalog::PruneCatalogsRequest::new([]).unwrap();
+    let error = super::handle_prune_catalogs(
+        &crate::exchange_grant_subscription::tests::UnusedIngress,
+        request.as_proto().clone(),
+        std::time::Instant::now(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+}
+
+/// Destruction of an unstarted dispatch runs inside the same position as
+/// execution. Inspecting the captured handler requires the private dispatch.
+#[test]
+fn discarded_dispatch_holds_the_position_until_handler_destruction() {
+    use super::{DataJobs, RpcBlockingDispatch};
+    use novarocks_rpc_transport::ingress::IngressRejection;
+    use std::time::{Duration, Instant};
+    struct Capture(DataJobs, Instant);
+    impl Drop for Capture {
+        fn drop(&mut self) {
+            let error = self.0.try_submit("exchange_unit", self.1).err().unwrap();
+            assert_eq!(
+                IngressRejection::from_status(&error),
+                Some(IngressRejection::DataJobsFull)
+            );
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let jobs = DataJobs::new(1);
+    let job = jobs.try_submit("runtime_filter", deadline).unwrap();
+    let capture = Capture(jobs.clone(), deadline);
+    let dispatch = RpcBlockingDispatch {
+        _job: Some(job),
+        observation: None,
+        handler: Some(move || drop(capture)),
+    };
+    drop(dispatch);
+    let _resumed = jobs.try_submit("prune_catalogs", deadline).unwrap();
+    assert!(jobs.try_submit("prune_catalogs", deadline).is_err());
 }

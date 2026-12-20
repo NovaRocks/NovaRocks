@@ -31,7 +31,7 @@ use novarocks_connector_types::{
 fn context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + std::time::Duration::from_secs(60),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+        novarocks_resource_api::stop::StopSource::new().view(),
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
@@ -932,7 +932,7 @@ fn stage_protocol_rejection_and_unknown_keep_distinct_frontiers_without_replay()
 #[test]
 fn stage_preparation_waits_obey_the_original_deadline_and_stop_before_any_post() {
     use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_resource_api::stop::StopSource;
     for blocked in ["config", "namespace"] {
         for cancel in [false, true] {
             let blocked_path = if blocked == "config" {
@@ -949,7 +949,7 @@ fn stage_preparation_waits_obey_the_original_deadline_and_stop_before_any_post()
             };
             let server = Arc::new(TestServer::start(script));
             let (_executor, adapter) = stage_http_adapter(&server);
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let context = ConnectorRequestContext::try_new(
                 Instant::now()
                     + if cancel {

@@ -1975,7 +1975,6 @@ fn longest_fitting_prefix(length: usize, mut fits: impl FnMut(usize) -> bool) ->
 }
 
 #[cfg(test)]
-#[path = "exchange_stream_sender_tests.rs"]
 mod tests;
 
 impl Drop for ExchangeStreamSender {

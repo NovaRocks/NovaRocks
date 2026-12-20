@@ -198,7 +198,10 @@ pub trait HigherOrderCall<'input> {
 }
 
 pub enum HigherOrderStep<'input> {
-    Request(LambdaBodyBatch),
+    Request {
+        ordinal: usize,
+        batch: LambdaBodyBatch,
+    },
     Complete(HigherOrderOutput<'input>),
 }
 
@@ -367,7 +370,7 @@ pub struct HigherOrderInvocation<'call, 'input> {
     continuation: Continuation<'input>,
     selection: Selection<'input>,
     contract: &'call Arc<HigherOrderCallContract>,
-    body: &'call Arc<LambdaBodyContract>,
+    body: &'call super::LambdaBodyContracts,
     prepared: &'call Arc<dyn PreparedHigherOrderKernel>,
     retained_bound: usize,
     origin: Option<HostAggregateAllocator>,
@@ -407,14 +410,19 @@ impl<'input> HigherOrderInvocation<'_, 'input> {
         }
         control.checkpoint(0)?;
         match step {
-            HigherOrderStep::Request(batch) => {
-                batch.validate(self.body, self.selection, control)?;
+            HigherOrderStep::Request { ordinal, batch } => {
+                let body = self
+                    .body
+                    .iter()
+                    .find(|body| body.ordinal() == ordinal)
+                    .ok_or_else(|| internal("request does not identify a selected lambda"))?;
+                batch.validate(body, self.selection, control)?;
                 Ok(HigherOrderEvaluationStep::Request(
                     LambdaBodyRequestObligation {
                         continuation: &mut self.continuation,
                         batch,
                         outer: self.selection,
-                        body: self.body,
+                        body,
                         origin: self
                             .origin
                             .as_ref()

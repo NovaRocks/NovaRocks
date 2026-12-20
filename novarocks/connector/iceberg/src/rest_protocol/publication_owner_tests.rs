@@ -30,12 +30,13 @@ use crate::commit::model::{
 };
 use crate::iceberg::{NamespaceIdent, TableIdent, TableRequirement, TableUpdate};
 use novarocks_connector_api::connector::{
-    ConnectorMutationFailureKind as Kind, ConnectorRequestContext, ConnectorStopOwner,
-    ExternalMutationEffect, ExternalMutationFinalization,
+    ConnectorMutationFailureKind as Kind, ConnectorRequestContext, ExternalMutationEffect,
+    ExternalMutationFinalization,
 };
 use novarocks_connector_types::{
     CatalogConnectorBinding, CatalogName, ConnectorName, LocalConnectorBindingEpoch,
 };
+use novarocks_resource_api::stop::StopSource;
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -61,7 +62,7 @@ impl Fixture {
         );
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             64 * 1024,
             1024 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),

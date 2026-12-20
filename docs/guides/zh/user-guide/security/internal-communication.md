@@ -19,6 +19,8 @@ under the License.
 
 # 内部通信、JWT 与可选 TLS
 
+[在本机验证自动 TLS 和公告失败](cluster-tls.md) · [验证管理入口](access.md)
+
 [身份与安全](README.md) · [发现与管理 worker](../administration/cluster.md#发现与管理-worker)
 
 本指南说明 NovaRocks 内部通信的认证和传输配置。它适用于所有 deployable `fe` 与 `be`
@@ -42,7 +44,7 @@ internal-communication.shared-secret=${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHAR
 每个部署使用密码学随机数生成至少 32 字节随机材料，并安全分发给各角色。
 
 ```bash
-openssl rand -base64 32
+export NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET=$(openssl rand -base64 32)
 ```
 
 配置解析和引用展开后的完整 UTF-8 原样进入密钥派生。配置值须至少 32 字节，
@@ -76,6 +78,8 @@ HTTP/2 保活间隔和超时默认各 60 秒。断网检测结束后才开始计
 实际寿命，释放占用后用新连接验证恢复。已失败的发起请求仍按原期限和结果处理。
 
 ## 传输模式
+
+使用 automatic 或 pem 时，worker 的每个 `discovery.uri` 必须使用 HTTPS。先按[完整示例](cluster-tls.md)配置公告的信任来源。以下 transport 仅控制 RPC。
 
 TLS 是可选的额外传输安全层，JWT 在三种模式下都强制存在。整个 deployment 只能选择一个
 mode；系统不做 mode negotiation、h2c fallback 或 TLS 1.2 fallback。

@@ -1020,7 +1020,7 @@ pub(in crate::query_execution) mod tests {
     fn request_context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             64 * 1_024,
             64 * 1_024,
             novarocks_connector_types::testkit::statement_operation_identity(),

@@ -148,12 +148,12 @@ async fn distinct_generations_keep_inflight_dials_and_hot_connections_across_320
     let (channel, _updates) = tonic::transport::Channel::balance_channel::<String>(1);
     let original = dial.publish(lane_channel(channel)).unwrap();
     assert!(runtime.cached_channel(&first).is_some());
-    assert_eq!(runtime.channels.lock().unwrap().pools.len(), 321);
+    assert_eq!(runtime.channels.lock().pools.len(), 321);
     runtime.invalidate_channel(&first.key.endpoint);
     assert!(runtime.cached_channel(&first).is_none());
     drop(original);
     runtime.close_rpc_outgoing().unwrap();
-    assert!(runtime.channels.lock().unwrap().pools.is_empty());
+    assert!(runtime.channels.lock().pools.is_empty());
     assert!(dials.iter().all(|(_, dial)| dial.is_retired()));
 }
 
@@ -185,7 +185,7 @@ async fn outgoing_close_retires_ready_and_dialing_generations_and_refuses_late_p
     let retired_follower = follower.is_retired() && follower.ready_channel().is_err();
     let not_cached = runtime.cached_channel(&ready_slot).is_none();
     let refused = runtime.select_slot(&key).is_err() && runtime.begin_dial(dialing_slot).is_err();
-    let empty = runtime.channels.lock().unwrap().pools.is_empty();
+    let empty = runtime.channels.lock().pools.is_empty();
     runtime.close_rpc_outgoing().unwrap();
     drop(follower);
     drop(escaped);

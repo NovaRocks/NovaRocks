@@ -17,11 +17,11 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# DML（INSERT / DELETE / UPDATE / MERGE / CTAS / TRUNCATE / ADD FILES）
+# 写入、变更与登记已有文件
 
 [Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
 
-> NovaRocks 支持 INSERT、DELETE、UPDATE、MERGE、TRUNCATE 与 ADD FILES。CTAS 使用标准 REST staged create。Catalog 写入准入和 v3 row-lineage 要求见各节。
+向已有表追加行用 `INSERT INTO`，将查询结果存入新表用 `CREATE TABLE … AS SELECT`（CTAS）。修改行前先检查[表版本](format-versions.md)和[行级身份](row-lineage.md)。需要一套从建表到清理的示例，可按[三笔交易](changes.md)逐步操作。
 
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ under the License.
 | `ALTER TABLE … EXECUTE optimize` | ✅ | 见 [maintenance](maintenance.md) |
 | CTAS（`CREATE TABLE AS SELECT`） | ✅ | 标准 REST staged create，格式版本 1–3，缺省 2 |
 | TRUNCATE TABLE | ✅ | 清空目标 ref，保留 schema 和历史 |
-| ADD FILES（登记已有 Parquet） | ✅ | 按 catalog 启用，规划目标为 v1/v2 非分区表，见下文 |
+| `add_files`（登记已有 Parquet） | ✅ | 按 catalog 启用，规划目标为 v1/v2 非分区表，见下文 |
 | CDC sink（Flink-style 持续写入） | ❌ | |
 
 ---
@@ -44,7 +44,7 @@ under the License.
 | 操作 | 提交时验证 |
 |---|---|
 | 普通 INSERT（VALUES / SELECT） | 核对同一目标表及写出所用的默认分区规范，可在新 head 上重新准备 |
-| ADD FILES | 候选路径未在准确 `main` 快照存活。快照变化时复核候选，依赖名称映射时同时保护整版 metadata |
+| `add_files` | 候选路径未在准确 `main` 快照存活。快照变化时复核候选，依赖名称映射时同时保护整版 metadata |
 | 行级 DELETE / UPDATE / MERGE | 按原隔离级别与连续快照窗口核对 |
 | 主分支元数据 DELETE | 每轮核对原字段身份，按当前文件证明整文件匹配 |
 | 显式分支 TRUNCATE | 目标 ref 与源读取基线相同 |
@@ -58,7 +58,7 @@ under the License.
 
 ## 登记已有 Parquet 文件
 
-在目标 Iceberg catalog 的 properties 中设置 `"iceberg.add-files-procedure.enabled" = "true"`。缺省关闭。目标在规划时须为 v1/v2，执行时须用非分区 spec，操作追加到 `main`。HMS 保持只读，MV 存储表保留原守卫。目录或单文件都可作为 `location`，`format` 须显式给出 `PARQUET`。
+在协调节点的目标 Catalog 文件（例如 `catalog/lake.properties`）中设置 `iceberg.add-files-procedure.enabled=true`。缺省关闭。目标在规划时须为 v1/v2，执行时须用非分区 spec，操作追加到 `main`。HMS 保持只读，MV 存储表保留原守卫。目录或单文件都可作为 `location`，`format` 须显式给出 `PARQUET`。
 
 ```sql
 ALTER TABLE lake.sales.orders EXECUTE add_files(
@@ -162,24 +162,17 @@ UUID、Variant 等原有 Connector 不可写类型限制保留。上述为写入
 MERGE INTO orders t
 USING (SELECT id, user_id, amount, ts FROM orders_changes) s
    ON t.id = s.id
- WHEN MATCHED AND s.amount IS NULL THEN DELETE
  WHEN MATCHED THEN UPDATE SET amount = s.amount, ts = s.ts
  WHEN NOT MATCHED THEN INSERT (id, user_id, amount, ts) VALUES (s.id, s.user_id, s.amount, s.ts);
 ```
 
-实现概要：
+每条 MERGE 当前最多有一条 `WHEN MATCHED` 和一条 `WHEN NOT MATCHED`。匹配分支可改用 `WHEN MATCHED THEN DELETE`，不能继续追加第二条匹配分支。需要分两次处理时，先考虑两次提交之间可见的数据变化和并发写入。
 
-- 保留原 admitted AST；匹配读取使用 Connector 签发的同一 target ref/base。
-- matched UPDATE、matched DELETE 和 not matched INSERT 形成原逻辑 effect，由同一 MOR 写入会话路由。
-- after-image、删除目标与统计事实保留 Connector 的 signed ordinals；逻辑计数仍由原 Root 完成事实提供。
+匹配源的多行命中同一目标行可能导致语句失败。先按连接键分组，用 `HAVING count(*) > 1` 排查重复。不要依赖源行顺序来决定保留哪次更新。
 
-要求基表 v3；`write.row-lineage` 不参与准入。
+### MERGE 写入分支
 
-UPDATE 与 MERGE 统一在 MOR 路径按目标行物理位置与命中子句判重，未命中子句的匹配行也参与；重复返回 Trino 119。
-
-### ❌ MERGE INTO 写指定 branch
-
-phase 1 仅覆盖 INSERT / UPDATE / DELETE 写指定 branch，MERGE INTO 暂未支持。
+V3 可以在目标表名后写 `@dev`。可按[三笔交易的变更练习](changes.md)创建标签、试写分支，再分别查询 main 和 dev。`write.row-lineage` 不能为 V2 打开这项能力。
 
 ## ✅ CTAS（CREATE TABLE AS SELECT）
 
@@ -212,8 +205,6 @@ TRUNCATE TABLE orders;
 
 支持 v2 与 v3；`TRUNCATE ... PARTITION (...)` 和 `TRUNCATE ... WHERE ...` 在解析阶段拒绝。
 
-## ❌ CDC sink
+## 接入持续变更
 
-Spec：Flink-style 持续从 source 流（Kafka / 上游 CDC）写入 Iceberg，按 sequence number 切 snapshot。
-
-**TODO**：未实现。如果你需要 CDC，目前只能让 Flink / Spark 直接写 Iceberg 表，再让 NovaRocks 读。
+NovaRocks 没有持续消费变更流的 SQL 命令。按批次处理时，先把变更写入来源表，核对主键、变更顺序及重复数据，再选择 MERGE 或独立写入。其他引擎持续写入 Iceberg 时，先确认表版本、删除文件和字段类型均能读取。排查延迟时对照源端提交的快照 ID 和当前表的[引用清单](metadata-tables.md)。

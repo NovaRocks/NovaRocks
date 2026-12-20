@@ -284,5 +284,4 @@ pub fn decode_package_metadata_observed(
 }
 
 #[cfg(test)]
-#[path = "physical_package_metadata_v2/tests.rs"]
 mod tests;

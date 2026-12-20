@@ -23,64 +23,26 @@ use novarocks_expression::testkit::{
 use novarocks_expression_types::ExprId;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_compiler::{
-    FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_connectors,
+    FragmentCompileError, compile_fragment, validate_fragment_connectors,
 };
-use novarocks_local_program::{KernelAbiVersion, LocalProgram};
+use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
-    FragmentBuilder, FragmentCuts, FragmentPackage, FragmentPackageAdmission, FragmentPackageInput,
-    FragmentSink, FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanLimits, PlanVersionId,
-    PropertyProofProjectionLimits, ResultField, ResultPort, StagePlacementPolicy, ValueId,
-    ValueOrigin, ValueType,
+    FragmentBuilder, FragmentCuts, FragmentPackage, FragmentPackageInput, FragmentSink,
+    FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
+    StagePlacementPolicy, ValueId, ValueOrigin, ValueType,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, PureCompileControl, SemanticParameters,
 };
-use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
-pub(super) fn rng_subset() -> PureEngineFunctionCatalog {
-    let metadata = novarocks_functions::testkit::bundle_metadata(&[
-        &novarocks_numeric_functions::NumericFunctions,
-    ]);
-    novarocks_functions::testkit::scalar_subset(&metadata, &["rand"])
-}
+pub(super) use crate::catalogue::rng_subset;
 
 pub(super) fn numeric_catalogue() -> PureEngineFunctionCatalog {
-    let metadata = novarocks_functions::testkit::bundle_metadata(&[
-        &novarocks_numeric_functions::NumericFunctions,
-        &novarocks_value_functions::ValueFunctions,
-    ]);
-    novarocks_functions::testkit::scalar_subset(&metadata, &["if", "coalesce", "rand", "round"])
+    crate::catalogue::FUNCTIONS.controls(&["if", "coalesce", "rand", "round"])
 }
-pub(super) fn options() -> LocalCompileOptions {
-    LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(1).unwrap(),
-        root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        constants: novarocks_functions::ConstantValidation::bounded(
-            novarocks_functions::ConstantPolicy {
-                max_rows: 16,
-                max_array_nodes: 128,
-                max_logical_elements: 1024,
-                max_retained_buffer_bytes: 1 << 20,
-                max_type_depth: 64,
-                max_type_nodes: 4096,
-                max_dictionary_depth: 64,
-                max_metadata_bytes: 1 << 20,
-                max_library_validation_work: 1 << 20,
-                max_library_validation_bytes: 1 << 20,
-            },
-        ),
-    }
-}
-pub(super) const ADMISSION: FragmentPackageAdmission = FragmentPackageAdmission {
-    plan_limits: PlanLimits::FROZEN,
-    source_retained_bytes: 64 * 1024 * 1024,
-    property_projection_limits: PropertyProofProjectionLimits {
-        max_request_bytes: 16 * 1024 * 1024,
-        max_coexisting_bytes: 256 * 1024 * 1024,
-        max_projection_work: 16 * 1024 * 1024,
-    },
-};
+
+pub(super) use novarocks_local_compiler::testkit::{ADMISSION, options};
 
 pub(super) fn package(
     version: u8,
@@ -134,11 +96,19 @@ pub(super) fn compile(
     package: Arc<FragmentPackage>,
     control: &dyn PureCompileControl,
 ) -> Result<Arc<LocalProgram>, FragmentCompileError> {
+    compile_program(package, functions, control).map(Arc::new)
+}
+
+pub(super) fn compile_program(
+    package: Arc<FragmentPackage>,
+    functions: &PureEngineFunctionCatalog,
+    control: &dyn PureCompileControl,
+) -> Result<LocalProgram, FragmentCompileError> {
     let connectors =
         PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &HarnessControl)
             .unwrap();
     let validated = validate_fragment_connectors(package, &connectors, &HarnessControl).unwrap();
-    compile_fragment(validated, functions, options(), control).map(Arc::new)
+    compile_fragment(validated, functions, options(), control)
 }
 
 pub(super) fn install_claims(

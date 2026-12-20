@@ -473,7 +473,13 @@ impl TaskRequestRoute {
         if task.task_id() != self.task {
             return Err(NodeExecutionRequestError::WrongRequest);
         }
+        // A captured Update still needs its original causal sender when
+        // projection returns, even if its reply observer has already left.
         if !original.submitted
+            && !original
+                .domain
+                .as_ref()
+                .is_some_and(|domain| domain.awaiting_projection())
             && !original
                 .deferred_root
                 .as_ref()

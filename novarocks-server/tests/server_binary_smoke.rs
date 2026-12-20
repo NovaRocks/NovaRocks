@@ -103,11 +103,12 @@ fn assert_rejects_management(port: u16, path: &str) {
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("set RPC listener read timeout");
-    write!(
-        stream,
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
-    )
-    .expect("write unauthenticated request");
+    // The HTTP/2 listener can reject the first bytes of an HTTP/1 request
+    // before write_fmt sends the path. Submit the complete probe together.
+    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .expect("write unauthenticated request");
     let mut response = Vec::new();
     match stream.read_to_end(&mut response) {
         Ok(_) => {

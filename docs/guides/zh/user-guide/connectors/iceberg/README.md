@@ -19,9 +19,13 @@ under the License.
 
 # Iceberg 操作与格式版本
 
+[两次追加与维护实操](snapshot-audit.md) · [逐项查表过程](procedures.md) · [按任务定位条件](#先确定读写条件)
+
 [数据源](../README.md) · [创建第一张表](../../getting-started/first-iceberg-table.md) · [存储](../../storage/README.md)
 
 先确定 Catalog，再看表版本。**写入使用 Iceberg REST**。Hive Metastore 提供只读兼容访问，可读取已有表、元数据和历史快照，变更或维护请求会被拒绝。列举出的名称也可能属于 Hive 表，详见 [Catalog 和认证](catalog.md)。
+
+想实际操作一次，可用[三笔交易](changes.md)验证分支内试写、主分支合并和按标签回查。已有表需要排查慢查询时，先核实[分区规则](partitioning.md)和[文件清单](metadata-tables.md)。
 
 ## 选择表版本
 
@@ -30,7 +34,7 @@ under the License.
 | 操作 | V1 | V2 | V3 | 条件和限制 |
 |---|---|---|---|---|
 | 建表、追加、查询 | 支持 | 支持 | 支持 | CTAS 需要 REST 支持暂存建表。检查[类型](data-types.md)和目标列约束。 |
-| 从已有文件登记数据 | 有条件 | 有条件 | 不支持 | [ADD FILES](dml.md#登记已有-parquet-文件) 要求启用过程、非分区表和带字段 ID 的 Parquet 等条件。 |
+| 从已有文件登记数据 | 有条件 | 有条件 | 不支持 | [`add_files`](dml.md#登记已有-parquet-文件) 要求启用过程、非分区表和带字段 ID 的 Parquet 等条件。 |
 | 删除 | 仅适用的元数据删除 | 可写位置删除 | 可写删除向量 | 主分支上能证明整文件匹配时可移除文件引用。V1 不支持需要逐行删除的条件。 |
 | 更新、合并 | 不支持 | 不支持 | 有条件 | 使用合并读取（MOR）。[UPDATE 和 MERGE](dml.md) 需要可写的目标类型，关联更新用 MERGE。 |
 | 读取已有快照 | 按已有快照 | 按已有快照 | 按已有快照 | [时间旅行](time-travel.md)使用真实快照 ID 或引用名，保留期会影响可读性。 |
@@ -45,6 +49,18 @@ under the License.
 - **维护和发布**。压缩数据文件使用 [`ALTER TABLE … EXECUTE optimize`](maintenance.md#-optimize)。清理快照、孤儿文件和重写 manifest 各有不同的作用范围。遇到提交结果未知，按[发布和冲突处理](lake-publication.md)核对后再决定下一步。
 - **视图**。检查[物化视图刷新](materialized-views.md)和[时间语义变化对旧视图的影响](temporal-view-upgrade.md)。
 
+## 表过程速查
+
+在可写的 Iceberg REST 表上使用 `ALTER TABLE 表名 EXECUTE 过程名`。带参数时，在过程名后加括号，例如 `ALTER TABLE lake.demo_shop.sales EXECUTE create_tag(name => 'before_load')`。这条语句会为当前快照创建标签，执行前请确认表已有快照且标签名可用。
+
+| 要做的事 | 过程 | 执行前核对 |
+|---|---|---|
+| 合并小文件或整理清单 | `optimize`、`optimize_manifests` | 前者重写选中的数据文件，后者整理 manifest。对照[维护指标](maintenance.md)判断实际工作量。 |
+| 清理历史或未引用的对象 | `expire_snapshots`、`remove_orphan_files` | 两者都可能删除文件。先核对[保留规则和并发写入](maintenance.md)，区分仍在引用的历史文件和尚未提交的文件。 |
+| 登记已有数据 | `add_files` | 在 Catalog 中显式开启。核对[版本、分区和 Parquet 字段 ID](dml.md#登记已有-parquet-文件)，登记后文件受表的清理策略约束。 |
+| 修改列或属性 | `move_column`、`set_column_not_null`、`unset_extra_properties` | 分别核对[列位置、已有空值和要移除的属性键](schema-evolution.md)。 |
+| 保留或释放快照引用 | `create_tag`、`drop_tag` | 先查 `"表名$refs"`。删除[标签](branches-and-tags.md)后，该标签不再保护对应的快照。 |
+
 ## 用三行数据核对维护参数
 
 保留[首次读写](../../getting-started/first-iceberg-table.md)创建的表，在同一个客户端终端逐行执行。后两条有意触发错误。
@@ -55,8 +71,23 @@ sql "ALTER TABLE $T EXECUTE optimize(file_size_threshold => 'abc')"
 sql "ALTER TABLE $T EXECUTE optimize(sorted_by => ARRAY['region'])"
 ```
 
-1. `0B` 是有效大小。在本例中，没有文件需要重写，三个计数都是 0。
+1. `0B` 是有效大小。本例只有追加，没有删除文件，三个计数都是 0。有删除记录时仍可能重写文件，详见[排序和定时维护](maintenance.md#排序和定时维护)。
 2. `abc` 不能解析为大小，错误中含 `sql.admit.invalid_table_procedure_argument`。
 3. `sorted_by` 尚不支持，返回 `NOT_SUPPORTED`。调整大小不能启用排序写入。
 
 用 `sql "SELECT count(*), sum(amount) FROM $T"` 复核三行合计 600，完成后回到[清理步骤](../../getting-started/first-iceberg-table.md#清理)。
+
+## 先确定读写条件
+
+| 读者手上的信息 | 下一步 | 还需要核实 |
+|---|---|---|
+| 只知道 Catalog | [REST 与 HMS](catalog.md) → [列举 Schema、表和字段](../../sql-statements/metadata.md) | 目录、对象存储和执行节点的访问条件分别核对。[Paimon](../paimon.md) 仍暂停读取 |
+| 拿到建表定义 | [列映射](data-types.md) → [默认值](default-values.md) → [演进](schema-evolution.md) | 新建使用 Parquet。ORC、AVRO 建表和 sorted_by 属性目前拒绝。查询 ORDER BY 不会设置文件排序 |
+| 打算删改行 | [变更与版本对照](../../sql-statements/mutation-checks.md) → [删除文件](deletion-vectors.md) → [行血缘](row-lineage.md) | V1 要证明整文件命中，V2 可按文件路径和位置删除，V3 需核对删除向量与已有删除记录，更新时检查行标识和最后更新序号 |
+| 知道某次发布或快照 | [分支和标签](branches-and-tags.md) → [时间旅行](time-travel.md) → [逐文件核实](metadata-tables.md) | 保留历史还需要保留关联的数据和删除文件。整理前后用同一业务查询对照 |
+| 需要估计行数和分布 | [SHOW STATS](../../sql-statements/show-stats.md) → [ANALYZE](../../sql-statements/analyze.md) | 列统计的空项、统计发布和文件级行数含义不同 |
+| 想复用查询 | [普通视图和结果表](../../sql-statements/views.md) → [物化视图](materialized-views.md) | 普通视图读取源查询。物化视图还要核对存储扩展、刷新、过期策略和改写条件 |
+
+### 视图数据不一致时
+
+先在同一目录读基表和普通视图，再查询物化视图以及 [system 中的状态](../../sql-statements/system-tables.md)。基表发生追加时，INLINE 可以回到源查询，因此结果最新也不能证明存储已经刷新。过期且设置 FAIL 的定义可能拒绝读取。保存刷新前后源表版本、刷新返回值和实际行集。只有实际计划使用该存储时才判定命中了改写。定义漂移或依赖变化时按[物化视图处理流程](materialized-views.md)重新核对可用性。

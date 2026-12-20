@@ -269,8 +269,8 @@ impl novarocks_connector_api::connector::ConnectorStorageResolver for NoVendedSt
     }
 }
 
-pub fn never_cancelled() -> novarocks_connector_api::connector::ConnectorStopView {
-    novarocks_connector_api::connector::ConnectorStopOwner::new().view()
+pub fn never_cancelled() -> novarocks_resource_api::stop::StopToken {
+    novarocks_resource_api::stop::StopSource::new().view()
 }
 
 pub fn test_request_context() -> novarocks_connector_api::connector::ConnectorRequestContext {

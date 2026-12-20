@@ -19,6 +19,8 @@ under the License.
 
 # NovaRocks 文档维护指南
 
+[参考条目与生成导航](guides/zh/developer-guide/contributing/references.md)说明如何标注函数、部署键和会话属性，如何查缺项及重建索引。
+
 本文件适用于 `docs/` 及其子目录。先确定读者要完成的任务，再选择页面。
 
 ## 入口和内容归属

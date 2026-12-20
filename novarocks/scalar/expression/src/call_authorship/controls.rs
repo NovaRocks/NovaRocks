@@ -164,13 +164,7 @@ pub fn installed_scalar_control_shape(
                 has_else: tail % 2 == 1,
             }
         }
-        ArgumentControl::HigherOrder {
-            body_ordinal,
-            body_demand,
-        } => ControlShape::HigherOrder {
-            body_ordinal,
-            body_demand,
-        },
+        ArgumentControl::HigherOrder { layout } => ControlShape::HigherOrder { layout },
         ArgumentControl::TemporalSource(_)
         | ArgumentControl::JsonPath
         | ArgumentControl::Aggregate

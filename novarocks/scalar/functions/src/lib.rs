@@ -1651,13 +1651,11 @@ fn select_exact_aggregate_overload<'a>(
         })
 }
 
-/// A diagnostic is consulted only after selection fails or at the original
-/// lambda analysis boundary. It never supplies a callable candidate.
+/// A diagnostic explains failed selection without contributing a candidate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NameDiagnostic {
     Unavailable,
     UnavailableSignature(FunctionOverloadId),
-    UnavailableLambda(FunctionOverloadId),
 }
 
 #[derive(Default)]
@@ -3100,9 +3098,6 @@ pub use invocation_scope::{
 pub mod string_split_part_core;
 
 pub mod approx_top_k_core;
-
-#[cfg(test)]
-mod common_type_m07_contract_tests;
 
 #[cfg(test)]
 mod aggregate_scalar_debug_legacy_contract_tests;

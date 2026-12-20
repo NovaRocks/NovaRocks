@@ -19,6 +19,8 @@ under the License.
 
 # 按改动选择测试
 
+[一次从 Rust 到 SQL 和文档的验证](reference.md)
+
 [开发者手册](../README.md) · [Rust 测试组织](rust-test-organization.md) · [测试治理](test-governance.md)
 
 先写清要证明的行为，再选择能观察它的层。用 `current_groups()` 举例，注册表可以证明有一条零参数签名，SQL 能验证用户看到的值，组文件刷新和跨请求身份则需要实际服务。
@@ -29,6 +31,8 @@ under the License.
 | 函数声明、绑定或内部算法 | [定向 Rust 测试](../getting-started/README.md#验证一个公开签名)与[测试位置](rust-test-organization.md#速查) | 核对具名用例确实被执行，覆盖成功和失败分支 |
 | 结果、列类型、顺序、错误或会话 | [SQL runner](../../../../../tests/sql/README.md#原生运行与输入) | 对照 [SQL 用例和错误断言](../../../../../tests/sql/README.md#trino-错误断言)，使用原生配置和匹配的数据集 |
 | 成员变化、认证、故障、重启、清理 | [System runner](../../../../../tests/system-test-runner/README.md) | 查看场景需要的角色、控制能力、外部服务和退出证据 |
+
+可按[一条函数调用的回归示例](cases.md)练习如何分别验证列类型、行值和预期错误。
 
 ## 查找用例和输入
 

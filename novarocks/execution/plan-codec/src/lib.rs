@@ -78,8 +78,6 @@ pub mod physical_writer_schema_v2;
 pub mod resource_preflight_v2;
 mod resource_source_model;
 mod runtime_filter_facts;
-#[cfg(test)]
-mod runtime_filter_test_support;
 mod sealed_write_targets;
 pub use runtime_filter_facts::runtime_filter_comparator_digest;
 pub mod value_type_table;

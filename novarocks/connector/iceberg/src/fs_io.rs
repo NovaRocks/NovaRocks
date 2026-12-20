@@ -1893,7 +1893,7 @@ mod tests {
 
     fn request(
         deadline: Instant,
-        cancellation: Arc<novarocks_connector_api::connector::ConnectorStopOwner>,
+        cancellation: Arc<novarocks_resource_api::stop::StopSource>,
     ) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             deadline,
@@ -1919,7 +1919,7 @@ mod tests {
         std::fs::write(&file, b"manifest").expect("file");
         let location = format!("file://{}", file.display());
         let binding = local_test_binding(None, tokio::runtime::Handle::current());
-        let cancelled = Arc::new(novarocks_connector_api::connector::ConnectorStopOwner::new());
+        let cancelled = Arc::new(novarocks_resource_api::stop::StopSource::new());
         let first = build_file_io_for_location(
             &location,
             binding.for_request(request(
@@ -1960,7 +1960,7 @@ mod tests {
             &location,
             binding.for_request(request(
                 Instant::now() + Duration::from_secs(30),
-                Arc::new(novarocks_connector_api::connector::ConnectorStopOwner::new()),
+                Arc::new(novarocks_resource_api::stop::StopSource::new()),
             )),
         );
         assert_eq!(
@@ -1984,7 +1984,7 @@ mod tests {
             &location,
             local_test_binding(None, tokio::runtime::Handle::current()).for_request(request(
                 Instant::now() - Duration::from_millis(1),
-                Arc::new(novarocks_connector_api::connector::ConnectorStopOwner::new()),
+                Arc::new(novarocks_resource_api::stop::StopSource::new()),
             )),
         );
         let input = file_io.new_input(&location).expect("input");

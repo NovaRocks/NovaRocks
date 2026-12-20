@@ -688,7 +688,7 @@ async fn a_pending_address_does_not_serialize_periodic_and_first_pulls() {
     let p_addr = address(&p);
     let responders = BTreeMap::from([(address(&q), q.clone()), (address(&r), r.clone())]);
     let (witness, mut probes) = tokio::sync::mpsc::unbounded_channel();
-    let mut service = CoordinatorNodeManager::new(
+    let service = CoordinatorNodeManager::new(
         &ClusterWorkerOpenConfig::new(
             ClusterRole::Coordinator,
             NodeVersion::try_new(VERSION).unwrap(),
@@ -706,11 +706,18 @@ async fn a_pending_address_does_not_serialize_periodic_and_first_pulls() {
             Box::pin(async move { outcome.into() })
         },
     );
-    service.runtime = Some(Handle::current());
     let service = Arc::new(service);
-    register(&service, &p, Instant::now());
-    register(&service, &q, Instant::now());
-    service.start_heartbeat_manager().unwrap();
+    service.start(
+        &CoordinationExecutor::for_test(tokio::runtime::Handle::current()),
+        catalog_manifest::CatalogManifestFetchLimits::test(),
+        |_, _, _| std::future::pending(),
+    );
+    for descriptor in [&p, &q] {
+        service
+            .register_backend(address(descriptor), descriptor.process_id())
+            .await
+            .unwrap();
+    }
     tokio::time::timeout(Duration::from_secs(2), async {
         let mut seen_q = 0;
         while seen_q < 2 {
@@ -718,36 +725,39 @@ async fn a_pending_address_does_not_serialize_periodic_and_first_pulls() {
                 seen_q += 1;
             }
         }
-        register(&service, &r, Instant::now());
+        service
+            .register_backend(address(&r), r.process_id())
+            .await
+            .unwrap();
         while probes.recv().await.unwrap() != address(&r) {}
     })
     .await
     .unwrap();
     service
-        .stop_heartbeat_manager_until(Instant::now() + Duration::from_secs(2))
+        .shutdown_until(Instant::now() + Duration::from_secs(2))
         .await
         .unwrap();
 }
 
 #[tokio::test]
-async fn shared_deadline_retains_the_same_heartbeat_join_for_retry() {
+async fn shared_deadline_retains_the_original_membership_root_for_retry() {
     let service = CoordinatorNodeManager::new_transient_for_test(1);
     let (release, held) = tokio::sync::oneshot::channel();
-    *service.heartbeat_task.lock().unwrap() = Some(tokio::spawn(async {
+    *service.root.lock().await = Some(tokio::spawn(async {
         held.await.unwrap();
     }));
-    let error = service
-        .stop_heartbeat_manager_until(Instant::now())
-        .await
-        .unwrap_err();
+    let error = service.shutdown_until(Instant::now()).await.unwrap_err();
     assert!(error.contains("shared shutdown deadline"));
-    assert!(service.heartbeat_task.lock().unwrap().is_some());
+    assert!(service.root.lock().await.is_some());
+    let original = *service.stop.borrow();
     release.send(()).unwrap();
+    tokio::task::yield_now().await;
     service
-        .stop_heartbeat_manager_until(Instant::now() + Duration::from_secs(1))
+        .shutdown_until(Instant::now() + Duration::from_secs(1))
         .await
         .unwrap();
-    assert!(service.heartbeat_task.lock().unwrap().is_none());
+    assert!(service.root.lock().await.is_none());
+    assert_eq!(*service.stop.borrow(), original);
 }
 
 #[test]
@@ -835,4 +845,145 @@ fn a_verified_but_incompatible_draining_process_cannot_supply_memory_readings() 
     }
     complete(&service, &p, reply, now);
     assert!(service.memory_members().is_empty());
+}
+
+#[test]
+fn local_driver_failure_only_releases_the_pending_probe() {
+    let service = CoordinatorNodeManager::new_transient_for_test(2);
+    let p = descriptor(9010, 9011);
+    let now = Instant::now();
+    register(&service, &p, now);
+    complete(&service, &p, test_heartbeat(&p), now);
+    complete(
+        &service,
+        &p,
+        HeartbeatOutcome::Failed {
+            err: "network".into(),
+        },
+        now,
+    );
+    let before = service.backend_rows().unwrap().pop().unwrap();
+    let probe = service.test_probe(&address(&p), now);
+    service.complete_probe(
+        &probe,
+        HeartbeatReply {
+            outcome: Err(crate::rpc::transport::LocalProbeFailure(
+                "driver panic".into(),
+            )),
+            channel: None,
+        },
+        Some(now),
+    );
+    service.with_state_at(Some(now), |state, _| {
+        let row = &state.registrations[&address(&p)];
+        assert_eq!(row.completed, Some((probe.instance, probe.sequence)));
+        assert_eq!(row.last_error.as_deref(), Some("network"));
+    });
+    let after = service.backend_rows().unwrap().pop().unwrap();
+    assert_eq!(after.consecutive_heartbeat_failures, 1);
+    assert_eq!(after.last_heartbeat_ms, before.last_heartbeat_ms);
+    assert_eq!(after.last_heartbeat_result, before.last_heartbeat_result);
+    assert_eq!(only_process(&service), p.process_id());
+    complete(&service, &p, test_heartbeat(&p), now);
+    assert_eq!(
+        service.backend_rows().unwrap()[0].consecutive_heartbeat_failures,
+        0
+    );
+}
+
+#[test]
+fn stale_snapshots_filter_expiry_without_changing_the_table_or_the_binding() {
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
+    let p = descriptor(9010, 9011);
+    let now = Instant::now();
+    register(&service, &p, now);
+    complete(&service, &p, test_heartbeat(&p), now);
+    let original = service.published.borrow().clone();
+    let binding = service
+        .bind_process_at_endpoint(p.process_id(), p.endpoint())
+        .unwrap();
+    let changes = service.subscribe_changes();
+    for _ in 0..2 {
+        service.read_at(now + REGISTRATION_TTL, |state, _| {
+            assert!(state.registrations.is_empty() && state.endpoint_owners.is_empty());
+            assert!(live_targets(state).is_empty());
+        });
+        assert!(Arc::ptr_eq(&original, &service.published.borrow()));
+        assert_eq!(
+            binding.observe().unwrap(),
+            WorkerProcessObservation::Current
+        );
+        assert!(!changes.has_changed().unwrap());
+    }
+    service.with_state_at(Some(now + REGISTRATION_TTL), |_, _| ());
+    assert!(changes.has_changed().unwrap());
+    assert_eq!(
+        binding.observe().unwrap(),
+        WorkerProcessObservation::Unobservable
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn heartbeat_restarts_from_the_latest_targets_and_does_not_replay_ticks() {
+    let p = descriptor(9010, 9011);
+    let q = descriptor(9020, 9021);
+    let responders = BTreeMap::from([(address(&p), p.clone()), (address(&q), q.clone())]);
+    let (tx, mut observed) = mpsc::unbounded_channel();
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let service = Arc::new(CoordinatorNodeManager::new(
+        &ClusterWorkerOpenConfig::new(
+            ClusterRole::Coordinator,
+            NodeVersion::try_new(VERSION).unwrap(),
+            Duration::from_secs(1),
+            1,
+        )
+        .unwrap(),
+        "topology-test".into(),
+        move |endpoint, _| {
+            tx.send((endpoint.clone(), Clock::now())).unwrap();
+            assert!(
+                !first.swap(false, std::sync::atomic::Ordering::SeqCst),
+                "first read loop fails"
+            );
+            let outcome = test_heartbeat(&responders[&endpoint]);
+            Box::pin(async move { outcome.into() })
+        },
+    ));
+    service.start(
+        &CoordinationExecutor::for_test(tokio::runtime::Handle::current()),
+        catalog_manifest::CatalogManifestFetchLimits::test(),
+        |_, _, _| std::future::pending(),
+    );
+    service
+        .register_backend(address(&p), p.process_id())
+        .await
+        .unwrap();
+    let (endpoint, at) = observed.recv().await.unwrap();
+    assert_eq!(endpoint, address(&p));
+    service
+        .register_backend(address(&q), q.process_id())
+        .await
+        .unwrap();
+    assert!(observed.is_empty());
+    tokio::time::advance(Duration::from_secs(3)).await;
+    let mut seen = BTreeSet::new();
+    for _ in 0..2 {
+        let (endpoint, when) = observed.recv().await.unwrap();
+        assert!(when >= at + Duration::from_secs(1));
+        seen.insert(endpoint);
+    }
+    assert_eq!(seen, BTreeSet::from([address(&p), address(&q)]));
+    tokio::task::yield_now().await;
+    assert!(observed.is_empty());
+    assert_eq!(service.snapshot().unwrap().targets().len(), 2);
+    service
+        .shutdown_until((Clock::now() + Duration::from_secs(1)).into_std())
+        .await
+        .unwrap();
+    assert!(
+        service
+            .register_backend(address(&p), p.process_id())
+            .await
+            .is_err()
+    );
 }

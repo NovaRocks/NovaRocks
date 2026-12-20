@@ -25,8 +25,8 @@ use arrow::{
 };
 use async_trait::async_trait;
 use novarocks_connector_api::connector::{
-    ConnectorRequestContext, ConnectorStopOwner, DiscoveredColumn, DiscoveredRelation,
-    DiscoveryProjection, DiscoveryRelationKind,
+    ConnectorRequestContext, DiscoveredColumn, DiscoveredRelation, DiscoveryProjection,
+    DiscoveryRelationKind,
 };
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
@@ -42,6 +42,7 @@ use novarocks_query::{
     },
     view::{LocalViewSnapshot, QueryViewService, ViewService},
 };
+use novarocks_resource_api::stop::StopSource;
 use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
 use novarocks_sql::system_table::{
     SystemTableBinding, SystemTableDeclaration, SystemTableKeyConstraint, SystemTableKeyValues,
@@ -84,7 +85,7 @@ struct Source {
     relation_error: Option<ConnectorError>,
     on_relation_error: Option<Box<dyn Fn() + Send + Sync>>,
     output_error: Option<ConnectorError>,
-    stop_after_view: Option<ConnectorStopOwner>,
+    stop_after_view: Option<StopSource>,
     mvs: Vec<MaterializedViewFacts>,
     observed: Result<Vec<MvSourceObservation>, ConnectorError>,
     upstream: Result<Vec<String>, ConnectorError>,
@@ -381,7 +382,7 @@ impl StatementSystemTableSource for Source {
 fn context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
@@ -1056,7 +1057,7 @@ async fn request_stop_and_deadline_fail_before_any_listing() {
         "information_schema",
         "tables",
     );
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let cancelled = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         stop.view(),
@@ -1068,7 +1069,7 @@ async fn request_stop_and_deadline_fail_before_any_listing() {
     stop.request_stop();
     let deadline = ConnectorRequestContext::try_new(
         Instant::now() - Duration::from_secs(1),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
@@ -1098,7 +1099,7 @@ async fn request_stop_and_deadline_fail_before_any_listing() {
 
 #[tokio::test]
 async fn original_view_connector_failure_precedes_a_concurrent_stop() {
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         stop.view(),

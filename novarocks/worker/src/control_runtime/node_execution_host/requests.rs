@@ -38,6 +38,7 @@ use endpoint::NodeExecutionRequestEndpoint;
 use task_route::TaskRequestRoute;
 
 use super::NodeExecutionHostRecord;
+use crate::control_runtime::request_ready::{PendingJob, handoff::Source as HandoffSource};
 use crate::control_runtime::source_slot_issuer::{
     SourceSlotIssueError, SourceSlotIssuePartial, UnusedRetirementProgress,
 };
@@ -599,6 +600,25 @@ pub(crate) struct NodeExecutionRequestCustody {
         Option<crate::control_runtime::request_observation::RequestObservationJob>,
     protocol_observation_kind:
         crate::control_runtime::request_observation::NodeExecutionObservationKind,
+}
+impl NodeExecutionRequestCustody {
+    fn retained_source(&self) -> Option<HandoffSource> {
+        if self.class != InputClass::Ordinary {
+            return None;
+        }
+        if let Some(create) = &self.create {
+            return (!create.transferred
+                && (create.payload.is_some() || create.disposal.is_some()))
+            .then_some(HandoffSource::Create);
+        }
+        if self.rejected_domain.is_some() {
+            return Some(HandoffSource::RejectedUpdate);
+        }
+        self.domain
+            .as_ref()
+            .and_then(|domain| domain.custody.as_ref())
+            .map(|_| HandoffSource::Update)
+    }
 }
 /// Test-only neutral observations of one actual R. No Work, Scope, report,
 /// completion consumer or unique authority escapes through this snapshot.
@@ -3164,7 +3184,10 @@ impl NodeExecutionHostRecord {
             Ok(()) => original
                 .endpoint
                 .ready()
-                .clear_capacity_wait(original.endpoint.external().slot())
+                .clear_capacity_wait(
+                    original.endpoint.external().slot(),
+                    PendingJob::Notification,
+                )
                 .map_err(NodeExecutionRequestError::Ready)?,
             Err((error, job)) => {
                 let super::task_io::TaskIoHostJob::ReplyNotification(job) = job else {
@@ -3175,7 +3198,13 @@ impl NodeExecutionHostRecord {
                     original
                         .endpoint
                         .ready()
-                        .park_capacity(original.endpoint.external().slot(), before)
+                        .park_capacity(
+                            original.endpoint.external().slot(),
+                            before,
+                            PendingJob::Notification,
+                            original.retained_source(),
+                            error,
+                        )
                         .map_err(NodeExecutionRequestError::Ready)?;
                 }
                 if let (Some(signal), Some(before)) = (&ports.capacity, before) {
@@ -3260,7 +3289,7 @@ impl NodeExecutionHostRecord {
                 original
                     .endpoint
                     .ready()
-                    .clear_capacity_wait(original.endpoint.external().slot())
+                    .clear_capacity_wait(original.endpoint.external().slot(), PendingJob::Disposal)
                     .map_err(NodeExecutionRequestError::Ready)?;
             }
             Err((error, job)) => {
@@ -3272,7 +3301,13 @@ impl NodeExecutionHostRecord {
                     original
                         .endpoint
                         .ready()
-                        .park_capacity(original.endpoint.external().slot(), before)
+                        .park_capacity(
+                            original.endpoint.external().slot(),
+                            before,
+                            PendingJob::Disposal,
+                            Some(HandoffSource::Create),
+                            error,
+                        )
                         .map_err(NodeExecutionRequestError::Ready)?;
                 }
                 if let (Some(signal), Some(before)) = (&ports.capacity, before) {
@@ -3327,7 +3362,7 @@ impl NodeExecutionHostRecord {
             Ok(()) => original
                 .endpoint
                 .ready()
-                .clear_capacity_wait(original.endpoint.external().slot())
+                .clear_capacity_wait(original.endpoint.external().slot(), PendingJob::Observation)
                 .map_err(NodeExecutionRequestError::Ready)?,
             Err((error, job)) => {
                 let super::task_io::TaskIoHostJob::RequestObservation(job) = job else {
@@ -3338,7 +3373,13 @@ impl NodeExecutionHostRecord {
                     original
                         .endpoint
                         .ready()
-                        .park_capacity(original.endpoint.external().slot(), before)
+                        .park_capacity(
+                            original.endpoint.external().slot(),
+                            before,
+                            PendingJob::Observation,
+                            original.retained_source(),
+                            error,
+                        )
                         .map_err(NodeExecutionRequestError::Ready)?;
                 }
                 if let (Some(signal), Some(before)) = (&ports.capacity, before) {

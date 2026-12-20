@@ -919,7 +919,7 @@ pub(crate) mod tests {
         let decoded = novarocks_plan_codec::physical_package_v2::decode_fragment_package(
             &frozen.package,
             &model,
-            &novarocks_plan_codec::physical_package_v2::test_support::decode_limits(),
+            &novarocks_plan_codec::physical_package_v2::testkit::decode_limits(),
             &control,
         )
         .expect("checked package decodes");

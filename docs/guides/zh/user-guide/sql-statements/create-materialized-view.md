@@ -1,0 +1,50 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# CREATE MATERIALIZED VIEW
+
+[语句索引](README.md) · [语言规则](../sql-language/README.md) · [Iceberg 版本限制](../connectors/iceberg/README.md)
+
+保存查询定义并建立私有存储，供后续刷新、读取和可用的自动改写使用。
+
+## 语法
+
+```text
+CREATE [ OR REPLACE ] MATERIALIZED VIEW [ IF NOT EXISTS ] view_name
+    [ GRACE PERIOD interval ] [ WHEN STALE { INLINE | FAIL } ]
+    [ COMMENT 'text' ] [ WITH (property = value [, ...]) ] AS query
+```
+
+OR REPLACE 与 IF NOT EXISTS 互斥。前者请求更换已有定义，后者在同名物化视图存在时跳过创建。它们都不能把普通表就地转成物化视图。GRACE PERIOD 指定允许的宽限间隔。超过宽限期时，INLINE 允许使用源查询，FAIL 要求报告过期。先确定源表、投影列与分区方式是否满足[定义约束](../connectors/iceberg/materialized-views.md)。显式列名便于以后定位类型变化。不要使用 [TABLE 查询体](table.md) 直接定义物化视图。定义成功后单独做首次刷新，再验证实际数据。
+
+## 示例
+
+先按[物化视图配置](../connectors/iceberg/materialized-views.md)启用 REST 存储扩展，在同一连接执行 `USE lake.demo_shop`。HTTP 客户端同时提供默认 Catalog 和 Schema。下例沿用专用 sales 表的最初两行。
+
+```sql
+CREATE MATERIALIZED VIEW lake.demo_shop.mv_sales AS
+SELECT id, amount FROM lake.demo_shop.sales;
+SHOW CREATE MATERIALIZED VIEW lake.demo_shop.mv_sales;
+```
+
+检查结果中的查询、宽限期、过期行为和存储属性。这里默认宽限期为零，WHEN STALE INLINE 允许读时回到原查询。看到结果正确还不足以证明已刷新。即使基表写全三段名，省略默认上下文也可能报 `missing default catalog`。
+
+## 相关操作
+
+[REFRESH MATERIALIZED VIEW](refresh-materialized-view.md) · [SHOW 与诊断](metadata.md)

@@ -28,14 +28,14 @@ Iceberg `variant` 是逻辑类型。NovaRocks 读取其他引擎写出的顶层 
 | 顶层 Variant 读取与表达式求值 | 支持；受下文 manifest 统计限制 |
 | STRUCT / LIST / MAP 中嵌套 Variant | 不支持；投影该基础列时报错，只选其他列仍可读 |
 | CREATE / ALTER ADD Variant 列 | 任意层级、默认 / v2 / v3 均拒绝；含 IF NOT EXISTS |
-| INSERT / OVERWRITE / UPDATE / MERGE / OPTIMIZE 数据重写 | 目标表任意层级含 Variant 时拒绝，包括只插入的 MERGE |
+| INSERT / UPDATE / MERGE / OPTIMIZE 数据重写 | 目标表任意层级含 Variant 时拒绝，包括只插入的 MERGE |
 | CTAS / MV 暂存建表 | 列定义含 Variant 时在 namespace 探测与暂存请求之前拒绝 |
 | CREATE TABLE LIKE | 保留源声明类型；目标含 Variant 时拒绝，不探测或创建目标 |
 | 已有表的普通 schema 修改 | 普通 ADD、rename / comment / drop / reorder 等保留；已有 Variant 同类型 MODIFY 沿原 no-op 规则 |
-| ADD FILES | 规划准入目标为 v1/v2，含 Variant 的 v3 表不准入 |
+| `add_files` | 规划准入目标为 v1/v2，含 Variant 的 v3 表不准入 |
 | DELETE | v3 部分覆盖写 DV，完整覆盖逻辑移除数据文件及独占旧位置删除项；不因表内存在普通 Variant 列而拒绝 |
 | TRUNCATE | 不写出 Variant 数据文件，沿原有元数据操作路径执行 |
-| ADD EQUALITY DELETE | 等值键不能是 Variant；表内其他 Variant 列不构成全表禁止 |
+| `add_equality_delete`（仅启用开发控制的构建） | 等值键不能是 Variant。其他列可以包含 Variant。正式构建的[等值删除](deletion-vectors.md)仅支持读取。 |
 | shredding 写入与属性 | 不支持；CREATE / CTAS / ALTER SET 拒绝 `write.parquet.variant-shredding.` 前缀 |
 | Variant 在 partition spec / sort order / equality_ids | 不支持 |
 | Variant predicate pushdown 到 Parquet | 不支持；表达式在执行侧求值 |

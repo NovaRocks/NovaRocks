@@ -163,6 +163,13 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     )
                     .await?;
                 }
+                #[cfg(novarocks_dev_controls)]
+                if Instant::now() >= original_deadline {
+                    return Ok(crate::task_protocol::refusal(
+                        identity,
+                        OperationOutcome::OperationTimedOut,
+                    ));
+                }
                 let (request, input, retained) = decoded.into_parts_with_retained_bytes();
                 #[cfg(novarocks_dev_controls)]
                 let task_identity = request.identity();
@@ -515,7 +522,6 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
         let request = header
             .as_neutral()
             .ok_or_else(|| Status::internal("decoded creation header lacks a credential update"))?;
-        #[cfg(novarocks_dev_controls)]
         let original_deadline = deadline;
         let deadline = self.deadline(deadline);
         let node_execution = request.node_execution();
@@ -529,6 +535,12 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 controls,
                 request.node_execution(),
             )?;
+        }
+        if Instant::now() >= original_deadline {
+            return Ok(crate::task_protocol::refusal(
+                identity,
+                OperationOutcome::OperationTimedOut,
+            ));
         }
         match self.control.establish(request, deadline).await {
             Ok(original) => {
@@ -1062,6 +1074,7 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         use novarocks_rpc_codec::operation::{
             decode_final_node_execution_read, encode_final_node_execution_info,
         };
+        #[cfg(novarocks_dev_controls)]
         use prost::Message;
         let request = decode_final_node_execution_read(
             &request,
@@ -1130,19 +1143,7 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
                 execution.attempt_id().get()
             );
         }
-        if response.encoded_len() <= limit {
-            return Ok(response);
-        }
-        let refusal = encode_final_node_execution_info(
-            node_execution,
-            Err(OperationOutcome::ReplyCapacityExceeded),
-        );
-        if refusal.encoded_len() <= limit {
-            return Ok(refusal);
-        }
-        Err(Status::resource_exhausted(
-            "diagnostic reply limit cannot hold a refusal",
-        ))
+        fit_final_node_reply(node_execution, response, limit)
     }
 
     async fn get_final_task_info(
@@ -1208,6 +1209,28 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
             result: Some(result),
         })
     }
+}
+
+fn fit_final_node_reply(
+    node_execution: novarocks_execution_types::NodeExecutionRef,
+    response: proto::GetFinalNodeExecutionInfoResponse,
+    limit: usize,
+) -> Result<proto::GetFinalNodeExecutionInfoResponse, Status> {
+    use novarocks_rpc_codec::operation::encode_final_node_execution_info;
+    use prost::Message;
+    if response.encoded_len() <= limit {
+        return Ok(response);
+    }
+    let refusal = encode_final_node_execution_info(
+        node_execution,
+        Err(OperationOutcome::ReplyCapacityExceeded),
+    );
+    if refusal.encoded_len() <= limit {
+        return Ok(refusal);
+    }
+    Err(Status::resource_exhausted(
+        "diagnostic reply limit cannot hold a refusal",
+    ))
 }
 
 fn encode_task_domain(
@@ -1379,3 +1402,6 @@ mod task_update_ack_tests {
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     }
 }
+
+#[cfg(test)]
+mod tests;

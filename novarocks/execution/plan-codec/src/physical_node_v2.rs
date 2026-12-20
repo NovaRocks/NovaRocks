@@ -702,9 +702,7 @@ pub(crate) fn decode_header(
 }
 
 #[cfg(test)]
-mod error_tests;
-#[cfg(test)]
-mod owner_tests;
+mod tests;
 
 impl From<novarocks_constant_types::ConstantTableError> for NodeCodecError {
     fn from(error: novarocks_constant_types::ConstantTableError) -> Self {

@@ -597,7 +597,7 @@ fn management_backends(
     );
     let document: serde_json::Value = serde_json::from_str(&response.body)?;
     ensure!(
-        document["schema_version"] == 4,
+        document["schema_version"] == 5,
         "{phase}: unexpected topology document {document}"
     );
     let rows: Vec<ObservedBackend> = serde_json::from_value(document["workers"].clone())?;

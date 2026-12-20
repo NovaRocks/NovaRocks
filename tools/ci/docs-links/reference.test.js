@@ -1,0 +1,69 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { files, keys, render, sections } from './reference.js';
+
+const text = (name, marker, extra = '') => '### `' + name + '`' + extra + '\n\n<!-- doc:' + marker + ' -->\n\nExample.\n';
+const catalog = {
+  [files.function]: '| `reverse` | scalar | `varchar(x)` | `varchar(x)` |\n| `reverse` | scalar | `array(T)` | `array(T)` |\n',
+  [files.session]: '## 系统\n| `x` | boolean | 生效 | — |\n## Iceberg\n| `x` | boolean | 无执行效果 | — |\n',
+  [files.config]: '| `k` | `node.properties` | worker | required |\n| `k` | `config.properties` | coordinator | accepted-no-effect |\n',
+};
+const words = text('reverse', 'function (varchar(x))', ' 文本');
+const rest = text('reverse', 'function (array(T))') + text('x', 'session 系统') + text('k', 'config node.properties');
+const entries = (first = words) => [...sections('functions/strings.md', first), ...sections('other.md', rest)];
+const strict = new Set(Object.keys(files));
+
+test('each overload reaches its own heading, even after edits', () => {
+  const { output } = render(catalog, entries(), strict);
+  assert.match(output[files.function], /strings.md#reverse-文本/);
+  assert.match(output[files.function], /\.\.\/other.md#reverse/);
+  assert.equal(output[files.config], catalog[files.config]);
+  assert.match(output[keys], /other.md#k/);
+  assert.deepEqual(render(output, entries(), strict).output, output);
+  const changed = render(output, entries(words.replace('文本', '新标题')), strict).output;
+  assert.notEqual(output[files.function], changed[files.function]);
+  assert.match(changed[files.function], /reverse-新标题/);
+});
+
+test('unknown, ambiguous and malformed claims include a location', () => {
+  assert.throws(() => render(catalog, entries(text('missing', 'function')), strict), /strings.md:1 missing/);
+  assert.throws(() => render(catalog, entries(text('reverse', 'function')), strict), /conflicting sections.*strings.md:1.*other.md:1/);
+  assert.throws(() => sections('a.md', '## Name\n\n<!-- doc:function -->'), /a.md:1/);
+});
+
+test('missing overload is reportable or fatal, related names cannot hide it', () => {
+  const c = { ...catalog, [files.function]: catalog[files.function] + '| `reverse` | scalar | `varbinary` | `varbinary` |\n' };
+  assert.match(render(c, entries(), new Set()).gaps[0].id, /reverse \(varbinary\)/);
+  assert.throws(() => render(c, entries(), strict), /reverse \(varbinary\)/);
+  assert.throws(() => render(catalog, entries(''), strict), /reverse \(varchar/);
+  assert.equal(render(c, sections('a.md', text('reverse', 'function')), new Set(['function'])).counts.function, '3/3');
+});
+
+test('a newly effective property needs a target in the correct scope', () => {
+  const changed = { ...catalog, [files.config]: catalog[files.config].replace('accepted-no-effect', 'mapped'),
+    [files.session]: catalog[files.session].replace('无执行效果', '受限') };
+  assert.deepEqual(render(changed, entries(), new Set()).gaps.map(g => g.kind).sort(), ['config', 'session']);
+  assert.throws(() => render(changed, entries(), strict), /k config.properties/);
+});
+
+test('literal examples do not claim headings, duplicate slugs stay distinct', () => {
+  const blocks = sections('a.md', '~~~md\n' + words + '~~~\n\n' + words + words);
+  assert.deepEqual(blocks.map(e => e.anchor), ['reverse-文本', 'reverse-文本-1']);
+});

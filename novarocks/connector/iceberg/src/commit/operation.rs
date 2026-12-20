@@ -31,8 +31,9 @@ use crate::iceberg::spec::TableMetadata;
 use crate::iceberg::{Error, ErrorKind, Result};
 use crate::resources::IcebergCatalogRuntime;
 use futures::StreamExt;
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_fs::{FileCancellation, FileIdentity, FileReadRange};
+use novarocks_resource_api::stop::StopSource;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::RegisteredNewFiles;
@@ -784,7 +785,7 @@ impl IcebergCommitOperation {
         let until = tokio::time::Instant::from_std(deadline);
         // The original stop and deadline cannot cancel cleanup. Preserve only the exact storage
         // resolver and request origin, never mint a replacement storage authority.
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let mut request = match ConnectorRequestContext::try_new(
             deadline,
             stop.view(),

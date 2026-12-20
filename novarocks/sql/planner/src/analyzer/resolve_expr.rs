@@ -2109,16 +2109,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 .map_err(AnalyzeError::function_resolution)?;
             if !known_scalar {
                 let diagnostic = self.function_catalog.name_diagnostic(&name);
-                if let Some(novarocks_functions::NameDiagnostic::UnavailableLambda(overload)) =
-                    diagnostic
-                {
-                    return Err(AnalyzeError::function_binding(
-                        novarocks_functions::FunctionBindingError::UnavailableImplementation(
-                            overload.clone(),
-                        ),
-                    )
-                    .at_type_mismatch(func.span));
-                }
                 if diagnostic.is_none() {
                     // Design: ADR-0348 (docs/adr/ADR-0348-analyze-ordinary-arguments-before-reporting-unknown-functions.md)
                     // Ordinary arguments have a scope now. Direct lambdas need a
@@ -2136,17 +2126,26 @@ impl<'a> super::AnalyzerContext<'a> {
                     ));
                 }
             }
-            let [collection @ .., ast::Expr::Lambda(lambda)] = effective_arg_exprs else {
-                return Err(AnalyzeError::unknown_function(
-                    format!("No matching signature for function {name}"),
-                    func.span,
-                ));
-            };
+            let first = effective_arg_exprs
+                .iter()
+                .position(|expr| matches!(expr, ast::Expr::Lambda(_)))
+                .expect("lambda argument");
+            let (collection, callbacks) = effective_arg_exprs.split_at(first);
+            let lambdas = callbacks
+                .iter()
+                .map(|expr| match expr {
+                    ast::Expr::Lambda(lambda) => Ok(&**lambda),
+                    _ => Err(AnalyzeError::unknown_function(
+                        format!("No matching signature for function {name}"),
+                        func.span,
+                    )),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             let collection = collection
                 .iter()
                 .map(|arg| self.analyze_expr(arg, scope))
                 .collect::<Result<Vec<_>, _>>()?;
-            return self.analyze_collection_lambda(func, name, collection, lambda, scope);
+            return self.analyze_collection_lambda(func, name, collection, &lambdas, scope);
         }
 
         let mut args_typed = Vec::with_capacity(effective_arg_exprs.len());
@@ -2585,11 +2584,14 @@ impl<'a> super::AnalyzerContext<'a> {
         func: FunctionMetadata<'_>,
         name: String,
         collection: Vec<TypedExpr>,
-        lambda: &ast::LambdaExpr,
+        lambdas: &[&ast::LambdaExpr],
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
-        let (candidate, collection) =
-            self.begin_collection_lambda(&name, collection, lambda.arguments.len(), func.span)?;
+        let arities = lambdas
+            .iter()
+            .map(|lambda| lambda.arguments.len())
+            .collect::<Vec<_>>();
+        let candidate = self.begin_collection_lambda(&name, &collection, &arities, func.span)?;
         if func.window.is_some() {
             return Err(AnalyzeError::unsupported_expression(
                 format!("function {name} is not supported with OVER clause"),
@@ -2616,15 +2618,8 @@ impl<'a> super::AnalyzerContext<'a> {
                 func.span,
             ));
         }
-        let (params, body) = scope.bind_lambda(lambda, candidate.parameter_types(), self)?;
-        let lambda = TypedExpr {
-            value_type: body.value_type.clone(),
-            kind: ExprKind::LambdaFunction {
-                params,
-                body: ast::AstBox::new(body),
-            },
-        };
-        let bound = self.finish_collection_lambda(&candidate, collection, lambda, func.span)?;
+        let bound =
+            self.finish_collection_lambda(candidate, collection, lambdas, scope, func.span)?;
         func.check_argument_count(&name)?;
         Ok(TypedExpr {
             value_type: bound.value_type().clone(),

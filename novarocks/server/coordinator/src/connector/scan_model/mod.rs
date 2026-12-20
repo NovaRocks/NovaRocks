@@ -1471,7 +1471,7 @@ mod tests {
         let lease = lease(vec![FixtureScanFile::new("s3://fixture/a.parquet")]);
         let metadata = load(&lease, "orders");
         let live = crate::connector::test_request_context();
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         stop.request_stop();
         let cancelled = ConnectorRequestContext::try_new(
             live.deadline(),

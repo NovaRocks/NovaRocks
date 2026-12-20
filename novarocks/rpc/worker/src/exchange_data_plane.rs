@@ -88,10 +88,24 @@ impl RpcExchangeDataPlane {
             .clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn deliver_unit(
         &self,
         raw: proto::novarocks::DeliverExchangeUnitRequest,
         caller: novarocks_cluster_types::WorkerProcessId,
+    ) -> Result<proto::novarocks::DeliverExchangeUnitResponse, tonic::Status> {
+        self.deliver_unit_until(
+            raw,
+            caller,
+            crate::task_protocol::TaskIngressTiming::test_deadline(),
+        )
+    }
+
+    pub(crate) fn deliver_unit_until(
+        &self,
+        raw: proto::novarocks::DeliverExchangeUnitRequest,
+        caller: novarocks_cluster_types::WorkerProcessId,
+        deadline: std::time::Instant,
     ) -> Result<proto::novarocks::DeliverExchangeUnitResponse, tonic::Status> {
         use novarocks_execution::runtime::task::io::exchange_unit::{
             ExchangeUnitPayload, ExchangeUnitReceiverFrame,
@@ -124,6 +138,7 @@ impl RpcExchangeDataPlane {
                 .block_on(claim.wait_for_action_end())
                 .map_err(tonic::Status::failed_precondition)?;
         }
+        crate::rpc_ingress::check_deadline(deadline)?;
         let request_range = frame.request_range();
         let sender_count = frame.sender_count;
         let outcome = {
@@ -192,10 +207,24 @@ impl RpcExchangeDataPlane {
         ))
     }
 
+    #[cfg(test)]
     pub(crate) fn register_unit_demands(
         &self,
         raw: proto::novarocks::RegisterExchangeDemandRequest,
         caller: novarocks_cluster_types::WorkerProcessId,
+    ) -> Result<proto::novarocks::RegisterExchangeDemandResponse, tonic::Status> {
+        self.register_unit_demands_until(
+            raw,
+            caller,
+            crate::task_protocol::TaskIngressTiming::test_deadline(),
+        )
+    }
+
+    pub(crate) fn register_unit_demands_until(
+        &self,
+        raw: proto::novarocks::RegisterExchangeDemandRequest,
+        caller: novarocks_cluster_types::WorkerProcessId,
+        deadline: std::time::Instant,
     ) -> Result<proto::novarocks::RegisterExchangeDemandResponse, tonic::Status> {
         use novarocks_execution::runtime::task::io::exchange_unit::{
             ExchangeDemandEntry, ExchangeDemandOperation,
@@ -207,6 +236,7 @@ impl RpcExchangeDataPlane {
         )
         .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
         self.check_unit_pair(batch.pair, caller)?;
+        crate::rpc_ingress::check_deadline(deadline)?;
         let mut outcomes = Vec::with_capacity(batch.entries.len());
         for entry in batch.entries {
             let stream = entry.stream;
@@ -251,6 +281,8 @@ impl RpcExchangeDataPlane {
         &self,
         raw: proto::novarocks::SubscribeExchangeGrantsRequest,
         caller: novarocks_cluster_types::WorkerProcessId,
+        response_max_bytes: usize,
+        deadline: std::time::Instant,
     ) -> Result<crate::exchange_grant_subscription::ExchangeGrantStream, tonic::Status> {
         use novarocks_rpc_codec::exchange_unit_codec as codec;
         let subscription = codec::decode_grant_subscription(
@@ -259,10 +291,11 @@ impl RpcExchangeDataPlane {
         )
         .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
         self.check_unit_pair(subscription.pair, caller)?;
+        crate::rpc_ingress::check_deadline(deadline)?;
         let publisher = self
             .initialize_unit_publications()
             .map_err(crate::exchange_grant_subscription::failure_status)?;
-        publisher.subscribe(subscription)
+        publisher.subscribe(subscription, response_max_bytes)
     }
 
     fn check_unit_pair(

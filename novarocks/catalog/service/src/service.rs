@@ -2548,8 +2548,8 @@ mod tests {
             ConnectorCatalogMutationOperation, ConnectorCatalogMutationResolver,
             ConnectorCatalogMutationSession, ConnectorMetadataMaintenanceExecuteRequest,
             ConnectorMetadataMaintenanceOperation, ConnectorMetadataMaintenanceResolver,
-            ConnectorRefAction, ConnectorRequestContext, ConnectorStopOwner,
-            ExternalMutationEffect, ExternalMutationOutcome,
+            ConnectorRefAction, ConnectorRequestContext, ExternalMutationEffect,
+            ExternalMutationOutcome,
         };
         use novarocks_connector_types::{
             ConnectorError, ConnectorTableHandle, ConnectorTableIdentity,
@@ -2558,6 +2558,7 @@ mod tests {
         use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
         use novarocks_iceberg::access_binding::IcebergReadBinding;
         use novarocks_iceberg::{IcebergControlRoleBindingFactory, iceberg};
+        use novarocks_resource_api::stop::StopSource;
         use serde_json::{Value, json};
         use std::io::{Read, Write};
         use std::net::{TcpListener, TcpStream};
@@ -2777,7 +2778,7 @@ mod tests {
                 }
             }
         }
-        fn context(stop: &ConnectorStopOwner, budget: Duration) -> ConnectorRequestContext {
+        fn context(stop: &StopSource, budget: Duration) -> ConnectorRequestContext {
             ConnectorRequestContext::try_new(
                 Instant::now() + budget,
                 stop.view(),
@@ -2956,7 +2957,7 @@ mod tests {
             // This request-only handle freezes names, never a guessed UUID/base.
             // The real connector plans and executes against its fresh catalog facts.
             let handle = ConnectorTableHandle::try_new(selected_catalog_name.clone(), bytes::Bytes::from_static(br#"{"namespace":"db","table":"t","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).unwrap();
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let planning = context(&stop, Duration::from_secs(20));
             let plan = first
                 .plan_operation(

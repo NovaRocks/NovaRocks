@@ -2280,7 +2280,7 @@ mod tests {
     // test; every guard is dropped before the runtime and warehouse exit.
     #[test]
     fn authoritative_observation_bypasses_request_and_generation_caches() {
-        use novarocks_connector_api::connector::ConnectorStopOwner;
+        use novarocks_resource_api::stop::StopSource;
         use std::time::{Duration, Instant};
 
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -2338,7 +2338,7 @@ mod tests {
             .physical_table_cache()
             .insert("analytics", "frozen", stale.clone())
             .expect("generation cache");
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let request = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),

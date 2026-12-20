@@ -161,19 +161,20 @@ mod tests {
 
     use super::*;
     use arrow::datatypes::Schema;
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_types::{
         ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnVisibility,
         ConnectorTableDefinitionColumn, ConnectorTableDefinitionStructField,
         ConnectorTablePlanningFacts,
     };
+    use novarocks_resource_api::stop::StopSource;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             1_024,
             64 * 1_024,
             novarocks_connector_types::testkit::statement_operation_identity(),

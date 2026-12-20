@@ -279,6 +279,7 @@ impl ActualStatisticsRun {
         // Observe the SAME checked End receipt after real EOF CPU work and
         // End.complete. Neither a peer offer nor final ACK substitutes for it.
         let output = self.output.as_ref().unwrap();
+        let end_until = Instant::now() + wait;
         let checked_end = drive_until_with_original_clock(
             &process,
             async {
@@ -286,7 +287,7 @@ impl ActualStatisticsRun {
                     tokio::task::yield_now().await;
                 }
             },
-            Instant::now() + wait,
+            end_until,
             None,
         )
         .await;
@@ -353,6 +354,21 @@ impl ActualStatisticsRun {
         // has accepted the cancellation. Its result and physical exit still
         // traverse the ordinary logical and attempt hosts.
         let memory = if let StatisticsRecipeCase::ClusterMemory(reason) = case {
+            // Root End and the status RPC travel independently. Cancellation
+            // can stop a pending subscription before it reaches the peer.
+            // Observe the required request while the terminal is still held.
+            drive_until_with_original_clock(
+                &process,
+                async {
+                    while peer.subscription_requests().is_empty() {
+                        tokio::task::yield_now().await;
+                    }
+                },
+                end_until,
+                None,
+            )
+            .await
+            .expect("statistics peer did not receive the status subscription before cancellation");
             let registry = self.supervisor.as_ref().unwrap().memory_registry();
             let candidates = registry.memory_candidates(Default::default());
             assert_eq!(candidates.len(), 1);

@@ -46,6 +46,7 @@ pub enum AckPayload {
 pub enum LocalDispatchResult {
     IngressRejected(IngressRejection),
     NonWorkerRejected,
+    UnclassifiedRejection,
     ApplyReplyContractViolation,
     TransportUnknown,
 }
@@ -488,6 +489,7 @@ impl OperationReply {
             OperationReplyResult::Local { result, .. } => match result {
                 LocalDispatchResult::IngressRejected(reason) => D::IngressRejected(*reason),
                 LocalDispatchResult::NonWorkerRejected => D::NonWorkerRejected,
+                LocalDispatchResult::UnclassifiedRejection => D::UnclassifiedRejection,
                 LocalDispatchResult::ApplyReplyContractViolation => D::ApplyReplyContractViolation,
                 LocalDispatchResult::TransportUnknown => D::TransportUnknown,
             },
@@ -547,17 +549,6 @@ impl OperationReply {
         match &self.result {
             OperationReplyResult::Local { failure, .. } => failure.as_ref(),
             OperationReplyResult::Worker(_) => None,
-        }
-    }
-
-    pub(crate) fn local_workload_refusal(&self) -> Option<crate::failure::HostProjectedFailure> {
-        match &self.result {
-            OperationReplyResult::Local {
-                result: LocalDispatchResult::NonWorkerRejected,
-                failure: Some(failure),
-                ..
-            } if failure.kind == crate::failure::HostFailureKind::Workload => Some(*failure),
-            _ => None,
         }
     }
 }

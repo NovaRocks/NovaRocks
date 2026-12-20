@@ -200,8 +200,10 @@ fn lambda(parameter: FunctionValueType, result: FunctionValueType) -> FunctionAr
 }
 fn higher_order() -> ArgumentControl {
     ArgumentControl::HigherOrder {
-        body_ordinal: 0,
-        body_demand: EvaluationDemand::Value,
+        layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+            0,
+            EvaluationDemand::Value,
+        ),
     }
 }
 fn reject(fixture: &Fixture, argument_control: ArgumentControl) {

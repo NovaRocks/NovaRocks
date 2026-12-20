@@ -211,3 +211,111 @@ fn more_than_32768_distinct_tasks_dispatch_on_one_backend() {
     );
     assert_eq!(d.active.len(), 32769);
 }
+
+/// Drive the real per-send index with explicit time. Busy outlives both a
+/// single RPC and the window that a fabricated network loss would open.
+#[test]
+fn split_backoff_has_one_wake_until_success_stop_or_original_expiry() {
+    use crate::{effect::TaskDomainIntent, start::PayloadRef};
+    use novarocks_execution_types::{MaxWait, PlanNodeId, SplitOffer, SplitSequence};
+    use std::sync::Arc;
+
+    let retry = TaskUpdateRetryPolicy::default();
+    let budget = Duration::from_secs(60);
+    let end = Time::from_origin(budget);
+    let beyond_network_window = Time::from_origin(retry.rpc_timeout() + retry.error_duration());
+    let id = OperationIds::new(IdSeed::new(11, 1)).issue();
+    let kind = OperationKind::UpdateTask;
+    let first = SplitSequence::new(1).unwrap();
+    let domains: Arc<[_]> = Arc::from([TaskDomainIntent::SplitAssignment {
+        node: PlanNodeId::new(7).unwrap(),
+        offer: SplitOffer::batch(first, first, true).unwrap(),
+        payload: PayloadRef(NonZeroU64::MIN),
+        queued_bytes: 16,
+    }]);
+    let original = OperationIntent::UpdateTask {
+        envelope: OperationEnvelope::new(id, kind, MaxWait::default_for(kind)),
+        identity: crate::test_support::remote(1).identity(),
+        domains: domains.clone(),
+    };
+    enum Outcome {
+        Success,
+        Cancel,
+        Expire,
+        Late,
+    }
+    for outcome in [
+        Outcome::Success,
+        Outcome::Cancel,
+        Outcome::Expire,
+        Outcome::Late,
+    ] {
+        let mut dispatch = Dispatch::new(OperationWaitCaps::DEFAULT, budget, retry, None);
+        let mut now = Time::ORIGIN;
+        let mut sends = 0;
+        loop {
+            sends += 1;
+            let generation = AttemptActionId::new(NonZeroU64::new(sends).unwrap());
+            let batch = dispatch
+                .batch(now, generation, vec![original.clone()], None)
+                .unwrap();
+            let [
+                OperationIntent::UpdateTask {
+                    envelope,
+                    domains: sent,
+                    ..
+                },
+            ] = batch.items()
+            else {
+                unreachable!()
+            };
+            assert!(Arc::ptr_eq(sent, &domains));
+            assert_eq!(batch.deadline, end);
+            assert_eq!(
+                envelope.max_wait(),
+                MaxWait::new(end.saturating_duration_since(now).min(retry.rpc_timeout())).unwrap()
+            );
+            assert_eq!(dispatch.active.len(), 1);
+            let flight = dispatch.take(generation, id).unwrap();
+            if matches!(outcome, Outcome::Success) && now > beyond_network_window {
+                dispatch.finish(id);
+                break;
+            }
+            let unknown = matches!(outcome, Outcome::Late) && sends == 1;
+            dispatch.backoff(now, flight, unknown);
+            assert_eq!(dispatch.retries.len(), 1);
+            assert!(dispatch.retry_due(now).is_none());
+            if now > Time::from_origin(retry.rpc_timeout()) {
+                match outcome {
+                    Outcome::Cancel => {
+                        dispatch.stop_business();
+                        break;
+                    }
+                    Outcome::Late => {
+                        let first_send = AttemptActionId::new(NonZeroU64::MIN);
+                        assert_eq!(dispatch.late(first_send, id).unwrap().operation_id(), id);
+                        assert!(dispatch.late(first_send, id).is_none());
+                        dispatch.finish(id);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let due = dispatch.next_deadline().unwrap();
+            assert!(due > now && due <= end);
+            now = due;
+            if let Some((expired, error)) = dispatch.expire(now) {
+                assert!(matches!(outcome, Outcome::Expire));
+                assert_eq!((expired, now), (id, end));
+                assert!(
+                    matches!(error, TaskExecutionError::OperationDeadlineExpired{waited,..} if waited == budget)
+                );
+                break;
+            }
+            assert_eq!(dispatch.retry_due(now), Some(id));
+            assert!(dispatch.retry_due(now).is_none());
+        }
+        assert!(sends > 1 && dispatch.next_deadline().is_none());
+        assert!(dispatch.active.is_empty() && dispatch.late.is_empty());
+    }
+}

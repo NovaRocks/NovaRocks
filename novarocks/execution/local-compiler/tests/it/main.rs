@@ -15,13 +15,40 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod assert_rows;
 mod cast_lowering;
+mod catalogue;
+mod change_events;
+mod channels;
+mod connector_validation;
+mod creator;
+mod exchange;
+mod failure_projection;
 mod fragment_fixture;
+mod input_contracts;
+mod join;
+mod literals;
 mod multicast;
 mod node_units;
 mod ordering;
 mod output_layouts;
 mod placement;
+mod project;
+mod project_fixture;
+mod project_metadata;
+mod repeat;
+mod runtime_filter;
+mod scan;
+mod scan_control;
 mod set_operations;
 mod stream_sink;
+mod table_function;
+mod topn;
+mod union;
+mod union_flow;
 mod unit_layouts;
+mod units;
+mod unpivot;
+mod values;
+mod window;
+mod writer;

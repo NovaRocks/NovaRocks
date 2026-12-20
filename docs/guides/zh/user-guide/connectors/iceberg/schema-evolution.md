@@ -22,38 +22,21 @@ under the License.
 [Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
 
 
-| 能力 | 状态 | 备注 |
-| --- | --- | --- |
-| ADD COLUMN（顶层 + 嵌套 STRUCT 路径） | ✅ | PR #86 |
-| DROP COLUMN（含嵌套） | ✅ | PR #86 |
-| RENAME COLUMN（含嵌套） | ✅ | PR #86 |
-| 类型 widening（int→long / float→double / decimal precision↑ / date→timestamp） | ✅ | PR #86 |
-| ARRAY / MAP 元素类型 widening（`<list>.element` / `<map>.key` / `<map>.value`） | ✅ | PR #86 |
-| Column reorder（`EXECUTE move_column`，顶层 + 嵌套） | ✅ | PR #86 |
-| `SET / DROP NOT NULL`（含 identifier-field 保护 + `novarocks.nullability.attested.*` 留痕） | ✅ | PR #86 |
+下面的片段展示多种选择。`t` 表示已有的测试表，示例使用不同的初始列，按实际结构单独选用。需要连续可执行的例子时，先看[列默认值](default-values.md)和[分区变更](partitioning.md)。
 
-参见 [Iceberg 列变更实现](../../../../../../novarocks/connector/iceberg/src/catalog_control/catalog_mutation.rs)和[通过 REST 修改表结构的 SQL 用例](../../../../../../tests/sql/correctness/iceberg-ddl/sql/iceberg_rest_schema_evolution.sql)。
-
----
+改表前先用 `SHOW CREATE TABLE` 保存定义，记录当前快照，并检查视图、分区、等值删除、必填字段和其他写入方。改表后按旧文件和新文件分别抽样，再核对下游查询。按名称改动时，应保留原字段身份。删除再创建同名列会得到新的字段 ID。
 
 ## ✅ ADD COLUMN
 
 ```sql
--- 顶层加列
-ALTER TABLE t ADD COLUMN c VARCHAR;
-ALTER TABLE t ADD COLUMN c VARCHAR DEFAULT 'pending';     -- v3 default value，详见 default-values.md
-
--- 嵌套加列（在 STRUCT 内插字段，按 field-id 维护）
-ALTER TABLE t ADD COLUMN address.zip INT;
-
--- 配合位置子句
-ALTER TABLE t ADD COLUMN c INT FIRST;
-ALTER TABLE t ADD COLUMN c INT AFTER existing_col;
--- 退役位置子句，解析阶段拒绝
-ALTER TABLE t ADD COLUMN c INT BEFORE existing_col;
+ALTER TABLE t ADD COLUMN note VARCHAR;
+ALTER TABLE t ADD COLUMN status VARCHAR DEFAULT 'pending';
+ALTER TABLE t ADD COLUMN address.zip INTEGER;
+ALTER TABLE t ADD COLUMN seq INTEGER FIRST;
+ALTER TABLE t ADD COLUMN batch_id INTEGER AFTER seq;
 ```
 
-新加列默认 nullable（`optional` in Iceberg 术语）；带 DEFAULT 时写入 `initial-default` + `write-default`。嵌套字段路径用 `.` 分段；目标父级必须是 STRUCT（往 LIST / MAP / 原始类型加字段会被 reject）。
+新增列可指定 `FIRST` 或 `AFTER`。`ADD COLUMN … BEFORE` 会返回 `SYNTAX_ERROR`，需要插在已有列前可先新增再调用 `move_column`。新列默认可空。V3 例子中 status 的读取初始值和写入默认值都是 pending。嵌套字段路径用点号分段，父字段须为结构类型。不能直接往数组、映射或原始类型下添加字段。
 
 ## ✅ DROP COLUMN
 
@@ -107,7 +90,7 @@ ALTER TABLE t ALTER COLUMN attrs.key SET DATA TYPE VARCHAR;
 - 任何 narrow（`long → int` / `double → float` / `decimal` precision 减小 / `timestamp → date`）
 - `decimal` scale 改变（含同 precision 异 scale）
 - 跨族（`string → binary` / `int → string` / 等等）
-- `timestamp` ↔ `timestamptz` 互转（暂未实现，归 V3 timestamp_ns 工作）
+- 带时区与不带时区的时间戳互转。先按来源时区显式转换，再写入目标列
 
 > 改类型使用 `ALTER COLUMN … SET DATA TYPE`。需要调整位置时另行调用 `move_column`。
 
@@ -126,21 +109,24 @@ ALTER TABLE t EXECUTE move_column(column => 'address.street', position => 'BEFOR
 ## ✅ 设置和解除 NOT NULL（required ↔ optional）
 
 ```sql
+SELECT count(*) FROM t WHERE c IS NULL;
 ALTER TABLE t EXECUTE set_column_not_null(column => 'c');
 ALTER TABLE t ALTER COLUMN c DROP NOT NULL;
 ALTER TABLE t EXECUTE set_column_not_null(column => 'address.street');
 ```
 
-- `EXECUTE set_column_not_null`（optional → required）：不扫老数据；commit 时附带 property `novarocks.nullability.attested.<dot.path> = <iso8601_ts>` 留痕（行为对齐 Spark "user attested"）
+确认空值数为 0 并协调其他写入方后，再选择设置非空的语句。该过程不会代替用户扫描旧数据。
+
+- `EXECUTE set_column_not_null` 将可空列设为必填，提交时使用 `novarocks.nullability.attested.` 前缀属性记录声明。
 - `DROP NOT NULL`（required → optional）：spec 安全方向，直接 commit
 - identifier field（主键）禁止 `DROP NOT NULL`（spec 要求 identifier 必须 required）
 - `novarocks.nullability.attested.*` 这一族 property 由 schema 演进路径维护，用户不能直接修改这些属性
 
 ## DDL 发布与失败结果
 
-schema、分区、属性与 ref 等直接 DDL 路径冻结原表 UUID 和必要 requirements，经 prepared catalog owner 与唯一 journal 单次派发。确定冲突返回冲突，调用方可以重新发起新语句；Connector 不在这些路径内隐式重试。准备和锁等待遵循语句 deadline/stop；请求可能已发出后使用独立有限证据期限，Unknown 不重新派发，也不授权删除产物。
+字段、分区、属性和引用变更提交时会核对表身份及相关条件。并发修改导致确定冲突后，先重新获取表定义，再决定是否重新提交。原请求返回结果未知时，先查表定义和历史记录，不能直接重发或删除文件。
 
-只有快照过期、manifest 重写等明确支持的维护入口，才在确定冲突后按操作意图、固定评价时间和重试总预算重准备。Applied 与物化/缓存收尾分开报告；Unknown 不能推出 metadata 未改变。详见 [ADR-0179](../../../../../adr/ADR-0179-iceberg-publication-lifecycle-and-evidence.md)。
+部分维护操作可在确定冲突后重新准备，具体范围见[发布与清理](lake-publication.md)。如需了解元数据提交与后续收尾的区别，可阅读 [ADR-0179](../../../../../adr/ADR-0179-iceberg-publication-lifecycle-and-evidence.md)。
 
 ## ✅ 修改表属性
 
@@ -162,22 +148,6 @@ ALTER TABLE t EXECUTE unset_extra_properties(keys => ARRAY['a', 'b'], if_exists 
 | Iceberg 标识 | `format-version` | 不支持直接升级格式版本 |
 | Iceberg 标识 | `identifier-field-ids` / `current-schema-id` / `default-spec-id` / `default-sort-order-id` / `last-column-id` / `last-partition-id` / `last-sequence-number` | 引擎内部维护 |
 
-**严格性**：
+扩展属性的键和值使用字符串。一次操作中不能重复给出同一个键，设置和删除要分开提交。删除不存在的键默认报错，允许缺失时显式写 `if_exists => true`。禁止修改的键会使整条语句被拒绝。
 
-- SET：同一语句重复键 reject；空 parens reject；非 string 字面量 key/value reject
-- UNSET：默认 strict（缺键 fail）；`IF EXISTS` 切换为静默跳过；同一语句重复键 reject
-- SET 与 UNSET 不能在同一语句混用（grammar 层禁止；和 Spark / Hive 行为一致）
-- 任何键违反 denylist → 整条 ALTER reject，`metadata.json` 不动；错误信息包含被拒的键 + 原因
-
-`UNSET IF EXISTS` 在所有目标键都已不存在时短路，避免无差别 metadata.json 版本递增。
-
-放行键（默认允许 SET / UNSET，仅写入 `metadata.json` 的 `properties` map，不在引擎层产生副作用）：
-
-- `write.format.default` / `write.parquet.compression-codec` / `write.parquet.row-group-size-bytes` / `write.parquet.page-size-bytes` / `write.target-file-size-bytes`
-- `write.metadata.compression-codec` / `write.metadata.previous-versions-max`
-- `history.expire.max-snapshot-age-ms` / `history.expire.min-snapshots-to-keep` / `history.expire.max-ref-age-ms`
-- `commit.retry.num-retries` / `commit.retry.min-wait-ms` / `commit.retry.max-wait-ms` / `commit.retry.total-timeout-ms`
-- `gc.enabled`
-- 其他用户自定义键
-
-> **重要**："放行" ≠ "引擎遵守"。比如 `write.parquet.compression-codec=zstd` 设置后，NovaRocks parquet writer 是否真读这个属性是另一件事 —— 本次只保证用户能写、cross-engine 读得到、不被引擎吞掉。哪些 key 实际被消费会随后续 audit 文档化。
+能保存扩展属性只说明元数据接受了键值。实际效果取决于相应读写路径。比如 `commit.retry.num-retries` 只在允许重新准备的提交中起作用，具体条件见[冲突与重新准备](lake-publication.md#冲突与重新准备)。判断压缩方式时还要检查新写出的文件。保留期限、垃圾回收和文件大小请分别核对[维护过程](maintenance.md)的参数和限制。

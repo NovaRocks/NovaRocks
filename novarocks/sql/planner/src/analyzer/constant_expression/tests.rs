@@ -575,3 +575,15 @@ fn required_constant_rejects_a_collection_predicate_even_with_literal_inputs() {
         .is_err()
     );
 }
+
+#[test]
+fn required_constant_rejects_reduce_even_with_literal_inputs() {
+    assert!(
+        syntax(
+            installed![Collection],
+            "reduce(ARRAY[1],0,(s,x)->x,s->s)",
+            RequiredConstantTarget::Integer
+        )
+        .is_err()
+    );
+}

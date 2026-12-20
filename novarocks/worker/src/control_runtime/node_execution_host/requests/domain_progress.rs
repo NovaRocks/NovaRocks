@@ -144,6 +144,10 @@ fn partial(
 }
 
 impl DomainRequest {
+    pub(super) fn awaiting_projection(&self) -> bool {
+        self.custody.is_some() && !self.projected
+    }
+
     pub(super) fn is_uncaptured_unused(&self) -> bool {
         self.custody.is_none()
             && self.pending.is_none()
@@ -951,6 +955,19 @@ impl NodeExecutionHostRecord {
                 ),
             ) {
                 Ok(()) => {
+                    let original = self
+                        .resources
+                        .requests
+                        .get(&work)
+                        .expect("same admitted domain");
+                    original
+                        .endpoint
+                        .ready()
+                        .clear_capacity_wait(
+                            original.endpoint.external().slot(),
+                            PendingJob::Domain,
+                        )
+                        .map_err(NodeExecutionRequestError::Ready)?;
                     if let Some(ticket) = domain.ticket.take() {
                         self.complete_host_effect(ticket).map_err(|refusal| {
                             domain.ticket = Some(refusal.ticket);
@@ -969,7 +986,13 @@ impl NodeExecutionHostRecord {
                         original
                             .endpoint
                             .ready()
-                            .park_capacity(original.endpoint.external().slot(), before)
+                            .park_capacity(
+                                original.endpoint.external().slot(),
+                                before,
+                                PendingJob::Domain,
+                                (class == InputClass::Ordinary).then_some(HandoffSource::Update),
+                                error,
+                            )
                             .map_err(NodeExecutionRequestError::Ready)?;
                     }
                     if let (Some(signal), Some(before)) = (&ports.capacity, before) {

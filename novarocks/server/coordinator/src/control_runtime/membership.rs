@@ -21,13 +21,13 @@
 //! inputs still require their actual retirement and close_after_exit.
 
 use super::actor::{CoordinatorActor, CoordinatorInput};
-use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use novarocks_attempt::input::{MembershipObservation, MembershipView};
 use novarocks_control_runtime::{
     actor_turn::{ActorRegistration, ActorTurnError},
     coalescing_input::{CoalescingInput, Merge},
 };
 use novarocks_control_runtime_core::identity::{InputId, ScopeId};
+use novarocks_coordination_runtime::CoordinationExecutor;
 use novarocks_execution_types::{NodeExecutionRef, RuntimeEndpoint};
 use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationBinding, WorkerProcessObservationPort,
@@ -480,11 +480,11 @@ pub(crate) struct MembershipObserver {
 }
 impl MembershipObserver {
     pub(crate) fn start(
-        data: &CoordinatorDataRuntime,
+        coordination: &CoordinationExecutor,
         port: Arc<dyn WorkerProcessObservationPort>,
         registry: Arc<MembershipRegistry>,
     ) -> Self {
-        start_membership_service(data, port, registry)
+        start_membership_service(coordination, port, registry)
     }
     pub(crate) fn has_exited(&self) -> bool {
         self.join
@@ -516,13 +516,13 @@ impl MembershipObserver {
 /// through timeout; this service never invents a ledger Work or reports exit
 /// merely because cancellation/stop was requested (ADR-0218 service boundary).
 fn start_membership_service(
-    data: &CoordinatorDataRuntime,
+    coordination: &CoordinationExecutor,
     port: Arc<dyn WorkerProcessObservationPort>,
     registry: Arc<MembershipRegistry>,
 ) -> MembershipObserver {
     let mut changes = port.subscribe_process_changes();
     let (stop, mut stopped) = oneshot::channel();
-    let join=data.spawn(async move {
+    let join=coordination.spawn_supervisor(async move {
         let initial=*changes.borrow_and_update();registry.publish(initial,port.as_ref());
         loop {
             tokio::select! {

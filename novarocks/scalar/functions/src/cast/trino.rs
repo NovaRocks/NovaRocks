@@ -1224,7 +1224,14 @@ pub(crate) fn json_path_double_text(
     work: &mut impl crate::json_value::JsonWork,
 ) -> Result<Option<f64>, KernelFailure> {
     let mut work = crate::json_value::build::WorkStep(work);
-    match parse_float(value, Numeric::Double, &mut work) {
+    parse_double_text(value, &mut work)
+}
+
+pub(crate) fn parse_double_text(
+    value: &str,
+    work: &mut dyn array_json::LexWork,
+) -> Result<Option<f64>, KernelFailure> {
+    match parse_float(value, Numeric::Double, work) {
         Ok(CastRowResult::Float64(value)) => Ok(Some(value)),
         Ok(_) => Err(internal(
             "DOUBLE text conversion returned a different carrier",

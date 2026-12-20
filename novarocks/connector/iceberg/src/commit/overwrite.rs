@@ -629,13 +629,14 @@ mod tests {
     };
     use crate::iceberg::table::Table;
     use crate::iceberg::{Catalog, NamespaceIdent, TableCreation, TableIdent};
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES;
     use novarocks_connector_types::{
         ConnectorWriteOperationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
+    use novarocks_resource_api::stop::StopSource;
 
     fn local_test_binding() -> crate::access_binding::IcebergReadBinding {
         let runtime = tokio::runtime::Handle::current();
@@ -698,7 +699,7 @@ mod tests {
         added: Vec<DataFile>,
         summary: BTreeMap<String, String>,
     ) -> i64 {
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let token = OperationToken::from_write(ConnectorWriteOperationId::from_bytes(
             *uuid::Uuid::now_v7().as_bytes(),
         ));
@@ -1077,18 +1078,19 @@ pub(crate) mod preparer_tests {
         TableMetadataBuilder, Type,
     };
     use crate::iceberg::{NamespaceIdent, TableIdent};
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_types::{
         ConnectorWriteOperationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
+    use novarocks_resource_api::stop::StopSource;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     pub(crate) struct Fixture {
         pub directory: tempfile::TempDir,
         pub operation: IcebergCommitOperation,
-        _stop: ConnectorStopOwner,
+        _stop: StopSource,
         binding: crate::access_binding::IcebergReadBinding,
         catalog_runtime: crate::resources::IcebergCatalogRuntime,
         limits: OperationLimits,
@@ -1127,7 +1129,7 @@ pub(crate) mod preparer_tests {
                 }
                 None => crate::resources::IcebergCatalogRuntime::new(runtime),
             };
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let operation = IcebergCommitOperation::new(
                 OperationToken::from_write(ConnectorWriteOperationId::from_bytes([7; 16])),
                 location,

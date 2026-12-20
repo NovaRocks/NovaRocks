@@ -19,7 +19,11 @@ under the License.
 
 # 查询详情、终止与外部写入
 
+[从等待到取消的完整示例](queue.md) · [逐项读指标](observations.md)
+
 [集群运维](README.md) · [安全配置](../security/README.md)
+
+查看当前查询、读取详情与取消前先看[按 ID 排查](troubleshooting.md)。下文说明查询结束后仍可能发生的清理、证据保留与超时。
 
 ## 参与创建、断流和关闭
 
