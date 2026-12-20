@@ -173,11 +173,59 @@ fn functions() -> Result<String> {
     Ok(output)
 }
 
+fn table_properties() -> Result<String> {
+    use novarocks_connector_types::{DdlPropertyType as T, DdlPropertyValue as V};
+    use novarocks_iceberg::table_properties::{
+        UNSUPPORTED_TABLE_PROPERTY_NAMES, table_property_declarations,
+    };
+
+    let mut output = String::from(
+        "# Iceberg 普通表属性索引\n\n[设置与核对](table-properties.md) · [Iceberg](README.md)\n\n\
+        由 `tools/ci/docs-reference.sh write` 按普通表声明和拒绝名单生成。NULL 表示没有固定的属性值。\
+        受限名称不能用于普通表，不从物化视图或过程推断支持。\n\n\
+        | SQL 名称 | 普通表 | 类型 | 声明默认值 |\n|---|---|---|---|\n",
+    );
+    let mut declarations = table_property_declarations()?;
+    declarations.sort_by(|a, b| a.name().cmp(b.name()));
+    for entry in declarations.iter().filter(|d| !d.hidden()) {
+        let ty = match entry.value_type() {
+            T::Boolean => "BOOLEAN",
+            T::Integer => "INTEGER",
+            T::Bigint => "BIGINT",
+            T::Double => "DOUBLE",
+            T::Varchar => "VARCHAR",
+            T::ArrayVarchar => "ARRAY(VARCHAR)",
+            T::MapVarcharVarchar => "MAP(VARCHAR, VARCHAR)",
+        };
+        let default = match entry.default_value() {
+            V::Null => "NULL".to_owned(),
+            V::Boolean(b) => b.to_string(),
+            V::Integer(n) => n.to_string(),
+            V::Bigint(n) => n.to_string(),
+            V::Double(n) => n.to_string(),
+            V::Varchar(s) => format!("'{}'", s.replace('\'', "''")),
+            V::ArrayVarchar(v) if v.is_empty() => "ARRAY[]".to_owned(),
+            other => anyhow::bail!("Render the new default for {}: {other:?}", entry.name()),
+        };
+        writeln!(
+            output,
+            "| `{}` | 公开 | `{ty}` | `{}` |",
+            cell(entry.name()),
+            cell(&default)
+        )?;
+    }
+    for name in UNSUPPORTED_TABLE_PROPERTY_NAMES {
+        writeln!(output, "| `{}` | 受限 | — | — |", cell(name))?;
+    }
+    Ok(output)
+}
+
 fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
+        Some("table") => print!("{}", table_properties()?),
         Some("session") => print!("{}", session()?),
         Some("functions") => print!("{}", functions()?),
-        _ => anyhow::bail!("Usage: documentation <session|functions>"),
+        _ => anyhow::bail!("Usage: documentation <session|functions|table>"),
     }
     Ok(())
 }

@@ -130,6 +130,14 @@ fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
 }
 #[test]
 fn construction_poll_migration_output_and_in_place_drop_keep_their_thread_shards() {
+    crate::process::run(
+        module_path!(),
+        "construction_poll_migration_output_and_in_place_drop_keep_their_thread_shards",
+        check_migrating_future,
+    );
+}
+
+fn check_migrating_future() {
     let manager = manager();
     let owner = manager.create_service_observation();
     let events = Arc::new(Mutex::new(Vec::new()));

@@ -17,3 +17,13 @@ id	v
 -- types	bigint	double
 id	v
 1	0.0
+
+-- query 12
+-- types	bigint
+rejected_temporal_views
+0
+
+-- query 14
+-- types	bigint	varchar	varchar(32)
+id	stamp	direct_stamp
+1	1970-01-01T00:00:01.000Z	1970-01-01T00:00:01.000Z

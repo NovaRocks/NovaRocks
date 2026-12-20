@@ -157,6 +157,7 @@ code-anchors:
 
 - [ADR-0337](ADR-0337-account-query-growth-before-allocation.md) — 查询增长先记账、真实分配抵扣、算子峰值和独立的传输窗口（active，部分替代 ADR-0318、ADR-0197 和 Exchange ADR-0311）
 - [ADR-0333](ADR-0333-bind-nested-operations-and-call-protocols-per-overload.md) — 同名标量和高阶重载如何确定调用协议、嵌套操作与分配宿主（active，细化 ADR-0322）
+- [ADR-0356](ADR-0356-freeze-temporal-template-language-and-year-window.md) — 日期模板如何按语句冻结语言和两位年份，按原值取地区名称，并约束跨会话复用（active，细化 ADR-0332）
 - [ADR-0332](ADR-0332-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md) — 如何在同一登记中区分普通重载与精确用途，冻结语句环境并处理 DATE 越界（active，细化 ADR-0322，部分替代 ADR-0256）
 - [ADR-0330](ADR-0330-commit-nested-scalar-output-at-the-parent-row.md) — 嵌套标量函数如何核对同型复制、按父行撤回子项并保留借用来源（active）
 - [ADR-0331](ADR-0331-separate-byte-layout-admission-row-demand-and-materialization.md) — 标量字节值如何按已选布局准入、按严格位置确定需求、按真实输出核对容量与字典复用（active）
@@ -419,6 +420,7 @@ code-anchors:
 - [ADR-0351](ADR-0351-isolate-iceberg-base-table-failures-in-column-listings.md) — Iceberg 列清单为何整表校验并按表省略，直接查看定义时怎样还原诊断（active，部分替代 ADR-0346）
 - [ADR-0346](ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md) — 首次发布前如何撤下内部输入并保持当前配置诊断、有效绑定与 Iceberg 完整声明检查（active，普通未知调用见 ADR-0348，列发现的投影与失败规则由 ADR-0351 部分替代，保留退役与直接读取规则）
 - [ADR-0333](ADR-0333-bind-nested-operations-and-call-protocols-per-overload.md) — 同名标量和高阶重载如何确定调用协议、嵌套操作与分配宿主（active，细化 ADR-0322）
+- [ADR-0356](ADR-0356-freeze-temporal-template-language-and-year-window.md) — 日期模板如何按语句冻结语言和两位年份，按原值取地区名称，并约束跨会话复用（active，细化 ADR-0332）
 - [ADR-0332](ADR-0332-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md) — 如何在同一登记中区分普通重载与精确用途，冻结语句环境并处理 DATE 越界（active，细化 ADR-0322，部分替代 ADR-0256）
 - [ADR-0330](ADR-0330-commit-nested-scalar-output-at-the-parent-row.md) — 嵌套标量函数如何核对同型复制、按父行撤回子项并保留借用来源（active）
 - [ADR-0331](ADR-0331-separate-byte-layout-admission-row-demand-and-materialization.md) — 标量字节值如何按已选布局准入、按严格位置确定需求、按真实输出核对容量与字典复用（active）

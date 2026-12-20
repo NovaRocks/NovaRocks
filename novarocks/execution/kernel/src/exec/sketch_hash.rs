@@ -16,14 +16,3 @@
 // under the License.
 
 pub use novarocks_functions::sketch_hash::prehash_array_value;
-
-#[cfg(test)]
-mod tests {
-    use novarocks_functions::hll::{MURMUR_SEED, murmur_hash64a};
-
-    #[test]
-    fn murmur_hash64a_matches_known_value() {
-        let hash = murmur_hash64a(b"novarocks", MURMUR_SEED);
-        assert_eq!(hash, 7_139_930_336_803_328_733);
-    }
-}

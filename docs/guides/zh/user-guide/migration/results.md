@@ -111,3 +111,7 @@ ORDER BY k;
 | 5 | SQL NULL | NULL | NULL |
 
 若原调用者需要字符串、允许任意负数或依赖出错即失败，就不能使用这两个默认值。按[路径与类型](../functions/json.md#sqljson-取值对照)重新选择返回类型和错误策略。
+
+### `json_extract` 和 `json_extract_scalar`
+
+在本版实测分别得到 NOT_SUPPORTED、FUNCTION_NOT_FOUND。单值先对照 JSON_VALUE，数组与对象先对照 JSON_QUERY，存在性单独用 JSON_EXISTS。沿[八条订单输入](../functions/json.md#订单明细为什么是空的)检查引号、类型、缺失、非法输入和真实的零。

@@ -46,6 +46,14 @@ pub const JSON_VALUE_RESULT_ERROR: FailureReason =
 pub const EXCEEDED_FUNCTION_MEMORY_LIMIT: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(55).unwrap());
 
+// These are distinct from INVALID_FUNCTION_ARGUMENT. TRY must preserve them.
+pub const INVALID_ARGUMENTS: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(60).unwrap());
+pub const UNSUPPORTED_TEMPORAL: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(61).unwrap());
+pub const TEMPORAL_INTERNAL: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(62).unwrap());
+
 pub const UNKNOWN_EPOCH_TIME_ZONE: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(54).unwrap());
 

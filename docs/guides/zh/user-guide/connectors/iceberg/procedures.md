@@ -74,3 +74,5 @@ under the License.
 ## 仅开发构建
 
 `add_equality_delete` 使用 `columns` 字段名数组与 `rows` 行数组构造等值删除文件，两项都需要。值的数量和类型应与字段顺序匹配。该入口服务于隔离测试，改变可见行集。用 V2 独占表核对命中行、其余行及历史快照。正常应用按 [DELETE](../../sql-statements/delete.md) 的语义变更数据。
+
+[从五笔订单核对维护结果](maintenance.md#用五笔订单核对一次维护)，区分无候选、保留期拒绝与真实删除。

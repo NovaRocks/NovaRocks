@@ -21,7 +21,11 @@ under the License.
 
 [用户手册](../README.md) · [Linux 容器](containers.md) · [客户端](../clients/README.md)
 
+**直接在四台空白主机部署**　从[Linux 四机手册](linux-cluster.md)开始，含打包、四份角色目录、装湖、读表与停机。
+
 先在一台机器验证两个独立进程，再按需要增加计算节点。生产拓扑为 1 FE + N BE。下面的回环地址与自报身份只适合本机，跨机时请按[多机部署](#多机部署)调整。准备 Bash、curl、jq 和客户端，全程无需数据湖。
+
+部署前先[按共享范围计算资源](sizing.md)，尤其是同机启动四个进程时。
 
 ## 构建与安装
 
@@ -173,4 +177,4 @@ for role in be1 be2 be3; do
 done
 ```
 
-`stop` 等待实例退出。用 `"$L" status --etc-dir "$RUN/fe"` 复核，已停时输出 `Not running`，退出码为 3。工作目录由读者保留，便于检查日志或继续接入数据湖。详见[排空顺序与期限](../administration/lifecycle.md#启停顺序)。
+`stop` 等待实例退出。用 `"$L" status --etc-dir "$RUN/fe"` 复核，已停时输出 `Not running`，退出码为 3。保留工作目录，逐个核对角色的状态和端口，并检查[退出日志中的超时标记](../administration/lifecycle.md#退出码是-0还需要看什么)。详见[排空顺序与期限](../administration/lifecycle.md#启停顺序)。

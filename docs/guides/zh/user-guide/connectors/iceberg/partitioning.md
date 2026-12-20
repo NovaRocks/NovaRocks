@@ -90,3 +90,5 @@ SELECT id,region FROM lake.demo_shop.t ORDER BY id;
 ```
 
 在上述空表上，两次检查均为零行。确认属于本次演练且没有未决发布后，再执行 `DROP TABLE lake.demo_shop.t` 并清理独占 Schema。另按[异常对照中的停机观察](../../administration/lifecycle.md#退出码是-0还需要看什么)检查最终超时标记、退出和监听释放。追加结果和进程退出是两项独立观察。
+
+参见[按版本对照订单删除与分区变更](changes.md#同一笔删除在三个版本上有什么不同)。

@@ -47,6 +47,11 @@ pub enum CharacterWidth {
     Argument(&'static str),
     Sum(&'static str, &'static str),
     UrlEncode(&'static str),
+    /// Trino ISO timestamp result width, derived from the selected SQL precision.
+    Iso8601 {
+        precision: &'static str,
+        zoned: bool,
+    },
     Replace {
         source: &'static str,
         replacement: &'static str,
@@ -465,6 +470,7 @@ impl TypeSpec {
                     CharacterKind::Varchar => "varchar",
                 });
                 match width {
+                    CharacterWidth::Iso8601 { .. } => write!(output, "(n)"),
                     CharacterWidth::Fixed(width) => write!(output, "({width})"),
                     CharacterWidth::Argument(name) => write!(output, "({name})"),
                     CharacterWidth::Sum(left, right) => write!(output, "({left}+{right})"),
@@ -941,6 +947,13 @@ impl Bindings<'_> {
         };
         Ok(match width {
             CharacterWidth::Fixed(width) => Some(u64::from(width)),
+            CharacterWidth::Iso8601 { precision, zoned } => {
+                let p = self
+                    .temporal_precision(precision)
+                    .ok_or_else(|| format!("temporal precision {precision} is unbound"))?;
+                let digits = u64::from(p.digits());
+                Some(22 + digits.min(1) + digits + if zoned { 6 } else { 0 })
+            }
             CharacterWidth::Argument(name) => lookup(name)?,
             CharacterWidth::Sum(left, right) => lookup(left)?
                 .zip(lookup(right)?)

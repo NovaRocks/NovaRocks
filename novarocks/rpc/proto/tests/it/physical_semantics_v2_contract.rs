@@ -81,6 +81,12 @@ fn all_parameter_variants_preserve_raw_values_and_oneof_presence() {
             nanos: Some(7),
         }),
         Value::TimeZone("+08:00".into()),
+        Value::Locale(v2::TemporalLocale::English as i32),
+        Value::Locale(v2::TemporalLocale::Chinese as i32),
+        Value::Locale(v2::TemporalLocale::French as i32),
+        Value::Locale(v2::TemporalLocale::Unsupported as i32),
+        Value::Locale(0),
+        Value::Locale(i32::MAX),
         Value::StatementStartUtc(v2::StatementStartUtc {
             seconds: Some(0),
             nanos: Some(0),
@@ -111,9 +117,15 @@ fn all_parameter_variants_preserve_raw_values_and_oneof_presence() {
             .find(|oneof| oneof.name() == "value")
             .unwrap()
             .fields()
-            .count(),
-        2
+            .map(|field| (field.number(), field.name().to_owned()))
+            .collect::<std::collections::BTreeMap<_, _>>(),
+        std::collections::BTreeMap::from([
+            (3, "time_zone".to_owned()),
+            (8, "statement_start_utc".to_owned()),
+            (9, "locale".to_owned()),
+        ])
     );
+    assert_eq!(v2::SemanticParameterKey::Locale as i32, 7);
     assert!(descriptor.reserved_ranges().any(|range| range.contains(&4)));
     assert!(
         descriptor

@@ -68,3 +68,24 @@ SELECT 'abc' LIKE 'b', regexp_position('abc','b'), 'abc' LIKE '%b%';
 ```
 
 第一条没有输出行。第二条对每个 x 只问有没有相等行，保留 1 和 NULL。2 找到了匹配项。若空键也要被排除，须额外决定怎样处理左边的 NULL，或使用空值相等的比较。两种排除写法在允许空值时不能直接互换。最后一条是 false、2、true。
+
+## 金额在哪一步丢了精度
+
+将发票金额和数量写成精确十进制字面量。先看每个子表达式的类型，尤其是分支合并和除法。
+
+```sql
+WITH x(a,b) AS (VALUES (DECIMAL '12.30', DECIMAL '2.5'))
+SELECT a+b,typeof(a+b), a*b,typeof(a*b),a/b,typeof(a/b),
+       typeof(CASE WHEN true THEN a ELSE b END),typeof(a+DOUBLE '2.5') FROM x;
+SELECT CAST(7/2 AS DECIMAL(5,2)),CAST(7 AS DECIMAL(5,2))/2;
+```
+
+| 表达式 | 值 | 类型与原因 |
+|---|---|---|
+| a+b | 14.80 | decimal(5,2)，按较大小数位对齐，留出进位 |
+| a*b | 30.750 | decimal(6,3)，本例小数位相加 |
+| a/b | 4.920000 | decimal(9,6)，本例商保留六位 |
+| CASE 的两支 | 12.30 | decimal(4,2)，两个分支共用能容纳两者的类型 |
+| 加 DOUBLE | 近似数 | double，不能再据小数点后的显示位数证明精确 |
+
+这里的位数只描述这组操作数。临近 38 位时要检查实际 `typeof`、中间值和最终能否表示。第二句先做整数除法再转换得到 3.00，先把被除数转为小数得到 3.5。已经丢失的余数无法靠补零恢复。计算单价时还要检查[分母和失败值](../functions/math.md#负金额和异常数值)。

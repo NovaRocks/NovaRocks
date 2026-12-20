@@ -188,10 +188,19 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         {
             K::InvalidFunctionArgument
         } else if self.fact().class() == FailureClass::Data
+            && self.fact().reason() == novarocks_function_types::kernel_failure::INVALID_ARGUMENTS
+        {
+            K::InvalidArguments
+        } else if self.fact().class() == FailureClass::Data
+            && self.fact().reason() == novarocks_function_types::kernel_failure::TEMPORAL_INTERNAL
+        {
+            K::Unexpected
+        } else if self.fact().class() == FailureClass::Data
             && matches!(
                 self.fact().reason(),
                 novarocks_failure_types::kernel_reason::MAP_KEY_INDETERMINATE
                     | novarocks_function_types::kernel_failure::ARRAY_ELEMENT_COMPARISON_INDETERMINATE
+                    | novarocks_function_types::kernel_failure::UNSUPPORTED_TEMPORAL
             )
         {
             K::Unsupported
@@ -480,6 +489,7 @@ pub enum SqlExecutionErrorKind {
     InvalidFunctionArgument,
     ExceededFunctionMemoryLimit,
     UnknownEpochTimeZone,
+    InvalidArguments,
     Data,
     MergeTargetRowMultipleMatches,
     UpdateTargetRowMultipleMatches,
@@ -525,6 +535,7 @@ impl SqlExecutionErrorDescriptor {
                 1105,
                 "HY000",
             ),
+            InvalidArguments => ("query.execution.invalid_arguments", 1105, "HY000"),
             UnknownEpochTimeZone => ("query.execution.unknown_epoch_time_zone", 1105, "HY000"),
             Data => ("query.execution.invalid_data", 1105, "HY000"),
             MergeTargetRowMultipleMatches => (
@@ -587,6 +598,7 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
         phase: ErrorPhase::Execution,
         status: ErrorCodeStatus::Deprecated,
     },
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidArguments).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::UnknownEpochTimeZone).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::Data).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::MergeTargetRowMultipleMatches)
@@ -619,6 +631,7 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
         InvalidFunctionArgument,
         ExceededFunctionMemoryLimit,
         UnknownEpochTimeZone,
+        InvalidArguments,
         Data,
         MergeTargetRowMultipleMatches,
         UpdateTargetRowMultipleMatches,
@@ -1198,7 +1211,8 @@ pub(crate) mod boundary_tests {
     #[test]
     fn temporal_value_errors_require_the_original_kernel_data_reason() {
         use novarocks_function_types::kernel_failure::{
-            NUMERIC_OUT_OF_RANGE, UNKNOWN_EPOCH_TIME_ZONE,
+            INVALID_ARGUMENTS, NUMERIC_OUT_OF_RANGE, TEMPORAL_INTERNAL, UNKNOWN_EPOCH_TIME_ZONE,
+            UNSUPPORTED_TEMPORAL,
         };
 
         for (reason, kind) in [
@@ -1210,6 +1224,9 @@ pub(crate) mod boundary_tests {
                 UNKNOWN_EPOCH_TIME_ZONE,
                 SqlExecutionErrorKind::UnknownEpochTimeZone,
             ),
+            (INVALID_ARGUMENTS, SqlExecutionErrorKind::InvalidArguments),
+            (UNSUPPORTED_TEMPORAL, SqlExecutionErrorKind::Unsupported),
+            (TEMPORAL_INTERNAL, SqlExecutionErrorKind::Unexpected),
         ] {
             let expected = SqlExecutionErrorDescriptor::for_kind(kind);
             let fact = FailureFact::new(FailureClass::Data, reason);

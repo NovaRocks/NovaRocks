@@ -17,238 +17,25 @@
 //! SQL-authored package extraction and LocalCompiler inputs.
 //! These fixtures stop at LocalProgram; runtime assertions live in tests/it.
 //! This fixture does not execute a connector or claim a host memory grant.
-use arrow::{
-    array::ArrayRef,
-    datatypes::{DataType, Field, Schema},
-    record_batch::RecordBatch,
-};
-use novarocks_connector_api::{
-    ConnectorReadProgramCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
-    PureConnectorProgramDefinition,
-};
-use novarocks_connector_types::*;
+use crate::compiler_results::compile_options;
+use arrow::{array::ArrayRef, record_batch::RecordBatch};
 use novarocks_functions::*;
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, compile_fragment_with_creation,
-    validate_fragment_connectors,
+    compile_fragment, compile_fragment_with_creation, validate_fragment_connectors,
 };
-use novarocks_local_program::{KernelAbiVersion, LocalProgram, ProgramNodeKind, ProgramRootRef};
+use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
-    ValueSchemaCreationFactory, ValueSchemaCreationScope, ValueSchemaScopeBeginFailure,
-    ValueTypeStorageHold, ValueTypeStorageLifetime,
+    ValueSchemaCreation, ValueSchemaCreationFactory, ValueSchemaCreationScope,
+    ValueSchemaScopeBeginFailure, ValueTypeStorageHold, ValueTypeStorageLifetime,
 };
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use std::{
-    alloc::Layout, cell::RefCell, collections::BTreeMap, num::NonZeroUsize, sync::Arc,
-    time::Duration,
+pub use novarocks_sql_testkit::packages::frozen_reads_with_explicit_source_shape;
+use novarocks_sql_testkit::packages::{
+    Control, connectors, fixture_package_admission, single_column_packages,
 };
-struct Control;
-impl PureCompileControl for Control {
-    fn checkpoint(&self, _: CompilePhase, n: u32) -> Result<(), CompileControlError> {
-        assert!(n <= 256);
-        Ok(())
-    }
-}
-impl KernelEvaluationControl for Control {
-    fn checkpoint(&self, n: u32) -> Result<(), KernelFailure> {
-        assert!(n <= 256);
-        Ok(())
-    }
-    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-        panic!("numeric transaction never waits")
-    }
-}
-fn policy() -> ConstantPolicy {
-    ConstantPolicy {
-        max_rows: 64,
-        max_array_nodes: 1024,
-        max_logical_elements: 4096,
-        max_retained_buffer_bytes: 1 << 20,
-        max_type_depth: 64,
-        max_type_nodes: 4096,
-        max_dictionary_depth: 64,
-        max_metadata_bytes: 1 << 20,
-        max_library_validation_work: 1 << 20,
-        max_library_validation_bytes: 1 << 20,
-    }
-}
-// The same canonicalizing connector seam used by existing LocalCompiler tests.
-// This closes the exact private/public recipe contract, not an Iceberg service.
-struct Port;
-impl ConnectorReadProgramCompiler for Port {
-    type Error = ConnectorError;
-    fn compile_private(
-        &self,
-        input: &FrozenConnectorRead,
-        control: &dyn PureCompileControl,
-    ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<ConnectorError>> {
-        control.checkpoint(CompilePhase::ConnectorValidation, 0)?;
-        let recipe = input.scan().recipe();
-        let result = ConnectorReadRelationRecipeDraft::try_new(
-            recipe.binding().clone(),
-            recipe.relation().clone(),
-            recipe.columns().to_vec(),
-        )
-        .map_err(|error| {
-            PureConnectorCompileError::Connector(ConnectorError::new(
-                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
-                error.to_string(),
-            ))
-        });
-        control.checkpoint(CompilePhase::ConnectorValidation, 0)?;
-        result
-    }
-}
-fn connectors() -> PureConnectorProgramCatalog<ConnectorError> {
-    let id = ConnectorName::parse("iceberg").unwrap();
-    PureConnectorProgramCatalog::try_new(
-        &[PureConnectorManifestEntry::new(id.clone(), true, false)],
-        vec![PureConnectorProgramDefinition::new(
-            id,
-            Some(Arc::new(Port)
-                as Arc<
-                    dyn ConnectorReadProgramCompiler<Error = ConnectorError>,
-                >),
-            None,
-        )],
-        &Control,
-    )
-    .unwrap()
-}
-fn frozen_reads(
-    source: &SqlAuthoredPhysicalPlan,
-) -> BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead> {
-    frozen_reads_with_residual_mode(source, false)
-}
-fn frozen_reads_with_residual_mode(
-    source: &SqlAuthoredPhysicalPlan,
-    admit_original_scan_residuals: bool,
-) -> BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead> {
-    frozen_reads_with_explicit_source_shape(source, admit_original_scan_residuals, false)
-}
-pub fn frozen_reads_with_explicit_source_shape(
-    source: &SqlAuthoredPhysicalPlan,
-    admit_original_scan_residuals: bool,
-    admit_extended_source_shape: bool,
-) -> BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead> {
-    let mut reads = BTreeMap::new();
-    for fragment in source.plan().fragments().values() {
-        for node in fragment.nodes().values() {
-            if let NodeKind::Scan {
-                occurrence,
-                relation,
-                connector_outputs,
-                residuals,
-            } = &node.kind
-            {
-                if !admit_original_scan_residuals {
-                    assert!(residuals.is_empty());
-                }
-                // Residual definitions remain in the original physical Scan.
-                // This fixture supplies no connector predicate guarantees.
-                assert!(relation.predicate_guarantees().is_empty());
-                assert_eq!(
-                    relation.provided_properties().distribution,
-                    Distribution::Unconstrained
-                );
-                assert!(relation.provided_properties().ordering.is_empty());
-                assert_eq!(relation.schema().len(), 1);
-                assert_eq!(connector_outputs.len(), 1);
-                assert_eq!(connector_outputs[0].0, relation.schema()[0].column);
-                let field = &relation.schema()[0];
-                if !admit_extended_source_shape {
-                    assert!(!field.ty.nullable());
-                }
-                let carrier = match field.ty.data_type() {
-                    DataType::Int8 => ConnectorValueType::TinyInt,
-                    DataType::Int16 => ConnectorValueType::SmallInt,
-                    DataType::Int32 => ConnectorValueType::Integer,
-                    DataType::Int64 => ConnectorValueType::BigInt,
-                    DataType::Float32 => ConnectorValueType::Real,
-                    DataType::Float64 => ConnectorValueType::Double,
-                    DataType::Utf8 if admit_extended_source_shape => connector_type_for_value_type(
-                        &field.ty,
-                    )
-                    .expect("actual required Utf8 source has its exact connector projection"),
-                    // Keep full precision/signed scale and logical class from
-                    // the sole connector assignment projection author.
-                    DataType::Decimal128(..) => connector_type_for_value_type(&field.ty).expect(
-                        "actual Decimal128 source must have its exact connector projection",
-                    ),
-                    _ => panic!("closed nonnull test source has an unexpected carrier"),
-                };
-                let read = relation.read();
-                let recipe = ConnectorReadRelationRecipeDraft::try_new(
-                    read.binding.clone(),
-                    read.relation.clone(),
-                    vec![field.column.column_payload.clone()],
-                )
-                .unwrap();
-                let scan = FrozenConnectorScan::try_new(
-                    recipe,
-                    vec![StaticScanAssignment::new(Arc::from("k"), carrier)],
-                    TupleDomain::all(),
-                    TupleDomain::all(),
-                    None,
-                    Vec::new(),
-                )
-                .unwrap();
-                let facts = ConnectorReadStaticFacts::try_new(
-                    read.input_version.clone(),
-                    relation.selection_digest(),
-                    ConnectorReadProperties::try_new(
-                        ConnectorReadDistribution::Unconstrained,
-                        Vec::new(),
-                    )
-                    .unwrap(),
-                    ConnectorReadArtifactCoverage::NoArtifactInputs,
-                    Vec::new(),
-                )
-                .unwrap();
-                let storage = ValueTypeStorageLifetime::pure();
-                let schema = Arc::new(Schema::new(vec![Field::new(
-                    "k",
-                    field.ty.data_type().clone(),
-                    field.ty.nullable(),
-                )]));
-                let execution = ConnectorReadExecutionSchema::try_new(
-                    schema.clone(),
-                    vec![field.ty.clone()].into_boxed_slice(),
-                    storage.clone(),
-                )
-                .unwrap();
-                let source_shape =
-                    ConnectorSourceSchemaShape::try_new(schema, storage.clone()).unwrap();
-                let source_schema = ConnectorSourceSchemaFacts::try_new(
-                    source_shape,
-                    std::collections::HashMap::new(),
-                    Box::new([]),
-                    storage,
-                )
-                .unwrap();
-                let public = ConnectorReadPublicFacts::try_new_typed_with_control(
-                    facts,
-                    None,
-                    &execution,
-                    &source_schema,
-                    &Control,
-                )
-                .unwrap();
-                assert!(
-                    reads
-                        .insert(
-                            *occurrence,
-                            FrozenConnectorRead::try_new(scan, public).unwrap()
-                        )
-                        .is_none()
-                );
-            }
-        }
-    }
-    reads
-}
+use std::{alloc::Layout, cell::RefCell, collections::BTreeMap, sync::Arc};
+
 pub fn programs_with_catalogue(
     source: &SqlAuthoredPhysicalPlan,
     functions: &PureEngineFunctionCatalog,
@@ -274,67 +61,6 @@ pub fn programs_with_catalogue_and_nullable_source(
     programs_with_original_frozen_reads(source, functions, false, true)
 }
 
-fn fixture_package_admission() -> FragmentPackageAdmission {
-    FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
-        source_retained_bytes: 64 << 20,
-        property_projection_limits: PropertyProofProjectionLimits {
-            max_request_bytes: 16 << 20,
-            max_coexisting_bytes: 256 << 20,
-            max_projection_work: 16 << 20,
-        },
-    }
-}
-
-fn fixture_local_options() -> LocalCompileOptions {
-    LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(1).unwrap(),
-        root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        // The host supplies these fixture admission limits.
-        constants: policy().into(),
-    }
-}
-
-fn fragment_packages_with_original_frozen_reads(
-    source: &SqlAuthoredPhysicalPlan,
-    admit_original_scan_residuals: bool,
-    admit_extended_source_shape: bool,
-) -> BTreeMap<FragmentId, FragmentPackage> {
-    let pruning = source
-        .plan()
-        .fragments()
-        .keys()
-        .map(|&id| {
-            (
-                id,
-                FrozenFragmentPruning::try_new(id, Vec::new(), &Control).unwrap(),
-            )
-        })
-        .collect();
-    let admissions = source
-        .plan()
-        .fragments()
-        .keys()
-        .map(|&id| (id, fixture_package_admission()))
-        .collect();
-    extract_fragment_packages(
-        source.plan(),
-        &if admit_extended_source_shape {
-            frozen_reads_with_explicit_source_shape(source, admit_original_scan_residuals, true)
-        } else if admit_original_scan_residuals {
-            frozen_reads_with_residual_mode(source, true)
-        } else {
-            frozen_reads(source)
-        },
-        &BTreeMap::new(),
-        &pruning,
-        &admissions,
-        &Control,
-    )
-    .unwrap()
-}
-
 fn programs_with_original_frozen_reads(
     source: &SqlAuthoredPhysicalPlan,
     functions: &PureEngineFunctionCatalog,
@@ -342,7 +68,7 @@ fn programs_with_original_frozen_reads(
     admit_extended_source_shape: bool,
 ) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
     let connectors = connectors();
-    fragment_packages_with_original_frozen_reads(
+    single_column_packages(
         source,
         admit_original_scan_residuals,
         admit_extended_source_shape,
@@ -352,7 +78,7 @@ fn programs_with_original_frozen_reads(
         let compiled = compile_fragment(
             validate_fragment_connectors(Arc::new(package), &connectors, &Control).unwrap(),
             functions,
-            fixture_local_options(),
+            compile_options(),
             &Control,
         )
         .unwrap();
@@ -419,7 +145,7 @@ pub fn programs_with_checked_catalogue(
 ) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
     let connectors = connectors();
     let factory = FixtureCreationFactory;
-    fragment_packages_with_original_frozen_reads(source, false, false)
+    single_column_packages(source, false, false)
         .into_iter()
         .map(|(id, package)| {
             let main = RefCell::new(factory.begin_scope().unwrap());
@@ -433,7 +159,7 @@ pub fn programs_with_checked_catalogue(
             let program = compile_fragment_with_creation(
                 validated,
                 functions,
-                fixture_local_options(),
+                compile_options(),
                 &mut creation,
                 &mut temporary,
                 &factory,
@@ -601,6 +327,7 @@ pub fn project_input_slot_for_use(
 
 #[test]
 fn approx_distinct_final_local_compiler_refuses_a_nonconstant_frozen_accuracy() {
+    use arrow::datatypes::DataType;
     use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
     use novarocks_sql_testkit::sql_source_in;
     use std::error::Error;
@@ -611,7 +338,7 @@ fn approx_distinct_final_local_compiler_refuses_a_nonconstant_frozen_accuracy() 
         "SELECT approx_distinct(k, 2.3E-2) FROM fixture.source",
         DataType::Int64,
     );
-    let (package, site) = fragment_packages_with_original_frozen_reads(&source, false, false)
+    let (package, site) = single_column_packages(&source, false, false)
         .into_values()
         .find_map(|package| {
             let site = package.fragment().nodes().values().find_map(|node| {
@@ -636,7 +363,7 @@ fn approx_distinct_final_local_compiler_refuses_a_nonconstant_frozen_accuracy() 
         compile_fragment(
             validate_fragment_connectors(Arc::new(package), &connectors, &Control).unwrap(),
             &functions,
-            fixture_local_options(),
+            compile_options(),
             &Control,
         )
     };

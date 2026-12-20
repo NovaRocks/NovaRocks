@@ -499,9 +499,18 @@ mod tests {
 
 #[cfg(test)]
 mod shard_tests {
+    //! Observe the private, process-wide shard sequence without other lane users.
     use super::*;
     #[test]
     fn sequential_threads_receive_distinct_stable_shards() {
+        crate::isolated::run(
+            module_path!(),
+            "sequential_threads_receive_distinct_stable_shards",
+            check_thread_shards,
+        );
+    }
+
+    fn check_thread_shards() {
         let mut shards = Vec::new();
         for _ in 0..crate::lane::LANE_SHARDS {
             shards.push(

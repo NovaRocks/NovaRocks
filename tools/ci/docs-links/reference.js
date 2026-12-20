@@ -34,11 +34,15 @@ export function sections(file, text) {
       .map(t => t.content).join(''));
     const marker = blocks[i + 3];
     if (marker?.type !== 'html_block' || !marker.content.startsWith('<!-- doc:')) continue;
-    const match = marker.content.trim().match(/^<!-- doc:(function|config|session)(?: (.+))? -->$/);
+    const match = marker.content.trim().match(/^<!-- doc:(function|config|session|table)(?: (.+))? -->$/);
     const name = tokens.find(t => t.type === 'code_inline')?.content;
     const at = file + ':' + (block.map[0] + 1);
     if (!match || !name) throw Error(at + ': invalid reference heading or marker');
     const [, kind, selector = ''] = match;
+    if (kind === 'table' && (file !== 'connectors/iceberg/table-properties.md' ||
+        !['公开', '受限'].includes(selector))) {
+      throw Error(at + ': expected an ordinary Iceberg table property with a single status');
+    }
     for (const scope of selector.split(' | ')) {
       entries.push({ file, anchor, at, name, kind, scope });
     }
@@ -50,6 +54,7 @@ export const files = {
   function: 'functions/index.md',
   session: 'configuration/session.md',
   config: 'configuration/config-support.md',
+  table: 'connectors/iceberg/table-property-index.md',
 };
 export const keys = 'configuration/keys.md';
 
@@ -63,10 +68,11 @@ export function render(sources, entries, required) {
   const counts = {};
   const navigation = ['# 按键查部署配置', '',
     '[配置文件](README.md) · [完整支持矩阵](config-support.md) · [怎样判断生效条件](lookup.md)', '',
-    '按文件和角色选择同名键。部分键只接受关闭状态。明确拒绝或接受后无效果的键请查完整矩阵。本页由文档工具生成。'];
+    '声明角色列只列出程序声明。显式设置前先查生效条件，例如 [`query.max-memory-per-node`](lookup.md#声明角色和允许设置的角色) 只允许在 BE 配置。部分键只接受关闭状态。明确拒绝或接受后无效果的键请查完整矩阵。本页由文档工具生成。'];
   for (const [kind, file] of Object.entries(files)) {
     let section = '';
     let lastFile = '';
+    const tableNames = new Set();
     let total = 0;
     let linked = 0;
     output[file] = sources[file].split('\n').map((raw, index) => {
@@ -75,7 +81,13 @@ export function render(sources, entries, required) {
       if (!row.startsWith('| `')) return row;
       const [name, type, value, status] = row.slice(1, -1).split(/(?<!\\)\|/).map(cell);
       let scope;
-      if (kind === 'function') {
+      if (kind === 'table') {
+        const at = file + ':' + (index + 1);
+        if (!['公开', '受限'].includes(type)) throw Error(at + ': unknown table property status ' + type);
+        if (tableNames.has(name)) throw Error(at + ': duplicate table property ' + name);
+        tableNames.add(name);
+        scope = type;
+      } else if (kind === 'function') {
         scope = '(' + (value === '—' ? '' : value) + ')';
       } else if (kind === 'session') {
         if (['无执行效果', '不支持'].includes(value)) return row;
@@ -84,7 +96,7 @@ export function render(sources, entries, required) {
         if (status === 'accepted-no-effect' || status.startsWith('unsupported (')) return row;
         scope = type;
         if (scope !== lastFile) {
-          navigation.push('', '## `' + scope + '`', '', '| 键 | 角色 | 状态 |', '|---|---|---|');
+          navigation.push('', '## `' + scope + '`', '', '| 键 | 声明角色 | 状态 |', '|---|---|---|');
           lastFile = scope;
         }
       }
@@ -112,10 +124,13 @@ export function render(sources, entries, required) {
     counts[kind] = linked + '/' + total;
   }
   const unused = entries.filter(e => !used.has(e));
-  if (unused.length) throw Error('Unknown reference targets:\n' +
-    unused.map(e => e.at + ' ' + e.name + ' ' + e.scope).join('\n'));
   const missing = gaps.filter(g => required.has(g.kind));
-  if (missing.length) throw Error('Missing sections:\n' + missing.map(g => g.id).join('\n'));
+  const problems = [];
+  if (unused.length) problems.push('Unknown reference targets:\n' +
+    unused.map(e => e.at + ' ' + e.name + ' ' + e.scope).join('\n'));
+  if (missing.length) problems.push('Missing sections:\n' + missing.map(g => g.id).join('\n'));
+  if (problems.length) throw Error(problems.join('\n'));
+
   output[keys] = navigation.join('\n') + '\n';
   return { output, gaps, counts };
 }

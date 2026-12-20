@@ -57,5 +57,5 @@ pub mod shape;
 pub mod step;
 pub mod writer_failure;
 
-#[cfg(test)]
-pub(crate) mod test_driver;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod test_driver;

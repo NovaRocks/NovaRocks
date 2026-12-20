@@ -156,6 +156,7 @@ primary = "mv.lifecycle"
 
 [case_functions.b8a_mv_definition_effects]
 primary = "mv.admission"
+secondary = ["scalar-function.temporal"]
 
 [case_functions.iceberg_backed_mv_pk_invalid]
 primary = "mv.admission"

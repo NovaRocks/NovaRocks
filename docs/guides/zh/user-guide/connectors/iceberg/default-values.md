@@ -61,3 +61,5 @@ SELECT id, v, region FROM lake.demo_shop.t ORDER BY id;
 ```sql
 DROP TABLE lake.demo_shop.t;
 ```
+
+[在同一批订单上核对初始值、写入值和改型限制](schema-evolution.md#新旧文件同读)。已有初始默认值的整数列有拓宽失败的实测记录。

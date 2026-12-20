@@ -39,7 +39,7 @@ use novarocks_functions::{EvaluatedArgument, ScalarEvaluationInstance, SelectedV
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use std::{convert::Infallible, sync::Arc};
 
-fn task_state(
+pub fn task_state(
     runtime: Arc<ExecutionRuntime>,
     task: TaskIdentity,
     memory: Option<QueryMemoryBinding>,
@@ -65,6 +65,45 @@ fn control(state: &RuntimeState) -> RuntimeKernelControl {
     let mut control = RuntimeKernelControl::new(state.error_state());
     control.bind_runtime_memory(state);
     control
+}
+
+/// Borrow the actual evaluation control and host independently of the
+/// caller's frame. Reusing a frame must preserve its original allocator.
+pub struct RuntimeScalarControlForTest(RuntimeKernelControl);
+
+impl RuntimeScalarControlForTest {
+    pub fn new(
+        memory: Option<QueryMemoryBinding>,
+        probe: Option<Arc<crate::runtime::layout_probe::LayoutProbe>>,
+    ) -> Self {
+        let state = RuntimeState::default().with_query_memory(memory);
+        let mut control = control(&state);
+        if let Some(probe) = probe {
+            control.observe_allocations(probe);
+        }
+        Self(control)
+    }
+
+    pub fn control(&self) -> &dyn novarocks_functions::KernelEvaluationControl {
+        &self.0
+    }
+
+    pub fn allocator(&self) -> Option<Arc<dyn novarocks_functions::AggregateStateAllocator>> {
+        self.0.allocator()
+    }
+
+    pub fn scope(&self) -> impl novarocks_expression::ScalarCallHost<Refusal = Infallible> + '_ {
+        RuntimeScalarMemoryScope::new(&self.0)
+    }
+
+    pub fn evaluate_all(
+        &self,
+        instance: &mut CompiledExpressionInstance,
+        site: ProgramRootRef,
+        input: &RecordBatch,
+    ) -> ExecutionResult<ArrayRef> {
+        evaluate_all(instance, site, input, &self.0)
+    }
 }
 
 /// Executes the original production common helper and its single Frame.
