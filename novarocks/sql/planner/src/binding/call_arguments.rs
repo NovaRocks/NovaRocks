@@ -284,5 +284,4 @@ fn capture_call_arguments_with<I: IntoIterator>(
 }
 
 #[cfg(test)]
-#[path = "call_arguments_tests.rs"]
 mod tests;

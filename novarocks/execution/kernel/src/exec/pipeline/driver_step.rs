@@ -708,13 +708,13 @@ impl<'a> DriverStep<'a> {
 
 /// Test callers get a real turn and the complete call result. Tests
 /// for cross-call custody retain their original turn explicitly.
-#[cfg(test)]
+#[cfg(any(test, novarocks_dev_controls))]
 pub(super) fn with_test_step<T>(
     state: &crate::runtime::runtime_state::RuntimeState,
     action: impl FnOnce(&mut DriverStep<'_>) -> T,
 ) -> T {
     let control = state.error_state();
-    let mut turn = DriverTurn::new(std::num::NonZeroU64::MIN);
+    let mut turn = DriverTurn::with_pages(std::num::NonZeroU64::MIN, WorkPages::ENGINE);
     action(&mut DriverStep::new(
         &control,
         &mut turn,

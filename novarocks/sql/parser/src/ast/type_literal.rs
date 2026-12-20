@@ -622,7 +622,3 @@ impl SyntaxEq for Literal {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "type_literal_tests.rs"]
-mod tests;

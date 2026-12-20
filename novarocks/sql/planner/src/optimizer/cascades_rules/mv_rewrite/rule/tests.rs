@@ -1824,7 +1824,7 @@ fn scalar_count_rollup_and_coalesce_keep_original_decimal_policy() {
 }
 
 // These tests share the real logical-plan and catalogue fixture authors.
-include!("../rule_output_type_tests.rs");
+mod output_type;
 
 #[test]
 fn aggregate_mv_column_mapping_renews_actual_revision_and_keeps_original_binding() {

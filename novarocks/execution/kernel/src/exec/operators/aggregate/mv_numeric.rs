@@ -223,10 +223,20 @@ mod tests {
     use super::*;
     use arrow::datatypes::DataType;
     use novarocks_functions::{FunctionArgument, FunctionBindingRequest};
-    use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionKind, FunctionValueType};
+    use novarocks_scalar_types::{
+        CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionKind, FunctionValueType,
+        PureCompileControl,
+    };
     use std::sync::Arc;
 
     struct Control;
+
+    impl PureCompileControl for Control {
+        fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
+            Ok(())
+        }
+    }
+
     impl KernelEvaluationControl for Control {
         fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
             Ok(())
@@ -252,7 +262,7 @@ mod tests {
                         logical_argument_count: args.len(),
                         expected_result_type: None,
                     },
-                    &novarocks_sql::compiler::SqlCompileControl::unbounded(),
+                    &Control,
                 )
                 .unwrap();
         AggregateMaintenanceContract::for_binding(

@@ -1326,7 +1326,3 @@ impl JsonTablePlanSiblings {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "json_tests.rs"]
-mod tests;

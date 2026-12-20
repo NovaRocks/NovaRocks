@@ -243,7 +243,3 @@ impl<T> Drop for AstVec<T> {
         drop(std::mem::take(&mut self.inner));
     }
 }
-
-#[cfg(test)]
-#[path = "storage_tests.rs"]
-mod tests;

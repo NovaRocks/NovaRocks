@@ -27,6 +27,11 @@
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
+#[cfg(any(test, novarocks_dev_controls))]
+mod demand_test_support;
+#[cfg(novarocks_dev_controls)]
+pub use demand_test_support::{SharedLimitDrivers, shared_limit_drivers_for_test};
+
 #[path = "driver_progress.rs"]
 mod progress;
 #[cfg(test)]
@@ -5180,22 +5185,6 @@ mod terminal_signal_tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "driver_exit_tests.rs"]
-mod exit_tests;
-
-#[cfg(test)]
-#[path = "driver_frontier_tests.rs"]
-mod frontier_tests;
-
-#[cfg(test)]
-#[path = "driver_demand_tests.rs"]
-mod demand_tests;
-
-#[cfg(test)]
-#[path = "shape/fanout_exit_tests.rs"]
-mod fanout_exit_tests;
 
 #[cfg(test)]
 mod root_quantum_retirement_tests {

@@ -1014,7 +1014,7 @@ impl<'a> SortCreation<'a> {
     // The original Arrow operation has already authored the payload. This
     // method governs only the actual Chunk columns and RecordBatch wrapper;
     // the operation's own array/header construction is a separate preflight.
-    #[cfg(test)]
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn publish(
         &self,
         batch: RecordBatch,
@@ -1095,6 +1095,9 @@ fn concat_failure(
         }
     }
 }
+
+#[cfg(novarocks_dev_controls)]
+pub mod test_support;
 
 #[cfg(test)]
 mod tests;

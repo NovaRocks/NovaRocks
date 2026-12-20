@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+pub(super) mod completed;
+
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_sql::compiler::{
     ExplainLevel, ExplainRenderBudget, SqlCompileControl, SqlCompileError, render_completed_plan,

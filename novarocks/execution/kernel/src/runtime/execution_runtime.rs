@@ -271,7 +271,7 @@ impl ExecutionRuntime {
         &self.services
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn memory_manager(&self) -> &Arc<LocalMemoryManager> {
         &self.memory
     }
