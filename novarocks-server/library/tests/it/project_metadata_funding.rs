@@ -21,8 +21,7 @@
 )]
 
 //! Actual Server GLOBAL and the two original Project metadata birth scopes.
-//! Isolated with --test-threads=1; explicit retirement is protocol evidence,
-//! not production retirement or MEM cost acceptance.
+//! These tests explicitly retire each query to observe its surviving aliases.
 use arrow::{
     array::{ArrayRef, StructArray, new_null_array},
     datatypes::{DataType, Field},
@@ -307,7 +306,7 @@ fn compile(
 }
 fn token(value: &String) -> RecordRef {
     assert!(value.capacity() >= 512);
-    // SAFETY: this isolated target links Server's sole GLOBAL wrapper. The
+    // SAFETY: this target links Server's sole GLOBAL wrapper. The
     // initialized tag immediately follows this live original String backing.
     unsafe { RecordRef::read_allocation_owner(value.as_ptr().add(value.capacity())) }
 }

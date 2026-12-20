@@ -33,9 +33,9 @@ max-threads = 2
 [test-groups.process-mechanics]
 max-threads = 2
 
-# These targets start servers or clusters and consume two global slots.
+# These tests start servers or clusters and consume two global slots.
 [[profile.default.overrides]]
-filter = 'package(/novarocks-cluster-harness/) | (package(/novarocks-server/) & binary(/server_binary_smoke/)) | (package(=novarocks-server) & binary(=it) & test(=print_config::print_config_uses_the_launch_preparation_and_never_initializes_the_role))'
+filter = 'package(/novarocks-cluster-harness/) | (package(=novarocks-server) & binary(=it) & test(/^server_binary_smoke::/)) | (package(=novarocks-server) & binary(=it) & test(=print_config::print_config_uses_the_launch_preparation_and_never_initializes_the_role))'
 test-group = "native-process"
 threads-required = 2
 slow-timeout = { period = "60s", terminate-after = 10, grace-period = "10s" }
@@ -43,5 +43,5 @@ slow-timeout = { period = "60s", terminate-after = 10, grace-period = "10s" }
 # Fault-injection mechanics intentionally fan out payload processes. Pure unit
 # tests, allocator tests and panic-hook tests retain ordinary parallel scheduling.
 [[profile.default.overrides]]
-filter = 'package(/novarocks-test-support/) & binary(/process_(monitor|retention)/)'
+filter = 'package(=novarocks-test-support) & binary(=it) & test(/^process_(monitor|retention)::/)'
 test-group = "process-mechanics"

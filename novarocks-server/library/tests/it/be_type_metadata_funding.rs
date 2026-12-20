@@ -21,8 +21,8 @@
 )]
 
 //! Real Server GLOBAL, production Type host and original source-field producer.
-//! This target is isolated and run with --test-threads=1. It proves the bounded
-//! birth/last-free protocol; production query retirement and MEM cost stay open.
+//! Track the original allocation through the last free of its aliases.
+//! Production query retirement and memory cost are outside this test.
 
 use arrow::array::{ArrayRef, Int64Array, StructArray};
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;

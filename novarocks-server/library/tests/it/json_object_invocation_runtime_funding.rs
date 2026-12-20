@@ -21,9 +21,12 @@
 )]
 
 //! Verify physical ownership of selected JSON and membership backing.
-#[path = "support/shift_runtime_funding.rs"]
-mod support;
 
+use super::call_roots;
+use super::shift_support::{
+    batch_for_arguments, pooled_runtime_for_names, program_for_arguments, site, task,
+};
+use super::worker_preparation::{encode_singleton_stream, observe_preparation};
 use arrow::{
     array::{Array, ArrayRef, BooleanArray, LargeBinaryArray, StringArray, StringViewArray},
     datatypes::{DataType, Field},
@@ -42,8 +45,11 @@ use novarocks_memory::{
     AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, QueryContext,
 };
 use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
+use novarocks_sql_testkit::packages::{
+    self, Control, single_column_packages, source_packages,
+    source_packages_with_declared_read_fields,
+};
 use std::sync::{Arc, Mutex};
-use support::{batch_for_arguments, pooled_runtime_for_names, program_for_arguments, site, task};
 
 static JSON_TEST_OWNER: Mutex<()> = Mutex::new(());
 
@@ -319,6 +325,27 @@ fn selected_json_text_releases_each_ordinary_backing() {
     }
 }
 
+fn compile_inputs(
+    packages: impl IntoIterator<Item = Arc<novarocks_physical_plan::FragmentPackage>>,
+    functions: &novarocks_functions::PureEngineFunctionCatalog,
+) -> Vec<LocalProgram> {
+    use novarocks_local_compiler::{
+        LocalCompileOptions, compile_fragment, validate_fragment_connectors,
+    };
+    let connectors = packages::connectors();
+    packages
+        .into_iter()
+        .map(|package| {
+            let checked = validate_fragment_connectors(package, &connectors, &Control).unwrap();
+            let options = LocalCompileOptions {
+                constants: novarocks_sql_testkit::sql_fixture_constant_policy(),
+                ..novarocks_local_compiler::testkit::options()
+            };
+            compile_fragment(checked, functions, options, &Control).unwrap()
+        })
+        .collect()
+}
+
 fn compile_json_path_root(
     sql: &str,
     fields: &[Field],
@@ -326,19 +353,15 @@ fn compile_json_path_root(
 ) -> (Arc<LocalProgram>, ProgramRootRef) {
     use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
     use novarocks_sql_testkit::sql_source_with_declared_fields_in;
-    use novarocks_test_compile_to_execute::{
-        compiler_results::compiler_results_with_declared_read_fields, programs::compiled_roots,
-    };
 
     let functions = shared_installed_builtin_owner_catalogue();
     let source = sql_source_with_declared_fields_in(functions.clone(), sql, fields);
-    compiler_results_with_declared_read_fields(&source, fields, &functions)
-        .into_values()
-        .map(Result::unwrap)
+    let packages = source_packages_with_declared_read_fields(&source, fields);
+    compile_inputs(packages.into_values(), &functions)
+        .into_iter()
         .find_map(|program| {
-            let site = compiled_roots(&program).find_map(|(site, unit, root)| {
-                let call = unit.calls().get(&root.use_id)?.call_contract();
-                (call.function_id().as_str() == function).then_some(site)
+            let site = call_roots(&program).find_map(|(site, call)| {
+                (call.call_contract().function_id().as_str() == function).then_some(site)
             })?;
             Some((Arc::new(program), site))
         })
@@ -540,6 +563,14 @@ fn selected_json_parse_keeps_sparse_data_rows_and_the_shared_diagnostic_backing(
 
 #[test]
 fn nonterminal_json_wildcard_refunds_temporary_backing_and_preserves_a_reported_limit() {
+    super::run_with_process_counters(
+        module_path!(),
+        "nonterminal_json_wildcard_refunds_temporary_backing_and_preserves_a_reported_limit",
+        check_wildcard_refund,
+    );
+}
+
+fn check_wildcard_refund() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -637,10 +668,18 @@ fn nonterminal_json_wildcard_refunds_temporary_backing_and_preserves_a_reported_
 
 #[test]
 fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
+    super::run_with_process_counters(
+        module_path!(),
+        "runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next",
+        check_dynamic_candidate_release,
+    );
+}
+
+fn check_dynamic_candidate_release() {
     use arrow::{array::Int64Array, record_batch::RecordBatch};
     use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
+    use novarocks_functions::PreparedPureKernel;
     use novarocks_sql_testkit::signed_inlist_source_in;
-    use novarocks_test_compile_to_execute::programs::compiled_signed_inlist_root;
 
     let _isolated = JSON_TEST_OWNER
         .lock()
@@ -654,10 +693,20 @@ fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
         .join(",");
     let sql = format!("SELECT k IN ({candidates}) FROM t0");
     let functions = shared_installed_builtin_owner_catalogue();
-    let (program, site) = compiled_signed_inlist_root(
-        &signed_inlist_source_in(functions.clone(), &sql, DataType::Int64),
-        &functions,
-    );
+    let source = signed_inlist_source_in(functions.clone(), &sql, DataType::Int64);
+    let packages = single_column_packages(&source, true, true);
+    let programs = compile_inputs(packages.into_values().map(Arc::new), &functions);
+    let mut found = None;
+    for program in programs {
+        let program = Arc::new(program);
+        for (site, call) in call_roots(&program) {
+            if matches!(call.prepared(), PreparedPureKernel::Membership(_)) {
+                assert!(found.is_none(), "one actual IN root");
+                found = Some((program.clone(), site));
+            }
+        }
+    }
+    let (program, site) = found.expect("actual SQL IN root");
     let unit = program.unit(site.unit).unwrap();
     let root = unit.root(site.root).unwrap();
     let schema = unit.scope(root.scope).unwrap().schema().clone();
@@ -708,16 +757,11 @@ fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
     runtime.shutdown_driver_execution().unwrap();
 }
 
-#[path = "support/worker_preparation.rs"]
-mod worker_preparation;
-use worker_preparation::{encode_singleton_stream, observe_preparation};
-
 fn static_path_package(
     sql: &str,
     execution: novarocks_execution_types::QueryExecutionId,
 ) -> (Vec<u8>, novarocks_execution_types::ExchangeTopology) {
     use novarocks_physical_plan::{FragmentSink, NodeKind};
-    use novarocks_test_compile_to_execute::compiler_results::source_packages;
 
     let source = novarocks_sql_testkit::sql_source_in(
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
@@ -794,15 +838,9 @@ fn static_json_regex_is_charged_to_the_task_until_the_last_program_alias_exits()
     let regex_storage = (pattern.len() * size_of::<char>()) as i64;
     assert!(result.accounted_at_return >= regex_storage);
     assert!(pool.accounted_bytes() >= regex_storage);
-    let site = novarocks_test_compile_to_execute::programs::compiled_roots(&program)
-        .find_map(|(site, unit, root)| {
-            (unit
-                .calls()
-                .get(&root.use_id)?
-                .call_contract()
-                .function_id()
-                .as_str()
-                == "builtin.scalar/__json_path_exists/v1")
+    let site = call_roots(&program)
+        .find_map(|(site, call)| {
+            (call.call_contract().function_id().as_str() == "builtin.scalar/__json_path_exists/v1")
                 .then_some(site)
         })
         .expect("the actual installed path expression");

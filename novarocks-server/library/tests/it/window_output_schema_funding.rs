@@ -382,7 +382,7 @@ fn compile(
 }
 fn token(value: &String) -> RecordRef {
     assert!(value.capacity() >= 512);
-    // SAFETY: this isolated target links Server's sole GLOBAL wrapper. The
+    // SAFETY: this target links Server's sole GLOBAL wrapper. The
     // initialized tag immediately follows this live original String backing.
     unsafe { RecordRef::read_allocation_owner(value.as_ptr().add(value.capacity())) }
 }
@@ -514,6 +514,14 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
 }
 #[test]
 fn analytic_actual_private_host_and_original_builder_capture_separate_occurrences() {
+    super::run_with_process_counters(
+        module_path!(),
+        "analytic_actual_private_host_and_original_builder_capture_separate_occurrences",
+        check_window_metadata_occurrences,
+    );
+}
+
+fn check_window_metadata_occurrences() {
     let _ = novarocks_server_application::memory_observation::snapshot();
     for label_bytes in [1, 512] {
         let binding = binding(64 << 20);

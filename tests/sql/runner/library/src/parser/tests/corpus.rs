@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{extract_case_source_definition, extract_suite_hook, load_sql_case_from_file};
+//! The real SQL corpus exercises the runner's private case and hook framing.
+
+use super::super::{extract_case_source_definition, extract_suite_hook, load_sql_case_from_file};
 use crate::config::{build_suite_configs, list_sql_files};
 use crate::fixture_context::RunNames;
 use crate::session::split_trino_step_sql;

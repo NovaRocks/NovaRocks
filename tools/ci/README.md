@@ -38,8 +38,8 @@ also accepts compatible newer versions.
 ```bash
 tools/ci/dev-test.sh test
 tools/ci/dev-test.sh list -E 'package(novarocks-test-support)'
-tools/ci/dev-test.sh test -E 'package(novarocks-test-support) & test(caller_exit)'
-tools/ci/dev-test.sh test -E 'binary(process_monitor)'
+tools/ci/dev-test.sh test -E 'package(=novarocks-test-support) & binary(=it) & test(=process_monitor::caller_death_is_cleaned_by_an_independent_monitor_with_original_record)'
+tools/ci/dev-test.sh test -E 'package(=novarocks-test-support) & binary(=it) & test(/^process_monitor::/)'
 tools/ci/dev-test.sh test -E 'rdeps(novarocks-test-support)' --test-threads 2
 tools/ci/dev-test.sh doc
 tools/ci/dev-test.sh check --target-dir target/ide
