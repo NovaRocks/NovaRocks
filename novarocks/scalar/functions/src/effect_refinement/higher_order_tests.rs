@@ -48,7 +48,13 @@ fn value() -> FunctionArgument {
 
 #[test]
 fn type_only_scalar_preparation_retains_lambda_types_without_body_value_demand() {
-    let mut fixture = Fixture::body(FunctionValueType::new(DataType::Boolean, true));
+    check_type_only(Fixture::body(FunctionValueType::new(
+        DataType::Boolean,
+        true,
+    )));
+}
+
+fn check_type_only(mut fixture: Fixture) {
     fixture.uses.fill(None);
     let owner = Owner::new(&fixture, ArgumentControl::TypeOnly);
     let selected = Arc::new(fixture.selected.clone());
@@ -71,7 +77,7 @@ fn type_only_scalar_preparation_retains_lambda_types_without_body_value_demand()
 }
 
 #[test]
-fn type_only_preparation_rejects_malformed_or_unbounded_lambda_metadata() {
+fn type_only_preparation_keeps_wide_lambda_metadata_without_reading_values() {
     assert!(
         FunctionValueType::try_with_logical_type(
             DataType::Boolean,
@@ -80,42 +86,10 @@ fn type_only_preparation_rejects_malformed_or_unbounded_lambda_metadata() {
         )
         .is_err()
     );
-    {
-        let (parameter_types, result_type, resource_failure) = (
-            vec![FunctionValueType::new(DataType::Int64, false); MAX_CALL_EFFECT_ARGUMENTS + 1],
-            FunctionValueType::new(DataType::Boolean, true),
-            true,
-        );
-        let mut fixture = Fixture::new(vec![FunctionArgument::Lambda {
-            parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
-                parameter_types.into_boxed_slice(),
-            ),
-            result_type,
-        }]);
-        fixture.uses.fill(None);
-        let owner = Owner::new(&fixture, ArgumentControl::TypeOnly);
-        let selected = Arc::new(fixture.selected.clone());
-        let input = CallEffectInput {
-            selected: selected.as_ref(),
-            ..fixture.input()
-        };
-        let control = Control::default();
-        let result = refine_call_effects(&owner, input, &control);
-        if resource_failure {
-            assert!(matches!(
-                result,
-                Err(CallEffectRefinementError::Control(
-                    CompileControlError::ResourceExhausted
-                ))
-            ));
-        } else {
-            assert!(matches!(
-                result,
-                Err(CallEffectRefinementError::InvalidInput(_))
-            ));
-        }
-        assert_eq!(owner.calls(), 0);
-    }
+    check_type_only(Fixture::new(vec![FunctionArgument::Lambda {
+        parameter_types: vec![FunctionValueType::new(DataType::Int64, false); 4097].into(),
+        result_type: FunctionValueType::new(DataType::Boolean, true),
+    }]));
 }
 
 fn lambda(result_type: FunctionValueType) -> FunctionArgument {
@@ -509,15 +483,11 @@ fn refiner_cannot_change_exact_body_position_or_demand() {
 }
 
 #[test]
-fn maximum_arity_body_validation_observes_control_before_refiner() {
-    let mut arguments = vec![value(); MAX_CALL_EFFECT_ARGUMENTS];
-    arguments[MAX_CALL_EFFECT_ARGUMENTS - 1] =
-        lambda(FunctionValueType::new(DataType::Boolean, true));
+fn wide_body_validation_observes_control_and_preserves_the_final_lambda() {
+    let mut arguments = vec![value(); 4096];
+    arguments.push(lambda(FunctionValueType::new(DataType::Boolean, true)));
     let fixture = Fixture::new(arguments);
-    let protocol = higher_order(
-        (MAX_CALL_EFFECT_ARGUMENTS - 1) as u32,
-        EvaluationDemand::TruthOnly,
-    );
+    let protocol = higher_order(4096, EvaluationDemand::TruthOnly);
     for error in [
         CompileControlError::Cancelled,
         CompileControlError::DeadlineExceeded,
@@ -538,27 +508,8 @@ fn maximum_arity_body_validation_observes_control_before_refiner() {
             vec![0, MAX_UNOBSERVED_COMPILE_WORK]
         );
     }
-}
-
-#[test]
-fn over_limit_arity_is_resource_exhausted_before_refiner() {
-    let mut arguments = vec![value(); MAX_CALL_EFFECT_ARGUMENTS + 1];
-    arguments[MAX_CALL_EFFECT_ARGUMENTS] = lambda(FunctionValueType::new(DataType::Boolean, true));
-    let fixture = Fixture::new(arguments);
-    let owner = Owner::new(
-        &fixture,
-        higher_order(
-            MAX_CALL_EFFECT_ARGUMENTS as u32,
-            EvaluationDemand::TruthOnly,
-        ),
-    );
-    let control = Control::default();
-    assert!(matches!(
-        refine_call_effects(&owner, fixture.input(), &control),
-        Err(CallEffectRefinementError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-    assert_eq!(owner.calls(), 0);
-    assert_eq!(*control.checkpoints.lock().unwrap(), vec![0]);
+    let owner = Owner::new(&fixture, protocol);
+    let receipt = refine_call_effects(&owner, fixture.input(), &Control::default()).unwrap();
+    assert_eq!(receipt.facts().argument_control, protocol);
+    assert_eq!(owner.calls(), 1);
 }

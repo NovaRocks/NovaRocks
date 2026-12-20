@@ -439,7 +439,7 @@ fn static_requests_keep_original_none_some_constraint_and_reference_address() {
             let setup = SetupControl::good();
             let mut work = CompileCheckpoints::try_new(&setup, CompilePhase::Validate).unwrap();
             let materialized =
-                materialize_call_request_observed(retained, &pools, &mut work, 1).unwrap();
+                materialize_call_request_observed(retained, &pools, &mut work).unwrap();
             match (
                 retained.expected_result_type.as_ref(),
                 materialized.request().expected_result_type,
@@ -513,7 +513,7 @@ fn candidate_group_materializes_in_source_order_with_two_argument_channels() {
     ]);
     let control = SetupControl::good();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let materialized = materialize_call_request_observed(&source, &pools, &mut work, 2).unwrap();
+    let materialized = materialize_call_request_observed(&source, &pools, &mut work).unwrap();
     let request = materialized.request();
     assert_eq!(request.logical_argument_count, 2);
     let [

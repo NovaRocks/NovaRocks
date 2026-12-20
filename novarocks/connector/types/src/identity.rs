@@ -117,37 +117,3 @@ impl novarocks_failure_types::FailureProjection for ConnectorIdentityError {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn catalog_admission_normalizes_but_wire_ingress_requires_canonical_form() {
-        assert_eq!(
-            CatalogName::parse(" Café.Catalog-1 ").unwrap().as_str(),
-            " café.catalog-1 "
-        );
-        assert_eq!(
-            CatalogName::try_from_canonical("Café.Catalog-1"),
-            Err(ConnectorIdentityError::InvalidCanonicalCatalogName)
-        );
-    }
-
-    #[test]
-    fn canonical_catalog_name_preserves_long_and_non_ascii_values() {
-        let name = format!("9 café.catalog-{}", "東".repeat(64));
-        assert_eq!(
-            CatalogName::try_from_canonical(&name).unwrap().as_str(),
-            name
-        );
-        assert_eq!(
-            CatalogName::try_from_canonical(""),
-            Err(ConnectorIdentityError::InvalidCanonicalCatalogName)
-        );
-        assert_eq!(
-            CatalogName::parse(""),
-            Err(ConnectorIdentityError::InvalidCatalogName)
-        );
-    }
-}

@@ -1392,7 +1392,7 @@ impl<'a> super::AnalyzerContext<'a> {
         // skip the BITMAP / JSON / HLL precheck here: those checks
         // are per-column and only meaningful for a single-column LHS.
         let lhs_is_tuple = self.anonymous_row(value)?.is_some();
-        let mut json_probe = false;
+        let mut nullable_mark = false;
         if !lhs_is_tuple {
             // BITMAP / HLL operands cannot participate in IN subquery
             // because they have no scalar identity. Reject upfront by
@@ -1400,7 +1400,12 @@ impl<'a> super::AnalyzerContext<'a> {
             // is dropped before the subquery is planned so we cannot
             // wait until later.
             let in_expr_typed = self.analyze_expr(value, scope)?;
-            json_probe = is_json_in_subquery_operand(&in_expr_typed, scope)
+            nullable_mark = is_json_in_subquery_operand(&in_expr_typed, scope)
+                || crate::common::binary_operator::uses_structural_comparison(
+                    in_expr_typed.value_type.value_type(),
+                )
+                || in_expr_typed.value_type.logical_type()
+                    == novarocks_scalar_types::ValueLogicalType::Variant
                 || is_strict_null_value_type(&in_expr_typed.value_type);
             if let Some(logical) = scope
                 .logical_type_of_expr(&in_expr_typed)
@@ -1433,7 +1438,7 @@ impl<'a> super::AnalyzerContext<'a> {
             },
             value_type: novarocks_scalar_types::FunctionValueType::new(
                 DataType::Boolean,
-                json_probe,
+                nullable_mark,
             ),
         })
     }
@@ -5581,10 +5586,11 @@ mod tests {
         };
         for (name, value, suffix) in [
             ("concat", "'x'", ""),
+            ("concat_ws", "'x'", ""),
             ("many_agg", "1", ""),
             ("many_win", "1", " OVER ()"),
         ] {
-            let catalog: &dyn SqlFunctionCatalog = if name == "concat" {
+            let catalog: &dyn SqlFunctionCatalog = if matches!(name, "concat" | "concat_ws") {
                 sql_catalog![Text, Collection, Window, Aggregate]
             } else {
                 &Variadic
@@ -5611,6 +5617,13 @@ mod tests {
                 assert_eq!(error.kind(), UnknownColumn, "{name}: {error}");
             }
         }
+        let greatest = format!("SELECT greatest({}9)", "1,".repeat(4096));
+        let error = analyze_call(&greatest, sql_catalog![Value]).unwrap_err();
+        assert_eq!(error.kind(), TooManyArguments);
+        assert_eq!(
+            error.span(),
+            Some(novarocks_sql_parser::Span::new(7, greatest.len()))
+        );
         let args = vec!["1"; 127].join(",");
         analyze_call(
             &format!("SELECT many_agg({args} ORDER BY 1) FILTER (WHERE TRUE)"),
@@ -7711,6 +7724,7 @@ mod tests {
 
         let settings = crate::sql_mode::SqlSemanticSettings::default().with_statement_time(
             StatementTimeEnvironment {
+                locale: novarocks_scalar_types::TemporalLocale::English,
                 start: StatementStartUtc::try_new(1_700_000_000, 0).unwrap(),
                 zone: TimeZoneKey::UTC,
             },
@@ -7969,8 +7983,13 @@ mod tests {
 
         let start = StatementStartUtc::try_new(1_700_000_000, 0).unwrap();
         let zone = TimeZoneKey::UTC;
-        let settings = crate::sql_mode::SqlSemanticSettings::default()
-            .with_statement_time(StatementTimeEnvironment { start, zone });
+        let settings = crate::sql_mode::SqlSemanticSettings::default().with_statement_time(
+            StatementTimeEnvironment {
+                start,
+                zone,
+                locale: novarocks_scalar_types::TemporalLocale::English,
+            },
+        );
         let control = crate::compiler::SqlCompileControl::unbounded();
         for (spelling, syntax) in [
             ("CURRENT_DATE", TemporalSyntax::CurrentDate),

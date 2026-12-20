@@ -1,0 +1,554 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Evaluate the roots selected by SQL with the original execution host.
+
+use std::sync::Arc;
+
+use arrow::{
+    array::{Array, ArrayRef, BooleanArray, Int64Array, LargeBinaryArray, StringArray},
+    datatypes::{DataType, Field},
+    record_batch::RecordBatch,
+};
+use novarocks_aggregate_functions::AggregateFunctions;
+use novarocks_conversion_functions::ConversionFunctions;
+use novarocks_execution::runtime::{
+    layout_probe::LayoutProbe,
+    scalar_memory::test_support::{RuntimeScalarControlForTest, query_memory_for_test},
+    task::{ExecutionFailure, ExecutionFailureCause},
+};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_expression::{
+    CompiledExpressionInstance, CompiledFilterConjunctionInstance, EvaluationInput, StaticExprKind,
+    evaluator_view::{UnitStateTemplate, state_template},
+};
+use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
+use novarocks_functions::{
+    DataFailureReason, KernelFailure, RowDataError, ScalarInvocationActivation as Activation,
+    ScalarInvocationScope, Selection, json_sql::JsonFunction, testkit::installed_bundles,
+};
+use novarocks_json_functions::JsonFunctions;
+use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef, ProgramUnitId};
+use novarocks_test_compile_to_execute::compiler_results::compiler_results;
+use novarocks_value_functions::ValueFunctions;
+
+const PROJECT_SQL: &str = "SELECT JSON_OBJECT(k VALUE v FORMAT JSON RETURNING JSON) AS j FROM t";
+
+fn programs(sql: &str) -> Vec<Arc<LocalProgram>> {
+    let fields = [
+        Field::new("k", DataType::Utf8, true),
+        Field::new("v", DataType::Utf8, true),
+        Field::new("n", DataType::Int64, true),
+        Field::new("flag", DataType::Boolean, true),
+    ];
+    let functions = installed_bundles(&[
+        &JsonFunctions,
+        &ConversionFunctions,
+        &ValueFunctions,
+        &AggregateFunctions,
+    ]);
+    let source =
+        novarocks_sql_testkit::sql_source_with_declared_fields_in(functions.clone(), sql, &fields);
+    compiler_results(&source, &functions)
+        .into_values()
+        .map(|p| Arc::new(p.expect("actual SQL package compiles")))
+        .collect()
+}
+
+fn project(values: [&str; 3]) -> (Arc<LocalProgram>, ProgramRootRef, RecordBatch) {
+    let object = JsonFunction::Object {
+        null_on_null: true,
+        unique: false,
+    }
+    .function_id();
+    let mut selected = None;
+    for program in programs(PROJECT_SQL) {
+        for (unit_ordinal, unit) in program.units().iter().enumerate() {
+            for &occurrence in unit.calls().keys() {
+                let Some(UnitStateTemplate::Scalar { scope, kernel }) =
+                    state_template(unit, occurrence)
+                else {
+                    continue;
+                };
+                if kernel.contract().function_id() != &object {
+                    continue;
+                }
+                let site = ProgramRootRef {
+                    unit: ProgramUnitId::new(unit_ordinal),
+                    root: scope.root,
+                };
+                for node in program.graph().nodes() {
+                    let ProgramNodeKind::Project { input, exprs, .. } = node.kind() else {
+                        continue;
+                    };
+                    if !exprs.contains(&site) {
+                        continue;
+                    }
+                    let uses = unit.control_flow().uses();
+                    let arguments = &uses[&occurrence].arguments;
+                    let input_ordinal = |mut id| {
+                        loop {
+                            if let Some(binding) = unit.input(id) {
+                                break binding.ordinal as usize;
+                            }
+                            let [child] = uses[&id].arguments.as_ref() else {
+                                panic!("fixture argument must lead to a single input slot");
+                            };
+                            id = *child;
+                        }
+                    };
+                    let key = input_ordinal(arguments[0]);
+                    let value = input_ordinal(arguments[1]);
+                    let layout = program.graph().nodes()[input.index()].output_layout();
+                    let columns = layout
+                        .schema()
+                        .fields()
+                        .iter()
+                        .enumerate()
+                        .map(|(ordinal, field)| match field.data_type() {
+                            DataType::Utf8 if ordinal == key => {
+                                Arc::new(StringArray::from(vec![Some("a"), None, Some("b")]))
+                                    as ArrayRef
+                            }
+                            DataType::Utf8 if ordinal == value => {
+                                Arc::new(StringArray::from(values.to_vec())) as ArrayRef
+                            }
+                            DataType::Utf8 => {
+                                Arc::new(StringArray::from(vec!["unused"; 3])) as ArrayRef
+                            }
+                            DataType::Int64 => {
+                                Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef
+                            }
+                            DataType::Boolean => {
+                                Arc::new(BooleanArray::from(vec![true; 3])) as ArrayRef
+                            }
+                            other => panic!("unexpected JSON projection input {other:?}"),
+                        })
+                        .collect();
+                    let batch = RecordBatch::try_new(layout.schema().clone(), columns).unwrap();
+                    assert!(
+                        selected.replace((program.clone(), site, batch)).is_none(),
+                        "one actual JSON project root"
+                    );
+                }
+            }
+        }
+    }
+    selected.expect("actual installed JSON project")
+}
+
+fn frame(
+    program: &LocalProgram,
+    site: ProgramRootRef,
+    host: &RuntimeScalarControlForTest,
+) -> CompiledExpressionInstance {
+    CompiledExpressionInstance::try_new_with_allocator(
+        program.unit(site.unit).unwrap().clone(),
+        site.root,
+        host.control(),
+        host.allocator(),
+    )
+    .unwrap()
+}
+
+fn assert_null_key(error: &RowDataError) {
+    assert_eq!(
+        error.reason(),
+        DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+    );
+    assert_eq!(error.message(), "Null key is not valid in JSON_OBJECT");
+}
+
+fn text(bytes: &[u8]) -> String {
+    novarocks_functions::json_value::format(bytes, &mut super::FrameControl).unwrap()
+}
+
+#[test]
+fn runtime_json_object_actual_sql_keeps_selected_data_and_required_row() {
+    let (program, site, input) = project(["[1,2]", "null", "true"]);
+    let tracker = LayoutProbe::new("json-value-selected");
+    let host = RuntimeScalarControlForTest::new(None, Some(tracker));
+    let mut actual = frame(&program, site, &host);
+
+    let all = Selection::all(3);
+    let rows = [1, 2];
+    let demand = Selection::try_sparse(3, &rows).unwrap();
+    let selected = actual
+        .evaluate(
+            EvaluationInput::Batch {
+                batch: &input,
+                source: None,
+            },
+            ScalarInvocationScope::new(all, demand),
+            Activation::Activated,
+            host.control(),
+            &mut host.scope(),
+        )
+        .unwrap();
+    let json = selected
+        .values()
+        .as_any()
+        .downcast_ref::<LargeBinaryArray>()
+        .unwrap();
+    assert!(json.is_null(0));
+    assert_eq!(text(json.value(1)), r#"{"b":true}"#);
+    let [error] = selected.errors() else {
+        panic!("expected one selected JSON row error")
+    };
+    assert_eq!(error.selected_ordinal(), 0);
+    assert_null_key(error);
+
+    let failure = host.evaluate_all(&mut actual, site, &input).unwrap_err();
+    let ExecutionFailureCause::RequiredRow(row) = failure.cause() else {
+        panic!("expected original typed row error: {failure:?}");
+    };
+    assert_eq!(row.batch_row(), 1);
+    assert_eq!(row.error().selected_ordinal(), 1);
+    assert_null_key(row.error());
+}
+
+#[test]
+fn runtime_json_object_keeps_original_tracker_through_last_backing_alias() {
+    let (program, site, input) = project(["[1,2]", "null", "true"]);
+    let tracker = LayoutProbe::new("json-value-original");
+    let original = RuntimeScalarControlForTest::new(None, Some(tracker.clone()));
+    let substitute_tracker = LayoutProbe::new("json-value-unrelated");
+    let substitute = RuntimeScalarControlForTest::new(None, Some(substitute_tracker.clone()));
+    let mut actual = frame(&program, site, &original);
+
+    let rows = [0, 1, 2];
+    let selection = Selection::try_sparse(3, &rows).unwrap();
+    // Prepare the actual instance under the original control before changing
+    // the evaluation control. The instance and escaped Arrow buffers keep
+    // their original allocation host.
+    let evaluate = |actual: &mut CompiledExpressionInstance, host: &RuntimeScalarControlForTest| {
+        actual.evaluate(
+            EvaluationInput::Batch {
+                batch: &input,
+                source: None,
+            },
+            ScalarInvocationScope::new(selection, selection),
+            Activation::Activated,
+            host.control(),
+            &mut host.scope(),
+        )
+    };
+    drop(evaluate(&mut actual, &original).unwrap());
+    let output = evaluate(&mut actual, &substitute).unwrap();
+    let json = output
+        .values()
+        .as_any()
+        .downcast_ref::<LargeBinaryArray>()
+        .unwrap();
+    assert_eq!(text(json.value(0)), r#"{"a":[1,2]}"#);
+    assert!(json.is_null(1));
+    let last = json.values().clone();
+    let offsets = json.offsets().inner().inner().clone();
+    let validity = json.nulls().unwrap().buffer().clone();
+
+    drop(output);
+    drop(actual);
+    drop(input);
+    drop(program);
+    drop(original);
+    drop(substitute);
+    let retained = tracker.current();
+    assert!(retained > 0);
+    assert_eq!(substitute_tracker.current(), 0);
+    drop(offsets);
+    assert_eq!(tracker.current(), retained);
+    drop(validity);
+    assert_eq!(tracker.current(), retained);
+    let shared = last.clone();
+    drop(last);
+    assert_eq!(tracker.current(), retained);
+    std::thread::scope(|scope| scope.spawn(move || drop(shared)).join().unwrap());
+    assert_eq!(tracker.current(), 0);
+}
+
+#[test]
+fn runtime_json_object_missing_host_is_lazy_and_latches_first_demand() {
+    let (program, site, input) = project(["[1,2]", "null", "true"]);
+    let host = RuntimeScalarControlForTest::new(None, None);
+    let mut actual = CompiledExpressionInstance::try_new_with_allocator(
+        program.unit(site.unit).unwrap().clone(),
+        site.root,
+        host.control(),
+        None,
+    )
+    .unwrap();
+
+    let all = Selection::all(3);
+    let empty = Selection::try_sparse(3, &[]).unwrap();
+    let output = actual
+        .evaluate(
+            EvaluationInput::Batch {
+                batch: &input,
+                source: None,
+            },
+            ScalarInvocationScope::new(all, empty),
+            Activation::ValidateOnly,
+            host.control(),
+            &mut host.scope(),
+        )
+        .unwrap();
+    assert_eq!(output.values().len(), 0);
+    assert!(matches!(
+        host.evaluate_all(&mut actual, site, &input)
+            .unwrap_err()
+            .cause(),
+        ExecutionFailureCause::Kernel(KernelFailure::InvalidProgram(_))
+    ));
+    assert!(matches!(
+        host.evaluate_all(&mut actual, site, &input)
+            .unwrap_err()
+            .cause(),
+        ExecutionFailureCause::Kernel(KernelFailure::InstanceFailed)
+    ));
+}
+
+#[test]
+fn runtime_json_object_rolls_back_capacity_failure_before_publication() {
+    let large_value = format!(r#""{}""#, "x".repeat(256 * 1024));
+    let (program, site, input) = project([&large_value, "null", "true"]);
+    let tracker = LayoutProbe::new("json-value-capacity");
+    // The first JSON string alone exceeds this fixture's task tracker limit.
+    tracker.reject_above(64 * 1024);
+    let host = RuntimeScalarControlForTest::new(None, Some(tracker.clone()));
+    let mut actual = frame(&program, site, &host);
+    let failure = host.evaluate_all(&mut actual, site, &input).unwrap_err();
+    assert!(matches!(
+        failure.cause(),
+        ExecutionFailureCause::Kernel(KernelFailure::Capacity(_))
+    ));
+    assert!(matches!(
+        host.evaluate_all(&mut actual, site, &input)
+            .unwrap_err()
+            .cause(),
+        ExecutionFailureCause::Kernel(KernelFailure::InstanceFailed)
+    ));
+    drop(actual);
+    assert_eq!(tracker.current(), 0);
+}
+
+#[test]
+fn runtime_json_object_ordered_filter_suppresses_and_maps_selected_errors() {
+    let sql = r#"SELECT n FROM t WHERE flag AND JSON_OBJECT(k VALUE n) = '{"b":3}'"#;
+    let mut scan = None;
+    for program in programs(sql) {
+        for node in program.graph().nodes() {
+            let ProgramNodeKind::Scan { residuals, .. } = node.kind() else {
+                assert!(!matches!(node.kind(), ProgramNodeKind::Filter { .. }));
+                continue;
+            };
+            let [flag, object] = residuals.as_slice() else {
+                panic!("the guard and the fallible JSON check move together");
+            };
+            let unit = program.unit(flag.unit).unwrap();
+            let root = unit.root(flag.root).unwrap();
+            let schema = unit.scope(root.scope).unwrap().schema().clone();
+            let sites = [
+                (unit.clone(), flag.root),
+                (program.unit(object.unit).unwrap().clone(), object.root),
+            ];
+            assert!(scan.replace((sites, schema)).is_none());
+        }
+    }
+    let (sites, schema) = scan.expect("ordered Scan residuals");
+    for demanded in [false, true] {
+        let memory = demanded.then(|| {
+            query_memory_for_test(
+                QueryExecutionId::new(QueryId::new(37, 301), AttemptId::new(1).unwrap()).unwrap(),
+            )
+        });
+        let probe = demanded.then(|| LayoutProbe::new("json-value-filter"));
+        let host = RuntimeScalarControlForTest::new(memory, probe);
+        let columns = schema
+            .fields()
+            .iter()
+            .map(|f| match f.data_type() {
+                DataType::Boolean => {
+                    Arc::new(BooleanArray::from(vec![false, demanded, demanded])) as ArrayRef
+                }
+                DataType::Int64 => Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef,
+                DataType::Utf8 => {
+                    Arc::new(StringArray::from(vec![Some("a"), None, Some("b")])) as ArrayRef
+                }
+                other => panic!("unexpected filter fixture field {other:?}"),
+            })
+            .collect();
+        let input = RecordBatch::try_new(schema.clone(), columns).unwrap();
+        let mut actual = CompiledFilterConjunctionInstance::try_new_with_allocator(
+            &sites,
+            host.control(),
+            host.allocator(),
+        )
+        .unwrap();
+
+        let result = actual
+            .evaluate(
+                EvaluationInput::Batch {
+                    batch: &input,
+                    source: None,
+                },
+                Selection::all(3),
+                host.control(),
+                &mut host.scope(),
+            )
+            .map_err(ExecutionFailure::from);
+        if demanded {
+            let failure = result.unwrap_err();
+            let ExecutionFailureCause::RequiredRow(row) = failure.cause() else {
+                panic!("expected original typed filter error: {failure:?}");
+            };
+            assert_eq!(row.batch_row(), 1);
+            assert_null_key(row.error());
+        } else {
+            let mask = result.unwrap();
+            let flags = mask.as_any().downcast_ref::<BooleanArray>().unwrap();
+            assert_eq!(flags.iter().collect::<Vec<_>>(), vec![Some(false); 3]);
+        }
+    }
+}
+
+#[test]
+fn runtime_json_in_uses_constant_proof_and_keeps_later_rhs_errors() {
+    let sql = r#"SELECT json_parse(k) IN (JSON '{"a":1,"b":2}', json_parse(v)) FROM t"#;
+    let mut fixture = None;
+    for program in programs(sql) {
+        for node in program.graph().nodes() {
+            let ProgramNodeKind::Project { input, exprs, .. } = node.kind() else {
+                continue;
+            };
+            for &site in exprs.iter() {
+                let unit = program.unit(site.unit).unwrap();
+                let root = unit.root(site.root).unwrap();
+                let definitions = unit.definitions();
+                let Some(call) = unit.calls().get(&root.use_id) else {
+                    continue;
+                };
+                let novarocks_functions::PreparedPureKernel::Membership(prepared) = call.prepared()
+                else {
+                    continue;
+                };
+                assert!(prepared.comparison().uses_json_keys());
+                let StaticExprKind::BoundCall { args, .. } =
+                    definitions.node(root.definition).unwrap().kind()
+                else {
+                    panic!("selected IN call")
+                };
+                let [_, constant, dynamic] = args.as_slice() else {
+                    panic!("expected one constant and one dynamic JSON operand");
+                };
+                assert!(matches!(
+                    definitions.node(*constant).unwrap().kind(),
+                    StaticExprKind::Constant(_)
+                ));
+                assert!(matches!(
+                    definitions.node(*dynamic).unwrap().kind(),
+                    StaticExprKind::BoundCall { .. }
+                ));
+                let uses = unit.control_flow().uses();
+                let arguments = &uses[&root.use_id].arguments;
+                let input_ordinal =
+                    |argument| unit.input(uses[&argument].arguments[0]).unwrap().ordinal as usize;
+                let probe = input_ordinal(arguments[0]);
+                let rhs = input_ordinal(arguments[2]);
+                let schema = program.graph().nodes()[input.index()]
+                    .output_layout()
+                    .schema();
+                let columns = schema
+                    .fields()
+                    .iter()
+                    .enumerate()
+                    .map(|(ordinal, field)| match field.data_type() {
+                        DataType::Utf8 if ordinal == probe => Arc::new(StringArray::from(vec![
+                            Some(r#"{"b":2,"a":1}"#),
+                            None,
+                            Some(r#"{"b":2,"a":1}"#),
+                            None,
+                            Some("null"),
+                            Some("null"),
+                        ]))
+                            as ArrayRef,
+                        DataType::Utf8 if ordinal == rhs => Arc::new(StringArray::from(vec![
+                            Some("{]"),
+                            Some("{]"),
+                            Some("false"),
+                            Some("false"),
+                            Some("null"),
+                            None,
+                        ])) as ArrayRef,
+                        DataType::Utf8 => {
+                            Arc::new(StringArray::from(vec!["unused"; 6])) as ArrayRef
+                        }
+                        DataType::Int64 => Arc::new(Int64Array::from(vec![0; 6])) as ArrayRef,
+                        DataType::Boolean => {
+                            Arc::new(BooleanArray::from(vec![true; 6])) as ArrayRef
+                        }
+                        other => panic!("unexpected IN fixture field {other:?}"),
+                    })
+                    .collect();
+                let batch = RecordBatch::try_new(schema.clone(), columns).unwrap();
+                assert!(fixture.replace((program.clone(), site, batch)).is_none());
+            }
+        }
+    }
+    let (program, site, input) = fixture.expect("actual SQL IN project");
+    let host = RuntimeScalarControlForTest::new(None, Some(LayoutProbe::new("json-value-in")));
+    let mut instance = frame(&program, site, &host);
+
+    let all = Selection::all(6);
+    let successful = [2, 3, 4, 5];
+    let sparse = Selection::try_sparse(6, &successful).unwrap();
+    for (selection, expected_values, expected_errors) in [
+        (
+            all,
+            &[None, None, Some(true), None, Some(true), None][..],
+            &[0][..],
+        ),
+        (sparse, &[Some(true), None, Some(true), None][..], &[][..]),
+    ] {
+        let output = instance
+            .evaluate(
+                EvaluationInput::Batch {
+                    batch: &input,
+                    source: None,
+                },
+                ScalarInvocationScope::new(all, selection),
+                Activation::Activated,
+                host.control(),
+                &mut host.scope(),
+            )
+            .unwrap();
+        let values = output
+            .values()
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .unwrap();
+        assert_eq!(values.iter().collect::<Vec<_>>(), expected_values);
+        assert_eq!(output.errors().len(), expected_errors.len());
+        for (error, &ordinal) in output.errors().iter().zip(expected_errors) {
+            assert_eq!(error.selected_ordinal(), ordinal);
+            assert_eq!(
+                error.reason(),
+                DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+            );
+            assert_eq!(error.message(), "Invalid JSON input");
+        }
+    }
+}

@@ -789,6 +789,7 @@ mod tests {
                         .any(|item| expr_contains_function(&item.expr, name))
             }
             ExprKind::ColumnRef { .. }
+            | ExprKind::StaticMark
             | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)

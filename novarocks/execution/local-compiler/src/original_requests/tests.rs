@@ -304,28 +304,41 @@ fn original_small_success_ordinary_tail_and_structural_extent_preserve_primary_c
     let mut malformed = request(Vec::new());
     malformed.logical_argument_count = 1;
     prefixes(&malformed, &pools, true);
-    let mut source = request(vec![value(integer(), None); MAX_CALL_EFFECT_ARGUMENTS + 1]);
-    let control = Control::default();
-    assert!(matches!(
-        materialize(&source, &pools, &control),
-        Err(ExpressionLoweringError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-    assert_eq!(*control.trace.lock().unwrap(), vec![(PHASE, 0)]);
-    source.arguments = Box::from([StaticFunctionArgument::Lambda {
-        parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
-            vec![integer(); MAX_CALL_EFFECT_ARGUMENTS + 1].into_boxed_slice(),
-        ),
+}
+
+#[test]
+fn wide_original_request_preserves_the_last_constant_and_lambda_parameters() {
+    let pool = original_pool();
+    let pools = pools(&pool);
+    let mut arguments = vec![value(integer(), None); 4096];
+    let mut parameters = vec![integer(); 4096];
+    let tail = FunctionValueType::new(DataType::Boolean, false);
+    parameters.push(tail.clone());
+    arguments[0] = StaticFunctionArgument::Lambda {
+        parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(parameters.into()),
         result_type: integer(),
-    }]);
-    source.logical_argument_count = 1;
-    let control = Control::default();
-    assert!(matches!(
-        materialize(&source, &pools, &control),
-        Err(ExpressionLoweringError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-    assert_eq!(*control.trace.lock().unwrap(), vec![(PHASE, 0)]);
+    };
+    arguments.push(value(integer(), Some(reference(u32::MAX, 1))));
+    let source = request(arguments);
+    let materialized = materialize(&source, &pools, &Control::default()).unwrap();
+    let actual = materialized.request();
+    assert_eq!(actual.logical_argument_count, 4097);
+    assert_eq!(actual.arguments.len(), 4097);
+    let FunctionArgument::Lambda {
+        parameter_types, ..
+    } = &actual.arguments[0]
+    else {
+        panic!("missing original lambda");
+    };
+    assert_eq!(parameter_types.len(), 4097);
+    assert_eq!(parameter_types.last(), Some(&tail));
+    let FunctionArgument::Value {
+        constant: Some(value),
+        ..
+    } = &actual.arguments[4096]
+    else {
+        panic!("missing last constant");
+    };
+    assert_eq!(value.try_i64().unwrap(), Some(42));
+    assert_eq!(value.pool().backing_identity(), pool.backing_identity());
 }

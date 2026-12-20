@@ -15,6 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod error;
 mod expression_limits;
+mod handles;
+mod identity;
 mod range_algebra;
 mod read_capacity;
+mod read_public;
+mod read_recipe;
+mod read_references;
+mod static_predicate;
+mod statistics;
+mod statistics_evidence;
+mod write_recipe;

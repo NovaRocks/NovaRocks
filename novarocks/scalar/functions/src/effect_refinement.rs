@@ -26,8 +26,6 @@ use novarocks_scalar_types::{
 };
 use std::{collections::BTreeSet, error::Error, fmt};
 
-pub use novarocks_scalar_types::MAX_CALL_EFFECT_ARGUMENTS;
-
 /// Actual runtime demand is separate from the immutable selected signature.
 /// A merge reads one state occurrence; it never re-evaluates logical inputs.
 #[derive(Clone, Copy, Debug)]
@@ -276,13 +274,6 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
         .map_err(CallEffectRefinementError::Control)?;
     let result = (|| {
         if input.environment.len() > novarocks_scalar_types::MAX_SEMANTIC_PARAMETERS {
-            return Err(CallEffectRefinementError::Control(
-                CompileControlError::ResourceExhausted,
-            ));
-        }
-        if input.request.arguments.len() > MAX_CALL_EFFECT_ARGUMENTS
-            || input.selected.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-        {
             return Err(CallEffectRefinementError::Control(
                 CompileControlError::ResourceExhausted,
             ));
@@ -757,13 +748,6 @@ fn validate_input_types<E: Error>(
                     result_type: expected_result,
                 },
             ) => {
-                if parameter_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-                    || expected_parameters.len() > MAX_CALL_EFFECT_ARGUMENTS
-                {
-                    return Err(CallEffectRefinementError::Control(
-                        CompileControlError::ResourceExhausted,
-                    ));
-                }
                 if parameter_types.len() != expected_parameters.len() {
                     return Err(CallEffectRefinementError::InvalidInput(
                         "call lambda parameter count differs from the selected signature",
@@ -797,11 +781,6 @@ fn validate_input_types<E: Error>(
     match &input.selected.result_type {
         FunctionResultType::Scalar(result) => validate(result, work)?,
         FunctionResultType::Relation(results) => {
-            if results.len() > MAX_CALL_EFFECT_ARGUMENTS {
-                return Err(CallEffectRefinementError::Control(
-                    CompileControlError::ResourceExhausted,
-                ));
-            }
             for result in results {
                 work.step().map_err(CallEffectRefinementError::Control)?;
                 validate(result, work)?;

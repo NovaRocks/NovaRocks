@@ -875,6 +875,92 @@ impl<K> Frame<K> {
         Ok(())
     }
 
+    fn attach_coalesce(
+        &mut self,
+        child: Child,
+        batch_rows: usize,
+        work: &mut Work<'_, '_, impl Sized>,
+        allocator: Option<&Arc<dyn AggregateStateAllocator>>,
+    ) -> Result<(), KernelFailure> {
+        use super::mapped;
+        // Reuse the temporary selection storage for local hit positions. Only
+        // the parent's choices and the compact sources survive this round.
+        work.flush()?;
+        let count = child.ordinals.len();
+        let _scratch = mapped::reserve(allocator, mapped::bytes::<usize>(count)?)?;
+        let mut hits = mapped::buffer(count)?;
+        let value = if matches!(child.value.uncontinued(), OwnedValue::Mapped(_)) {
+            child.value
+        } else {
+            for &parent in &child.ordinals {
+                hits.push(self.rows[parent]);
+                work.step()?;
+            }
+            let selection = Selection::try_sparse_observed(batch_rows, &hits, || work.step())?;
+            let value = child.value.into_value(selection, work)?;
+            let ty = value.data_type()?.clone();
+            let output = OwnedValue::from_materialized(value.materialize(selection, &ty, work)?);
+            hits.clear();
+            output
+        };
+
+        self.remaining.clear();
+        let mut errors = value.row_errors().iter().peekable();
+        for (local, &parent) in child.ordinals.iter().enumerate() {
+            if let Some(error) = errors.next_if(|error| error.selected_ordinal() == local) {
+                self.errors
+                    .insert(parent, error.with_selected_ordinal(parent));
+            } else {
+                let is_null = match value.uncontinued() {
+                    OwnedValue::Mapped(mapped) => mapped.is_null(local, work)?,
+                    OwnedValue::Selected(array, _) => {
+                        novarocks_functions::inspect_logical_null(array.as_ref(), local, || {
+                            work.step()
+                        })?
+                    }
+                    _ => return Err(internal("COALESCE operand has no selected values")),
+                };
+                if is_null {
+                    self.remaining.push(parent);
+                } else {
+                    hits.push(local);
+                }
+            }
+            work.step()?;
+        }
+        work.flush()?;
+        if hits.is_empty() {
+            drop(value);
+            return work.flush();
+        }
+        let saved = match value.uncontinued() {
+            OwnedValue::Mapped(mapped) => OwnedValue::Mapped(mapped.select_hits(&hits, work)?)
+                .with_continuation(value.continuation()),
+            OwnedValue::Selected(_, _) if hits.len() == count => value,
+            OwnedValue::Selected(array, _) => {
+                let compact = mapped::select_hits(array, hits.iter().copied(), allocator, work)?;
+                OwnedValue::Selected(compact, Box::default())
+                    .with_continuation(value.continuation())
+            }
+            _ => return Err(internal("COALESCE operand has no selected values")),
+        };
+        work.flush()?;
+        let source = self.children.len();
+        self.children
+            .try_reserve(1)
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        self.children.push(Child {
+            value: saved,
+            ordinals: Vec::new(),
+            ordinal_storage: None,
+        });
+        for (row, &local) in hits.iter().enumerate() {
+            self.choices[child.ordinals[local]] = Some((source, row));
+            work.step()?;
+        }
+        work.flush()
+    }
+
     fn attach(
         &mut self,
         child: Child,
@@ -885,6 +971,9 @@ impl<K> Frame<K> {
         work: &mut Work<'_, '_, impl Sized>,
         allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     ) -> Result<(), KernelFailure> {
+        if shape == ControlShape::Coalesce {
+            return self.attach_coalesce(child, batch_rows, work, allocator);
+        }
         if shape == ControlShape::Let {
             return self.attach_lexical_binding(child, work);
         }
@@ -927,7 +1016,6 @@ impl<K> Frame<K> {
         if !matches!(
             shape,
             ControlShape::If
-                | ControlShape::Coalesce
                 | ControlShape::Conjunction
                 | ControlShape::Disjunction
                 | ControlShape::Case { .. }
@@ -997,12 +1085,8 @@ impl<K> Frame<K> {
                 if self.next > usize::from(simple) &&
                     (!(self.next - 1 - usize::from(simple)).is_multiple_of(2) ||
                      self.next - 1 == usize::from(simple) + arms as usize * 2));
-            if matches!(shape, ControlShape::Coalesce)
-                || shape == ControlShape::If && child_index > 0
-                || case_result
-            {
+            if shape == ControlShape::If && child_index > 0 || case_result {
                 let mut errors = value.errors().iter().peekable();
-                let mut remaining = Vec::with_capacity(child.ordinals.len());
                 for (local, &parent) in child.ordinals.iter().enumerate() {
                     if errors
                         .peek()
@@ -1011,16 +1095,12 @@ impl<K> Frame<K> {
                         let error = errors.next().expect("checked mapped child error");
                         self.errors
                             .insert(parent, error.with_selected_ordinal(parent));
-                    } else if shape == ControlShape::Coalesce && value.is_null(local, work)? {
-                        remaining.push(parent);
                     } else {
                         self.choices[parent] = Some((child_index, local));
                     }
                     work.step()?;
                 }
-                if shape == ControlShape::Coalesce {
-                    self.remaining = remaining;
-                } else if let ControlShape::Case { simple, arms, .. } = shape {
+                if let ControlShape::Case { simple, arms, .. } = shape {
                     self.matched.clear();
                     if self.next - 1 == usize::from(simple) + arms as usize * 2 {
                         self.remaining.clear();
@@ -1240,8 +1320,7 @@ impl<K> Frame<K> {
             return Ok(());
         }
         let mut child_errors = output.errors().iter().peekable();
-        let mut remaining = Vec::with_capacity(child.ordinals.len());
-        if shape == ControlShape::If && child_index == 0 {
+        if child_index == 0 {
             let booleans = output
                 .values()
                 .as_any()
@@ -1273,7 +1352,7 @@ impl<K> Frame<K> {
                 EvaluatedArgument::SelectedColumn(&output),
                 selection,
                 work.control,
-                |ordinal, _, is_null| {
+                |ordinal, _, _| {
                     let parent = child.ordinals[ordinal];
                     if child_errors
                         .peek()
@@ -1284,17 +1363,12 @@ impl<K> Frame<K> {
                             .ok_or_else(|| internal("missing guarded child error"))?;
                         self.errors
                             .insert(parent, error.with_selected_ordinal(parent));
-                    } else if shape == ControlShape::Coalesce && is_null {
-                        remaining.push(parent);
                     } else {
                         self.choices[parent] = Some((child_index, ordinal));
                     }
                     Ok(())
                 },
             )?;
-        }
-        if shape == ControlShape::Coalesce {
-            self.remaining = remaining;
         }
         self.children.push(Child {
             ordinals: child.ordinals,
@@ -2374,7 +2448,8 @@ impl TreeDriver<'_, '_> {
                         | ControlShape::HigherOrder { .. }
                         | ControlShape::CandidateGroup
                 ) || invocation.control == ControlShape::Let
-                    && frame.next == 2;
+                    && frame.next == 2
+                    || invocation.control == ControlShape::Coalesce && frame.next > 1;
                 let child_domain = if guarded_domain && self.needs_original.contains(&child_use) {
                     child_domain.filtered(&rows, work.control)?
                 } else {

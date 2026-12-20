@@ -581,13 +581,12 @@ fn candidate_group_members_use_the_original_request_creator_and_storage_hold() {
     };
     let layout = Layout::array::<FunctionCandidate>(63).unwrap();
     let pools = novarocks_constant_types::ConstantPools::empty();
-    let control = Control::good();
-    for refusal in [None, Some(1)] {
+    let materialize = |control: &Control, refusal| {
         let events = Arc::new(Mutex::new(Vec::new()));
         let (mut scope, hold) = Scope::new(ScopeKind::Temporary, events.clone(), refusal);
-        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate).unwrap();
         let actual =
-            materialize_call_request_with_creator_in(&source, &pools, &mut scope, &mut work, 2);
+            materialize_call_request_with_creator_in(&source, &pools, &mut scope, &mut work);
         drop(scope);
         let events = events.lock().unwrap();
         assert_eq!(events.len(), 2);
@@ -595,24 +594,44 @@ fn candidate_group_members_use_the_original_request_creator_and_storage_hold() {
             events[1].request,
             Request::Exact(layout.size(), layout.align())
         );
-        match refusal {
-            None => {
-                let materialized = actual.unwrap();
-                assert!(hold.upgrade().is_some());
-                let [_, FunctionArgument::CandidateGroup { members, .. }] =
-                    materialized.request().arguments
-                else {
-                    panic!("candidate group channel is absent");
-                };
-                assert_eq!(members.len(), 63);
-                drop(materialized);
-                work.finish().unwrap();
-            }
-            Some(index) => assert!(
-                matches!(actual, Err(CallRequestMaterializationFailure::Creator(HostRefusal(actual))) if actual == index)
-            ),
-        }
+        let outcome = actual.map(|materialized| {
+            assert!(hold.upgrade().is_some());
+            let [_, FunctionArgument::CandidateGroup { members, .. }] =
+                materialized.request().arguments
+            else {
+                panic!("candidate group channel is absent");
+            };
+            assert_eq!(members.len(), 63);
+        });
         assert!(hold.upgrade().is_none());
+        outcome?;
+        work.finish()
+            .map_err(CallRequestMaterializationFailure::Control)
+    };
+    let baseline = Control::good();
+    materialize(&baseline, None).unwrap();
+    let trace = baseline.trace();
+    assert!(matches!(
+        materialize(&Control::good(), Some(1)),
+        Err(CallRequestMaterializationFailure::Creator(HostRefusal(1)))
+    ));
+    materialize(&Control::good(), None).unwrap();
+    for at in [trace.len() / 2, trace.len() - 1] {
+        for cause in [
+            CompileControlError::Cancelled,
+            CompileControlError::DeadlineExceeded,
+            CompileControlError::ResourceExhausted,
+        ] {
+            let control = Control::at(at, cause.clone());
+            assert!(matches!(
+                materialize(&control, None),
+                Err(CallRequestMaterializationFailure::Control(actual)) if actual == cause
+            ));
+            assert_eq!(control.trace(), trace[..=at]);
+            let retry = Control::good();
+            materialize(&retry, None).unwrap();
+            assert_eq!(retry.trace(), trace);
+        }
     }
 }
 
@@ -1148,7 +1167,7 @@ fn producer_keeps_every_original_control_prefix_and_no_later_creator_callback() 
             retained.control = Some(control.clone());
             let (builder, ports) = temporal_input();
             assert!(
-                matches!(produce(builder,ports,&mut temporary,&mut retained,&control),Err(UnitConstructionFailure::Control(actual)) if actual==cause)
+                matches!(produce(builder,ports,&mut temporary,&mut retained,&control),Err(UnitConstructionFailure::Control(actual)) if actual == cause)
             );
             assert_eq!(control.trace(), checkpoints[..=at]);
             let expected: Vec<_> = creator
@@ -1316,7 +1335,7 @@ fn original_source_buffers_borrow_actual_growth_and_keep_each_creator_and_contro
             let control = Arc::new(Control::at(at, cause.clone()));
             scope.control = Some(control.clone());
             assert!(
-                matches!(authored_source(&mut scope,&control),Err(UnitConstructionFailure::Control(actual)) if actual==cause)
+                matches!(authored_source(&mut scope,&control),Err(UnitConstructionFailure::Control(actual)) if actual == cause)
             );
             assert_eq!(control.trace(), checkpoints[..=at]);
             let expected: Vec<_> = trace

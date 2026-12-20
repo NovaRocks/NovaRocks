@@ -34,7 +34,6 @@ fn append_count_chain(
     keys: &[ValueId],
     count: &CountStar,
     ordering: &[(usize, SortDirection, NullOrdering)],
-    producer_distinct: bool,
 ) -> NodeId {
     let partial = NodeId::new(201);
     let grouped = NodeId::new(202);
@@ -81,10 +80,7 @@ fn append_count_chain(
                 },
             )
             .unwrap();
-        let mut call = count.call(id, phase, arguments, output);
-        if node == partial {
-            call.distinct = producer_distinct;
-        }
+        let call = count.call(id, phase, arguments, output);
         let required = builder.node_output_properties(input).unwrap().clone();
         let mut produced = required.clone();
         produced.ordering = Box::default();
@@ -202,7 +198,6 @@ fn grouped_package() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
             (1, SortDirection::Descending, NullOrdering::First),
             (0, SortDirection::Ascending, NullOrdering::Last),
         ],
-        false,
     );
     let fragment = finish_with_requests(builder, final_topn, FragmentSink::Result, &catalog);
     let mut input = base.as_ref().clone().into_input();
@@ -235,19 +230,10 @@ fn grouped_package() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
     (package, catalog)
 }
 
-pub(crate) fn ordered_scan_package(
-    nullable: bool,
-    direction: SortDirection,
-    null_ordering: NullOrdering,
-) -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
-    ordered_scan_package_with_distinct(nullable, direction, null_ordering, false)
-}
-
 fn ordered_scan_plan(
     nullable: bool,
     direction: SortDirection,
     null_ordering: NullOrdering,
-    producer_distinct: bool,
 ) -> (PlanBuilder, PureEngineFunctionCatalog) {
     let catalog = count_catalog();
     let count = CountStar::bind(&catalog);
@@ -264,7 +250,6 @@ fn ordered_scan_plan(
         &keys,
         &count,
         &[(0, direction, null_ordering)],
-        producer_distinct,
     );
     builder.attach_runtime_filter(FILTER).unwrap();
     let fragment = finish_with_requests(builder, root, FragmentSink::Result, &catalog);
@@ -304,13 +289,12 @@ fn ordered_scan_plan(
     (plan, catalog)
 }
 
-fn ordered_scan_package_with_distinct(
+pub(crate) fn ordered_scan_package(
     nullable: bool,
     direction: SortDirection,
     null_ordering: NullOrdering,
-    producer_distinct: bool,
 ) -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
-    let (plan, catalog) = ordered_scan_plan(nullable, direction, null_ordering, producer_distinct);
+    let (plan, catalog) = ordered_scan_plan(nullable, direction, null_ordering);
     let plan = plan.finish_observed(&FixtureControl).unwrap();
     let read = frozen_read_typed(
         true,
@@ -546,54 +530,4 @@ fn grouped_topn_installs_intermediate_scope_independent_roots_and_fresh_state_ch
         uses.iter().collect::<std::collections::BTreeSet<_>>().len(),
         5
     );
-}
-
-#[test]
-fn ordered_topn_distinct_count_chain_is_refused_before_compilation() {
-    // The COUNT owner rejects DISTINCT preparation before this compiler receives the plan.
-    let catalog = count_catalog();
-    let count = CountStar::bind(&catalog);
-    let selected = Arc::new(count.selected.clone());
-    let context = RelationEffectContext::call(RelationCallId::new(0));
-    let parameters = SemanticParameters::try_new([]).unwrap();
-    let result = catalog.prepare_fresh(
-        CallEffectInput {
-            context: context.into(),
-            argument_uses: CallArgumentUses::SelectedChannels(&[]),
-            function_id: &count.function_id,
-            kind: FunctionKind::Aggregate,
-            selected: selected.as_ref(),
-            request: FunctionBindingRequest {
-                arguments: &[],
-                logical_argument_count: 0,
-                expected_result_type: None,
-            },
-            environment: &[],
-            parameters: &parameters,
-            decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-            proof_scope: CallProofScope::Relation(context.identity),
-        },
-        Arc::clone(&selected),
-        PureCallPreparation::Aggregate {
-            arguments: ScopedRelationalEffects::primitive(context, ExpressionEffects::PURE_VALUE),
-            options: AggregatePreparationOptions {
-                state_interpretation: None,
-                phase: AggregateKernelPhase::Partial,
-                distinct: true,
-                order_keys: Arc::from([]),
-                state_input_type: None,
-            },
-        },
-        &FixtureControl,
-    );
-    match result {
-        Err(novarocks_functions::FunctionSpecializationFailure::Kernel(
-            novarocks_functions::KernelFailure::InvalidProgram(diagnostic),
-        )) => assert_eq!(
-            diagnostic.message(),
-            "COUNT lifecycle does not implement DISTINCT or function ORDER BY"
-        ),
-        Err(other) => panic!("original COUNT preparation cause: {other}"),
-        Ok(_) => panic!("COUNT DISTINCT must refuse before compilation"),
-    }
 }

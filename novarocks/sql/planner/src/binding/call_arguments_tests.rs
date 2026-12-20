@@ -21,7 +21,7 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use novarocks_constant_types::ConstantPool;
-use novarocks_functions::{FunctionArgumentType, FunctionVolatility};
+use novarocks_functions::FunctionVolatility;
 use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, ValueLogicalType};
 use std::{
     collections::HashMap,
@@ -480,32 +480,51 @@ fn logical_capture_small_success_and_ordinary_tails_keep_every_original_control_
 }
 
 #[test]
-fn logical_capture_count_admission_precedes_iterator_and_wide_lambda_observes_real_quantum() {
-    let args = [column(ty(DataType::Int64, false))];
-    let original = binding(&args, ty(DataType::Int64, false), 1);
-    let mut resolved = original.resolved().clone();
-    resolved.selected.argument_types = vec![
-        FunctionArgumentType::Value(args[0].value_type.clone());
-        MAX_CALL_EFFECT_ARGUMENTS + 1
-    ]
-    .into();
-    let over = SqlFunctionBinding::from_test(resolved, DecimalOverflowPolicy::OutputNull);
-    let traversed = std::cell::Cell::new(0usize);
+fn logical_capture_checks_wide_sources_and_observes_real_lambda_quantums() {
+    let args = vec![column(ty(DataType::Int64, false)); 4097];
+    let selected = binding(&args, ty(DataType::Int64, false), args.len());
     let control = Control::default();
+    let captured =
+        capture_logical_call_arguments(&selected, args.len(), &args, policy(), &control).unwrap();
+    assert_eq!(captured.request().arguments.len(), args.len());
+    let trace = control.trace();
+    for stop in [trace.len() / 2, trace.len() - 1] {
+        for cause in [
+            CompileControlError::Cancelled,
+            CompileControlError::DeadlineExceeded,
+            CompileControlError::ResourceExhausted,
+        ] {
+            let refused = Control {
+                refusal: Some((stop, cause.clone())),
+                ..Control::default()
+            };
+            assert!(
+                matches!(capture_logical_call_arguments(&selected, args.len(), &args, policy(), &refused),
+                Err(LogicalCallArgumentCaptureError::Control(actual)) if actual == cause)
+            );
+            assert_eq!(refused.trace(), trace[..=stop]);
+            capture_logical_call_arguments(
+                &selected,
+                args.len(),
+                &args,
+                policy(),
+                &Control::default(),
+            )
+            .unwrap();
+        }
+    }
     assert!(matches!(
         capture_logical_call_arguments(
-            &over,
-            1,
-            args.iter().inspect(|_| traversed.set(traversed.get() + 1)),
+            &selected,
+            args.len(),
+            &args[..4096],
             policy(),
-            &control
+            &Control::default()
         ),
-        Err(LogicalCallArgumentCaptureError::Control(
-            CompileControlError::ResourceExhausted
+        Err(LogicalCallArgumentCaptureError::InvalidSource(
+            "logical call iterator has fewer channels than its selected binding"
         ))
     ));
-    assert_eq!(traversed.get(), 0);
-    assert_eq!(control.trace(), [0]);
     let args = [lambda(320)];
     let selected = binding(&args, ty(DataType::Boolean, false), 1);
     let control = Control::default();
@@ -666,36 +685,21 @@ fn authored_move_uses_the_original_bounded_collection_and_control_tails() {
             }
         }
     }
-    let wide_args = vec![args[0].clone(); 320];
-    let wide = binding(&wide_args, ty(DataType::Int64, false), 320);
+    let wide_args = vec![args[0].clone(); 4097];
+    let wide = binding(&wide_args, ty(DataType::Int64, false), 4097);
     let control = Control::default();
     let captured =
-        move_authored_call_arguments_observed(&wide, 320, make(320), policy(), &control).unwrap();
-    assert_eq!(captured.request().arguments.len(), 320);
+        move_authored_call_arguments_observed(&wide, 4097, make(4097), policy(), &control).unwrap();
+    assert_eq!(captured.request().arguments.len(), 4097);
     let trace = control.trace();
     assert!(
-        trace.iter().copied().map(u64::from).sum::<u64>() >= 640,
+        trace.iter().copied().map(u64::from).sum::<u64>() >= 8194,
         "actual authored channel checks and moves are observed"
     );
     assert!(
-        trace.iter().filter(|units| **units > 0).count() >= 320,
+        trace.iter().filter(|units| **units > 0).count() >= 4097,
         "opaque-author boundaries permit short checkpoints on every channel"
     );
-    let mut over = selected.resolved().clone();
-    over.selected.argument_types = vec![
-        FunctionArgumentType::Value(args[0].value_type.clone());
-        MAX_CALL_EFFECT_ARGUMENTS + 1
-    ]
-    .into();
-    let over = SqlFunctionBinding::from_test(over, DecimalOverflowPolicy::OutputNull);
-    let control = Control::default();
-    assert!(matches!(
-        move_authored_call_arguments_observed(&over, 1, make(1), policy(), &control),
-        Err(LogicalCallArgumentCaptureError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-    assert_eq!(control.trace(), [0]);
 }
 
 #[test]

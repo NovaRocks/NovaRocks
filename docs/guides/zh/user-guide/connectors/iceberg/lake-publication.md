@@ -17,15 +17,15 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# Lake publication：冲突、重试、清理与不确定提交
+# Iceberg 写入冲突与提交结果核对
 
 [Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
 
+**刚遇到写入超时或断连？** 暂停重提，保留原响应，先看[不确定提交](#不确定提交)。若只是两次写入同时修改表，先查下节，区分服务端处理冲突与客户端重新执行。
+
 ## 冲突与重新准备
 
-写操作先冻结目标表、目标 ref、读到的起始快照和源输出。每次提交 attempt 重新加载目标 metadata、
-验证依赖、准备完整请求，然后派发一次。Catalog **确定拒绝**的并发冲突可以触发新的 attempt；
-新 attempt 会重新验证同一操作意图，不会把旧请求直接重发。
+写操作先固定目标表、目标引用、起始快照和源输出。每次尝试都会重新加载表元数据、验证依赖并准备完整请求，然后发送一次。Catalog **确定拒绝**的并发冲突可能触发下一次尝试。服务端会重新检查原操作是否仍然成立，客户端无需补发 SQL。
 
 普通 INSERT 可以在同一目标表与目标 ref 的新 head 上重新准备。提交时原子核对写出所用的默认
 分区规范，规范变化时拒绝提交。单独变化的 schema ID 不阻断原写集提交。零行 INSERT 跳过提交。
@@ -77,66 +77,70 @@ Catalog 发布证据与后续清理分别报告。已知提交的后续清理失
 
 ## 不确定提交
 
-一次 Iceberg 写入的可见性由 Catalog 提交决定。网络断开、进程退出或 Catalog 已提交但响应丢失时，
-客户端可能收到 `CommitUnknown`。这不表示回滚，也不表示可以安全重试：**不要自动重试、不要调用
-abort/cleanup、不要删除 staging ref 或对象。**
+向 `sales` 追加订单 3，Catalog 已提交，客户端却没有收到成功响应。此时再执行同一条 INSERT 可能写入第二份订单。**立即暂停自动重试和清理**，保留原请求、响应和可能仍被引用的文件。不要用一次新的写入、取消请求、删除分支或清理暂存对象来试探结果。
 
-对于带公开 publication marker 的数据快照写入和标准 REST staged CREATE，NovaRocks 将原
-`LakePublicationId` 写入 snapshot summary 或 CREATE 表属性。CTAS 保留
-`novarocks.ctas.operation-id` 与原暂存表 UUID 和本次追加快照的归因检查。
-下列人工配方仅适用于这些操作，核对只做读操作。恢复事实与对象账本用于证实归属。
-无数据快照的文档管理建表使用表属性及精确目标身份。
+| 原请求证据 | 可以采取的动作 |
+|---|---|
+| 已确认提交，后续清理出错 | 先按已提交对账，只处理有明确归属的残留 |
+| 已确认未提交 | 查明拒绝原因，检查同一语句有无其他已发生的外部效果，再评估是否重新执行 |
+| 只有断连、超时、取消，或错误含 `[CommitUnknown]` | 保留未知状态。按下文只读检查，能取回原始终页时也要核对其中的错误与外部效果 |
 
-ANALYZE 只发布统计条目，不写新的 snapshot marker 或表属性 marker。其 Unknown 保留精确的统计
-发布证据，包括目标表身份、测得快照和版本、统计证据 revision、统计文件路径及完整发布事实，按
-统计 connector 的证据处理。这些事实不能通过下面的 marker 配方替代；本页不提供统计发布的公共
-reconciliation 命令。
+### 先保留原请求
 
-| 核对项 | Published 的必要条件 | 任一项缺失或漂移时 |
-| --- | --- | --- |
-| marker | 找到同一 `LakePublicationId` 的 canonical marker | `Unknown` |
-| identity | marker 中 target UUID 与当前表 UUID 完全相同 | `Unknown` |
-| ancestry（产生快照的请求） | marker snapshot 仍是目标 ref/main 的可达祖先 | `Unknown` |
+1. 记下客户端的查询 ID、时间范围、Catalog、Schema、表名、目标分支、操作种类和业务批次。可取得时保存**写入前**的表 UUID 和目标快照号，使用无损整数。
+2. 保留完整的错误名、错误消息和外部效果说明，移除凭据、签名地址和客户数据。某些错误附有发布标识，不能假定每次都有。查询 ID 用来定位[语句记录](../../administration/queries.md)，不能直接当成快照号或写入会话标记。
+3. [HTTP 取页](../../clients/http.md)仍可重取时只沿原查询取页。超过保留时间或权限不足就交给可查原始记录的管理员。提交结论与业务批次是否已经被其他人补写需要分别核对。
 
-产生快照的请求只有三项同时满足，才可以报告 **Published**；无快照 CREATE 则要求表属性 marker
-与精确目标 UUID 同时匹配。marker 缺失、格式损坏、目标表被 drop/recreate、marker snapshot 已不在
-目标 ref 的祖先链或无法读取 metadata 都必须保留 **Unknown**；它们不能被解释为未提交。
+### 只读检查一次追加
 
-## 数据快照与 staged CREATE 的 marker 核对配方
-
-对上述带公开 marker 的操作，先从 SQL 错误、statement log 或平台 audit 记录中取得
-`LakePublicationId`，然后在同一 external catalog 中运行只读查询（替换表名和 ID）：
+用[快照练习](snapshot-audit.md#对比新增行存活文件和结果)里第二次追加完成、尚未整理的表。排查真实故障时只替换表名和目标引用，**跳过练习的建表、写入和清理**。
 
 ```sql
--- 1. 找到声明该 publication 的 snapshot marker。
-SELECT snapshot_id, parent_id, committed_at, summary
-FROM catalog_name.db_name."table_name$snapshots"
-WHERE CAST(summary AS STRING) LIKE '%<LakePublicationId>%';
-
--- 2. 读取当前 ref/main 和 table identity，确认 snapshot 仍被当前历史引用。
 SELECT name, type, snapshot_id
-FROM catalog_name.db_name."table_name$refs";
-
--- 3. CTAS 还要读取新表的公开属性；表不存在时没有正向锚，仍是 Unknown。
-SHOW CREATE TABLE catalog_name.db_name.created_table;
+FROM lake.demo_shop."sales$refs" ORDER BY name;
+SELECT snapshot_id, parent_id, operation,
+       element_at(summary, 'novarocks.write.session.v1') AS write_session
+FROM lake.demo_shop."sales$snapshots"
+ORDER BY committed_at, snapshot_id;
+SELECT snapshot_id, parent_id, is_current_ancestor
+FROM lake.demo_shop."sales$history" ORDER BY made_current_at, snapshot_id;
 ```
 
-不同 Catalog 对 metadata-table 的 `summary` 展示格式可能不同；可以改用 Spark、Trino 或 REST
-`loadTable` 读取同一 metadata JSON。关键是不改变判断标准：读取目标 UUID、snapshot marker 和
-ancestor chain，而不是匹配 NovaRocks 的错误字符串。
+`summary` 是映射。用 `element_at` 按精确键取值，缺键返回 NULL。下表将两次追加的快照号和写入标记各自缩写，实际核对要保留完整值。
 
-对于全量刷新或重分区的 MV，核对 `main` 上带标记的 `append` 快照，同时检查该次发布的
-`delete` 父快照。CTAS 在 Catalog 无法给出正向归因时继续保持 Unknown，崩溃残留留在表位置。
+| 快照 | 父快照 | 操作 | 写入会话 | 哪个引用指向它 |
+|---|---|---|---|---|
+| S1 | NULL | append | W1 | base_300 |
+| S2 | S1 | append | W2 | main |
 
-## 如何结束 Unknown
+从 `main` 的头 S2 沿 `parent_id` 找到 S1。如果又有一次追加 S3，继续从 S3 往前查。`$history` 中的 `is_current_ancestor` 用于当前历史，排查其他分支必须从那个分支的头开始。并发变更时三次查询可能读到不同版本，先让管理员取得同一份元数据再做判断。
 
-对 marker 配方适用的操作，将核对项的原始读结果、target identity、`LakePublicationId` 和 statement
-tag 交给平台运维或人工处理流程。ANALYZE 以及不带公开 marker 的 metadata/DDL 请求则保留其操作
-特定发布证据。若最终证明 Published，客户端按已提交处理。仍为 Unknown 时，继续保留原发布事实
-及其对象，等待能给出准确归属与发布结论的外部证据。
+### 为什么不能用发布 ID 查写入会话
 
-## 验收环境
+一次隔离演练中，REST Catalog 收到第二次追加并返回成功，测试环境截断了响应，且在原请求期间阻止回读。客户端最终看到以下字段。标识仅保留前八位，便于对照。
 
-仓库的 `iceberg-publication` SQL suite 使用真实 Iceberg REST Catalog、MinIO 和 runner-owned 1FE+3BE
-拓扑。它的透明代理只对标准 REST `stage-create` 或 table commit 注入一次故障；代理没有私有 Catalog
-endpoint、SQLite ledger 或 publication authority。
+```text
+ICEBERG_COMMIT_ERROR
+[CommitUnknown]
+lake publication id=01a28f1b… family=write disposition=CommitUnknown do_not_retry=true
+```
+
+恢复读取后，S2 的 `write_session` 是 `deab58a3…`，合计已经是 600。**同一次追加的发布 ID 和写入会话 ID 不同**。用前者去匹配后者会漏掉已经提交的变化。FE 日志中的 `publication_id` 和 `disposition` 能帮助定位原请求的结论，单凭这两个字段无法取得 W2。此次能确认写入发生，是因为隔离环境还保留了 Catalog 接收原请求并成功提交的证据。生产环境只有上述错误和查询结果时，先保持未知。
+
+### 如何决定是否已发布
+
+- **先核表身份。** 请管理员用同一 REST Catalog 的 LoadTable 读取 `metadata.table-uuid`、`refs` 和 `snapshots`，与原表 UUID 比较。`$refs` 只告诉你引用指向哪个快照。同名重建后不能拿新表的结果给旧请求定性。
+- **再核原操作。** 对普通追加，取得原写入会话的准确标记后，与 `novarocks.write.session.v1` 的值逐字比较。必须能唯一对应到原请求。只有订单 3 已存在、时间接近、最近一次是 append 或总额从 300 变成 600，都不能单独排除另一个写入者。
+- **最后核可达性。** 对照目标引用和父链，确认匹配快照仍在所查历史中。查不到、匹配多个、历史过期、目标已换、标记或原始身份缺失时，都不能断言“没有提交”。保留 Unknown，将脱敏结果和原请求一起交给平台核实。操作已提交后又被其他写入覆盖时，还须按当前行单独对账。
+
+### 其他操作要看什么
+
+| 操作 | 可核对的事实和限制 |
+|---|---|
+| REST CTAS | 查原暂存表 UUID、`metadata.properties` 中的 `novarocks.ctas.operation-id` 和实际发布的快照。带数据的 CTAS 核对写入记录数。零行 CTAS 也有一次 append，`added-records` 为 0。`SHOW CREATE TABLE` 可核列与公开属性，不能单独证明创建者 |
+| 普通 CREATE TABLE | 单独建空表后没有快照，REST 示例也没有 CTAS 操作标记。请管理员核对 Catalog 的创建请求、确切目标与表 UUID，无法归因时保持未知 |
+| ANALYZE | 请管理员对照原操作记录和 LoadTable 返回的 `metadata.statistics`，核对 `snapshot-id` 与 `statistics-path` 指向的 Puffin。统计发布不会创建新的数据快照。仅凭当前行数或对象存在无法确认 |
+| 物化视图全量刷新或重分区 | 核实对应存储表、带标记的追加及其删除父快照，结合[刷新结果](materialized-views.md)判断 |
+| 元数据维护和文件清理 | 按[具体过程](maintenance.md)查表元数据、引用及已经删除的对象。普通追加的标记不能证明这些操作成功 |
+
+只有负责核验的一方能把结果明确归到原请求后，才按已提交或已确认未提交处理。没有足够证据时保留现状，避免对同一业务批次重复写入。

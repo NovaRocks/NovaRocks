@@ -20,7 +20,7 @@ import { execFileSync } from 'node:child_process';
 import { posix as path } from 'node:path';
 import { files, keys, render, sections } from './reference.js';
 
-const required = new Set(['function','config','session']);
+const required = new Set(Object.keys(files));
 const [mode = 'check', source] = process.argv.slice(2);
 if (!['write', 'check', 'report'].includes(mode)) throw Error('Expected check, write or report');
 process.chdir(execFileSync('git', ['rev-parse', '--show-toplevel'], {encoding: 'utf8'}).trim());
@@ -28,13 +28,16 @@ const root = 'docs/guides/zh/user-guide/';
 const paths = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard',
   '-z', '--', root], {encoding: 'utf8'}).split('\0');
 const sources = {};
+for (const name of Object.values(files)) {
+  const input = source ? path.join(source, path.basename(name)) : root + name;
+  if (!existsSync(input)) throw Error(input + ': missing reference, run tools/ci/docs-reference.sh write');
+  sources[name] = readFileSync(input, 'utf8');
+}
 const entries = [];
 for (const file of paths) {
   if (!file.endsWith('.md') || !existsSync(file)) continue;
   const name = file.slice(root.length);
-  if (Object.values(files).includes(name)) {
-    sources[name] = readFileSync(source ? path.join(source, path.basename(name)) : file, 'utf8');
-  } else if (name !== keys) {
+  if (!Object.values(files).includes(name) && name !== keys) {
     entries.push(...sections(name, readFileSync(file, 'utf8')));
   }
 }

@@ -130,8 +130,6 @@ marker_registry! {
     WORKER_DRAIN_HEADER_REFUSED => ("NOVAROCKS_WORKER_DRAIN_HEADER_REFUSED", Process, FaultInjection, ["process_id", "operation_id", "cause"]),
     WORKER_DRAIN_HEADER_DELIVERY => ("NOVAROCKS_WORKER_DRAIN_HEADER_DELIVERY", Process, FaultInjection, ["process_id", "execution_id", "operation_id", "outcome"]),
     TST_G9B3_WORKER_UNKNOWN_AFTER_AP_EXIT => ("NOVAROCKS_TST_G9B3_WORKER_UNKNOWN_AFTER_AP_EXIT", Fixture, FaultInjection, ["activation", "fault"]),
-    MEM_1_M07_HELD_LIVE_FENCE => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_FENCE", Fixture, Unconditional, ["phase", "sequence", "sizes"]),
-    MEM_1_M07_HELD_LIVE_LOG_OWNER => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_LOG_OWNER", Fixture, Unconditional, ["role", "dev", "ino"]),
     QUERY_MEMORY_RELEASED => ("NOVAROCKS_QUERY_MEMORY_RELEASED", NodeExecution, Unconditional, ["accounted_bytes", "attempt", "backend", "limit_bytes", "peak_bytes", "query", "query_generation"]),
     CATALOG_INSTALL_FAILED => ("NOVAROCKS_CATALOG_INSTALL_FAILED", Catalog, Observation(CatalogLifecycle), ["execution_id"]),
     CATALOG_INSTALL_STARTED => ("NOVAROCKS_CATALOG_INSTALL_STARTED", Catalog, Observation(CatalogLifecycle), ["catalog_count", "execution_id"]),

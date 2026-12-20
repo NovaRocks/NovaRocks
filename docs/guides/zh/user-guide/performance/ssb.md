@@ -243,6 +243,8 @@ grep -E 'HASH JOIN|PORT 1 |SCAN .*\.lineorder ' "$RUN/default.plan" "$RUN/thresh
 
 例如，一次本机 dev 构建的 SF1 实验中，默认计划从事实表开始依次连接 `dates → part → supplier`，对照计划为 `part → supplier → dates`。判断依据是从内到外的连接键依次为 `d_datekey → p_partkey → s_suppkey` 和 `p_partkey → s_suppkey → d_datekey`。实际顺序随统计和优化器版本变化。
 
+详见[逐层还原连接工作量](join-order.md)，包括实际行数和恢复默认值后的第三轮。
+
 ### 复核快照和结果行
 
 注册成功并取得两组结果后，用原始 JSON 的整数读取当前快照 ID，避免将长整数转换成双精度数。完整 REST 响应可能含存储配置，不要直接贴到工单。两组 TSV 不含表头，应与仓库预期逐行相同。

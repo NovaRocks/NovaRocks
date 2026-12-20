@@ -27,9 +27,7 @@ arrow.workspace = true
 arrow-buffer.workspace = true
 arrow-data.workspace = true
 async-trait.workspace = true
-base64.workspace = true
 bytes.workspace = true
-datasketches = { workspace = true, features = ["hll"] }
 futures.workspace = true
 hashbrown.workspace = true
 xxhash-rust.workspace = true
@@ -52,17 +50,16 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+datasketches = { workspace = true, features = ["theta"] }
 novarocks-aggregate-functions.workspace = true
 novarocks-window-functions.workspace = true
 novarocks-collection-functions.workspace = true
-novarocks-conversion-functions.workspace = true
 novarocks-json-functions.workspace = true
 novarocks-numeric-functions.workspace = true
 novarocks-string-functions.workspace = true
 novarocks-value-functions.workspace = true
 novarocks-iceberg = { workspace = true, features = ["reader-test-fixture"] }
 novarocks-test-compile-to-execute.workspace = true
-novarocks-sql-testkit.workspace = true
 chrono.workspace = true
 hex.workspace = true
 serde = { workspace = true, features = ["derive"] }

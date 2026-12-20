@@ -142,3 +142,169 @@ fn array_struct_subfield_actual_required_sql_compiler_closure() {
         }
     }
 }
+
+#[test]
+fn unused_mark_has_a_definition_but_no_probe_or_argument_use() {
+    use super::late_call::{Control, decoded_programs};
+    use arrow::{
+        array::{ArrayRef, BooleanArray, Int32Array, ListArray, StringArray, StringViewArray},
+        record_batch::{RecordBatch, RecordBatchOptions},
+    };
+    use novarocks_expression::{
+        CompiledExpressionInstance, EvaluationInput, ExprEvaluationFailure,
+        testkit::{CountingAllocator, PassThroughCallHost},
+    };
+    use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
+    use novarocks_scalar_types::ControlShape;
+    use novarocks_test_compile_to_execute::programs::compiled_roots;
+    use std::sync::Arc;
+
+    for (extra, text) in [
+        (", flag", "bad"),
+        (", json_parse(s) IN (SELECT JSON '1')", "1"),
+        (", json_parse(s) IN (SELECT JSON '1')", "bad"),
+        ("", "9"),
+    ] {
+        let valid = extra.is_empty();
+        let input = if valid { "CAST(s AS INTEGER)" } else { "1" };
+        let sql = format!(
+            "SELECT __array_struct_subfield(ARRAY[CAST(ROW({input}) AS ROW(id INTEGER))], 'id'{extra}) AS result FROM t"
+        );
+        let source = novarocks_sql_testkit::sql_source_with_declared_fields_in(
+            crate::fixtures::product_functions(),
+            &sql,
+            &[
+                Field::new("s", DataType::Utf8, true),
+                Field::new("flag", DataType::Boolean, true),
+            ],
+        );
+        let target = "builtin.scalar/__array_struct_subfield/v1";
+        let mut definitions = 0;
+        for fragment in source.plan().fragments().values() {
+            for (_, unit, id, node) in novarocks_sql_testkit::unit_definitions(fragment) {
+                let ExprKind::FunctionCall { function, args } = &node.kind else {
+                    continue;
+                };
+                assert_ne!(
+                    function.function_id.as_str(),
+                    "builtin.scalar/json_parse/v1"
+                );
+                if function.function_id.as_str() != target {
+                    continue;
+                }
+                definitions += 1;
+                let request = unit.requests().get(id).unwrap();
+                assert_eq!(args.len(), if valid { 2 } else { 3 });
+                assert_eq!(request.logical_argument_count, args.len());
+                assert_eq!(request.arguments.len(), args.len());
+                assert!(matches!(
+                    unit.definition(args[0]).unwrap().ty.data_type(),
+                    DataType::List(_)
+                ));
+                assert_eq!(
+                    unit.definition(args[1]).unwrap().ty.data_type(),
+                    &DataType::Utf8View
+                );
+                if !valid {
+                    let StaticFunctionArgument::Value {
+                        constant: None,
+                        value_type,
+                    } = &request.arguments[2]
+                    else {
+                        panic!("expected an uncaptured mark")
+                    };
+                    assert!(value_type.nullable());
+                    assert_eq!(value_type.data_type(), &DataType::Boolean);
+                    assert_eq!(
+                        unit.definition(args[2]).unwrap().ty.data_type(),
+                        &DataType::Boolean
+                    );
+                }
+            }
+        }
+        assert_eq!(definitions, 1);
+        let mut evaluated = 0;
+        for program in decoded_programs(&source) {
+            for (site, unit, root) in compiled_roots(&program) {
+                let Some(call) = unit.calls().get(&root.use_id) else {
+                    continue;
+                };
+                if call.call_contract().function_id().as_str() != target {
+                    continue;
+                }
+                let shape = &unit.control_flow().uses()[&root.use_id];
+                if valid {
+                    assert_eq!(shape.arguments.len(), 2)
+                } else {
+                    assert_eq!(shape.control, ControlShape::NoArguments);
+                    assert!(shape.arguments.is_empty());
+                }
+                let schema = unit.scopes()[0].schema().clone();
+                let columns = schema
+                    .fields()
+                    .iter()
+                    .map(|f| -> ArrayRef {
+                        match f.data_type() {
+                            DataType::Boolean => Arc::new(BooleanArray::from(vec![true])),
+                            DataType::Utf8 => Arc::new(StringArray::from(vec![text])),
+                            DataType::Utf8View => Arc::new(StringViewArray::from(vec![text])),
+                            ty => panic!("unexpected input {ty:?}"),
+                        }
+                    })
+                    .collect();
+                let batch = RecordBatch::try_new_with_options(
+                    schema,
+                    columns,
+                    &RecordBatchOptions::new().with_row_count(Some(1)),
+                )
+                .unwrap();
+                let mut frame = CompiledExpressionInstance::try_new_with_allocator(
+                    unit.clone(),
+                    site.root,
+                    &Control,
+                    Some(Arc::new(CountingAllocator::new(usize::MAX))),
+                )
+                .unwrap();
+                let selection = Selection::all(1);
+                let result = frame.evaluate(
+                    EvaluationInput::Batch {
+                        batch: &batch,
+                        source: None,
+                    },
+                    ScalarInvocationScope::new(selection, selection),
+                    ScalarInvocationActivation::Activated,
+                    &Control,
+                    &mut PassThroughCallHost,
+                );
+                if valid {
+                    let values = result.unwrap();
+                    assert!(values.errors().is_empty());
+                    let list = values
+                        .values()
+                        .as_any()
+                        .downcast_ref::<ListArray>()
+                        .unwrap();
+                    assert_eq!(
+                        list.value(0)
+                            .as_any()
+                            .downcast_ref::<Int32Array>()
+                            .unwrap()
+                            .iter()
+                            .collect::<Vec<_>>(),
+                        [Some(9)]
+                    );
+                } else {
+                    let Err(ExprEvaluationFailure::Data(data)) = result else {
+                        panic!("expected original arity error")
+                    };
+                    assert_eq!(
+                        data.message(),
+                        "array_struct_subfield expects 2 to 2 arguments, got 3"
+                    );
+                }
+                evaluated += 1;
+            }
+        }
+        assert_eq!(evaluated, 1);
+    }
+}

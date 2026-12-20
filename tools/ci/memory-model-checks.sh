@@ -91,6 +91,24 @@ if [[ "$mode" == --miri || "$mode" == --all ]]; then
   (cd "$miri_library" && rustup run "$miri_toolchain" cargo miri setup)
 fi
 
+# libtest exits successfully for an empty selection. Check every required
+# family against the tests that actually passed, including combined filters.
+require_passes() {
+  local line i
+  local -a prefixes=("$@") matched=()
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    for i in "${!prefixes[@]}"; do
+      if [[ "$line" == "test ${prefixes[i]}"*" ... ok" ]]; then
+        matched[i]=yes
+      fi
+    done
+  done
+  for i in "${!prefixes[@]}"; do
+    [[ "${matched[i]:-}" == yes ]] || fail "No passing tests for ${prefixes[i]:-the selected target}"
+  done
+}
+
 if [[ "$mode" == --loom || "$mode" == --all ]]; then
   for model in lane::loom_tests:: query_pool::; do
     printf 'Running bounded Loom models: %s\n' "$model"
@@ -99,7 +117,7 @@ if [[ "$mode" == --loom || "$mode" == --all ]]; then
     grep -q ': test$' <<< "$cases" || fail "No Loom tests matched $model"
     RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg loom" \
       cargo test -p novarocks-memory --lib --release --locked --offline \
-      "$model" -- --test-threads=1
+      "$model" -- --test-threads=1 | require_passes "$model"
   done
 fi
 if [[ "$mode" == --miri || "$mode" == --all ]]; then
@@ -110,21 +128,41 @@ if [[ "$mode" == --miri || "$mode" == --all ]]; then
   # Attribution readouts stamp samples with SystemTime. Isolation only gates host
   # access (clocks, environment, files); it does not relax any UB check.
   export MIRIFLAGS="${MIRIFLAGS:+$MIRIFLAGS }-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-symbolic-alignment-check -Zmiri-disable-isolation"
-  for module in lane:: attribution::; do
-    printf 'Running System-backend Miri library checks: %s\n' "$module"
+  miri_tests() {
+    local target="$1"
+    shift
+    local -a selection=(--test "$target")
+    if [[ "$target" == --lib ]]; then selection=(--lib); fi
+    printf 'Running System-backend Miri checks: %s %s\n' "$target" "$*"
     rustup run "$miri_toolchain" cargo miri test -p novarocks-memory \
-      --lib --locked --offline "$module" -- --test-threads=1
+      "${selection[@]}" --locked --offline -- --test-threads=1 "$@"
+  }
+
+  # Miri cannot re-exec the test binary. Give each process-sensitive test
+  # its own interpreter, and exclude it from the ordinary substring filters.
+  shard=attribution::tls::shard_tests::sequential_threads_receive_distinct_stable_shards
+  miri_tests --lib lane:: | require_passes lane::
+  miri_tests --lib attribution:: --skip "$shard" | require_passes attribution::
+  miri_tests --lib --exact "$shard" | require_passes "$shard"
+
+  for target in allocator_observation hook_contract attribution_hook_contract; do
+    miri_tests "$target" | require_passes ""
   done
-  # Select the actual source targets, including the standalone reconcile binary.
-  for source in novarocks/resource/memory/tests/attribution_*.rs \
-    novarocks/resource/memory/tests/allocator_observation.rs novarocks/resource/memory/tests/hook_contract.rs; do
-    target="${source##*/}"
-    target="${target%.rs}"
-    printf 'Running System-backend Miri integration checks: %s\n' "$target"
-    rustup run "$miri_toolchain" cargo miri test -p novarocks-memory \
-      --test "$target" --locked --offline -- --test-threads=1
+  miri_tests attributing_allocator | require_passes explicit:: const_wrapper_is_available_without_runtime_initialization
+
+  isolated=(
+    isolated::reconcile::attribution_reconcile
+    isolated::roles::registered_roles_route_unbound_and_shadowed_allocations_and_release_to_the_original_role
+    attribution_lane_shards::thread_shards_are_stable_distinct_members_and_stop_as_one_group
+    attribution_future_scope::construction_poll_migration_output_and_in_place_drop_keep_their_thread_shards
+    attribution_shadow::unavailable_and_sealed_owners_shadow_service_and_other_query_through_future_lifetime
+  )
+  skip=()
+  for name in "${isolated[@]}"; do
+    miri_tests it --exact "$name" | require_passes "$name"
+    skip+=(--skip "$name")
   done
-  printf 'Running System-backend Miri query, attribution and lifetime checks\n'
-  rustup run "$miri_toolchain" cargo miri test -p novarocks-memory \
-    --test it --locked --offline -- --test-threads=1 query_context attribution_ owner_lifetime lane_observation availability::declined_optional
+  # A test can match multiple families. Run their union once.
+  families=(query_context:: attribution_ owner_lifetime:: lane_observation:: availability::declined_optional counting:: attribution::format::)
+  miri_tests it "${skip[@]}" "${families[@]}" | require_passes "${families[@]}"
 fi

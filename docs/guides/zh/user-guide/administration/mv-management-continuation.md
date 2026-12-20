@@ -93,3 +93,5 @@ Iceberg REST 按名执行 DROP。已经发出但首次迟到的 DROP 可能删�
 - [湖上对象与条件发布](../../../../adr/ADR-0282-materialized-view-mutations-use-lake-evidence.md)
 - [FE/BE 分布式部署](../configuration/roles.md)
 - [可替换 FE 与 drain](disposable-frontend.md)
+
+复查时可沿[销售汇总演练](../connectors/iceberg/materialized-views.md#一笔订单何时进入报表)核对基表头、点查、计划和允许的宽限。

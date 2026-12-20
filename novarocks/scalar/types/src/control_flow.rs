@@ -152,17 +152,14 @@ pub struct JsonPathControl {
     error_default: bool,
 }
 
-/// The existing maximum for original call/effect argument positions.
-pub const MAX_CALL_EFFECT_ARGUMENTS: usize = 4096;
-
 impl JsonPathControl {
     pub fn try_new(
         inputs: u32,
         empty_default: bool,
         error_default: bool,
     ) -> Result<Self, ExpressionControlFlowError> {
-        let count = u64::from(inputs) + u64::from(empty_default) + u64::from(error_default);
-        if inputs == 0 || count > MAX_CALL_EFFECT_ARGUMENTS as u64 {
+        let defaults = u32::from(empty_default) + u32::from(error_default);
+        if inputs == 0 || inputs.checked_add(defaults).is_none() {
             return Err(ExpressionControlFlowError::InvalidControlShape);
         }
         Ok(Self {
@@ -1464,7 +1461,10 @@ mod tests {
             );
         }
         assert!(JsonPathControl::try_new(0, false, false).is_err());
-        assert!(JsonPathControl::try_new(MAX_CALL_EFFECT_ARGUMENTS as u32, false, true).is_err());
+        let last = JsonPathControl::try_new(u32::MAX - 1, false, true).unwrap();
+        assert_eq!(last.argument_count(), u32::MAX as usize);
+        assert!(JsonPathControl::try_new(u32::MAX - 1, true, true).is_err());
+        assert!(JsonPathControl::try_new(u32::MAX, true, false).is_err());
         assert!(control_argument_semantics(shape, 4, 0, EvaluationDemand::Value).is_err());
 
         let path = JsonPathControl::try_new(1, false, true).unwrap();

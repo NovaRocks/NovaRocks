@@ -80,9 +80,7 @@ fn functions_for_names(names: &[&str]) -> PureEngineFunctionCatalog {
     }
     builder.seal_pure(installed).unwrap()
 }
-#[path = "pooled_runtime.rs"]
-mod pooled_runtime;
-pub(super) use pooled_runtime::{pooled_runtime_for_names, task};
+pub(super) use super::pooled_runtime::{pooled_runtime_for_names, task};
 
 // Author the complete original binding request, uses and frozen effects.
 // The interpreter selects and prepares the installed owner from these facts.

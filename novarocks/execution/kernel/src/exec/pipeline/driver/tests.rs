@@ -648,6 +648,13 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
     for index in 0..4 {
         host.begin(std::time::Instant::now() + Duration::from_secs(3600));
         let page = io.block_on(stream.next()).unwrap().unwrap();
+        let source = page
+            .block(0)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<DictionaryArray<Int32Type>>()
+            .expect("real Iceberg dictionary");
+        let identity = Arc::downgrade(source.values());
         let chunk = converter
             .convert_with_factory(page, factory.as_ref())
             .unwrap();
@@ -655,10 +662,9 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
         let values = chunk.columns()[0]
             .as_any()
             .downcast_ref::<DictionaryArray<Int32Type>>()
-            .expect("real Iceberg dictionary")
-            .values()
-            .clone();
-        let identity = Arc::downgrade(&values);
+            .expect("converted dictionary")
+            .values();
+        assert!(Weak::ptr_eq(&identity, &Arc::downgrade(values)));
         if let Some(previous) = dictionaries.last() {
             assert_eq!(Weak::ptr_eq(previous, &identity), index % 2 != 0);
         }
@@ -671,7 +677,7 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
             .downcast_ref::<DictionaryArray<Int32Type>>()
             .unwrap()
             .values();
-        assert!(Arc::ptr_eq(sliced_values, &values));
+        assert!(Arc::ptr_eq(sliced_values, values));
         chunks.push_back(chunk);
     }
     host.begin(std::time::Instant::now() + Duration::from_secs(3600));
@@ -715,8 +721,10 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
             .as_any()
             .downcast_ref::<StringViewArray>()
             .unwrap();
-        assert_eq!(output.value(0), expected);
-        assert!(output.is_null(1));
+        assert_eq!(
+            output.iter().collect::<Vec<_>>(),
+            [Some(expected), None, Some(expected), Some(expected)]
+        );
         assert_eq!(stats.converted_values, 1);
         assert_eq!(stats.cache_hits, 0);
     }
