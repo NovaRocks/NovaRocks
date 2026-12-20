@@ -263,7 +263,7 @@ BE 的 Control 监听和四类执行器分别使用此线程数。四类执行�
 
 <!-- doc:config novarocks.properties -->
 
-入口的最大阻塞线程数，不能小于 ordinary-running。将运行名额与实际线程资源配套设置。
+入口的最大阻塞线程数。数据面阻塞作业从提交到线程退出占用额度，异步请求不占用该额度。
 
 `novarocks.properties` · FE、BE · 正整数，线程数 · 运行时默认值为 `64`。示例为 `novarocks.runtime.internal-communication-ingress.max-blocking-threads=64`。
 
@@ -282,22 +282,6 @@ BE 的 Control 监听和四类执行器分别使用此线程数。四类执行�
 普通响应最大字节数。单个响应超长时核对两端与消息本身，调整总查询内存不能代替此项。
 
 `novarocks.properties` · FE、BE · 正整数字节 · 运行时默认值为 `67108864`。示例为 `novarocks.runtime.internal-communication-ingress.ordinary-response-max-bytes=67108864`。
-
-### `novarocks.runtime.internal-communication-ingress.ordinary-running`
-
-<!-- doc:config novarocks.properties -->
-
-普通入口同时运行的名额，不能超过最大阻塞线程数和本机信号量容量。
-
-`novarocks.properties` · FE、BE · 正整数 · 运行时默认值为 `8`。示例为 `novarocks.runtime.internal-communication-ingress.ordinary-running=8`。
-
-### `novarocks.runtime.internal-communication-ingress.ordinary-waiting`
-
-<!-- doc:config novarocks.properties -->
-
-普通入口可等待的名额，受本机信号量容量限制。0 不提供额外等待位。
-
-`novarocks.properties` · FE、BE · 非负整数 · 运行时默认值为 `8`。示例为 `novarocks.runtime.internal-communication-ingress.ordinary-waiting=8`。
 
 ### `novarocks.runtime.internal-communication-ingress.worker-threads`
 

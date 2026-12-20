@@ -8,10 +8,48 @@ use novarocks_observation_markers::{
 };
 
 pub(super) fn declaration() -> ScenarioDeclaration {
-    ScenarioDeclaration::member(file!())
+    let mut d = ScenarioDeclaration::member(file!());
+    d.owned_inputs.extend(
+        ScenarioDeclaration::container(crate::scenarios::rpc_ingress::receive::INPUT).owned_inputs,
+    );
+    d
 }
 pub(super) const LAYOUT: Layout = Layout(400, 297, 60);
-pub(super) const CORRECTION: Layout = Layout(512, 62, 256);
+// Observed idle usage on the second Worker spans 55-69 MiB. A real
+// incomplete request keeps a separate 32 MiB outside the query pool.
+// Leave space for idle variation on both sides of the transition.
+pub(super) const CORRECTION: Layout = Layout(512, 76, 256);
+
+pub(super) fn correction_load(
+    context: &mut ScenarioContext,
+    worker: novarocks_cluster_types::WorkerProcessId,
+) -> Result<(
+    crate::scenarios::rpc::RawUnaryConnection,
+    crate::scenarios::rpc::PartialUnary,
+)> {
+    use crate::scenarios::{
+        rpc::RawUnaryConnection,
+        rpc_ingress::{ORDINARY_PATH, pad_ordinary},
+        task_creation::RawBackendSession,
+    };
+    let session = RawBackendSession::connect(context, 1, None, Some(worker))?;
+    let request = pad_ordinary(
+        session
+            .creation_header
+            .context("missing correction header")?,
+        32 * 1024 * 1024,
+    )?;
+    let connection = RawUnaryConnection::connect_until(&session.connector, context.deadline())?;
+    let prefix = connection.client().send_prefix(
+        ORDINARY_PATH,
+        &session.authorization,
+        request,
+        None,
+        None,
+        context.deadline(),
+    )?;
+    Ok((connection, prefix))
+}
 const KEYS: i64 = 262144;
 // memory_c is the last UNION branch. The singleton gather runs on memory_a.
 pub(super) const SOURCE: usize = 2;
@@ -377,7 +415,9 @@ mod tests {
     fn drain_arms_only_the_remote_branch_of_the_main_read() {
         let specs = Probe::Drain.statements();
         assert_eq!(specs[0].faults, [(SOURCE, HOLD)]);
-        assert!(specs[1..].iter().all(|s| s.faults.is_empty()));
+        assert_eq!(specs.iter().filter(|s| !s.faults.is_empty()).count(), 2);
+        assert_eq!(specs[4].faults, [(SOURCE, HOLD)]);
+        assert_eq!(specs[0].sql, specs[4].sql);
         let dispatch =
             json!({"source":"c","source_stage":"2","source_task":"6","execution_id":"1:2:1"});
         let log = format!(

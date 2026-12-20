@@ -44,6 +44,27 @@ pub struct RpcExchangeDataPlane {
     >,
 }
 
+#[cfg(novarocks_dev_controls)]
+struct HeldDelivery(String);
+
+#[cfg(novarocks_dev_controls)]
+impl HeldDelivery {
+    fn record(&self, event: &str) {
+        eprintln!(
+            "{} {} event={event}",
+            novarocks_observation_markers::EXCHANGE_RECEIVER_HOLD,
+            self.0
+        );
+    }
+}
+
+#[cfg(novarocks_dev_controls)]
+impl Drop for HeldDelivery {
+    fn drop(&mut self) {
+        self.record("exited");
+    }
+}
+
 impl RpcExchangeDataPlane {
     pub fn new(
         receiver_port: Arc<dyn ExchangeReceiverPort>,
@@ -118,6 +139,9 @@ impl RpcExchangeDataPlane {
         .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
         let stream = frame.stream;
         self.check_unit_pair(codec::ExchangeProcessPair::for_stream(stream), caller)?;
+        let request_range = frame.request_range();
+        #[cfg(novarocks_dev_controls)]
+        let mut _held_delivery = None;
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = &self.controls
             && let Some(claim) = controls
@@ -129,6 +153,24 @@ impl RpcExchangeDataPlane {
                 )
                 .map_err(tonic::Status::failed_precondition)?
         {
+            let execution = stream.destination().query_execution_id();
+            let id = execution.query_id();
+            let identity = format!(
+                "backend={} execution_id={}:{}:{} source_task_key={} destination_task_key={} sender_ordinal={} node_id={} first={} last={}",
+                self.unit_backend,
+                id.high(),
+                id.low(),
+                execution.attempt_id().get(),
+                stream.source().task_key().to_uuid_string(),
+                stream.destination_task_key().to_uuid_string(),
+                stream.source().sender_ordinal(),
+                stream.destination_node().get(),
+                request_range.first.get(),
+                request_range.last.get()
+            );
+            let held = HeldDelivery(identity);
+            held.record("entered");
+            _held_delivery = Some(held);
             // This is already on the Data listener's blocking executor.
             // No route, queue or receiver lock is held while waiting.
             claim
@@ -137,9 +179,15 @@ impl RpcExchangeDataPlane {
             tokio::runtime::Handle::current()
                 .block_on(claim.wait_for_action_end())
                 .map_err(tonic::Status::failed_precondition)?;
+            if let Some(held) = &_held_delivery {
+                held.record(if std::time::Instant::now() >= deadline {
+                    "expired"
+                } else {
+                    "released"
+                });
+            }
         }
         crate::rpc_ingress::check_deadline(deadline)?;
-        let request_range = frame.request_range();
         let sender_count = frame.sender_count;
         let outcome = {
             let capabilities = &self.unit_capabilities;

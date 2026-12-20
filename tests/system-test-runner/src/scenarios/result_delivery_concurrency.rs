@@ -45,9 +45,297 @@ const SUFFIX_BYTES: usize = 512;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
-    vec![Box::new(ConcurrentResults)]
+    vec![
+        Box::new(ConcurrentResults),
+        Box::new(SubmissionBurst::default()),
+    ]
 }
 struct ConcurrentResults;
+
+const SHORT_SUM: &str = "SELECT SUM(sequential_number) AS total FROM TABLE(sequence(1, 100))";
+const BURST: usize = 17;
+
+#[derive(Default)]
+struct SubmissionBurst {
+    intent: super::sql_execution_controls::SqlIntentOwner,
+}
+
+impl Scenario for SubmissionBurst {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("rpc.ingress")
+    }
+    fn name(&self) -> &'static str {
+        "rpc-ingress/concurrent-short-statements"
+    }
+    fn is_explicit_stage(&self) -> bool {
+        true
+    }
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(WORKERS)
+            .with_heavy(crate::scenarios::declarations::EXPLICIT_DISTRIBUTED)
+            .with_observation(crate::scenario::ScenarioObservation::Prelaunch(
+                "Bind each original Trino statement to its Worker creation headers and Tasks",
+            ))
+    }
+    fn test_session_plan(
+        &self,
+        _: &ScenarioLaunchConfig,
+        _: &std::path::Path,
+        size: usize,
+        deadline: Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        let specs = (0..=BURST)
+            .map(|_| super::sql_execution_controls::StatementSpec {
+                sql: SHORT_SUM.into(),
+                faults: vec![],
+                observations: (0..size)
+                    .map(|be| {
+                        (
+                            be,
+                            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
+                            None,
+                        )
+                    })
+                    .collect(),
+            })
+            .collect();
+        Ok(Some(self.intent.freeze(specs, &[], size, deadline)?))
+    }
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        let epoch = Instant::now();
+        let baseline = context.detached_work("short-before")?;
+        for (offset, count) in [(0, 1), (1, BURST)] {
+            await_idle(
+                context,
+                "short-statements",
+                &format!("before-{count}"),
+                epoch,
+            )?;
+            self.round(context, offset, count, epoch)?;
+            await_idle(
+                context,
+                "short-statements",
+                &format!("after-{count}"),
+                epoch,
+            )?;
+        }
+        baseline.assert_unchanged(&context.detached_work("short-after")?)
+    }
+}
+
+impl SubmissionBurst {
+    fn round(
+        &self,
+        context: &mut ScenarioContext,
+        offset: usize,
+        count: usize,
+        epoch: Instant,
+    ) -> Result<()> {
+        let mut leases = Vec::new();
+        let mut selected = Vec::new();
+        let mut reports = Vec::new();
+        let mut intervals = Vec::new();
+        let mut failures = vec![];
+        let mut cleanup = vec![];
+        let result = (|| -> Result<()> {
+            let mut ids = BTreeSet::new();
+            for client in offset..offset + count {
+                let original = self.intent.take(client)?;
+                let actor = TrinoClient::new(
+                    context.trino_port(),
+                    context.sql_user(),
+                    context.deadline(),
+                    &context.scenario_root().join(format!("short-{client}")),
+                )?;
+                let post = actor.submit(SHORT_SUM)?;
+                let value = post.json()?;
+                ensure!(
+                    post.status == 200
+                        && value.get("error").is_none()
+                        && value.get("data").is_none(),
+                    "POST did not create a pending query"
+                );
+                let id = value["id"]
+                    .as_str()
+                    .context("missing Trino query ID")?
+                    .to_owned();
+                let uri = post.next_uri()?.context("missing initial continuation")?;
+                leases.push(OriginalQuery {
+                    client,
+                    actor,
+                    id: id.clone(),
+                    current_uri: Arc::new(Mutex::new(Some(uri))),
+                });
+                ensure!(ids.insert(id.clone()), "reused Trino query ID");
+                original.arm_client_query(context, &id, SHORT_SUM)?;
+                selected.push(original);
+            }
+            // Release only after all independent POSTs and statement bindings exist.
+            let start = std::sync::Barrier::new(count);
+            std::thread::scope(|scope| {
+                let jobs = leases
+                    .iter()
+                    .map(|lease| {
+                        scope.spawn(|| {
+                            start.wait();
+                            short_result(lease, epoch)
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                for job in jobs {
+                    match job
+                        .join()
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("short statement reader panicked")))
+                    {
+                        Ok(report) => reports.push(report),
+                        Err(error) => failures.push(error),
+                    }
+                }
+            });
+            if !failures.is_empty() {
+                return Ok(());
+            }
+            let mut overlap = false;
+            for (client, statement) in selected.iter().enumerate() {
+                let mut placed = false;
+                for be in 0..WORKERS {
+                    let Some(binding) = super::query_lifecycle::single_attempt::participant(
+                        context, statement, be,
+                    )?
+                    else {
+                        continue;
+                    };
+                    placed = true;
+                    let execution = format!("{}:{}:1", binding.query_id_hi, binding.query_id_lo);
+                    let log = context.handle().be_current_log_contents(be)?;
+                    let mut found = false;
+                    for line in log.lines().filter(|line| {
+                        line.starts_with(novarocks_observation_markers::TASK_RPC_INTERVAL)
+                    }) {
+                        let fields = line
+                            .split_ascii_whitespace()
+                            .filter_map(|s| s.split_once('='))
+                            .collect::<BTreeMap<_, _>>();
+                        if fields.get("execution_id") != Some(&execution.as_str()) {
+                            continue;
+                        }
+                        let method = *fields.get("method").context("missing Task RPC method")?;
+                        ensure!(
+                            matches!(method, "apply" | "status"),
+                            "unexpected Task RPC method {method}"
+                        );
+                        ensure!(
+                            (method != "apply" || !found)
+                                && fields.get("backend")
+                                    == Some(&binding.worker_process_id.as_str()),
+                            "duplicate or foreign header {line}"
+                        );
+                        found |= method == "apply";
+                        let start = fields
+                            .get("start_ns")
+                            .context("missing start")?
+                            .parse::<u64>()?;
+                        let end = fields
+                            .get("end_ns")
+                            .context("missing end")?
+                            .parse::<u64>()?;
+                        ensure!(start < end, "empty Worker interval");
+                        overlap |= intervals.iter().any(|v: &Value| {
+                            v["worker"] == binding.worker_process_id
+                                && v["client"] != client
+                                && (method == "apply" || v["method"] == "apply")
+                                && v["start_ns"].as_u64().is_some_and(|t| t < end)
+                                && v["end_ns"].as_u64().is_some_and(|t| start < t)
+                        });
+                        intervals.push(json!({"method":method,"worker":binding.worker_process_id,"client":client,"execution_id":execution,"start_ns":start,"end_ns":end}));
+                    }
+                    ensure!(found, "missing header for {execution} on BE[{be}]");
+                }
+                ensure!(placed, "no original Task for client {client}");
+            }
+            ensure!(
+                count == 1 || overlap,
+                "no overlapping original submissions on one Worker"
+            );
+            Ok(())
+        })();
+        if let Err(error) = result {
+            failures.push(error);
+        }
+        if !failures.is_empty() {
+            cancel_originals(&leases, &mut cleanup, &mut failures, epoch);
+        }
+        std::fs::write(
+            context.scenario_root().join(format!("short-{count}.json")),
+            serde_json::to_vec_pretty(
+                &json!({"results":reports,"requests":intervals,"cleanup":cleanup}),
+            )?,
+        )?;
+        if !failures.is_empty() {
+            return Err(anyhow::Error::new(ConcurrentFailures(failures)));
+        }
+        Ok(())
+    }
+}
+
+fn short_result(lease: &OriginalQuery, epoch: Instant) -> Result<Value> {
+    let first = epoch.elapsed().as_micros();
+    let mut typed = false;
+    let mut rows = 0;
+    let mut pages = 0;
+    loop {
+        let uri = lease
+            .current_uri
+            .lock()
+            .unwrap()
+            .clone()
+            .context("missing short-query URI")?;
+        let response = lease.actor.get(&uri)?;
+        let value = response.json()?;
+        ensure!(
+            response.status == 200
+                && value["id"] == lease.id
+                && value.get("error").is_none()
+                && value.get("updateType").is_none()
+                && value.get("updateCount").is_none(),
+            "failed original short query {}: {value}",
+            lease.id
+        );
+        pages += 1;
+        if let Some(columns) = value.get("columns") {
+            let columns: Vec<Column> = serde_json::from_value(columns.clone())?;
+            ensure!(
+                columns.len() == 1
+                    && columns[0].name == "total"
+                    && columns[0].type_name == "bigint"
+                    && columns[0].type_signature.raw_type == "bigint"
+                    && columns[0].type_signature.arguments.is_empty(),
+                "wrong total type"
+            );
+            typed = true;
+        }
+        if let Some(data) = value.get("data") {
+            for row in data.as_array().context("bad short result")? {
+                ensure!(typed && row == &json!([5050]), "wrong total {row}");
+                rows += 1;
+            }
+        }
+        let next = response.next_uri()?;
+        *lease.current_uri.lock().unwrap() = next.clone();
+        if next.is_none() {
+            ensure!(
+                value["stats"]["state"] == "FINISHED" && rows == 1,
+                "invalid terminal for {}",
+                lease.id
+            );
+            return Ok(
+                json!({"client":lease.client,"id":lease.id,"pages":pages,"first_get_us":first,"terminal_us":epoch.elapsed().as_micros(),"total":5050}),
+            );
+        }
+    }
+}
+
 #[derive(Clone)]
 struct OriginalQuery {
     client: usize,
@@ -94,7 +382,7 @@ impl Scenario for ConcurrentResults {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::member(file!())
+        ScenarioDeclaration::container(file!())
             .with_workers(WORKERS)
             .with_heavy(crate::scenarios::declarations::EXPLICIT_DISTRIBUTED)
     }

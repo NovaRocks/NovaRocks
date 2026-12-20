@@ -740,10 +740,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Bytes";
     Sidecar, "novarocks.runtime.internal-communication-ingress.ordinary-response-max-bytes", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
-    Sidecar, "novarocks.runtime.internal-communication-ingress.ordinary-running", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.internal-communication-ingress.ordinary-waiting", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
     Sidecar, "novarocks.runtime.internal-communication-ingress.worker-threads", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.io-coalesce-read-enable", Both, Supported(Boolean), DerivedByOwner("Configured by the role runtime"),

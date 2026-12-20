@@ -466,15 +466,6 @@ fn rpc_ingress_capacity_defaults_match_the_adapter() {
 
 #[test]
 fn rpc_ingress_capacity_rejects_invalid_relations_and_overflow() {
-    let mut cfg = RpcIngressRuntimeConfig::default();
-    cfg.ordinary_running = cfg.max_blocking_threads + 1;
-    assert!(
-        cfg.validate()
-            .unwrap_err()
-            .to_string()
-            .contains("ordinary_running")
-    );
-
     let cfg = RpcIngressRuntimeConfig {
         worker_threads: 0,
         ..RpcIngressRuntimeConfig::default()
@@ -487,7 +478,7 @@ fn rpc_ingress_capacity_rejects_invalid_relations_and_overflow() {
     );
 
     let cfg = RpcIngressRuntimeConfig {
-        ordinary_waiting: usize::MAX,
+        max_blocking_threads: usize::MAX,
         ..RpcIngressRuntimeConfig::default()
     };
     assert!(

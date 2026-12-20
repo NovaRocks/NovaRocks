@@ -266,7 +266,7 @@ fn destination_close_transport_unknown_replays_the_same_passive_update() {
         unreachable!()
     };
     *result =
-        LocalDispatchResult::IngressRejected(crate::operation::IngressRejection::WaitingCapacity);
+        LocalDispatchResult::IngressRejected(crate::operation::IngressRejection::HandoffBlocked);
     assert_eq!(
         producer.on_update_ack(&busy).unwrap(),
         UpdateSettlement::RetryExactRequest

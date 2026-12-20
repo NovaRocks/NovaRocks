@@ -445,7 +445,163 @@ impl Drop for RawUnaryConnection {
     }
 }
 
+/// An authenticated HTTP/2 stream with the final DATA byte still at the sender.
+pub(super) struct PartialUnary {
+    stream: h2::SendStream<Bytes>,
+    response: client::ResponseFuture,
+    tail: Bytes,
+    runtime: Arc<tokio::runtime::Runtime>,
+    deadline: std::time::Instant,
+}
+
+async fn decode_unary_response<R: Message + Default>(
+    response: client::ResponseFuture,
+) -> Result<RawUnaryResponse<R>> {
+    let response = response.await?;
+    ensure!(
+        response.status().as_u16() == 200,
+        "raw RPC returned HTTP {}",
+        response.status()
+    );
+    let header_status = grpc_status(response.headers());
+    let header_message = grpc_message(response.headers());
+    let (head, mut body) = response.into_parts();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = body.data().await {
+        let chunk = chunk?;
+        bytes.extend_from_slice(&chunk);
+        body.flow_control().release_capacity(chunk.len())?;
+    }
+    let trailers = body.trailers().await?;
+    let mut rejections = std::iter::once(&head.headers)
+        .chain(trailers.iter())
+        .flat_map(|headers| headers.get_all("x-novarocks-ingress-rejection"));
+    let ingress_rejection = rejections
+        .next()
+        .map(|v| v.to_str().map(str::to_owned))
+        .transpose()?;
+    ensure!(
+        rejections.next().is_none(),
+        "ambiguous RPC ingress rejection"
+    );
+    let status = header_status
+        .or_else(|| trailers.as_ref().and_then(grpc_status))
+        .context("raw RPC omitted grpc-status")?;
+    let message = header_message.or_else(|| trailers.as_ref().and_then(grpc_message));
+    let decoded = if bytes.is_empty() {
+        None
+    } else {
+        ensure!(
+            bytes.len() >= 5 && bytes[0] == 0,
+            "raw RPC response lacks uncompressed gRPC frame"
+        );
+        let length =
+            u32::from_be_bytes(bytes[1..5].try_into().expect("frame header width")) as usize;
+        ensure!(
+            bytes.len() == length + 5,
+            "raw RPC response frame length mismatch"
+        );
+        Some(R::decode(&bytes[5..]).context("decode raw gRPC response")?)
+    };
+    Ok(RawUnaryResponse {
+        grpc_status: status,
+        ingress_rejection,
+        grpc_message: message,
+        message: decoded,
+    })
+}
+
+impl PartialUnary {
+    pub(super) fn finish<R: Message + Default>(
+        mut self,
+        send_tail: bool,
+    ) -> Result<RawUnaryResponse<R>> {
+        self.runtime.block_on(async {
+            tokio::time::timeout_at(self.deadline.into(), async {
+                if send_tail {
+                    self.stream.reserve_capacity(self.tail.len());
+                    while self.stream.capacity() < self.tail.len() {
+                        std::future::poll_fn(|cx| self.stream.poll_capacity(cx))
+                            .await
+                            .context("stream ended before tail")??;
+                    }
+                    self.stream.send_data(self.tail, true)?;
+                }
+                decode_unary_response(self.response).await
+            })
+            .await
+            .context("original partial RPC deadline")?
+        })
+    }
+
+    pub(super) fn cancel(mut self) {
+        self.stream.send_reset(h2::Reason::CANCEL);
+    }
+}
+
 impl RawUnaryClient {
+    pub(super) fn send_prefix(
+        &self,
+        path: &str,
+        authorization: &str,
+        message: impl Message,
+        token: Option<&str>,
+        timeout: Option<std::time::Duration>,
+        deadline: std::time::Instant,
+    ) -> Result<PartialUnary> {
+        let deadline = self
+            .original_deadline
+            .map_or(deadline, |original| original.min(deadline));
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .header("te", "trailers")
+            .header(header::AUTHORIZATION, authorization);
+        let len = u32::try_from(message.encoded_len())?;
+        let mut frame = Vec::with_capacity(len as usize + 5);
+        frame.push(0);
+        frame.extend_from_slice(&len.to_be_bytes());
+        message.encode(&mut frame)?;
+        let mut prefix = Bytes::from(frame);
+        let tail = prefix.split_off(prefix.len() - 1);
+        if let Some(timeout) = timeout {
+            request = request.header("grpc-timeout", format!("{}m", timeout.as_millis()));
+        }
+        if let Some(token) = token {
+            request = request
+                .header("x-novarocks-receive-token", token)
+                .header("x-novarocks-receive-prefix", prefix.len().to_string());
+        }
+        let sender = self.sender.clone();
+        self.runtime.block_on(async {
+            tokio::time::timeout_at(deadline.into(), async {
+                let (response, mut stream) = sender
+                    .ready()
+                    .await?
+                    .send_request(request.body(())?, false)?;
+                while !prefix.is_empty() {
+                    stream.reserve_capacity(prefix.len());
+                    let available = std::future::poll_fn(|cx| stream.poll_capacity(cx))
+                        .await
+                        .context("stream closed before final DATA")??;
+                    if available != 0 {
+                        stream.send_data(prefix.split_to(available.min(prefix.len())), false)?;
+                    }
+                }
+                Ok(PartialUnary {
+                    stream,
+                    response,
+                    tail,
+                    runtime: self.runtime.clone(),
+                    deadline,
+                })
+            })
+            .await
+            .context("RPC prefix send deadline")?
+        })
+    }
+
     /// Header-only rejection on this same physical connection and its original
     /// deadline. The caller closes/joins the original owner on either outcome.
     pub(super) fn header_rejection_until(
@@ -550,58 +706,7 @@ impl RawUnaryClient {
             sender = sender.ready().await?;
             let (response, mut send_stream) = sender.send_request(request, false)?;
             send_stream.send_data(Bytes::from(frame), true)?;
-            let response = response.await?;
-            ensure!(
-                response.status().as_u16() == 200,
-                "raw RPC returned HTTP {}",
-                response.status()
-            );
-            let header_status = grpc_status(response.headers());
-            let header_message = grpc_message(response.headers());
-            let (head, mut body) = response.into_parts();
-            let mut bytes = Vec::new();
-            while let Some(chunk) = body.data().await {
-                let chunk = chunk?;
-                bytes.extend_from_slice(&chunk);
-                body.flow_control().release_capacity(chunk.len())?;
-            }
-            let trailers = body.trailers().await?;
-            let mut rejections = std::iter::once(&head.headers)
-                .chain(trailers.iter())
-                .flat_map(|headers| headers.get_all("x-novarocks-ingress-rejection"));
-            let ingress_rejection = rejections
-                .next()
-                .map(|v| v.to_str().map(str::to_owned))
-                .transpose()?;
-            ensure!(
-                rejections.next().is_none(),
-                "ambiguous RPC ingress rejection"
-            );
-            let status = header_status
-                .or_else(|| trailers.as_ref().and_then(grpc_status))
-                .context("raw RPC omitted grpc-status")?;
-            let message = header_message.or_else(|| trailers.as_ref().and_then(grpc_message));
-            let decoded = if bytes.is_empty() {
-                None
-            } else {
-                ensure!(
-                    bytes.len() >= 5 && bytes[0] == 0,
-                    "raw RPC response lacks uncompressed gRPC frame"
-                );
-                let length = u32::from_be_bytes(bytes[1..5].try_into().expect("frame header width"))
-                    as usize;
-                ensure!(
-                    bytes.len() == length + 5,
-                    "raw RPC response frame length mismatch"
-                );
-                Some(R::decode(&bytes[5..]).context("decode raw gRPC response")?)
-            };
-            Ok(RawUnaryResponse {
-                grpc_status: status,
-                ingress_rejection,
-                grpc_message: message,
-                message: decoded,
-            })
+            decode_unary_response(response).await
         };
         let result = self.runtime.block_on(async move {
             match deadline {

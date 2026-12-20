@@ -514,6 +514,16 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                 return;
             }
         };
+        #[cfg(novarocks_dev_controls)]
+        let units = observer.as_ref().map(|_| {
+            frame
+                .receiver
+                .units
+                .iter()
+                .map(|unit| unit.range.wire_bytes.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        });
         let request = codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
             stream,
             sender_count: frame.receiver.sender_count,
@@ -583,10 +593,31 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                 frame.destination.rpc_endpoint().clone(),
                 stream.destination().worker_process_id(),
             );
-            let outcome = match client
+            #[cfg(novarocks_dev_controls)]
+            let attempt = |event: &str, custody: Option<u64>| {
+                if let (Some(observer), Some(units)) = (observer.as_deref(), units.as_deref()) {
+                    let execution = stream.destination().query_execution_id();
+                    let id = execution.query_id();
+                    observer.observe(&format!("{} event={event} execution_id={}:{}:{} backend={} source_task_key={} destination_task_key={} sender_ordinal={} node_id={} first={} last={} wire_bytes={units} custody={}",
+                        novarocks_observation_markers::EXCHANGE_DELIVERY_ATTEMPT,
+                        id.high(),id.low(),execution.attempt_id().get(),stream.destination().worker_process_id(),
+                        stream.source().task_key(),stream.destination_task_key(),stream.source().sender_ordinal(),stream.destination_node().get(),
+                        request_range.first.get(),request_range.last.get(),custody.map_or_else(||"none".into(),|n|n.to_string())));
+                }
+            };
+            #[cfg(novarocks_dev_controls)]
+            attempt("attempt", None);
+            let response = client
                 .deliver_exchange_unit_async(request, timeout, stop)
-                .await
-            {
+                .await;
+            #[cfg(novarocks_dev_controls)]
+            let job_full = matches!(
+                &response,
+                Err(PeerRpcFailure::Busy(
+                    novarocks_rpc_transport::ingress::IngressRejection::DataJobsFull
+                ))
+            );
+            let outcome = match response {
                 Ok(response) => {
                     let outcome = delivery_outcome(&response, stream, request_range);
                     #[cfg(novarocks_dev_controls)]
@@ -600,11 +631,24 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                 Err(PeerRpcFailure::Refused { submitted, status }) => {
                     ExchangeCallOutcome::Refused(peer_refusal(submitted, status))
                 }
+                Err(PeerRpcFailure::Busy(marker)) => {
+                    ExchangeCallOutcome::NotProcessed(format!("peer busy: {marker:?}").into())
+                }
                 Err(PeerRpcFailure::NotProcessed(detail)) => {
                     ExchangeCallOutcome::NotProcessed(detail)
                 }
                 Err(PeerRpcFailure::Unknown(detail)) => ExchangeCallOutcome::Unknown(detail),
             };
+            #[cfg(novarocks_dev_controls)]
+            match &outcome {
+                ExchangeCallOutcome::Observed(receipt) => {
+                    attempt("ack", Some(receipt.facts.custody_through))
+                }
+                ExchangeCallOutcome::NotProcessed(_) if job_full => attempt("data_jobs_full", None),
+                ExchangeCallOutcome::NotProcessed(_) => attempt("not_processed", None),
+                ExchangeCallOutcome::Refused(_) => attempt("refused", None),
+                ExchangeCallOutcome::Unknown(_) => attempt("unknown", None),
+            }
             done(outcome);
         });
     }
@@ -736,6 +780,9 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                     Err(PeerRpcFailure::Refused { submitted, status }) => {
                         ExchangeDemandCallOutcome::Refused(peer_refusal(submitted, status))
                     }
+                    Err(PeerRpcFailure::Busy(marker)) => ExchangeDemandCallOutcome::NotProcessed(
+                        format!("peer busy: {marker:?}").into(),
+                    ),
                     Err(PeerRpcFailure::NotProcessed(detail)) => {
                         ExchangeDemandCallOutcome::NotProcessed(detail)
                     }

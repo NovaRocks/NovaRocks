@@ -16,23 +16,19 @@
 // under the License.
 
 //! Storage is prepaid by admitted roles, never by the number of notifications.
-//! Runtime composition supplies its real ingress and batch limits. Worker does
+//! Runtime composition supplies the Root read capacity. Worker does
 //! not import transport defaults or assume a single-node deployment.
 
 use novarocks_control_runtime::actor::ActorConfig;
 
-/// Physical listener positions and the exact codec batch bound. Waiting calls
-/// are included so their ownership can move without acquiring another slot.
+/// Capacity for independently held Root read requests.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IngressPositionLimits {
-    pub ordinary_running: usize,
-    pub ordinary_waiting: usize,
     pub root_read_holders: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PolicyError {
-    ZeroRunningPositions,
     ZeroRootReadHolders,
     Overflow,
     InvalidStorageGeometry,
@@ -41,7 +37,6 @@ pub enum PolicyError {
 impl std::fmt::Display for PolicyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::ZeroRunningPositions => "ordinary running positions must be positive",
             Self::ZeroRootReadHolders => "control runtime root read holders must be positive",
             Self::Overflow => "control runtime storage geometry overflowed",
             Self::InvalidStorageGeometry => {
@@ -57,9 +52,6 @@ impl std::error::Error for PolicyError {}
 
 impl IngressPositionLimits {
     fn validate(self) -> Result<(), PolicyError> {
-        if self.ordinary_running == 0 {
-            return Err(PolicyError::ZeroRunningPositions);
-        }
         if self.root_read_holders == 0 {
             return Err(PolicyError::ZeroRootReadHolders);
         }
@@ -401,8 +393,6 @@ impl ControlRuntimePolicy {
 pub(crate) fn tests_loading_storage()
 -> novarocks_control_runtime_core::capacity::ReservationResources {
     ControlRuntimePolicy::try_new(IngressPositionLimits {
-        ordinary_running: 1,
-        ordinary_waiting: 0,
         root_read_holders: 1,
     })
     .unwrap()
@@ -416,8 +406,6 @@ mod tests {
     use super::*;
     fn ingress() -> IngressPositionLimits {
         IngressPositionLimits {
-            ordinary_running: 3,
-            ordinary_waiting: 2,
             root_read_holders: 2,
         }
     }
@@ -463,8 +451,6 @@ mod tests {
             }
         }
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
-            ordinary_running: 1,
-            ordinary_waiting: 0,
             root_read_holders: 1,
         })
         .unwrap();
@@ -547,22 +533,6 @@ mod tests {
         assert!(policy.loading.work > 0 && policy.loading.completions > 0);
         assert_eq!(policy.root_read_pool_per_root.inputs, 0);
         assert_eq!(policy.root_read_pool_per_root.cuts, 0);
-    }
-
-    #[test]
-    fn increasing_shared_ingress_does_not_charge_its_source_candidates_to_each_task() {
-        let small = ControlRuntimePolicy::try_new(ingress()).unwrap();
-        let mut expanded = ingress();
-        expanded.ordinary_running += 2;
-        let large = ControlRuntimePolicy::try_new(expanded).unwrap();
-        assert_eq!(small.task_base, large.task_base);
-        assert_eq!(small.loading, large.loading);
-        assert_eq!(small.accepted, large.accepted);
-        assert_eq!(small.task_input_positions(), large.task_input_positions());
-        assert_eq!(
-            small.node_execution_actor().unwrap().mailbox,
-            large.node_execution_actor().unwrap().mailbox
-        );
     }
 
     #[test]

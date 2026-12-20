@@ -32,7 +32,6 @@ mod window_output_schema_funding;
 mod pooled_runtime;
 #[path = "../support/shift_runtime_funding_helpers.rs"]
 mod shift_helpers;
-#[path = "../support/shift_runtime_funding.rs"]
 mod shift_support;
 #[path = "../support/worker_preparation.rs"]
 mod worker_preparation;

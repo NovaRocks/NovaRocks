@@ -99,7 +99,7 @@ fn controlled_grants(
     let token = format!("g2-{process}");
     let execution =
         QueryExecutionId::new(QueryId::new(71, 73), AttemptId::new(1).unwrap()).unwrap();
-    let mut parameters = if matches!(action, "ingress-hold" | "registry-hold") {
+    let mut parameters = if matches!(action, "ingress-hold" | "ingress-receive") {
         serde_json::json!({"action":action,"token":token,"backend_index":0,"query_id_hi":71,"query_id_lo":73,"attempt_id":1,"coordinator_process_id":coordinator.to_string()})
     } else if matches!(
         action,
@@ -133,7 +133,7 @@ fn controlled_grants(
         assert!(!matches!(
             action,
             "ingress-hold"
-                | "registry-hold"
+                | "ingress-receive"
                 | "preparation-hold"
                 | "prepared-failure-exit-hold"
                 | "unused-create-disposal-hold"

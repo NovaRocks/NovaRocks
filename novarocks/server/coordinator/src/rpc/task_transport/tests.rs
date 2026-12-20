@@ -3531,15 +3531,15 @@ fn the_transport_status_classification_is_exact() {
             crate::task_execution::operation::IngressRejection::UnclassifiedCapacity
         )
     );
-    let mut waiting = Status::resource_exhausted("ignored detail");
-    waiting.metadata_mut().insert(
+    let mut blocked = Status::resource_exhausted("ignored detail");
+    blocked.metadata_mut().insert(
         "x-novarocks-ingress-rejection",
-        tonic::metadata::MetadataValue::from_static("waiting_capacity"),
+        tonic::metadata::MetadataValue::from_static("handoff_blocked"),
     );
     assert_eq!(
-        classify_apply_status(&waiting),
+        classify_apply_status(&blocked),
         OperationDispatchResult::IngressRejected(
-            crate::task_execution::operation::IngressRejection::WaitingCapacity
+            crate::task_execution::operation::IngressRejection::HandoffBlocked
         )
     );
     let mut body = Status::resource_exhausted("ignored detail");

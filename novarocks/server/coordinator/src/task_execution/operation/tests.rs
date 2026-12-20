@@ -56,7 +56,7 @@ fn transport_unknown_and_explicit_ingress_busy_replay_the_exact_operation() {
     );
     assert_eq!(
         coordinator_action(OperationDispatchResult::IngressRejected(
-            IngressRejection::WaitingCapacity,
+            IngressRejection::HandoffBlocked,
         )),
         CoordinatorAction::RetryExactRequest
     );

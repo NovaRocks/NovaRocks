@@ -386,8 +386,6 @@ pub struct RuntimeConfig {
 pub struct RpcIngressRuntimeConfig {
     pub worker_threads: usize,
     pub max_blocking_threads: usize,
-    pub ordinary_running: usize,
-    pub ordinary_waiting: usize,
     pub control_worker_threads: usize,
     pub ordinary_request_max_bytes: usize,
     pub ordinary_response_max_bytes: usize,
@@ -409,8 +407,6 @@ impl RpcIngressRuntimeConfig {
         novarocks_worker_rpc::rpc_server::RpcIngressConfig {
             worker_threads: self.worker_threads,
             max_blocking_threads: self.max_blocking_threads,
-            ordinary_running: self.ordinary_running,
-            ordinary_waiting: self.ordinary_waiting,
             control_worker_threads: self.control_worker_threads,
             ordinary_request_max_bytes: self.ordinary_request_max_bytes,
             ordinary_response_max_bytes: self.ordinary_response_max_bytes,
@@ -423,7 +419,6 @@ impl RpcIngressRuntimeConfig {
         for (field, value) in [
             ("worker_threads", self.worker_threads),
             ("max_blocking_threads", self.max_blocking_threads),
-            ("ordinary_running", self.ordinary_running),
             ("control_worker_threads", self.control_worker_threads),
             (
                 "ordinary_request_max_bytes",
@@ -443,9 +438,6 @@ impl RpcIngressRuntimeConfig {
                 bail!("runtime.native_ingress.{field} must be greater than 0");
             }
         }
-        if self.ordinary_running > self.max_blocking_threads {
-            bail!("runtime.native_ingress.ordinary_running must not exceed max_blocking_threads");
-        }
         if self.control_request_max_bytes > self.ordinary_request_max_bytes {
             bail!(
                 "runtime.native_ingress.control_request_max_bytes must not exceed ordinary_request_max_bytes"
@@ -461,10 +453,8 @@ impl RpcIngressRuntimeConfig {
                 "runtime.native_ingress message lengths must be nonzero and fit the gRPC 4-byte length prefix"
             );
         }
-        if self.ordinary_running > tokio::sync::Semaphore::MAX_PERMITS
-            || self.ordinary_waiting > tokio::sync::Semaphore::MAX_PERMITS
-        {
-            bail!("runtime.native_ingress ordinary gate exceeds semaphore capacity");
+        if self.max_blocking_threads > tokio::sync::Semaphore::MAX_PERMITS {
+            bail!("runtime.native_ingress.max_blocking_threads exceeds semaphore capacity");
         }
         Ok(())
     }
@@ -475,8 +465,6 @@ impl Default for RpcIngressRuntimeConfig {
         Self {
             worker_threads: default_worker_threads(),
             max_blocking_threads: default_max_blocking_threads(),
-            ordinary_running: default_ordinary_running(),
-            ordinary_waiting: default_ordinary_waiting(),
             control_worker_threads: default_control_worker_threads(),
             ordinary_request_max_bytes: default_ordinary_message_max_bytes(),
             ordinary_response_max_bytes: default_ordinary_message_max_bytes(),
@@ -491,12 +479,6 @@ fn default_worker_threads() -> usize {
 }
 fn default_max_blocking_threads() -> usize {
     64
-}
-fn default_ordinary_running() -> usize {
-    8
-}
-fn default_ordinary_waiting() -> usize {
-    8
 }
 fn default_control_worker_threads() -> usize {
     4

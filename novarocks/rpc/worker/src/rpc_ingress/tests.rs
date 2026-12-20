@@ -15,12 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The gate, ownership and DATA backings have separate release points.
+//! Ingress ownership and DATA backings have separate release points.
 
 mod endpoint_domain;
 mod streams;
 
 use super::*;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct OneDataFrame(Option<Bytes>);
@@ -141,7 +142,7 @@ async fn exchange_subscription_releases_execution_at_establishment_and_stream_on
 }
 
 #[tokio::test]
-async fn root_ingress_progresses_past_200_without_borrowing_ordinary_or_control() {
+async fn root_ingress_progresses_past_200_with_other_methods_active() {
     let admission = RpcTransportAdmission::new().unwrap();
     let holders = Arc::new(Mutex::new(Vec::new()));
     let observed = holders.clone();
@@ -167,8 +168,6 @@ async fn root_ingress_progresses_past_200_without_borrowing_ordinary_or_control(
         }
     });
     let config = RpcIngressConfig {
-        ordinary_running: 1,
-        ordinary_waiting: 0,
         ..Default::default()
     };
     let data = RpcIngressService::new(
@@ -191,7 +190,6 @@ async fn root_ingress_progresses_past_200_without_borrowing_ordinary_or_control(
         .oneshot(request(RpcMethod::ApplyTaskOperations))
         .await
         .unwrap();
-    assert_eq!(data.ordinary.running.available_permits(), 0);
     for method in [
         RpcMethod::SubscribeTaskStatus,
         RpcMethod::FetchTaskDynamicFilters,
@@ -240,7 +238,6 @@ async fn root_ingress_progresses_past_200_without_borrowing_ordinary_or_control(
         );
         drop(body);
     }
-    assert_eq!(data.ordinary.running.available_permits(), 0);
     assert_eq!(holders.lock().unwrap().len(), 256);
     assert!(
         holders
@@ -259,7 +256,6 @@ async fn root_ingress_progresses_past_200_without_borrowing_ordinary_or_control(
     );
     drop(ordinary);
     drop(response);
-    assert_eq!(data.ordinary.running.available_permits(), 1);
 }
 
 #[tokio::test]
@@ -314,15 +310,6 @@ fn grpc_timeout_parser_preserves_units_and_rejects_bad_headers() {
     assert!(parse_grpc_timeout(&"123456789S".parse().unwrap()).is_err());
     assert!(parse_grpc_timeout(&"10x".parse().unwrap()).is_err());
     assert!(parse_grpc_timeout(&"0".parse().unwrap()).is_err());
-}
-
-#[tokio::test]
-async fn expired_deadline_never_takes_an_available_running_slot() {
-    let gate = Gate::new(1, 0, "ordinary", false, 1024);
-    assert!(
-        matches!(gate.acquire(Instant::now()).await, Err(failure) if failure.code() == tonic::Code::DeadlineExceeded)
-    );
-    assert_eq!(gate.running.available_permits(), 1);
 }
 
 #[tokio::test]
@@ -393,14 +380,23 @@ async fn admitted_empty_grpc_refusal_ends_in_headers_without_data() {
 }
 
 #[tokio::test]
-async fn response_data_backing_retains_permit_after_body_drop() {
-    let gate = Gate::new(1, 0, "ordinary", false, 1024);
-    let permit = gate
-        .acquire(Instant::now() + Duration::from_secs(1))
-        .await
-        .unwrap();
+async fn response_data_backing_retains_original_context_until_last_alias_exits() {
+    let class = "test_response_owner";
+    worker_metrics::initialize_rpc_messages(class, 1024);
+    let registry = prometheus::Registry::new();
+    worker_metrics::register(&registry).unwrap();
+    let check = |kind: &str, count: u64| {
+        let text = worker_metrics::render_metrics(&registry).unwrap();
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("novarocks_rpc_response_backings{")
+                    && line.contains(class)
+                    && line.contains(kind)
+                    && line.ends_with(&format!(" {count}")))
+        );
+    };
     let ownership = Arc::new(RpcIngressOwnership {
-        _permit: permit,
+        _activity: None,
         listener_connection: None,
         arrival: Instant::now(),
         deadline: Instant::now() + Duration::from_secs(1),
@@ -411,50 +407,25 @@ async fn response_data_backing_retains_permit_after_body_drop() {
     let mut body = OwnedResponseBody::new(
         tonic::body::boxed(OneDataFrame(Some(Bytes::from_static(b"payload")))),
         Arc::clone(&ownership),
-        "ordinary",
-        false,
+        class,
+        true,
     );
+    let original = Arc::downgrade(&ownership);
     drop(ownership);
+    check("body", 1);
     let frame = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
         .await
         .unwrap()
         .unwrap();
     drop(body);
-    assert_eq!(
-        gate.running.available_permits(),
-        0,
-        "h2 still owns the response DATA backing"
-    );
+    check("body", 0);
+    let alias = frame.data_ref().unwrap().clone();
     drop(frame);
-    assert_eq!(gate.running.available_permits(), 1);
-}
-
-#[tokio::test]
-async fn current_gate_observation_tracks_holder_without_a_rejection() {
-    let class = "test_current_holder";
-    let gate = Gate::new(1, 0, class, true, 1024);
-    let registry = prometheus::Registry::new();
-    worker_metrics::register(&registry).unwrap();
-    let has_used = |rendered: &str, value: i64| {
-        rendered.lines().any(|line| {
-            line.starts_with("novarocks_rpc_ingress_slots{")
-                && line.contains("class=\"test_current_holder\"")
-                && line.contains("dimension=\"used\"")
-                && line.contains("phase=\"running\"")
-                && line.ends_with(&format!(" {value}"))
-        })
-    };
-    let rendered = worker_metrics::render_metrics(&registry).unwrap();
-    assert!(has_used(&rendered, 0));
-    let permit = gate
-        .acquire(Instant::now() + Duration::from_secs(1))
-        .await
-        .unwrap();
-    let rendered = worker_metrics::render_metrics(&registry).unwrap();
-    assert!(has_used(&rendered, 1));
-    drop(permit);
-    let rendered = worker_metrics::render_metrics(&registry).unwrap();
-    assert!(has_used(&rendered, 0));
+    check("data_backing", 1);
+    assert!(original.upgrade().is_some());
+    drop(alias);
+    check("data_backing", 0);
+    assert!(original.upgrade().is_none());
 }
 
 #[tokio::test]
@@ -518,8 +489,6 @@ impl HttpBody for PendingBody {
 #[tokio::test(start_paused = true)]
 async fn a_partial_frame_expires_at_the_original_deadline_and_releases_the_reader() {
     let config = RpcIngressConfig {
-        ordinary_running: 1,
-        ordinary_waiting: 0,
         ..Default::default()
     };
     let inner = tower::service_fn(|request: Request<Body>| async {
@@ -549,7 +518,6 @@ async fn a_partial_frame_expires_at_the_original_deadline_and_releases_the_reade
         .unwrap();
     let mut call = service.call(request(body));
     assert!(futures::poll!(&mut call).is_pending());
-    assert_eq!(service.ordinary.running.available_permits(), 0);
     tokio::time::advance(Duration::from_millis(750)).await;
     writer.try_send(Ok(Bytes::from_static(&[8]))).unwrap();
     assert!(futures::poll!(&mut call).is_pending());
@@ -559,7 +527,6 @@ async fn a_partial_frame_expires_at_the_original_deadline_and_releases_the_reade
     };
     assert_eq!(reply.headers()["grpc-status"], "4");
     assert!(writer.is_closed());
-    assert_eq!(service.ordinary.running.available_permits(), 1);
     let reply = service.call(request(Body::empty())).await.unwrap();
     assert!(!reply.headers().contains_key("grpc-status"));
 }

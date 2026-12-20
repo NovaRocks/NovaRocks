@@ -410,8 +410,6 @@ pub(crate) fn apply_runtime_and_state(
     settings!("novarocks.runtime.internal-communication-ingress.", runtime.native_ingress, Both, {
         "worker-threads" => worker_threads: "Count",
         "max-blocking-threads" => max_blocking_threads: "Count",
-        "ordinary-running" => ordinary_running: "Count",
-        "ordinary-waiting" => ordinary_waiting: "Count",
         "ordinary-request-max-bytes" => ordinary_request_max_bytes: "Bytes",
         "ordinary-response-max-bytes" => ordinary_response_max_bytes: "Bytes",
         "control-request-max-bytes" => control_request_max_bytes: "Bytes",

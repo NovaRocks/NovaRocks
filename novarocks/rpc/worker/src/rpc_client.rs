@@ -85,6 +85,7 @@ pub struct RpcClient {
 /// after submission cannot establish whether the peer accepted the input.
 #[derive(Debug)]
 pub(crate) enum PeerRpcFailure {
+    Busy(IngressRejection),
     NotProcessed(Box<str>),
     Unknown(Box<str>),
     Refused { submitted: bool, status: Status },
@@ -114,7 +115,7 @@ impl PeerRpcFailure {
             };
         }
         if let Some(marker) = IngressRejection::from_status(&status) {
-            return Self::NotProcessed(format!("peer busy: {marker:?}").into());
+            return Self::Busy(marker);
         }
         Self::interrupted(submitted, status.to_string())
     }

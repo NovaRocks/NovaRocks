@@ -1138,6 +1138,15 @@ impl RawBackendSession {
         Self::establish_with_identity(context, index, Some((query_id, coordinator)), None, None)
     }
 
+    /// Address the installed process after checking the advertised topology.
+    pub(super) fn establish_on_worker(
+        context: &mut ScenarioContext,
+        index: usize,
+        backend: WorkerProcessId,
+    ) -> Result<Self> {
+        Self::establish_with_identity(context, index, None, Some(backend), None)
+    }
+
     fn establish_with_identity(
         context: &mut ScenarioContext,
         index: usize,
@@ -1384,7 +1393,10 @@ impl RawBackendSession {
         )
     }
 
-    fn verify_first_header(&self, body: &proto::ApplyTaskOperationsResponse) -> Result<()> {
+    pub(super) fn verify_first_header(
+        &self,
+        body: &proto::ApplyTaskOperationsResponse,
+    ) -> Result<()> {
         let header = self
             .creation_header
             .as_ref()
@@ -1484,8 +1496,23 @@ pub(super) fn compiled_fragment(
     sink: RawSink,
     rows: &[i64],
 ) -> proto::FrozenFragment {
-    use arrow_array::Int64Array;
-    use arrow_schema::{DataType, Field};
+    compiled_values(
+        fragment_id,
+        dop,
+        input,
+        sink,
+        arrow_array::Int64Array::from(rows.to_vec()),
+    )
+}
+
+fn compiled_values(
+    fragment_id: u32,
+    dop: u32,
+    input: Option<(u32, bool)>,
+    sink: RawSink,
+    array: impl arrow_array::Array,
+) -> proto::FrozenFragment {
+    use arrow_schema::Field;
     use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
     use novarocks_functions::{ConstantPool, FunctionValueType};
     use novarocks_physical_plan::*;
@@ -1504,7 +1531,7 @@ pub(super) fn compiled_fragment(
     }
     let root = NodeId::new(10);
     let value = ValueId::new(1);
-    let ty = FunctionValueType::new(DataType::Int64, false);
+    let ty = FunctionValueType::new(array.data_type().clone(), false);
     let mut builder = FragmentBuilder::new(FragmentId::new(fragment_id));
     let mut cuts = FragmentCuts::default();
     let partitioning = || EdgePartitioning {
@@ -1580,21 +1607,20 @@ pub(super) fn compiled_fragment(
             })
             .expect("values output");
         let mut cells: Vec<Box<[RootOrdinal]>> = Vec::new();
-        if !rows.is_empty() {
-            let array = Int64Array::from(rows.to_vec());
+        if !array.is_empty() {
             let source = ConstantPool::try_new(
-                Arc::new(Field::new("v", DataType::Int64, false)),
+                Arc::new(Field::new("v", array.data_type().clone(), false)),
                 ty.clone(),
                 arrow_array::Array::to_data(&array),
                 novarocks_functions::ConstantValidation::INPUT_DERIVED,
                 CompilePhase::Validate,
                 &Control,
             )
-            .expect("BIGINT constant owner");
+            .expect("typed VALUES constant owner");
             constants
                 .insert(ConstantPoolId::new(0), source)
                 .expect("constant pool");
-            for ordinal in 0..rows.len() {
+            for ordinal in 0..array.len() {
                 let expression = builder
                     .unit(root)
                     .unwrap()
@@ -1618,7 +1644,7 @@ pub(super) fn compiled_fragment(
         builder
             .add_values(root, cells.into_boxed_slice(), Box::from([value]))
             .expect("values node");
-        if !rows.is_empty() {
+        if !array.is_empty() {
             let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
             let ports = builder.node_ports(root).unwrap();
             let unit = builder
@@ -1806,8 +1832,6 @@ impl RawCreate {
     }
 
     pub(super) fn operation(&self) -> proto::TaskOperation {
-        use prost::Message;
-
         let frozen = compiled_fragment(
             1,
             self.pipeline_dop,
@@ -1815,6 +1839,22 @@ impl RawCreate {
             self.sink,
             &[],
         );
+        self.operation_with_fragment(frozen)
+    }
+
+    pub(super) fn varchar_operation(&self, value: &str) -> proto::TaskOperation {
+        assert!(!self.exchange_input && matches!(self.sink, RawSink::CountOnly));
+        self.operation_with_fragment(compiled_values(
+            1,
+            self.pipeline_dop,
+            None,
+            self.sink,
+            arrow_array::StringArray::from(vec![value]),
+        ))
+    }
+
+    fn operation_with_fragment(&self, frozen: proto::FrozenFragment) -> proto::TaskOperation {
+        use prost::Message;
         proto::TaskOperation {
             envelope: Some(raw_operation_envelope(self.max_wait_millis)),
             operation: Some(proto::task_operation::Operation::CreateTask(

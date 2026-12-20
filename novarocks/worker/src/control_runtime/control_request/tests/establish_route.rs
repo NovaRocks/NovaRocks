@@ -207,9 +207,6 @@ impl RouteFixture {
     }
     fn with_geometry(positions: usize, extra: StorageNeed, deferred: bool) -> Self {
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
-            ordinary_running: positions - 1,
-            ordinary_waiting: 0,
-
             root_read_holders: 1,
         })
         .unwrap();

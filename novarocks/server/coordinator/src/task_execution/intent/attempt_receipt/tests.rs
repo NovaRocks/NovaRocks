@@ -137,7 +137,7 @@ fn ingress_rejection_and_transport_unknown_keep_distinct_send_generations() {
     let refused = OperationAcknowledgement::from_dispatch_result(
         operation,
         kind,
-        OperationDispatchResult::IngressRejected(IngressRejection::WaitingCapacity),
+        OperationDispatchResult::IngressRejected(IngressRejection::HandoffBlocked),
         AckPayload::None,
     );
     let unknown = unknown
@@ -160,7 +160,7 @@ fn ingress_rejection_and_transport_unknown_keep_distinct_send_generations() {
     assert!(matches!(
         refused.reply.result,
         OperationReplyResult::Local {
-            result: LocalDispatchResult::IngressRejected(IngressRejection::WaitingCapacity),
+            result: LocalDispatchResult::IngressRejected(IngressRejection::HandoffBlocked),
             ..
         }
     ));

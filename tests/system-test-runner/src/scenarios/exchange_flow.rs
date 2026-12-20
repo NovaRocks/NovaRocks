@@ -72,6 +72,7 @@ const SEND_BUFFER_BYTES: u64 = 256 * 1024;
 // three-destination shuffle, above its share of the 8 KiB budget.
 // Each sender scans two files, so its successor can wait for receive credit.
 const PARTITIONING_BUFFER_BYTES: u64 = 8192;
+const HELD_BACKEND: usize = 0;
 const RECEIVER_HOLD: &str =
     novarocks_dev_controls::QueryLifecycleFaultKind::ExchangeDeliveryReceiverHold.as_str();
 const REPLAY_SEND_HOLD: &str =
@@ -983,14 +984,12 @@ impl Scenario for ExchangeFlow {
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
         let mut config = exchange_launch_config(self.receive_window_bytes())?;
         if matches!(self.case, Case::Control) {
-            for key in [
+            config.config_overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Sidecar,
                 "novarocks.runtime.internal-communication-ingress.max-blocking-threads",
-                "novarocks.runtime.internal-communication-ingress.ordinary-running",
-            ] {
-                config
-                    .config_overlay
-                    .set(RoleTarget::AllBe, RoleFile::Sidecar, key, "1");
-            }
+                "1",
+            );
         }
         Ok(config)
     }
@@ -1016,9 +1015,9 @@ impl Scenario for ExchangeFlow {
                     (Case::Replay, _) | (Case::Control, 2) => (0..cluster_size)
                         .map(|index| (index, REPLAY_SEND_HOLD))
                         .collect(),
-                    (Case::Control, 3) => (0..cluster_size)
-                        .map(|index| (index, RECEIVER_HOLD))
-                        .collect(),
+                    // Only the selected receiver should lose its blocking
+                    // job. Leave the other two destinations free to progress.
+                    (Case::Control, 3) => vec![(HELD_BACKEND, RECEIVER_HOLD)],
                     _ => vec![],
                 },
                 observations: (0..cluster_size)
@@ -2800,14 +2799,193 @@ impl ExchangeFlow {
         self.blocked_data(context, jobs, evidence)
     }
 
+    // A separate real receiver Task stays installed until its own Cancel.
+    // Its terminal state and actual stop must arrive on the same Worker.
+    fn cancel_during_delivery(context: &mut ScenarioContext, backend: usize) -> Result<Value> {
+        use super::task_creation::{
+            RawBackendSession, RawCreate, await_installed, ensure_accepted,
+            observe_task_terminal_and_stopped, outcome, raw_create_identity, receipt_verdict,
+            session_control,
+        };
+        use novarocks_proto::novarocks as proto;
+        let target = context.handle().worker_process_id(backend)?;
+        let session = RawBackendSession::establish_on_worker(context, backend, target)
+            .context("establish independent Task on the held receiver")?;
+        let result = (|| {
+            let mut task = RawCreate::values(&session, 1);
+            task.exchange_input = true;
+            task.pipeline_dop = 1;
+            ensure_accepted(&session, &task)?;
+            await_installed(context, &session, &task)?;
+            let identity = raw_create_identity(&task);
+            let receipt = session_control(
+                &session,
+                proto::task_control_operation::Control::CancelTask(proto::CancelTaskRequest {
+                    identity: Some(identity.clone()),
+                    reason: proto::TaskCancelReason::UpstreamNoLongerNeeded as i32,
+                }),
+            )?;
+            ensure!(
+                outcome(&receipt)? == proto::TaskOperationOutcome::Accepted
+                    && matches!(receipt_verdict(&receipt)?.ack.as_ref(),Some(proto::task_operation_verdict::Ack::CancelTask(status)) if status.identity.as_ref()==Some(&identity)),
+                "missing original independent cancellation {receipt:?}"
+            );
+            observe_task_terminal_and_stopped(
+                context,
+                &session,
+                &identity,
+                proto::TaskState::Canceled,
+            )?;
+            Ok(
+                json!({"identity":format!("{identity:?}"),"worker":session.backend.to_string(),"actual_stop":true}),
+            )
+        })();
+        combine(
+            result,
+            session.release(context).and_then(|outcome| {
+                ensure!(
+                    outcome == proto::ReleaseNodeExecutionOutcome::Released,
+                    "independent Task release {outcome:?}"
+                );
+                Ok(())
+            }),
+        )
+    }
+
+    fn matching_delivery(
+        context: &mut ScenarioContext,
+        worker: &str,
+        original: &str,
+        event: &str,
+    ) -> Result<Option<String>> {
+        for index in 0..context.handle().be_count() {
+            let log = context.handle().be_current_log_contents(index)?;
+            for line in log.lines().filter(|line| {
+                line.starts_with(novarocks_observation_markers::EXCHANGE_DELIVERY_ATTEMPT)
+            }) {
+                if scalar::<String>(line, "event")? != event
+                    || scalar::<String>(line, "backend")? != worker
+                {
+                    continue;
+                }
+                let mut same = true;
+                for key in [
+                    "execution_id",
+                    "source_task_key",
+                    "destination_task_key",
+                    "node_id",
+                    "sender_ordinal",
+                ] {
+                    same &= scalar::<String>(line, key)? == scalar::<String>(original, key)?;
+                }
+                if !same {
+                    continue;
+                }
+                let first = scalar::<u64>(line, "first")?;
+                let last = scalar::<u64>(line, "last")?;
+                let matches = if original
+                    .starts_with(novarocks_observation_markers::EXCHANGE_RECEIVER_HOLD)
+                {
+                    first == scalar::<u64>(original, "first")?
+                        && last == scalar::<u64>(original, "last")?
+                } else {
+                    (first..=last).contains(&scalar::<u64>(original, "sequence")?)
+                };
+                if matches {
+                    return Ok(Some(line.to_owned()));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn matches_custody(line: &str, grant: &str) -> Result<bool> {
+        if !line.starts_with(novarocks_observation_markers::EXCHANGE_SNAPSHOT)
+            || !line.contains(novarocks_observation_markers::EXCHANGE_CUSTODY_COMMITTED)
+        {
+            return Ok(false);
+        }
+        for key in [
+            "execution_id",
+            "node_id",
+            "source_task_key",
+            "sender_ordinal",
+            "destination_task_key",
+            "sequence",
+            "wire_bytes",
+        ] {
+            if scalar::<String>(line, key)? != scalar::<String>(grant, key)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn delivery_history(context: &mut ScenarioContext) -> Result<Value> {
+        let mut calls = vec![];
+        let mut distinct = BTreeMap::new();
+        let mut repeated = 0;
+        let mut repeated_bytes = 0;
+        for be in 0..context.handle().be_count() {
+            let log = context.handle().be_current_log_contents(be)?;
+            let events = log
+                .lines()
+                .filter(|line| {
+                    line.starts_with(novarocks_observation_markers::EXCHANGE_SNAPSHOT)
+                        || line.starts_with(novarocks_observation_markers::EXCHANGE_RECEIVER_HOLD)
+                        || line
+                            .starts_with(novarocks_observation_markers::EXCHANGE_DELIVERY_ATTEMPT)
+                })
+                .collect::<Vec<_>>();
+            retain(context, &format!("exchange-events-{be}.json"), &events)?;
+            for line in events.into_iter().filter(|line| {
+                line.starts_with(novarocks_observation_markers::EXCHANGE_DELIVERY_ATTEMPT)
+            }) {
+                calls.push(line.to_owned());
+                if scalar::<String>(line, "event")? != "attempt" {
+                    continue;
+                }
+                let mut key = vec![];
+                for field in [
+                    "execution_id",
+                    "backend",
+                    "source_task_key",
+                    "destination_task_key",
+                    "node_id",
+                    "sender_ordinal",
+                ] {
+                    key.push(scalar::<String>(line, field)?);
+                }
+                let first = scalar::<u64>(line, "first")?;
+                let last = scalar::<u64>(line, "last")?;
+                let sizes = scalar::<String>(line, "wire_bytes")?;
+                ensure!(
+                    last >= first && last - first + 1 == sizes.split(',').count() as u64,
+                    "invalid delivery range"
+                );
+                for (sequence, bytes) in (first..=last).zip(sizes.split(',')) {
+                    let bytes = bytes.parse::<u64>()?;
+                    if let Some(original) = distinct.insert((key.clone(), sequence), bytes) {
+                        ensure!(original == bytes, "replay changed unit length");
+                        repeated += 1;
+                        repeated_bytes += bytes;
+                    }
+                }
+            }
+        }
+        Ok(
+            json!({"rpc_attempts_and_results":calls,"distinct_units":distinct.len(),
+            "repeated_attempt_units":repeated,"repeated_attempt_bytes":repeated_bytes}),
+        )
+    }
+
     fn blocked_data(
         &self,
         context: &mut ScenarioContext,
         jobs: &mut Vec<QueryJob>,
         evidence: &mut Value,
     ) -> Result<()> {
-        // Install both queries before filling Data. Ordinary Create shares the Data
-        // listener, so issuing a new Create after saturation would test another path.
+        // Bind the pending sender before the receiver takes its blocking position.
         let waiting = self.intent.take(2)?;
         let blocker = self.intent.take(3)?;
         let pending_token = waiting.token.clone();
@@ -2831,23 +3009,19 @@ impl ExchangeFlow {
                 thread::park_timeout(POLL);
             }
             jobs.push(QueryJob::start(context, blocker, settings(true, 120))?);
-            let backend = 'outer: loop {
+            let backend = HELD_BACKEND;
+            while !context.handle().selected_query_lifecycle_fault_hit(
+                backend,
+                RECEIVER_HOLD,
+                &busy_token,
+            )? {
                 context.remaining("occupy a real Data blocking thread")?;
                 ensure!(
                     jobs[3].is_in_flight(),
                     "blocking query exited before receiver hit"
                 );
-                for index in 0..context.handle().be_count() {
-                    if context.handle().selected_query_lifecycle_fault_hit(
-                        index,
-                        RECEIVER_HOLD,
-                        &busy_token,
-                    )? {
-                        break 'outer index;
-                    }
-                }
                 thread::park_timeout(POLL);
-            };
+            }
             let binding = context
                 .handle()
                 .selected_execution_observation_binding(
@@ -2867,6 +3041,25 @@ impl ExchangeFlow {
             ensure!(
                 binding.process()? == context.handle().worker_process_id(backend)?,
                 "receiver process changed"
+            );
+            let worker = binding.process()?.to_string();
+            let held_at = Instant::now();
+            let blocker_binding = context
+                .handle()
+                .selected_execution_observation_binding(
+                    backend,
+                    novarocks_observation_markers::ObservationAction::ExchangeSnapshot.as_str(),
+                    &busy_token,
+                    Some(1),
+                )?
+                .context("blocking receiver binding missing")?;
+            ensure!(
+                blocker_binding.process()? == binding.process()?,
+                "blocking process mismatch"
+            );
+            let blocker_id = format!(
+                "{}:{}:1",
+                blocker_binding.query_id_hi, blocker_binding.query_id_lo
             );
             end_replay_holds(context, &pending_token)?;
             loop {
@@ -2888,6 +3081,48 @@ impl ExchangeFlow {
                             && scalar::<u64>(line, "wire_bytes")? > 0,
                         "grant without usable credit"
                     );
+                    let Some(busy) =
+                        Self::matching_delivery(context, &worker, line, "data_jobs_full")?
+                    else {
+                        continue;
+                    };
+                    // Include at least one complete transport budget while
+                    // the upper call and the blocking owner exit separately.
+                    if held_at.elapsed() <= Duration::from_millis(TRANSPORT_MILLIS) {
+                        break;
+                    }
+                    let entered = log
+                        .lines()
+                        .find(|event| {
+                            event.starts_with(novarocks_observation_markers::EXCHANGE_RECEIVER_HOLD)
+                                && event.contains("event=entered")
+                                && event.contains(&format!("execution_id={blocker_id} "))
+                                && event.contains(&format!("backend={worker} "))
+                        })
+                        .context("missing matching delivery hold")?;
+                    let Some(interrupted) =
+                        Self::matching_delivery(context, &worker, entered, "unknown")?
+                    else {
+                        break;
+                    };
+                    for event in log.lines() {
+                        ensure!(
+                            !Self::matches_custody(event, line)?,
+                            "delivery committed before the held job exited"
+                        );
+                    }
+                    let cancelled = Self::cancel_during_delivery(context, backend)
+                        .context("cancel independent Task while delivery is blocked")?;
+                    let metrics = context.handle().worker_metrics_text(backend)?;
+                    let occupied = metric(
+                        &metrics,
+                        "novarocks_rpc_data_jobs",
+                        Some(("method", "exchange_unit")),
+                    )?;
+                    ensure!(
+                        occupied == 1 && jobs[2].is_in_flight() && jobs[3].is_in_flight(),
+                        "held job exited before independent Task stop"
+                    );
                     let snapshots =
                         flow_snapshots(context)?.context("missing live flow observation")?;
                     ensure!(
@@ -2900,46 +3135,54 @@ impl ExchangeFlow {
                     );
                     phase(
                         evidence,
-                        json!({"held_data_backend":backend,"demand_granted":line,"while_held":snapshots}),
+                        json!({"held_data_backend":backend,"demand_granted":line,"while_held":snapshots,"held":entered,"sender_exit":interrupted,"busy":busy,"cancelled":cancelled}),
                     );
-                    return Ok((backend, line.to_owned()));
+                    return Ok((backend, line.to_owned(), entered.to_owned()));
                 }
                 thread::park_timeout(POLL);
             }
         })();
         let cleanup = combine(
-            end_holds(context, &busy_token, RECEIVER_HOLD),
+            context.handle().end_selected_query_lifecycle_fault(
+                HELD_BACKEND,
+                RECEIVER_HOLD,
+                &busy_token,
+            ),
             end_replay_holds(context, &pending_token),
         );
-        let (backend, grant) = combine(held, cleanup)?;
+        let (backend, grant, entered) = combine(held, cleanup)?;
         let pending = jobs[2].finish(context, Outcome::Rows)?;
         let blocker = jobs[3].finish(context, Outcome::Rows)?;
         let log = context.handle().be_current_log_contents(backend)?;
-        for line in log.lines().filter(|line| {
-            line.contains(novarocks_observation_markers::EXCHANGE_SNAPSHOT)
-                && line.contains(novarocks_observation_markers::EXCHANGE_CUSTODY_COMMITTED)
-        }) {
-            let mut same = true;
-            for key in [
-                "execution_id",
-                "node_id",
-                "source_task_key",
-                "sender_ordinal",
-                "destination_task_key",
-                "sequence",
-                "wire_bytes",
-            ] {
-                same &= scalar::<String>(line, key)? == scalar::<String>(&grant, key)?;
-            }
-            if same {
-                phase(
-                    evidence,
-                    json!({"after_release":line,"pending_query":pending,"blocking_query":blocker}),
+        let identity = entered
+            .strip_suffix("entered")
+            .context("invalid delivery hold")?;
+        let mut exits = log.lines().filter_map(|line| line.strip_prefix(identity));
+        ensure!(
+            exits.next() == Some("entered")
+                && exits.next() == Some("expired")
+                && exits.next() == Some("exited"),
+            "expired blocking delivery did not exit under its original deadline: {entered}"
+        );
+        let history = Self::delivery_history(context)?;
+        retain(context, "exchange-delivery-attempts.json", &history)?;
+        let mut consumed = None;
+        for line in log.lines() {
+            if Self::matches_custody(line, &grant)? {
+                ensure!(
+                    consumed.replace(line).is_none(),
+                    "duplicate receiver custody for {grant}"
                 );
-                return Ok(());
             }
         }
-        bail!("granted Unit did not reach the original receiver after release: {grant}")
+        let line = consumed.with_context(|| {
+            format!("granted Unit did not reach the original receiver after release: {grant}")
+        })?;
+        phase(
+            evidence,
+            json!({"after_release":line,"pending_query":pending,"blocking_query":blocker}),
+        );
+        Ok(())
     }
 }
 

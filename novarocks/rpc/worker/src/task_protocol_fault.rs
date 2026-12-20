@@ -53,7 +53,7 @@
 )]
 
 use novarocks_worker_execution::execution_fault::{
-    claim_by_detail, hold_socket, read_release, read_release_with_end,
+    claim_by_detail, read_release, read_release_with_end,
 };
 
 use std::{
@@ -204,7 +204,6 @@ pub(crate) fn completed_first_batch(
 /// Selects a finite direct hold only for the exact nominated admission node execution.
 pub fn claim_rpc_ingress_hold(
     controls: &RpcTestControls,
-    budget: novarocks_rpc_codec::TransportBudget,
     request: &tonic::Request<proto::ApplyTaskOperationsRequest>,
 ) -> Result<Option<novarocks_worker_execution::test_controls::RpcHoldClaim>, tonic::Status> {
     let Some(token) = request.metadata().get("x-novarocks-ingress-hold-token") else {
@@ -213,57 +212,25 @@ pub fn claim_rpc_ingress_hold(
     let token = token
         .to_str()
         .map_err(|_| tonic::Status::invalid_argument("RPC ingress hold token is not ASCII"))?;
-    claim_batch_hold(
-        controls,
-        budget,
-        request.get_ref(),
-        "ingress-hold",
-        Some(token),
-    )
-}
-pub fn claim_rpc_registry_hold(
-    controls: &RpcTestControls,
-    budget: novarocks_rpc_codec::TransportBudget,
-    request: &proto::ApplyTaskOperationsRequest,
-) -> Result<Option<novarocks_worker_execution::test_controls::RpcHoldClaim>, tonic::Status> {
-    claim_batch_hold(controls, budget, request, "registry-hold", None)
-}
-fn claim_batch_hold(
-    controls: &RpcTestControls,
-    budget: novarocks_rpc_codec::TransportBudget,
-    request: &proto::ApplyTaskOperationsRequest,
-    action: &str,
-    token: Option<&str>,
-) -> Result<Option<novarocks_worker_execution::test_controls::RpcHoldClaim>, tonic::Status> {
-    let operations = novarocks_rpc_codec::operation::decode_ordinary_operation_batch(
-        request,
-        budget,
+    let Some(identity) = request
+        .get_ref()
+        .creation_header
+        .as_ref()
+        .and_then(|header| header.node_execution.as_ref())
+    else {
+        return Ok(None);
+    };
+    let node = novarocks_rpc_codec::identity::decode_node_execution_ref(
+        identity,
         novarocks_rpc_codec::FieldPath::root("hold_target"),
-        std::time::Instant::now(),
     )
     .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
-    if let Some(header) = operations.creation_header {
-        return controls
-            .claim_node_execution_hold(action, header.node_execution(), token)
-            .map_err(tonic::Status::failed_precondition);
-    }
-    Ok(None)
-}
-pub fn hold_rpc_registry_lock(
-    mut claim: novarocks_worker_execution::test_controls::RpcHoldClaim,
-    request_deadline: std::time::Instant,
-) -> Result<(), tonic::Status> {
-    let path = novarocks_dev_controls::registry_hold_socket_path(&claim.token)
-        .map_err(tonic::Status::invalid_argument)?;
-    let marker = format!(
-        "NIR1 {} {} {}\n",
-        claim.backend_index, claim.process_id, claim.token
-    );
-    hold_socket(&path, marker.as_bytes(), &mut claim, request_deadline)
+    controls
+        .claim_node_execution_hold("ingress-hold", node, Some(token))
         .map_err(tonic::Status::failed_precondition)
 }
 /// Holds this same admitted RPC ordinary request before Worker transfer.
-/// The original RPC future retains its real permit/raw input; socket and
+/// The original RPC future retains its original context and raw input; socket and
 /// cancellation readiness use the existing Tokio reactor without another task.
 pub async fn hold_rpc_ingress_ordinary_request(
     mut claim: novarocks_worker_execution::test_controls::RpcHoldClaim,

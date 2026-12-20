@@ -31,12 +31,34 @@ fn required_count(value: &Value, key: &str) -> Result<u64> {
         .with_context(|| format!("missing or invalid owner counter {key}"))
 }
 
-const INGRESS_ACTIVITY: [(&str, &str); 4] = [
-    ("ordinary", "running"),
-    ("ordinary", "waiting"),
-    ("control", "running"),
-    ("root_result", "running"),
-];
+fn data_idle(rows: &[Value]) -> Result<bool> {
+    let mut idle = true;
+    for kind in ["body", "data_backing"] {
+        idle &= metric(
+            rows,
+            "novarocks_rpc_response_backings",
+            &[("class", "ordinary"), ("kind", kind)],
+        )? == 0;
+    }
+    for method in ["exchange_unit", "runtime_filter", "prune_catalogs"] {
+        idle &= metric(rows, "novarocks_rpc_data_jobs", &[("method", method)])? == 0;
+    }
+    // Long-lived observation streams are independent of completed submissions.
+    for lane in ["submission", "runtime_filter"] {
+        idle &= metric(
+            rows,
+            "novarocks_rpc_lane_streams",
+            &[
+                ("lane", lane),
+                ("direction", "incoming"),
+                ("dimension", "used"),
+            ],
+        )? == 0;
+    }
+    Ok(idle)
+}
+
+const INGRESS_ACTIVITY: [(&str, &str); 2] = [("control", "running"), ("root_result", "running")];
 
 fn governance_idle(governance: &Value) -> Result<bool> {
     // Historical endings stay in the diagnostic sample even after all live
@@ -222,6 +244,7 @@ pub(super) fn idle_snapshot(
         let execution = execution_observation.values;
         idle &= execution_observation.idle;
         let mut ingress = Vec::new();
+        idle &= data_idle(rows)?;
         for (class, phase) in INGRESS_ACTIVITY {
             let used = metric(
                 rows,
@@ -423,6 +446,7 @@ pub(super) async fn original_root_census(
         let mut idle = observed.idle;
         execution[index] =
             serde_json::json!({"available":observed.available,"values":observed.values});
+        idle &= data_idle(rows)?;
         for (class, phase) in INGRESS_ACTIVITY {
             idle &= metric(
                 rows,

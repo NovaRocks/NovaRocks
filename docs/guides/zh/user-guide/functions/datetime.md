@@ -435,6 +435,72 @@ SELECT to_milliseconds(parse_duration('42.8ms')),
 
 `SELECT date_parse('2024-02-29 09:08:07','%Y-%m-%d %H:%i:%s')` 得到 `"2024-02-29 09:08:07.000"`。
 
+## 自定义时间格式
+
+这两个函数使用 Joda 风格的模式。大写的 `MM` 表示月份，小写的 `mm` 表示分钟。使用 `%Y` 等占位符的格式见 [`date_format`](#date_format) 和 [`date_parse`](#date_parse)。
+
+### `format_datetime`
+
+<!-- doc:function -->
+
+`format_datetime(timestamp(p), varchar(x)) → varchar`、`format_datetime(timestamp(p) with time zone, varchar(x)) → varchar`
+
+按第二项的模式输出时间戳。需要输出时区偏移时，传入带时区的时间戳。月份和星期的名称取决于会话语言。
+
+`SELECT format_datetime(TIMESTAMP '2024-03-01 15:03:04', 'yyyy-MM-dd HH:mm')` 得到 `"2024-03-01 15:03"`。
+
+### `parse_datetime`
+
+<!-- doc:function -->
+
+`parse_datetime(varchar(x), varchar(y)) → timestamp(3) with time zone`
+
+按模式读取日期和时间。文本中没有时区时，使用会话时区。用 `ZZ` 读取带冒号的偏移。
+
+`SELECT parse_datetime('2024-03-01 -03:30', 'yyyy-MM-dd ZZ')` 得到 `"2024-03-01 00:00:00.000 -03:30"`。
+
+## ISO 8601 文本
+
+### `from_iso8601_date`
+
+<!-- doc:function -->
+
+`from_iso8601_date(varchar(x)) → date`
+
+将日历日期、年内序号或周日期解析为日期。周所属的年份可能与日历年不同。
+
+`SELECT from_iso8601_date('2020-W53-5')` 得到 `"2021-01-01"`。
+
+### `from_iso8601_timestamp`
+
+<!-- doc:function -->
+
+`from_iso8601_timestamp(varchar(x)) → timestamp(3) with time zone`
+
+按毫秒精度解析时间戳。只给日期时取当天零点，省略时区时按会话时区解释。
+
+`SELECT from_iso8601_timestamp('2024-02-29T14:25:36.123456789-03:30')` 得到 `"2024-02-29 14:25:36.123 -03:30"`。
+
+### `from_iso8601_timestamp_nanos`
+
+<!-- doc:function -->
+
+`from_iso8601_timestamp_nanos(varchar(x)) → timestamp(9) with time zone`
+
+保留纳秒精度。输入需要同时包含日期和时间。用 `Z` 明确指定 UTC。
+
+`SELECT to_iso8601(from_iso8601_timestamp_nanos('2020-01-02T03:04:05.123456789Z'))` 得到 `"2020-01-02T03:04:05.123456789Z"`。
+
+### `to_iso8601`
+
+<!-- doc:function -->
+
+`to_iso8601(date) → varchar(16)`、`to_iso8601(timestamp(p)) → varchar(n)`、`to_iso8601(timestamp(p) with time zone) → varchar(n)`
+
+将日期或时间戳写成 ISO 8601 文本。小数位数沿用输入精度，返回类型的长度随精度和时区信息变化。若输入带时区，结果包含该时刻的 UTC 偏移。无时区的输入不追加偏移。
+
+`SELECT to_iso8601(TIMESTAMP '2020-01-02 03:04:05.120')` 得到 `"2020-01-02T03:04:05.120"`。
+
 ## 会话时钟与瞬间
 
 [会话时区](../sql-statements/set-time-zone.md)影响当前日期和默认时区。跨客户端对照时先固定时区或在表达式中写全。日期、时刻与类型转换规则见[类型说明](../sql-language/README.md)。
@@ -525,6 +591,16 @@ SELECT timezone(TIME '00:00:00+00:00'),
 Unix 秒转带区毫秒时间戳。可省略时区使用会话时区，或给出时区名，或依次指定小时、分钟偏移。
 
 `SELECT from_unixtime(0,8,0)` 得到 `"1970-01-01 08:00:00.000 +08:00"`。
+
+### `from_unixtime_nanos`
+
+<!-- doc:function -->
+
+`from_unixtime_nanos(bigint) → timestamp(9) with time zone`、`from_unixtime_nanos(decimal(p,s)) → timestamp(9) with time zone`
+
+输入为距 1970 年元旦 UTC 零点的纳秒数，结果按会话时区显示。小数纳秒取最近整数，恰好半纳秒时向远离零的方向取整。
+
+在 `Asia/Shanghai` 时区，`SELECT from_unixtime_nanos(DECIMAL '-0.5')` 得到 `"1970-01-01 07:59:59.999999999 Asia/Shanghai"`。
 
 ### `to_unixtime`
 

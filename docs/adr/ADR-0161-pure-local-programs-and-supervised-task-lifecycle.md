@@ -75,7 +75,7 @@ Worker 只让 winner 解释载体。不存在且 Context Active 的 identity 通
 
 DOP/layout 由 LocalProgram/CompileProfile 持有；FragmentInstanceSpec 独立表达 instance assignment，FragmentSubmission 负责将 program/profile、assignment 与准确 runtime bindings 互校，不把这些静态或实例事实存入 bindings 的能力 map。
 
-三份容量账不可合并：认证后的入口 running/waiting 与方法尺寸门约束收包成本；BE 准备 P/count/bytes 约束真实 job，直到实际退出归还；FE 每 backend 的部署窗口 W 跨 Accepted 或未知 RPC outcome 保留，直到 Installed、terminal 或 permanent stand-down，且 W≤准确 descriptor 的 P。控制进展预留、正常关闭 active+retained count/bytes 和实际发送信用也分别有 owner 与归还事件。计数乘消息上限只能证明配置包络，不是精确 RSS 或 Context footprint grant。
+三份容量账不可合并：认证后的方法尺寸检查约束单帧，真实数据作业和原件交接按各自资源背压；BE 准备 P/count/bytes 约束真实 job，直到实际退出归还；FE 每 backend 的部署窗口 W 跨 Accepted 或未知 RPC outcome 保留，直到 Installed、terminal 或 permanent stand-down，且 W≤准确 descriptor 的 P。控制进展预留、正常关闭 active+retained count/bytes 和实际发送信用也分别有 owner 与归还事件。计数乘消息上限只能证明配置包络，不是精确 RSS 或 Context footprint grant。
 
 ## 考虑过的选项
 
@@ -98,8 +98,8 @@ DOP/layout 由 LocalProgram/CompileProfile 持有；FragmentInstanceSpec 独立�
 3. **Accepted-owner rule。** 接管在昂贵准备前线性化；其后任何成功、失败、取消或 shutdown 都保留实体与实际退出责任。短期 PreparationBusy、长期 ResourceExhausted 与 NotReady 在接管前准确分类，入口拒绝不能伪造 Worker terminal；此前 unknown send 的责任仍须结清。
 4. **Freeze-and-replay rule。** 创建只按 identity/lifecycle 幂等，只有 winner 解释；未知 outcome 复用同一 FrozenCreationParts。准确 Accepted ACK 可退休不再有用途的 body；Covered Installed/terminal 也能证明 ownership 并停止无必要重投。尚无正面接管事实的 unknown 不能凭超时退休。local stand-down 先封新输入/重投，晚 Accepted 转准确正常停止，不能复活 Create。
 5. **Domain-and-ticket rule。** Create 的实体幂等不改变 ticket 兑换和 TaskUpdate 的 per-domain token、水位、Apply/Idempotent/Older/Conflict。重复 Create 不应用 initial domains；单 Task 更新保持单一在途。租约只由准确 Context owner 续租，heartbeat 不证明 Task 存活。
-6. **Cost-before-work rule。** 认证后、body 读取前获得入口资格；真实 backing、handler、blocking closure 和响应最后持有者退出后归还。方法按准确 path 分类与尺寸门；codec 只预检资源展开，prost 拥有编码合法性，Worker 拥有实体裁决。小控制独立有界执行，等待使用原请求剩余期限，不重置到达时钟。
-7. **Separate-ledgers rule。** 入站、BE preparing、FE W、sender work 和关闭记录分别记账。Installed/terminal 不提前释放 preparing charge；活跃关闭记录减少不删除 retained record，保留至合法请求 horizon/准确停止条件满足。取消或 future Drop 不伪造实际归还。MEM 的成组准入不由这些局部账本替代。
+6. **Cost-before-work rule。** 认证后、读取正文前核对端点、方法、期限与已知长度。按实际作业取得阻塞位置，闭包退出后归还。原件交接受阻时仅在整批首次效果前对相关可派发输入回忙。方法按准确 path 分类与尺寸门；codec 只预检资源展开，prost 拥有编码合法性，Worker 拥有实体裁决。小控制独立有界执行，等待使用原请求剩余期限，不重置到达时钟。
+7. **Separate-ledgers rule。** 入站流、原始载荷、响应最后引用、数据作业、BE preparing、FE W、sender work 和关闭记录分别观察真实退出。Installed/terminal 不提前释放 preparing charge；活跃关闭记录减少不删除 retained record，保留至合法请求 horizon/准确停止条件满足。取消或 future Drop 不伪造实际归还。MEM 的成组准入不由这些局部账本替代。
 8. **Covered-observation rule。** 每 Context 只有非零 generation 的覆盖流；按有界初始 cut 与完整 cursor 衔接 sequence、covered_prefix、source_cut。Worker 校验源事实与 future cursor；FE 同序无损 intake，在应用后推进 coverage，first-uncovered 跟踪真实债。传输存活与应用积压使用独立时钟，本地背压不换流；真实缺口和必需结果证据才触发有界恢复，不用周期 unary 或全图新鲜度代替。
 9. **Visibility-and-seal rule。** 一个逻辑执行最多一个 progressing attempt；首次 schema/batch 的协议接受与 replacement 在同一 actor 线性化。只在无外部效果、结果未可见、描述可重放、旧 eligibility 撤销、可达旧 Context 封新增工作且新容量准入成立时获准恢复；复用一次激活的版本。read seal 由 root Finished、结果 EOS/最终 ACK、已接受 failure 与必需观察事实在唯一接受 cut 裁决，不等无用部署/围栏/全图退出。写入仍等待 prepared write set 与 writer/commit 真相。
 10. **Normal-drain rule。** seal 同步封闭 Create、重投与普通输入；原 attempt owner 继续 Quiesce、正常停止、必要观察、续租和 Release。Quiesce 与 Accepted 同序，完整累计集合将未知成员分成 Owned/FencedOut；不为 absent Task 制造 Cancel tombstone。正常 Release 同时等本地实际收敛与冻结入边的实际接管 sender 停止。seal 后 cleanup 不翻转已固定结局，失败/取消走各自准确责任。

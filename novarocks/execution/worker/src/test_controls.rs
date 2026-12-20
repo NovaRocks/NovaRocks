@@ -833,6 +833,30 @@ impl RpcTestControls {
         };
         self.claim(kind, execution, process, false)
     }
+    /// Before decoding, a single-use stream token is the only selector.
+    /// The harness verifies the matching operation independently at completion.
+    pub fn claim_ingress_receive(
+        &self,
+        token: &str,
+    ) -> Result<Option<(RpcHoldClaim, QueryExecutionId)>, String> {
+        let Some(grant) = self
+            .holds
+            .iter()
+            .find(|grant| grant.action == "ingress-receive" && grant.token == token)
+        else {
+            return Ok(None);
+        };
+        let (Some(coordinator), ProcessBinding::Worker(worker)) =
+            (grant.coordinator, grant.handle.cancellation().process())
+        else {
+            return Ok(None);
+        };
+        let node = NodeExecutionRef::new(grant.execution, coordinator, worker);
+        Ok(self
+            .claim_node_execution_hold("ingress-receive", node, Some(token))?
+            .map(|claim| (claim, grant.execution)))
+    }
+
     pub fn claim_node_execution_hold(
         &self,
         action: &str,
@@ -2773,8 +2797,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn receive_progress_requires_a_live_single_use_grant_on_the_selected_worker() {
+        let mut fixture = controlled("ingress-receive");
+        let claim = |token| fixture.controls.claim_ingress_receive(token).unwrap();
+        assert!(claim("another-stream").is_none());
+        let (mut held, execution) = claim(&fixture.token).unwrap();
+        assert_eq!(execution, fixture.execution);
+        assert_eq!(held.process_id, fixture.process);
+        held.record_hit().unwrap();
+        assert!(claim(&fixture.token).is_none());
+        fixture.runner.end_and_join().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while held.cancellation().is_active() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(!held.cancellation().is_active());
+    }
+
+    #[test]
     fn role_end_disables_unclaimed_backend_action() {
-        let mut fixture = controlled("registry-hold");
+        let mut fixture = controlled("ingress-hold");
         fixture.runner.end_and_join().unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(1);
         while fixture.role.scope().is_active() && std::time::Instant::now() < deadline {
@@ -2783,7 +2825,7 @@ pub(crate) mod tests {
         assert!(
             fixture
                 .controls
-                .claim_node_execution_hold("registry-hold", node_execution(&fixture), None)
+                .claim_node_execution_hold("ingress-hold", node_execution(&fixture), None)
                 .unwrap()
                 .is_none()
         );

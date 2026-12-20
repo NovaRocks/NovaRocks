@@ -56,6 +56,18 @@ impl RpcTransportMetrics {
         Ok(metrics)
     }
 
+    /// Publish idle series before the first request so an idle observation
+    /// can be distinguished from a missing transport collector.
+    pub fn initialize_incoming_activity(&self) {
+        for lane in [
+            RpcLane::Submission,
+            RpcLane::Exchange,
+            RpcLane::RuntimeFilter,
+        ] {
+            self.lane_streams(lane, StreamDirection::Incoming, 0);
+        }
+    }
+
     pub fn register(&self, registry: &Registry) -> Result<(), String> {
         for collector in [
             Box::new(self.positions.clone()) as Box<dyn prometheus::core::Collector>,
