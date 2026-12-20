@@ -1610,19 +1610,3 @@ pub(crate) fn compile_authored_aggregate_for_test(
 ) -> super::SqlAuthoredPhysicalPlan {
     tests::complete_with_exact_statistics(authors, sql, SqlCompileIntent::Query, 13).into_plan()
 }
-
-#[cfg(test)]
-#[path = "owned_plan_movement_tests.rs"]
-mod owned_plan_movement_tests;
-
-#[cfg(test)]
-#[path = "package_semantics_tests.rs"]
-mod package_semantics_tests;
-
-#[cfg(test)]
-#[path = "catalogue_retention_tests.rs"]
-mod catalogue_retention_tests;
-
-#[cfg(test)]
-#[path = "view_completion_tests.rs"]
-mod view_completion_tests;

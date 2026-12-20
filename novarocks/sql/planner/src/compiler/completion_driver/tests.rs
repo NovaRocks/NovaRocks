@@ -15,8 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Verify the SQL completion protocol with private compiler inputs.
+//! Verify the SQL completion protocol with private compiler inputs.
+//! Check the private physical inputs, retained need bytes and original snapshot identities.
+
+mod catalogue_retention;
+mod owned_plan_movement;
+mod package_semantics;
 mod system_keys;
+mod view_completion;
 
 fn collect_connector_test_needs(
     plan: PhysicalPlanNode,
@@ -41,38 +47,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use arrow::datatypes::DataType;
-use novarocks_connector_types::ConnectorReadBinding;
-use novarocks_connector_types::{
-    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadRelationPayload,
-};
 use novarocks_physical_plan::ValueType;
-use novarocks_physical_plan::{
-    ConnectorColumnReference, ConnectorReadReference, ExactInputVersion, NodeKind,
-    PredicateGuaranteeKind,
-};
+use novarocks_physical_plan::{NodeKind, PredicateGuaranteeKind};
 
 use super::*;
 use crate::catalog::ResolvedAnalyzerTable;
 use crate::compiler::{
-    CatalogRelationFact, CatalogRelationNeed, ConnectorReadColumnFact, ConnectorReadFact,
-    ConnectorReadLimitFact, ConnectorReadPredicateFact, ConnectorReadRequestBinding,
-    DEFAULT_COMPLETION_LIMITS, MaterializedViewFact, ProjectedReadProperties,
-    SessionOptimizerSettings, SqlCancellationObservation, SqlCompilation, SqlCompileProgress,
-    SqlCompileProgressError, SqlFactBatch, StatisticsFact,
+    CatalogRelationFact, CatalogRelationNeed, ConnectorReadFact, ConnectorReadPredicateFact,
+    DEFAULT_COMPLETION_LIMITS, MaterializedViewFact, SqlCancellationObservation, SqlCompilation,
+    SqlCompileProgress, SqlCompileProgressError, SqlFactBatch, StatisticsFact,
 };
 use crate::planner::table::{
     ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector,
 };
 use crate::planning::dml::DmlStatisticsEvidence;
 
-pub(super) fn request(
-    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    sql: &str,
-    intent: SqlCompileIntent,
-) -> SqlFinalPlanCompileRequest {
-    request_with_mv(authors, sql, intent, false)
-}
+use crate::testkit::completion::request;
 
 fn request_with_mv(
     authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -80,88 +70,14 @@ fn request_with_mv(
     intent: SqlCompileIntent,
     mv_enabled: bool,
 ) -> SqlFinalPlanCompileRequest {
-    request_with_control(
+    crate::testkit::completion::driver_request(
         authors,
         sql,
         intent,
         mv_enabled,
         SqlCompileControl::unbounded(),
-    )
-}
-
-fn request_with_control(
-    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    sql: &str,
-    intent: SqlCompileIntent,
-    mv_enabled: bool,
-    control: SqlCompileControl,
-) -> SqlFinalPlanCompileRequest {
-    let optimizer_settings = SessionOptimizerSettings {
-        enable_materialized_view_rewrite: Some(mv_enabled),
-        disabled_rules: vec!["FoldConstant".into()],
-        ..SessionOptimizerSettings::default()
-    };
-    SqlFinalPlanCompileRequest::new(
-        PlanVersionId::try_new([17; 16]).expect("plan version"),
-        SqlStatementInput::parsed_query(crate::compiler::test_query(sql)),
-        intent,
-        SqlSessionContext {
-            sql_semantics: crate::sql_mode::SqlSemanticSettings::default(),
-            current_catalog: Some("iceberg".to_string()),
-            current_database: "db".to_string(),
-            optimizer_settings,
-        },
-        SqlPlanningEnvironment::Distributed,
-        crate::compiler::SqlFunctionCatalog::snapshot(authors.metadata()),
-        authors,
-        crate::constant::test_constant_policy(),
-        control,
-        PipelineDopDomain {
-            min: 1,
-            max: 8,
-            requires_power_of_two: true,
-        },
         DEFAULT_COMPLETION_LIMITS,
     )
-}
-
-#[test]
-fn query_observation_timing_reports_only_stages_the_original_compiler_enters() {
-    use super::super::SqlFinalPlanEvent::*;
-    use std::sync::Mutex;
-
-    for (sql, expected) in [
-        (
-            "SELECT 1",
-            &[
-                AnalysisStarted,
-                AnalysisFinished,
-                PlanningStarted,
-                PlanningFinished,
-            ][..],
-        ),
-        (
-            "SELECT unbound_column",
-            &[AnalysisStarted, AnalysisFinished][..],
-        ),
-    ] {
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        let events = Arc::clone(&observed);
-        let control =
-            SqlCompileControl::unbounded().with_final_plan_observer(Arc::new(move |event| {
-                events.lock().unwrap().push(event);
-            }));
-        let result = request_with_control(
-            installed![Identity],
-            sql,
-            SqlCompileIntent::Query,
-            false,
-            control,
-        )
-        .try_into_completion();
-        assert_eq!(result.is_ok(), expected.len() == 4, "{sql}");
-        assert_eq!(observed.lock().unwrap().as_slice(), expected, "{sql}");
-    }
 }
 
 fn connector_type_scan(value_type: ValueType, count: usize) -> PhysicalPlanNode {
@@ -483,14 +399,6 @@ impl SqlCancellationObservation for CancelOnSecondObservation {
     }
 }
 
-struct NeverCancelled;
-
-impl SqlCancellationObservation for NeverCancelled {
-    fn is_cancelled(&self) -> bool {
-        false
-    }
-}
-
 struct DelayOnSecondObservation(AtomicUsize);
 
 impl SqlCancellationObservation for DelayOnSecondObservation {
@@ -561,91 +469,16 @@ pub(super) fn resolved_table(need: &CatalogRelationNeed) -> ResolvedAnalyzerTabl
     )
 }
 
-fn connector_binding() -> ConnectorReadBinding {
-    let connector_name = ConnectorName::parse("iceberg").expect("connector name");
-    let catalog_name = CatalogName::parse("lakehouse").expect("catalog name");
-    ConnectorReadBinding::new(
-        CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
-        connector_name,
-    )
-}
-
-fn encoded(
-    binding: &ConnectorReadBinding,
-    category: ConnectorCodecCategory,
-) -> ConnectorEncodedPayload {
-    ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(
-            binding.connector_name().clone(),
-            binding.catalog_handle().clone(),
-            category,
-        ),
-        vec![category as u8 + 1].into(),
-    )
-}
-
 pub(super) fn connector_contract(need: &ConnectorReadNeed) -> ConnectorReadStaticContract {
-    let guarantee = if need.predicates().iter().all(|p| p.exact_eligible()) {
-        PredicateGuaranteeKind::Exact
+    let coverage: Box<[u8]> = if matches!(
+        need.relation(),
+        crate::compiler::ConnectorReadRelationNeed::Metadata { .. }
+    ) {
+        Box::from(*b"fixture-metadata-coverage")
     } else {
-        PredicateGuaranteeKind::PruningOnly
+        Box::default()
     };
-    let binding = connector_binding();
-    ConnectorReadStaticContract {
-        sql_binding: need.binding(),
-        request: ConnectorReadRequestBinding::from_need(need),
-        read: ConnectorReadReference {
-            binding: binding.clone(),
-            input_version: ExactInputVersion::try_new([9]).expect("input version"),
-            relation: ConnectorReadRelationPayload::new(
-                need.relation().relation_kind(),
-                encoded(&binding, ConnectorCodecCategory::ReadTable),
-                encoded(&binding, ConnectorCodecCategory::ReadView),
-            ),
-        },
-        metadata_kind: matches!(
-            need.relation(),
-            crate::compiler::ConnectorReadRelationNeed::Metadata { .. }
-        )
-        .then(|| {
-            novarocks_connector_types::ConnectorReadMetadataKind::try_new("$fixture-metadata")
-                .expect("fixture metadata kind")
-        }),
-        selection_digest: [8; 32],
-        schema: need
-            .columns()
-            .iter()
-            .map(|column| {
-                ConnectorReadColumnFact::new(
-                    column.ordinal(),
-                    ConnectorColumnReference {
-                        column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn),
-                    },
-                    column.engine_type().clone(),
-                )
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-        predicates: need
-            .predicates()
-            .iter()
-            .map(|predicate| ConnectorReadPredicateFact::new(predicate.occurrence(), guarantee))
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-        limit: need.limit().map_or(
-            ConnectorReadLimitFact::NotRequested,
-            ConnectorReadLimitFact::Exact,
-        ),
-        provided_properties: ProjectedReadProperties::unconstrained(),
-        coverage_evidence: if matches!(
-            need.relation(),
-            crate::compiler::ConnectorReadRelationNeed::Metadata { .. }
-        ) {
-            Box::from(*b"fixture-metadata-coverage")
-        } else {
-            Box::default()
-        },
-    }
+    crate::fixtures::projected_read_contract(need, PredicateGuaranteeKind::Exact, coverage)
 }
 
 fn catalog_facts(compilation: &SqlCompilation) -> SqlFactBatch {
@@ -968,18 +801,6 @@ fn metadata_count_uses_unconstrained_scan_and_plan_dop_with_global_gather() {
 }
 
 #[test]
-fn values_query_completes_without_an_observation_round() {
-    let seed = request(installed![Identity], "select 1", SqlCompileIntent::Query)
-        .try_into_completion()
-        .expect("completion seed");
-
-    let progress = SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
-        .expect("completed values plan");
-
-    assert!(matches!(progress, SqlCompileProgress::Complete(_)));
-}
-
-#[test]
 fn admitted_session_completion_uses_frozen_settings_for_expression_assignments() {
     let source = "WITH SESSION sql_mode = concat('3', '2') SELECT 1 AS a";
     let query = Box::new(novarocks_sql_parser::parser::parse_query(source).unwrap());
@@ -1147,82 +968,6 @@ fn completed_plans_without_intrinsic_consumers_do_not_invent_an_allow_parameter(
             assert!(plan.parameters().entries().is_empty());
         }
     }
-}
-
-#[test]
-fn explain_uses_the_same_completion_path_and_records_only_display_intent() {
-    let seed = request(
-        installed![Identity],
-        "select 1",
-        SqlCompileIntent::Explain {
-            level: crate::explain::ExplainLevel::Verbose,
-            analyze: false,
-        },
-    )
-    .try_into_completion()
-    .expect("completion seed");
-
-    let SqlCompileProgress::Complete(completed) =
-        SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
-            .expect("completed explain plan")
-    else {
-        panic!("values explain must not request external observations");
-    };
-    assert_eq!(
-        completed.display_intent(),
-        SqlDisplayIntent::Explain {
-            level: crate::explain::ExplainLevel::Verbose,
-            analyze: false,
-        }
-    );
-}
-
-#[test]
-fn external_read_cannot_complete_without_its_catalog_fact() {
-    let seed = request(
-        installed![Identity],
-        "select order_key from orders",
-        SqlCompileIntent::Query,
-    )
-    .try_into_completion()
-    .expect("completion seed");
-
-    let progress = SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
-        .expect("catalog need");
-
-    assert!(matches!(
-        &progress,
-        SqlCompileProgress::Incomplete(compilation)
-            if matches!(compilation.needs(), SqlNeedBatch::CatalogRelations(_))
-    ));
-    assert!(progress.into_complete().is_err());
-}
-
-#[test]
-fn completion_state_does_not_retain_initial_runtime_control() {
-    let cancellation = Arc::new(NeverCancelled);
-    let weak = Arc::downgrade(&cancellation);
-    let seed = request_with_control(
-        installed![Identity],
-        "select order_key from orders",
-        SqlCompileIntent::Query,
-        false,
-        SqlCompileControl::new(
-            None,
-            Arc::clone(&cancellation) as Arc<dyn SqlCancellationObservation>,
-        ),
-    )
-    .try_into_completion()
-    .expect("completion seed");
-
-    drop(cancellation);
-
-    assert!(
-        weak.upgrade().is_none(),
-        "the completion request must release its initial runtime control"
-    );
-    let _ = SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
-        .expect("the pure completion state remains usable");
 }
 
 #[test]
@@ -2514,26 +2259,6 @@ fn assert_distinct_rows_topn_stages() {
 }
 
 #[test]
-fn distinct_keys_follow_separate_outputs_through_distributed_topn() {
-    let sql = "WITH pairs(a, b) AS (VALUES (1, 1), (1, 2), (2, 1))
-        SELECT DISTINCT a AS x, a AS y
-        FROM (SELECT DISTINCT a, b FROM pairs) unique_pairs
-        ORDER BY x, y LIMIT 2";
-    let input = request(installed![Value], sql, SqlCompileIntent::Query);
-    let SqlCompileProgress::Complete(completed) = SqlCompiler::start(
-        input.try_into_completion().unwrap(),
-        &SqlCompileControl::unbounded(),
-    )
-    .expect("compile distinct aliases across hash distribution") else {
-        panic!("values query requires no external inputs");
-    };
-    let port = completed.plan().result_port().expect("result port");
-    assert_eq!(port.fields.len(), 2);
-    assert_eq!(port.fields[0].alias.as_deref(), Some("x"));
-    assert_eq!(port.fields[1].alias.as_deref(), Some("y"));
-}
-
-#[test]
 fn distinct_rows_topn_stages_candidate() {
     assert_distinct_rows_topn_stages();
 }
@@ -2831,53 +2556,6 @@ fn final_broadcast_consumes_supplied_approximate_width_and_keeps_exact_row_prove
 }
 
 #[test]
-fn expression_join_keys_allow_checked_arithmetic_and_casts() {
-    let source =
-        "SELECT TRY_CAST(sequential_number AS INTEGER) AS k FROM TABLE(sequence(1, 10000))";
-    for (predicate, join) in [
-        (
-            "-CAST(lhs.k AS DECIMAL(10, 0)) = CAST(rhs.k AS DECIMAL(10, 0))",
-            "HASH JOIN",
-        ),
-        (
-            "lhs.k = rhs.k AND CAST(lhs.k AS BIGINT) + 1 = CAST(rhs.k AS BIGINT) + 1",
-            "HASH JOIN",
-        ),
-        (
-            "-CAST(lhs.k AS DECIMAL(9, 0)) = CAST(rhs.k AS DECIMAL(9, 0))",
-            "HASH JOIN",
-        ),
-    ] {
-        let sql = format!(
-            "SELECT count(lhs.k), count(rhs.k) FROM ({source}) lhs JOIN ({source}) rhs ON {predicate}"
-        );
-        let request = request(
-            installed![Numeric, Value, Aggregate],
-            &sql,
-            SqlCompileIntent::Explain {
-                level: crate::explain::ExplainLevel::Normal,
-                analyze: false,
-            },
-        );
-        let control = SqlCompileControl::unbounded();
-        let completed = SqlCompiler::start(request.try_into_completion().expect("seed"), &control)
-            .expect("source-free compilation")
-            .into_complete()
-            .expect("no catalog/statistics/connector needs");
-        let text = crate::explain::completed_tree::render_completed_plan_tree(
-            completed.plan(),
-            crate::explain::ExplainLevel::Normal,
-            &control,
-        )
-        .expect("completed physical plan");
-        assert!(
-            text.iter().any(|line| line.contains(join)),
-            "{predicate}: {text:?}"
-        );
-    }
-}
-
-#[test]
 fn source_free_ctes_do_not_fabricate_base_statistics_or_known_zero_rows() {
     let scenarios = [
         (
@@ -2968,68 +2646,5 @@ fn source_free_ctes_do_not_fabricate_base_statistics_or_known_zero_rows() {
                     && annotation.value.starts_with("rows=100000000")
             }));
         }
-    }
-}
-
-#[test]
-fn m07_scalar_root_identity_survives_owned_final_completion() {
-    use novarocks_physical_plan::ResultValueDomain as D;
-    use novarocks_scalar_types::{ValueKind as V, ValueLogicalType as L};
-    for (sql, domain, value) in [
-        (
-            "select json_object('k': 1 RETURNING JSON) as j",
-            D::Json,
-            V::Nominal(L::Json),
-        ),
-        (
-            "select coalesce(json_object('k': 1 RETURNING JSON), null) as j",
-            D::Json,
-            V::Nominal(L::Json),
-        ),
-        (
-            "select if(true, json_object('k': 1 RETURNING JSON), null) as j",
-            D::Json,
-            V::Nominal(L::Json),
-        ),
-        (
-            "select case when true then json_object('k': 1 RETURNING JSON) else null end as j",
-            D::Json,
-            V::Nominal(L::Json),
-        ),
-        (
-            "with q as (select json_object('k': 1 RETURNING JSON) as j) select j from q",
-            D::Json,
-            V::Nominal(L::Json),
-        ),
-        (
-            "select cast(json_object('k': 1 RETURNING JSON) as varchar) as j",
-            D::Plain,
-            V::String,
-        ),
-        (
-            "select coalesce(cast(json_object('k': 1 RETURNING JSON) as varchar), 'plain') as j",
-            D::Plain,
-            V::String,
-        ),
-        (
-            "select json_object('k': 1 RETURNING JSON) as j union all select null",
-            D::Json,
-            V::Nominal(L::Json),
-        ),
-    ] {
-        let progress = SqlCompiler::start(
-            request(installed![Value, Json], sql, SqlCompileIntent::Query)
-                .try_into_completion()
-                .unwrap(),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap();
-        let SqlCompileProgress::Complete(completed) = progress else {
-            panic!("source-free scalar unexpectedly needs observations: {sql}");
-        };
-        let result = completed.plan().result_port().unwrap();
-        assert_eq!(result.fields[0].domain, domain, "{sql}");
-        assert_eq!(*result.fields[0].ty.value_type().kind(), value, "{sql}");
-        novarocks_physical_plan::validate_plan(completed.plan()).unwrap();
     }
 }

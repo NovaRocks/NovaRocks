@@ -563,7 +563,3 @@ pub(super) fn intern(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-#[path = "constant_interner_tests.rs"]
-mod constant_interner_tests;

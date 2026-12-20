@@ -30,10 +30,10 @@ use novarocks_physical_plan::{NodeKind, PredicateGuaranteeKind};
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
     CatalogRelationFact, ConnectorReadFact, ConnectorReadNeed, ConnectorReadPredicateFact,
-    ExplainLevel, ExplainRenderBudget, SqlCompileControl, SqlCompileIntent, SqlCompileProgress,
-    SqlCompiler, SqlCompletedExplainProfile, SqlCompletedPlan, SqlExplainNodeKey,
-    SqlExplainObservation, SqlExplainUnavailableReason, SqlFactBatch, SqlNeedBatch,
-    SqlStatementInput, StatisticsFact, render_completed_plan_tree,
+    ExplainLevel, ExplainRenderBudget, SessionOptimizerSettings, SqlCompileControl,
+    SqlCompileIntent, SqlCompileProgress, SqlCompiler, SqlCompletedExplainProfile,
+    SqlCompletedPlan, SqlExplainNodeKey, SqlExplainObservation, SqlExplainUnavailableReason,
+    SqlFactBatch, SqlNeedBatch, SqlStatementInput, StatisticsFact, render_completed_plan_tree,
     render_completed_plan_tree_with_display,
 };
 use novarocks_sql::planning::catalog::{ConnectorReadTableFacts, materialize_connector_read_table};
@@ -467,4 +467,22 @@ fn exact_connector_answer_cannot_eliminate_a_cross_column_or() {
     );
     assert!(text.contains("residual root="), "{text}");
     assert!(!text.contains("connector-guarantee root="), "{text}");
+}
+
+#[test]
+#[expect(
+    clippy::field_reassign_with_default,
+    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
+)]
+fn connector_static_predicate_pushdown_defaults_enabled_and_honors_override() {
+    let settings = SessionOptimizerSettings::default();
+    assert!(settings.connector_static_predicate_pushdown_enabled());
+
+    let mut off = SessionOptimizerSettings::default();
+    off.enable_connector_static_predicate_pushdown = Some(false);
+    assert!(!off.connector_static_predicate_pushdown_enabled());
+
+    let mut on = SessionOptimizerSettings::default();
+    on.enable_connector_static_predicate_pushdown = Some(true);
+    assert!(on.connector_static_predicate_pushdown_enabled());
 }

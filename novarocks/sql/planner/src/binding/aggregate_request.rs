@@ -184,5 +184,4 @@ pub(crate) fn capture_aggregate_logical_request(
 }
 
 #[cfg(test)]
-#[path = "aggregate_request_tests.rs"]
 mod tests;

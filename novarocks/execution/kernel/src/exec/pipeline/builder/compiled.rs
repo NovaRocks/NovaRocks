@@ -1990,6 +1990,9 @@ mod aggregate_tests;
 #[path = "compiled_join_tests.rs"]
 pub(super) mod join_tests;
 
+#[cfg(any(test, novarocks_dev_controls))]
+pub(super) mod runtime_filter_fixture;
+
 #[cfg(test)]
 #[path = "compiled_runtime_filter_tests.rs"]
 mod runtime_filter_tests;

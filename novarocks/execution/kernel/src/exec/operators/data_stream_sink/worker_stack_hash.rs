@@ -35,6 +35,21 @@ use novarocks_scalar_types::{
 };
 use std::collections::BTreeMap;
 
+// Use the same limits for the partition-key pool and both compiled key forms.
+const HASH_CONSTANT_POLICY: novarocks_functions::ConstantPolicy =
+    novarocks_functions::ConstantPolicy {
+        max_rows: 4096,
+        max_array_nodes: 4096,
+        max_logical_elements: 65536,
+        max_retained_buffer_bytes: 8 * 1024 * 1024,
+        max_type_depth: 64,
+        max_type_nodes: 4096,
+        max_dictionary_depth: 8,
+        max_metadata_bytes: 65536,
+        max_library_validation_work: 32 * 1024 * 1024,
+        max_library_validation_bytes: 32 * 1024 * 1024,
+    };
+
 struct Control;
 impl PureCompileControl for Control {
     fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
@@ -82,7 +97,7 @@ fn site(program: &LocalProgram) -> ProgramRootRef {
 fn compile(package: FragmentPackage) -> (Arc<LocalProgram>, ProgramRootRef) {
     let program = super::super::conditional_compiled_selection::compile_checked(
         Arc::new(package),
-        novarocks_plan_codec::physical_package_v2::CONSTANT_POLICY_FIXTURE.into(),
+        HASH_CONSTANT_POLICY.into(),
     );
     assert_eq!(program.graph().nodes().len(), 2);
     let site = site(&program);
@@ -94,7 +109,7 @@ pub(super) fn constant_key() -> (Arc<LocalProgram>, ProgramRootRef) {
     let input = NodeId::new(10);
     let output = NodeId::new(20);
     let integer = FunctionValueType::new(DataType::Int64, false);
-    let policy = novarocks_plan_codec::physical_package_v2::CONSTANT_POLICY_FIXTURE;
+    let policy = HASH_CONSTANT_POLICY;
     assert_eq!(policy.max_type_depth, 64);
     assert_eq!(policy.max_dictionary_depth, 8);
     let pool = novarocks_functions::ConstantPool::try_new(

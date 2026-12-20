@@ -15,17 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#![cfg_attr(
-    test,
-    expect(
-        clippy::disallowed_methods,
-        reason = "Unit tests exercise thread/task mechanics under their original test owners; the production library is linted separately; see ADR-0218."
-    )
-)]
-
 #[cfg(test)]
 #[macro_use]
 mod test_catalogue;
+
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;
 
 pub mod admission;
 pub(crate) mod agg_mergeability;
@@ -60,6 +55,8 @@ pub use analyzer::TableNameView;
 pub(crate) mod explain;
 pub(crate) mod planner;
 
+#[cfg(test)]
+mod fixtures;
 #[cfg(test)]
 pub(crate) mod test_constants;
 #[cfg(test)]

@@ -21,3 +21,9 @@ use super::*;
 
 mod hash_keys;
 mod null_aware;
+
+mod eq_pair;
+mod set_op;
+mod top_n;
+mod two_phase_agg;
+mod window_split;

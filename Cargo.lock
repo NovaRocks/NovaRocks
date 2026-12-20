@@ -3641,7 +3641,6 @@ dependencies = [
  "novarocks-connector-types",
  "novarocks-control-runtime",
  "novarocks-control-runtime-core",
- "novarocks-conversion-functions",
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
@@ -3657,13 +3656,13 @@ dependencies = [
  "novarocks-numeric-functions",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
+ "novarocks-physical-plan-testkit",
  "novarocks-plan-codec",
  "novarocks-query",
  "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-scalar-types",
  "novarocks-sql",
- "novarocks-sql-testkit",
  "novarocks-string-functions",
  "novarocks-test-compile-to-execute",
  "novarocks-value-arrays",
@@ -3672,7 +3671,6 @@ dependencies = [
  "novarocks-workload-control",
  "once_cell",
  "prometheus",
- "prost 0.13.5",
  "rand 0.8.8",
  "roaring 0.10.12",
  "serde",
@@ -4166,6 +4164,16 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-function-types",
  "novarocks-result-types",
+ "novarocks-scalar-types",
+]
+
+[[package]]
+name = "novarocks-physical-plan-testkit"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "novarocks-expression-types",
+ "novarocks-physical-plan",
  "novarocks-scalar-types",
 ]
 
@@ -4755,6 +4763,7 @@ dependencies = [
  "novarocks-memory",
  "novarocks-numeric-functions",
  "novarocks-physical-plan",
+ "novarocks-physical-plan-testkit",
  "novarocks-plan-codec",
  "novarocks-proto",
  "novarocks-result-types",
@@ -4762,6 +4771,7 @@ dependencies = [
  "novarocks-sql",
  "novarocks-sql-parser",
  "novarocks-sql-testkit",
+ "novarocks-value-arrays",
  "novarocks-value-functions",
  "novarocks-window-functions",
  "prost 0.13.5",

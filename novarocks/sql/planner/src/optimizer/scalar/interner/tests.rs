@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Inspect interned scalar identities, checked types and binding provenance.
+
 use super::*;
 use crate::optimizer::scalar::ColumnId;
 use arrow::datatypes::Field;
@@ -705,3 +707,5 @@ fn typed_map64_interning_and_cast_target_collisions_keep_logical_depth() {
         "cancelled typed traversal must not publish an arena node"
     );
 }
+
+mod constant_interner;
