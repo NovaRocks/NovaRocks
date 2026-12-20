@@ -3431,7 +3431,6 @@ dependencies = [
  "arrow-buffer",
  "arrow-data",
  "async-trait",
- "base64 0.22.1",
  "bytes",
  "chrono",
  "datasketches",
