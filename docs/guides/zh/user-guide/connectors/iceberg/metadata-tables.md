@@ -63,12 +63,14 @@ SELECT * FROM "orders$snapshots";
 
 | 列 | 类型 | 说明 |
 | --- | --- | --- |
-| `committed_at` | TIMESTAMP | snapshot 提交时刻 |
+| `committed_at` | TIMESTAMP WITH TIME ZONE | snapshot 提交时刻 |
 | `snapshot_id` | BIGINT | snapshot ID |
 | `parent_id` | BIGINT | 父 snapshot ID（root 为 NULL） |
-| `operation` | STRING | `append` / `overwrite` / `delete` / `replace` 等 |
-| `manifest_list` | STRING | manifest list 文件路径 |
-| `summary` | MAP&lt;STRING, STRING&gt; | snapshot summary（写入行数 / 字节数 / 删除行数等） |
+| `operation` | VARCHAR | `append` / `overwrite` / `delete` / `replace` 等 |
+| `manifest_list` | VARCHAR | manifest list 文件路径 |
+| `summary` | `map(varchar, varchar)` | snapshot summary（写入行数 / 字节数 / 删除行数等） |
+
+查一次追加的写入标记可用 `element_at(summary, 'novarocks.write.session.v1')`。缺键时保留未知，核对原始身份、目标引用和父快照请看[提交核对](lake-publication.md#只读检查一次追加)。
 
 ## ✅ `<tbl>$history`
 
@@ -80,12 +82,12 @@ SELECT * FROM "orders$history";
 
 | 列 | 类型 |
 | --- | --- |
-| `made_current_at` | TIMESTAMP |
+| `made_current_at` | TIMESTAMP WITH TIME ZONE |
 | `snapshot_id` | BIGINT |
 | `parent_id` | BIGINT |
 | `is_current_ancestor` | BOOLEAN |
 
-`is_current_ancestor=true` 表示该 snapshot 是当前 current snapshot 的祖先（直接 / 间接），方便区分主线和已经被覆盖 / rollback 掉的旁支。
+`is_current_ancestor=true` 包括当前快照本身和沿父链可达的祖先。要核对其他分支，先读 `$refs` 中该分支的头，再按 `$snapshots.parent_id` 追溯。
 
 ## ✅ `<tbl>$refs`
 
@@ -97,8 +99,8 @@ SELECT * FROM "orders$refs";
 
 | 列 | 类型 |
 | --- | --- |
-| `name` | STRING |
-| `type` | STRING（`BRANCH` / `TAG`） |
+| `name` | VARCHAR |
+| `type` | VARCHAR（`BRANCH` / `TAG`） |
 | `snapshot_id` | BIGINT |
 | `min_snapshots_to_keep` | INT |
 | `max_snapshot_age_ms` | BIGINT |

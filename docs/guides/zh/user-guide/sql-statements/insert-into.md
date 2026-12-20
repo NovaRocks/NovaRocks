@@ -31,7 +31,7 @@ INSERT INTO table_name [ @branch ] [ (column [, ...]) ] query
 
 目标列清单决定对应顺序。省略清单时先核对当前列顺序。[分支演练](delete.md#清空一个分支并核对主分支)对照了省略列与显式 NULL。指定清单时，源查询的第一列写入清单第一列，即使源列别名不同。缺列、显式 NULL 和列的读写默认值分别处理，先查[列默认值](../connectors/iceberg/default-values.md)与 NOT NULL 约束。
 
-来源可以是 [VALUES](values.md)、SELECT 或 [TABLE](table.md)。需要显式转换时先运行 SELECT 核对坏值和目标精度。直接向历史快照或标签写入不可用，写独立分支前先看[分支约束](../connectors/iceberg/branches-and-tags.md)。
+来源可以是 [VALUES](values.md)、SELECT 或 [TABLE](table.md)。需要显式转换时先运行 SELECT 核对坏值和目标精度。历史读取使用版本限定。写分支先查引用类型，本版[误用标签可能移动它](../connectors/iceberg/branches-and-tags.md#标签可能被误写)。
 
 ## 示例
 
@@ -51,4 +51,6 @@ SELECT count(*) FROM lake.demo_shop."sales$snapshots";
 
 ## 相关操作
 
-[UPDATE](update.md) · [发布结果未知时](../connectors/iceberg/lake-publication.md)
+[UPDATE](update.md) · [发布结果未知时](../connectors/iceberg/lake-publication.md#不确定提交)
+
+参见[文本金额写入实测](../connectors/iceberg/dml.md#文本金额会写成什么)，对照 NaN、无穷值、无法解析的文本与必填列拒绝时的快照。

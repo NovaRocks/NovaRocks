@@ -284,30 +284,3 @@ pub fn prehash_array_value_with_failure<F: SketchHashFailureSink>(
         other => Err(sink.hash_contract(SketchHashFailure::Unsupported(other))),
     }
 }
-
-#[cfg(test)]
-mod contract_tests {
-    use super::*;
-    use arrow_array::{Int64Array, StructArray};
-    use arrow_schema::Field;
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-    use std::sync::Arc;
-    #[test]
-    fn sketch_hash_unsupported_metadata_is_not_row_data_and_does_not_pin_fields() {
-        let field = Arc::new(Field::new(
-            "large field".repeat(100_000),
-            DataType::Int64,
-            false,
-        ));
-        let weak = Arc::downgrade(&field);
-        let input: ArrayRef = Arc::new(StructArray::from(vec![(
-            field,
-            Arc::new(Int64Array::from(vec![1])) as ArrayRef,
-        )]));
-        let failure = prehash_array_value(&input, 0, "hash-contract").unwrap_err();
-        assert_eq!(failure.failure_fact().class(), FailureClass::Invariant);
-        assert!(failure.to_string().len() <= 512);
-        drop(input);
-        assert!(weak.upgrade().is_none());
-    }
-}

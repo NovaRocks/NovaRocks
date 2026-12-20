@@ -42,6 +42,67 @@ Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写
 语句按相应业务结果结算。取消或失败时，等待受[本地终止期限](../../administration/resources.md#本地终止期限)限制。
 未退出的工作仍由原执行来源或回收器持有。快照过期的物理回收与元数据提交各自取证。
 
+调整维护策略前核对 [`gc_enabled`](table-properties.md#gc_enabled) 和 [`maintenance_enabled`](table-properties.md#maintenance_enabled)。
+
+## 先决定需要改动什么
+
+| 现象 | 选用的操作 | 复查与停手条件 |
+|---|---|---|
+| 相同分区中积累了小数据文件 | optimize，`file_size_threshold` 是候选文件大小 | 对照行集、文件路径和重写数量。没有候选时先查分区和文件大小 |
+| 数据文件合适，清单过多 | optimize_manifests，无业务筛选条件 | 比较清单数量与实际重写条目。不要据此宣称压缩了数据 |
+| 历史快照过多 | expire_snapshots，检查时长、最少快照数和标签、分支 | 先保存所需 ID 并实际读回。失去最后引用后可能无法恢复 |
+| 目录有疑似残留 | remove_orphan_files，独立的时长下限 | 必须能列举整个表根、读取所有引用并有删除权限。有共享前缀、长写入或提交未决时停止 |
+| 已封存 Parquet 需要加入表 | [add_files](dml.md#登记已有-parquet-文件)，指定路径、格式和递归行为 | 先核候选路径、字段 ID 与所有权。登记后文件进入表的生命周期，切勿把源文件当成副本清理 |
+
+### 用五笔订单核对一次维护
+
+在独占 REST Schema 中选用新表，从[四笔订单](changes.md#分开核对三个引用)开始。本节独立建表，只建标签。确认拥有本表目录的读取、写入和维护权限，没有其他使用者，两个保留期下限均为默认 7 天。保存路径时对外隐去仓库地址。
+
+```sql
+CREATE TABLE sales (id INTEGER, amount DECIMAL(9,2), region VARCHAR)
+WITH (format_version=3, partitioning=ARRAY['region']);
+INSERT INTO sales VALUES (1,12.30,'A'),(2,6.60,'A'),(3,0.01,'B'),(4,1.09,'B');
+ALTER TABLE sales EXECUTE create_tag(name => 'before_change');
+INSERT INTO sales VALUES (5,2.00,'A');
+SELECT id,amount FROM sales ORDER BY id;
+SELECT name,type,snapshot_id FROM "sales$refs" ORDER BY name;
+SELECT file_path,record_count FROM "sales$files" WHERE content=0 ORDER BY file_path;
+```
+
+原文件中 A 区两份，记录数分别为 2、1，B 区一份两行。标签指向前四行，main 多一笔 2.00。记录两个快照号。若输入不同，先解释差异再继续。
+
+```sql
+ALTER TABLE sales EXECUTE optimize;
+SELECT id,amount FROM sales ORDER BY id;
+SELECT name,type,snapshot_id FROM "sales$refs" ORDER BY name;
+SELECT file_path,record_count FROM "sales$files" WHERE content=0 ORDER BY file_path;
+SELECT id,amount FROM sales FOR VERSION AS OF 'before_change' ORDER BY id;
+ALTER TABLE sales EXECUTE optimize;
+ALTER TABLE sales EXECUTE optimize_manifests;
+```
+
+第一次整理返回重写 2、移除删除文件 0、新增 1。比较路径，B 区文件保留，A 区合为三行。当前仍是订单 1 至 5，合计 22.00，标签仍读到 1 至 4，合计 20.00。第二次三个指标均为 0。清单整理在本次环境重写 3 份清单、新增 1 份，实际数量以本次返回为准。
+
+以下第一条**应因保留期过短被拒绝**。先确认本连接和 Catalog 下限，若已允许一天或更短，跳过它。后两条继续核对，不能通过缩短线上保留期消除错误。
+
+```sql
+ALTER TABLE sales EXECUTE expire_snapshots(retention_threshold => '1d', retain_last => 1);
+SELECT id,amount FROM sales FOR VERSION AS OF 'before_change' ORDER BY id;
+SELECT id,amount FROM sales ORDER BY id;
+```
+
+预期 `INVALID_PROCEDURE_ARGUMENT`，两组结果仍分别为四行、五行。如只进行常规演练，确认结果后执行 `ALTER TABLE sales EXECUTE drop_tag(name => 'before_change')` 和 `DROP TABLE sales`，到此结束。
+
+### 哪些变化不能靠回读撤销
+
+以下是一次单独的破坏性验证，范围只有临时表自己的独占前缀。管理员确认无读写者，并仅在测试请求中把相应最小保留期和过程阈值改为零。不要在共享表照做。
+
+- 保留最近 1 个快照并保留标签。过期操作成功返回零行，元数据中的快照从 4 个减至 2 个。当前与标签仍分别可读五行、四行。返回零行不能解释为没有删除。
+- 在该表目录放入一个本次创建、未登记的 8 字节对象。未授权的 HEAD 得到 403，有权限的 HEAD 能读到长度。一次孤儿清理返回扫描 16、有效 15、删除 1、删除 8 字节。同一授权身份随后 HEAD 得到 404。再次扫描删除数和字节数均为 0。两轮后都重新核对了两个引用的行集。
+- 403 只说明该次读取被拒绝。删除过程失败时先保存错误、已报告的删除量和仍可用文件清单，不能假定它一次也没删。过期提交与文件清理分开核实，结论未定就按[原发布证据](lake-publication.md#不确定提交)停手。
+
+只要旧快照和数据仍可读取，就可以[按版本查行](time-travel.md)，另建独占目标表，显式选择所需列并逐行对账。查询历史不会移动 main。当前没有通用的快照回滚命令，CTAS 也不会恢复原表身份、引用或已丢失的物理文件。
+
 ## 执行边界
 
 - Frontend 的 governed Action 冻结语句开始时间、会话、准确表对象与 catalog generation，

@@ -58,3 +58,5 @@ SELECT CAST(NULL AS TIME(13));
 ```
 
 把字符串转为带时区的时间前先确认它记录的是某地的钟面时间还是绝对时间。把 JSON 文本转成已解析文档用 [json_parse](../functions/json.md)，直接转成 JSON 字符串会保留文本本身。
+
+参见[文本金额写入实测](../connectors/iceberg/dml.md#文本金额会写成什么)，对照 NaN、无穷值、无法解析的文本与必填列拒绝时的快照。

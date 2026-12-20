@@ -314,6 +314,7 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
         host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
         let page = runtime.block_on(reader.next()).unwrap().unwrap();
         let (rows, columns) = page.into_columns().unwrap();
+        assert_eq!(rows, 2);
         let slot = ChunkSlotSchema::try_new_typed(
             SlotId::new(1),
             Arc::new(Field::new("city", columns[0].data_type().clone(), true)),
@@ -357,12 +358,15 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
             .unwrap();
         let output = project(second.as_mut(), &state, output);
         let expected = expected.to_uppercase();
+        let expected_rows = [
+            Some(expected.as_str()),
+            (round % 2 != 0).then_some(expected.as_str()),
+        ];
         let actual = &output.columns()[0];
         if round % 4 == 0 {
             previous_group_bottom = previous_bottom.take();
             let plain = actual.as_any().downcast_ref::<StringViewArray>().unwrap();
-            assert_eq!(plain.value(0), expected);
-            assert!(plain.is_null(1));
+            assert_eq!(plain.iter().collect::<Vec<_>>(), expected_rows);
         } else {
             assert!(weak_input_hold.upgrade().is_none());
             assert!(weak_intermediate_hold.upgrade().is_some());
@@ -392,8 +396,14 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
                 .as_any()
                 .downcast_ref::<StringArray>()
                 .unwrap();
-            assert_eq!(values.value(0), expected);
-            assert_eq!(dictionary.is_null(1), round % 2 == 0);
+            assert_eq!(values.iter().next(), Some(Some(expected.as_str())));
+            let actual = dictionary.keys_iter().map(|key| {
+                key.map(|index| {
+                    assert!(values.is_valid(index));
+                    values.value(index)
+                })
+            });
+            assert_eq!(actual.collect::<Vec<_>>(), expected_rows);
             drop(output);
             assert!(weak_intermediate_hold.upgrade().is_none());
         }

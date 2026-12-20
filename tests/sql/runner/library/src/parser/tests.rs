@@ -15,10 +15,20 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::opt5_directive_tests::meta_re;
+//! Private metadata parsing and the bound loader retain each step's controls and ordinals.
+
+mod corpus;
+mod directives;
+
 use super::{
     QueryMeta, TrinoErrorExpectation, merge_meta, parse_meta, validate_trino_error_expectation,
 };
+use regex::Regex;
+
+fn meta_re() -> Regex {
+    // Match the metadata pattern supplied by the suite runner.
+    Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap()
+}
 
 #[test]
 fn view_fixture_directives_parse_bound_targets_and_statements_with_multiple_fixtures() {

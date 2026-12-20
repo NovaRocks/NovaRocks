@@ -52,6 +52,22 @@ under the License.
 
 `fs.hadoop.enabled`、`fs.local.enabled`、`fs.gcs.enabled`、`fs.azure.enabled` 和 `fs.cache.enabled` 均不能设为 true。Trino 的文件缓存开关与 NovaRocks [BE 数据缓存](../administration/resources.md)分开配置。`iceberg.security` 当前只接受 `ALLOW_ALL`，`hive.metastore.authentication.type` 与 `iceberg.rest-catalog.session` 仅接受 `NONE`。连接身份与目录访问见[安全边界](../security/README.md)。
 
+## 声明角色和允许设置的角色
+
+索引的角色列来自程序声明。同一键出现在两个角色中，可能只有一个角色能执行它的资源保护。以 [`query.max-memory-per-node`](query-keys.md#querymax-memory-per-node) 为例，复制一套已经能通过预检的 FE 和 BE 目录，在副本的 `config.properties` 分别省略该行和写入 `query.max-memory-per-node=25%`。不要重复声明。保持原环境变量和角色独立的凭据，下面的 `L` 指向启动器，`RUN` 指向有 `fe` 和 `be1` 子目录的副本。
+
+```bash
+"$L" run --etc-dir "$RUN/fe" --print-config --format json
+"$L" run --etc-dir "$RUN/be1" --print-config --format json
+```
+
+| 配置 | FE | BE |
+|---|---|---|
+| 省略 | prepared | prepared，采用默认比例 |
+| 显式 25% | rejected，`diagnostics` 中为 `unfulfilled-protection` | prepared，`origin` 为 explicit，`value.state` 为 effective |
+
+分别运行，预期 FE 的第二次检查退出码为 1。BE 的有效字节数取决于它自己的进程内存上界和池配置。恢复 FE 副本，去掉该行并复检。只有 BE 需要非默认值时才改 BE 的实际配置。预检不会启动服务或发布配置。
+
 ## 常用参数按职责查找
 
 | 要处理的问题 | 从这些键或文件开始 |

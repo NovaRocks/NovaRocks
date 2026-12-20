@@ -78,6 +78,8 @@ ORDER BY region;
 
 先把订单汇总到每个地区一行，再从目标清单出发做 [LEFT JOIN](join.md#用-left-join-保留没有交易的地区)。这样即使订单表里没有 Africa，月报也会保留它。
 
+<!-- example:report-totals -->
+
 ```sql
 WITH goals(region, goal) AS (
     VALUES ('Africa', 250), ('Asia', 500), ('Europe', 0), ('Oceania', 250)
@@ -152,3 +154,5 @@ ORDER BY region;
 - **目标清单能否覆盖所有地区？** 目标清单决定报表行数。同一地区出现两次会产生两行，完全没有目标记录的地区不会出现在报表中。先核对地区键和月份，再用[连接明细](join.md#为什么总额从-600-变成了-1000)排查重复。
 
 本例使用 DATE 列。切换月份时同时修改起止日期和目标清单。处理时间戳时先确定报表使用的时区，再划分月份。
+
+切换服务端时可按[Trino 484 月报迁移](../migration/monthly-report.md)复核逐单结果、并列名次和物化视图的时效。

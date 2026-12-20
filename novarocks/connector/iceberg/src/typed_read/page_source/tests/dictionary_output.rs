@@ -22,49 +22,58 @@ use futures::StreamExt;
 
 #[test]
 fn the_same_iceberg_view_scan_preserves_a_proven_dictionary_or_ordinary_view() {
-    use crate::typed_read::reader_test_fixture::{FIRST_VALUE, SECOND_VALUE, open_view_scan};
-    for keep_dictionary in [false, true] {
+    use crate::typed_read::reader_test_fixture::{
+        FIRST_VALUE, SECOND_VALUE, open_view_scan_with_batch_size,
+    };
+    use std::num::NonZeroUsize;
+
+    for (keep_dictionary, batch_rows) in [(false, 4), (true, 4), (true, 2)] {
         let runtime = tokio_runtime();
         let dir = tempfile::tempdir().unwrap();
         let (mut host, turn) = connector_test_turn();
-        let mut stream = open_view_scan(
+        let mut stream = open_view_scan_with_batch_size(
             &dir.path().join("real-file.parquet"),
             runtime.handle(),
             &turn,
             keep_dictionary,
+            NonZeroUsize::new(batch_rows).unwrap(),
         );
         let mut previous: Option<ArrayRef> = None;
-        for (batch, expected) in [FIRST_VALUE, FIRST_VALUE, SECOND_VALUE, SECOND_VALUE]
-            .into_iter()
-            .enumerate()
-        {
-            begin_test_turn(&mut host);
-            let page = runtime.block_on(stream.next()).unwrap().unwrap();
-            let (rows, columns) = page.into_columns().unwrap();
-            assert_eq!(rows, 4);
-            if keep_dictionary {
-                let dictionary = columns[0]
-                    .as_any()
-                    .downcast_ref::<DictionaryArray<Int32Type>>()
-                    .unwrap();
-                let values = dictionary
-                    .values()
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .unwrap();
-                assert_eq!(values.value(dictionary.keys().value(0) as usize), expected);
-                assert!(dictionary.is_null(1));
-                if let Some(previous) = &previous {
-                    assert_eq!(Arc::ptr_eq(previous, dictionary.values()), batch % 2 != 0);
+        for value in [FIRST_VALUE, SECOND_VALUE] {
+            let group = [Some(value), None, Some(value), Some(value)].repeat(2);
+            for (batch, expected) in group.chunks_exact(batch_rows).enumerate() {
+                begin_test_turn(&mut host);
+                let page = runtime.block_on(stream.next()).unwrap().unwrap();
+                let (rows, columns) = page.into_columns().unwrap();
+                assert_eq!(rows, batch_rows);
+                if keep_dictionary {
+                    let dictionary = columns[0]
+                        .as_any()
+                        .downcast_ref::<DictionaryArray<Int32Type>>()
+                        .unwrap();
+                    let values = dictionary
+                        .values()
+                        .as_any()
+                        .downcast_ref::<StringArray>()
+                        .unwrap();
+                    let actual = dictionary.keys_iter().map(|key| {
+                        key.map(|index| {
+                            assert!(values.is_valid(index));
+                            values.value(index)
+                        })
+                    });
+                    assert_eq!(actual.collect::<Vec<_>>(), expected);
+                    if let Some(previous) = &previous {
+                        assert_eq!(Arc::ptr_eq(previous, dictionary.values()), batch != 0);
+                    }
+                    previous = Some(dictionary.values().clone());
+                } else {
+                    let values = columns[0]
+                        .as_any()
+                        .downcast_ref::<StringViewArray>()
+                        .unwrap();
+                    assert_eq!(values.iter().collect::<Vec<_>>(), expected);
                 }
-                previous = Some(dictionary.values().clone());
-            } else {
-                let values = columns[0]
-                    .as_any()
-                    .downcast_ref::<StringViewArray>()
-                    .unwrap();
-                assert_eq!(values.value(0), expected);
-                assert!(values.is_null(1));
             }
         }
         let read = stream.first_file_batch().unwrap();
@@ -75,7 +84,7 @@ fn the_same_iceberg_view_scan_preserves_a_proven_dictionary_or_ordinary_view() {
                 read.reader_batch_rows,
                 read.decoded_rows
             ),
-            (4, 1 << 20, 4, 4)
+            (batch_rows, 1 << 20, batch_rows, batch_rows)
         );
         begin_test_turn(&mut host);
         assert!(runtime.block_on(stream.next()).is_none());
