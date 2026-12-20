@@ -33,6 +33,7 @@ use std::sync::Mutex;
 
 struct RecordingAuthor {
     pressure: novarocks_worker::WorkerIngressPressure,
+    block_create_after_header: bool,
     calls: Mutex<Vec<(TaskOperationId, OperationKind, Instant)>>,
     decisions: Mutex<VecDeque<OperationOutcome>>,
     caps: OperationWaitCaps,
@@ -43,6 +44,7 @@ impl RecordingAuthor {
     fn new(decisions: Vec<OperationOutcome>) -> Self {
         Self {
             pressure: Default::default(),
+            block_create_after_header: false,
             calls: Mutex::new(Vec::new()),
             decisions: Mutex::new(decisions.into()),
             caps: OperationWaitCaps::DEFAULT,
@@ -97,7 +99,18 @@ impl RecordingAuthor {
 #[tonic::async_trait]
 impl TaskOperationBatchApplier for RecordingAuthor {
     fn ingress_pressure(&self) -> novarocks_worker::WorkerIngressPressure {
-        self.pressure
+        let mut pressure = self.pressure;
+        if self.block_create_after_header
+            && self
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, kind, _)| *kind == OperationKind::CreationHeader)
+        {
+            pressure.create = true;
+        }
+        pressure
     }
 
     fn wait_caps(&self) -> OperationWaitCaps {
@@ -763,4 +776,21 @@ async fn only_dispatchable_originals_can_backpressure_the_whole_batch() {
         .unwrap();
     assert_eq!(results(&out), [(h, Accepted), (a, Accepted)]);
     assert_eq!(author.called(), [a, h, a]);
+}
+
+#[tokio::test]
+async fn handoff_pressure_after_header_preserves_the_original_receipts() {
+    let (header, task) = (id(), id());
+    let mut author = RecordingAuthor::new(vec![Accepted, ResourceExhausted]);
+    author.block_create_after_header = true;
+    assert!(!author.ingress_pressure().create);
+    let response = apply_task_operations(&author, batch(node_execution(), header, &[task]))
+        .await
+        .unwrap();
+    assert!(author.ingress_pressure().create);
+    assert_eq!(
+        results(&response),
+        [(header, Accepted), (task, ResourceExhausted)]
+    );
+    assert_eq!(author.called(), [header, task]);
 }

@@ -942,12 +942,11 @@ fn start_node(
             lifecycle: nz(1),
         },
     };
-    let owner = match history {
+    match history {
         Some(history) => WorkerNodeRuntime::start_with_history(config, history),
         None => WorkerNodeRuntime::start(config),
     }
-    .unwrap_or_else(|error| panic!("actual reader Node startup: {error:?}"));
-    owner
+    .unwrap_or_else(|error| panic!("actual reader Node startup: {error:?}"))
 }
 const INFO_MAX_AGE: Duration = Duration::from_secs(60);
 fn observation_projection() -> ObservationProjection {
