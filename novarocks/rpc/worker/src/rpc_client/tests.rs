@@ -185,7 +185,7 @@ mod exchange_unit_call_tests {
         ] {
             assert!(matches!(
                 PeerRpcFailure::from_status(&submitted, marker.status("same")),
-                PeerRpcFailure::NotProcessed(_)
+                PeerRpcFailure::Busy(actual) if actual == marker
             ));
         }
         for status in [

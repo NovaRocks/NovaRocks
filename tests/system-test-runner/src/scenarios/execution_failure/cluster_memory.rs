@@ -61,6 +61,7 @@ pub(super) struct ClusterMemory {
     pressure: bool,
     catalogs: StaticRestCatalogs,
     intent: SqlIntentOwner,
+    receivers: crate::scenarios::direct_execution_controls::DirectIntentOwner,
 }
 
 impl ClusterMemory {
@@ -70,6 +71,7 @@ impl ClusterMemory {
             probe: None,
             catalogs: Default::default(),
             intent: Default::default(),
+            receivers: Default::default(),
         }
     }
 }
@@ -188,6 +190,12 @@ impl Scenario for ClusterMemory {
         size: usize,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
+        if self.probe == Some(Probe::Drain) {
+            return self
+                .intent
+                .freeze_with_receivers(Probe::Drain.statements(), &self.receivers, size, deadline)
+                .map(Some);
+        }
         if let Some(probe) = self.probe {
             return Ok(Some(self.intent.freeze(
                 probe.statements(),
@@ -254,7 +262,7 @@ impl Scenario for ClusterMemory {
             node_limits,
         };
         if let Some(probe) = self.probe {
-            return probe.run(&check, &self.intent, context, &mut session);
+            return probe.run(&check, &self.intent, &self.receivers, context, &mut session);
         }
         let input = (1..=ROWS)
             .map(|row| format!("({row},{MIB},{})", if row == 1 { 5 } else { 0 }))

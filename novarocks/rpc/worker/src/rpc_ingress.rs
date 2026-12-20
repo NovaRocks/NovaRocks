@@ -60,6 +60,9 @@ pub struct RpcIngressOwnership {
     message_limits: crate::TransportMessageLimits,
 }
 
+#[cfg(novarocks_dev_controls)]
+static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
 impl novarocks_worker::WorkerIngressBacking for RpcIngressOwnership {}
 
 pub(crate) fn check_deadline(deadline: Instant) -> Result<(), Status> {
@@ -127,6 +130,12 @@ impl Drop for DataJob {
 }
 
 impl RpcIngressOwnership {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn arrival_offset(&self) -> (Instant, std::time::Duration) {
+        let origin = *START.get_or_init(|| self.arrival);
+        (origin, self.arrival.duration_since(origin))
+    }
+
     pub fn arrival(&self) -> Instant {
         self.arrival
     }
@@ -327,6 +336,8 @@ where
         // Record arrival synchronously: an async worker may not poll the
         // returned future immediately, and that delay consumes the request's
         // original ingress deadline, including response capacity preparation.
+        #[cfg(novarocks_dev_controls)]
+        START.get_or_init(Instant::now);
         let arrival = Instant::now();
         let class = self.classify(method);
         let label = match class {

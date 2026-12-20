@@ -65,7 +65,54 @@ pub struct WorkerNodeTaskIngress {
     #[cfg(novarocks_dev_controls)]
     worker_drain_process: std::sync::OnceLock<novarocks_cluster_types::WorkerProcessId>,
 }
+#[cfg(novarocks_dev_controls)]
+pub(crate) struct RequestInterval {
+    observer: Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>,
+    origin: Instant,
+    start: std::time::Duration,
+    method: &'static str,
+    node: novarocks_execution_types::NodeExecutionRef,
+}
+#[cfg(novarocks_dev_controls)]
+impl Drop for RequestInterval {
+    fn drop(&mut self) {
+        let end = self.origin.elapsed();
+        let execution = self.node.query_execution_id();
+        let id = execution.query_id();
+        self.observer.observe(&format!(
+            "{} execution_id={}:{}:{} backend={} method={} start_ns={} end_ns={}",
+            novarocks_observation_markers::TASK_RPC_INTERVAL,
+            id.high(),
+            id.low(),
+            execution.attempt_id().get(),
+            self.node.worker_process_id(),
+            self.method,
+            self.start.as_nanos(),
+            end.as_nanos()
+        ));
+    }
+}
 impl WorkerNodeTaskIngress {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn observe_request(
+        &self,
+        node: novarocks_execution_types::NodeExecutionRef,
+        owner: &crate::rpc_ingress::RpcIngressOwnership,
+        method: &'static str,
+    ) -> Result<Option<RequestInterval>, Status> {
+        let (origin, start) = owner.arrival_offset();
+        Ok(self
+            .node_execution_host
+            .task_protocol_observer(node.query_execution_id())
+            .map_err(Status::internal)?
+            .map(|observer| RequestInterval {
+                observer,
+                origin,
+                start,
+                method,
+                node,
+            }))
+    }
     pub fn new(
         control: WorkerTaskControl,
         wait_caps: novarocks_execution_types::OperationWaitCaps,
@@ -945,6 +992,13 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
                 )
                 .ok()
             });
+        // Measure the entire first Apply, including all Create receipts.
+        // The ingress timestamp and response use the same Worker clock.
+        #[cfg(novarocks_dev_controls)]
+        let interval = header
+            .map(|node| self.observe_request(node, &ownership, "apply"))
+            .transpose()?
+            .flatten();
         let response = crate::task_protocol::apply_task_operations_with_ownership_at(
             self,
             request,
@@ -952,6 +1006,8 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
             Some(ownership),
         )
         .await?;
+        #[cfg(novarocks_dev_controls)]
+        drop(interval);
         #[cfg(novarocks_dev_controls)]
         if let (Some(controls), Some(node_execution)) = (self.test_controls.get(), header) {
             crate::task_protocol_fault::completed_first_batch(
@@ -992,6 +1048,8 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         ownership: Arc<crate::rpc_ingress::RpcIngressOwnership>,
     ) -> Result<crate::task_protocol::TaskStatusEventStream, Status> {
         crate::worker_node_observation::subscribe_task_status(
+            #[cfg(novarocks_dev_controls)]
+            self,
             &self.control,
             request,
             deadline,

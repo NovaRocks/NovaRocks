@@ -72,11 +72,14 @@ const FORMER_ORDINARY_BATCH_TARGET: usize = 48 * 1024 * 1024;
 const ORDINARY_FRAME_MAX: usize = 64 * 1024 * 1024;
 const CONTROL_FRAME_MAX: usize = 1024 * 1024;
 
+const INGRESS_INPUT: &str = file!();
+pub(super) mod receive;
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(OuterPreflightRejection),
         Box::new(ApplyReplyCapacityRefusal),
         Box::new(QueryMessageBounds),
+        Box::new(receive::ConcurrentReceive::default()),
         Box::new(CurrentGateObservation::default()),
         Box::new(BlockingSaturationControl::default()),
         Box::new(AsyncSchedulingPressure),

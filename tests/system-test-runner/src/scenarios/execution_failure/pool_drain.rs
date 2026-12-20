@@ -8,7 +8,11 @@ use novarocks_observation_markers::{
 };
 
 pub(super) fn declaration() -> ScenarioDeclaration {
-    ScenarioDeclaration::member(file!())
+    let mut d = ScenarioDeclaration::member(file!());
+    d.owned_inputs.extend(
+        ScenarioDeclaration::container(crate::scenarios::rpc_ingress::receive::INPUT).owned_inputs,
+    );
+    d
 }
 pub(super) const LAYOUT: Layout = Layout(400, 297, 60);
 // Observed idle usage on the second Worker spans 55-69 MiB. A real
@@ -40,6 +44,7 @@ pub(super) fn correction_load(
         ORDINARY_PATH,
         &session.authorization,
         request,
+        None,
         None,
         context.deadline(),
     )?;
@@ -410,7 +415,9 @@ mod tests {
     fn drain_arms_only_the_remote_branch_of_the_main_read() {
         let specs = Probe::Drain.statements();
         assert_eq!(specs[0].faults, [(SOURCE, HOLD)]);
-        assert!(specs[1..].iter().all(|s| s.faults.is_empty()));
+        assert_eq!(specs.iter().filter(|s| !s.faults.is_empty()).count(), 2);
+        assert_eq!(specs[4].faults, [(SOURCE, HOLD)]);
+        assert_eq!(specs[0].sql, specs[4].sql);
         let dispatch =
             json!({"source":"c","source_stage":"2","source_task":"6","execution_id":"1:2:1"});
         let log = format!(

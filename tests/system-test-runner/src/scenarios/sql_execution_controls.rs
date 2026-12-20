@@ -191,6 +191,7 @@ pub(in crate::scenarios) struct ManifestSplitOpenTarget {
 
 #[derive(Clone, Copy)]
 enum StatementRefinement<'a> {
+    Receive(&'a super::direct_execution_controls::DirectIntentOwner),
     BeforeSchemaFailure,
     RootObservation,
     FeedbackRejection,
@@ -474,6 +475,22 @@ impl SqlIntentOwner {
         Ok(directory)
     }
 
+    pub(super) fn freeze_with_receivers(
+        &self,
+        specs: Vec<StatementSpec>,
+        receivers: &super::direct_execution_controls::DirectIntentOwner,
+        size: usize,
+        deadline: Instant,
+    ) -> Result<ClusterTestSessionPlan> {
+        self.freeze_internal(
+            specs,
+            &[],
+            size,
+            deadline,
+            Some(StatementRefinement::Receive(receivers)),
+        )
+    }
+
     fn freeze_internal(
         &self,
         specs: Vec<StatementSpec>,
@@ -737,6 +754,17 @@ impl SqlIntentOwner {
                 faults: spec.faults,
                 deadline,
             });
+        }
+        if let Some(StatementRefinement::Receive(receivers)) = refinement {
+            let target = launches
+                .get_mut(&RoleSlot::Backend(0))
+                .context("original receiver missing")?;
+            target.grants.extend(receivers.bind_receivers(
+                &plan,
+                &target.reference,
+                9,
+                deadline,
+            )?);
         }
         let references = launches
             .iter()
