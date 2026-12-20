@@ -11,7 +11,40 @@ pub(super) fn declaration() -> ScenarioDeclaration {
     ScenarioDeclaration::member(file!())
 }
 pub(super) const LAYOUT: Layout = Layout(400, 297, 60);
-pub(super) const CORRECTION: Layout = Layout(512, 62, 256);
+// Observed idle usage on the second Worker spans 55-69 MiB. A real
+// incomplete request keeps a separate 32 MiB outside the query pool.
+// Leave space for idle variation on both sides of the transition.
+pub(super) const CORRECTION: Layout = Layout(512, 76, 256);
+
+pub(super) fn correction_load(
+    context: &mut ScenarioContext,
+    worker: novarocks_cluster_types::WorkerProcessId,
+) -> Result<(
+    crate::scenarios::rpc::RawUnaryConnection,
+    crate::scenarios::rpc::PartialUnary,
+)> {
+    use crate::scenarios::{
+        rpc::RawUnaryConnection,
+        rpc_ingress::{ORDINARY_PATH, pad_ordinary},
+        task_creation::RawBackendSession,
+    };
+    let session = RawBackendSession::connect(context, 1, None, Some(worker))?;
+    let request = pad_ordinary(
+        session
+            .creation_header
+            .context("missing correction header")?,
+        32 * 1024 * 1024,
+    )?;
+    let connection = RawUnaryConnection::connect_until(&session.connector, context.deadline())?;
+    let prefix = connection.client().send_prefix(
+        ORDINARY_PATH,
+        &session.authorization,
+        request,
+        None,
+        context.deadline(),
+    )?;
+    Ok((connection, prefix))
+}
 const KEYS: i64 = 262144;
 // memory_c is the last UNION branch. The singleton gather runs on memory_a.
 pub(super) const SOURCE: usize = 2;

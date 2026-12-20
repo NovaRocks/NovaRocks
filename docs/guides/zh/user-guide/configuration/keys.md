@@ -180,8 +180,6 @@
 | [`novarocks.runtime.internal-communication-ingress.max-blocking-threads`](runtime-keys.md#novarocksruntimeinternal-communication-ingressmax-blocking-threads) | coordinator, worker | supported |
 | [`novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes`](runtime-keys.md#novarocksruntimeinternal-communication-ingressordinary-request-max-bytes) | coordinator, worker | supported |
 | [`novarocks.runtime.internal-communication-ingress.ordinary-response-max-bytes`](runtime-keys.md#novarocksruntimeinternal-communication-ingressordinary-response-max-bytes) | coordinator, worker | supported |
-| [`novarocks.runtime.internal-communication-ingress.ordinary-running`](runtime-keys.md#novarocksruntimeinternal-communication-ingressordinary-running) | coordinator, worker | supported |
-| [`novarocks.runtime.internal-communication-ingress.ordinary-waiting`](runtime-keys.md#novarocksruntimeinternal-communication-ingressordinary-waiting) | coordinator, worker | supported |
 | [`novarocks.runtime.internal-communication-ingress.worker-threads`](runtime-keys.md#novarocksruntimeinternal-communication-ingressworker-threads) | coordinator, worker | supported |
 | [`novarocks.runtime.io-coalesce-read-enable`](runtime-keys.md#novarocksruntimeio-coalesce-read-enable) | coordinator, worker | supported |
 | [`novarocks.runtime.io-coalesce-read-max-buffer-size`](runtime-keys.md#novarocksruntimeio-coalesce-read-max-buffer-size) | coordinator, worker | supported |

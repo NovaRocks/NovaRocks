@@ -91,8 +91,11 @@ pub type TaskOperationReceiptAck = proto::task_operation_verdict::Ack;
 /// operation. It never receives a raw RPC request.
 #[tonic::async_trait]
 pub trait TaskOperationBatchApplier: Send + Sync {
+    /// Read pending original handoffs without acquiring Worker resources.
+    fn ingress_pressure(&self) -> novarocks_worker::WorkerIngressPressure;
+
     /// Only owner-free codec recorders may accept the component helpers
-    /// without a real RPC permit. Production owners require that permit
+    /// without a real RPC context. Production owners require that context
     /// before any header preflight or operation handoff can occur.
     fn validate_ingress_ownership(
         &self,
@@ -179,6 +182,30 @@ pub(crate) async fn apply_task_operations_with_ownership_at(
         admission
             .admit_ordinary_batch(&operations, FieldPath::root("apply_task_operations"))
             .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
+    }
+    // Control batches never enter this check. Once any item has been
+    // dispatched only the ordered, per-item receipts can describe its effect.
+    if let Some(owner) = &ownership {
+        crate::rpc_ingress::check_deadline(owner.deadline())?;
+    }
+    let pressure = applier.ingress_pressure();
+    if pressure != Default::default() {
+        let blocked = |pressure| {
+            response.blocked_dispatch(
+                pressure,
+                decoded.creation_header.as_ref(),
+                &operations,
+                timing,
+                applier.wait_caps(),
+            )
+        };
+        if blocked(pressure)? && blocked(applier.ingress_pressure())? {
+            crate::rpc_ingress::check_deadline(timing.deadline)?;
+            return Err(
+                novarocks_rpc_transport::ingress::IngressRejection::HandoffBlocked
+                    .status("Worker is waiting to hand off an original request"),
+            );
+        }
     }
     apply_decoded_operations(
         applier,
@@ -284,6 +311,52 @@ impl ApplyResponseBudget {
             remaining_refusal_bytes,
             used: 0,
         })
+    }
+
+    // Other positions need at least their refusal. A preceding receipt
+    // can be shorter than its bound, so do not spend that bound here.
+    fn blocked_dispatch(
+        &self,
+        pressure: novarocks_worker::WorkerIngressPressure,
+        header: Option<&DecodedCreationHeader>,
+        operations: &[DecodedOperation],
+        timing: TaskIngressTiming,
+        caps: novarocks_execution_types::OperationWaitCaps,
+    ) -> Result<bool, tonic::Status> {
+        let available = self.limit - self.remaining_refusal_bytes + self.refusal_bytes;
+        let now = Instant::now();
+        if let Some(header) = header {
+            let envelope = header.envelope();
+            if now >= timing.operation_deadline(caps.clamp(envelope.kind(), envelope.max_wait()))
+                || wire_size::creation_header_reply_bound().map_err(receipt_size_error)? > available
+            {
+                // The codec permits only dependent creates behind a header.
+                return Ok(false);
+            }
+            if pressure.creation_header {
+                return Ok(true);
+            }
+        }
+        for op in operations {
+            let affected = match op {
+                DecodedOperation::CreateTask(_) => pressure.process_rejection || pressure.create,
+                DecodedOperation::UpdateTask(_) | DecodedOperation::UpdateNodeExecution(_) => {
+                    pressure.process_rejection || pressure.rejected_update || pressure.update
+                }
+                DecodedOperation::CancelTask(_)
+                | DecodedOperation::AbortNodeExecution(_)
+                | DecodedOperation::ReleaseNodeExecution(_) => false,
+            };
+            let envelope = op.envelope();
+            if affected
+                && now < timing.operation_deadline(caps.clamp(envelope.kind(), envelope.max_wait()))
+                && wire_size::scalar_operation_reply_bound(op).map_err(receipt_size_error)?
+                    <= available
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn take_item(&mut self, index: usize, id: TaskOperationId, bound: usize) -> bool {

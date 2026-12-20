@@ -119,8 +119,9 @@ gRPC service。metrics 也按 role-local registry 收集，因此同进程的 al
 把 coordinator 与 worker metrics 混在一个 endpoint。
 
 Task 接收状态应从 worker management listener 的 `/metrics` 或
-`/metrics?type=json` 读取。`novarocks_rpc_ingress_slots` 对普通入口报告运行和排队占用与上限，
-对控制和 Root 报告运行占用。`novarocks_saturation_source_available` 中尚未
+`/metrics?type=json` 读取。`novarocks_rpc_lane_streams` 反映真实入站流，
+`novarocks_rpc_data_jobs` 反映阻塞作业，`novarocks_rpc_response_backings` 反映响应持有。
+控制和 Root 的运行占用见 `novarocks_rpc_ingress_slots`。`novarocks_saturation_source_available` 中尚未
 接入的 Exchange slot、内存账本读数表示 unavailable，不表示空闲。各读数及
 async/blocking/registry 排队归因见 [分布式部署](../administration/resources.md#内部通信入口容量与观测)。
 

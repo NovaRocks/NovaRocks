@@ -588,9 +588,6 @@ mod tests {
                 AdmissionStorage {
                     loading: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(
                         crate::control_runtime_policy::IngressPositionLimits {
-                            ordinary_running: 1,
-                            ordinary_waiting: 0,
-
                             root_read_holders: 1,
                         },
                     )
@@ -600,9 +597,6 @@ mod tests {
                     .unwrap(),
                     accepted: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(
                         crate::control_runtime_policy::IngressPositionLimits {
-                            ordinary_running: 1,
-                            ordinary_waiting: 0,
-
                             root_read_holders: 1,
                         },
                     )

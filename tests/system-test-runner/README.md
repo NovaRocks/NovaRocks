@@ -193,10 +193,10 @@ authenticated raw gRPC requests to a BE to check header-stage refusal,
 pre-prost resource checks, and the ordinary/control message boundaries. The
 current-gate case reads the BE management `/metrics?type=json` surface before,
 during, and after a runner-held original asynchronous ordinary RPC request,
-so an available gate can be distinguished from an unknown source. Actual Node
+to verify the actual inbound stream and its release. Actual Node
 resources are read only from an available original Node snapshot.
 
-`blocking-saturation-control` 占满普通 RPC 运行许可并验证下一项等待。在此期间用
+`blocking-saturation-control` 分别持有 8 和 16 条普通请求，验证同一 BE 可独立接管后续创建并按原身份释放。另起一轮用
 Control 取消任务并关闭有订阅的参与。另一个没有订阅的参与在本地放弃。先由管理入口确认
 实际持有量回落，再用原身份查验 `Abandoned`，防止探测请求本身延后放弃。
 `async-scheduling-pressure` runs four distributed SQL queries, waits for real
@@ -204,7 +204,7 @@ Exchange shuffle bytes while one remains active, and checks a small control
 receipt; it is a liveness check under ordinary async work, not proof that all
 async worker threads can be saturated safely.
 `partial-body-deadline` leaves a gRPC request body half open and checks bounded
-termination, the `running_deadline` counter, holder release, and a later
+termination, the `entry_deadline` counter, holder release, and a later
 control receipt. HTTP/2 may end that half-open stream with a reset, leaving no
 readable gRPC status; a fully received unary request has separate status checks.
 `registry-contention-control` 暂停同一 BE 上一个已接管 Task 的准备，核对重放仍是

@@ -39,7 +39,6 @@ impl WorkerReceiptOutcome {
 /// Unclassified capacity may come from the response path.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum IngressRejection {
-    WaitingCapacity,
     DataJobsFull,
     HandoffBlocked,
     RequestPreflight,
@@ -49,10 +48,7 @@ pub enum IngressRejection {
 
 impl IngressRejection {
     pub const fn is_busy(self) -> bool {
-        matches!(
-            self,
-            Self::WaitingCapacity | Self::DataJobsFull | Self::HandoffBlocked
-        )
+        matches!(self, Self::DataJobsFull | Self::HandoffBlocked)
     }
 
     pub const fn proves_non_admission(self) -> bool {

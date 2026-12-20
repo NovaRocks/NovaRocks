@@ -32,6 +32,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 struct RecordingAuthor {
+    pressure: novarocks_worker::WorkerIngressPressure,
     calls: Mutex<Vec<(TaskOperationId, OperationKind, Instant)>>,
     decisions: Mutex<VecDeque<OperationOutcome>>,
     caps: OperationWaitCaps,
@@ -41,6 +42,7 @@ struct RecordingAuthor {
 impl RecordingAuthor {
     fn new(decisions: Vec<OperationOutcome>) -> Self {
         Self {
+            pressure: Default::default(),
             calls: Mutex::new(Vec::new()),
             decisions: Mutex::new(decisions.into()),
             caps: OperationWaitCaps::DEFAULT,
@@ -94,6 +96,10 @@ impl RecordingAuthor {
 }
 #[tonic::async_trait]
 impl TaskOperationBatchApplier for RecordingAuthor {
+    fn ingress_pressure(&self) -> novarocks_worker::WorkerIngressPressure {
+        self.pressure
+    }
+
     fn wait_caps(&self) -> OperationWaitCaps {
         self.caps
     }
@@ -674,4 +680,87 @@ async fn apply_decoders_enforce_the_listener_limit_for_each_method() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn only_dispatchable_originals_can_backpressure_the_whole_batch() {
+    use novarocks_rpc_transport::ingress::IngressRejection;
+    let p = node_execution();
+    let (h, a) = (id(), id());
+    let mut author = RecordingAuthor::new(vec![]);
+    author.pressure.creation_header = true;
+    author.pressure.create = true;
+    let refusal = wire_size::minimum_reply_capacity_refusal().unwrap() as u64;
+    let mut request = batch(p, h, &[]);
+    request.response_max_bytes = refusal - 1;
+    assert_eq!(
+        apply_task_operations(&author, request.clone())
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::InvalidArgument
+    );
+    request.response_max_bytes = refusal;
+    assert_eq!(
+        results(&apply_task_operations(&author, request).await.unwrap()),
+        [(h, ReplyCapacityExceeded)]
+    );
+    let mut expired = batch(p, h, &[a]);
+    expired
+        .creation_header
+        .as_mut()
+        .unwrap()
+        .envelope
+        .as_mut()
+        .unwrap()
+        .max_wait_millis = 1;
+    let now = Instant::now();
+    let elapsed =
+        TaskIngressTiming::new(now - Duration::from_secs(1), now + Duration::from_secs(10));
+    let out = apply_task_operations_at(&author, expired, elapsed)
+        .await
+        .unwrap();
+    assert_eq!(
+        results(&out),
+        [(h, OperationTimedOut), (a, NodeExecutionNotEstablished)]
+    );
+    let busy = apply_task_operations(&author, batch(p, h, &[]))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        IngressRejection::from_status(&busy),
+        Some(IngressRejection::HandoffBlocked)
+    );
+    author.pressure.creation_header = false;
+    let busy = apply_task_operations(&author, batch(p, h, &[a]))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        IngressRejection::from_status(&busy),
+        Some(IngressRejection::HandoffBlocked)
+    );
+    let busy = apply_task_operations(&author, ordinary(vec![create(p, 1, a)]))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        IngressRejection::from_status(&busy),
+        Some(IngressRejection::HandoffBlocked)
+    );
+    assert!(author.called().is_empty());
+    author
+        .decisions
+        .lock()
+        .unwrap()
+        .extend([Accepted, Accepted, Accepted]);
+    let out = apply_task_control_operations(&author, control(vec![release(p, a)]))
+        .await
+        .unwrap();
+    assert_eq!(results(&out), [(a, Accepted)]);
+    author.pressure.create = false;
+    author.pressure.update = true;
+    let out = apply_task_operations(&author, batch(p, h, &[a]))
+        .await
+        .unwrap();
+    assert_eq!(results(&out), [(h, Accepted), (a, Accepted)]);
+    assert_eq!(author.called(), [a, h, a]);
 }

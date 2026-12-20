@@ -149,9 +149,6 @@ impl Harness {
         identity: Option<NodeExecutionRef>,
     ) -> Self {
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
-            ordinary_running: 1,
-            ordinary_waiting: 0,
-
             root_read_holders: 1,
         })
         .unwrap();

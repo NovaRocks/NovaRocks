@@ -25,7 +25,6 @@ fn refusal_survives_a_trailers_only_response() {
     for (reason, busy) in [
         (BodyLimit, false),
         (RequestPreflight, false),
-        (WaitingCapacity, true),
         (DataJobsFull, true),
         (HandoffBlocked, true),
     ] {

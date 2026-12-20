@@ -445,7 +445,74 @@ impl Drop for RawUnaryConnection {
     }
 }
 
+/// An authenticated HTTP/2 stream with the final DATA byte still at the sender.
+pub(super) struct PartialUnary {
+    stream: h2::SendStream<Bytes>,
+    _response: client::ResponseFuture,
+}
+
+impl PartialUnary {
+    pub(super) fn cancel(mut self) {
+        self.stream.send_reset(h2::Reason::CANCEL);
+    }
+}
+
 impl RawUnaryClient {
+    pub(super) fn send_prefix(
+        &self,
+        path: &str,
+        authorization: &str,
+        message: impl Message,
+        token: Option<&str>,
+        deadline: std::time::Instant,
+    ) -> Result<PartialUnary> {
+        let deadline = self
+            .original_deadline
+            .map_or(deadline, |original| original.min(deadline));
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .header("te", "trailers")
+            .header(header::AUTHORIZATION, authorization);
+        let len = u32::try_from(message.encoded_len())?;
+        let mut frame = Vec::with_capacity(len as usize + 5);
+        frame.push(0);
+        frame.extend_from_slice(&len.to_be_bytes());
+        message.encode(&mut frame)?;
+        let mut prefix = Bytes::from(frame);
+        prefix.truncate(prefix.len() - 1);
+        if let Some(token) = token {
+            request = request
+                .header("x-novarocks-receive-token", token)
+                .header("x-novarocks-receive-prefix", prefix.len().to_string());
+        }
+        let sender = self.sender.clone();
+        self.runtime.block_on(async {
+            tokio::time::timeout_at(deadline.into(), async {
+                let (response, mut stream) = sender
+                    .ready()
+                    .await?
+                    .send_request(request.body(())?, false)?;
+                while !prefix.is_empty() {
+                    stream.reserve_capacity(prefix.len());
+                    let available = std::future::poll_fn(|cx| stream.poll_capacity(cx))
+                        .await
+                        .context("stream closed before final DATA")??;
+                    if available != 0 {
+                        stream.send_data(prefix.split_to(available.min(prefix.len())), false)?;
+                    }
+                }
+                Ok(PartialUnary {
+                    stream,
+                    _response: response,
+                })
+            })
+            .await
+            .context("RPC prefix send deadline")?
+        })
+    }
+
     /// Header-only rejection on this same physical connection and its original
     /// deadline. The caller closes/joins the original owner on either outcome.
     pub(super) fn header_rejection_until(

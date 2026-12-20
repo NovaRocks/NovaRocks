@@ -24,29 +24,18 @@ static BACKEND_RPC_INGRESS_SLOTS: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
             "novarocks_rpc_ingress_slots",
-            "Current and configured RPC ingress slots by method class and phase.",
+            "Live RPC control, stream and Root activity by method class and phase.",
         ),
         &["class", "phase", "dimension"],
     )
     .expect("construct RPC ingress slot gauge")
 });
 
-static BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE: Lazy<IntGaugeVec> = Lazy::new(|| {
-    IntGaugeVec::new(
-        Opts::new(
-            "novarocks_rpc_ingress_oldest_wait_since_unixtime_seconds",
-            "Start time of the oldest currently waiting Request, or zero when none.",
-        ),
-        &["class"],
-    )
-    .expect("construct RPC oldest wait gauge")
-});
-
 static BACKEND_RPC_INGRESS_LAST_PROGRESS: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
             "novarocks_rpc_ingress_last_progress_unixtime_seconds",
-            "Last RPC gate transition, as Unix time seconds.",
+            "Last RPC ingress activity transition, as Unix time seconds.",
         ),
         &["class"],
     )
@@ -57,22 +46,11 @@ static BACKEND_RPC_INGRESS_REJECTIONS: Lazy<prometheus::IntCounterVec> = Lazy::n
     prometheus::IntCounterVec::new(
         Opts::new(
             "novarocks_rpc_ingress_rejections_total",
-            "Cumulative RPC gate and frame rejections.",
+            "Cumulative RPC ingress rejections.",
         ),
         &["class", "reason"],
     )
     .expect("construct RPC ingress rejection counter")
-});
-
-static BACKEND_RPC_INGRESS_WAIT_MICROSECONDS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
-    prometheus::IntCounterVec::new(
-        Opts::new(
-            "novarocks_rpc_ingress_wait_microseconds_total",
-            "Cumulative wait for an RPC running slot, in microseconds.",
-        ),
-        &["class"],
-    )
-    .expect("construct RPC ingress wait counter")
 });
 
 static BACKEND_RPC_INGRESS_REQUEST_BYTES: Lazy<HistogramVec> = Lazy::new(|| {
@@ -94,7 +72,7 @@ static BACKEND_RPC_RESPONSE_BACKINGS: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
             "novarocks_rpc_response_backings",
-            "Response bodies and handed-off DATA backings still retaining their ingress permit.",
+            "Response bodies and handed-off DATA backings retaining the original RPC context.",
         ),
         &["class", "kind"],
     )
@@ -246,28 +224,12 @@ fn unix_time_seconds() -> i64 {
         .map_or(0, |elapsed| elapsed.as_secs().min(i64::MAX as u64) as i64)
 }
 
-/// The RPC listener owns these slots. Each transition is published at its
-/// owner, so management collection never acquires the gate or Worker locks.
-pub(crate) fn initialize_rpc_ingress_class(
-    class: &'static str,
-    running_limit: usize,
-    waiting_limit: usize,
-    request_limit: usize,
-) {
-    for (phase, limit) in [("running", running_limit), ("waiting", waiting_limit)] {
-        BACKEND_RPC_INGRESS_SLOTS
-            .with_label_values(&[class, phase, "limit"])
-            .set(limit as i64);
-        let _ = BACKEND_RPC_INGRESS_SLOTS.get_metric_with_label_values(&[class, phase, "used"]);
-    }
-    let _ = BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE.get_metric_with_label_values(&[class]);
-    initialize_rpc_activity(class, request_limit);
-}
-
-/// Count the actual running permits and response owners for methods without
-/// a queue. They have no configured slot limit or waiting phase.
 pub(crate) fn initialize_rpc_activity(class: &'static str, request_limit: usize) {
     let _ = BACKEND_RPC_INGRESS_SLOTS.get_metric_with_label_values(&[class, "running", "used"]);
+    initialize_rpc_messages(class, request_limit);
+}
+
+pub(crate) fn initialize_rpc_messages(class: &'static str, request_limit: usize) {
     BACKEND_RPC_INGRESS_FRAME_LIMIT_BYTES
         .with_label_values(&[class])
         .set(request_limit as i64);
@@ -280,25 +242,15 @@ pub(crate) fn initialize_rpc_activity(class: &'static str, request_limit: usize)
         .set(1);
 }
 
-pub(crate) fn rpc_ingress_slot_change(class: &'static str, phase: &'static str, delta: i64) {
-    BACKEND_RPC_INGRESS_SLOTS
-        .with_label_values(&[class, phase, "used"])
-        .add(delta);
+pub(crate) fn rpc_ingress_activity(class: &'static str, delta: i64) {
+    if class != "ordinary" {
+        BACKEND_RPC_INGRESS_SLOTS
+            .with_label_values(&[class, "running", "used"])
+            .add(delta);
+    }
     BACKEND_RPC_INGRESS_LAST_PROGRESS
         .with_label_values(&[class])
         .set(unix_time_seconds());
-}
-
-pub(crate) fn rpc_ingress_oldest_wait_since(class: &'static str, since: i64) {
-    BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE
-        .with_label_values(&[class])
-        .set(since);
-}
-
-pub(crate) fn rpc_ingress_waited(class: &'static str, duration: std::time::Duration) {
-    BACKEND_RPC_INGRESS_WAIT_MICROSECONDS
-        .with_label_values(&[class])
-        .inc_by(duration.as_micros().min(u64::MAX as u128) as u64);
 }
 
 pub(crate) fn rpc_ingress_rejected(class: &'static str, reason: &'static str) {
@@ -340,14 +292,16 @@ pub fn register(registry: &Registry) -> Result<(), String> {
     for source in ["native_ingress", "exchange_slot", "memory_charge"] {
         let _ = BACKEND_SATURATION_SOURCE_AVAILABLE.get_metric_with_label_values(&[source]);
     }
-    let collectors: [Box<dyn prometheus::core::Collector>; 16] = [
+    for method in ["exchange_unit", "runtime_filter", "prune_catalogs"] {
+        let _ = DATA_JOBS.with_label_values(&[method]);
+    }
+    RPC_TRANSPORT.initialize_incoming_activity();
+    let collectors: [Box<dyn prometheus::core::Collector>; 14] = [
         Box::new(Lazy::force(&BACKEND_RPC_AUTHENTICATION_FAILURES).clone()),
         Box::new(Lazy::force(&BACKEND_RPC_TLS_FAILURES).clone()),
         Box::new(Lazy::force(&BACKEND_RPC_INGRESS_SLOTS).clone()),
-        Box::new(Lazy::force(&BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE).clone()),
         Box::new(Lazy::force(&BACKEND_RPC_INGRESS_LAST_PROGRESS).clone()),
         Box::new(Lazy::force(&BACKEND_RPC_INGRESS_REJECTIONS).clone()),
-        Box::new(Lazy::force(&BACKEND_RPC_INGRESS_WAIT_MICROSECONDS).clone()),
         Box::new(Lazy::force(&BACKEND_RPC_INGRESS_REQUEST_BYTES).clone()),
         Box::new(Lazy::force(&BACKEND_RPC_INGRESS_FRAME_LIMIT_BYTES).clone()),
         Box::new(Lazy::force(&BACKEND_RPC_RESPONSE_BACKINGS).clone()),

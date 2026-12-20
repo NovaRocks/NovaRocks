@@ -1415,8 +1415,6 @@
 | `novarocks.runtime.internal-communication-ingress.max-blocking-threads` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Bytes |
 | `novarocks.runtime.internal-communication-ingress.ordinary-response-max-bytes` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Bytes |
-| `novarocks.runtime.internal-communication-ingress.ordinary-running` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.internal-communication-ingress.ordinary-waiting` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.internal-communication-ingress.worker-threads` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.io-coalesce-read-enable` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Boolean |
 | `novarocks.runtime.io-coalesce-read-max-buffer-size` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Bytes |

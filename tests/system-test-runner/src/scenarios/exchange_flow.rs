@@ -983,14 +983,12 @@ impl Scenario for ExchangeFlow {
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
         let mut config = exchange_launch_config(self.receive_window_bytes())?;
         if matches!(self.case, Case::Control) {
-            for key in [
+            config.config_overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Sidecar,
                 "novarocks.runtime.internal-communication-ingress.max-blocking-threads",
-                "novarocks.runtime.internal-communication-ingress.ordinary-running",
-            ] {
-                config
-                    .config_overlay
-                    .set(RoleTarget::AllBe, RoleFile::Sidecar, key, "1");
-            }
+                "1",
+            );
         }
         Ok(config)
     }

@@ -365,6 +365,7 @@ impl Probe {
         let mut clients: Vec<Client> = Vec::new();
         let mut paused = None;
         let mut held_token = None;
+        let mut correction = None;
         let source = (load.name == "drain")
             .then(|| context.handle().be_current_log_contents(pool_drain::SOURCE))
             .transpose()?;
@@ -496,16 +497,23 @@ impl Probe {
                         .unwrap()
                         .0
                         .recv_timeout(context.remaining("wait for first data page")?)?;
+                    if node == 1 {
+                        correction =
+                            Some(pool_drain::correction_load(context, check.workers[node])?);
+                    }
                     launch_clock = Instant::now();
                     h.timeline.push(json!({"event":"paused","pages":pages,"rows":rows,"us":origin.elapsed().as_micros()}));
                 }
             }
             while clients.iter().any(|c| !c.reader.is_finished()) {
-                check.read(context, origin, &mut h.samples)?;
                 if paused.is_some() && node == 1 {
                     if launch_clock.elapsed() >= Duration::from_secs(2) {
                         h.timeline
                             .push(json!({"event":"resume","us":origin.elapsed().as_micros()}));
+                        let (mut connection, prefix) =
+                            correction.take().context("missing correction load")?;
+                        prefix.cancel();
+                        connection.close()?;
                         paused.take().unwrap().1.send(())?;
                     }
                 } else if paused.is_some() {
@@ -545,11 +553,18 @@ impl Probe {
                         }
                     }
                 }
+                // Check the original registration before making the three
+                // independent network calls. Release immediately on a hit.
+                check.read(context, origin, &mut h.samples)?;
                 pause_for(context, Duration::from_millis(25))?;
             }
             check.read(context, origin, &mut h.samples)?;
             Ok(())
         })();
+        if let Some((mut connection, prefix)) = correction {
+            prefix.cancel();
+            result = combine(result, connection.close());
+        }
         if let Some(token) = held_token {
             result = combine(result, pool_drain::release(context, &token, true));
         }

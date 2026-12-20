@@ -117,6 +117,10 @@ impl WorkerNodeTaskIngress {
 
 #[tonic::async_trait]
 impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
+    fn ingress_pressure(&self) -> novarocks_worker::WorkerIngressPressure {
+        self.control.ingress_pressure()
+    }
+
     fn validate_ingress_ownership(
         &self,
         ownership: Option<&Arc<crate::rpc_ingress::RpcIngressOwnership>>,

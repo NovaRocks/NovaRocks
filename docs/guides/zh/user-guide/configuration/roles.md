@@ -100,8 +100,6 @@ novarocks.internal-communication.port=9080
 novarocks.internal-communication.control-port=9081
 novarocks.runtime.internal-communication-ingress.worker-threads=8
 novarocks.runtime.internal-communication-ingress.max-blocking-threads=64
-novarocks.runtime.internal-communication-ingress.ordinary-running=8
-novarocks.runtime.internal-communication-ingress.ordinary-waiting=8
 novarocks.runtime.internal-communication-ingress.control-worker-threads=4
 novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes=67108864
 novarocks.runtime.internal-communication-ingress.ordinary-response-max-bytes=67108864
@@ -120,7 +118,7 @@ RPC ingress 的 worker 容量按 listener 生效。worker 的 `config.properties
 发送留存达到阈值时，生产者等留存释放后再开始下一次编码。数据消息仍受 ordinary request 上限约束。
 Control 监听使用独立的 Tokio 运行时。`novarocks.runtime.internal-communication-ingress.control-worker-threads`
 同时设置 Control 监听和四类 worker 执行器各自的线程数，分别用于节点执行物化、节点执行清理、
-建立清理和生命周期处理。该配置与协调线程数相互独立。普通入口的运行与等待限制只约束普通请求。
+建立清理和生命周期处理。该配置与协调线程数相互独立。数据面提交的阻塞工作由 max-blocking-threads 限制，异步请求不占用该线程额度。
 
 RPC endpoint 由唯一的 RPC method manifest 决定，认证后在读取 request body 和调用
 handler 前拒绝错误域，不转发到另一条 listener：
@@ -138,14 +136,14 @@ handler 前拒绝错误域，不转发到另一条 listener：
 
 worker 在 coordinator 主 HTTP 公告 Control 地址。coordinator 每个已准入 attempt 冻结完整 worker descriptor，再按具体 RPC method
 选择其中的 Data 或 Control endpoint，不重新查询 membership，也不在 Control 缺失时拨 Data。
-消息尺寸检查在构造 protobuf 对象之前执行。普通入口按实际工作量排队，
+消息尺寸检查在构造 protobuf 对象之前执行。数据作业满或 Worker 原件交接受阻时，可在派发前向发端明确回忙。
 控制与 Root 请求各自使用原方法期限和报文限制。
 四个 `*_request_max_bytes` / `*_response_max_bytes` 按具体 RPC 方法生效；示例中的 64 MiB 是默认值，
 不是配置天花板。coordinator 客户端与 worker 入口应部署相同的消息上限；提高上限时同步调整两侧，并核对原请求
 排队窗口能容纳最大请求与必要控制载体。48 MiB 只作组批目标，
 不能替代具体方法的有效线长限制。gRPC 的 32 位长度表示范围与 checked arithmetic 仍保留。
 
-队列只控制排队的操作与请求字节。各类响应的在途引用独立跟踪，
+接收、解码及原件交接由各自实际持有者负责。各类响应的在途引用独立跟踪，
 不能用帧大小与并发上限的乘积估计进程内存上界。
 
 按[部署教程](../deployment/README.md)先启动 FE，再启动 BE。以下是 worker 的就绪输出示例。

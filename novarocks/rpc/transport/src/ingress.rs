@@ -26,7 +26,6 @@ const HEADER: &str = "x-novarocks-ingress-rejection";
 pub enum IngressRejection {
     BodyLimit,
     RequestPreflight,
-    WaitingCapacity,
     DataJobsFull,
     HandoffBlocked,
 }
@@ -36,7 +35,6 @@ impl IngressRejection {
         let value = match self {
             Self::BodyLimit => "body_limit",
             Self::RequestPreflight => "request_preflight",
-            Self::WaitingCapacity => "waiting_capacity",
             Self::DataJobsFull => "data_jobs_full",
             Self::HandoffBlocked => "handoff_blocked",
         };
@@ -64,7 +62,6 @@ impl IngressRejection {
         match value {
             "body_limit" => Some(Self::BodyLimit),
             "request_preflight" => Some(Self::RequestPreflight),
-            "waiting_capacity" => Some(Self::WaitingCapacity),
             "data_jobs_full" => Some(Self::DataJobsFull),
             "handoff_blocked" => Some(Self::HandoffBlocked),
             _ => None,
@@ -72,9 +69,6 @@ impl IngressRejection {
     }
 
     pub const fn is_busy(self) -> bool {
-        matches!(
-            self,
-            Self::WaitingCapacity | Self::DataJobsFull | Self::HandoffBlocked
-        )
+        matches!(self, Self::DataJobsFull | Self::HandoffBlocked)
     }
 }

@@ -365,8 +365,6 @@ fn worker_prepares_exchange_and_ingress_limits() {
             "novarocks.runtime.operator-buffer-chunks=3\n",
             "novarocks.runtime.internal-communication-ingress.worker-threads=12\n",
             "novarocks.runtime.internal-communication-ingress.max-blocking-threads=16\n",
-            "novarocks.runtime.internal-communication-ingress.ordinary-running=12\n",
-            "novarocks.runtime.internal-communication-ingress.ordinary-waiting=0\n",
             "novarocks.runtime.internal-communication-ingress.control-worker-threads=6\n",
             "novarocks.runtime.internal-communication-ingress.control-request-max-bytes=524288\n",
         ),
@@ -383,8 +381,6 @@ fn worker_prepares_exchange_and_ingress_limits() {
     let ingress = &runtime.native_ingress;
     assert_eq!(ingress.worker_threads, 12);
     assert_eq!(ingress.max_blocking_threads, 16);
-    assert_eq!(ingress.ordinary_running, 12);
-    assert_eq!(ingress.ordinary_waiting, 0);
     assert_eq!(runtime.coordination_runtime_worker_threads.get(), 2);
     assert_eq!(ingress.control_worker_threads, 6);
     assert_eq!(ingress.control_request_max_bytes, 512 * 1024);
@@ -405,8 +401,8 @@ fn role_preflight_validates_rpc_timeouts_and_ingress_capacity() {
         ),
         (
             "be",
-            "internal-communication-ingress.ordinary-running=65",
-            "ordinary_running",
+            "internal-communication-ingress.max-blocking-threads=0",
+            "max_blocking_threads",
         ),
     ] {
         let fixture = Directory::role(role);

@@ -87,9 +87,7 @@ fn nz(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).unwrap()
 }
 
-struct ComponentIngressBacking {
-    _permit: tokio::sync::OwnedSemaphorePermit,
-}
+struct ComponentIngressBacking;
 impl novarocks_worker::WorkerIngressBacking for ComponentIngressBacking {}
 
 pub struct RpcNodeFixture {
@@ -97,7 +95,6 @@ pub struct RpcNodeFixture {
     owner: Option<WorkerNodeRuntime>,
     pub control: WorkerTaskControl,
     clock: Arc<ManualClock>,
-    ingress: Arc<tokio::sync::Semaphore>,
 }
 impl RpcNodeFixture {
     pub fn start(
@@ -129,8 +126,6 @@ impl RpcNodeFixture {
         // The fixture declares its actual owners: one NodeExecution, one loader and
         // one preparation body; cleanup and protocol polling remain independent.
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
-            ordinary_running: 1,
-            ordinary_waiting: 1,
             root_read_holders: 2,
         })
         .unwrap();
@@ -194,21 +189,12 @@ impl RpcNodeFixture {
             subscription_generation: std::sync::atomic::AtomicU64::new(1),
             owner: Some(owner),
             clock,
-            ingress: Arc::new(tokio::sync::Semaphore::new(
-                policy.ingress.ordinary_running + policy.ingress.ordinary_waiting,
-            )),
         }
     }
-    /// A real component ingress position follows the original rich input.
     /// Listener admission is exercised separately by RPC system scenarios.
     pub fn ingress_responsibility(&self) -> novarocks_worker::WorkerIngressResponsibility {
-        let permit = self
-            .ingress
-            .clone()
-            .try_acquire_owned()
-            .expect("the fixture's declared original ingress positions");
         novarocks_worker::WorkerIngressResponsibility::from_admitted(Arc::new(
-            ComponentIngressBacking { _permit: permit },
+            ComponentIngressBacking,
         ))
     }
     pub fn deadline(&self) -> novarocks_worker::WorkerMonotonicInstant {

@@ -142,7 +142,7 @@ impl DirectIntentOwner {
                 matches!(
                     action,
                     "ingress-hold"
-                        | "registry-hold"
+                        | "ingress-receive"
                         | "preparation-hold"
                         | "prepared-failure-exit-hold"
                         | "unused-create-disposal-hold"

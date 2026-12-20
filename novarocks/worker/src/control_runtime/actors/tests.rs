@@ -476,9 +476,6 @@ impl Fixture {
     }
     pub(in crate::control_runtime) fn with_policy() -> Self {
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
-            ordinary_running: 1,
-            ordinary_waiting: 0,
-
             root_read_holders: 1,
         })
         .unwrap();
@@ -488,9 +485,6 @@ impl Fixture {
         let limits = ResourceVector::default();
         let effective_policy = policy.unwrap_or_else(|| {
             ControlRuntimePolicy::try_new(IngressPositionLimits {
-                ordinary_running: 1,
-                ordinary_waiting: 0,
-
                 root_read_holders: 1,
             })
             .unwrap()
