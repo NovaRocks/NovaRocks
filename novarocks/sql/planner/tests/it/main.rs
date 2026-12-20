@@ -20,13 +20,20 @@ macro_rules! installed {
     };
 }
 
+mod analyze_error;
+mod analyzer_diagnostics;
+mod binding;
 mod call_dependency_loans;
 mod call_sources;
 mod compile_control;
+mod completion;
 mod constant_folding;
+mod constant_limits;
 mod cte_multicast;
 mod fixtures;
 mod fold_observation;
+mod function_catalogue;
+mod iceberg;
 mod implementation_availability;
 mod json_grouping;
 mod json_join;
@@ -35,11 +42,13 @@ mod numeric_negation;
 mod numeric_operators;
 mod prepared_binding;
 mod prepared_description;
+mod public_contract;
 mod root_render_type;
 mod set_operations;
 mod system_relation_visibility;
 mod table_changes;
 mod table_sequence;
+mod trino_capability;
 mod truth_test_analysis;
 
 mod connector_predicates;

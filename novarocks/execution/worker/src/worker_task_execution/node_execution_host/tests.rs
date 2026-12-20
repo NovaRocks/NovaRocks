@@ -220,12 +220,16 @@ struct FilterLedger {
 /// Wraps the real factory so a test can count installs and fail a close.
 struct RecordingFilterFactory {
     ledger: Arc<FilterLedger>,
+    #[cfg(novarocks_dev_controls)]
+    inbound: Mutex<Option<novarocks_worker::runtime_filter::domain::BackendParticipantInstall>>,
 }
 
 impl RecordingFilterFactory {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             ledger: Arc::new(FilterLedger::default()),
+            #[cfg(novarocks_dev_controls)]
+            inbound: Mutex::new(None),
         })
     }
 }
@@ -238,6 +242,14 @@ impl RecordingFilterFactory {
         work: novarocks_worker::RuntimeFilterSenderWork,
     ) -> Result<Arc<RuntimeFilterParticipant>, RuntimeFilterContractError> {
         self.ledger.installs.fetch_add(1, Ordering::SeqCst);
+        #[cfg(novarocks_dev_controls)]
+        let contribution = match self.inbound.lock().unwrap().take() {
+            Some(install) => DecodedRuntimeFilterContribution {
+                install,
+                ..contribution
+            },
+            None => contribution,
+        };
         let participant = WorkerRuntimeFilterParticipantFactory::new(
             crate::runtime_filter_test_support::local_sender(),
         )

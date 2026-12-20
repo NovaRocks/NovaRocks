@@ -78,6 +78,19 @@ else: sys.exit(13)
     def commands(self, root):
         return [json.loads(line) for line in (root / 'commands').read_text().splitlines()]
 
+    def test_directory_image_is_an_independent_native_input(self):
+        for arch in ("arm64", "amd64"):
+            platform = f"linux/{arch}"
+            recipe = inputs.load_inputs(ROOT / "versions.json", platform=platform, consumer="image:ldap")
+            self.assertEqual(set(recipe["images"]), {"ldap"})
+            self.assertEqual(recipe["images"]["ldap"]["platform"], platform)
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                with self.fake_docker(root, alias=True):
+                    result = self.builder(root, recipe).image("images", "ldap")
+                self.assertEqual(result["image_id"], "sha256:actual")
+                self.assertEqual([cmd[0] for cmd in self.commands(root)], ["image"])
+
     def test_missing_reference_alias_is_checked_before_tagging(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary)

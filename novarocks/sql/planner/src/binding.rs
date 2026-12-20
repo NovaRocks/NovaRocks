@@ -504,41 +504,7 @@ impl SqlTableBindingAllocator {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::num::NonZeroU64;
-
-    use arrow::datatypes::DataType;
-
-    use super::SqlTableBindingAllocator;
-
-    #[test]
-    fn function_binding_clones_share_one_immutable_selection() {
-        let binding = crate::functions::test_resolved_aggregate("sum", &[DataType::Int64], false);
-        let clone = binding.clone();
-
-        assert!(std::ptr::eq(binding.resolved(), clone.resolved()));
-    }
-
-    #[test]
-    fn sqlx2_binding_token_is_scoped_and_nonzero() {
-        let mut first = SqlTableBindingAllocator::try_new_for_test(NonZeroU64::new(17).unwrap())
-            .expect("first allocator");
-        let second = SqlTableBindingAllocator::try_new_for_test(NonZeroU64::new(18).unwrap())
-            .expect("second allocator");
-        let first_scope = first.scope();
-        let second_scope = second.scope();
-        let binding = first.allocate().expect("first binding");
-
-        assert_eq!(binding.scope(), first_scope);
-        assert_eq!(binding.ordinal().get(), 1);
-        assert!(binding.belongs_to(first_scope));
-        assert!(!binding.belongs_to(second_scope));
-        assert_eq!(first_scope.get(), NonZeroU64::new(17).unwrap());
-    }
-}
-
-#[cfg(test)]
-mod aggregate_identity_tests;
+mod tests;
 
 /// A known SQL NULL in a strict position can decide the scalar before any
 /// runtime argument demand. Dedicated regexp control also rejects every NULL.

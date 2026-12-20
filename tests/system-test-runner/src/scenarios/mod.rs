@@ -1,6 +1,7 @@
 use crate::scenario::Scenario;
 
 mod auth_g1;
+mod auth_sources;
 mod catalog_manifest_pages;
 mod catalog_planning;
 mod catalog_publication;
@@ -151,6 +152,7 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(execution_failure_prepared::scenarios());
     scenarios.extend(table_maintenance::scenarios());
     scenarios.extend(auth_g1::scenarios());
+    scenarios.extend(auth_sources::scenarios());
     scenarios.extend(trino_interop::scenarios());
     #[cfg(unix)]
     scenarios.push(Box::<role_directories::RoleDirectories>::default());

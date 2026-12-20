@@ -652,6 +652,9 @@ pub(crate) fn required(step: &SqlStep) -> Vec<&'static str> {
     if m.query_lifecycle_structured_assertion.is_some() {
         kinds.push("runtime_lifecycle");
     }
+    if crate::native_fault::Expectation::selected(m).is_some() {
+        kinds.push(crate::native_fault::ORACLE);
+    }
     if !m.result_contains.is_empty()
         || !m.result_not_contains.is_empty()
         || !m.result_contains_any.is_empty()

@@ -54,23 +54,21 @@ datasketches = { workspace = true, features = ["theta"] }
 novarocks-aggregate-functions.workspace = true
 novarocks-window-functions.workspace = true
 novarocks-collection-functions.workspace = true
-novarocks-conversion-functions.workspace = true
 novarocks-json-functions.workspace = true
 novarocks-numeric-functions.workspace = true
 novarocks-string-functions.workspace = true
 novarocks-value-functions.workspace = true
 novarocks-iceberg = { workspace = true, features = ["reader-test-fixture"] }
 novarocks-test-compile-to-execute.workspace = true
-novarocks-sql-testkit.workspace = true
 chrono.workspace = true
 hex.workspace = true
 serde = { workspace = true, features = ["derive"] }
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
-prost.workspace = true
 novarocks-workload-control.workspace = true
 novarocks-query.workspace = true
 novarocks-local-compiler.workspace = true
 novarocks-physical-plan.workspace = true
+novarocks-physical-plan-testkit.workspace = true
 novarocks-iceberg-functions.workspace = true
 novarocks-plan-codec = { workspace = true }
 novarocks-sql = { workspace = true }

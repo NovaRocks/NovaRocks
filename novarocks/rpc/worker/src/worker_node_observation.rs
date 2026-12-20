@@ -459,11 +459,12 @@ impl NodeObservationStream {
             Ok(bookmark) => {
                 this.trace_delivery(delivery_id, diagnostic, bookmark);
                 #[cfg(novarocks_dev_controls)]
-                if catch_up_complete
-                    && !this.catch_up_complete
+                // Only this actual delivery may witness recovery. A selected,
+                // encoded or abandoned catch-up frame is still unconfirmed.
+                if !this.catch_up_complete
                     && let Some(controls) = &this.test_controls
                 {
-                    controls.observe_stream_recovery(this.node_execution, this.generation);
+                    observe_delivered_frame(controls, this.node_execution, &wire, bookmark);
                 }
                 this.catch_up_complete |= catch_up_complete;
                 Poll::Ready(Some(Ok(wire)))
@@ -547,3 +548,21 @@ fn frame_task(
         Fact::FinalCounters(receipt) => Some(receipt.identity()),
     }
 }
+
+#[cfg(novarocks_dev_controls)]
+fn observe_delivered_frame(
+    controls: &novarocks_worker_execution::test_controls::RpcTestControls,
+    node: novarocks_execution_types::NodeExecutionRef,
+    wire: &proto::TaskStatusStreamEvent,
+    receipt: NodeCoveredObservationBookmark,
+) {
+    if matches!(
+        wire.event,
+        Some(proto::task_status_stream_event::Event::CatchUpComplete(_))
+    ) {
+        controls.observe_stream_recovery(node, receipt.generation);
+    }
+}
+
+#[cfg(all(test, novarocks_dev_controls))]
+mod tests;

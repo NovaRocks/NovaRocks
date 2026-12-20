@@ -49,7 +49,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
-mod protocol;
+pub(super) mod protocol;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {

@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Check the domain and type of constraints derived across equalities.
+
 // Inspect rule-local scalar identities and residual locations before further rewrites.
 
 use super::*;
@@ -573,3 +575,6 @@ fn unsupported_range_literal_skips_range_envelope() {
         derived
     );
 }
+
+mod checked_integer;
+mod comparison_domain;

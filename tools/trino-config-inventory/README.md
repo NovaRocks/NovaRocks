@@ -76,3 +76,7 @@ cmp "$cfg_attempt/trino_484_session_reference.json" \
 ```
 
 NovaRocks 的类型、规则和处置由 Query Application 声明。其对账测试比较上游安装结果和取值样本。CFG-3e 对毫秒期限和 JSON 字符串数组执行产品输入约束。Trino 参考值和安装条件不会成为 NovaRocks 的部署缺省。
+
+### LDAP 与 JWT 注册范围
+
+两个角色各自观察 PASSWORD/ldap、JWT 文件和 HTTPS JWKS。LDAP 的 Server 绑定与 PASSWORD/file 一致，插件内部键由 Trino 484 的 LdapClientConfig、LdapAuthenticatorConfig 和本地解析测试核对。两种 JWT 输入都注册 JwtAuthenticatorConfig。仅远程来源额外注册带 ForJwt 注解的 jwk 客户端，NovaRocks 拒绝该客户端的独立参数。

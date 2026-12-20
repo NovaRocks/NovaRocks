@@ -205,14 +205,14 @@ mod tests {
     use super::{materialize_compiled_exchange_receivers, test_receiver_creation_factory};
     use crate::exec::fragment::program::FragmentNodeId;
     use crate::runtime::exchange::ExchangeKey;
-    use crate::runtime::task::handle::compiled_prepare::tests::sql_gather_receiver_program;
+    use crate::runtime::task::handle::compiled_prepare::tests::gather_receiver_program;
     use crate::runtime::task::instance::{ExchangeInputAssignment, ExchangeInputAssignments};
     use crate::runtime::task::io::UnavailableExchangeReceiverPort;
     use novarocks_cluster_types::UniqueId;
 
     #[test]
     fn exchange_binding_takes_sender_count_from_instance_and_key_from_finst_id() {
-        let program = sql_gather_receiver_program();
+        let program = gather_receiver_program();
         let receiver = program
             .exchange_inputs()
             .values()

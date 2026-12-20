@@ -825,3 +825,55 @@ fn domain_rejection_is_not_a_tonic_error() {
     );
     assert_eq!(response.rejection_reason, "semantic rejection");
 }
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn accepted_fault_hit_cannot_substitute_for_receiver_installation() {
+    use novarocks_dev_controls::{
+        QueryLifecycleFaultKind::{
+            RuntimeFilterContributionAckDrop as DropOnly,
+            RuntimeFilterContributionAckDropRendezvous as Rendezvous,
+        },
+        rpc_binding::fault_binding_path,
+        target_binding::ReplayExit,
+    };
+    use novarocks_worker_execution::test_controls::{
+        RpcTestControls,
+        testkit::{bind_statement, controlled},
+    };
+
+    // The default test ingress has no participant to hold. The private
+    // response decision must distinguish the two authorized actions.
+    struct WithoutParticipant(Arc<RpcTestControls>);
+    impl RuntimeFilterEnvelopeIngress for WithoutParticipant {
+        fn test_controls(&self) -> Option<Arc<RpcTestControls>> {
+            Some(self.0.clone())
+        }
+        fn accept(&self, _: RuntimeFilterEnvelope) -> RuntimeFilterIngressResult {
+            RuntimeFilterIngressResult::accepted()
+        }
+    }
+
+    for kind in [Rendezvous, DropOnly] {
+        let control = controlled(kind.as_str());
+        let execution = runtime_filter_fault_execution_id(UniqueId::new(11, 12), 14).unwrap();
+        bind_statement(&control, kind, execution, &control.token);
+        let ingress = Arc::new(WithoutParticipant(control.controls.clone()));
+        let envelope = valid_wire_envelope(proto::filter::RuntimeFilterEnvelopeKind::Contribution);
+        let status = handle_runtime_filter_envelope(ingress.clone(), envelope.clone()).unwrap_err();
+        let path = fault_binding_path(control.directory.path(), kind, 0, &control.token);
+        assert!(path.with_extension("hit.json").exists());
+        let exit = path.with_extension("exit.json");
+        if kind == Rendezvous {
+            assert_eq!(status.code(), Code::FailedPrecondition);
+            let receipt: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(exit).unwrap()).unwrap();
+            assert_eq!(receipt["reason"], serde_json::json!(ReplayExit::RolledBack));
+        } else {
+            assert_eq!(status.code(), Code::DeadlineExceeded);
+            assert!(!exit.exists());
+        }
+        handle_runtime_filter_envelope(ingress, envelope).unwrap();
+        control.controls.action_result().unwrap();
+    }
+}

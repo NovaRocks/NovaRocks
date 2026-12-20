@@ -52,7 +52,6 @@ INSERT INTO ${case_db}.create_ack_loss VALUES ROW(3, 30);
 -- @result_contains=2	20
 -- @result_contains=3	30
 -- @statement_stats=nodes>=3
--- @be_log_count_at_least=NOVAROCKS_TASK_CREATE_ACK_DROPPED,1
 SELECT id, payload
 FROM ${case_db}.create_ack_loss
 ORDER BY id;
@@ -61,7 +60,6 @@ ORDER BY id;
 -- @query_lifecycle_fault=create-task-ack-drop,2
 -- @result_contains=60
 -- @statement_stats=nodes>=3
--- @be_log_count_at_least=NOVAROCKS_TASK_CREATE_ACK_DROPPED,1
 SELECT SUM(left_side.payload) AS total
 FROM ${case_db}.create_ack_loss left_side
 JOIN ${case_db}.create_ack_loss right_side

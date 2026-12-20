@@ -392,6 +392,7 @@ pub(crate) fn test_auth(allow: bool) -> std::sync::Arc<dyn novarocks_http_access
         management_https: false,
         insecure_mapping: Mapping::Identity,
         password_mapping: Mapping::Identity,
+        jwt: None,
         passwords: vec![],
         groups: None,
     })

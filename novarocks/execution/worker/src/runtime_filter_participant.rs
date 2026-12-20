@@ -22,6 +22,10 @@
 //! the installed channel sessions; no Core runtime-filter service is retained
 //! by this participant.
 
+#[cfg(novarocks_dev_controls)]
+use crate::test_controls::RpcFaultClaim;
+#[cfg(novarocks_dev_controls)]
+use novarocks_dev_controls::target_binding::ReplayExit;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[cfg(novarocks_dev_controls)]
 use std::sync::Condvar;
@@ -153,7 +157,7 @@ pub struct RuntimeFilterParticipant {
     dispatch_closed: Arc<RwLock<bool>>,
     close_hook: RuntimeFilterParticipantCloseHook,
     #[cfg(novarocks_dev_controls)]
-    accepted_contribution_retry_rendezvous: AcceptedContributionRetryRendezvous,
+    retry: Arc<AcceptedContributionRetryRendezvous>,
 }
 
 /// Runner-only synchronization for the Accepted-after-ACK-drop scenario.
@@ -163,42 +167,79 @@ pub struct RuntimeFilterParticipant {
 /// registry or a transport fallback, so ordinary builds and all non-faulted
 /// attempts retain their normal release/no-op behavior.
 #[cfg(novarocks_dev_controls)]
+#[derive(Default)]
 struct AcceptedContributionRetryRendezvous {
-    state: Mutex<AcceptedContributionRetryRendezvousState>,
+    state: Mutex<RetryState>,
     changed: Condvar,
-    claim: Mutex<Option<crate::test_controls::RpcFaultClaim>>,
 }
 
 #[cfg(novarocks_dev_controls)]
-#[derive(Copy, Clone, Eq, PartialEq)]
-enum AcceptedContributionRetryRendezvousState {
-    Idle,
-    Armed {
-        channel_id: RuntimeFilterChannelId,
-        route: WorkerRpcContributionRouteIdentity,
-    },
-    DuplicateObserved,
+#[derive(Default)]
+struct RetryState {
+    sealing: bool,
+    armed: Option<AcceptedContribution>,
+    exit: Option<ReplayExit>,
+}
+
+#[cfg(novarocks_dev_controls)]
+struct AcceptedContribution {
+    channel_id: RuntimeFilterChannelId,
+    route: WorkerRpcContributionRouteIdentity,
+    claim: RpcFaultClaim,
+}
+
+#[cfg(novarocks_dev_controls)]
+struct RetryReceipt {
+    claim: RpcFaultClaim,
+    reason: ReplayExit,
+}
+
+#[cfg(novarocks_dev_controls)]
+impl RetryReceipt {
+    // Only the winner owns this publication. The session retains any error
+    // even when the original RPC has already returned to its caller.
+    fn publish(self) {
+        if let Err(error) = self.claim.record_replay_exit(self.reason) {
+            tracing::warn!(%error, "failed to publish runtime filter replay exit");
+        }
+    }
+}
+
+#[cfg(novarocks_dev_controls)]
+impl RetryState {
+    fn finish(&mut self, event: Option<ReplayExit>) -> Option<RetryReceipt> {
+        let claim = &self.armed.as_ref()?.claim;
+        let reason = if !claim.cancellation().is_active() {
+            ReplayExit::AuthorizationEnded
+        } else {
+            match claim.action_ended() {
+                Ok(true) => ReplayExit::ActionEnded,
+                Ok(false) => event?,
+                Err(error) => {
+                    claim.retain_failure(&error);
+                    ReplayExit::RolledBack
+                }
+            }
+        };
+        self.exit = Some(reason);
+        let claim = self
+            .armed
+            .take()
+            .expect("the original contribution is armed")
+            .claim;
+        Some(RetryReceipt { claim, reason })
+    }
 }
 
 #[cfg(novarocks_dev_controls)]
 impl AcceptedContributionRetryRendezvous {
-    fn new() -> Self {
-        Self {
-            state: Mutex::new(AcceptedContributionRetryRendezvousState::Idle),
-            changed: Condvar::new(),
-            claim: Mutex::new(None),
-        }
-    }
-
-    fn arm(
-        &self,
-        channel_id: RuntimeFilterChannelId,
-        route: WorkerRpcContributionRouteIdentity,
-        claim: crate::test_controls::RpcFaultClaim,
-    ) {
+    fn arm(&self, contribution: AcceptedContribution) -> Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        *self.claim.lock().unwrap_or_else(|error| error.into_inner()) = Some(claim);
-        *state = AcceptedContributionRetryRendezvousState::Armed { channel_id, route };
+        if state.sealing || state.exit.is_some() || state.armed.is_some() {
+            return Err("runtime filter retry rendezvous is already armed or sealed".into());
+        }
+        state.armed = Some(contribution);
+        Ok(())
     }
 
     fn observe_duplicate(
@@ -206,45 +247,48 @@ impl AcceptedContributionRetryRendezvous {
         kind: BackendEnvelopeKind,
         channel_id: RuntimeFilterChannelId,
         route: WorkerRpcRouteIdentity,
-    ) {
+    ) -> Option<RetryReceipt> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let AcceptedContributionRetryRendezvousState::Armed {
-            channel_id: armed_channel_id,
-            route: armed_route,
-        } = *state
-        else {
-            return;
-        };
-        if kind == BackendEnvelopeKind::Contribution
-            && channel_id == armed_channel_id
-            && route == WorkerRpcRouteIdentity::Contribution(armed_route)
-        {
-            *state = AcceptedContributionRetryRendezvousState::DuplicateObserved;
-            self.changed.notify_all();
-        }
+        let armed = state.armed.as_ref()?;
+        let matches = kind == BackendEnvelopeKind::Contribution
+            && channel_id == armed.channel_id
+            && route == WorkerRpcRouteIdentity::Contribution(armed.route);
+        let receipt = state.finish(matches.then_some(ReplayExit::Matched))?;
+        drop(state);
+        self.changed.notify_all();
+        Some(receipt)
     }
 
-    fn wait_for_duplicate(&self) {
+    // Seal and installation contend for this same transition. No authority
+    // registry, dispatch gate or snapshot initializer is held while waiting.
+    fn begin_seal(&self) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        while matches!(
-            *state,
-            AcceptedContributionRetryRendezvousState::Armed { .. }
-        ) {
-            if self
-                .claim
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .as_ref()
-                .is_some_and(|claim| !claim.cancellation().is_active())
-            {
-                break;
+        state.sealing = true;
+        #[cfg(test)]
+        self.changed.notify_all();
+        while state.armed.is_some() {
+            if let Some(receipt) = state.finish(None) {
+                drop(state);
+                self.changed.notify_all();
+                receipt.publish();
+                return;
             }
+            // Only the original action and session determine the deadline.
             state = self
                 .changed
                 .wait_timeout(state, std::time::Duration::from_millis(20))
                 .unwrap_or_else(|error| error.into_inner())
                 .0;
         }
+    }
+
+    fn close(&self) -> Option<RetryReceipt> {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.sealing = true;
+        let receipt = state.finish(Some(ReplayExit::Closed))?;
+        drop(state);
+        self.changed.notify_all();
+        Some(receipt)
     }
 }
 
@@ -281,7 +325,7 @@ impl RuntimeFilterParticipant {
             dispatch_closed: Arc::new(RwLock::new(false)),
             close_hook: Arc::new(|_, _| Ok(())),
             #[cfg(novarocks_dev_controls)]
-            accepted_contribution_retry_rendezvous: AcceptedContributionRetryRendezvous::new(),
+            retry: Arc::default(),
         }))
     }
 
@@ -399,16 +443,9 @@ impl RuntimeFilterParticipant {
         {
             return rejected(QUERY_UNAVAILABLE_REJECTION);
         }
-        self.dispatch_admitted_envelope(envelope)
-    }
-
-    fn dispatch_admitted_envelope(
-        &self,
-        envelope: WorkerRuntimeFilterEnvelope,
-    ) -> BackendIngressResult {
         let kind = envelope.kind();
-        let channel_id = envelope.channel_id();
-        let route = *envelope.route_identity();
+        #[cfg(novarocks_dev_controls)]
+        let (channel_id, route) = (envelope.channel_id(), *envelope.route_identity());
         let result = match kind {
             BackendEnvelopeKind::Contribution | BackendEnvelopeKind::ProducerClosed => {
                 self.dispatch_producer_envelope(envelope)
@@ -425,8 +462,11 @@ impl RuntimeFilterParticipant {
         if result.status()
             == novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Duplicate
         {
-            self.accepted_contribution_retry_rendezvous
-                .observe_duplicate(kind, channel_id, route);
+            let receipt = self.retry.observe_duplicate(kind, channel_id, route);
+            drop(closed);
+            if let Some(receipt) = receipt {
+                receipt.publish();
+            }
         }
         result
     }
@@ -438,18 +478,25 @@ impl RuntimeFilterParticipant {
         &self,
         channel_id: RuntimeFilterChannelId,
         route: WorkerRpcContributionRouteIdentity,
-        claim: crate::test_controls::RpcFaultClaim,
-    ) {
-        self.accepted_contribution_retry_rendezvous
-            .arm(channel_id, route, claim);
+        claim: RpcFaultClaim,
+    ) -> Result<(), String> {
+        let closed = self
+            .dispatch_closed
+            .read()
+            .expect("runtime filter dispatch gate");
+        if *closed || self.state.is_cancelled() || claim.execution_id != self.execution_id {
+            return Err("runtime filter retry requires the original live participant".into());
+        }
+        self.retry.arm(AcceptedContribution {
+            channel_id,
+            route,
+            claim,
+        })
     }
 
-    /// Blocks only a debug-faulted participant's release until its exact
-    /// duplicate retry arrives.  The ordinary participant never waits here.
     #[cfg(novarocks_dev_controls)]
-    pub fn wait_for_accepted_contribution_retry_rendezvous(&self) {
-        self.accepted_contribution_retry_rendezvous
-            .wait_for_duplicate();
+    pub(crate) fn begin_runtime_filter_seal(&self) {
+        self.retry.begin_seal();
     }
 
     fn dispatch_delivery_envelope(
@@ -532,9 +579,15 @@ impl RuntimeFilterParticipant {
             .write()
             .expect("runtime filter dispatch gate");
         *closed = true;
+        #[cfg(novarocks_dev_controls)]
+        let receipt = self.retry.close();
         self.state.close();
         self.outbound.transport_sink.shutdown();
         drop(closed);
+        #[cfg(novarocks_dev_controls)]
+        if let Some(receipt) = receipt {
+            receipt.publish();
+        }
         (self.close_hook)(self, reason)
     }
 
@@ -560,6 +613,12 @@ impl RuntimeFilterParticipant {
         &self,
         reason: QueryTerminationReason,
     ) -> RuntimeFilterObservationSnapshot {
+        // Teardown can freeze the observation without a normal seal. Retire
+        // any outstanding retry before that snapshot, without waiting.
+        #[cfg(novarocks_dev_controls)]
+        if let Some(receipt) = self.retry.close() {
+            receipt.publish();
+        }
         self.outbound.drain_transport_completions();
         self.state.prepare_terminal_capture(
             reason == QueryTerminationReason::QueryTerminationCoordinatorFinalize,
@@ -587,7 +646,7 @@ impl RuntimeFilterParticipant {
             dispatch_closed: Arc::clone(&self.dispatch_closed),
             close_hook,
             #[cfg(novarocks_dev_controls)]
-            accepted_contribution_retry_rendezvous: AcceptedContributionRetryRendezvous::new(),
+            retry: Arc::clone(&self.retry),
         })
     }
 }
@@ -1065,7 +1124,10 @@ fn outbound_violation(detail: impl Into<Arc<str>>) -> RuntimeFilterContractViola
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) mod retry;
+
     use std::collections::BTreeSet;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
@@ -1972,11 +2034,10 @@ mod tests {
         }));
     }
 
-    fn inbound_contribution_participant(
-        observer: Option<Arc<dyn WorkerRuntimeFilterEventObserver>>,
-    ) -> (Arc<RuntimeFilterParticipant>, WorkerRuntimeFilterEnvelope) {
+    pub(crate) fn inbound_contribution_install(
+        identity: BackendParticipantIdentity,
+    ) -> (BackendParticipantInstall, WorkerRuntimeFilterEnvelope) {
         let fixture = WorkerRuntimeFilterFixture::membership();
-        let identity = fixture.identity();
         let producer = fixture.producer_contract();
         let source_instance = UniqueId::new(101, 102);
         let witness = novarocks_worker::runtime_filter::domain::BackendCoverageWitnessId::new(29);
@@ -2036,6 +2097,36 @@ mod tests {
         .expect("aggregator routing");
         let install = BackendParticipantInstall::new(identity, 2, [channel], routing)
             .expect("aggregator install");
+        let contribution = fixture.membership_contribution();
+        let envelope = {
+            WorkerRuntimeFilterEnvelope::new(
+                BackendEnvelopeKind::Contribution,
+                identity,
+                producer.channel_id(),
+                WorkerRpcRouteIdentity::contribution(WorkerRpcContributionRouteIdentity::new(
+                    producer.binding_id(),
+                    source_instance,
+                    novarocks_execution::runtime_filter::PartitionId::new(0),
+                    novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(0),
+                )),
+                Some(BackendProducerOpenMetadata::try_new(1).expect("producer open")),
+                None,
+                contribution.contract_digest(),
+                contribution.canonical_bytes().clone(),
+            )
+            .expect("contribution envelope")
+        };
+
+        (install, envelope)
+    }
+
+    fn inbound_contribution_participant(
+        observer: Option<Arc<dyn WorkerRuntimeFilterEventObserver>>,
+    ) -> (Arc<RuntimeFilterParticipant>, WorkerRuntimeFilterEnvelope) {
+        let fixture = WorkerRuntimeFilterFixture::membership();
+        let identity = fixture.identity();
+        let (install, envelope) = inbound_contribution_install(identity);
+        let producer = fixture.producer_contract();
         let observation = RuntimeFilterObservationEmitter::from_install(&install, observer);
         let session = Arc::new(
             WorkerRuntimeFilterSession::from_channel_install(
@@ -2060,26 +2151,6 @@ mod tests {
             Arc::new(DiscardSink),
         )
         .expect("aggregator participant");
-        let contribution = fixture.membership_contribution();
-        let envelope = {
-            WorkerRuntimeFilterEnvelope::new(
-                BackendEnvelopeKind::Contribution,
-                identity,
-                producer.channel_id(),
-                WorkerRpcRouteIdentity::contribution(WorkerRpcContributionRouteIdentity::new(
-                    producer.binding_id(),
-                    source_instance,
-                    novarocks_execution::runtime_filter::PartitionId::new(0),
-                    novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(0),
-                )),
-                Some(BackendProducerOpenMetadata::try_new(1).expect("producer open")),
-                None,
-                contribution.contract_digest(),
-                contribution.canonical_bytes().clone(),
-            )
-            .expect("contribution envelope")
-        };
-
         (participant, envelope)
     }
 
@@ -2318,48 +2389,5 @@ mod tests {
                 novarocks_execution::runtime_filter::UnavailableReason::MaterializationFailed
             ))
         ));
-    }
-}
-
-#[cfg(all(test, novarocks_dev_controls))]
-mod session_rendezvous_tests {
-    use super::*;
-    use crate::test_controls::testkit::controlled;
-    #[test]
-    fn accepted_contribution_hold_releases_on_session_end_and_waiter_really_exits() {
-        let mut fixture = controlled("runtime-filter-contribution-ack-drop-rendezvous");
-        let kind=novarocks_dev_controls::QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous;
-        novarocks_dev_controls::target_binding::StatementExecutionBinding::new(
-            "rpc-tests".into(),
-            fixture.token.clone(),
-            0,
-            fixture.process,
-            fixture.execution,
-        )
-        .unwrap()
-        .write_private(&novarocks_dev_controls::rpc_binding::fault_binding_path(
-            fixture.directory.path(),
-            kind,
-            0,
-            &fixture.token,
-        ))
-        .unwrap();
-        let claim = fixture
-            .controls
-            .claim_receiver(kind, fixture.execution)
-            .unwrap()
-            .unwrap();
-        let rendezvous = Arc::new(AcceptedContributionRetryRendezvous::new());
-        let route = WorkerRpcContributionRouteIdentity::new(
-            novarocks_execution::runtime_filter::RuntimeFilterBindingId::new(1),
-            UniqueId::new(3, 5),
-            novarocks_execution::runtime_filter::PartitionId::new(0),
-            novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(1),
-        );
-        rendezvous.arm(RuntimeFilterChannelId::new(1), route, claim);
-        let worker = Arc::clone(&rendezvous);
-        let waiter = std::thread::spawn(move || worker.wait_for_duplicate());
-        fixture.runner.end_and_join().unwrap();
-        waiter.join().unwrap();
     }
 }

@@ -18,7 +18,9 @@
 use crate::deployment_config::public_declaration;
 
 use super::{DefaultSource, RoleValue, declared};
-use novarocks_http_security::config::{GroupCase, GroupFile, PasswordFile};
+use novarocks_http_security::config::{
+    GroupCase, GroupFile, LdapBind, LdapConfig, LdapSearch, PasswordConfig, PasswordFile,
+};
 use std::collections::BTreeMap;
 use std::fs;
 use std::time::Duration;
@@ -298,6 +300,24 @@ const PASSWORD_KEYS: &[&str] = &[
     "file.refresh-period",
     "file.auth-token-cache.max-size",
 ];
+const LDAP_KEYS: &[&str] = &[
+    "password-authenticator.name",
+    "ldap.url",
+    "ldap.allow-insecure",
+    "ldap.ignore-referrals",
+    "ldap.user-bind-pattern",
+    "ldap.user-base-dn",
+    "ldap.group-auth-pattern",
+    "ldap.bind-dn",
+    "ldap.bind-password",
+    "ldap.timeout.connect",
+    "ldap.timeout.read",
+    "ldap.cache-ttl",
+    "ldap.ssl.keystore.path",
+    "ldap.ssl.truststore.path",
+    "ldap.ssl.keystore.password",
+    "ldap.ssl.truststore.password",
+];
 const GROUP_KEYS: &[&str] = &[
     "group-provider.name",
     "file.group-file",
@@ -306,12 +326,12 @@ const GROUP_KEYS: &[&str] = &[
 ];
 
 pub(super) fn security_property(key: &str) -> bool {
-    PASSWORD_KEYS.contains(&key) || GROUP_KEYS.contains(&key)
+    PASSWORD_KEYS.contains(&key) || LDAP_KEYS.contains(&key) || GROUP_KEYS.contains(&key)
 }
 
 #[derive(Default)]
 pub(super) struct SecurityPlugins {
-    pub passwords: Vec<PasswordFile>,
+    pub passwords: Vec<PasswordConfig>,
     pub groups: Option<GroupFile>,
     pub password_sources: Vec<Source>,
     pub group_source: Option<Source>,
@@ -428,7 +448,7 @@ fn load_security_plugin(
     };
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(unreadable)?;
-    let settings = properties::read(&bytes).map_err(|error| {
+    let mut settings = properties::read(&bytes).map_err(|error| {
         let mut source = origin.clone();
         source.line = Some(error.line);
         source.key = error.key;
@@ -438,7 +458,48 @@ fn load_security_plugin(
             Some("Authentication plugin properties"),
         )
     })?;
-    let keys = if password { PASSWORD_KEYS } else { GROUP_KEYS };
+    let name_key = if password {
+        PASSWORD_KEYS[0]
+    } else {
+        GROUP_KEYS[0]
+    };
+    let raw = settings.remove(name_key).ok_or_else(|| {
+        directory.error(
+            &Source {
+                key: Some(name_key.into()),
+                ..origin.clone()
+            },
+            DiagnosticKind::MissingValue,
+            Some("Required authentication plugin name"),
+        )
+    })?;
+    let name = directory.resolve_plugin(
+        name_key,
+        Source {
+            key: Some(name_key.into()),
+            line: Some(raw.line),
+            ..origin.clone()
+        },
+        raw,
+    )?;
+    let keys = match (password, name.as_str()) {
+        (true, "file") => PASSWORD_KEYS,
+        (true, "ldap") => LDAP_KEYS,
+        (false, "file") => GROUP_KEYS,
+        _ => {
+            return Err(directory.error(
+                &name.source,
+                DiagnosticKind::UnsupportedPlugin(Impact::Security),
+                Some("Unsupported authentication plugin"),
+            ));
+        }
+    };
+    directory.record_value(
+        name_key,
+        &name,
+        RuntimeState::Effective(name.as_str().to_owned()),
+        declared(FilePurpose::Plugin, name_key).description,
+    );
     let mut values: BTreeMap<String, RoleValue> = BTreeMap::new();
     for (key, raw) in settings {
         let source = Source {
@@ -475,13 +536,14 @@ fn load_security_plugin(
             )
         })
     };
-    let name = required(keys[0])?;
-    if name.as_str() != "file" {
-        return Err(directory.error(
-            &name.source,
-            DiagnosticKind::UnsupportedPlugin(Impact::Security),
-            Some("Only the file plugin is supported"),
-        ));
+    if name.as_str() == "ldap" {
+        let config = ldap_config(directory, &values, &origin)?;
+        plugins
+            .passwords
+            .push(PasswordConfig::Ldap(Box::new(config)));
+        plugins.password_sources.push(name.source);
+        record(directory.report_mut(), rule, origin, PluginState::Active);
+        return Ok(());
     }
     let data = required(keys[1])?;
     if data.as_str().is_empty() {
@@ -518,11 +580,14 @@ fn load_security_plugin(
                 })?,
             None => 1000,
         };
-        plugins.passwords.push(PasswordFile {
-            path,
-            refresh,
-            cache_size,
-        });
+        plugins.passwords.push(
+            PasswordFile {
+                path,
+                refresh,
+                cache_size,
+            }
+            .into(),
+        );
         plugins.password_sources.push(data.source.clone());
     } else {
         let case = match values.get("group-provider.group-case") {
@@ -549,4 +614,157 @@ fn load_security_plugin(
     }
     record(directory.report_mut(), rule, origin, PluginState::Active);
     Ok(())
+}
+
+fn ldap_config(
+    directory: &RoleDirectory,
+    values: &BTreeMap<String, RoleValue>,
+    origin: &Source,
+) -> Result<LdapConfig, Diagnostic> {
+    use novarocks_http_security::outbound::{LDAP_PEM, client_tls};
+    use novarocks_secret::SecretValue;
+
+    let error = |key: &str, reason| {
+        if let Some(value) = values.get(key) {
+            directory.error(&value.source, DiagnosticKind::InvalidValue, Some(reason))
+        } else {
+            directory.error(
+                &Source {
+                    key: Some(key.to_owned()),
+                    ..origin.clone()
+                },
+                DiagnosticKind::MissingValue,
+                Some(reason),
+            )
+        }
+    };
+    let text = |key: &str| values.get(key).map(RoleValue::as_str);
+    let required = |key: &str| {
+        text(key)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| error(key, "Required nonempty LDAP setting"))
+    };
+    let boolean = |key: &str| {
+        text(key).map_or(Ok(false), |raw| {
+            novarocks_config_value::parse_boolean(raw)
+                .map_err(|_| error(key, "Expected true or false"))
+        })
+    };
+    let duration = |key: &str, seconds| {
+        text(key).map_or(Ok(Duration::from_secs(seconds)), |raw| {
+            super::http::refresh_interval(raw, 0)
+                .ok_or_else(|| error(key, "Expected a nonnegative duration"))
+        })
+    };
+    let allow_insecure = boolean("ldap.allow-insecure")?;
+    let url = url::Url::parse(required("ldap.url")?)
+        .ok()
+        .filter(|url| {
+            url.host().is_some()
+                && matches!(url.scheme(), "ldap" | "ldaps")
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+        .ok_or_else(|| error("ldap.url", "Expected an ldap:// or ldaps:// directory URL"))?;
+    if url.scheme() == "ldap" && !allow_insecure {
+        return Err(error(
+            "ldap.url",
+            "Plaintext LDAP requires ldap.allow-insecure=true",
+        ));
+    }
+    let search = || -> Result<LdapSearch, Diagnostic> {
+        let base = required("ldap.user-base-dn")?.to_owned();
+        let filter = required("ldap.group-auth-pattern")?;
+        if !filter.contains("${USER}") {
+            return Err(error(
+                "ldap.group-auth-pattern",
+                "Search filter must contain ${USER}",
+            ));
+        }
+        Ok(LdapSearch {
+            base,
+            filter: filter.to_owned(),
+        })
+    };
+    let bind = match (text("ldap.bind-dn"), text("ldap.bind-password")) {
+        (Some(_), Some(_)) => LdapBind::Service {
+            dn: required("ldap.bind-dn")?.to_owned(),
+            password: SecretValue::new(required("ldap.bind-password")?),
+            search: search()?,
+        },
+        (None, None) => {
+            let key = "ldap.user-bind-pattern";
+            let patterns: Vec<_> = required(key)?
+                .split(':')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if patterns.is_empty() {
+                return Err(error(
+                    key,
+                    "Expected a direct bind template containing ${USER}",
+                ));
+            }
+            if let Some(index) = patterns.iter().position(|s| !s.contains("${USER}")) {
+                return Err(directory.error(
+                    &values[key].source,
+                    DiagnosticKind::InvalidTemplateCandidate(index + 1),
+                    Some("Bind template must contain ${USER}"),
+                ));
+            }
+            let group = text("ldap.group-auth-pattern")
+                .map(|_| search())
+                .transpose()?;
+            LdapBind::Direct { patterns, group }
+        }
+        (Some(_), None) => {
+            return Err(error(
+                "ldap.bind-dn",
+                "Set ldap.bind-password together with ldap.bind-dn",
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(error(
+                "ldap.bind-password",
+                "Set ldap.bind-dn together with ldap.bind-password",
+            ));
+        }
+    };
+    for key in ["ldap.ssl.keystore.password", "ldap.ssl.truststore.password"] {
+        if values.contains_key(key) {
+            return Err(error(key, LDAP_PEM));
+        }
+    }
+    let ca = text("ldap.ssl.truststore.path").map(|s| directory.loader_path(s));
+    let identity = text("ldap.ssl.keystore.path").map(|s| directory.loader_path(s));
+    let ignore_referrals = boolean("ldap.ignore-referrals")?;
+    let tls = (url.scheme() == "ldaps"
+        || ca.is_some()
+        || identity.is_some()
+        || (!ignore_referrals && !matches!(bind, LdapBind::Direct { group: None, .. })))
+    .then(|| client_tls(ca.as_deref(), identity.as_deref()).map(std::sync::Arc::new))
+    .transpose()
+    .map_err(|reason| {
+        error(
+            if identity.is_some() && reason == novarocks_http_security::outbound::LDAP_IDENTITY {
+                "ldap.ssl.keystore.path"
+            } else if ca.is_some() {
+                "ldap.ssl.truststore.path"
+            } else {
+                "ldap.url"
+            },
+            reason,
+        )
+    })?;
+    Ok(LdapConfig {
+        url,
+        allow_insecure,
+        bind,
+        tls,
+        ignore_referrals,
+        connect_timeout: duration("ldap.timeout.connect", 60)?,
+        read_timeout: duration("ldap.timeout.read", 60)?,
+        cache_ttl: duration("ldap.cache-ttl", 3600)?,
+    })
 }

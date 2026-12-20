@@ -490,27 +490,6 @@ impl WorkerNodeExecutionHost {
         facts.participant.clone()
     }
 
-    #[cfg(novarocks_dev_controls)]
-    fn wait_for_accepted_contribution_retry_rendezvous(&self, node_execution: NodeExecutionRef) {
-        let participant = {
-            let node_executions = self
-                .node_executions
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let Some(installed) = node_executions.get(node_execution) else {
-                return;
-            };
-            let facts = installed
-                .facts
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            facts.participant.clone()
-        };
-        if let Some(participant) = participant {
-            participant.wait_for_accepted_contribution_retry_rendezvous();
-        }
-    }
-
     /// The participant this host installed for the exact attempt.
     ///
     /// This is the read side a peer backend reaches: a runtime-filter envelope
@@ -1238,6 +1217,21 @@ impl NodeExecutionHostInstance for RpcNodeExecutionInstance {
             )
             .expect("authorized RF sealing gate");
         }
+        // Only normal instance sealing may wait. Keep ingress live and leave
+        // the facts and OnceLock available to concurrent teardown.
+        #[cfg(novarocks_dev_controls)]
+        {
+            let participant = self
+                .installed
+                .facts
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .participant
+                .clone();
+            if let Some(participant) = participant {
+                participant.begin_runtime_filter_seal();
+            }
+        }
         self.installed.seal(self.node_execution)
     }
     fn release(&self) -> FinalNodeExecutionEvidence {
@@ -1362,8 +1356,6 @@ impl NodeExecutionHost for WorkerNodeExecutionHost {
     }
 
     fn release(&self, node_execution: NodeExecutionRef) -> FinalNodeExecutionEvidence {
-        #[cfg(novarocks_dev_controls)]
-        self.wait_for_accepted_contribution_retry_rendezvous(node_execution);
         let installed = {
             let mut node_executions = self
                 .node_executions

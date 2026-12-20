@@ -125,131 +125,101 @@ fn instance(
     )
 }
 
-pub(in crate::runtime::task) fn sql_gather_receiver_program() -> Arc<LocalProgram> {
-    use novarocks_connector_api::PureConnectorProgramCatalog;
-    use novarocks_local_compiler::{
-        LocalCompileOptions, compile_fragment, validate_fragment_connectors,
+/// Compile a single Int32 stream into a result fragment. The Task owns
+/// receiver registration and cleanup once the program has been compiled.
+pub(in crate::runtime::task) fn gather_receiver_program() -> Arc<LocalProgram> {
+    use crate::exec::operators::aggregate_fixture::{
+        compile, dop, edge, packages, receive, values,
     };
-    use novarocks_local_program::KernelAbiVersion;
+    use crate::exec::operators::family_fixture::{
+        constant_policy,
+        constant_sources::{FragmentBuilder, PlanBuilder, Sources, control},
+        seal_no_call_units,
+    };
+    use arrow::datatypes::DataType;
+    use novarocks_functions::ConstantValue;
     use novarocks_physical_plan::{
-        FragmentPackageAdmission, NodeKind, PipelineDopDomain, PlanLimits, PlanVersionId,
-        PropertyProofProjectionLimits, extract_fragment_packages,
+        Distribution, EdgeId, FragmentId, FragmentSink, PlanVersionId, ResultField, ResultPort,
+        StagePlacementPolicy, ValueType,
     };
-    use novarocks_sql::compiler::{
-        DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
-        SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext,
-        SqlStatementInput,
-    };
+    use novarocks_scalar_types::CompilePhase;
 
-    // Explicit table-free fixture limits; no scan or runtime creator is mocked.
-    let policy =
-        novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
-            max_rows: 16,
-            max_array_nodes: 128,
-            max_logical_elements: 1024,
-            max_retained_buffer_bytes: 1 << 20,
-            max_type_depth: 64,
-            max_type_nodes: 4096,
-            max_dictionary_depth: 64,
-            max_metadata_bytes: 1 << 20,
-            max_library_validation_work: 1 << 20,
-            max_library_validation_bytes: 1 << 20,
-        });
-    let control = SqlCompileControl::unbounded();
-    let functions = Arc::new(crate::test_catalogue::random());
-    let request = SqlFinalPlanCompileRequest::new(
-        PlanVersionId::try_new([73; 16]).unwrap(),
-        SqlStatementInput::parsed_query(crate::exec::expr::test_support::parse_query("SELECT 1")),
-        SqlCompileIntent::Query,
-        SqlSessionContext {
-            sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            current_catalog: Some("iceberg".into()),
-            current_database: "db".into(),
-            optimizer_settings: SessionOptimizerSettings::default(),
-        },
-        SqlPlanningEnvironment::Distributed,
-        Arc::new(functions.metadata().clone()),
-        Arc::clone(&functions),
-        policy,
-        SqlCompileControl::unbounded(),
-        PipelineDopDomain {
-            min: 1,
-            max: 1,
-            requires_power_of_two: false,
-        },
-        DEFAULT_COMPLETION_LIMITS,
-    )
-    .try_into_completion()
-    .unwrap();
-    let source = SqlCompiler::start(request, &control)
-        .unwrap()
-        .into_complete()
-        .expect("SELECT 1 needs no connector observation")
-        .into_parts()
-        .0;
-    let mut pruning = BTreeMap::new();
-    let mut admissions = BTreeMap::new();
-    for &id in source.plan().fragments().keys() {
-        pruning.insert(
-            id,
-            novarocks_physical_plan::FrozenFragmentPruning::try_new(id, vec![], &control).unwrap(),
-        );
-        admissions.insert(
-            id,
-            FragmentPackageAdmission {
-                plan_limits: PlanLimits::FROZEN,
-                source_retained_bytes: 64 << 20,
-                property_projection_limits: PropertyProofProjectionLimits {
-                    max_request_bytes: 16 << 20,
-                    max_coexisting_bytes: 256 << 20,
-                    max_projection_work: 16 << 20,
-                },
-            },
-        );
-    }
-    let receiver_fragment = source
-        .plan()
-        .fragments()
-        .iter()
-        .find(|(_, fragment)| {
-            fragment
-                .nodes()
-                .values()
-                .any(|node| matches!(node.kind, NodeKind::ExchangeSource { .. }))
-        })
-        .map(|(id, _)| *id)
-        .expect("distributed SELECT 1 has a real gather receiver");
-    let mut packages = extract_fragment_packages(
-        source.plan(),
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &pruning,
-        &admissions,
-        &control,
+    let sources = Sources::new();
+    let producer_id = FragmentId::new(1);
+    let receiver_id = FragmentId::new(2);
+    let stream = EdgeId::new(1);
+    let ty = ValueType::new(DataType::Int32, false);
+    let one = ConstantValue::from_i32(
+        Arc::new(ty.try_to_field("value").unwrap()),
+        ty.clone(),
+        1,
+        constant_policy(),
+        CompilePhase::Validate,
+        &control(),
     )
     .unwrap();
-    let connectors =
-        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &control).unwrap();
-    let validated = validate_fragment_connectors(
-        Arc::new(packages.remove(&receiver_fragment).unwrap()),
-        &connectors,
-        &control,
-    )
-    .unwrap();
-    Arc::new(
-        compile_fragment(
-            validated,
-            &functions,
-            LocalCompileOptions {
-                pipeline_dop: NonZeroUsize::new(1).unwrap(),
-                root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-                kernel_abi: KernelAbiVersion::CURRENT,
-                constants: policy,
-            },
-            &control,
+
+    let mut producer = FragmentBuilder::new(producer_id, &sources);
+    let source = producer.reserve_node_id().unwrap();
+    let sent = values(
+        &mut producer,
+        source,
+        std::slice::from_ref(&ty),
+        &[vec![one]],
+    );
+    seal_no_call_units(&mut producer);
+    let producer = producer
+        .finish_definition(
+            source,
+            FragmentSink::Stream { edge: stream },
+            dop(1),
+            StagePlacementPolicy::Singleton,
         )
-        .unwrap(),
-    )
+        .unwrap();
+
+    let mut receiver = FragmentBuilder::new(receiver_id, &sources);
+    let input = receiver.reserve_node_id().unwrap();
+    let imported = receive(
+        &mut receiver,
+        input,
+        stream,
+        &[(sent[0], ty.clone())],
+        |_| Distribution::Singleton,
+    );
+    let receiver = receiver
+        .finish_definition(
+            input,
+            FragmentSink::Result,
+            dop(1),
+            StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    let result = ResultPort {
+        fragment: receiver_id,
+        output: receiver.nodes()[&input].output.clone(),
+        fields: Box::from([ResultField {
+            domain: crate::test_result_domain::result_value_domain(&ty),
+            name: "1".into(),
+            alias: None,
+            value: imported[0],
+            ty,
+        }]),
+    };
+    let mut plan = PlanBuilder::new(PlanVersionId::try_new([73; 16]).unwrap(), &sources);
+    plan.add_fragment(producer).unwrap();
+    plan.add_fragment(receiver).unwrap();
+    plan.add_edge(edge(
+        stream,
+        (producer_id, &sent),
+        (receiver_id, input, &imported),
+        Distribution::Singleton,
+        Distribution::Singleton,
+    ))
+    .unwrap();
+    plan.set_result_port(result).unwrap();
+    let plan = plan.finish_observed(&control()).unwrap();
+    let package = packages(&plan).remove(&receiver_id).unwrap();
+    compile(package, &crate::test_catalogue::random(), 1, true)
 }
 
 #[test]
@@ -264,7 +234,7 @@ fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias
         exchange::test_support::Fixture,
         exchange_unit::{ExchangeDemandEntry, ExchangeUnitReceiverFrame},
     };
-    let program = sql_gather_receiver_program();
+    let program = gather_receiver_program();
     let weak = Arc::downgrade(&program);
     let (&id, input) = program.exchange_inputs().iter().next().unwrap();
     let tracker = crate::runtime::layout_probe::LayoutProbe::new("wire and local receiver custody");
@@ -413,7 +383,7 @@ fn wire_and_local_schema_memory_refusals_release_all_partial_construction() {
             self.inner.begin_compiled_layout_construction(layout)
         }
     }
-    let program = sql_gather_receiver_program();
+    let program = gather_receiver_program();
     let receiver_id = FragmentNodeId::new(
         program
             .exchange_inputs()
@@ -471,7 +441,7 @@ fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_contro
     use crate::runtime::task::resources::ResourceKind;
     use crate::runtime::task::{LocalTaskLaunchErrorKind, LocalTaskLaunchStage};
 
-    let program = sql_gather_receiver_program();
+    let program = gather_receiver_program();
     assert_eq!(program.exchange_inputs().len(), 1);
     let (&node, input) = program.exchange_inputs().iter().next().unwrap();
     assert!(matches!(

@@ -621,7 +621,7 @@ fn listener_preflight_checks_each_role_before_query_availability() {
             ),
             (
                 "http-server.authentication.type",
-                "JWT",
+                "OAUTH2",
                 DiagnosticKind::Unsupported(Impact::Security),
             ),
         ] {
@@ -726,7 +726,7 @@ fn selected_authentication_plugins_report_invalid_sources_without_reading_orphan
         let fixture = Directory::role(role);
         fixture.write(
             "password-authenticator.properties",
-            "password-authenticator.name=ldap\n",
+            "password-authenticator.name=unsupported\n",
         );
         fixture.prepare(role).unwrap();
         fixture.config(role, "http-server.authentication.type=PASSWORD\n");

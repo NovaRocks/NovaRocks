@@ -53,6 +53,46 @@ pub(super) fn controlled_options(
     lifetime_millis: u64,
     remote_writer_sender: bool,
 ) -> Controlled {
+    controlled_grants(
+        action,
+        follow_up,
+        replay,
+        lifetime_millis,
+        remote_writer_sender,
+        |_| {},
+    )
+}
+
+pub fn controlled_stream_observation() -> Controlled {
+    controlled_grants(
+        "task-status-subscription-drop",
+        false,
+        false,
+        10_000,
+        false,
+        |grants| {
+            let mut parameters = grants[0].parameters.clone();
+            parameters["action"] = serde_json::json!(
+                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str()
+            );
+            parameters["max_events"] = serde_json::json!(16);
+            grants.push(DomainGrant {
+                domain: "execution-observation".into(),
+                grant_id: "task-protocol".into(),
+                parameters,
+            });
+        },
+    )
+}
+
+fn controlled_grants(
+    action: &str,
+    follow_up: bool,
+    replay: bool,
+    lifetime_millis: u64,
+    remote_writer_sender: bool,
+    configure: impl FnOnce(&mut Vec<DomainGrant>),
+) -> Controlled {
     let directory = novarocks_dev_controls::testkit::PrivateRoot::create();
     let process = novarocks_cluster_types::testkit::worker_process_id();
     let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
@@ -106,6 +146,7 @@ pub(super) fn controlled_options(
             parameters: second,
         });
     }
+    configure(&mut domain_grants);
     let declaration = SessionDeclaration {
         schema_version: 1,
         session_id: "rpc-tests".into(),

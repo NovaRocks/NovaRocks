@@ -406,7 +406,7 @@ Execution 保有算子与真实宿主绑定的原边界。接缝 package 的允�
 这两类观察都依赖原实例。测试借用 Execution 开发构建中的驱动或控制对象，断言留在接缝。
 在接收端启用对应的 `debug_assertions` 条件，核对开发配置的实际发现与执行，并检查 release 库没有引入这些入口。
 
-**过渡期的依赖。** Execution 的部分存量测试仍使用 SQL testkit 和跨模块编译产物，例如[运行时过滤的 SQL 输入](../../../../../novarocks/execution/kernel/src/exec/pipeline/builder/compiled_runtime_filter_tests.rs)。现有 dev 依赖可从 [Cargo 清单](../../../../../novarocks/execution/kernel/Cargo.toml)核对。新测试按上面的生产者表和接缝规则选择输入，避免继承跨层依赖。旧测试迁移后，检查能否删除已没有使用方的依赖。
+**过渡期的依赖。** Execution 的[统计物化测试](../../../../../novarocks/execution/kernel/src/exec/operators/statistics_materializer/tests.rs)仍通过编译接缝库获取输入。新测试按上面的生产者表和接缝规则选择输入。迁走最后一个调用方时，同步删除对应的开发依赖。
 
 ## fixture 归属阶梯
 
@@ -491,6 +491,11 @@ Expression 从原 testkit 路径重导出共享的控制替身和计数宿主，
 现有使用方不必同时改动。事实 owner 是定义并解释这份输入所表达事实的 crate：SQL 编译产物属于 SQL，内置函数目录属于 Functions；
 由几部分组成的输入按部分归属，由使用它的测试树或 testkit 组装。例如 `novarocks-sql-testkit` 里的内置函数目录 helper
 只为一个控制替身依赖 SQL，它的事实 owner 是 Functions。
+
+[Physical Plan 测试库](../../../../../novarocks/execution/physical-plan-testkit/src/system_relation.rs)给两个使用方提供同一份 SystemRelation 物理包。
+[Execution 算子测试](../../../../../novarocks/execution/kernel/src/exec/operators/sort/creation/tests.rs)直接编译，
+[接缝测试](../../../../../tests/compile-to-execute/tests/it/sort.rs)先将物理包编码为字节，再解码和编译。
+两边各自检查排序结果和 List 声明。领域测试库只负责输入，编解码、执行和预期都留在使用方。
 
 新建领域 testkit 可使用以下清单。
 
@@ -712,8 +717,7 @@ nextest 用 binary ID 标识测试：lib 单元测试是 `<package>`，集成 ta
 
 **K：经 SQL 公共 API 构造的编译输入，供 SQL 与 Query Application 的 `tests/it` 及接缝测试使用；SQL 自己的白盒测试
 走另一条私有流程，不使用它。**
-测试支持的暴露方式第 3 步不满足，落到第 4 步：独立的 testkit crate，即 `novarocks-sql-testkit`。Execution 目前经过渡期的
-转调也在使用它，见[接缝测试 package](#接缝测试-package) 末尾；新的 Execution 测试不这样做。
+测试支持的暴露方式第 3 步不满足，落到第 4 步：独立的 testkit crate，即 `novarocks-sql-testkit`。
 
 **L：某个 crate 有几十个没有 target 级理由的顶层集成 target，另有几个都是 Loom 模型的 target。**
 第 4 问：普通 target 没有清单内的理由，合成一个 `it`，各文件成为子模块；Loom target 理由相同，合成一个 `loom`，

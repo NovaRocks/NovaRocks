@@ -23,7 +23,4 @@ pub(crate) mod fixtures;
 mod sql_dependency_artifact_storage_tests;
 
 #[cfg(test)]
-pub(crate) mod runtime_scalar_memory_actual_sql_tests;
-
-#[cfg(test)]
 pub(crate) mod test_support;

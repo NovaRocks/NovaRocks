@@ -102,7 +102,7 @@ fn app(access: HttpAccess, calls: Arc<AtomicUsize>) -> Router {
             }
             let user = headers
                 .get("x-trino-user")
-                .ok_or(AuthenticationError::Unauthorized)?
+                .ok_or(AuthenticationError::Unauthorized(Challenges::Basic))?
                 .to_str()
                 .unwrap()
                 .to_string();
@@ -295,6 +295,29 @@ async fn proxy_precedence_and_connection_security_are_independent() {
         assert_eq!(
             ask(&tls, Method::GET, "/", &[pair]).await.status(),
             StatusCode::BAD_REQUEST
+        );
+    }
+}
+
+#[test]
+fn rejection_preserves_the_order_of_distinct_challenges() {
+    use crate::Method::{Insecure, Jwt, Password};
+    let basic = "Basic realm=\"Trino\"";
+    let bearer = "Bearer realm=\"Trino\", token_type=\"JWT\"";
+    for (methods, expected) in [
+        (vec![Insecure, Password, Jwt], vec![basic, bearer]),
+        (vec![Jwt, Password, Insecure], vec![bearer, basic]),
+        (vec![Jwt], vec![bearer]),
+    ] {
+        let response = unauthorized(Challenges::for_methods(&methods));
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response
+                .headers()
+                .get_all(header::WWW_AUTHENTICATE)
+                .iter()
+                .collect::<Vec<_>>(),
+            expected
         );
     }
 }

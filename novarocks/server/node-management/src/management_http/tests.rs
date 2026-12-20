@@ -235,3 +235,32 @@ fn test_listener() -> Result<MetricsHttpServer, String> {
         work,
     )
 }
+
+#[test]
+fn primary_start_failure_closes_every_listener_before_returning() {
+    use super::{PrimaryHttpServers, test_http};
+    use novarocks_http_security::tls::HttpTls;
+    use std::{net::TcpListener, time::Duration};
+    let dir = tempfile::tempdir().unwrap();
+    let pem = dir.path().join("identity.pem");
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    std::fs::write(&pem, cert.cert.pem() + &cert.key_pair.serialize_pem()).unwrap();
+    for blocked in [1, 2] {
+        let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+        let used = occupied.local_addr().unwrap().port();
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = free.local_addr().unwrap();
+        let mut cfg = test_http(if blocked == 1 { used } else { addr.port() });
+        cfg.https_port = Some(if blocked == 2 { used } else { addr.port() });
+        cfg.tls = Some(HttpTls::prepare(None, Some(pem.clone()), Duration::ZERO).unwrap());
+        drop(free);
+        let mut attempted = 0;
+        let start = PrimaryHttpServers::start(&cfg, || {
+            attempted += 1;
+            (axum::Router::new(), ManagementWork::default())
+        });
+        assert!(start.is_err());
+        assert_eq!(attempted, blocked);
+        TcpListener::bind(addr).unwrap();
+    }
+}

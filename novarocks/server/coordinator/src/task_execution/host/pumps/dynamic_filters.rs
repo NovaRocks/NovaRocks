@@ -70,16 +70,23 @@ type RetiredDynamicFilterRead = (
 pub(crate) struct DynamicFilterRecords {
     transport: Arc<RpcTaskResultTransport>,
     feedback: Arc<RuntimeFilterFeedbackState>,
+    #[cfg(novarocks_dev_controls)]
+    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     records: Mutex<Records>,
 }
 impl DynamicFilterRecords {
     pub(crate) fn new(
         transport: Arc<RpcTaskResultTransport>,
         feedback: Arc<RuntimeFilterFeedbackState>,
+        #[cfg(novarocks_dev_controls)] observation: Option<
+            crate::preparation_diagnostics::StatementObservationHandle,
+        >,
     ) -> Arc<Self> {
         Arc::new(Self {
             transport,
             feedback,
+            #[cfg(novarocks_dev_controls)]
+            observation,
             records: Mutex::new(Records {
                 feedback_closed: false,
                 reads: BTreeMap::new(),
@@ -249,6 +256,20 @@ impl DynamicFilterRecords {
         let mut error = None;
         for value in read.feedback() {
             let admitted = self.feedback.admit_task_feedback_from(value, task);
+            #[cfg(novarocks_dev_controls)]
+            if let (Err(error), Some(observer)) = (&admitted, &self.observation) {
+                use crate::runtime_filter::feedback::FeedbackAdmissionError;
+                use novarocks_dev_controls::target_binding::FeedbackRejection;
+                match error {
+                    FeedbackAdmissionError::ForeignAttempt => {
+                        observer.observe_feedback_rejection(task, FeedbackRejection::ForeignAttempt)
+                    }
+                    FeedbackAdmissionError::ContractDigest => {
+                        observer.observe_feedback_rejection(task, FeedbackRejection::ContractDigest)
+                    }
+                    FeedbackAdmissionError::Other(_) => {}
+                }
+            }
             let detail = match admitted {
                 Ok(RuntimeFilterFeedbackAdmission::Applied) => continue,
                 Ok(disposition) => format!(

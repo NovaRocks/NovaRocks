@@ -68,6 +68,7 @@ pub enum DiagnosticKind {
     UnsupportedLegacyConversion,
     Unsupported(Impact),
     InvalidValue,
+    InvalidTemplateCandidate(usize),
     MissingValue,
     UnsupportedPlugin(Impact),
     ConnectorConfiguration,
@@ -135,7 +136,12 @@ impl fmt::Display for Diagnostic {
         if let Some(line) = self.source.line {
             write!(formatter, ", line {line}")?;
         }
-        write!(formatter, ": {:?}", self.kind)?;
+        match self.kind {
+            DiagnosticKind::InvalidTemplateCandidate(index) => {
+                write!(formatter, ": invalid template candidate {index}")?
+            }
+            _ => write!(formatter, ": {:?}", self.kind)?,
+        }
         if let Some(basis) = self.basis {
             write!(formatter, " ({basis})")?;
         }

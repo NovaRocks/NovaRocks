@@ -169,6 +169,36 @@ pub(super) fn text(value: &ConstantValue) -> &str {
         .expect("present UTF8 constant")
 }
 
+pub(super) fn analyze_query(
+    query: novarocks_sql_parser::ast::Query,
+    catalog: &dyn novarocks_sql::compiler::SqlCatalogSnapshot,
+    functions: &novarocks_functions::EngineFunctionCatalog,
+    control: SqlCompileControl,
+) -> Result<novarocks_sql::compiler::SqlAnalyzeOutput, novarocks_sql::compiler::SqlCompileError> {
+    use novarocks_functions::testkit::install_pure_definitions;
+    use novarocks_sql::compiler::SqlAnalyzeRequest;
+    use novarocks_sql::testkit::test_constant_policy;
+
+    let installed = std::sync::Arc::new(install_pure_definitions(functions));
+    SqlCompiler::analyze(SqlAnalyzeRequest::new(
+        SqlStatementInput::parsed_query(Box::new(query)),
+        SqlCompileIntent::AnalyzeOnly,
+        SqlSessionContext {
+            current_catalog: None,
+            current_database: "default".into(),
+            optimizer_settings: Default::default(),
+            sql_semantics: Default::default(),
+        },
+        SqlPlanningEnvironment::Distributed,
+        catalog,
+        functions,
+        installed,
+        None,
+        test_constant_policy(),
+        control,
+    ))
+}
+
 pub(super) fn analyze_table_free(
     sql: &str,
     intent: SqlCompileIntent,

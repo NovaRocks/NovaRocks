@@ -5,6 +5,7 @@ domain: [runtime-role, configuration]
 status: active
 supersedes: []
 superseded-by: null
+related: [ADR-0357]
 partially-supersedes:
   - {id: ADR-0203, link: "ADR-0203-client-result-presentation-and-trino-paged-delivery.md", scope: "Local listener and short public URI assumptions in rule 10"}
   - {id: ADR-0217, link: "ADR-0217-sole-trino-entry-and-application-owned-completion.md", scope: "Local client listener, Host restriction and fixed username"}

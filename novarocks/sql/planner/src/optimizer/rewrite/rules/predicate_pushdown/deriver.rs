@@ -1034,10 +1034,4 @@ fn constraint_to_expr(
 }
 
 #[cfg(test)]
-mod comparison_domain_tests;
-
-#[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod checked_integer_tests;

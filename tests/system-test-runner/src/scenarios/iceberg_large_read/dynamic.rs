@@ -31,6 +31,7 @@ use crate::scenarios::{
     sql_execution_controls::SelectedStatement,
 };
 use novarocks_cluster_harness::TestClusterOwner;
+use novarocks_cluster_harness::native_fault::{NativeFaultWindow, Requirement};
 use std::{fs::File, io::Write, thread};
 
 fn drain(proxy: &DelayedS3Proxy, output: &mut File) -> Result<()> {
@@ -166,16 +167,6 @@ pub(super) fn run(
                 "query finished before the held queue reached a recoverable pause"
             );
         }
-        if name == "replay" {
-            ensure!(
-                context.handle().selected_query_lifecycle_fault_hit(
-                    TARGET,
-                    DROP_ACK,
-                    &selected.token
-                )?,
-                "missing selected terminal ACK drop"
-            );
-        }
         let actual = rows(result)?;
         let mut java: Vec<[i64; 3]> =
             serde_json::from_value(case["java_row_read"]["rows"].clone())?;
@@ -195,6 +186,25 @@ pub(super) fn run(
             .collect::<Vec<_>>();
         evidence::verify(context, &selected, name, case, &added, held.as_ref())
     })();
+    // Check the original replay even on a failed read, before retiring its
+    // fault or draining the statement observation.
+    let primary = if name == "replay" {
+        let replay = NativeFaultWindow::new(
+            DROP_ACK,
+            &selected.token,
+            [TARGET],
+            Requirement::MatchedReplay,
+        )
+        .finish(context.handle())
+        .and_then(|hits| {
+            context
+                .handle()
+                .verify_statement_execution(&observation, &hits, deadline)
+        });
+        with_cleanup(primary, replay)
+    } else {
+        primary
+    };
     let release = if !ended && let Some(&(index, kind)) = selected.faults.first() {
         context
             .handle()

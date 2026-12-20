@@ -1,0 +1,537 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Match display lines against the public completion result and its plan.
+
+use novarocks_physical_plan::{FragmentSink, NodeKind};
+use novarocks_sql::compiler::{
+    ExplainLevel, ExplainRenderBudget, SqlCompileControl, SqlCompileError, SqlCompileIntent,
+    SqlCompileProgress, SqlCompileProgressError, SqlCompiler, SqlCompletedPlan,
+    SqlExplainFragmentMetrics, SqlExplainObservation, SqlExplainOperatorMetrics,
+    SqlExplainUnavailableReason, SqlFinalPlanCompileRequest,
+};
+use novarocks_sql::testkit::completion::{display_request, exact_profile};
+use std::sync::{Arc, LazyLock};
+
+fn request(sql: &str, intent: SqlCompileIntent, version_byte: u8) -> SqlFinalPlanCompileRequest {
+    static INSTALLATION: LazyLock<Arc<novarocks_functions::PureEngineFunctionCatalog>> =
+        LazyLock::new(|| installed![Numeric, Value, Aggregate]);
+    display_request(Arc::clone(&INSTALLATION), sql, intent, version_byte)
+}
+
+fn completed(intent: SqlCompileIntent, version_byte: u8) -> SqlCompletedPlan {
+    completed_sql("select 1", intent, version_byte)
+}
+
+pub(crate) fn completed_sql(
+    sql: &str,
+    intent: SqlCompileIntent,
+    version_byte: u8,
+) -> SqlCompletedPlan {
+    let SqlCompileProgress::Complete(completed) =
+        complete_sql_progress(sql, intent, version_byte).expect("completed values plan")
+    else {
+        panic!("VALUES must not require external facts");
+    };
+    completed
+}
+
+pub(crate) fn complete_sql_progress(
+    sql: &str,
+    intent: SqlCompileIntent,
+    version_byte: u8,
+) -> Result<SqlCompileProgress, SqlCompileProgressError> {
+    let request = request(sql, intent, version_byte)
+        .try_into_completion()
+        .map_err(SqlCompileProgressError::Compile)?;
+    SqlCompiler::start(request, &SqlCompileControl::unbounded())
+}
+
+#[test]
+fn relation_explain_publishes_completion_needs_before_rendering() {
+    let request = request(
+        "select order_key from orders",
+        SqlCompileIntent::Explain {
+            level: ExplainLevel::Normal,
+            analyze: false,
+        },
+        30,
+    )
+    .try_into_completion()
+    .expect("completion request");
+
+    assert!(matches!(
+        SqlCompiler::start(
+            request,
+            &novarocks_sql::compiler::SqlCompileControl::unbounded()
+        )
+        .expect("catalog need"),
+        SqlCompileProgress::Incomplete(_)
+    ));
+}
+
+#[test]
+fn ordinary_explain_renders_only_after_completion() {
+    let completed = completed(
+        SqlCompileIntent::Explain {
+            level: ExplainLevel::Verbose,
+            analyze: false,
+        },
+        31,
+    );
+
+    let rendered = completed
+        .render_explain_lines()
+        .expect("complete EXPLAIN")
+        .join("\n");
+
+    assert!(rendered.contains("RESULT PORT"), "{rendered}");
+    assert_eq!(
+        rendered.lines().next().unwrap(),
+        format!("PHYSICAL PLAN version={}", "1f".repeat(16))
+    );
+    assert!(rendered.contains("type=Int32, NOT NULL"), "{rendered}");
+    assert!(rendered.contains("VALUE DEFINITIONS"), "{rendered}");
+    assert!(rendered.contains("origin="), "{rendered}");
+    assert!(rendered.contains("required-input["), "{rendered}");
+    assert!(rendered.contains("multiplicity="), "{rendered}");
+    assert!(rendered.contains("ordering=["), "{rendered}");
+    assert!(rendered.contains("VALUES"), "{rendered}");
+    assert!(rendered.contains("stats={rows="), "{rendered}");
+}
+
+#[test]
+fn completed_renderer_uses_final_node_contract_semantics() {
+    let completed = completed_sql(
+        "select sum(x) as total from (values (1), (2)) t(x) where x > 0 order by total limit 1",
+        SqlCompileIntent::Explain {
+            level: ExplainLevel::Verbose,
+            analyze: false,
+        },
+        37,
+    );
+
+    let rendered = completed
+        .render_explain_lines()
+        .expect("completed explain")
+        .join("\n");
+
+    assert!(rendered.contains("EXPRESSION DEFINITIONS"), "{rendered}");
+    let (filter, predicate) = completed
+        .plan()
+        .fragments()
+        .values()
+        .flat_map(|fragment| fragment.nodes().values())
+        .find_map(|node| match &node.kind {
+            novarocks_physical_plan::NodeKind::Filter { predicates } => {
+                Some((node.id, predicates[0]))
+            }
+            _ => None,
+        })
+        .expect("actual Filter root");
+    assert!(
+        rendered.contains(&format!(
+            "predicates[0]: n{}:r{}",
+            filter.get(),
+            predicate.get()
+        )),
+        "{rendered}"
+    );
+    assert!(rendered.contains("HASH AGGREGATE"), "{rendered}");
+    assert!(rendered.contains("builtin.aggregate/sum/v1"), "{rendered}");
+    let (sort, key) = completed
+        .plan()
+        .fragments()
+        .values()
+        .flat_map(|fragment| fragment.nodes().values())
+        .find_map(|node| match &node.kind {
+            novarocks_physical_plan::NodeKind::Sort { order_by, .. }
+            | novarocks_physical_plan::NodeKind::TopN { order_by, .. }
+                if !order_by.is_empty() =>
+            {
+                Some((node.id, order_by[0].expr))
+            }
+            _ => None,
+        })
+        .expect("actual ordering root");
+    assert!(
+        rendered.contains(&format!("order-by=[n{}:r{}", sort.get(), key.get())),
+        "{rendered}"
+    );
+    assert!(rendered.contains("limit=1"), "{rendered}");
+}
+
+#[test]
+fn completed_renderer_preserves_hash_join_shape_tokens() {
+    let completed = completed_sql(
+        "select l.k from (values (1), (2)) l(k) join (values (1), (3)) r(k) on l.k = r.k",
+        SqlCompileIntent::Explain {
+            level: ExplainLevel::Verbose,
+            analyze: false,
+        },
+        39,
+    );
+
+    let rendered = completed
+        .render_explain_lines()
+        .expect("completed explain")
+        .join("\n");
+
+    assert!(rendered.contains("HASH JOIN ("), "{rendered}");
+    assert!(rendered.contains("kind=INNER"), "{rendered}");
+    assert!(rendered.contains("keys=["), "{rendered}");
+    assert!(rendered.contains(" = "), "{rendered}");
+    assert!(rendered.contains("stats={rows="), "{rendered}");
+
+    assert!(!completed.plan().edges().is_empty(), "{rendered}");
+    assert!(rendered.contains("EDGE GRAPH"), "{rendered}");
+    assert!(rendered.contains("source={fragment=f"), "{rendered}");
+    assert!(rendered.contains("mapping=["), "{rendered}");
+    assert!(rendered.contains("CUT ATTACHMENTS"), "{rendered}");
+    assert!(rendered.contains("change-stream-writer=none"), "{rendered}");
+    assert!(rendered.contains("writer-result=none"), "{rendered}");
+    assert!(rendered.contains("SINK stream edge=edge"), "{rendered}");
+    assert!(!completed.plan().runtime_filters().is_empty(), "{rendered}");
+    assert!(rendered.contains("RUNTIME FILTER GRAPH"), "{rendered}");
+    assert!(rendered.contains("availability-coverage="), "{rendered}");
+    assert!(rendered.contains("producer binding witness="), "{rendered}");
+    assert!(
+        rendered.contains("consumer binding fragment="),
+        "{rendered}"
+    );
+
+    let tree = novarocks_sql::compiler::render_completed_plan_tree(
+        completed.plan(),
+        ExplainLevel::Verbose,
+        &SqlCompileControl::unbounded(),
+    )
+    .expect("operator tree");
+    for filter in completed.plan().runtime_filters().values() {
+        assert!(tree.contains(&format!("  dynamic filter channel {}", filter.id.get())));
+        assert!(tree.iter().any(|line| {
+            line.starts_with(&format!("    producer binding {},", filter.id.get()))
+        }));
+        assert!(tree.iter().any(|line| {
+            line.starts_with(&format!("    consumer binding {},", filter.id.get()))
+        }));
+    }
+}
+
+#[test]
+fn result_aliases_are_bound_only_to_result_port_occurrences() {
+    let completed = completed_sql(
+        "select x as left_alias, x as right_alias from (values (1), (2)) t(x)",
+        SqlCompileIntent::Explain {
+            level: ExplainLevel::Verbose,
+            analyze: false,
+        },
+        41,
+    );
+    let rendered = completed
+        .render_explain_lines()
+        .expect("completed explain")
+        .join("\n");
+
+    assert_eq!(
+        rendered
+            .lines()
+            .filter(|line| line.contains("alias=\"left_alias\""))
+            .count(),
+        1,
+        "{rendered}"
+    );
+    assert_eq!(
+        rendered
+            .lines()
+            .filter(|line| line.contains("alias=\"right_alias\""))
+            .count(),
+        1,
+        "{rendered}"
+    );
+    // An alias names a result field, not the value behind it: one value
+    // read twice under two aliases is still one value with one name.
+    assert!(!rendered.contains("{left_alias}"), "{rendered}");
+    assert!(!rendered.contains("{right_alias}"), "{rendered}");
+    assert!(rendered.contains("value=v"), "{rendered}");
+    assert!(rendered.contains("EXPRESSION DEFINITIONS"), "{rendered}");
+}
+
+#[test]
+fn result_alias_does_not_hide_internal_value_rendering_with_the_same_name() {
+    let completed = completed_sql(
+        "select y as x from (values (1, 2), (3, 4)) t(x, y) where x > 0",
+        SqlCompileIntent::Explain {
+            level: ExplainLevel::Verbose,
+            analyze: false,
+        },
+        45,
+    );
+    // The value the result field aliases `x`: the alias belongs to the
+    // field, and the value keeps whatever the statement calls it.
+    let aliased = completed
+        .plan()
+        .result_port()
+        .and_then(|port| port.fields.first())
+        .map(|field| field.value)
+        .expect("a result field");
+    let rendered = completed
+        .render_explain_lines()
+        .expect("completed explain")
+        .join("\n");
+
+    assert!(
+        rendered.contains(&format!("v{}{{", aliased.get())),
+        "the aliased value keeps a display name of its own: {rendered}"
+    );
+    assert_eq!(
+        rendered
+            .lines()
+            .filter(|line| line.contains("alias=\"x\""))
+            .count(),
+        1,
+        "{rendered}"
+    );
+}
+
+#[test]
+fn completed_renderer_enforces_checked_line_and_byte_budgets() {
+    let completed = completed(
+        SqlCompileIntent::Explain {
+            level: ExplainLevel::Verbose,
+            analyze: false,
+        },
+        42,
+    );
+    assert!(matches!(
+        ExplainRenderBudget::try_new(0, 1),
+        Err(SqlCompileError::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        completed.render_explain_lines_with_budget(
+            ExplainRenderBudget::try_new(1, 1024).expect("line budget")
+        ),
+        Err(SqlCompileError::InvalidRequest(message))
+            if message.contains("exceeds budget")
+    ));
+    assert!(matches!(
+        completed.render_explain_lines_with_budget(
+            ExplainRenderBudget::try_new(1024, 8).expect("byte budget")
+        ),
+        Err(SqlCompileError::InvalidRequest(message))
+            if message.contains("exceeds budget")
+    ));
+}
+
+#[test]
+fn cyclic_cte_has_the_same_delivery_in_query_and_explain() {
+    use novarocks_physical_plan::CteDeliveryMode;
+
+    let sql = "with c(x) as (values (1), (2)) select a.x from c a join c b on a.x = b.x";
+    let mut modes_from_query = None;
+    for intent in [
+        SqlCompileIntent::Query,
+        SqlCompileIntent::Explain {
+            level: ExplainLevel::Contract,
+            analyze: false,
+        },
+    ] {
+        let is_explain = matches!(&intent, SqlCompileIntent::Explain { .. });
+        let completed = completed_sql(sql, intent, 49);
+        let modes: Vec<_> = completed
+            .plan()
+            .edges()
+            .values()
+            .filter_map(|edge| edge.kind.cte_delivery_mode().map(|mode| (edge.id, mode)))
+            .collect();
+        if is_explain {
+            assert_eq!(modes_from_query.as_ref(), Some(&modes));
+            let rendered = completed.render_explain_lines().unwrap().join("\n");
+            for mode in ["coupled", "retained"] {
+                assert!(rendered.contains(&format!("kind=cte-multicast delivery={mode}")));
+            }
+        } else {
+            assert_eq!(modes.len(), 2);
+            assert!(
+                modes
+                    .iter()
+                    .any(|(_, mode)| *mode == CteDeliveryMode::Retained)
+            );
+            assert!(
+                modes
+                    .iter()
+                    .any(|(_, mode)| *mode == CteDeliveryMode::Coupled)
+            );
+            modes_from_query = Some(modes);
+        }
+    }
+}
+
+#[test]
+fn cte_outer_join_and_set_operation_publish_distinct_complete_structures() {
+    let cases = [
+        (
+            // UNION ALL drains both shared branches without a build gate.
+            "with c(x) as (values (1), (2)) select a.x from c a union all select b.x from c b",
+            "cte-multicast",
+        ),
+        (
+            "select l.x from (values (1)) l(x) left join (values (2)) r(x) on l.x = r.x",
+            "kind=LEFT OUTER",
+        ),
+        ("select 1 union all select 2", "kind=union-all"),
+    ];
+    let mut outputs = Vec::new();
+    for (ordinal, (sql, token)) in cases.into_iter().enumerate() {
+        let completed = completed_sql(
+            sql,
+            SqlCompileIntent::Explain {
+                level: ExplainLevel::Verbose,
+                analyze: false,
+            },
+            50 + ordinal as u8,
+        );
+        if ordinal == 0 {
+            let plan = completed.plan();
+            let cte_edges = plan
+                .edges()
+                .values()
+                .filter(|edge| edge.kind.cte_delivery_mode().is_some())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                cte_edges.len(),
+                2,
+                "both CTE occurrences must remain shared"
+            );
+            assert_eq!(cte_edges[0].source.fragment, cte_edges[1].source.fragment);
+            let producer = &plan.fragments()[&cte_edges[0].source.fragment];
+            let FragmentSink::Multicast { edges } = producer.sink() else {
+                panic!("the shared CTE must retain its multicast producer");
+            };
+            assert_eq!(edges.len(), 2);
+            assert!(plan.fragments().values().any(|fragment| {
+                fragment.nodes().values().any(|node| {
+                    matches!(
+                        &node.kind,
+                        NodeKind::SetOp {
+                            kind: novarocks_physical_plan::SetOperationKind::UnionAll,
+                            ..
+                        }
+                    )
+                })
+            }));
+        }
+        let rendered = completed
+            .render_explain_lines()
+            .expect("completed structural explain")
+            .join("\n");
+        assert!(rendered.contains(token), "missing {token}: {rendered}");
+        outputs.push(rendered);
+    }
+    assert_ne!(outputs[0], outputs[1]);
+    assert_ne!(outputs[1], outputs[2]);
+    assert_ne!(outputs[0], outputs[2]);
+}
+
+#[test]
+fn execute_intent_cannot_enter_the_explain_renderer() {
+    let completed = completed(SqlCompileIntent::Query, 32);
+
+    assert!(matches!(
+        completed.render_explain_lines(),
+        Err(SqlCompileError::InvalidRequest(_))
+    ));
+}
+
+#[test]
+fn costs_are_read_from_completed_plan_annotations() {
+    let completed = completed(
+        SqlCompileIntent::Explain {
+            level: ExplainLevel::Costs,
+            analyze: false,
+        },
+        35,
+    );
+
+    let rendered = completed
+        .render_explain_lines()
+        .expect("completed cost explain")
+        .join("\n");
+
+    assert!(rendered.contains("stats={rows="), "{rendered}");
+}
+
+#[test]
+fn analyze_profile_preserves_unavailable_and_legacy_metric_dimensions() {
+    let completed = completed(
+        SqlCompileIntent::Explain {
+            level: ExplainLevel::Analyze,
+            analyze: true,
+        },
+        44,
+    );
+    let unavailable = exact_profile(
+        &completed,
+        SqlExplainObservation::Unavailable(SqlExplainUnavailableReason::RuntimeDidNotReport),
+        SqlExplainObservation::Unavailable(SqlExplainUnavailableReason::NotScheduled),
+    );
+    let rendered = completed
+        .render_explain_analyze_lines(&unavailable)
+        .expect("typed unavailable profile")
+        .join("\n");
+    assert!(
+        rendered.contains("act={unavailable=runtime-did-not-report}"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("Profile: unavailable=not-scheduled"),
+        "{rendered}"
+    );
+
+    for (peak, expected) in [(Some(0), "peak-mem=0B,"), (None, "peak-mem=unavailable,")] {
+        let profile = exact_profile(
+            &completed,
+            SqlExplainOperatorMetrics::new(11, 12, peak).into(),
+            SqlExplainFragmentMetrics::new(27, 28).into(),
+        );
+        let rendered = completed
+            .render_explain_analyze_lines(&profile)
+            .unwrap()
+            .join("\n");
+        assert!(rendered.contains(expected), "{rendered}");
+    }
+
+    let metrics = SqlExplainOperatorMetrics::new(11, 12, Some(13))
+        .with_time_range(14, 15)
+        .with_hash_join_times(16, 17, 18, 19)
+        .with_dictionary_counts(20, 21, 22, 23, 24, 25, 26);
+    let fragment_metrics = SqlExplainFragmentMetrics::new(27, 28).with_wait_times(29, 30, 31, 32);
+    let available = exact_profile(&completed, metrics.into(), fragment_metrics.into());
+    let rendered = completed
+        .render_explain_analyze_lines(&available)
+        .expect("full metrics profile")
+        .join("\n");
+    assert!(
+        rendered.contains("rows=11, time=12ns, min=14ns, max=15ns, peak-mem=13B"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("build-ht=16ns, search=17ns, out-build=18ns, out-probe=19ns"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("in_rows=20, kept_rows=22, hydrated_rows=24, in_cols=21, kept_cols=23, hydrated_cols=25, unsupported_cols=26"), "{rendered}");
+    assert!(rendered.contains("active=27ns, blocked=28ns, dependency-wait=29ns, exchange-wait=30ns, network=31ns, scan-io=32ns"), "{rendered}");
+}

@@ -16,11 +16,11 @@
 // under the License.
 //! Driver frontier selection, park races, and exact continuation order.
 
-use super::super::{
-    frontier_tests::{Probe, Role, blocked, driver, sink},
-    *,
-};
+mod reported_steps;
+
+use super::super::*;
 use crate::exec::pipeline::step::StepResult;
+use reported_steps::{Probe, Role, blocked, driver, sink};
 use std::sync::atomic::AtomicUsize;
 
 #[derive(Default)]
