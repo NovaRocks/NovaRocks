@@ -24,13 +24,14 @@ use novarocks_proto::physical_semantics_v2 as wire;
 use novarocks_scalar_types::{
     CompileCheckpoints, MAX_SEMANTIC_PARAMETERS, SemanticParameterError, SemanticParameterId,
     SemanticParameterKey, SemanticParameterRef, SemanticParameterValue, SemanticParameters,
-    StatementStartUtc, TimeZoneKey,
+    StatementStartUtc, TemporalLocale, TimeZoneKey,
 };
 
 pub(super) fn encode_key(key: SemanticParameterKey) -> i32 {
     (match key {
         SemanticParameterKey::StatementStartUtc => wire::SemanticParameterKey::StatementStartUtc,
         SemanticParameterKey::TimeZone => wire::SemanticParameterKey::TimeZone,
+        SemanticParameterKey::Locale => wire::SemanticParameterKey::Locale,
     }) as i32
 }
 
@@ -40,6 +41,7 @@ pub(super) fn decode_key(key: i32) -> Result<SemanticParameterKey, SemanticsCode
             Ok(SemanticParameterKey::StatementStartUtc)
         }
         Ok(wire::SemanticParameterKey::TimeZone) => Ok(SemanticParameterKey::TimeZone),
+        Ok(wire::SemanticParameterKey::Locale) => Ok(SemanticParameterKey::Locale),
         _ => Err(SemanticsCodecError::InvalidShape(
             "unknown or unspecified semantic parameter key",
         )),
@@ -130,6 +132,15 @@ fn emit_parameter_entries(
                     nanos: Some(value.nanos()),
                 })
             }
+            SemanticParameterValue::Locale(value) => {
+                let locale = match value {
+                    TemporalLocale::English => wire::TemporalLocale::English,
+                    TemporalLocale::Chinese => wire::TemporalLocale::Chinese,
+                    TemporalLocale::French => wire::TemporalLocale::French,
+                    TemporalLocale::Unsupported => wire::TemporalLocale::Unsupported,
+                };
+                wire::semantic_parameter::Value::Locale(locale as i32)
+            }
             SemanticParameterValue::TimeZone(value) => {
                 if observed {
                     work.flush()?;
@@ -164,6 +175,20 @@ fn decode_value(
                     "statement start must contain UTC seconds and normalized nanoseconds",
                 ))?;
             Ok(SemanticParameterValue::StatementStartUtc(start))
+        }
+        Some(Value::Locale(value)) => {
+            let locale = match wire::TemporalLocale::try_from(*value) {
+                Ok(wire::TemporalLocale::English) => TemporalLocale::English,
+                Ok(wire::TemporalLocale::Chinese) => TemporalLocale::Chinese,
+                Ok(wire::TemporalLocale::French) => TemporalLocale::French,
+                Ok(wire::TemporalLocale::Unsupported) => TemporalLocale::Unsupported,
+                _ => {
+                    return Err(SemanticsCodecError::InvalidShape(
+                        "unknown or unspecified temporal locale",
+                    ));
+                }
+            };
+            Ok(SemanticParameterValue::Locale(locale))
         }
         Some(Value::TimeZone(value)) => {
             if value.len() > 255 {

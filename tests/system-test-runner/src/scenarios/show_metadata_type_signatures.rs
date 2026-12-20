@@ -220,6 +220,41 @@ fn check_public_forms(rows: &[Value]) -> Result<()> {
     check_temporal_forms(rows)?;
     for (name, args, result) in [
         ("count", "", "bigint"),
+        (
+            "format_datetime",
+            "timestamp(p) with time zone, varchar(x)",
+            "varchar",
+        ),
+        ("format_datetime", "timestamp(p), varchar(x)", "varchar"),
+        ("from_iso8601_date", "varchar(x)", "date"),
+        (
+            "from_iso8601_timestamp",
+            "varchar(x)",
+            "timestamp(3) with time zone",
+        ),
+        (
+            "from_iso8601_timestamp_nanos",
+            "varchar(x)",
+            "timestamp(9) with time zone",
+        ),
+        (
+            "from_unixtime_nanos",
+            "bigint",
+            "timestamp(9) with time zone",
+        ),
+        (
+            "from_unixtime_nanos",
+            "decimal(p,s)",
+            "timestamp(9) with time zone",
+        ),
+        (
+            "parse_datetime",
+            "varchar(x), varchar(y)",
+            "timestamp(3) with time zone",
+        ),
+        ("to_iso8601", "date", "varchar(16)"),
+        ("to_iso8601", "timestamp(p)", "varchar(n)"),
+        ("to_iso8601", "timestamp(p) with time zone", "varchar(n)"),
         ("count", "T", "bigint"),
         ("json_scalar", "varchar(x)", "json"),
         ("json_scalar", "decimal(p,s)", "json"),
