@@ -357,3 +357,43 @@ id	_col1
 id	_col1
 1	false
 2	true
+
+-- query 89
+-- types	integer	integer
+id	result
+1	3
+2	7
+3	9
+4	NULL
+
+-- query 90
+-- types	integer	integer
+id	result
+1	3
+2	NULL
+3	9
+4	NULL
+
+-- query 91
+-- types	integer	integer
+id	result
+1	3
+2	7
+3	NULL
+4	NULL
+
+-- query 92
+-- types	integer	integer
+id	result
+1	3
+2	NULL
+3	NULL
+4	NULL
+
+-- query 93
+-- types	integer	integer
+id	result
+1	3
+2	9
+3	9
+4	NULL

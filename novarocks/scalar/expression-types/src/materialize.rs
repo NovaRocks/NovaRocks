@@ -31,8 +31,7 @@ use novarocks_scalar_types::{
 };
 use std::alloc::Layout;
 
-/// The original creator/control/source failures stay distinct. Argument-count
-/// limits are supplied by the existing call owner, not minted by this adapter.
+/// The original creator, control and source failures stay distinct.
 #[derive(Debug)]
 pub enum CallRequestMaterializationError {
     Control(CompileControlError),
@@ -139,14 +138,12 @@ pub fn materialize_call_request_with_creator_in<'a, H>(
     pools: &ConstantPools,
     creation: &mut dyn ValueSchemaCreationScope<H>,
     work: &mut CompileCheckpoints<'_>,
-    max_arguments: usize,
 ) -> Result<MaterializedCallRequest<'a>, CallRequestMaterializationFailure<H>> {
     materialize_core(
         source,
         pools,
         |_| Ok(Some(BorrowedCallScope(creation))),
         work,
-        max_arguments,
     )
 }
 
@@ -157,7 +154,6 @@ pub fn materialize_call_request_with_factory_in<'a, H, F: ValueSchemaCreationFac
     pools: &ConstantPools,
     factory: &F,
     work: &mut CompileCheckpoints<'_>,
-    max_arguments: usize,
 ) -> Result<MaterializedCallRequest<'a>, CallRequestMaterializationFailure<H>> {
     materialize_core(
         source,
@@ -170,7 +166,6 @@ pub fn materialize_call_request_with_factory_in<'a, H, F: ValueSchemaCreationFac
             }
         },
         work,
-        max_arguments,
     )
 }
 
@@ -192,14 +187,12 @@ pub fn materialize_call_request_observed<'a>(
     source: &'a PhysicalCallRequest,
     pools: &ConstantPools,
     work: &mut CompileCheckpoints<'_>,
-    max_arguments: usize,
 ) -> Result<MaterializedCallRequest<'a>, CallRequestMaterializationError> {
     materialize_core::<std::convert::Infallible, BorrowedCallScope<'_, std::convert::Infallible>>(
         source,
         pools,
         |_| Ok(None),
         work,
-        max_arguments,
     )
     .map_err(|cause| match cause {
         CallRequestMaterializationFailure::Control(cause) => {
@@ -214,12 +207,8 @@ fn materialize_core<'a, H, S: ValueSchemaCreationScope<H>>(
     pools: &ConstantPools,
     begin: impl FnOnce(usize) -> Result<Option<S>, H>,
     work: &mut CompileCheckpoints<'_>,
-    max_arguments: usize,
 ) -> Result<MaterializedCallRequest<'a>, CallRequestMaterializationFailure<H>> {
     let count = source.arguments.len();
-    if count > max_arguments {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     Layout::array::<FunctionArgument>(count).map_err(|_| CompileControlError::ResourceExhausted)?;
     let invalid_count = source.logical_argument_count > count;
     work.step()?;
@@ -237,9 +226,6 @@ fn materialize_core<'a, H, S: ValueSchemaCreationScope<H>>(
             StaticFunctionArgument::Lambda {
                 parameter_types, ..
             } => {
-                if parameter_types.len() > max_arguments {
-                    return Err(CompileControlError::ResourceExhausted.into());
-                }
                 Layout::array::<FunctionValueType>(parameter_types.len())
                     .map_err(|_| CompileControlError::ResourceExhausted)?;
             }

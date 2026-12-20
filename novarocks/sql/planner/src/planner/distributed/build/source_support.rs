@@ -95,22 +95,14 @@ pub(super) fn admit_original_binding_observed(
     control: &dyn PureCompileControl,
 ) -> Result<(), FunctionBindingError> {
     functions.admit_bound_lifecycle_observed(binding.resolved(), lifecycle, control)?;
-    let admit = |references: &[novarocks_scalar_types::SemanticParameterRef]| {
+    original.with_statement_time_references(|references| {
         functions.admit_bound_environment_observed(
             binding.resolved(),
             references,
             parameters,
             control,
         )
-    };
-    let mut time = original
-        .statement_time_parameters()
-        .map(|(reference, _)| reference);
-    match (time.next(), time.next()) {
-        (Some(start), Some(zone)) => admit(&[start, zone]),
-        (Some(only), None) => admit(std::slice::from_ref(&only)),
-        (None, _) => admit(&[]),
-    }
+    })
 }
 
 /// Explicit read-only inspection of a completed original SQL source using its

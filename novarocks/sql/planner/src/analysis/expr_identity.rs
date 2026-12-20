@@ -103,6 +103,7 @@ fn typed_expr_semantically_eq_with(
                 slot_id: right_slot,
             },
         ) => left_slot == right_slot && left_name.eq_ignore_ascii_case(right_name),
+        (ExprKind::StaticMark, ExprKind::StaticMark) => true,
         (ExprKind::LocalValue(left), ExprKind::LocalValue(right)) => left == right,
         (
             ExprKind::Let {

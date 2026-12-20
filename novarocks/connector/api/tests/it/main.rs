@@ -16,12 +16,17 @@
 // under the License.
 
 mod change_window_facts;
+mod control_binding;
 mod data_mutation;
 mod maintenance_values;
 mod page_stream_cooperation;
+mod read_negotiation;
+mod reference_budget;
+mod request_context;
 mod request_stop;
 mod scan_output_policy;
-mod split_enumeration;
-mod write_arrival;
-
+mod scan_planning;
 mod source_type;
+mod split_enumeration;
+mod statistics_artifact;
+mod write_arrival;

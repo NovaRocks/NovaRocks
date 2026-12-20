@@ -158,7 +158,7 @@ pub struct ExecutionRuntime {
     exchange_send_buffer_total: Arc<AtomicUsize>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn test_memory_manager() -> Arc<LocalMemoryManager> {
     const BOUND: u64 = 64 * 1024 * 1024;
     Arc::new(LocalMemoryManager::for_worker(BOUND, BOUND / 4, BOUND / 2).unwrap())
@@ -406,6 +406,18 @@ pub(crate) fn component_worker_runtime(
         LocalMemoryManager::for_worker(PROCESS_BOUND, PROCESS_BOUND / 4, PROCESS_BOUND / 4)
             .expect("component Worker memory layout"),
     );
+    component_worker_with_memory(functions, memory)
+}
+
+#[cfg(any(test, novarocks_dev_controls))]
+pub(crate) fn component_worker_with_memory(
+    functions: Arc<SealedExecutionFunctionSet>,
+    memory: Arc<LocalMemoryManager>,
+) -> (
+    Arc<ExecutionRuntime>,
+    Arc<LocalMemoryManager>,
+    crate::runtime::node_memory::PoolNotificationPump,
+) {
     let pool = memory.pool_handle().expect("component Worker memory pool");
     let runtime = Arc::new(
         ExecutionRuntime::new_worker(

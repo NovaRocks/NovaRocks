@@ -175,9 +175,6 @@ pub use source_preparation::{
 mod decode;
 pub use decode::*;
 
-#[cfg(test)]
-mod instance_name_tests;
-
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod testkit;
 

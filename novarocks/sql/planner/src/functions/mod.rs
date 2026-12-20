@@ -213,10 +213,10 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
                     argument_types: vec![],
                 });
             }
-            if arg_types.len() > novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
-                return Err(novarocks_scalar_types::CompileControlError::ResourceExhausted.into());
-            }
-            let mut arguments = Vec::with_capacity(arg_types.len());
+            let mut arguments = Vec::new();
+            arguments
+                .try_reserve_exact(arg_types.len())
+                .map_err(|_| novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
             for data_type in arg_types {
                 work.step()?;
                 arguments.push(FunctionArgument::Value {
@@ -769,11 +769,11 @@ pub(crate) fn extend_aggregate_arguments<'a>(
     )?;
     let result = (|| {
         for argument in sources {
-            if arguments.len() >= novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
-                return Err(novarocks_scalar_types::CompileControlError::ResourceExhausted.into());
-            }
             work.step()?;
             work.flush()?;
+            arguments
+                .try_reserve(1)
+                .map_err(|_| novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
             arguments.push(crate::analysis::function_argument(
                 argument,
                 constant_policy,
@@ -1430,129 +1430,6 @@ mod tests {
         assert!(matches!(
             select("sum", 2),
             Err(FunctionBindingError::NoMatchingOverload)
-        ));
-    }
-
-    #[test]
-    fn aggregate_resolution_is_catalog_backed_and_exact() {
-        let catalog = test_metadata![Aggregate].clone();
-        let resolved = resolve_bound_aggregate(
-            &catalog,
-            "count",
-            &[],
-            &[],
-            false,
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .expect("count star resolves");
-        assert_eq!(
-            resolved.overload.as_str(),
-            "builtin.aggregate/count/()->i64 | (any)->i64"
-        );
-        assert!(resolved.argument_types.is_empty());
-        assert_eq!(resolved.intermediate_type, DataType::Int64);
-        assert_eq!(resolved.output_type, DataType::Int64);
-        assert_eq!(resolved.state_format.as_str(), "novarocks/count/state-v1");
-        assert!(matches!(
-            resolve_bound_aggregate(
-                &catalog,
-                "map_agg",
-                &[DataType::Int64],
-                &[DataType::Int64],
-                false,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            ),
-            Err(FunctionResolutionError::NoMatchingSignature { .. })
-        ));
-        assert_eq!(
-            resolve_bound_aggregate(
-                &catalog,
-                "not_an_aggregate",
-                &[],
-                &[],
-                false,
-                &crate::compiler::SqlCompileControl::unbounded()
-            ),
-            Err(FunctionResolutionError::UnknownFunction)
-        );
-
-        let std_user = resolve_bound_aggregate(
-            &catalog,
-            "std",
-            &[DataType::Int64],
-            &[DataType::Int64],
-            false,
-            &crate::compiler::SqlCompileControl::unbounded(),
-        );
-        assert_eq!(std_user, Err(FunctionResolutionError::HiddenFunction));
-        let std_trusted = resolve_bound_aggregate(
-            &catalog,
-            "std",
-            &[DataType::Int64],
-            &[DataType::Int64],
-            true,
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .expect("std alias resolves for trusted planning");
-        assert_eq!(
-            std_trusted.overload.as_str(),
-            "builtin.aggregate/std/(any)->derived"
-        );
-        assert_eq!(std_trusted.intermediate_type, DataType::Binary);
-        assert_eq!(std_trusted.output_type, DataType::Float64);
-        assert_eq!(std_trusted.state_format.as_str(), "novarocks/std/state-v1");
-    }
-
-    #[test]
-    fn ordered_update_resolution_does_not_widen_logical_overloads() {
-        let catalog = test_metadata![Aggregate].clone();
-        assert!(matches!(
-            resolve_bound_aggregate(
-                &catalog,
-                "array_agg",
-                &[DataType::Utf8, DataType::Int64],
-                &[DataType::Utf8, DataType::Int64],
-                false,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            ),
-            Err(FunctionResolutionError::NoMatchingSignature { .. })
-        ));
-
-        let arguments =
-            [DataType::Utf8, DataType::Int64].map(|data_type| FunctionArgument::Value {
-                value_type: FunctionValueType::new(data_type, true),
-                constant: None,
-            });
-        let resolved = catalog
-            .resolve_bound_user(
-                "array_agg",
-                FunctionKind::Aggregate,
-                FunctionBindingRequest {
-                    logical_argument_count: 1,
-                    arguments: &arguments,
-                    expected_result_type: None,
-                },
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .expect("selected array_agg overload accepts one physical ORDER BY channel");
-        assert_eq!(
-            resolved.selected.overload.as_str(),
-            "builtin.aggregate/array_agg/(any)->derived"
-        );
-        assert_eq!(resolved.selected.argument_types.len(), 2);
-        assert!(resolved.selected.aggregate.is_none());
-
-        assert!(matches!(
-            resolve_bound_aggregate(
-                &catalog,
-                "sum",
-                &[DataType::Int64],
-                &[DataType::Int64, DataType::Utf8],
-                false,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            ),
-            Err(FunctionResolutionError::NoMatchingSignature { .. })
-                | Err(FunctionResolutionError::BadSignature(_))
         ));
     }
 

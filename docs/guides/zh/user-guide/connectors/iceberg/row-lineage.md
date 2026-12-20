@@ -21,21 +21,7 @@ under the License.
 
 [Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
 
-> Iceberg v3 引入 `_row_id` / `_last_updated_sequence_number` 两个元数据列，给每一行一个跨 snapshot 稳定的身份。NovaRocks 全链路实现了读 / INSERT / DELETE / UPDATE / MERGE 的 row-lineage 维持。使用 `ALTER TABLE … EXECUTE optimize` 重写时，逐行保留 `_row_id`。
-
-| 能力 | 状态 | 备注 |
-| --- | --- | --- |
-| `_row_id` 元数据列读 | ✅ | |
-| `_last_updated_sequence_number` 元数据列读 | ✅ | |
-| INSERT 实际分配 `first_row_id` 与 snapshot row range | ✅ | 不预测分配量 |
-| DELETE 不分配新 `_row_id`（DV 合并保留语义） | ✅ | |
-| MOR UPDATE 复用 `_row_id`，新行版本继承实际提交 | ✅ | `_last_updated_sequence_number` 写 NULL |
-| OPTIMIZE 重写后保留每行 `_row_id`（物理写到 reserved field id `i32::MAX-107` / `-108`） | ✅ | PR #85 |
-| `_row_id` 跨 snapshot 唯一性 invariant 测试（含 OPTIMIZE 后） | ✅ | PR #85（`iceberg_v3_row_lineage_uniqueness.sql`） |
-
-同一行跨分支或版本比较时，固定表和快照，先按业务键找到目标行，再核对两个元数据列。示例见[分支变更与回查](changes.md)。
-
----
+要核实整理文件后订单有没有变，只看文件路径或行号会误判。V3 的 `_row_id` 标识逻辑行，`_last_updated_sequence_number` 记录最近一次逻辑变更的序号。先固定表和引用，按业务键核对值，再看这两列。相同的行可以出现在多个快照里，唯一性要在**同一个快照内**检查。
 
 ## 启用方式
 
@@ -48,7 +34,7 @@ CREATE TABLE orders (id BIGINT, v INT) WITH (format_version = 3);
 ```
 
 v3 表中：
-- INSERT / OVERWRITE 的新逻辑行在实际提交时分配 `_row_id`
+- INSERT INTO 追加的新逻辑行在实际提交时分配 `_row_id`
 - UPDATE 复用原行的 `_row_id`，仅推进 `_last_updated_sequence_number`
 - DELETE 不分配新 ID；部分覆盖写 DV，完整覆盖逻辑移除数据文件及独占旧位置删除项
 - 写指定 branch / MERGE INTO 等高级 DML 都依赖 row-lineage
@@ -99,23 +85,28 @@ UPDATE 与 MERGE 的更新分支统一使用 MOR，write-mode 属性不影响策
 UPDATE 实际提交为 12，更新行读出的版本也是 12。写入前预测 11 会出错，即使“目标 ref 未变”检查通过。
 MERGE 的新插入行同样按实际提交继承版本。源中未改变行和重写旧数据则保留已解析的实际逻辑年龄。
 
-## ✅ OPTIMIZE 保留 `_row_id`（PR #85）
+## 整理前后如何核对
 
-V3 spec 允许 OPTIMIZE / compact 时**保留**原 `_row_id`（也允许重新分配；NovaRocks 选保留以让 IVM 在 OPTIMIZE 触发后仍能按 row identity 配对）。
+在独占的可写 REST Schema 里从空白开始，跳过上文单独的建表示例。需要写入、更新和执行维护过程的权限。运行时保存每次查询的两列元数据，实际编号可能不同。
 
-实现细节：
+```sql
+CREATE TABLE orders (id BIGINT, v INTEGER) WITH (format_version=3);
+INSERT INTO orders VALUES (1,10),(2,20);
+INSERT INTO orders VALUES (3,30);
+SELECT id,v,_row_id,_last_updated_sequence_number FROM orders ORDER BY id;
+UPDATE orders SET v=21 WHERE id=2;
+SELECT id,v,_row_id,_last_updated_sequence_number FROM orders ORDER BY id;
+ALTER TABLE orders EXECUTE optimize;
+SELECT id,v,_row_id,_last_updated_sequence_number FROM orders ORDER BY id;
+SELECT count(*),count(DISTINCT _row_id) FROM orders;
+```
 
-- OPTIMIZE 在 V3 row-lineage 表上自动路由到 `write_row_lineage_batches_as_data_files`（与 MOR UPDATE 共用的 writer），把 `_row_id` 与 `_last_updated_sequence_number` 物理写入 parquet 文件，使用 reserved field id `i32::MAX-107` / `i32::MAX-108`
-- 冻结前验证 reserved field 的实际 footer 事实，再为保留 ID 的输出声明明确 first_row_id，不能仅凭
-  输出 `first_row_id=None` 推断无需分配。该输出不消耗新的逻辑行 ID，但携带的未赋值历史文件仍会首次分配。
-- 快照始终使用本次 manifest-list 的实际 row range；即使本轮没有新 ID，也保留实际零分配结果。
-- 读端 `novarocks/connector/iceberg/src/row_lineage_synth.rs` 逐列优先取物理值，NULL 再从文件事实继承。
+| 时点 | 订单 2 的 v | 行 ID | 最近更新序号 |
+|---|---:|---:|---:|
+| 追加后 | 20 | 1 | 1 |
+| 更新后 | 21 | 1 | 3 |
+| 整理后 | 21 | 1 | 3 |
 
-回归覆盖：
+这次执行重写了三个数据文件，移除一个删除文件，新增一个数据文件。最后一次计数得到 (3,3)，三笔订单的值、ID 和更新序号都与整理前一致。只比较两个计数还不足以证明每笔订单保留身份。若过程没有选择文件，这一轮也无法证明发生了重写。
 
-- `iceberg_v3_optimize_compact_data_files.sql`：OPTIMIZE 前后 `_row_id` 不变（按行配对断言）
-- `iceberg_v3_row_lineage_uniqueness.sql`：OPTIMIZE / DELETE / UPDATE / MERGE 任意组合后，`_row_id` 在表内 + 历史 snapshot 中保持唯一
-
-提交字段、历史首次分配和产物生命周期的长期契约见 [提交操作模型 ADR](../../../../../adr/ADR-0171-commit-operation-model.md)。
-
-跨分支、跨引擎写入时，仍需单独核对行 ID 和水位线，不能从一次主分支读取推断其它引擎的行为。
+确认提交结论后执行 `DROP TABLE orders`。若出现断连，先[查实际发布](lake-publication.md#不确定提交)。跨分支可继续看[分支变更与回查](changes.md)。跨引擎时另核写入方是否保留行身份。

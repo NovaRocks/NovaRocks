@@ -387,6 +387,41 @@ mod tests {
     }
 
     #[test]
+    fn mark_use_locations_survive_v4_and_require_refresh_when_sources_move() {
+        use crate::freshness::mv_read_binding_matches;
+        use crate::persistence::rebuild_classification::{
+            CurrentBinding, RebuildEvidence, ReplacementEvidence, classify_current_binding,
+        };
+        let mut published = view_binding();
+        published.view.as_mut().unwrap().uses.push(BoundFieldUse {
+            query_path: vec![],
+            location: BoundUseLocation::RelationMarkProjection(0, 1),
+            source_node: 2,
+        });
+        let encoded = encode_binding(&published).unwrap();
+        let decoded = decode_binding(encoded.as_bytes()).unwrap();
+        assert_eq!(decoded, published);
+        assert!(mv_read_binding_matches(&published, &decoded));
+        let mut current = decoded;
+        current.view.as_mut().unwrap().uses[2].location = BoundUseLocation::ScalarProbe(0);
+        let current = decode_binding(encode_binding(&current).unwrap().as_bytes()).unwrap();
+        assert!(!mv_read_binding_matches(&published, &current));
+        let old = RebuildEvidence {
+            binding: published.digests(),
+            interpretation: encoded.revision(),
+            mapping: encoded.revision(),
+        };
+        let new = RebuildEvidence {
+            binding: current.digests(),
+            ..old
+        };
+        assert_eq!(
+            classify_current_binding::<String>(old, Ok(ReplacementEvidence::Complete(new))),
+            Ok(CurrentBinding::FullRefresh)
+        );
+    }
+
+    #[test]
     fn view_binding_rejects_duplicate_uses_and_unobserved_leaves() {
         let binding = view_binding();
         let mut duplicate = binding.clone();

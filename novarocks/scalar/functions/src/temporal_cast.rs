@@ -171,6 +171,7 @@ impl Pair {
 pub struct Facts {
     pub zone: Option<TimeZoneKey>,
     pub start: Option<StatementStartUtc>,
+    pub locale: Option<novarocks_scalar_types::TemporalLocale>,
 }
 
 impl Facts {
@@ -187,6 +188,7 @@ impl Facts {
             })? {
                 SemanticParameterValue::StatementStartUtc(start) => facts.start = Some(*start),
                 SemanticParameterValue::TimeZone(zone) => facts.zone = Some(*zone),
+                SemanticParameterValue::Locale(locale) => facts.locale = Some(*locale),
             }
         }
         Ok(facts)

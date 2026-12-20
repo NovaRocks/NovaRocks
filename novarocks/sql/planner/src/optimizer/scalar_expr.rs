@@ -66,6 +66,7 @@ fn visit_column_refs(
             visit(*id, arena.value_type(expr))?;
         }
         ScalarNode::LambdaParamRef { .. }
+        | ScalarNode::StaticMark
         | ScalarNode::LocalValue(_)
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_) => {}
@@ -423,6 +424,7 @@ pub(crate) fn contains_aggregate(arena: &ScalarArena, expr: ScalarId) -> bool {
         }
         ScalarNode::ColumnRef(_)
         | ScalarNode::LambdaParamRef { .. }
+        | ScalarNode::StaticMark
         | ScalarNode::LocalValue(_)
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_) => false,
@@ -483,6 +485,7 @@ pub(crate) fn scalar_display_name(arena: &ScalarArena, expr: ScalarId) -> String
             scalar_display_name(arena, *initializer),
             scalar_display_name(arena, *body),
         ),
+        ScalarNode::StaticMark => "static-mark".into(),
         ScalarNode::LocalValue(binding) => format!("v{}", binding.0),
         ScalarNode::LambdaParamRef { name, .. } => name.clone(),
         ScalarNode::Literal(HashableLiteral(value)) => literal_display_name(value),
@@ -657,6 +660,7 @@ fn scalar_display_name_with_parens(arena: &ScalarArena, expr: ScalarId) -> Strin
     match arena.node(expr) {
         ScalarNode::ColumnRef(_)
         | ScalarNode::LambdaParamRef { .. }
+        | ScalarNode::StaticMark
         | ScalarNode::LocalValue(_)
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_)

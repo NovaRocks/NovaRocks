@@ -588,11 +588,16 @@ pub fn resolve_path_operation(
         .map(|key| {
             use novarocks_scalar_types::{SemanticParameterKey, SemanticParameterRef};
             match key {
-                SemanticParameterKey::StatementStartUtc => SemanticParameterRef::STATEMENT_START,
-                SemanticParameterKey::TimeZone => SemanticParameterRef::STATEMENT_TIME_ZONE,
+                SemanticParameterKey::StatementStartUtc => {
+                    Ok(SemanticParameterRef::STATEMENT_START)
+                }
+                SemanticParameterKey::TimeZone => Ok(SemanticParameterRef::STATEMENT_TIME_ZONE),
+                SemanticParameterKey::Locale => Err(PathAuthorError::Invalid(
+                    "SQL/JSON path cannot depend on locale".into(),
+                )),
             }
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     for argument in arguments.iter().flatten() {
         work.step().map_err(PathAuthorError::Control)?;
         let valid = match domain {

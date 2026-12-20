@@ -34,7 +34,7 @@ use novarocks_functions::{
 };
 
 mod date_field;
-mod date_pattern;
+pub(crate) mod date_pattern;
 use date_field::{Field, IntervalExtraction};
 
 pub(super) fn contribute(

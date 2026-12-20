@@ -289,6 +289,7 @@ impl ScalarEffectQuery<'_> {
         self.control.checkpoint(CompilePhase::Validate, 0)?;
         let effects = match &expr.kind {
             ExprKind::ColumnRef { .. }
+            | ExprKind::StaticMark
             | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)

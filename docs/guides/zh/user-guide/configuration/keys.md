@@ -2,11 +2,11 @@
 
 [配置文件](README.md) · [完整支持矩阵](config-support.md) · [怎样判断生效条件](lookup.md)
 
-按文件和角色选择同名键。部分键只接受关闭状态。明确拒绝或接受后无效果的键请查完整矩阵。本页由文档工具生成。
+声明角色列只列出程序声明。显式设置前先查生效条件，例如 [`query.max-memory-per-node`](lookup.md#声明角色和允许设置的角色) 只允许在 BE 配置。部分键只接受关闭状态。明确拒绝或接受后无效果的键请查完整矩阵。本页由文档工具生成。
 
 ## `catalog/*.properties`
 
-| 键 | 角色 | 状态 |
+| 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`connector.name`](connector-keys.md#connectorname) | coordinator, worker | required |
 | [`fs.azure.enabled`](../storage/properties.md#fsazureenabled) | coordinator, worker | supported |
@@ -51,7 +51,7 @@
 
 ## `config.properties`
 
-| 键 | 角色 | 状态 |
+| 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`access-control.config-files`](http-keys.md#access-controlconfig-files) | coordinator, worker | supported |
 | [`cache-manager.config-files`](http-keys.md#cache-managerconfig-files) | coordinator, worker | supported |
@@ -112,7 +112,7 @@
 
 ## `node.properties`
 
-| 键 | 角色 | 状态 |
+| 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`node.bind-ip`](node-keys.md#nodebind-ip) | coordinator, worker | supported |
 | [`node.data-dir`](node-keys.md#nodedata-dir) | coordinator, worker | supported |
@@ -124,7 +124,7 @@
 
 ## `novarocks.properties`
 
-| 键 | 角色 | 状态 |
+| 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`novarocks.catalog.skip-catalogs`](node-keys.md#novarockscatalogskip-catalogs) | coordinator, worker | supported |
 | [`novarocks.cluster.heartbeat-interval-ms`](node-keys.md#novarocksclusterheartbeat-interval-ms) | coordinator | supported |
@@ -219,7 +219,7 @@
 
 ## `novarocks/catalog-extensions/*.properties`
 
-| 键 | 角色 | 状态 |
+| 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`hms.warehouse`](connector-keys.md#hmswarehouse) | coordinator | required |
 | [`iceberg.rest.allowed-credential-origins`](connector-keys.md#icebergrestallowed-credential-origins) | coordinator, worker | supported |
@@ -235,14 +235,14 @@
 
 ## `novarocks/catalog/*.properties`
 
-| 键 | 角色 | 状态 |
+| 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`paimon.catalog.type`](connector-keys.md#paimoncatalogtype) | coordinator, worker | required |
 | [`warehouse`](connector-keys.md#warehouse) | coordinator, worker | required |
 
 ## `plugin properties`
 
-| 键 | 角色 | 状态 |
+| 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`file.auth-token-cache.max-size`](http-keys.md#fileauth-token-cachemax-size) | coordinator, worker | supported |
 | [`file.group-file`](http-keys.md#filegroup-file) | coordinator, worker | required |

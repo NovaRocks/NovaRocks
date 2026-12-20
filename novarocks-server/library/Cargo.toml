@@ -84,26 +84,6 @@ default = ["jemalloc"]
 # feature keeps the system allocator for same-revision baselines and for tools
 # that require it; such a build is not a supported deployment.
 jemalloc = ["dep:tikv-jemalloc-ctl", "dep:tikv-jemalloc-sys", "dep:tikv-jemallocator"]
-[[test]]
-name = "be_type_metadata_funding"
-
-[[test]]
-name = "project_metadata_funding"
-
-[[test]]
-name = "int64_shift_runtime_funding"
-
-[[test]]
-name = "narrow_shift_runtime_funding"
-
-[[test]]
-name = "bitwise_runtime_funding"
-
-[[test]]
-name = "json_object_invocation_runtime_funding"
-
-[[test]]
-name = "window_output_schema_funding"
 
 [dev-dependencies]
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
@@ -118,7 +98,7 @@ novarocks-worker-server = { workspace = true }
 novarocks-plan-codec = { workspace = true }
 novarocks-proto.workspace = true
 novarocks-sql-testkit.workspace = true
-novarocks-test-compile-to-execute.workspace = true
+novarocks-local-compiler.workspace = true
 novarocks-worker = { workspace = true }
 arrow-schema.workspace = true
 tempfile.workspace = true

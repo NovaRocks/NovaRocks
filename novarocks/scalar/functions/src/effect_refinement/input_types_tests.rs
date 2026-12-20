@@ -450,33 +450,78 @@ fn owner_specific_expected_result_matching_is_not_replaced_by_a_generic_rule() {
 }
 
 #[test]
-fn lambda_parameter_resource_failure_is_early_and_typed() {
-    let fixture = Fixture::new(vec![FunctionArgument::Lambda {
-        parameter_types: vec![ty(DataType::Int64, false); MAX_CALL_EFFECT_ARGUMENTS + 1].into(),
+fn wide_lambda_rejects_a_mismatched_final_parameter_before_the_owner() {
+    let mut parameters = vec![ty(DataType::Int64, false); 4097];
+    let mut fixture = Fixture::new(vec![FunctionArgument::Lambda {
+        parameter_types: parameters.clone().into(),
         result_type: ty(DataType::Boolean, false),
     }]);
+    *parameters.last_mut().unwrap() = ty(DataType::Boolean, false);
+    replace_selected_argument_fixture(
+        &mut fixture.selected.argument_types,
+        0,
+        FunctionArgumentType::Lambda {
+            parameter_types: parameters.into(),
+            result_type: ty(DataType::Boolean, false),
+        },
+    );
+    reject(&fixture, higher_order());
+}
+
+#[test]
+fn table_contract_preserves_all_selected_result_types() {
+    use novarocks_scalar_types::{RelationCallId, RelationEffectContext};
+    let mut fixture = Fixture::new(vec![value(ty(DataType::Int64, true))]);
+    let mut columns = vec![ty(DataType::Int64, false); 4096];
+    columns.push(ty(DataType::Boolean, true));
+    fixture.selected.result_type = FunctionResultType::Relation(columns.into());
+    let selected = Arc::new(fixture.selected.clone());
+    let call = RelationEffectContext::call(RelationCallId::new(7));
+    let input = CallEffectInput {
+        selected: selected.as_ref(),
+        kind: FunctionKind::Table,
+        context: call.into(),
+        proof_scope: CallProofScope::Relation(call.identity),
+        ..fixture.input()
+    };
     let control = Arc::new(Control::default());
-    let owner = Owner::new(higher_order(), control.clone());
-    assert!(matches!(
-        refine_call_effects(&owner, fixture.input(), control.as_ref()),
-        Err(CallEffectRefinementError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-    owner.untouched();
+    let mut owner = Owner::new(ArgumentControl::Table, control.clone());
+    owner.declaration.instance_state = FunctionInstanceState::TableInstance;
+    let receipt = refine_call_effects(&owner, input, control.as_ref()).unwrap();
+    let contract = crate::FunctionCallContract::from_refined(
+        input,
+        &receipt,
+        selected.clone(),
+        control.as_ref(),
+    )
+    .unwrap();
+    assert_eq!(contract.logical_argument_count(), 1);
+    assert_eq!(
+        contract.selected().result_type,
+        fixture.selected.result_type
+    );
 }
 
 #[test]
 fn actual_source_work_entry_256_and_gate_finish_keep_original_control_before_owner() {
-    for fixture in [
-        Fixture::new(vec![value(ty(DataType::Int64, false)); 320]),
-        Fixture::new(vec![lambda(metadata_type(16 * 1024), json(true))]),
+    for (arguments, mode) in [
+        (
+            vec![value(ty(DataType::Int64, false)); 320],
+            ArgumentControl::Eager,
+        ),
+        (
+            vec![lambda(metadata_type(16 * 1024), json(true))],
+            higher_order(),
+        ),
+        (
+            vec![FunctionArgument::Lambda {
+                parameter_types: vec![ty(DataType::Int64, false); 4097].into(),
+                result_type: ty(DataType::Boolean, false),
+            }],
+            higher_order(),
+        ),
     ] {
-        let mode = if fixture.arguments.len() == 320 {
-            ArgumentControl::Eager
-        } else {
-            higher_order()
-        };
+        let fixture = Fixture::new(arguments);
         let good = Arc::new(Control::default());
         let owner = Owner::new(mode, good.clone());
         refine_call_effects(&owner, fixture.input(), good.as_ref()).unwrap();
@@ -496,7 +541,7 @@ fn actual_source_work_entry_256_and_gate_finish_keep_original_control_before_own
             CompileControlError::DeadlineExceeded,
             CompileControlError::ResourceExhausted,
         ] {
-            for at in [0, full, finish] {
+            for at in [0, full, finish / 2, finish] {
                 let control = Arc::new(Control {
                     checks: Mutex::default(),
                     failure: Some((at, error.clone())),

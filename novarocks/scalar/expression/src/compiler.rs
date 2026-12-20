@@ -993,9 +993,6 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                 }
                 _ => None,
             };
-            if group_type.is_none() && args.len() > novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
-                return Err(CompileControlError::ResourceExhausted.into());
-            }
             if function.kind != FunctionKind::Scalar {
                 return Err(ExprCompileError::UnsupportedExpression(id).into());
             }

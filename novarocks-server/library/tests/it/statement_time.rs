@@ -15,11 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#[path = "../support/pooled_runtime.rs"]
-mod pooled_runtime;
-#[path = "../support/worker_preparation.rs"]
-mod worker_preparation;
-
+use super::{call_roots, pooled_runtime, worker_preparation};
 use arrow::{
     array::{Array, FixedSizeBinaryArray, Float64Array},
     datatypes::DataType,
@@ -39,9 +35,7 @@ use novarocks_scalar_types::{
     StatementTimeEnvironment, TemporalPrecision as Precision, TemporalType, TemporalValue,
     TimeZoneKey,
 };
-use novarocks_test_compile_to_execute::{
-    compiler_results::source_packages, programs::compiled_roots,
-};
+use novarocks_sql_testkit::packages::source_packages;
 use std::sync::Arc;
 
 const NOW: &str = "builtin.scalar/now/v1";
@@ -53,8 +47,13 @@ fn frozen_statement_time_survives_independent_worker_preparations() {
     let _allocator = novarocks_server_application::memory_observation::snapshot();
     let start = StatementStartUtc::try_new(1_704_067_200, 123_456_789).unwrap();
     let zone = TimeZoneKey::parse("America/New_York").unwrap();
-    let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default()
-        .with_statement_time(StatementTimeEnvironment { start, zone });
+    let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default().with_statement_time(
+        StatementTimeEnvironment {
+            start,
+            zone,
+            locale: novarocks_scalar_types::TemporalLocale::English,
+        },
+    );
     let source = novarocks_sql_testkit::sql_source_with_semantics_in(
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         "SELECT now(), CURRENT_TIMESTAMP(12), from_unixtime(k)
@@ -138,10 +137,7 @@ fn frozen_statement_time_survives_independent_worker_preparations() {
         let program = result.program.unwrap();
         let binding = binding.for_task(1).unwrap();
         let mut checked = [false; 3];
-        for (site, unit, root) in compiled_roots(&program) {
-            let Some(call) = unit.calls().get(&root.use_id) else {
-                continue;
-            };
+        for (site, call) in call_roots(&program) {
             let contract = call.call_contract();
             let (index, precision, picos) = match contract.function_id().as_str() {
                 NOW => (
@@ -177,7 +173,9 @@ fn frozen_statement_time_survives_independent_worker_preparations() {
             let ty = result.value_type().temporal().unwrap();
             assert_eq!(ty, TemporalType::TimestampWithTimeZone(precision));
             let input = RecordBatch::try_new(
-                unit.scopes()[0].schema().clone(),
+                program.unit(site.unit).unwrap().scopes()[0]
+                    .schema()
+                    .clone(),
                 vec![Arc::new(Float64Array::from(vec![0., 1.]))],
             )
             .unwrap();

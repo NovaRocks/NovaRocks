@@ -1803,8 +1803,10 @@ Date and time functions, formatting, and boundary arithmetic
 
 **SQL secondary**
 
+- `sql-case:function/function_to_datetime`
 - `sql-case:function/function_typeof_temporal`
 - `sql-case:join/temporal_zoned_shuffle`
+- `sql-case:materialized-view/b8a_mv_definition_effects`
 
 ### `scan.parallelism`
 

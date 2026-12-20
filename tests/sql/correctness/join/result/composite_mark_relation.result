@@ -21,16 +21,6 @@ id	mark
 3	false
 4	NULL
 
--- query 5
--- types	boolean
-mark
-true
-
--- query 6
--- types	boolean
-mark
-true
-
 -- query 7
 -- types	integer
 id

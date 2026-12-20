@@ -1835,6 +1835,7 @@ fn statement_environment_system_property_uses_checked_constants_and_preserves_li
 
     let registry = SessionPropertyRegistry::new().unwrap();
     let environment = StatementTimeEnvironment {
+        locale: novarocks_scalar_types::TemporalLocale::English,
         start: StatementStartUtc::try_new(1, 999_999_999).unwrap(),
         zone: TimeZoneKey::UTC,
     };

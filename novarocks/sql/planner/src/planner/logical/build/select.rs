@@ -185,19 +185,13 @@ pub(super) fn plan_select_scoped_with_source(
     };
 
     if select.has_aggregation || !select.group_by.is_empty() || repeat.is_some() {
-        // Apply outputs and materialized mark demand belong to the original
+        // Apply outputs belong to the original
         // post-aggregate clause. Their presence in a rewritten expression does
         // not make them available as aggregate inputs or grouping keys.
         let mut post_aggregate_apply_columns: std::collections::HashSet<ColumnId> = apply_specs
             .iter()
             .filter(|spec| matches!(spec.clause, ApplyClause::Having | ApplyClause::Projection))
-            .flat_map(|spec| {
-                std::iter::once(spec.output_column.column_id).chain(
-                    spec.mark_demand_projections()
-                        .iter()
-                        .map(|project| project.output_column_id),
-                )
-            })
+            .map(|spec| spec.output_column.column_id)
             .collect();
         post_aggregate_apply_columns.extend(
             predicate_apply_specs
@@ -226,32 +220,19 @@ pub(super) fn plan_select_scoped_with_source(
             let Some(probe) = &spec.mark_probe else {
                 continue;
             };
-            let demand = spec.mark_demand_projections();
-            for (project, source) in demand
-                .iter()
-                .map(|project| (Some(project), &project.expr))
-                .chain(std::iter::once((None, probe)))
-            {
-                let (name, id) = if let Some(project) = project {
-                    (project.output_name.clone(), project.output_column_id)
-                } else {
-                    let name = format!("__mark_aggregate_probe_{index}");
-                    let id = factory.create(None, name.clone(), source.value_type.clone());
-                    (name, id)
-                };
-                aggregate_projection.push(ProjectItem {
-                    expr: source.clone(),
-                    output_name: name,
-                    output_column_id: id,
-                });
-                mark_projection_inputs
-                    .push((index, project.map(|project| project.output_column_id)));
-                let mut extra = Vec::new();
-                collect_non_agg_column_refs(source, &select.group_by, &mut extra, control)?;
-                select.group_by.extend(extra.into_iter().filter(|expr| {
-                    !matches!(&expr.kind, ExprKind::ColumnRef { column_id, .. } if post_aggregate_apply_columns.contains(column_id))
-                }));
-            }
+            let name = format!("__mark_aggregate_probe_{index}");
+            let id = factory.create(None, name.clone(), probe.value_type.clone());
+            aggregate_projection.push(ProjectItem {
+                expr: probe.clone(),
+                output_name: name,
+                output_column_id: id,
+            });
+            mark_projection_inputs.push(index);
+            let mut extra = Vec::new();
+            collect_non_agg_column_refs(probe, &select.group_by, &mut extra, control)?;
+            select.group_by.extend(extra.into_iter().filter(|expr| {
+                !matches!(&expr.kind, ExprKind::ColumnRef { column_id, .. } if post_aggregate_apply_columns.contains(column_id))
+            }));
         }
         let mut aggregate_group_by = dedup_group_by_exprs(&select.group_by, control)?;
         let (mut project_items, mut agg_calls, output_columns, rewritten_having) =
@@ -263,21 +244,11 @@ pub(super) fn plan_select_scoped_with_source(
                 control,
             )?;
 
-        for ((index, demand), item) in mark_projection_inputs
+        for (index, item) in mark_projection_inputs
             .into_iter()
             .zip(project_items.drain(projected_count..))
         {
-            let spec = &mut apply_specs[index];
-            if let Some(demand) = demand {
-                let project = spec
-                    .mark_demand_projections_mut()
-                    .iter_mut()
-                    .find(|project| project.output_column_id == demand)
-                    .expect("original demand projection");
-                project.expr = item.expr;
-            } else {
-                spec.mark_probe = Some(item.expr);
-            }
+            apply_specs[index].mark_probe = Some(item.expr);
         }
         current = project_aggregate_inputs(current, &mut agg_calls, repeat.as_ref(), factory)?;
         if let Some(repeat) = repeat {

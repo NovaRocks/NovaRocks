@@ -24,6 +24,11 @@ use novarocks_server_application::launch::{
     ResolvedServerLaunch, parse_launch_args, resolve_server_launch,
 };
 
+fn test_path(name: &str) -> String {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    format!("{module}::{name}")
+}
+
 fn write_role(root: &Path, public: &str, sidecar: &str) -> anyhow::Result<()> {
     fs::write(
         root.join("node.properties"),
@@ -58,10 +63,13 @@ fn server_load_resolves_private_environment_references_without_secret_diagnostic
     const ROLE_ROOT: &str = "NOVAROCKS_NWT1_ENV_REFERENCE_CONFIG";
     const SCENARIO: &str = "NOVAROCKS_NWT1_ENV_REFERENCE_SCENARIO";
     const SECRET: &str = "NOVAROCKS_NWT1_SHARED_SECRET";
+    const ENTERED: &str = "private-role-environment";
     const CANARY: &str = "cfg3d-secret-canary-0123456789abcdef";
     if let Some(root) = std::env::var_os(ROLE_ROOT) {
+        let scenario = std::env::var(SCENARIO)?;
+        eprintln!("{ENTERED} {scenario}");
         let loaded = load(Path::new(&root));
-        match std::env::var(SCENARIO)?.as_str() {
+        match scenario.as_str() {
             "whole" => assert_eq!(
                 loaded?.native_trust.unwrap().shared_secret.expose_secret(),
                 CANARY
@@ -100,7 +108,10 @@ fn server_load_resolves_private_environment_references_without_secret_diagnostic
         )?;
         let output = Command::new(std::env::current_exe()?)
             .arg("--exact")
-            .arg("role_environment::server_load_resolves_private_environment_references_without_secret_diagnostics")
+            .arg(test_path(
+                "server_load_resolves_private_environment_references_without_secret_diagnostics",
+            ))
+            .arg("--nocapture")
             .env(ROLE_ROOT, temp.path())
             .env(SCENARIO, scenario)
             .env_remove(SECRET)
@@ -111,11 +122,16 @@ fn server_load_resolves_private_environment_references_without_secret_diagnostic
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        assert!(!diagnostics.contains(CANARY), "private reference leaked");
+        let marker = format!("{ENTERED} {scenario}");
+        assert!(
+            diagnostics.lines().any(|line| line == marker),
+            "missing {marker}"
+        );
         assert!(
             output.status.success(),
             "{scenario} child failed\n{diagnostics}"
         );
-        assert!(!diagnostics.contains(CANARY), "private reference leaked");
     }
     Ok(())
 }
@@ -134,7 +150,10 @@ fn assert_refusal(loaded: anyhow::Result<NovaRocksConfig>, expected: &str) {
 #[test]
 fn tokio_environment_cannot_override_role_coordination_threads() -> anyhow::Result<()> {
     const ROOT: &str = "NOVAROCKS_TEST_COORDINATION_ROOT";
+    const ENTERED: &str = "role-coordination-environment";
     if let Some(root) = std::env::var_os(ROOT) {
+        eprintln!("{ENTERED}");
+        assert_eq!(std::env::var("TOKIO_WORKER_THREADS")?, "7");
         let configured = load(Path::new(&root))?
             .runtime
             .coordination_runtime_worker_threads;
@@ -155,10 +174,19 @@ fn tokio_environment_cannot_override_role_coordination_threads() -> anyhow::Resu
     )?;
     let result = Command::new(std::env::current_exe()?)
         .arg("--exact")
-        .arg("role_environment::tokio_environment_cannot_override_role_coordination_threads")
+        .arg(test_path(
+            "tokio_environment_cannot_override_role_coordination_threads",
+        ))
+        .arg("--nocapture")
         .env(ROOT, temp.path())
         .env("TOKIO_WORKER_THREADS", "7")
         .output()?;
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .lines()
+            .any(|line| line == ENTERED),
+        "{result:?}"
+    );
     assert!(result.status.success(), "{result:?}");
     Ok(())
 }

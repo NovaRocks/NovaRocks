@@ -177,7 +177,15 @@ fn json_path_package_qualifies_dispatch_and_effects_after_decode() {
 
 #[test]
 fn json_path_scalar_entries_install_and_evaluate_in_the_normal_frame() {
+    let passing = (1..=4094)
+        .map(|index| format!("{index} AS v{index}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let wide = format!(
+        "JSON_VALUE(doc, 'lax $.a' PASSING {passing} RETURNING BIGINT DEFAULT BIGINT '7' ON EMPTY DEFAULT BIGINT '9' ON ERROR)"
+    );
     let cases = [
+        (wide.as_str(), "value", false),
         ("JSON_EXISTS(doc, 'lax $.a')", "exists", false),
         (
             "JSON_VALUE(doc, 'lax $.a' RETURNING BIGINT DEFAULT BIGINT '7' ON EMPTY)",
@@ -217,6 +225,17 @@ fn json_path_scalar_entries_install_and_evaluate_in_the_normal_frame() {
                     != format!("builtin.scalar/__json_path_{identity}/v1")
                 {
                     continue;
+                }
+                if expression == wide {
+                    let invocation = &unit.control_flow().uses()[&root.use_id];
+                    let novarocks_scalar_types::ControlShape::JsonPath(control) =
+                        invocation.control
+                    else {
+                        panic!("JSON path control")
+                    };
+                    assert_eq!(control.inputs(), 4095);
+                    assert!(control.has_empty_default() && control.has_error_default());
+                    assert_eq!(invocation.arguments.len(), 4097);
                 }
                 let schema = unit.scopes()[0].schema().clone();
                 let documents = [Some(r#"{"a":12}"#), Some("{}"), None, Some("broken")];
@@ -272,7 +291,9 @@ fn json_path_scalar_entries_install_and_evaluate_in_the_normal_frame() {
                             .unwrap()
                             .iter()
                             .collect::<Vec<_>>(),
-                        if error_default {
+                        if expression == wide {
+                            [Some(12), Some(7), None, Some(9)]
+                        } else if error_default {
                             [Some(12), Some(8), None, Some(8)]
                         } else {
                             [Some(12), Some(7), None, None]
