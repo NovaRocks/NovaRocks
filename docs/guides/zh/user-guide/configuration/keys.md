@@ -2,11 +2,11 @@
 
 [配置文件](README.md) · [完整支持矩阵](config-support.md) · [怎样判断生效条件](lookup.md)
 
-按文件和角色选择同名键。部分键只接受关闭状态。明确拒绝或接受后无效果的键请查完整矩阵。本页由文档工具生成。
+声明角色列只列出程序声明。显式设置前先查生效条件，例如 [`query.max-memory-per-node`](lookup.md#声明角色和允许设置的角色) 只允许在 BE 配置。部分键只接受关闭状态。明确拒绝或接受后无效果的键请查完整矩阵。本页由文档工具生成。
 
 ## `catalog/*.properties`
 
-| 键 | 角色 | 状态 |
+| 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`connector.name`](connector-keys.md#connectorname) | coordinator, worker | required |
 | [`fs.azure.enabled`](../storage/properties.md#fsazureenabled) | coordinator, worker | supported |
@@ -51,7 +51,7 @@
 
 ## `config.properties`
 
-| 键 | 角色 | 状态 |
+| 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`access-control.config-files`](http-keys.md#access-controlconfig-files) | coordinator, worker | supported |
 | [`cache-manager.config-files`](http-keys.md#cache-managerconfig-files) | coordinator, worker | supported |
@@ -69,6 +69,12 @@
 | [`http-server.authentication.allow-insecure-over-http`](http-keys.md#http-serverauthenticationallow-insecure-over-http) | coordinator, worker | supported |
 | [`http-server.authentication.insecure.user-mapping.file`](http-keys.md#http-serverauthenticationinsecureuser-mappingfile) | coordinator, worker | supported |
 | [`http-server.authentication.insecure.user-mapping.pattern`](http-keys.md#http-serverauthenticationinsecureuser-mappingpattern) | coordinator, worker | supported |
+| [`http-server.authentication.jwt.key-file`](http-keys.md#http-serverauthenticationjwtkey-file) | coordinator, worker | supported |
+| [`http-server.authentication.jwt.principal-field`](http-keys.md#http-serverauthenticationjwtprincipal-field) | coordinator, worker | supported |
+| [`http-server.authentication.jwt.required-audience`](http-keys.md#http-serverauthenticationjwtrequired-audience) | coordinator, worker | supported |
+| [`http-server.authentication.jwt.required-issuer`](http-keys.md#http-serverauthenticationjwtrequired-issuer) | coordinator, worker | supported |
+| [`http-server.authentication.jwt.user-mapping.file`](http-keys.md#http-serverauthenticationjwtuser-mappingfile) | coordinator, worker | supported |
+| [`http-server.authentication.jwt.user-mapping.pattern`](http-keys.md#http-serverauthenticationjwtuser-mappingpattern) | coordinator, worker | supported |
 | [`http-server.authentication.password.user-mapping.file`](http-keys.md#http-serverauthenticationpassworduser-mappingfile) | coordinator, worker | supported |
 | [`http-server.authentication.password.user-mapping.pattern`](http-keys.md#http-serverauthenticationpassworduser-mappingpattern) | coordinator, worker | supported |
 | [`http-server.authentication.type`](http-keys.md#http-serverauthenticationtype) | coordinator, worker | supported |
@@ -112,7 +118,7 @@
 
 ## `node.properties`
 
-| 键 | 角色 | 状态 |
+| 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`node.bind-ip`](node-keys.md#nodebind-ip) | coordinator, worker | supported |
 | [`node.data-dir`](node-keys.md#nodedata-dir) | coordinator, worker | supported |
@@ -124,7 +130,7 @@
 
 ## `novarocks.properties`
 
-| 键 | 角色 | 状态 |
+| 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`novarocks.catalog.skip-catalogs`](node-keys.md#novarockscatalogskip-catalogs) | coordinator, worker | supported |
 | [`novarocks.cluster.heartbeat-interval-ms`](node-keys.md#novarocksclusterheartbeat-interval-ms) | coordinator | supported |
@@ -219,7 +225,7 @@
 
 ## `novarocks/catalog-extensions/*.properties`
 
-| 键 | 角色 | 状态 |
+| 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`hms.warehouse`](connector-keys.md#hmswarehouse) | coordinator | required |
 | [`iceberg.rest.allowed-credential-origins`](connector-keys.md#icebergrestallowed-credential-origins) | coordinator, worker | supported |
@@ -235,14 +241,14 @@
 
 ## `novarocks/catalog/*.properties`
 
-| 键 | 角色 | 状态 |
+| 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`paimon.catalog.type`](connector-keys.md#paimoncatalogtype) | coordinator, worker | required |
 | [`warehouse`](connector-keys.md#warehouse) | coordinator, worker | required |
 
 ## `plugin properties`
 
-| 键 | 角色 | 状态 |
+| 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`file.auth-token-cache.max-size`](http-keys.md#fileauth-token-cachemax-size) | coordinator, worker | supported |
 | [`file.group-file`](http-keys.md#filegroup-file) | coordinator, worker | required |
@@ -250,4 +256,17 @@
 | [`file.refresh-period`](http-keys.md#filerefresh-period) | coordinator, worker | supported |
 | [`group-provider.group-case`](http-keys.md#group-providergroup-case) | coordinator, worker | supported |
 | [`group-provider.name`](http-keys.md#group-providername) | coordinator, worker | required |
+| [`ldap.allow-insecure`](http-keys.md#ldapallow-insecure) | coordinator, worker | supported |
+| [`ldap.bind-dn`](http-keys.md#ldapbind-dn) | coordinator, worker | supported |
+| [`ldap.bind-password`](http-keys.md#ldapbind-password) | coordinator, worker | supported |
+| [`ldap.cache-ttl`](http-keys.md#ldapcache-ttl) | coordinator, worker | supported |
+| [`ldap.group-auth-pattern`](http-keys.md#ldapgroup-auth-pattern) | coordinator, worker | supported |
+| [`ldap.ignore-referrals`](http-keys.md#ldapignore-referrals) | coordinator, worker | supported |
+| [`ldap.ssl.keystore.path`](http-keys.md#ldapsslkeystorepath) | coordinator, worker | supported |
+| [`ldap.ssl.truststore.path`](http-keys.md#ldapssltruststorepath) | coordinator, worker | supported |
+| [`ldap.timeout.connect`](http-keys.md#ldaptimeoutconnect) | coordinator, worker | supported |
+| [`ldap.timeout.read`](http-keys.md#ldaptimeoutread) | coordinator, worker | supported |
+| [`ldap.url`](http-keys.md#ldapurl) | coordinator, worker | required |
+| [`ldap.user-base-dn`](http-keys.md#ldapuser-base-dn) | coordinator, worker | supported |
+| [`ldap.user-bind-pattern`](http-keys.md#ldapuser-bind-pattern) | coordinator, worker | supported |
 | [`password-authenticator.name`](http-keys.md#password-authenticatorname) | coordinator, worker | required |

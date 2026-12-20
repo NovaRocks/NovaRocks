@@ -2105,3 +2105,46 @@ async fn node_execution_short_read_observes_its_own_deadline_failure_and_unavail
     assert_eq!(Arc::strong_count(&records), 1);
     assert_eq!(records.failures.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn runtime_filter_missing_or_duplicate_contributions_cannot_supply_a_complete_rollup() {
+    use crate::query_execution::lifecycle_diagnostics::{
+        RuntimeFilterTerminalRollupSnapshot, RuntimeFilterTerminalRollupUnavailable,
+    };
+    use crate::task_execution::host::{
+        adapter::tests::start, publication::AttemptDiagnosticSources,
+    };
+    use novarocks_attempt::publication::RuntimeFilterDiagnostic;
+    let mut start = start();
+    start.observe_lifecycle_diagnostics = true;
+    let node = *start.plan.headers.first_key_value().unwrap().0;
+    let reference = PayloadRef(NonZeroU64::new(19).unwrap());
+    let entry = (node.worker_process_id(), reference.0);
+    for (recorded, complete, contributions) in [
+        (false, true, vec![entry]),
+        (true, true, vec![entry, entry]),
+        (true, false, vec![]),
+    ] {
+        let source = AttemptDiagnosticSources::new(&start, None);
+        if recorded {
+            let telemetry = crate::fixtures::facts::fixture_runtime_filter_contribution();
+            assert!(
+                source
+                    .node_execution_report(node, reference)
+                    .unwrap()
+                    .record(&telemetry)
+            );
+        }
+        let selection = RuntimeFilterDiagnostic {
+            complete,
+            contributions,
+        };
+        assert_eq!(
+            source.take_lifecycle_rollup(Some(&selection)),
+            Some(RuntimeFilterTerminalRollupSnapshot::Unavailable(
+                RuntimeFilterTerminalRollupUnavailable::TerminalOutcomesIncomplete
+            ))
+        );
+        assert!(source.take_lifecycle_rollup(Some(&selection)).is_none());
+    }
+}

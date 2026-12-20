@@ -36,12 +36,16 @@ impl FunctionBundleContributor for TemporalFunctions {
         arithmetic::contribute(builder)?;
         calendar::contribute(builder)?;
         context::contribute(builder)?;
-        duration::contribute(builder)
+        duration::contribute(builder)?;
+        iso::contribute(builder)?;
+        pattern::contribute(builder)
     }
 }
 
 mod calendar;
 mod context;
+mod iso;
+mod pattern;
 
 fn overload<S>(
     signature: S,

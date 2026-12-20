@@ -519,6 +519,7 @@ where
             body: candidate_or_none!(rewrite(arena, body)?),
         },
         ScalarNode::ColumnRef(_)
+        | ScalarNode::StaticMark
         | ScalarNode::LocalValue(_)
         | ScalarNode::LambdaParamRef { .. }
         | ScalarNode::Literal(_)

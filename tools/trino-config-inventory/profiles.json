@@ -277,5 +277,121 @@
       "fs.s3.enabled": "true",
       "iceberg.catalog.type": "hive_metastore"
     }
+  },
+  {
+    "domain": "server",
+    "id": "server-coordinator-ldap",
+    "plugin_files": {
+      "password-authenticator.properties": {
+        "ldap.url": "ldaps://localhost",
+        "ldap.user-bind-pattern": "uid=${USER},dc=inventory",
+        "password-authenticator.name": "ldap"
+      }
+    },
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.http.port": "8080",
+      "http-server.https.keystore.path": "/inventory-input/config.properties",
+      "password-authenticator.config-files": "/inventory-input/password-authenticator.properties"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "true",
+      "http-server.authentication.type": "PASSWORD",
+      "http-server.https.enabled": "true"
+    }
+  },
+  {
+    "domain": "server",
+    "id": "server-coordinator-jwt-file",
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.http.port": "8080",
+      "http-server.https.keystore.path": "/inventory-input/config.properties"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "true",
+      "http-server.authentication.jwt.key-file": "/inventory-input/config.properties",
+      "http-server.authentication.type": "JWT",
+      "http-server.https.enabled": "true"
+    }
+  },
+  {
+    "domain": "server",
+    "id": "server-coordinator-jwt-remote",
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.http.port": "8080",
+      "http-server.https.keystore.path": "/inventory-input/config.properties"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "true",
+      "http-server.authentication.jwt.key-file": "https://localhost/keys",
+      "http-server.authentication.type": "JWT",
+      "http-server.https.enabled": "true"
+    }
+  },
+  {
+    "domain": "server",
+    "id": "server-worker-ldap",
+    "plugin_files": {
+      "password-authenticator.properties": {
+        "ldap.url": "ldaps://localhost",
+        "ldap.user-bind-pattern": "uid=${USER},dc=inventory",
+        "password-authenticator.name": "ldap"
+      }
+    },
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.http.port": "8080",
+      "http-server.https.keystore.path": "/inventory-input/config.properties",
+      "password-authenticator.config-files": "/inventory-input/password-authenticator.properties"
+    },
+    "role": "worker",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "false",
+      "http-server.authentication.type": "PASSWORD",
+      "http-server.https.enabled": "true"
+    }
+  },
+  {
+    "domain": "server",
+    "id": "server-worker-jwt-file",
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.http.port": "8080",
+      "http-server.https.keystore.path": "/inventory-input/config.properties"
+    },
+    "role": "worker",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "false",
+      "http-server.authentication.jwt.key-file": "/inventory-input/config.properties",
+      "http-server.authentication.type": "JWT",
+      "http-server.https.enabled": "true"
+    }
+  },
+  {
+    "domain": "server",
+    "id": "server-worker-jwt-remote",
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.http.port": "8080",
+      "http-server.https.keystore.path": "/inventory-input/config.properties"
+    },
+    "role": "worker",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "false",
+      "http-server.authentication.jwt.key-file": "https://localhost/keys",
+      "http-server.authentication.type": "JWT",
+      "http-server.https.enabled": "true"
+    }
   }
 ]

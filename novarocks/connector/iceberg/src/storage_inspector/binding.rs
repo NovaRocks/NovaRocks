@@ -368,7 +368,7 @@ fn write_ids(writer: &mut CanonicalFactWriter, ids: &[i32]) {
     }
 }
 
-// Design: ADR-0356 (docs/adr/ADR-0356-separate-iceberg-column-declarations-from-distinct-state.md)
+// Design: ADR-0358 (docs/adr/ADR-0358-separate-iceberg-column-declarations-from-distinct-state.md)
 fn read_declarations<'a>(
     mut fact: CanonicalFactWriter,
     declarations: &ScalarIntegerDomains,

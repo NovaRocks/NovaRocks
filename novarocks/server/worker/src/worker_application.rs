@@ -809,6 +809,22 @@ impl WorkerApplicationHost {
         Self::prepare_with_readiness_timeout(config, data_runtime, role_stop, READINESS_TIMEOUT)
     }
 
+    pub fn start_refresh(&mut self) {
+        self.metrics_http_server.start_refresh(
+            #[cfg(novarocks_dev_controls)]
+            self.test_session.as_ref().map(|s| s.scope().clone()),
+        );
+    }
+
+    pub async fn stop_refresh(&mut self) -> Result<(), WorkerApplicationError> {
+        self.metrics_http_server
+            .stop_refresh()
+            .await
+            .map_err(|error| {
+                WorkerApplicationError::new(WorkerApplicationErrorKind::Shutdown, error)
+            })
+    }
+
     pub fn take_memory_notification_pump(&mut self) -> Option<PoolNotificationPump> {
         self.memory_pump.take()
     }
@@ -1042,7 +1058,7 @@ impl WorkerApplicationHost {
             node_result,
             self.test_session
                 .as_mut()
-                .map_or(Ok(()), |session| session.join_node_execution_output()),
+                .map_or(Ok(()), |session| session.finish_after_worker_exit()),
         );
         let metrics_result = self.metrics_http_server.stop();
         Some(
@@ -1542,7 +1558,7 @@ None,
                     workers,
                     test_session
                         .as_mut()
-                        .map_or(Ok(()), |session| session.join_node_execution_output()),
+                        .map_or(Ok(()), |session| session.finish_after_worker_exit()),
                 );
                 let metrics = metrics_http_server.map_or(
                     Ok(()),
@@ -1706,7 +1722,7 @@ fn append_cleanup_results(
     primary
 }
 
-fn combine_shutdown_results(
+pub(crate) fn combine_shutdown_results(
     listener: Result<(), String>,
     sweep: Result<(), String>,
 ) -> Result<(), String> {

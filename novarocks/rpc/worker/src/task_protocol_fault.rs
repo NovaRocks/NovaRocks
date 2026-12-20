@@ -668,25 +668,15 @@ fn notify_runner_of_restart_after_header(scope: &RpcFaultClaim) -> Result<(), to
         .map_err(tonic::Status::failed_precondition)
 }
 
-/// Drops the acknowledgement of a task update that both carried splits and
-/// closed its plan node.
-///
-/// The retired `TaskUpdate` RPC claimed this fault in its own handler. The
-/// cutover moved split delivery onto `ApplyTaskOperations`, so the claim has
-/// to move with it -- otherwise the fault is armed, nothing consumes it, the
-/// query succeeds untouched, and the case asserting the drop waits out its
-/// whole budget for a marker that no longer has an emitter.
-///
-/// Only a terminal, non-empty delivery claims it. A malformed, refused or
-/// non-terminal one must leave the token for the real terminal
-/// acknowledgement, which is the case's actual subject.
-pub fn task_update_terminal_ack_dropped(
+/// Select only an accepted nonempty terminal assignment. The original
+/// reply owner drops the acknowledgement after the hit is published.
+pub(crate) fn select_terminal_ack_drop(
     controls: &RpcTestControls,
     identity: TaskIdentity,
     outcome: OperationOutcome,
     terminal_nonempty: bool,
     activate: impl FnOnce() -> Result<(), String>,
-) -> Result<(), tonic::Status> {
+) -> Result<bool, tonic::Status> {
     let Some(scope) = novarocks_worker_execution::execution_fault::activate_terminal_update(
         controls,
         identity,
@@ -696,7 +686,7 @@ pub fn task_update_terminal_ack_dropped(
     )
     .map_err(tonic::Status::failed_precondition)?
     else {
-        return Ok(());
+        return Ok(false);
     };
     let execution = identity.query_execution_id();
     eprintln!(
@@ -708,9 +698,7 @@ pub fn task_update_terminal_ack_dropped(
         scope.backend_index,
         scope.token,
     );
-    Err(tonic::Status::deadline_exceeded(
-        "runner-owned TaskUpdate terminal acknowledgement dropped after acceptance",
-    ))
+    Ok(true)
 }
 
 /// Park the same decoded Create and admitted ingress before Worker handoff.

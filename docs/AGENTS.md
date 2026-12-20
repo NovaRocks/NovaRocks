@@ -62,7 +62,7 @@ git diff --check
 [链接检查](../.github/workflows/docs-links.yml)核对仓库首页、文档首页、本页和 `docs/guides/` 中的本地 Markdown 链接和图片，以及其他 Markdown 指向这些页面的链接。文件名大小写与 Git 一致。标题锚点使用 GitHub 的生成规则。代码块、普通代码字面量和外部网址不作本地路径检查。
 
 检查还会从每本中文手册的首页沿册内链接查找无法到达的页面。检查通过后按读者视角预览表格、标题和跳转。涉及可运行示例时按改动范围复核实际操作，不把链接可达当作命令成功。
-改动首次试用、扩容示例或生成页时，按[贡献流程](guides/zh/developer-guide/contributing/README.md#维护生成资料)重建资料。用以下命令检查本地实例和独立角色的示例。请先确保示例中的端口空闲。
+改动首次试用、扩容、同机预算或月报的[选定示例](guides/zh/developer-guide/contributing/README.md#复核执行示例)时，确认端口空闲，再运行前两条命令。修改产品声明、生成工具或生成页时，按[贡献流程](guides/zh/developer-guide/contributing/README.md#维护生成资料)重建资料并运行最后一条命令。
 
 ```bash
 cargo build --locked -p novarocks-server --bin novarocks --target-dir "$PWD/target"

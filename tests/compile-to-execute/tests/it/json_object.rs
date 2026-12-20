@@ -21,6 +21,9 @@
 //! frozen packages. FORMAT JSON parses text and preserves object member order.
 //! Unformatted text becomes a JSON string.
 
+#[cfg(debug_assertions)]
+mod runtime;
+
 use novarocks_expression::testkit::PassThroughCallHost;
 use novarocks_expression::{EvaluationInput, StaticExprKind};
 use std::sync::Arc;

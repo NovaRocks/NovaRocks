@@ -23,6 +23,8 @@ under the License.
 
 对已存在的表演进结构、调整属性或发起表过程。先保存 SHOW CREATE 结果，再检查所依赖的视图、写入方和分区字段。
 
+用[普通表属性](../connectors/iceberg/table-properties.md#从声明到结果)区分省略、DEFAULT 与显式 NULL。
+
 ## 语法
 
 ```text
@@ -61,3 +63,5 @@ ALTER TABLE lake.demo_shop.sales DROP COLUMN source_name;
 ## 相关操作
 
 [表过程](../connectors/iceberg/maintenance.md) · [COMMENT ON](comment-on.md)
+
+[逐步核对 MAP 的键和值](../connectors/iceberg/schema-evolution.md#改变映射的键和值)，包括改型失败后读取旧文件。

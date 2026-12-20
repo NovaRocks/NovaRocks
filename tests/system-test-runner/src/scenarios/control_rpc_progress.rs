@@ -280,7 +280,13 @@ impl Progress {
                         matching(markers::NODE_EXECUTION_HEADER_APPLIED),
                         matching(markers::NODE_EXECUTION_ABORT_APPLIED),
                     ) {
-                        ensure!(header < abort, "Abort did not follow the matching header");
+                        let applied = log.lines().nth(header).context("missing applied header")?;
+                        let aborted = log.lines().nth(abort).context("missing applied Abort")?;
+                        ensure!(
+                            header < abort
+                                && field(applied, "coordinator")? == field(aborted, "coordinator")?,
+                            "Abort did not follow the original coordinator's header"
+                        );
                         // Sibling Tasks on this BE may already be in flight.
                         for line in log.lines().filter(|line| {
                             line.contains(markers::TASK_CREATE_APPLIED) && belongs(line)
@@ -294,8 +300,9 @@ impl Progress {
                             .and_then(|offset| log.lines().nth(offset))
                             .context("missing first batch for the refused Create")?;
                         ensure!(
-                            field(batch, "tasks")? == "0",
-                            "expected a header-only first batch"
+                            field(batch, "requested_backend")? == backend
+                                && field(batch, "tasks")? == "0",
+                            "expected a header-only first batch for the original Worker: {batch}"
                         );
                         context.action(format!("BE[{index}] accepted the header and aborted execution {execution} after Create {operation} was refused locally"));
                         return Ok(());

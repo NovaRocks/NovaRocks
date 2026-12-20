@@ -131,25 +131,40 @@ fn drop_accepted_contribution_response(
         return Ok(false);
     };
     let execution_id = runtime_filter_fault_execution_id(query_id, deployment_epoch)?;
-    let (scope,rendezvous)=if let Some(scope)=controls.claim_receiver(novarocks_dev_controls::QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous,execution_id).map_err(tonic::Status::failed_precondition)?{(scope,true)}else{
-        let Some(scope)=controls.claim_receiver(novarocks_dev_controls::QueryLifecycleFaultKind::RuntimeFilterContributionAckDrop,execution_id).map_err(tonic::Status::failed_precondition)? else{return Ok(false);};
-        (scope,false)
+    use novarocks_dev_controls::QueryLifecycleFaultKind::{
+        RuntimeFilterContributionAckDrop, RuntimeFilterContributionAckDropRendezvous,
     };
-    scope
-        .record_hit()
-        .map_err(tonic::Status::failed_precondition)?;
-    if rendezvous {
-        ingress
-            .arm_accepted_contribution_retry_rendezvous(
-                BackendParticipantIdentity::new(query_id, deployment_epoch),
-                channel_id,
-                match route {
-                    WorkerRpcRouteIdentity::Contribution(route) => route,
-                    _ => unreachable!("only contribution routes reach the ACK-drop rendezvous"),
-                },
-                scope,
-            )
+    let claim = |kind| {
+        controls
+            .claim_receiver(kind, execution_id)
+            .map_err(tonic::Status::failed_precondition)
+    };
+    if let Some(scope) = claim(RuntimeFilterContributionAckDropRendezvous)? {
+        scope
+            .record_hit()
             .map_err(tonic::Status::failed_precondition)?;
+        let route = route
+            .as_contribution()
+            .expect("only contribution routes reach the ACK-drop rendezvous");
+        if let Err(error) = ingress.arm_accepted_contribution_retry_rendezvous(
+            BackendParticipantIdentity::new(query_id, deployment_epoch),
+            channel_id,
+            route,
+            scope.clone(),
+        ) {
+            // A hit does not establish that this still-live receiver was
+            // held. Preserve that distinction even if the peer retries.
+            scope
+                .record_replay_exit(novarocks_dev_controls::target_binding::ReplayExit::RolledBack)
+                .map_err(tonic::Status::failed_precondition)?;
+            return Err(tonic::Status::failed_precondition(error));
+        }
+    } else if let Some(scope) = claim(RuntimeFilterContributionAckDrop)? {
+        scope
+            .record_hit()
+            .map_err(tonic::Status::failed_precondition)?;
+    } else {
+        return Ok(false);
     }
     Ok(true)
 }

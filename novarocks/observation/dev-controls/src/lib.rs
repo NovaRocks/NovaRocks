@@ -460,6 +460,7 @@ pub fn restart_after_creation_header_rendezvous_socket_path(
 pub const ROLE_LIFECYCLE_DOMAIN: &str = "role-management-lifecycle";
 /// Suspend renewal after the first accepted announcement on a single-destination worker.
 pub const ROLE_AFTER_ANNOUNCEMENT: &str = "after-announcement";
+pub const ROLE_REFRESH_JWKS: &str = "refresh-jwks";
 pub const ROLE_BEFORE_READY: &str = "before-ready";
 pub const ROLE_SHARED_PANIC: &str = "shared-panic";
 pub const ROLE_LISTENER_JOIN: &str = "listener-join";

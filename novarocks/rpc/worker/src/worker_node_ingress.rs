@@ -1284,7 +1284,7 @@ fn drop_task_update_ack(
     let WorkerNodeExecutionReplyBody::TaskDomain { outcome, .. } = original else {
         return Ok(());
     };
-    let result = crate::task_protocol_fault::task_update_terminal_ack_dropped(
+    let selected = crate::task_protocol_fault::select_terminal_ack_drop(
         controls,
         task,
         *outcome,
@@ -1299,108 +1299,18 @@ fn drop_task_update_ack(
                 _ => Err("TaskUpdate ACK-drop claim does not match its input reservation".into()),
             }
         },
-    );
-    // Only this emitter's actual post-hit ACK loss transfers the pause to the
-    // original Task. All other exits keep RAII rollback, including hit failure.
-    if result
-        .as_ref()
-        .is_err_and(|status| status.code() == tonic::Code::DeadlineExceeded)
-        && let Some(reservation) = reservation.as_mut()
-    {
+    )?;
+    if !selected {
+        return Ok(());
+    }
+    // Only this deliberate post-hit loss transfers custody. Any error
+    // before this point leaves the original reservation to roll back.
+    if let Some(reservation) = reservation.as_mut() {
         reservation.acknowledgement_dropped();
     }
-    result
-}
-
-#[cfg(all(test, novarocks_dev_controls))]
-mod task_update_ack_tests {
-    use super::*;
-    use novarocks_dev_controls::QueryLifecycleFaultKind;
-    use novarocks_worker_execution::test_controls::testkit::{
-        bind_fixture, controlled, controlled_replay, task,
-    };
-
-    fn domain(outcome: OperationOutcome) -> WorkerNodeExecutionReplyBody {
-        WorkerNodeExecutionReplyBody::TaskDomain {
-            outcome,
-            receipts: Arc::new(Vec::new()),
-        }
-    }
-
-    #[test]
-    fn only_the_original_accepted_terminal_domain_reply_consumes_the_fault() {
-        let fixture = controlled("task-update-terminal-ack-drop");
-        bind_fixture(&fixture, QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop);
-        let identity = task(&fixture, 1);
-        let mut reservation = None;
-        for (terminal_nonempty, reply) in [
-            (false, domain(OperationOutcome::Accepted)),
-            (true, domain(OperationOutcome::Idempotent)),
-            (true, domain(OperationOutcome::InvalidStateOrRequest)),
-            (
-                true,
-                WorkerNodeExecutionReplyBody::Verdict(WorkerRequestResult::Outcome(
-                    OperationOutcome::Accepted,
-                )),
-            ),
-        ] {
-            drop_task_update_ack(
-                &fixture.controls,
-                identity,
-                terminal_nonempty,
-                &reply,
-                &mut reservation,
-            )
-            .unwrap();
-            assert!(
-                fixture
-                    .controls
-                    .claimed_task_update_replay(identity)
-                    .is_err()
-            );
-        }
-        let accepted = domain(OperationOutcome::Accepted);
-        let error = drop_task_update_ack(
-            &fixture.controls,
-            identity,
-            true,
-            &accepted,
-            &mut reservation,
-        )
-        .unwrap_err();
-        assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
-        assert!(
-            !fixture
-                .controls
-                .claimed_task_update_replay(identity)
-                .unwrap()
-                .requires_replay_barrier()
-        );
-        drop_task_update_ack(
-            &fixture.controls,
-            identity,
-            true,
-            &accepted,
-            &mut reservation,
-        )
-        .unwrap();
-        assert!(reservation.is_none());
-    }
-
-    #[test]
-    fn a_refined_claim_cannot_succeed_without_its_original_input_reservation() {
-        let fixture = controlled_replay(10_000);
-        bind_fixture(&fixture, QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop);
-        let error = drop_task_update_ack(
-            &fixture.controls,
-            task(&fixture, 1),
-            true,
-            &domain(OperationOutcome::Accepted),
-            &mut None,
-        )
-        .unwrap_err();
-        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    }
+    Err(Status::deadline_exceeded(
+        "runner-owned TaskUpdate terminal acknowledgement dropped after acceptance",
+    ))
 }
 
 #[cfg(test)]

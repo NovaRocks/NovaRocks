@@ -38,16 +38,26 @@ message SemanticParameter {
   oneof value {
     string time_zone = 3;
     StatementStartUtc statement_start_utc = 8;
+    TemporalLocale locale = 9;
   }
 }
 message StatementStartUtc {
   optional sint64 seconds = 1;
   optional uint32 nanos = 2;
 }
+enum TemporalLocale {
+  TEMPORAL_LOCALE_UNSPECIFIED = 0;
+  TEMPORAL_LOCALE_ENGLISH = 1;
+  TEMPORAL_LOCALE_CHINESE = 2;
+  TEMPORAL_LOCALE_FRENCH = 3;
+  // A recognized semantic state. Only selected localized rows report it.
+  TEMPORAL_LOCALE_UNSUPPORTED = 4;
+}
 enum SemanticParameterKey {
   SEMANTIC_PARAMETER_KEY_UNSPECIFIED = 0;
   SEMANTIC_PARAMETER_KEY_STATEMENT_START_UTC = 1;
   SEMANTIC_PARAMETER_KEY_TIME_ZONE = 2;
+  SEMANTIC_PARAMETER_KEY_LOCALE = 7;
   reserved 3, 4, 5, 6;
   reserved "SEMANTIC_PARAMETER_KEY_ALLOW_THROW_EXCEPTION",
            "SEMANTIC_PARAMETER_KEY_DECIMAL_OVERFLOW_TO_DOUBLE",

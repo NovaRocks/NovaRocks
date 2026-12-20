@@ -33,7 +33,8 @@ under the License.
 | 探针正常，SQL 或管理请求返回 401、403 | 对照[身份与请求](../security/README.md)检查用户、认证方法、协议和入口 | 用允许的身份从同一客户端重试，检查当前用户和管理响应 |
 | 节点不足，或查询报 `NO_NODES_AVAILABLE` | 从 [workers](cluster.md#验证集群) 逐个对照 READY、公告时间、版本、Control 地址和资格。检查 FE 和对应 BE 的日志 | 修正发现地址和[节点信任](../security/internal-communication.md)，核对预期节点，再读目标表 |
 | SQL 已接收但在排队，或长时间不结束 | 查 [cluster 和队列](resources.md#默认资源组与语句排队)、[查询详情](queries.md#查询详情与历史)及各进程资源 | 区分排队和运行，调整并发或定位阻塞点，在相同负载下重测 |
-| 常量查询成功，读表失败 | 分开检查 FE 的 Catalog、BE 的定义与凭据，以及 REST 和对象存储的错误 | 按[角色本地配置](../configuration/catalogs.md)修正受影响节点，再查真实数据文件中的列 |
+| 常量查询成功，读表失败 | 分开检查 FE 的 Catalog、BE 的定义与凭据，以及 REST 和对象存储的错误 | [定位并恢复出错的 BE](replace-worker.md#已合格却不能读表)，用同一快照核对结果与实际参与节点 |
+| 提交写入后断连 | 暂停重提和清理，保存请求、表 UUID 与目标引用，按[不确定提交](../connectors/iceberg/lake-publication.md#不确定提交)查看证据 | 要把原请求与目标引用的发布记录对应起来。只有行数或时间接近时仍保留 Unknown |
 | 语句已终止，进程仍有工作 | 追踪[分离工作日志](metrics-migration.md#按查询定位)和各角色的指标 | 确认工作实际退出。写入结果未知时先核查外部效果，再决定是否[重新提交](queries.md#单次执行与重提) |
 
 ## 演练一个计算节点缺席

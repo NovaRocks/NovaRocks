@@ -55,6 +55,66 @@ pub struct AuthenticationConfig {
     pub management_https: bool,
     pub insecure_mapping: Mapping,
     pub password_mapping: Mapping,
-    pub passwords: Vec<PasswordFile>,
+    pub passwords: Vec<PasswordConfig>,
+    pub jwt: Option<JwtConfig>,
     pub groups: Option<GroupFile>,
+}
+
+#[derive(Clone)]
+pub enum PasswordConfig {
+    File(PasswordFile),
+    Ldap(Box<LdapConfig>),
+}
+
+impl From<PasswordFile> for PasswordConfig {
+    fn from(file: PasswordFile) -> Self {
+        Self::File(file)
+    }
+}
+
+#[derive(Clone)]
+pub struct LdapConfig {
+    pub url: url::Url,
+    pub allow_insecure: bool,
+    pub ignore_referrals: bool,
+    pub bind: LdapBind,
+    pub connect_timeout: Duration,
+    pub read_timeout: Duration,
+    pub cache_ttl: Duration,
+    pub tls: Option<std::sync::Arc<rustls::ClientConfig>>,
+}
+
+#[derive(Clone)]
+pub struct LdapSearch {
+    pub base: String,
+    pub filter: String,
+}
+
+#[derive(Clone)]
+pub enum LdapBind {
+    Direct {
+        patterns: Vec<String>,
+        group: Option<LdapSearch>,
+    },
+    Service {
+        dn: String,
+        password: novarocks_secret::SecretValue,
+        search: LdapSearch,
+    },
+}
+
+#[derive(Clone)]
+pub struct JwtConfig {
+    pub key: JwtKeySource,
+    pub required_issuer: Option<String>,
+    pub required_audience: Option<String>,
+    pub principal_field: String,
+    pub mapping: Mapping,
+}
+
+#[derive(Clone)]
+pub enum JwtKeySource {
+    Static(PathBuf),
+    Template(PathBuf),
+    Remote(url::Url),
 }

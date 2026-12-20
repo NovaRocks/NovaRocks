@@ -217,7 +217,7 @@ fn remap_scalar(
     let node = arena.node(expr).clone();
     let value_type = arena.value_type(expr).clone();
     Ok(match node {
-        ScalarNode::Let { .. } | ScalarNode::LocalValue(_) => None,
+        ScalarNode::Let { .. } | ScalarNode::StaticMark | ScalarNode::LocalValue(_) => None,
         ScalarNode::ColumnRef(column_id) => bindings
             .get(&column_id)
             .copied()

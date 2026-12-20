@@ -308,6 +308,24 @@ fn current_groups_uses_the_callers_session_even_through_a_view() {
 
 #[test]
 fn temporal_policy_uses_selected_overloads_and_conversion_sites() {
+    for sql in [
+        "SELECT format_datetime(TIMESTAMP '2024-03-01 00:00:00', 'MMMM') AS x",
+        "SELECT format_datetime(TIMESTAMP '2024-03-01 00:00:00 UTC', 'MMMM') AS x",
+    ] {
+        let error = assert_effect(
+            analyze_definition(installed![Temporal, Conversion], sql).unwrap_err(),
+            CALLER_SESSION,
+        );
+        assert_source_location(&error, sql, "format_datetime");
+    }
+    assert_effect(
+        analyze_definition(
+            installed![Temporal],
+            "SELECT parse_datetime('2024', 'yyyy') AS x",
+        )
+        .unwrap_err(),
+        "statement instant",
+    );
     let implicit = "SELECT to_unixtime(TIMESTAMP '2024-01-01 00:00:00') AS x";
     let error = assert_effect(
         analyze_definition(installed![Temporal, Conversion], implicit).unwrap_err(),
@@ -334,6 +352,8 @@ fn temporal_policy_uses_selected_overloads_and_conversion_sites() {
     for sql in [
         "SELECT to_unixtime(TIMESTAMP '2024-01-01 00:00:00 UTC') AS x",
         "SELECT from_unixtime(0e0, 'UTC') AS x",
+        "SELECT to_iso8601(from_iso8601_date('2024-03-01')) AS x",
+        "SELECT to_iso8601(TIMESTAMP '2024-03-01 00:00:00 UTC') AS x",
         "SELECT CAST(DECIMAL '12.5' AS DECIMAL(4,1)) + DECIMAL '1.0' AS x",
     ] {
         let admitted = analyze_definition(installed![Numeric, Temporal, Conversion], sql).unwrap();
@@ -364,6 +384,7 @@ fn expanded_view_retains_explicit_and_dependent_time_zone_semantics() {
     view.analyze_ordinary_read(
         installed![Conversion],
         SqlSemanticSettings::default().with_statement_time(StatementTimeEnvironment {
+            locale: novarocks_scalar_types::TemporalLocale::English,
             start: StatementStartUtc::try_new(1_704_067_200, 0).unwrap(),
             zone: TimeZoneKey::parse("America/New_York").unwrap(),
         }),

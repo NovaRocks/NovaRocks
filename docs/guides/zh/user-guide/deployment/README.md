@@ -21,7 +21,11 @@ under the License.
 
 [用户手册](../README.md) · [Linux 容器](containers.md) · [客户端](../clients/README.md)
 
+**直接在四台空白主机部署**　从[Linux 四机手册](linux-cluster.md)开始，含打包、四份角色目录、装湖、读表与停机。
+
 先在一台机器验证两个独立进程，再按需要增加计算节点。生产拓扑为 1 FE + N BE。下面的回环地址与自报身份只适合本机，跨机时请按[多机部署](#多机部署)调整。准备 Bash、curl、jq 和客户端，全程无需数据湖。
+
+部署前先[按共享范围计算资源](sizing.md)，尤其是同机启动四个进程时。
 
 ## 构建与安装
 
@@ -142,6 +146,10 @@ SELECT node_id, coordinator, state FROM system.runtime.nodes ORDER BY node_id;
 3. 允许客户端和 BE 访问 FE 主监听，允许 FE 和 BE 按需访问各 BE 的 Control、Data 和管理端口，核对 BE 间数据交换的双向可达性。管理和内部端口只向必要的网络开放。跨机暴露 SQL 前先配置[客户端认证](../security/README.md#客户端身份与主监听)。
 4. 在各主机用实际目录重新预检，按上述顺序启动。将检查命令的回环地址换成实际入口。逐行核实节点，再访问真实表确认所有参与角色能访问存储。
 
+### 部署外部认证
+
+在 FE 和每台受保护的 BE 分别安装[LDAP 登录](../security/README.md#ldap-登录)或[JWT 验签](../security/README.md#bearer-jwt-与撤钥)配置。先用 `bin/launcher run --etc-dir <角色目录> --print-config --format json` 检查生效模板、文件及来源。预览不会连接目录或拉取远程公钥。开通每个角色到目录、转介目标和签发方的出站访问，安装对应 CA，再启动角色。逐台检查就绪、受保护的管理读和拒绝响应，最后在 FE 验证 SQL 用户和组。目录组只控制登录资格，节点公告继续使用部署凭据。
+
 ## 连接或节点异常
 
 [检查成员和读表](../administration/cluster.md)时，先核对[请求身份](../security/README.md)。只有部分 BE 合格时，按[节点缺席演练](../administration/README.md#演练一个计算节点缺席)区分进程存活、集群就绪和成员资格。[角色配置详解](../configuration/roles.md)列出不同主机的参数示例。
@@ -169,4 +177,4 @@ for role in be1 be2 be3; do
 done
 ```
 
-`stop` 等待实例退出。用 `"$L" status --etc-dir "$RUN/fe"` 复核，已停时输出 `Not running`，退出码为 3。工作目录由读者保留，便于检查日志或继续接入数据湖。详见[排空顺序与期限](../administration/lifecycle.md#启停顺序)。
+`stop` 等待实例退出。用 `"$L" status --etc-dir "$RUN/fe"` 复核，已停时输出 `Not running`，退出码为 3。保留工作目录，逐个核对角色的状态和端口，并检查[退出日志中的超时标记](../administration/lifecycle.md#退出码是-0还需要看什么)。详见[排空顺序与期限](../administration/lifecycle.md#启停顺序)。

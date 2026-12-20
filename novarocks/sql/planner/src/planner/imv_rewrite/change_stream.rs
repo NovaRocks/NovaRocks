@@ -431,6 +431,7 @@ fn expr_contains_function(expr: &TypedExpr, name: &str) -> bool {
                     .any(|item| expr_contains_function(&item.expr, name))
         }
         ExprKind::ColumnRef { .. }
+        | ExprKind::StaticMark
         | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)

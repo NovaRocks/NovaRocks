@@ -36,7 +36,6 @@ use std::time::{Duration, Instant};
 pub(crate) struct StepControl {
     pub submissions: Vec<PlannedSubmission>,
     pub needs_nomination: bool,
-    #[cfg(test)]
     pub rpc_faults: Vec<(usize, &'static str)>,
 }
 #[derive(Debug)]
@@ -672,6 +671,10 @@ pub(crate) fn build(
                 "task_update_replay_barrier requires exactly one task-update-terminal-ack-drop fault"
             );
             let observations = marker_actions(meta)?;
+            let task_facts = crate::native_fault::Expectation::selected(meta)
+                .is_some_and(|expected| expected.needs_task_observation());
+            let task_protocol =
+                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str();
             let observation_attempts = observation_attempt_slots(meta)?;
             ensure!(
                 meta.execution_observation_attempts.is_none() || !observations.is_empty(),
@@ -729,8 +732,14 @@ pub(crate) fn build(
                     add(refs.get_mut(&fe_key).unwrap(), "native", bind);
                     add(refs.get_mut(&be_key).unwrap(), "native", apply);
                 }
-                for submission in &submissions {
-                    for action in &observations {
+                for (ordinal, submission) in submissions.iter().enumerate() {
+                    // Fault authority is limited to the original submission.
+                    // Other explicit marker grants keep their own retry slots.
+                    let mut actions = observations.clone();
+                    if ordinal == 0 && task_facts && !actions.contains(&task_protocol) {
+                        actions.push(task_protocol);
+                    }
+                    for action in &actions {
                         for index in 0..cluster_size {
                             let be_key = (
                                 RoleSlot::Backend(index),
@@ -769,7 +778,6 @@ pub(crate) fn build(
                     StepControl {
                         submissions,
                         needs_nomination,
-                        #[cfg(test)]
                         rpc_faults: faults,
                     },
                 );
@@ -838,6 +846,8 @@ pub(crate) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod native_fault;
 
     fn build(
         inputs: &[PreparedSqlInputs],

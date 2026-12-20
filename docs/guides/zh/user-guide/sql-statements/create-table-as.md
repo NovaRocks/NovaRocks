@@ -23,6 +23,8 @@ under the License.
 
 一次建表并写入查询结果，通常简称 CTAS。要求目标 REST Catalog 具备暂存建表与发布能力。
 
+[对照 CTAS 和普通表](../connectors/iceberg/table-properties.md#新表与版本)，核对目标的格式和分区。
+
 ## 语法
 
 ```text
@@ -43,7 +45,7 @@ SELECT count(*),sum(amount) FROM lake.demo_shop.inventory;
 SELECT count(*),sum(amount) FROM lake.demo_shop.sales;
 ```
 
-CTAS 写入 2 行。两次查询分别得到 (2,300)、(3,600)。副本不会跟随源表变化。发布结果未知时，先按准确目标名核查表定义、当前快照和行，再决定是否重新执行。用 IF NOT EXISTS 重提无法证明上次写入完整。
+CTAS 写入 2 行。两次查询分别得到 (2,300)、(3,600)。副本不会跟随源表变化。发布结果未知时，暂停重提，按[提交核对](../connectors/iceberg/lake-publication.md#其他操作要看什么)检查原表身份、操作标记与发布快照。用 IF NOT EXISTS 重提无法证明上次写入完整。
 
 ## 相关操作
 

@@ -193,6 +193,7 @@ pub(in crate::scenarios) struct ManifestSplitOpenTarget {
 enum StatementRefinement<'a> {
     BeforeSchemaFailure,
     RootObservation,
+    FeedbackRejection,
     RemoteWriterSender(usize),
     MarkJoinBuild(usize),
     TerminalSplitReplay(usize),
@@ -334,6 +335,21 @@ impl SqlIntentOwner {
             cluster_size,
             deadline,
             Some(StatementRefinement::MarkJoinBuild(statement_index)),
+        )
+    }
+
+    pub fn freeze_feedback_rejection(
+        &self,
+        spec: StatementSpec,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<ClusterTestSessionPlan> {
+        self.freeze_internal(
+            vec![spec],
+            &[],
+            cluster_size,
+            deadline,
+            Some(StatementRefinement::FeedbackRejection),
         )
     }
 
@@ -511,10 +527,17 @@ impl SqlIntentOwner {
             );
         }
         let secret = plan.fresh_domain_secret()?;
+        let mut observation = json!({"action":"observe","bearer_secret":secret});
+        let mut rejection_token = None;
+        if matches!(refinement, Some(StatementRefinement::FeedbackRejection)) {
+            let token = plan.fresh_domain_secret()?;
+            observation["feedback_rejection_token"] = json!(token);
+            rejection_token = Some(token);
+        }
         add(
             launches.get_mut(&RoleSlot::Coordinator).unwrap(),
             "statement-observation",
-            json!({"action":"observe","bearer_secret":secret}),
+            observation,
         );
         if matches!(refinement, Some(StatementRefinement::RootObservation)) {
             add(
@@ -529,7 +552,10 @@ impl SqlIntentOwner {
                 !spec.sql.trim().is_empty(),
                 "SQL submission must be complete"
             );
-            let token = plan.fresh_domain_secret()?;
+            let token = match rejection_token.take() {
+                Some(token) => token,
+                None => plan.fresh_domain_secret()?,
+            };
             if self.observe_split_windows {
                 add(
                     launches.get_mut(&RoleSlot::Coordinator).unwrap(),

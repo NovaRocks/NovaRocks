@@ -18,8 +18,6 @@
 //! Ordinary, approximate and state aggregate declarations and kernels.
 mod aggregate_types;
 #[cfg(test)]
-mod binding_tests;
-#[cfg(test)]
 mod catalogue;
 mod registration;
 mod state;

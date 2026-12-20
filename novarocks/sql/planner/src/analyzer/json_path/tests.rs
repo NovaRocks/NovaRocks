@@ -338,6 +338,34 @@ fn json_path_preserves_dynamic_parameters_and_default_argument_guards() {
         bound.request.parts().nodes[0].step,
         JsonPathStep::Parameter(1)
     ));
+    let passing = (1..=4094)
+        .map(|i| format!("'2' AS p{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    for (defaults, empty, error) in [
+        ("", false, false),
+        ("DEFAULT 'x' ON EMPTY", true, false),
+        ("DEFAULT 'y' ON ERROR", false, true),
+        ("DEFAULT 'x' ON EMPTY DEFAULT 'y' ON ERROR", true, true),
+    ] {
+        let sql = format!("JSON_VALUE(doc, 'lax $.a' PASSING {passing} {defaults})");
+        let bound = bind(
+            &sql,
+            &vec![text(); 4095],
+            None,
+            &mut recipe,
+            &mut reject_unexpected_regex,
+        )
+        .unwrap();
+        let control = bound.request.control();
+        assert_eq!(control.inputs(), 4095);
+        assert_eq!(control.has_empty_default(), empty);
+        assert_eq!(control.has_error_default(), error);
+        assert_eq!(
+            control.argument_count(),
+            4095 + usize::from(empty) + usize::from(error)
+        );
+    }
 }
 
 #[test]

@@ -3872,10 +3872,7 @@ fn json_mark_probe_is_materialized_after_its_aggregate() {
     let LogicalPlanKind::Project(keys) = &join.left().kind else {
         unreachable!()
     };
-    let ExprKind::Case { when_then, .. } = &keys.items.last().unwrap().expr.kind else {
-        panic!("canonical key must be demanded by the original guard");
-    };
-    let (key_guard, key) = &when_then[0];
+    let key = &keys.items.last().unwrap().expr;
     let ExprKind::FunctionCall {
         name,
         args: key_args,
@@ -3889,15 +3886,11 @@ fn json_mark_probe_is_materialized_after_its_aggregate() {
     let LogicalPlanKind::Project(probe) = &join.left().unary_input().kind else {
         unreachable!()
     };
-    let ExprKind::Case { when_then, .. } = &probe.items.last().unwrap().expr.kind else {
-        panic!("probe must materialize only on demanded rows");
-    };
-    let (probe_guard, probe) = &when_then[0];
-    let column_id = |expr: &TypedExpr| match &expr.kind {
-        ExprKind::ColumnRef { column_id, .. } => *column_id,
-        _ => panic!("shared materialized guard"),
-    };
-    assert_eq!(column_id(key_guard), column_id(probe_guard));
+    let item = probe.items.last().unwrap();
+    assert!(
+        matches!(key_args[0].kind, ExprKind::ColumnRef { column_id, .. } if column_id == item.output_column_id)
+    );
+    let probe = &item.expr;
     let ExprKind::FunctionCall { args, .. } = &probe.kind else {
         panic!("json_parse probe");
     };
@@ -3905,14 +3898,9 @@ fn json_mark_probe_is_materialized_after_its_aggregate() {
         panic!("aggregate value conversion");
     };
     assert!(matches!(expr.kind, ExprKind::ColumnRef { .. }));
-    let aggregate = join
-        .left()
-        .unary_input()
-        .unary_input()
-        .unary_input()
-        .unary_input();
+    let aggregate = join.left().unary_input().unary_input();
     let LogicalPlanKind::Aggregate(agg) = &aggregate.kind else {
-        panic!("prefix, guard, probe and key all belong above the aggregate");
+        panic!("probe and key belong above the aggregate");
     };
     assert!(agg.group_by.is_empty());
     assert!(first_aggregate_calls(aggregate).len() >= 2);

@@ -76,6 +76,21 @@ FROM lake.demo_shop.events;
 
 类型分别是 `timestamp(9)` 和 `timestamp(9) with time zone`。两个值都保留 123456789，最后一列还有 UTC。V2 表即使声明 `TIMESTAMP(9)`，`SHOW CREATE TABLE` 也会显示 `TIMESTAMP(6)`。V3 声明 `TIMESTAMP(12)` 时目标列回读为 `TIMESTAMP(9)`。迁移前用真实尾数验证精度，不能凭建表成功推断存储精度。
 
+## 读得到的类型能写回吗
+
+先保存源表的 schema、字段 ID、必填标记和小数位数，再看 `SHOW CREATE TABLE` 和 `typeof`。下表按方向区分。写入现有列还受目标表版本、嵌套子字段及本句操作限制。
+
+| 源列与查询结果 | 用 SQL 新建列 | 赋值给已有列时怎么查 |
+|---|---|---|
+| decimal(p,s) → DECIMAL(p,s) | 精度最多 38，指定相同小数位 | 先 CAST 到目标类型并比较原值，留意进位溢出。跨精度演练见[字段演进](schema-evolution.md#新旧文件同读) |
+| time、timestamp → 微秒时间，timestamptz → 带时区的时刻 | TIME(6)、TIMESTAMP(6)，按需带时区的时间戳 | 分别对照钟面和 UTC 时刻。纳秒时间戳另按上节核对版本与尾数 |
+| binary、fixed[N] → 二进制值 | VARBINARY 建变长列 | 外部定长列须保留原宽度。用 `length` 查字节数，`to_hex` 查内容。长度不符会拒绝，不做截断或补零 |
+| uuid → UUID | 不支持创建 | 不能拿 UUID 表达式的成功转换推断普通数据写入可用 |
+| variant → 顶层 VARIANT | 不支持新建或新增列 | 不写出 Variant 数据文件。外部读取另查[统计限制](variant.md#manifest-统计限制) |
+| struct、list、map → ROW、ARRAY、MAP | 按字段、元素、键值指定类型 | 区分父结构为空、子字段为空和空集合。不可空的可达字段仍需非空，参见[写入约束](dml.md#赋值类型与必填约束)和[改键值类型](schema-evolution.md#改变映射的键和值) |
+
+外部列的依据是仓库中的 [定长写入样本](../../../../../../tests/sql/correctness/iceberg-compatibility/sql/spark_fixed_width_writes.sql)和 [UUID 拒绝样本](../../../../../../tests/sql/correctness/iceberg-compatibility/sql/java_uuid_write_rejected.sql)。[样本配方](../../../../../../tests/sql/fixtures/iceberg-variant/README.md)使用 Spark 3.5 系列和 Iceberg Java 1.11.0。核实实际写入方版本和原表声明后再比较，这些文件无法通过把示例列改名为 VARBINARY 来重建。
+
 ## 外部列和建表限制
 
 - 外部 `uuid` 列可以读取。SQL 表达式支持 `CAST(... AS UUID)` 和 `uuid()`，但 Iceberg 建 UUID 列会被拒绝。不要自行改成 16 字节写回。外部定长 `fixed[N]` 与 uuid 有不同的类型标记，`FIXED(N)` 也不能用作 SQL 建表语法。
@@ -89,3 +104,5 @@ FROM lake.demo_shop.events;
 DROP TABLE lake.demo_shop.events;
 DROP TABLE lake.demo_shop.supply;
 ```
+
+按[订单结算月对照](../../functions/datetime.md#比较-utc-分区与上海营业月)比较同一日分区中相差一微秒的两笔订单。

@@ -39,6 +39,7 @@ mod iceberg_orphan_fixture;
 mod iceberg_view_fixture;
 mod mv_rest_document_graph;
 mod namespace_guard;
+mod native_fault;
 mod parser;
 mod preconfigured_catalogs;
 mod publication_catalog;
@@ -1732,7 +1733,7 @@ fn execute_target_query_with_fault(
         db,
         fault_deadline,
         None,
-        &mut None,
+        &mut native_fault::StepLifecycle::default(),
     )
 }
 
@@ -1745,7 +1746,7 @@ fn execute_target_query_with_selected_control(
     db: Option<&str>,
     fault_deadline: Option<Instant>,
     selected: Option<(&control_plan::StepControl, usize, Instant)>,
-    guard: &mut Option<LifecycleStatementObservationGuard>,
+    lifecycle: &mut native_fault::StepLifecycle,
 ) -> SqlStepOutcome {
     session.set_operation_deadline(fault_deadline);
     let cancel_slot = session.cancel_slot();
@@ -1779,9 +1780,7 @@ fn execute_target_query_with_selected_control(
                         })
                         .context("actual SQL submission has no frozen control target")?;
                     target.validate_sql(submitted)?;
-                    if let Some(mut previous) = guard.take() {
-                        previous.drain()?;
-                    }
+                    lifecycle.before_submission(target)?;
                     if control.needs_nomination {
                         let observation = cluster_owner
                             .lock()
@@ -1792,7 +1791,7 @@ fn execute_target_query_with_selected_control(
                                 submitted,
                                 deadline,
                             )?;
-                        *guard = Some(LifecycleStatementObservationGuard {
+                        lifecycle.observation = Some(LifecycleStatementObservationGuard {
                             cluster_owner: Arc::clone(cluster_owner),
                             observation,
                             drained: false,
@@ -1883,7 +1882,7 @@ struct CaseStepDispatch<'a> {
     step_deadline: Instant,
     fault_deadline: Option<Instant>,
     selected_control: Option<(&'a control_plan::StepControl, usize, Instant)>,
-    structured_lifecycle_observation: &'a mut Option<LifecycleStatementObservationGuard>,
+    lifecycle: &'a mut native_fault::StepLifecycle,
     log: &'a mut String,
 }
 
@@ -1971,7 +1970,7 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
         step_deadline,
         fault_deadline,
         selected_control,
-        structured_lifecycle_observation,
+        lifecycle,
         log,
     } = request;
     let publication_execution = publication_execution_mode(ctx.mode, ctx.convert_legacy);
@@ -2099,7 +2098,7 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
             step.meta.db.as_deref(),
             fault_deadline,
             selected_control,
-            structured_lifecycle_observation,
+            lifecycle,
         )
     }
 }
@@ -4118,12 +4117,18 @@ fn run_case_observed(
             .controls
             .as_ref()
             .and_then(|controls| controls.step(&ctx.suite_name, &case.case_id, step.query_number));
-        let mut structured_lifecycle_observation: Option<LifecycleStatementObservationGuard> = None;
         let query_lifecycle_fault_guard = fault_injection::query_lifecycle_fault_step_guard(
             &step.meta,
             Arc::clone(&ctx.cluster_owner),
             step.query_number,
             fault_cleanup_errors.clone(),
+        );
+        let mut lifecycle = native_fault::StepLifecycle::new(
+            step,
+            selected_control,
+            query_lifecycle_fault_guard,
+            &ctx.cluster_owner,
+            be_log_deadline.unwrap_or(step_deadline),
         );
         if fault_injection::has_fault(&step.meta) {
             let fault_result = ctx
@@ -4154,6 +4159,7 @@ fn run_case_observed(
                     "    ❌ failed to apply fault injection before step {}: {:#}",
                     step.query_number, exc
                 );
+                lifecycle.finish_failed_step(step, evidence, &mut log);
                 break;
             }
         }
@@ -4178,6 +4184,7 @@ fn run_case_observed(
                         format!("install orphan fixture: {error:#}"),
                     );
                     let _ = writeln!(log, "    ❌ install orphan fixture: {error:#}");
+                    lifecycle.finish_failed_step(step, evidence, &mut log);
                     break;
                 }
             },
@@ -4191,6 +4198,7 @@ fn run_case_observed(
                     log,
                     "    ❌ @iceberg_orphan_fixture_absent requires @iceberg_orphan_fixture"
                 );
+                lifecycle.finish_failed_step(step, evidence, &mut log);
                 break;
             }
             None => None,
@@ -4222,6 +4230,7 @@ fn run_case_observed(
                         format!("arm publication catalog fault: {error:#}"),
                     );
                     let _ = writeln!(log, "    ❌ arm publication catalog fault: {error:#}");
+                    lifecycle.finish_failed_step(step, evidence, &mut log);
                     break;
                 }
             }
@@ -4249,6 +4258,7 @@ fn run_case_observed(
                             format!("arm REST service hold: {error:#}"),
                         );
                         let _ = writeln!(log, "    ❌ arm REST service hold: {error:#}");
+                        lifecycle.finish_failed_step(step, evidence, &mut log);
                         finish_publication_catalog_fault(
                             &mut publication_catalog_fault_guard,
                             step.query_number,
@@ -4265,6 +4275,7 @@ fn run_case_observed(
                         "REST service hold requires the V11 fixture".into(),
                     );
                     let _ = writeln!(log, "    ❌ REST service hold requires the V11 fixture");
+                    lifecycle.finish_failed_step(step, evidence, &mut log);
                     finish_publication_catalog_fault(
                         &mut publication_catalog_fault_guard,
                         step.query_number,
@@ -4302,6 +4313,7 @@ fn run_case_observed(
                     "    ❌ failed to snapshot BE log evidence before step {}: {error:#}",
                     step.query_number
                 );
+                lifecycle.finish_failed_step(step, evidence, &mut log);
                 finish_publication_catalog_fault(
                     &mut publication_catalog_fault_guard,
                     step.query_number,
@@ -4339,7 +4351,7 @@ fn run_case_observed(
                             selected_control: selected_control.map(|control| {
                                 (control, attempt, ctx.controls.as_ref().unwrap().deadline)
                             }),
-                            structured_lifecycle_observation: &mut structured_lifecycle_observation,
+                            lifecycle: &mut lifecycle,
                             log: &mut log,
                         });
                     if let Some(outcome) = &sql_outcome {
@@ -4652,6 +4664,7 @@ fn run_case_observed(
                             format!("post-step server action failed: {error:#}"),
                         );
                         let _ = writeln!(log, "    ❌ {error:#}");
+                        lifecycle.finish_failed_step(step, evidence, &mut log);
                         finish_publication_catalog_fault(
                             &mut publication_catalog_fault_guard,
                             step.query_number,
@@ -4679,6 +4692,7 @@ fn run_case_observed(
                                 "orphan fixture was not installed before the absence check".into(),
                             );
                             let _ = writeln!(log, "    ❌ orphan fixture was not installed");
+                            lifecycle.finish_failed_step(step, evidence, &mut log);
                             finish_publication_catalog_fault(
                                 &mut publication_catalog_fault_guard,
                                 step.query_number,
@@ -4708,6 +4722,7 @@ fn run_case_observed(
                         if let Err(error) = absent_result {
                             case_failed = true;
                             let _ = writeln!(log, "    ❌ {error:#}");
+                            lifecycle.finish_failed_step(step, evidence, &mut log);
                             finish_publication_catalog_fault(
                                 &mut publication_catalog_fault_guard,
                                 step.query_number,
@@ -4952,7 +4967,7 @@ fn run_case_observed(
                             selected_control: selected_control.map(|control| {
                                 (control, attempt, ctx.controls.as_ref().unwrap().deadline)
                             }),
-                            structured_lifecycle_observation: &mut structured_lifecycle_observation,
+                            lifecycle: &mut lifecycle,
                             log: &mut log,
                         });
                     if let Some(outcome) = &sql_outcome {
@@ -5242,6 +5257,7 @@ fn run_case_observed(
                             format!("post-step server action failed: {error:#}"),
                         );
                         let _ = writeln!(log, "    ❌ {error:#}");
+                        lifecycle.finish_failed_step(step, evidence, &mut log);
                         finish_publication_catalog_fault(
                             &mut publication_catalog_fault_guard,
                             step.query_number,
@@ -5269,6 +5285,7 @@ fn run_case_observed(
                                 "orphan fixture was not installed before the absence check".into(),
                             );
                             let _ = writeln!(log, "    ❌ orphan fixture was not installed");
+                            lifecycle.finish_failed_step(step, evidence, &mut log);
                             finish_publication_catalog_fault(
                                 &mut publication_catalog_fault_guard,
                                 step.query_number,
@@ -5298,6 +5315,7 @@ fn run_case_observed(
                         if let Err(error) = absent_result {
                             case_failed = true;
                             let _ = writeln!(log, "    ❌ {error:#}");
+                            lifecycle.finish_failed_step(step, evidence, &mut log);
                             finish_publication_catalog_fault(
                                 &mut publication_catalog_fault_guard,
                                 step.query_number,
@@ -5529,6 +5547,7 @@ fn run_case_observed(
                         format!("post-step server action failed: {error:#}"),
                     );
                     let _ = writeln!(log, "    ❌ {error:#}");
+                    lifecycle.finish_failed_step(step, evidence, &mut log);
                     finish_publication_catalog_fault(
                         &mut publication_catalog_fault_guard,
                         step.query_number,
@@ -5556,6 +5575,7 @@ fn run_case_observed(
                             "orphan fixture was not installed before the absence check".into(),
                         );
                         let _ = writeln!(log, "    ❌ orphan fixture was not installed");
+                        lifecycle.finish_failed_step(step, evidence, &mut log);
                         finish_publication_catalog_fault(
                             &mut publication_catalog_fault_guard,
                             step.query_number,
@@ -5585,6 +5605,7 @@ fn run_case_observed(
                     if let Err(error) = absent_result {
                         case_failed = true;
                         let _ = writeln!(log, "    ❌ {error:#}");
+                        lifecycle.finish_failed_step(step, evidence, &mut log);
                         finish_publication_catalog_fault(
                             &mut publication_catalog_fault_guard,
                             step.query_number,
@@ -5637,14 +5658,15 @@ fn run_case_observed(
             conversion_infrastructure_failed = true;
         }
 
-        if let Err(error) = query_lifecycle_fault_guard.finish() {
+        let (lifecycle_ok, mut structured_lifecycle_observation) = lifecycle.finish(
+            step,
+            evidence,
+            &mut log,
+            step.meta.query_lifecycle_structured_assertion.is_some(),
+        );
+        if !lifecycle_ok {
             case_failed = true;
             conversion_infrastructure_failed = true;
-            evidence.record_case_cleanup_failure(
-                Some(step.query_number),
-                format!("query lifecycle fault cleanup: {error:#}"),
-            );
-            let _ = writeln!(log, "    ❌ query lifecycle fault cleanup: {error:#}");
             preserve_case_failure_snapshot(ctx, &case.case_id, Some(step.query_number), &mut log);
         }
 

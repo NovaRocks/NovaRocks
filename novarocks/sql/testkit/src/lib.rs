@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Public SQL completion inputs for owner and compile-to-execute tests.
+pub mod packages;
 mod source;
 mod support;
 

@@ -215,7 +215,8 @@ fn collect_scalar_column_id_refs_inner(
                 out.insert(*column_id);
             }
         }
-        ScalarNode::LocalValue(_)
+        ScalarNode::StaticMark
+        | ScalarNode::LocalValue(_)
         | ScalarNode::LambdaParamRef { .. }
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_) => {}

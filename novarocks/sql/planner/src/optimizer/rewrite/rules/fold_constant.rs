@@ -560,6 +560,7 @@ fn fold_scalar_uncached(
     // children and "all children are literals" is decidable locally.
     match &mut node {
         ScalarNode::ColumnRef(_)
+        | ScalarNode::StaticMark
         | ScalarNode::LocalValue(_)
         | ScalarNode::LambdaParamRef { .. }
         | ScalarNode::Literal(_)

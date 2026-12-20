@@ -274,7 +274,7 @@ Tests are layered by owner. Pick the layer that owns what you changed:
 | Owner-local component tests | `tools/ci/dev-test.sh test -E 'package(=novarocks-worker-server)'` |
 | SQL / result / plan-shape contracts | `novarocks-sql-test` runner, see `tests/sql/README.md` |
 | Real 1FE+3BE lifecycle, faults, recovery | `cargo run -p novarocks-system-test-cli -- --list` |
-| Server binary composition, readiness, signal | `tools/ci/dev-test.sh test -E 'binary(=server_binary_smoke)'` |
+| Server binary composition, readiness, signal | `tools/ci/dev-test.sh test -E 'package(=novarocks-server) & binary(=it) & test(/^server_binary_smoke::/)'` |
 | Process, log and TCP-port mechanics | `tools/ci/dev-test.sh test -E 'package(=novarocks-test-support)'` |
 
 ## License

@@ -110,9 +110,9 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 <!-- doc:config config.properties -->
 
-决定有效 HTTPS 上的认证方式。密码方式同时安装文件认证器。自报模式只适用于受信环境。
+按配置顺序在有效 HTTPS 上尝试认证。PASSWORD 使用文件或 LDAP 插件。只启用 JWT 时无需安装密码插件。自报模式只适用于受信环境。
 
-`config.properties` · FE、BE · 有序方法列表，INSECURE 或 PASSWORD · 默认值为 `insecure`。示例为 `http-server.authentication.type=PASSWORD`。
+`config.properties` · FE、BE · 有序方法列表，可选 INSECURE、PASSWORD、JWT · 默认值为 `insecure`。示例为 `http-server.authentication.type=PASSWORD,JWT`。
 
 ### `http-server.authentication.allow-insecure-over-http`
 
@@ -154,6 +154,60 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 `config.properties` · FE、BE · 正则文本 · 没有默认值。示例为 `http-server.authentication.password.user-mapping.pattern=([a-z]+)`。
 
+## JWT 验签和用户映射
+
+在启用 JWT 的角色上配置以下选项。换钥时逐个角色检查新令牌和旧令牌，见 [Bearer JWT 与撤钥](../security/README.md#bearer-jwt-与撤钥)。
+
+### `http-server.authentication.jwt.key-file`
+
+<!-- doc:config config.properties -->
+
+指定固定密钥文件、含 `${KID}` 的路径模板或 HTTP(S) JWKS 地址。固定密钥和已加载的模板密钥会保留到角色重启。远程首取失败阻止启动，后续刷新失败保留上次成功的集合。
+
+`config.properties` · FE、BE · 启用 JWT 时必填。示例为 `http-server.authentication.jwt.key-file=https://issuer.example/keys`。
+
+### `http-server.authentication.jwt.principal-field`
+
+<!-- doc:config config.properties -->
+
+从已验证令牌读取字符串主体，再应用用户映射。字段缺失或类型不符时拒绝登录。
+
+`config.properties` · FE、BE · 默认 `sub`。示例为 `http-server.authentication.jwt.principal-field=preferred_username`。
+
+### `http-server.authentication.jwt.required-issuer`
+
+<!-- doc:config config.properties -->
+
+要求 `iss` 字符串与配置值完全一致。核对签发方是否包含结尾斜杠。
+
+`config.properties` · FE、BE · 省略时不限制签发方。示例为 `http-server.authentication.jwt.required-issuer=https://issuer.example`。
+
+### `http-server.authentication.jwt.required-audience`
+
+<!-- doc:config config.properties -->
+
+要求 `aud` 字符串等于配置值，或受众数组包含该值。启用后，缺少受众的令牌不能登录。
+
+`config.properties` · FE、BE · 省略时不限制受众。示例为 `http-server.authentication.jwt.required-audience=analytics`。
+
+### `http-server.authentication.jwt.user-mapping.file`
+
+<!-- doc:config config.properties -->
+
+用规则文件将 JWT 主体映射为 SQL 用户。与下方的正则选项互斥。用允许和拒绝的主体分别验证。
+
+`config.properties` · FE、BE · 可选，规则文件路径。示例为 `http-server.authentication.jwt.user-mapping.file=/etc/novarocks/jwt-mapping.json`。
+
+### `http-server.authentication.jwt.user-mapping.pattern`
+
+<!-- doc:config config.properties -->
+
+从正则捕获组取得用户名。下例将 `alice@corp` 映射为 `alice`，客户端应以 `alice` 提交 SQL。
+
+`config.properties` · FE、BE · 可选，正则文本。示例为 `http-server.authentication.jwt.user-mapping.pattern=([^@]+)@corp`。
+
+## 管理读和密码认证器
+
 ### `management.user`
 
 <!-- doc:config config.properties -->
@@ -174,7 +228,7 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 <!-- doc:config config.properties -->
 
-采用 PASSWORD 时选择认证器文件。每个文件再指向本地密码文件，路径与用户身份都要核实。
+采用 PASSWORD 时按顺序列出认证器文件，以逗号分隔。每个文件选择一个插件。目录明确拒绝凭据时可以继续尝试后续插件，目录失联或超时则停止并返回 401。
 
 `config.properties` · FE、BE · 认证器属性文件列表 · 省略时按角色目录查找 password-authenticator.properties。示例为 `password-authenticator.config-files=/etc/novarocks/password-authenticator.properties`。
 
@@ -186,9 +240,119 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 <!-- doc:config plugin properties -->
 
-选择密码文件认证器。认证器文件不能直接填写用户密码。
+选择本地密码文件或 [LDAP 目录](../security/README.md#ldap-登录)。两个插件的配置分别写入各自的文件。
 
-`plugin properties` · FE、BE · 仅 file · 选用此模式时必填。示例为 `password-authenticator.name=file`。
+`plugin properties` · FE、BE · `file` 或 `ldap` · 每份密码认证器配置必填。示例为 `password-authenticator.name=ldap`。
+
+## LDAP 目录认证
+
+以下选项写入选择 `password-authenticator.name=ldap` 的插件文件。直接绑定和服务账号搜索的完整示例见 [LDAP 登录](../security/README.md#ldap-登录)。
+
+### `ldap.url`
+
+<!-- doc:config plugin properties -->
+
+指定目录地址。先验证每个角色都能连接目录并信任其证书，再测试登录。
+
+`plugin properties` · FE、BE · 启用 LDAP 时必填。示例为 `ldap.url=ldaps://directory.example:636`。
+
+### `ldap.allow-insecure`
+
+<!-- doc:config plugin properties -->
+
+显式允许 `ldap://`。明文连接会传输密码，优先使用 `ldaps://`。
+
+`plugin properties` · FE、BE · 布尔，默认 `false`。示例为 `ldap.allow-insecure=false`。
+
+### `ldap.user-bind-pattern`
+
+<!-- doc:config plugin properties -->
+
+按冒号分隔候选 DN。每个生效的非空候选都须包含字面量 `${USER}`。服务账号模式忽略这些候选。
+
+`plugin properties` · FE、BE · 直接绑定时必填。示例为 `ldap.user-bind-pattern=uid=${USER},ou=people,dc=example`。
+
+### `ldap.bind-dn`
+
+<!-- doc:config plugin properties -->
+
+指定搜索用户的服务账号。必须同时提供绑定密码、搜索起点和过滤器。查到唯一用户 DN 后，再用用户密码绑定。
+
+`plugin properties` · FE、BE · 服务账号模式必填。示例为 `ldap.bind-dn=uid=lookup,ou=service,dc=example`。
+
+### `ldap.bind-password`
+
+<!-- doc:config plugin properties -->
+
+提供与 `ldap.bind-dn` 配对的服务账号密码。使用密钥引用，并确保角色进程能读取相应环境变量。
+
+`plugin properties` · FE、BE · 服务账号模式必填。示例为 `ldap.bind-password=${ENV:LDAP_BIND_PASSWORD}`。
+
+### `ldap.user-base-dn`
+
+<!-- doc:config plugin properties -->
+
+指定用户搜索的起点，范围需覆盖目标用户。直接绑定且不检查登录组时无需搜索。
+
+`plugin properties` · FE、BE · 配置搜索过滤器时必填。示例为 `ldap.user-base-dn=ou=people,dc=example`。
+
+### `ldap.group-auth-pattern`
+
+<!-- doc:config plugin properties -->
+
+过滤器须包含 `${USER}`。直接绑定时用于检查登录资格，服务账号模式下用于查找唯一 DN。SQL 用户组仍由组提供器决定。
+
+`plugin properties` · FE、BE · 直接绑定时可选，服务账号模式必填。示例为 `ldap.group-auth-pattern=(&(uid=${USER})(description=member))`。
+
+### `ldap.ignore-referrals`
+
+<!-- doc:config plugin properties -->
+
+默认跟随目录转介，需信任转介目标。设为 true 后只检查本次搜索返回的本地条目。
+
+`plugin properties` · FE、BE · 布尔，默认 `false`。示例为 `ldap.ignore-referrals=true`。
+
+### `ldap.cache-ttl`
+
+<!-- doc:config plugin properties -->
+
+相同凭据命中成功缓存时不会延长有效期。改密或撤销资格后，旧凭据在到期前仍可能登录。设为 `0s` 可禁用缓存。
+
+`plugin properties` · FE、BE · 非负时长，默认 1 小时。示例为 `ldap.cache-ttl=5m`。
+
+### `ldap.timeout.connect`
+
+<!-- doc:config plugin properties -->
+
+分别限制建连和每次绑定等待。设为 `0s` 关闭此计时器。
+
+`plugin properties` · FE、BE · 非负时长，默认 1 分钟。示例为 `ldap.timeout.connect=5s`。
+
+### `ldap.timeout.read`
+
+<!-- doc:config plugin properties -->
+
+分别限制启动搜索和等待下一条目录响应的时间。设为 `0s` 关闭此计时器。
+
+`plugin properties` · FE、BE · 非负时长，默认 1 分钟。示例为 `ldap.timeout.read=10s`。
+
+### `ldap.ssl.truststore.path`
+
+<!-- doc:config plugin properties -->
+
+指定用于校验目录服务器的 PEM CA 文件。显式设置时只信任该文件中的根证书。
+
+`plugin properties` · FE、BE · 可选，默认使用系统信任根。示例为 `ldap.ssl.truststore.path=/etc/novarocks/directory-ca.pem`。
+
+### `ldap.ssl.keystore.path`
+
+<!-- doc:config plugin properties -->
+
+目录要求客户端证书时，提供包含证书链和未加密私钥的 PEM 文件。限制文件读取权限。
+
+`plugin properties` · FE、BE · 可选，默认不提供客户端证书。示例为 `ldap.ssl.keystore.path=/etc/novarocks/directory-client.pem`。
+
+## 密码文件和组文件
 
 ### `file.password-file`
 

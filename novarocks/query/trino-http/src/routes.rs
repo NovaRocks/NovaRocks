@@ -152,6 +152,7 @@ async fn submit(
     let method = match user.method {
         Method::Insecure => AuthenticationMethod::Insecure,
         Method::Password => AuthenticationMethod::Password,
+        Method::Jwt => AuthenticationMethod::Jwt,
         Method::FixedManagement => return StatusCode::FORBIDDEN.into_response(),
     };
     let Ok(effective) = novarocks_connector_types::ConnectorIdentity::new(user.user, user.groups)

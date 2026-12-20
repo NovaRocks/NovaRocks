@@ -24,7 +24,7 @@ use novarocks_config_value::{parse_boolean, parse_duration, parse_list};
 use novarocks_http_access::{ForwardedPolicy, Method};
 use novarocks_http_security::{
     AuthenticationSource, PreparedAuthentication,
-    config::{AuthenticationConfig, Mapping},
+    config::{AuthenticationConfig, JwtConfig, JwtKeySource, Mapping},
     tls::{HttpTls, PEM_REQUIREMENTS},
     transport::DEFAULT_MAX_IDLE_TIME,
 };
@@ -357,11 +357,12 @@ fn authentication(
         methods.push(match method.to_ascii_lowercase().as_str() {
             "insecure" => Method::Insecure,
             "password" => Method::Password,
+            "jwt" => Method::Jwt,
             _ => {
                 return Err(input.error(
                     &methods_source,
                     DiagnosticKind::Unsupported(Impact::Security),
-                    Some("Supported authentication methods are INSECURE and PASSWORD"),
+                    Some("Supported authentication methods are INSECURE, PASSWORD and JWT"),
                 ));
             }
         });
@@ -457,6 +458,9 @@ fn authentication(
     let password = methods.contains(&Method::Password);
     let (insecure_mapping, insecure_source) = mapping(input, "insecure", true)?;
     let (password_mapping, password_source) = mapping(input, "password", password)?;
+    let selected = methods.contains(&Method::Jwt);
+    let (jwt_mapping, jwt_mapping_source) = mapping(input, "jwt", selected)?;
+    let (jwt, jwt_source) = jwt_config(input, selected, jwt_mapping)?;
     let plugins = security_plugins(input, password)?;
     PreparedAuthentication::prepare_with_source(AuthenticationConfig {
         https_methods: methods,
@@ -465,18 +469,84 @@ fn authentication(
         management_https,
         insecure_mapping,
         password_mapping,
+        jwt,
         passwords: plugins.passwords,
         groups: plugins.groups,
     }).map_err(|(failure, _)| {
         let (source, reason) = match failure {
             AuthenticationSource::Methods => (None, "Invalid authentication method list"),
             AuthenticationSource::Password(index) => (plugins.password_sources.get(index), "Cannot load the password file. Check readability, unique users and supported password hashes"),
+            AuthenticationSource::JwtKey => (jwt_source.as_ref(), "Cannot prepare JWT verification keys or TLS roots"),
+            AuthenticationSource::JwtMapping => (jwt_mapping_source.as_ref(), "Invalid or unreadable JWT user mapping"),
             AuthenticationSource::Groups => (plugins.group_source.as_ref(), "Cannot load the group file. Check readability and group records"),
             AuthenticationSource::InsecureMapping => (insecure_source.as_ref(), "Invalid or unreadable INSECURE user mapping"),
             AuthenticationSource::PasswordMapping => (password_source.as_ref(), "Invalid or unreadable PASSWORD user mapping"),
         };
         input.error(source.unwrap_or(&methods_source), DiagnosticKind::InvalidValue, Some(reason))
     })
+}
+
+fn jwt_config(
+    input: &mut RoleDirectory,
+    selected: bool,
+    mapping: Mapping,
+) -> Result<(Option<JwtConfig>, Option<Source>), Diagnostic> {
+    const KEY: &str = "http-server.authentication.jwt.key-file";
+    let mut take = |key| -> Result<_, Diagnostic> {
+        let declaration = public_declaration(key);
+        let Some(value) = input.take_public(declaration)? else {
+            return Ok(None);
+        };
+        if !selected {
+            return Err(input.error(
+                &value.source,
+                DiagnosticKind::WrongBinding,
+                Some("Select JWT authentication"),
+            ));
+        }
+        if value.as_str().is_empty() {
+            return Err(invalid(input, &value, "Expected a nonempty JWT setting"));
+        }
+        input.record_value(key, &value, RuntimeState::Redacted, declaration.description);
+        Ok(Some(value))
+    };
+    let key = take(KEY)?;
+    let required_issuer =
+        take("http-server.authentication.jwt.required-issuer")?.map(|v| v.as_str().to_owned());
+    let required_audience =
+        take("http-server.authentication.jwt.required-audience")?.map(|v| v.as_str().to_owned());
+    let principal_field = take("http-server.authentication.jwt.principal-field")?
+        .map_or_else(|| "sub".into(), |v| v.as_str().to_owned());
+    if !selected {
+        return Ok((None, None));
+    }
+    let value = key.ok_or_else(|| {
+        input.error(
+            &input.source(FilePurpose::Server, KEY),
+            DiagnosticKind::MissingValue,
+            Some("JWT requires a verification key source"),
+        )
+    })?;
+    let raw = value.as_str();
+    let key = if raw.starts_with("http://") || raw.starts_with("https://") {
+        let url =
+            url::Url::parse(raw).map_err(|_| invalid(input, &value, "Expected a JWKS URL"))?;
+        JwtKeySource::Remote(url)
+    } else if raw.contains("${KID}") {
+        JwtKeySource::Template(input.loader_path(raw))
+    } else {
+        JwtKeySource::Static(input.loader_path(raw))
+    };
+    Ok((
+        Some(JwtConfig {
+            key,
+            required_issuer,
+            required_audience,
+            principal_field,
+            mapping,
+        }),
+        Some(value.source),
+    ))
 }
 
 fn mapping(

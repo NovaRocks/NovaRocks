@@ -100,17 +100,18 @@ pub(crate) fn visit_fields<'a, E>(
     if let Some(path) = &binding.0.facts.json_path_identity {
         visit(Number(u128::MAX - 1))?;
         visit_path(path, &mut visit)?;
-        use novarocks_scalar_types::SemanticParameterValue;
-        for (reference, value) in binding.statement_time_parameters() {
-            visit(Number(reference.expected_key as u128))?;
-            visit(Number(reference.id.get().into()))?;
-            match value {
-                SemanticParameterValue::StatementStartUtc(start) => {
-                    visit(Number(start.seconds() as u128))?;
-                    visit(Number(start.nanos().into()))?;
-                }
-                SemanticParameterValue::TimeZone(zone) => visit(Number(zone.raw().into()))?,
+    }
+    use novarocks_scalar_types::SemanticParameterValue;
+    for (reference, value) in binding.statement_time_parameters() {
+        visit(Number(reference.expected_key as u128))?;
+        visit(Number(reference.id.get().into()))?;
+        match value {
+            SemanticParameterValue::StatementStartUtc(start) => {
+                visit(Number(start.seconds() as u128))?;
+                visit(Number(start.nanos().into()))?;
             }
+            SemanticParameterValue::TimeZone(zone) => visit(Number(zone.raw().into()))?,
+            SemanticParameterValue::Locale(locale) => visit(Number(locale as u128))?,
         }
     }
     Ok(())

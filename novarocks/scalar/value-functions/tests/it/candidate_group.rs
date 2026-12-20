@@ -75,13 +75,12 @@ fn in_list_installs_candidate_group_control() {
 }
 
 #[test]
-fn candidate_group_prepares_above_the_ordinary_argument_limit() {
+fn candidate_group_prepares_the_nullable_tail_with_one_use_per_member() {
     use arrow_schema::DataType;
     use novarocks_functions::{
         CallArgumentUses, CallEffectInput, FunctionArgument, FunctionArgumentType,
         FunctionBindingRequest, FunctionCandidate, FunctionIntrinsicRowError, FunctionValueType,
-        MAX_CALL_EFFECT_ARGUMENTS, PreparedPureKernel, PureCallPreparation,
-        ScopedExpressionEffects,
+        PreparedPureKernel, PureCallPreparation, ScopedExpressionEffects,
     };
     use novarocks_scalar_types::{
         CallProofScope, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
@@ -94,7 +93,7 @@ fn candidate_group_prepares_above_the_ordinary_argument_limit() {
     let control = novarocks_functions::binding_test_control();
     let probe_type = FunctionValueType::new(DataType::Int64, false);
     let element_type = FunctionValueType::new(DataType::Int64, true);
-    let member_count = MAX_CALL_EFFECT_ARGUMENTS + 1;
+    let member_count = 4097;
     let mut members = vec![
         FunctionCandidate {
             value_type: probe_type.clone(),
@@ -102,7 +101,7 @@ fn candidate_group_prepares_above_the_ordinary_argument_limit() {
         };
         member_count
     ];
-    members[0].value_type = element_type.clone();
+    members[member_count - 1].value_type = element_type.clone();
     let arguments = [
         FunctionArgument::Value {
             value_type: probe_type,
@@ -182,7 +181,7 @@ fn candidate_group_prepares_above_the_ordinary_argument_limit() {
     let wrong_use = CallEffectInput {
         argument_uses: CallArgumentUses::CandidateGroup {
             probe: ExpressionUseId::new(1),
-            candidates: &uses[1..],
+            candidates: &uses[..member_count - 1],
         },
         ..input
     };

@@ -1021,63 +1021,45 @@ fn window_and_table_actual_capture_recording_preserve_every_lowering_control_pre
 }
 
 #[test]
-fn aggregate_window_argument_limit_refuses_before_any_channel_emission() {
-    let installation = installation![Aggregate];
-
-    // Deliberately overlong selected/emission metadata exercises admission;
-    // it is not an installed call selection or a source capability certificate.
-    let key = SortItem {
-        expr: integer(11),
-        asc: true,
+fn aggregate_window_emits_the_last_order_channel_after_the_single_argument() {
+    let mut keys = vec![
+        SortItem {
+            expr: integer(11),
+            asc: true,
+            nulls_first: true
+        };
+        4096
+    ];
+    keys.push(SortItem {
+        expr: integer(29),
+        asc: false,
         nulls_first: false,
-    };
-    let (mut source, original) = window_fixture(vec![integer(7)], vec![key.clone()]);
-    let mut resolved = original.resolved().clone();
-    resolved.selected.argument_types = novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
-        vec![
-            FunctionArgumentType::Value(ValueType::new(DataType::Int64, false));
-            novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS + 1
-        ]
-        .into_boxed_slice(),
-    );
-    let binding = SqlFunctionBinding::from_plan(
-        crate::planner::BINDING_AUTHORITY,
-        resolved,
-        DecimalOverflowPolicy::ReportError,
-    );
-    let PhysicalPlanKind::Window(payload) = &mut source.kind else {
-        unreachable!()
-    };
-    let window = &mut payload.window_exprs[0];
-    window.binding = binding.clone();
-    window.aggregate_binding = Some(binding);
-    window.function_order_by = vec![key; novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS];
+    });
+    let (source, _) = window_fixture(vec![integer(7)], keys);
     let control = Control::default();
-    let mut visitor = ContractLoweringVisitor::new(
-        version(),
-        dop(),
-        None,
-        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
-        installation.clone(),
-        policy(),
-        &control,
-    )
+    let mut seen = 0;
+    observe_window_emission(&source, &control, |receipt, _| {
+        seen += 1;
+        let request = receipt.captured().request();
+        assert_eq!(request.logical_argument_count, 1);
+        assert_eq!(request.arguments.len(), 4098);
+        let last = receipt.source().order_by.last().unwrap();
+        assert_eq!(last.direction, SortDirection::Descending);
+        assert_eq!(last.null_ordering, NullOrdering::Last);
+        assert_eq!(
+            receipt.arguments()[4097],
+            receipt.definitions().root_definition(last.expr).unwrap().id
+        );
+        let projected = receipt.operational_arguments(&control)?;
+        let captured = constant(&request.arguments[4097]).unwrap();
+        let emitted = constant(&projected[4097]).unwrap();
+        assert_eq!(captured.ordinal(), emitted.ordinal());
+        assert_eq!(
+            captured.pool().backing_identity(),
+            emitted.pool().backing_identity()
+        );
+        Ok(())
+    })
     .unwrap();
-    assert!(matches!(
-        visitor.lower_window_call(NodeId::new(99), window, &BTreeMap::new()),
-        Err(ContractLoweringError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-    assert!(visitor.call_sources.expression_entries.is_empty());
-    assert!(visitor.call_sources.window_entries.is_empty());
-    assert!(
-        visitor.fragments[&ROOT_FRAGMENT_ID]
-            .construction_unit(NodeId::new(99))
-            .is_none_or(|unit| unit.is_empty())
-    );
-    assert_eq!(
-        control.trace().last(),
-        Some(&(CompilePhase::FunctionSpecialization, 0))
-    );
+    assert_eq!(seen, 1);
 }

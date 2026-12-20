@@ -22,6 +22,7 @@ use std::sync::Arc;
 pub enum AuthenticationMethod {
     Insecure,
     Password,
+    Jwt,
 }
 
 /// The original admission decision, retained across first claim and page delivery.
@@ -58,6 +59,9 @@ impl StatementIdentity {
     }
 
     pub fn credentials_verified(&self) -> bool {
-        self.method == AuthenticationMethod::Password
+        matches!(
+            self.method,
+            AuthenticationMethod::Password | AuthenticationMethod::Jwt
+        )
     }
 }

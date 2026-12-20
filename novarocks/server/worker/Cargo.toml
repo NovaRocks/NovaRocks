@@ -33,7 +33,7 @@ bytes.workspace = true
 prometheus.workspace = true
 reqwest = { workspace = true, features = ["rustls-tls-manual-roots"] }
 rustls = { workspace = true, features = ["ring"] }
-rustls-native-certs = "0.8"
+rustls-native-certs.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
