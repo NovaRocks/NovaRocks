@@ -410,13 +410,15 @@ impl SourceKernel for JoinFinalizeSourceOperator {
         };
         let pages = ctx.pages();
         let publication = ctx.publication_memory();
-        let result = self
+        let worker = self
             .worker
             .as_mut()
-            .ok_or_else(|| build_contract("join finalizer polled after its real exit"))?
-            .step_with_delivery(&frame, pages, ctx.step_work(), &work, publication);
+            .ok_or_else(|| build_contract("join finalizer polled after its real exit"))?;
+        let result = ctx.with_growth(None, |step, gate| {
+            worker.step_with_growth(&frame, pages, step, &work, publication, gate)
+        });
         self.record_key_work();
-        let step = match result {
+        let (step, wait) = match result {
             Ok(step) => step,
             Err(cause) => {
                 let cause = self.control.project_required_failure(cause);
@@ -424,6 +426,9 @@ impl SourceKernel for JoinFinalizeSourceOperator {
                 return Err(cause);
             }
         };
+        if let Some(wait) = wait {
+            return Ok(StepResult::new(None, NextStep::Wait(wait), 0));
+        }
         let next = match step {
             FinalizeStep::Finished | FinalizeStep::Retired => NextStep::Finished,
             FinalizeStep::Progressed => NextStep::Runnable,

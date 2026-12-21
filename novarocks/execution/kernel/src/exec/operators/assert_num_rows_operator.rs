@@ -712,6 +712,8 @@ impl AssertNumRowsOperator {
                 "keyed assertion exact key types changed between batches",
             ));
         }
+        let gate =
+            crate::exec::pipeline::driver_step::GrowthGate::synchronous(ctx.publication_memory());
         let (_, conversions) = ctx.value_conversion_scope();
         let checkpoint = || kernel_control.checkpoint(0).map_err(ExecutionFailure::from);
         let result = (|| {
@@ -790,12 +792,20 @@ impl AssertNumRowsOperator {
                     }
                 }
             }
-            let interned = state.index.intern_batch(
+            let pending = state.index.prepare_intern(
                 &prepared,
                 &hashes,
+                0..prepared.len(),
+                &gate,
                 original_owner.as_ref(),
                 kernel_control,
             )?;
+            let interned = state
+                .index
+                .publish_intern(pending, kernel_control)?
+                .ok_or_else(|| {
+                    assert_contract("keyed assertion requires original key assignments")
+                })?;
             let mut new_keys = interned.new_keys().iter().peekable();
             for (occurrence, found) in interned.matches().iter().enumerate() {
                 checkpoint()?;

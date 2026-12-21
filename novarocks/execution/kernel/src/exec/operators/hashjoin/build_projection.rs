@@ -422,6 +422,7 @@ impl ProjectionWorker {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn step_with_delivery(
         &mut self,
         build: &ProjectionBuild,
@@ -430,7 +431,26 @@ impl ProjectionWorker {
         work: &BulkWork<'_>,
         publication: PublicationMemory<'_>,
     ) -> ExecutionResult<ProjectionStep> {
-        let result = self.step_inner(build, pages, step, work, publication);
+        self.step_with_growth(
+            build,
+            pages,
+            step,
+            work,
+            publication,
+            &mut crate::exec::pipeline::driver_step::GrowthGate::synchronous(publication),
+        )
+    }
+
+    pub(crate) fn step_with_growth(
+        &mut self,
+        build: &ProjectionBuild,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+        publication: PublicationMemory<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
+    ) -> ExecutionResult<ProjectionStep> {
+        let result = self.step_inner(build, pages, step, work, publication, gate);
         if let Err(cause) = &result
             && matches!(
                 cause.cause(),
@@ -460,6 +480,7 @@ impl ProjectionWorker {
         step: &mut StepWork,
         work: &BulkWork<'_>,
         publication: PublicationMemory<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
     ) -> ExecutionResult<ProjectionStep> {
         work.control.checkpoint(0)?;
         let (graph, csr) = {
@@ -485,13 +506,14 @@ impl ProjectionWorker {
             }
         };
         if let Some(graph) = graph {
-            return match self.keys.step_with_delivery(
+            return match self.keys.step_with_growth(
                 &graph,
                 &build.changed,
                 pages,
                 step,
                 work,
                 publication,
+                gate,
             )? {
                 KeyWorkerStep::Finished => build.keys_ready(&graph, work),
                 KeyWorkerStep::Progressed => Ok(ProjectionStep::Progressed),

@@ -23,7 +23,7 @@ use super::hash_layout::HashLayout;
 use super::owned_batch::{CompareScratch, OwnedKeyBatch};
 use super::{
     IndexPurpose, KeyId, KeySpec, LocalHashBatch, LocalHashPolicy, PreparedKeyBatch, checkpoint_at,
-    invariant, shared, vector,
+    invariant, vector,
 };
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
@@ -38,7 +38,7 @@ use hashbrown::HashTable;
 use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 use novarocks_value_arrays::ValueViolation;
-use std::{num::NonZeroUsize, ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc};
 
 // Work segmentation only. All further occurrences and collision candidates
 // continue in subsequent turns; no input or collision limit follows from it.
@@ -157,129 +157,41 @@ pub fn estimate_content_key_index<'a>(
         total_bytes,
     })
 }
-/// Immutable coordinates for the already compacted class prefix. Chunk rows
-/// are work/storage geometry, never a limit on legal keys or input rows.
-#[derive(Clone, Copy)]
-struct CompactedPrefix {
-    classes: usize,
-    chunk_rows: NonZeroUsize,
-}
-// A soft work/storage preference. Every remaining class continues in another
-// chunk; neither this value nor a page target bounds legal input or key size.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Chunk target belongs to the frozen incremental compaction API; bulk uses ClassSourcePlan."
-    )
-)]
-const COMPACTION_CLASS_ROWS: usize = 4096;
+use crate::exec::pipeline::driver_step::{GrowthGate, PendingGrowth};
 
-struct ClassSourceIdentity {
-    spec: KeySpec,
-    classes: usize,
-    chunk_rows: NonZeroUsize,
-    _storage: ValueTypeStorageLifetime,
+pub(crate) struct PendingIntern {
+    entries: AggregateVec<Pending>,
+    positions: Vec<StoredKey>,
+    output: Option<InternBatch>,
+    reservation: DirectoryReservation,
 }
-impl ClassSourceIdentity {
-    fn chunk_count(&self) -> usize {
-        self.classes.div_ceil(self.chunk_rows.get())
-    }
-    fn range(&self, ordinal: usize) -> ExecutionResult<Range<usize>> {
-        if ordinal >= self.chunk_count() {
-            return Err(invariant(ValueViolation::Bounds));
+
+pub(super) struct DirectoryReservation {
+    additional: usize,
+    classes: usize,
+    growth: Option<PendingGrowth>,
+}
+
+impl DirectoryReservation {
+    pub(super) fn waiting(&mut self, gate: &mut GrowthGate<'_>) -> ExecutionResult<bool> {
+        match &mut self.growth {
+            Some(growth) => gate.check(growth),
+            None => Ok(false),
         }
-        let start = ordinal
-            .checked_mul(self.chunk_rows.get())
-            .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-        let end = start
-            .checked_add((self.classes - start).min(self.chunk_rows.get()))
-            .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-        Ok(start..end)
     }
 }
 
-/// A moved immutable source, funded through the original shared author. The
-/// common task graph owns exclusive claims and actual Body-exit evidence.
-/// An Arc count is an ownership check, never a replacement for that evidence.
-pub(super) struct ClassSourcePlan {
-    index: KeyIndex,
-    identity: Arc<ClassSourceIdentity>,
-    _storage: ValueTypeStorageLifetime,
-}
-/// An already-validated new representative chunk. This non-Clone receipt owns
-/// no whole old source/index; its small paid identity cannot retain old pages.
-pub(super) struct MaterializedClassChunk {
-    batch: Arc<OwnedKeyBatch>,
-    identity: Arc<ClassSourceIdentity>,
-    ordinal: usize,
-    classes: Range<usize>,
-}
-impl ClassSourcePlan {
-    pub(super) fn new(
-        index: KeyIndex,
-        chunk_rows: NonZeroUsize,
-        owner: &dyn InputConstructionOwner,
-        control: &dyn KernelEvaluationControl,
-    ) -> ExecutionResult<Arc<Self>> {
-        index.check()?;
-        control.checkpoint(0)?;
-        let identity = index.class_source_identity(chunk_rows, owner, control)?;
-        shared(
-            owner,
-            Self {
-                index,
-                identity,
-                _storage: owner.storage_lifetime(),
-            },
-        )
+impl PendingIntern {
+    #[cfg(test)]
+    pub(crate) fn posted(&self) -> u64 {
+        self.reservation
+            .growth
+            .as_ref()
+            .map_or(0, |growth| growth.balance.remaining_bytes())
     }
-    pub(super) fn chunk_count(&self) -> usize {
-        self.identity.chunk_count()
-    }
-    pub(super) fn materialize_chunk(
-        &self,
-        ordinal: usize,
-        owner: &dyn InputConstructionOwner,
-        control: &dyn KernelEvaluationControl,
-    ) -> ExecutionResult<MaterializedClassChunk> {
-        self.index
-            .materialize_class_chunk(&self.identity, ordinal, owner, control)
-    }
-    /// The common graph must first establish every actual Body exit. No
-    /// duplicate table, source clone, retry/fallback or wait is introduced here.
-    pub(super) fn publish(
-        source: Arc<Self>,
-        completed: Vec<MaterializedClassChunk>,
-        owner: &dyn InputConstructionOwner,
-        control: &dyn KernelEvaluationControl,
-    ) -> ExecutionResult<(KeyIndex, RetiredClassBatches)> {
-        control.checkpoint(0)?;
-        let mut source = Arc::try_unwrap(source).map_err(|_| invariant(ValueViolation::Layout))?;
-        let retired =
-            source
-                .index
-                .install_class_chunks(&source.identity, completed, owner, control)?;
-        Ok((source.index, retired))
-    }
-}
 
-/// Owns the real former batch directory. Returning it prevents publication
-/// from synchronously destroying all old fragmented representatives. The
-/// common graph lends this holder to its original retirement data-work Body.
-/// Escaping Arrow aliases can independently retain old backing after a pop.
-pub(super) struct RetiredClassBatches {
-    batches: AggregateVec<Arc<OwnedKeyBatch>>,
-}
-impl RetiredClassBatches {
-    pub(super) fn remaining_batches(&self) -> usize {
-        self.batches.len()
-    }
-    /// One prior batch header is one retirement work unit. The caller owns
-    /// original control/CPU allowance and actual exit; no observation, worker,
-    /// completion claim or new resource authority is minted by this method.
-    pub(super) fn retire_one(&mut self) -> bool {
-        self.batches.pop().is_some()
+    pub(crate) fn waiting(&mut self, gate: &mut GrowthGate<'_>) -> ExecutionResult<bool> {
+        self.reservation.waiting(gate)
     }
 }
 
@@ -355,7 +267,7 @@ pub(crate) struct KeyIndex {
     directory: HashTable<Directory, AggregateAllocator>,
     classes: AggregateVec<Class>,
     batches: AggregateVec<Arc<OwnedKeyBatch>>,
-    compacted: Option<CompactedPrefix>,
+    tail: Option<super::tail::KeyTail>,
     allocator: AggregateAllocator,
     host: Arc<dyn AggregateStateAllocator>,
     failed: Option<ExecutionFailure>,
@@ -470,7 +382,7 @@ impl KeyIndex {
             directory: HashTable::new_in(allocator.clone()),
             classes: AggregateVec::new_in(allocator.clone()),
             batches: AggregateVec::new_in(allocator.clone()),
-            compacted: None,
+            tail: None,
             allocator,
             host,
             failed: None,
@@ -541,28 +453,91 @@ impl KeyIndex {
         }
         Ok(())
     }
-    /// The common graph supplies a qualified partition estimate plus margin.
-    /// This only preallocates metadata through its existing real allocator;
-    /// exact new classes still grow normally and retain the saved hashes/IDs.
-    pub(super) fn reserve_bulk_distinct(
+    // No erases: a larger hashbrown table has the same layout as a fresh
+    // table for the resulting item count. Use allocator-api2's amortized
+    // doubling and minimum capacity for Class (2..=1024 bytes).
+    fn prepare_directory(
+        &self,
+        additional: usize,
+        classes: usize,
+        gate: &GrowthGate<'_>,
+    ) -> ExecutionResult<DirectoryReservation> {
+        use std::alloc::Layout;
+        let overflow = crate::exec::shared_stage::arithmetic;
+        let entries = self
+            .directory
+            .len()
+            .checked_add(additional)
+            .ok_or_else(overflow)?;
+        let count = self
+            .classes
+            .len()
+            .checked_add(classes)
+            .ok_or_else(overflow)?;
+        let mut target = 0u64;
+        let host = &self.allocator.0;
+        if entries > self.directory.capacity() {
+            let layout = HashLayout::fresh_layout::<Directory>(entries).ok_or_else(overflow)?;
+            target = host.growth_bytes(layout)?;
+        }
+        if count > self.classes.capacity() {
+            let capacity = count
+                .max(
+                    self.classes
+                        .capacity()
+                        .checked_mul(2)
+                        .ok_or_else(overflow)?,
+                )
+                .max(4);
+            let layout = Layout::array::<Class>(capacity).map_err(|_| overflow())?;
+            target = target
+                .checked_add(host.growth_bytes(layout)?)
+                .ok_or_else(overflow)?;
+        }
+        let context = host.instance_context().or(gate.context);
+        let growth = context
+            .filter(|_| target != 0)
+            .map(|ctx| PendingGrowth::post(ctx, target))
+            .transpose()?;
+        Ok(DirectoryReservation {
+            additional,
+            classes,
+            growth,
+        })
+    }
+
+    fn reserve_prepared(
         &mut self,
-        initial: usize,
-        control: &dyn KernelEvaluationControl,
+        reservation: DirectoryReservation,
+        checkpoint: &dyn Fn() -> ExecutionResult<()>,
     ) -> ExecutionResult<()> {
-        let result = (|| {
-            self.check()?;
-            let checkpoint = || control.checkpoint(0).map_err(ExecutionFailure::from);
+        let DirectoryReservation {
+            additional,
+            classes,
+            growth,
+        } = reservation;
+        if let Some(posted) = growth {
             checkpoint()?;
-            if !self.classes.is_empty()
-                || self.layout.closed_input_bound().is_none()
-                || !self.layout.admits_reservation(0, initial)
-            {
-                return Err(invariant(ValueViolation::Layout));
-            }
-            reserve_directory(&mut self.directory, initial, &checkpoint)?;
-            reserve_state(&mut self.classes, initial, &checkpoint)?;
+            let balance = self.allocator.reserve_posted(
+                "reserve local key directory",
+                posted.balance,
+                || self.directory.try_reserve(additional, |entry| entry.table),
+            )?;
+            checkpoint()?;
+            drop(
+                self.allocator
+                    .reserve_posted("reserve local key state", balance, || {
+                        self.classes.try_reserve(classes)
+                    })?,
+            );
             checkpoint()
-        })();
+        } else {
+            reserve_directory(&mut self.directory, additional, checkpoint)?;
+            reserve_state(&mut self.classes, classes, checkpoint)
+        }
+    }
+
+    fn latch<T>(&mut self, result: ExecutionResult<T>) -> ExecutionResult<T> {
         if let Err(cause) = &result
             && self.failed.is_none()
         {
@@ -570,23 +545,43 @@ impl KeyIndex {
         }
         result
     }
-    /// The sole owner of class-to-representative coordinates. Old Class.key
-    /// values in a compacted prefix are only dormant numeric coordinates;
-    /// later incremental classes keep their original append-tail locations.
+
+    pub(super) fn prepare_bulk_distinct(
+        &mut self,
+        initial: usize,
+        gate: &GrowthGate<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<DirectoryReservation> {
+        let result = (|| {
+            self.check()?;
+            control.checkpoint(0)?;
+            if !self.classes.is_empty()
+                || self.layout.closed_input_bound().is_none()
+                || !self.layout.admits_reservation(0, initial)
+            {
+                return Err(invariant(ValueViolation::Layout));
+            }
+            self.prepare_directory(initial, initial, gate)
+        })();
+        self.latch(result)
+    }
+
+    pub(super) fn finish_bulk_distinct(
+        &mut self,
+        reservation: DirectoryReservation,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<()> {
+        let result = self.reserve_prepared(reservation, &|| {
+            control.checkpoint(0).map_err(ExecutionFailure::from)
+        });
+        self.latch(result)
+    }
+
     fn key_location(&self, handle: usize) -> ExecutionResult<StoredKey> {
-        let class = self
-            .classes
+        self.classes
             .get(handle)
-            .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-        if let Some(prefix) = self.compacted
-            && handle < prefix.classes
-        {
-            return Ok(StoredKey {
-                batch: handle / prefix.chunk_rows,
-                row: handle % prefix.chunk_rows,
-            });
-        }
-        Ok(class.key)
+            .map(|class| class.key)
+            .ok_or_else(|| invariant(ValueViolation::Bounds))
     }
     fn check(&self) -> ExecutionResult<()> {
         match &self.failed {
@@ -608,8 +603,6 @@ impl KeyIndex {
         }
         self.read_representatives(ids, owner, control)
     }
-    // Private class coordinates also serve hash-presence compaction. They are
-    // never exported as public IDs or caller row assignments for that purpose.
     fn read_representatives(
         &self,
         ids: &[KeyId],
@@ -632,8 +625,7 @@ impl KeyIndex {
         self.read_requests(requests, ids.len(), owner, control)
     }
     /// Borrow one contiguous class interval in local output-ordinal order.
-    /// This avoids an intermediate KeyId vector; materialization remains with
-    /// the original compact author and no task/Ready protocol is created here.
+    /// This avoids an intermediate KeyId vector.
     pub(super) fn read_class_range(
         &self,
         classes: Range<usize>,
@@ -680,16 +672,24 @@ impl KeyIndex {
                     checkpoint_at(end - begin, &checkpoint)?;
                     end += 1;
                 }
-                self.batches
-                    .get(requests[begin].batch)
-                    .ok_or_else(|| invariant(ValueViolation::Bounds))?
-                    .append_reads(
-                        column,
-                        &requests[begin..end],
-                        &mut pages,
-                        owner,
-                        &checkpoint,
-                    )?;
+                let id = requests[begin].batch;
+                let batch = if id == self.batches.len() {
+                    self.tail
+                        .as_ref()
+                        .ok_or_else(|| invariant(ValueViolation::Bounds))?
+                        .read(&self.spec, owner, &self.host, control)?
+                } else {
+                    self.batches
+                        .get(id)
+                        .ok_or_else(|| invariant(ValueViolation::Bounds))?
+                };
+                batch.append_reads(
+                    column,
+                    &requests[begin..end],
+                    &mut pages,
+                    owner,
+                    &checkpoint,
+                )?;
                 begin = end;
             }
             columns.push(super::read::KeyReadColumn { pages });
@@ -758,168 +758,80 @@ impl KeyIndex {
             control,
         )
     }
-    /// Rebuild immutable representative pages without rehashing or resigning
-    /// classes. Escaped Arrow aliases continue to own their previous creators.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Frozen incremental compaction preserves KeyIds and escaped old Buffer aliases."
-        )
-    )]
-    pub(crate) fn compact(
+    // Class coordinates never change. A private tail can include pending
+    // representatives while the directory waits, but only published classes
+    // supply coordinates for probes and reads.
+    fn append_representatives(
         &mut self,
+        input: &PreparedKeyBatch<'_>,
+        rows: &[usize],
         owner: &dyn InputConstructionOwner,
         control: &dyn KernelEvaluationControl,
-    ) -> ExecutionResult<()> {
-        self.check()?;
-        let result = self.compact_pages(owner, control);
-        if let Err(cause) = &result
-            && self.failed.is_none()
-        {
-            self.failed = Some(cause.clone());
-        }
-        result
-    }
-    fn class_source_identity(
-        &self,
-        chunk_rows: NonZeroUsize,
-        owner: &dyn InputConstructionOwner,
-        control: &dyn KernelEvaluationControl,
-    ) -> ExecutionResult<Arc<ClassSourceIdentity>> {
-        self.check()?;
-        control.checkpoint(0)?;
-        shared(
-            owner,
-            ClassSourceIdentity {
-                spec: self.spec.clone(),
-                classes: self.classes.len(),
-                chunk_rows,
-                _storage: owner.storage_lifetime(),
-            },
-        )
-    }
-    /// One finite class chunk is one materialization work unit. Original V
-    /// gather/copy calls retain their cooperative/opaque operation boundaries;
-    /// this delegate does not claim a row-exact resumable quota.
-    fn materialize_class_chunk(
-        &self,
-        identity: &Arc<ClassSourceIdentity>,
-        ordinal: usize,
-        owner: &dyn InputConstructionOwner,
-        control: &dyn KernelEvaluationControl,
-    ) -> ExecutionResult<MaterializedClassChunk> {
-        self.check()?;
-        control.checkpoint(0)?;
-        if !self.spec.same_instance(&identity.spec) || self.classes.len() != identity.classes {
-            return Err(invariant(ValueViolation::Layout));
-        }
-        let classes = identity.range(ordinal)?;
-        let read = self.read_class_range(classes.clone(), owner, control)?;
-        let batch =
-            super::compact::gather(&read, &self.spec, owner, Arc::clone(&self.host), control)?;
-        if batch.len() != classes.len() {
-            return Err(invariant(ValueViolation::Bounds));
-        }
-        let batch = shared(owner, batch)?;
-        control.checkpoint(0)?;
-        Ok(MaterializedClassChunk {
-            batch,
-            identity: Arc::clone(identity),
-            ordinal,
-            classes,
-        })
-    }
-    /// Only O(chunks) headers/directories are inspected here. Each private
-    /// receipt was value-validated by its worker, not by this publisher.
-    fn install_class_chunks(
-        &mut self,
-        identity: &Arc<ClassSourceIdentity>,
-        completed: Vec<MaterializedClassChunk>,
-        owner: &dyn InputConstructionOwner,
-        control: &dyn KernelEvaluationControl,
-    ) -> ExecutionResult<RetiredClassBatches> {
-        self.check()?;
+    ) -> ExecutionResult<Vec<StoredKey>> {
         let checkpoint = || control.checkpoint(0).map_err(ExecutionFailure::from);
-        checkpoint()?;
-        if !self.spec.same_instance(&identity.spec)
-            || self.classes.len() != identity.classes
-            || completed.len() != identity.chunk_count()
-        {
-            return Err(invariant(ValueViolation::Layout));
-        }
-        let mut ordered = vector::<Option<Arc<OwnedKeyBatch>>>(owner, completed.len())?;
-        for ordinal in 0..completed.len() {
-            checkpoint_at(ordinal, &checkpoint)?;
-            ordered.push(None);
-        }
-        for (position, chunk) in completed.into_iter().enumerate() {
-            checkpoint_at(position, &checkpoint)?;
-            if !Arc::ptr_eq(identity, &chunk.identity)
-                || chunk.classes != identity.range(chunk.ordinal)?
-                || chunk.batch.len() != chunk.classes.len()
-            {
-                return Err(invariant(ValueViolation::Layout));
+        let mut positions = vector(owner, rows.len())?;
+        while positions.len() < rows.len() {
+            checkpoint()?;
+            if self.tail.as_ref().is_some_and(|tail| tail.is_sealed()) {
+                self.finish_tail(owner, control)?;
             }
-            let slot = ordered
-                .get_mut(chunk.ordinal)
-                .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-            if slot.is_some() {
-                return Err(invariant(ValueViolation::Layout));
+            if self.tail.is_none() {
+                self.tail = Some(super::tail::KeyTail::new(input, owner, control)?);
             }
-            *slot = Some(chunk.batch);
+            let tail = self.tail.as_mut().expect("opened key tail");
+            let (range, full) = tail.append(input, &rows[positions.len()..], owner, control)?;
+            for row in range {
+                checkpoint_at(row, &checkpoint)?;
+                positions.push(StoredKey {
+                    batch: self.batches.len(),
+                    row,
+                });
+            }
+            if full {
+                self.finish_tail(owner, control)?;
+            }
         }
-        let mut replacement = AggregateVec::new_in(self.allocator.clone());
-        reserve_state(&mut replacement, ordered.len(), &checkpoint)?;
-        for (ordinal, chunk) in ordered.into_iter().enumerate() {
-            checkpoint_at(ordinal, &checkpoint)?;
-            replacement.push(chunk.ok_or_else(|| invariant(ValueViolation::Layout))?);
-        }
-        // All fallible preparation/observation precedes this constant-time
-        // commit. The old directory remains an explicit owned output, so the
-        // graph can retire its actual Arc headers as separate data work.
-        checkpoint()?;
-        let retired = std::mem::replace(&mut self.batches, replacement);
-        self.compacted = Some(CompactedPrefix {
-            classes: identity.classes,
-            chunk_rows: identity.chunk_rows,
-        });
-        Ok(RetiredClassBatches { batches: retired })
+        Ok(positions)
     }
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Frozen incremental compaction preserves KeyIds and escaped old Buffer aliases."
+
+    #[cfg(test)]
+    pub(super) fn tail_storage_for_test(&self) -> (usize, Option<usize>) {
+        (
+            self.batches.len(),
+            self.tail
+                .as_ref()
+                .map(super::tail::KeyTail::first_payload_address),
         )
-    )]
-    fn compact_pages(
+    }
+    fn finish_tail(
+        &mut self,
+        owner: &dyn InputConstructionOwner,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<()> {
+        if let Some(tail) = self.tail.take() {
+            reserve_state(&mut self.batches, 1, &|| {
+                control.checkpoint(0).map_err(ExecutionFailure::from)
+            })?;
+            self.batches
+                .push(tail.finish(&self.spec, owner, &self.host, control)?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn seal(
         &mut self,
         owner: &dyn InputConstructionOwner,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<()> {
         self.check()?;
-        control.checkpoint(0)?;
-        if self.classes.is_empty() {
-            return control.checkpoint(0).map_err(ExecutionFailure::from);
-        }
-        let rows = NonZeroUsize::new(COMPACTION_CLASS_ROWS)
-            .expect("the soft class chunk preference is positive");
-        let identity = self.class_source_identity(rows, owner, control)?;
-        let mut completed = vector(owner, identity.chunk_count())?;
-        for ordinal in 0..identity.chunk_count() {
-            completed.push(self.materialize_class_chunk(&identity, ordinal, owner, control)?);
-        }
-        let mut retired = self.install_class_chunks(&identity, completed, owner, control)?;
-        // The incremental wrapper is synchronous, including real retirement.
-        // Bulk uses the same holder under its separate original data-work Body.
-        while retired.remaining_batches() != 0 {
+        let result = (|| {
             control.checkpoint(0)?;
-            retired.retire_one();
-        }
-        drop(retired);
-        control.checkpoint(0).map_err(ExecutionFailure::from)
+            self.finish_tail(owner, control)?;
+            control.checkpoint(0).map_err(ExecutionFailure::from)
+        })();
+        self.latch(result)
     }
+
     /// Mutation publishes a complete result or permanently latches its first
     /// failure. Partially committed internals can never be retried as success.
     pub(crate) fn intern_batch(
@@ -933,6 +845,7 @@ impl KeyIndex {
     }
     /// Read only these original occurrence coordinates from one already
     /// prepared input and its saved hashes. Repetition and caller order remain.
+    #[cfg(test)]
     pub(super) fn intern_selected(
         &mut self,
         input: &PreparedKeyBatch<'_>,
@@ -965,13 +878,7 @@ impl KeyIndex {
     }
     /// Presence construction returns only cardinality change. No public KeyId,
     /// per-input build assignment or duplicate physical row list is produced.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Frozen whole-batch K membership API; current production consumers use selected occurrence ports."
-        )
-    )]
+    #[cfg(test)]
     pub(crate) fn include_presence(
         &mut self,
         input: &PreparedKeyBatch<'_>,
@@ -981,6 +888,7 @@ impl KeyIndex {
     ) -> ExecutionResult<usize> {
         self.include_occurrences(input, hashes, 0..input.len(), owner, control)
     }
+    #[cfg(test)]
     pub(super) fn include_selected_presence(
         &mut self,
         input: &PreparedKeyBatch<'_>,
@@ -991,6 +899,7 @@ impl KeyIndex {
     ) -> ExecutionResult<usize> {
         self.include_occurrences(input, hashes, occurrences.iter().copied(), owner, control)
     }
+    #[cfg(test)]
     fn include_occurrences<I: ExactSizeIterator<Item = usize>>(
         &mut self,
         input: &PreparedKeyBatch<'_>,
@@ -1163,6 +1072,21 @@ impl KeyIndex {
             |candidates, truth| {
                 buffers.rows(chunk, candidates, checkpoint)?;
                 let batch = candidates[0].node.batch;
+                if batch == self.batches.len() {
+                    return self
+                        .tail
+                        .as_ref()
+                        .ok_or_else(|| invariant(ValueViolation::Bounds))?
+                        .compare_pairs(
+                            input,
+                            &buffers.left,
+                            &buffers.right,
+                            truth,
+                            &mut buffers.owned,
+                            owner,
+                            checkpoint,
+                        );
+                }
                 self.batches
                     .get(batch)
                     .ok_or_else(|| invariant(ValueViolation::Bounds))?
@@ -1184,11 +1108,54 @@ impl KeyIndex {
         &mut self,
         input: &PreparedKeyBatch<'_>,
         hashes: &LocalHashBatch,
-        mut occurrences: I,
+        occurrences: I,
         ids: bool,
         owner: &dyn InputConstructionOwner,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<Option<InternBatch>> {
+        let pending = self.prepare_entries(
+            input,
+            hashes,
+            occurrences,
+            ids,
+            &GrowthGate::default(),
+            owner,
+            control,
+        )?;
+        self.publish_intern(pending, control)
+    }
+
+    pub(crate) fn prepare_intern<I: ExactSizeIterator<Item = usize>>(
+        &mut self,
+        input: &PreparedKeyBatch<'_>,
+        hashes: &LocalHashBatch,
+        occurrences: I,
+        gate: &GrowthGate<'_>,
+        owner: &dyn InputConstructionOwner,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<PendingIntern> {
+        let result = self.prepare_entries(
+            input,
+            hashes,
+            occurrences,
+            self.purpose == IndexPurpose::KeyIds,
+            gate,
+            owner,
+            control,
+        );
+        self.latch(result)
+    }
+
+    fn prepare_entries<I: ExactSizeIterator<Item = usize>>(
+        &mut self,
+        input: &PreparedKeyBatch<'_>,
+        hashes: &LocalHashBatch,
+        mut occurrences: I,
+        ids: bool,
+        gate: &GrowthGate<'_>,
+        owner: &dyn InputConstructionOwner,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<PendingIntern> {
         self.check()?;
         let checkpoint = || control.checkpoint(0).map_err(ExecutionFailure::from);
         checkpoint()?;
@@ -1269,24 +1236,18 @@ impl KeyIndex {
                 }
             }
         }
-        let mut new_keys = if ids {
+        let new_keys = if ids {
             Some(vector(owner, pending.len())?)
         } else {
             None
         };
-        if !pending.is_empty() {
+        let (positions, additional) = if !pending.is_empty() {
             let mut rows = vector(owner, pending.len())?;
             for (i, value) in pending.iter().enumerate() {
                 checkpoint_at(i, &checkpoint)?;
                 rows.push(value.row);
             }
-            let batch = shared(
-                owner,
-                OwnedKeyBatch::copy_selected(input, &rows, owner, Arc::clone(&self.host), control)?,
-            )?;
-            if batch.len() != pending.len() {
-                return Err(invariant(ValueViolation::Bounds));
-            }
+            let positions = self.append_representatives(input, &rows, owner, control)?;
             let mut additional = 0;
             for (i, entry) in directory.iter().enumerate() {
                 checkpoint_at(i, &checkpoint)?;
@@ -1298,11 +1259,47 @@ impl KeyIndex {
                     additional += 1;
                 }
             }
-            reserve_directory(&mut self.directory, additional, &checkpoint)?;
-            reserve_state(&mut self.classes, pending.len(), &checkpoint)?;
-            reserve_state(&mut self.batches, 1, &checkpoint)?;
-            let batch_id = self.batches.len();
-            self.batches.push(batch);
+            (positions, additional)
+        } else {
+            (Vec::new(), 0)
+        };
+        drop(directory);
+        let reservation = self.prepare_directory(additional, pending.len(), gate)?;
+        Ok(PendingIntern {
+            entries: pending,
+            positions,
+            reservation,
+            output: output.map(|matches| InternBatch {
+                matches,
+                new_keys: new_keys.expect("KeyIds new selection"),
+                _storage: owner.storage_lifetime(),
+            }),
+        })
+    }
+
+    pub(crate) fn publish_intern(
+        &mut self,
+        pending: PendingIntern,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<Option<InternBatch>> {
+        let result = self.install_entries(pending, control);
+        self.latch(result)
+    }
+
+    fn install_entries(
+        &mut self,
+        pending: PendingIntern,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<Option<InternBatch>> {
+        let checkpoint = || control.checkpoint(0).map_err(ExecutionFailure::from);
+        let PendingIntern {
+            entries: pending,
+            positions,
+            mut output,
+            reservation,
+        } = pending;
+        if !pending.is_empty() {
+            self.reserve_prepared(reservation, &checkpoint)?;
             for (row, value) in pending.iter().enumerate() {
                 checkpoint_at(row, &checkpoint)?;
                 let handle = self.classes.len();
@@ -1327,14 +1324,11 @@ impl KeyIndex {
                     }
                 }
                 self.classes.push(Class {
-                    key: StoredKey {
-                        batch: batch_id,
-                        row,
-                    },
+                    key: positions[row],
                     next,
                 });
-                if let Some(new_keys) = &mut new_keys {
-                    new_keys.push(NewKey {
+                if let Some(output) = &mut output {
+                    output.new_keys.push(NewKey {
                         occurrence: value.occurrence,
                         row: value.row,
                         id: KeyId(handle),
@@ -1343,11 +1337,7 @@ impl KeyIndex {
             }
         }
         checkpoint()?;
-        Ok(output.map(|matches| InternBatch {
-            matches,
-            new_keys: new_keys.expect("KeyIds new selection"),
-            _storage: owner.storage_lifetime(),
-        }))
+        Ok(output)
     }
 }
 impl Chunk {

@@ -824,6 +824,7 @@ impl FinalizeWorker {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn step_with_delivery(
         &mut self,
         frame: &JoinBuildFrame,
@@ -832,7 +833,26 @@ impl FinalizeWorker {
         work: &BulkWork<'_>,
         publication: PublicationMemory<'_>,
     ) -> ExecutionResult<FinalizeStep> {
-        self.step_inner(frame, pages, step, work, publication)
+        self.step_with_growth(
+            frame,
+            pages,
+            step,
+            work,
+            publication,
+            &mut crate::exec::pipeline::driver_step::GrowthGate::synchronous(publication),
+        )
+    }
+
+    pub(crate) fn step_with_growth(
+        &mut self,
+        frame: &JoinBuildFrame,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+        publication: PublicationMemory<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
+    ) -> ExecutionResult<FinalizeStep> {
+        self.step_inner(frame, pages, step, work, publication, gate)
             .map_err(|cause| {
                 let cause = frame.fail(cause);
                 if let Some(mut preparation) = self.preparing.take() {
@@ -878,6 +898,7 @@ impl FinalizeWorker {
         step: &mut StepWork,
         work: &BulkWork<'_>,
         publication: PublicationMemory<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
     ) -> ExecutionResult<FinalizeStep> {
         frame.completion.check()?;
         work.control.checkpoint(0)?;
@@ -925,7 +946,8 @@ impl FinalizeWorker {
                     self.projections[lane].get_or_insert_with(|| ProjectionWorker::new(work));
                 let before = worker.key_work_facts();
                 let before_visits = step.visits();
-                let result = worker.step_with_delivery(&slot.build, pages, step, work, publication);
+                let result =
+                    worker.step_with_growth(&slot.build, pages, step, work, publication, gate);
                 let after = worker.key_work_facts();
                 self.key_calls = self
                     .key_calls
@@ -934,6 +956,10 @@ impl FinalizeWorker {
                     .key_progress
                     .saturating_add(after.1.saturating_sub(before.1));
                 let outcome = result?;
+                if gate.waiting() {
+                    self.next = lane;
+                    return Ok(FinalizeStep::Progressed);
+                }
                 self.next = (lane + 1) % 3;
                 match outcome {
                     ProjectionStep::Finished => {
@@ -958,7 +984,7 @@ impl FinalizeWorker {
                     continue;
                 }
                 if self.bitmap.is_none() {
-                    match init.claim(work.owner, work.control)? {
+                    match init.claim(work.control)? {
                         BitmapInitClaim::Range(lease) => self.bitmap = Some(lease),
                         BitmapInitClaim::Pending => continue,
                         BitmapInitClaim::Retired => return self.retired(frame),

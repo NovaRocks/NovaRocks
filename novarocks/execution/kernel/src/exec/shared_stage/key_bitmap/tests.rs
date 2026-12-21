@@ -40,15 +40,15 @@ fn initializer(
     )
     .unwrap()
 }
-fn claim(init: &Arc<KeyBitmapInit>, creator: &dyn InputConstructionOwner) -> InitObligation {
-    match init.claim(creator, &Control).unwrap() {
+fn claim(init: &Arc<KeyBitmapInit>) -> InitObligation {
+    match init.claim(&Control).unwrap() {
         BitmapInitClaim::Range(lease) => lease,
         _ => panic!("expected a real initialization range"),
     }
 }
-fn fill(init: &Arc<KeyBitmapInit>, creator: &dyn InputConstructionOwner) -> KeyBitmap {
+fn fill(init: &Arc<KeyBitmapInit>) -> KeyBitmap {
     loop {
-        match init.claim(creator, &Control).unwrap() {
+        match init.claim(&Control).unwrap() {
             BitmapInitClaim::Range(mut lease) => {
                 loop {
                     match lease.initialize(NonZeroUsize::MIN, &Control).unwrap() {
@@ -76,13 +76,13 @@ fn exact_word_domain_zero_and_pending_initialization_cannot_escape_as_ready() {
         let init = initializer(rows, 1, owner.as_ref());
         if rows > 0 {
             assert!(matches!(init.try_freeze().unwrap(), BitmapFreeze::Pending));
-            let lease = claim(&init, owner.as_ref());
+            let lease = claim(&init);
             assert!(matches!(init.try_freeze().unwrap(), BitmapFreeze::Pending));
             drop(lease);
             assert!(init.try_freeze().is_err());
         }
         let init = initializer(rows, 2, owner.as_ref());
-        let bitmap = fill(&init, owner.as_ref());
+        let bitmap = fill(&init);
         assert_eq!(bitmap.rows(), rows);
         assert_eq!(bitmap.word_count(), rows / 64 + usize::from(rows % 64 != 0));
         assert_eq!(bitmap.segments.len(), bitmap.word_count().min(2));
@@ -121,12 +121,12 @@ fn exact_word_domain_zero_and_pending_initialization_cannot_escape_as_ready() {
         assert_eq!(next, bitmap.word_count());
         assert!(matches!(init.try_freeze().unwrap(), BitmapFreeze::Frozen));
         assert!(matches!(
-            init.claim(owner.as_ref(), &Control).unwrap(),
+            init.claim(&Control).unwrap(),
             BitmapInitClaim::Finished
         ));
     }
     let budgeted = initializer(130, 1, owner.as_ref());
-    let mut turn = claim(&budgeted, owner.as_ref());
+    let mut turn = claim(&budgeted);
     let calls = CountWork(AtomicUsize::new(0));
     assert_eq!(turn.remaining_words(), 3);
     assert_eq!(calls.0.load(Ordering::Relaxed), 0);
@@ -158,14 +158,14 @@ fn exact_word_domain_zero_and_pending_initialization_cannot_escape_as_ready() {
         Arc::as_ptr(budgeted_ready.segments[0].get().unwrap())
     );
     let init = initializer(64, 1, owner.as_ref());
-    let mut unfinished = claim(&init, owner.as_ref());
+    let mut unfinished = claim(&init);
     let cause = error(unfinished.complete());
     assert!(error(init.try_freeze()).same_occurrence(&cause));
     drop(unfinished);
     let left = initializer(64, 1, owner.as_ref());
     let right = initializer(64, 1, owner.as_ref());
-    let mut left_lease = claim(&left, owner.as_ref());
-    let mut right_lease = claim(&right, owner.as_ref());
+    let mut left_lease = claim(&left);
+    let mut right_lease = claim(&right);
     // Only this private test can attempt the cross-owner lease substitution.
     // Validation must fail before either allocation is written.
     std::mem::swap(&mut left_lease.obligation, &mut right_lease.obligation);
@@ -184,7 +184,6 @@ fn concurrent_disjoint_init_ranges_cover_each_word_once_and_freeze_only_after_ba
     let (owner, _) = fixture();
     let rows = 257 * 64 + 13;
     let init = initializer(rows, 4, owner.as_ref());
-    let creator = owner.as_ref();
     let start = Arc::new(std::sync::Barrier::new(4));
     let mut ranges = thread::scope(|scope| {
         let mut tasks = Vec::new();
@@ -192,14 +191,14 @@ fn concurrent_disjoint_init_ranges_cover_each_word_once_and_freeze_only_after_ba
             let init = Arc::clone(&init);
             let start = start.clone();
             tasks.push(scope.spawn(move || {
-                let mut first = Some(claim(&init, creator));
+                let mut first = Some(claim(&init));
                 start.wait(); // Four distinct leases exist before any write.
                 let mut claimed = Vec::new();
                 loop {
                     match first
                         .take()
                         .map(BitmapInitClaim::Range)
-                        .unwrap_or_else(|| init.claim(creator, &Control).unwrap())
+                        .unwrap_or_else(|| init.claim(&Control).unwrap())
                     {
                         BitmapInitClaim::Range(mut lease) => {
                             let range = lease.words();
@@ -258,7 +257,7 @@ fn concurrent_disjoint_init_ranges_cover_each_word_once_and_freeze_only_after_ba
 #[test]
 fn shared_atomic_marks_preserve_edges_same_word_updates_and_checked_rows() {
     let (owner, _) = fixture();
-    let bitmap = fill(&initializer(130, 1, owner.as_ref()), owner.as_ref());
+    let bitmap = fill(&initializer(130, 1, owner.as_ref()));
     thread::scope(|scope| {
         for row in [0, 1, 63, 64, 65, 127, 128, 129] {
             let bitmap = &bitmap;
@@ -278,7 +277,7 @@ fn shared_atomic_marks_preserve_edges_same_word_updates_and_checked_rows() {
         assert!(bitmap.mark(invalid).is_err());
         assert!(bitmap.is_marked(invalid).is_err());
     }
-    let empty = fill(&initializer(0, 1, owner.as_ref()), owner.as_ref());
+    let empty = fill(&initializer(0, 1, owner.as_ref()));
     assert!(empty.mark(0).is_err());
     assert!(empty.is_marked(0).is_err());
 }
@@ -324,7 +323,7 @@ fn partial_cancel_and_abandoned_lease_latch_first_cause_and_notify_original_obse
         test_contract,
     )
     .unwrap();
-    let mut lease = claim(&init, owner.as_ref());
+    let mut lease = claim(&init);
     let before = changed.generation();
     let cancelled = error(lease.initialize(
         NonZeroUsize::new(8).unwrap(),
@@ -356,13 +355,13 @@ fn partial_cancel_and_abandoned_lease_latch_first_cause_and_notify_original_obse
     drop(init); // Partially initialized AtomicU64 has no destructor to run.
 
     let init = initializer(256, 1, owner.as_ref());
-    let lease = claim(&init, owner.as_ref());
+    let lease = claim(&init);
     let changed = init.changed.clone();
     let before = changed.generation();
     drop(lease);
     assert!(changed.generation() > before);
     let abandoned = error(init.check());
-    assert!(error(init.claim(owner.as_ref(), &Control)).same_occurrence(&abandoned));
+    assert!(error(init.claim(&Control)).same_occurrence(&abandoned));
     assert!(error(init.try_freeze()).same_occurrence(&abandoned));
 }
 
@@ -370,8 +369,8 @@ fn partial_cancel_and_abandoned_lease_latch_first_cause_and_notify_original_obse
 fn explicit_normal_retirement_does_not_certify_partial_words_as_initialized() {
     let (owner, _) = fixture();
     let init = initializer(256, 4, owner.as_ref());
-    let mut initialized = claim(&init, owner.as_ref());
-    let mut untouched = claim(&init, owner.as_ref());
+    let mut initialized = claim(&init);
+    let mut untouched = claim(&init);
     assert_eq!(
         initialized.initialize(NonZeroUsize::MIN, &Control).unwrap(),
         InitProgress::Initialized
@@ -387,13 +386,13 @@ fn explicit_normal_retirement_does_not_certify_partial_words_as_initialized() {
     drop((initialized, untouched));
     init.check().unwrap();
     assert!(matches!(
-        init.claim(owner.as_ref(), &Control).unwrap(),
+        init.claim(&Control).unwrap(),
         BitmapInitClaim::Retired
     ));
     assert!(matches!(init.try_freeze().unwrap(), BitmapFreeze::Retired));
     // Already-frozen data remains a real caller-owned value on withdrawal.
     let init = initializer(1, 1, owner.as_ref());
-    let ready = fill(&init, owner.as_ref());
+    let ready = fill(&init);
     init.retire().unwrap();
     assert!(matches!(init.try_freeze().unwrap(), BitmapFreeze::Retired));
     assert!(!ready.is_marked(0).unwrap());
@@ -446,13 +445,19 @@ fn witnessed_owner() -> (WitnessOwner, std::sync::Weak<()>) {
 #[test]
 fn ready_retains_last_original_creator_without_retaining_initializer_or_observable() {
     let (directory_owner, directory_last) = witnessed_owner();
-    let (first_worker, first_last) = witnessed_owner();
-    let (second_worker, second_last) = witnessed_owner();
     let init = initializer(129, 2, &directory_owner);
     let weak_init = Arc::downgrade(&init);
     let weak_observable = Arc::downgrade(&init.changed);
-    for creator in [&first_worker, &second_worker] {
-        let mut lease = claim(&init, creator);
+    for id in 0..2 {
+        let ptr = {
+            let state = init.state().unwrap();
+            let segment = state.segments.as_ref().unwrap()[id].get().unwrap();
+            assert!(segment.words.is_empty());
+            assert_eq!(segment.words.capacity(), segment.range.len());
+            segment.words.as_ptr()
+        };
+        let mut lease = claim(&init);
+        assert_eq!(lease.pending.as_ref().unwrap().words.as_ptr(), ptr);
         loop {
             if lease.initialize(NonZeroUsize::MIN, &Control).unwrap() == InitProgress::Initialized {
                 break;
@@ -465,23 +470,17 @@ fn ready_retains_last_original_creator_without_retaining_initializer_or_observab
     };
     let ready = funded_shared(&directory_owner, ready).unwrap();
     let last_bitmap = ready.clone();
-    drop((directory_owner, first_worker, second_worker));
+    drop(directory_owner);
     drop(init);
     assert!(weak_init.upgrade().is_none());
     assert!(weak_observable.upgrade().is_none());
-    for creator in [&directory_last, &first_last, &second_last] {
-        assert!(creator.upgrade().is_some());
-    }
+    assert!(directory_last.upgrade().is_some());
     drop(ready);
     last_bitmap.mark(128).unwrap();
     assert!(last_bitmap.is_marked(128).unwrap());
-    for creator in [&directory_last, &first_last, &second_last] {
-        assert!(creator.upgrade().is_some());
-    }
+    assert!(directory_last.upgrade().is_some());
     drop(last_bitmap);
-    for creator in [&directory_last, &first_last, &second_last] {
-        assert!(creator.upgrade().is_none());
-    }
+    assert!(directory_last.upgrade().is_none());
 }
 
 #[test]
@@ -490,11 +489,7 @@ fn relaxed_bitmap_read_after_original_join_tail_gate_precedes_thread_join() {
     use super::super::stage_completion::{PublishResult, StageCompletion, TailStatus};
     use crate::exec::operators::local_exchange::LocalExchange;
     let (owner, _) = fixture();
-    let bitmap = funded_shared(
-        owner.as_ref(),
-        fill(&initializer(129, 2, owner.as_ref()), owner.as_ref()),
-    )
-    .unwrap();
+    let bitmap = funded_shared(owner.as_ref(), fill(&initializer(129, 2, owner.as_ref()))).unwrap();
     let installed = participants(2, 1, 1);
     let handoff = LocalExchange::new_handoff(installed.probes + installed.tails, 1, 4);
     let completion = StageCompletion::new(
@@ -536,7 +531,7 @@ fn relaxed_bitmap_read_after_original_join_tail_gate_precedes_thread_join() {
 fn normal_retirement_between_last_initialization_and_settle_is_not_failure() {
     let (owner, _) = fixture();
     let init = initializer(129, 2, owner.as_ref());
-    let mut lease = claim(&init, owner.as_ref());
+    let mut lease = claim(&init);
     while lease.initialize(NonZeroUsize::MIN, &Control).unwrap() != InitProgress::Initialized {}
     init.retire().unwrap();
     assert_eq!(lease.settle().unwrap(), InitProgress::Retired);

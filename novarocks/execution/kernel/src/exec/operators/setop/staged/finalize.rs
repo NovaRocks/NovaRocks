@@ -261,13 +261,13 @@ impl SourceKernel for SetOpFinalizeOperator {
                 .as_mut()
                 .ok_or_else(|| contract("set operation finalizer has no original worker"))?;
             let publication = ctx.publication_memory();
-            let (next, keys) = worker.step_with_delivery(
-                &prepared.frame,
-                ctx.pages(),
-                ctx.step_work(),
-                &work,
-                publication,
-            )?;
+            let pages = ctx.pages();
+            let ((next, keys), wait) = ctx.with_growth(None, |step, gate| {
+                worker.step_with_growth(&prepared.frame, pages, step, &work, publication, gate)
+            })?;
+            if let Some(wait) = wait {
+                return Ok(StepResult::new(None, NextStep::Wait(wait), 0));
+            }
             if let (Some(count), Some(counter)) = (keys, &self.key_count) {
                 counter.set(i64::try_from(count).unwrap_or(i64::MAX));
             }
@@ -426,6 +426,7 @@ impl FinalizeWorker {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn step_with_delivery(
         &mut self,
         frame: &SetOpFrame,
@@ -434,9 +435,28 @@ impl FinalizeWorker {
         work: &BulkWork<'_>,
         publication: PublicationMemory<'_>,
     ) -> ExecutionResult<(NextStep, Option<usize>)> {
+        self.step_with_growth(
+            frame,
+            pages,
+            step,
+            work,
+            publication,
+            &mut crate::exec::pipeline::driver_step::GrowthGate::synchronous(publication),
+        )
+    }
+
+    pub(super) fn step_with_growth(
+        &mut self,
+        frame: &SetOpFrame,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+        publication: PublicationMemory<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
+    ) -> ExecutionResult<(NextStep, Option<usize>)> {
         let observable = frame.completion.observable();
         let generation = observable.generation();
-        let result = self.step_active(frame, pages, step, work, publication);
+        let result = self.step_active(frame, pages, step, work, publication, gate);
         match result {
             Err(cause)
                 if is_cancellation(&cause)
@@ -560,6 +580,7 @@ impl FinalizeWorker {
         step: &mut StepWork,
         work: &BulkWork<'_>,
         publication: PublicationMemory<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
     ) -> ExecutionResult<(Option<NextStep>, Option<usize>)> {
         if frame.completion.remaining_demand()? == RemainingDemand::Released {
             return Ok((self.retire(frame)?.then_some(NextStep::Finished), None));
@@ -580,13 +601,14 @@ impl FinalizeWorker {
                 None,
             )),
             Phase::Keys { graph, .. } => {
-                let next = match self.keys.step_with_delivery(
+                let next = match self.keys.step_with_growth(
                     &graph,
                     &changed,
                     pages,
                     step,
                     work,
                     publication,
+                    gate,
                 )? {
                     KeyWorkerStep::Finished => {
                         drop(graph);
@@ -605,7 +627,7 @@ impl FinalizeWorker {
             }
             Phase::Bitmap(bitmap) => {
                 if self.bitmap.is_none() {
-                    match bitmap.init.claim(work.owner, work.control)? {
+                    match bitmap.init.claim(work.control)? {
                         BitmapInitClaim::Range(lease) => self.bitmap = Some(lease),
                         BitmapInitClaim::Pending => return Ok((None, None)),
                         BitmapInitClaim::Retired => return Ok((Some(NextStep::Runnable), None)),

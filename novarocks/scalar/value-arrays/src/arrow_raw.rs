@@ -1339,6 +1339,30 @@ pub(crate) fn without_nulls(source: &ArrayRef) -> Result<ArrayRef, ValueError> {
     Ok(arrow_array::make_array(data))
 }
 
+/// Read one committed descriptor in place. The backing may be a published
+/// Arrow buffer or a private region still held by its builder.
+pub(crate) fn view_value<'a>(
+    raw: &'a u128,
+    region: impl FnOnce(usize) -> Option<&'a [u8]>,
+) -> Result<&'a [u8], ValueError> {
+    let view = ByteView::from(*raw);
+    let len = view.length as usize;
+    if len <= 12 {
+        // SAFETY: raw borrows a descriptor from the already admitted view
+        // or a committed builder row. Its inline extent is exactly its checked length <= 12;
+        // the returned slice borrows that descriptor, never a temporary.
+        return Ok(unsafe { BinaryViewArray::inline_value(raw, len) });
+    }
+    let data =
+        region(view.buffer_index as usize).ok_or(ValueError::Invariant(ValueViolation::Bounds))?;
+    let start = view.offset as usize;
+    let end = start
+        .checked_add(len)
+        .ok_or(ValueError::Invariant(ValueViolation::Bounds))?;
+    data.get(start..end)
+        .ok_or(ValueError::Invariant(ValueViolation::Bounds))
+}
+
 /// A borrowed view storage binding. Carrier identification and downcast happen
 /// once, while row reads retain checked Arrow geometry and logical validity.
 #[derive(Clone, Copy)]
@@ -1364,27 +1388,7 @@ impl<'a> BoundView<'a> {
         if self.nulls.is_some_and(|nulls| nulls.is_null(row)) {
             return Ok(None);
         }
-        let view = ByteView::from(*raw);
-        let len = view.length as usize;
-        if len <= 12 {
-            // SAFETY: raw borrows a descriptor from the already admitted view
-            // array. Its inline extent is exactly its checked length <= 12;
-            // the returned slice borrows that descriptor, never a temporary.
-            return Ok(Some(unsafe { BinaryViewArray::inline_value(raw, len) }));
-        }
-        let data = self
-            .buffers
-            .get(view.buffer_index as usize)
-            .ok_or(ValueError::Invariant(ValueViolation::Bounds))?;
-        let start = view.offset as usize;
-        let end = start
-            .checked_add(len)
-            .ok_or(ValueError::Invariant(ValueViolation::Bounds))?;
-        Ok(Some(
-            data.as_slice()
-                .get(start..end)
-                .ok_or(ValueError::Invariant(ValueViolation::Bounds))?,
-        ))
+        view_value(raw, |index| self.buffers.get(index).map(Buffer::as_slice)).map(Some)
     }
     pub(crate) fn prefix(self, row: usize) -> Result<[u8; 4], ValueError> {
         let raw = self

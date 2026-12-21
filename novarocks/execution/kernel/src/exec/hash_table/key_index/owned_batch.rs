@@ -26,10 +26,9 @@ use crate::{
     exec::pipeline::operator::InputConstructionOwner,
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
-use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
+use novarocks_functions::KernelEvaluationControl;
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 use novarocks_value_arrays::ValueViolation;
-use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub(super) struct PageRow {
@@ -109,7 +108,7 @@ impl CompareScratch {
     }
 }
 impl OwnedKeyBatch {
-    pub(super) fn from_compacted(
+    pub(super) fn from_columns(
         spec: &KeySpec,
         columns: Vec<Column>,
         len: usize,
@@ -150,70 +149,6 @@ impl OwnedKeyBatch {
             len,
             _storage: owner.storage_lifetime(),
         })
-    }
-    pub(super) fn copy_selected(
-        input: &PreparedKeyBatch<'_>,
-        rows: &[usize],
-        owner: &dyn InputConstructionOwner,
-        host: Arc<dyn AggregateStateAllocator>,
-        control: &dyn KernelEvaluationControl,
-    ) -> ExecutionResult<Self> {
-        let checkpoint = || control.checkpoint(0).map_err(ExecutionFailure::from);
-        checkpoint()?;
-        let mut columns = vector(owner, input.spec.types().len())?;
-        for column in 0..input.spec.types().len() {
-            checkpoint()?;
-            let stored = if input.bytes(column)?.is_some() {
-                let pages = OwnedByteColumn::copy_pages(
-                    input,
-                    column,
-                    rows,
-                    owner,
-                    Arc::clone(&host),
-                    control,
-                )?;
-                let mut locations = vector(owner, rows.len())?;
-                for (page, data) in pages.iter().enumerate() {
-                    for row in 0..data.len() {
-                        checkpoint_at(locations.len(), &checkpoint)?;
-                        locations.push(PageRow { page, row });
-                    }
-                }
-                if locations.len() != rows.len() {
-                    return Err(invariant(ValueViolation::Bounds));
-                }
-                Column::Bytes { pages, locations }
-            } else if super::prepared::is_fixed(input.spec.types()[column].data_type()) {
-                Column::Fixed(OwnedFixedColumn::copy_selected(
-                    input,
-                    column,
-                    rows,
-                    owner,
-                    Arc::clone(&host),
-                    control,
-                )?)
-            } else {
-                Column::Canonical(OwnedCanonicalColumn::copy_selected(
-                    input,
-                    column,
-                    rows,
-                    owner,
-                    Arc::clone(&host),
-                    control,
-                )?)
-            };
-            columns.push(stored);
-        }
-        checkpoint()?;
-        Ok(Self {
-            columns,
-            spec: input.spec.clone(),
-            len: rows.len(),
-            _storage: owner.storage_lifetime(),
-        })
-    }
-    pub(super) fn len(&self) -> usize {
-        self.len
     }
     pub(super) fn append_reads<'a>(
         &'a self,
@@ -259,6 +194,7 @@ impl OwnedKeyBatch {
                         KeyReadValues::NominalBytes {
                             raw: data.array_ref(),
                             logical_binding: data.binding(),
+                            #[cfg(test)]
                             page: data.page(),
                         }
                     } else {
@@ -428,9 +364,8 @@ fn compare_bytes(
     checkpoint()
 }
 
-/// Compaction preserves the index's complete logical domain while deriving
-/// root NULL declarations from the actual representative pages.
-pub(super) fn validate_compacted_binding(
+/// Root nullability follows contributing inputs, independently of the index domain.
+pub(super) fn validate_binding(
     spec: &KeySpec,
     column: usize,
     binding: &novarocks_scalar_types::FunctionValueType,

@@ -15,6 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! These cases need private class coordinates, raw page aliases and
+//! forced hash collisions. Independent literals determine all expected rows.
+//! Storage lifetime checks release the index and the last escaped Arrow alias.
 use super::*;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
@@ -96,9 +99,10 @@ fn compact_preserves_collision_classes_requested_values_and_future_interns() {
         })
         .collect();
     drop(before);
-    index.compact(owner.as_ref(), &CopyControl).unwrap();
+    index.seal(owner.as_ref(), &CopyControl).unwrap();
     let after = index.read_keys(&ids, owner.as_ref(), &CopyControl).unwrap();
-    assert!(after.columns()[1].pages().len() < old_page_count);
+    assert_eq!(old_page_count, 1);
+    assert_eq!(after.columns()[1].pages().len(), old_page_count);
     let mut new_frames = vec![Vec::new(); ids.len()];
     for page in after.columns()[2].pages() {
         let KeyReadValues::Canonical { encoded, .. } = page.values() else {
@@ -210,7 +214,7 @@ fn compact_hash_presence_keeps_membership_without_exposing_ids_and_accepts_empty
         owner.as_ref(),
     )
     .unwrap();
-    index.compact(owner.as_ref(), &CopyControl).unwrap();
+    index.seal(owner.as_ref(), &CopyControl).unwrap();
     for values in [vec![Some("alpha"), None], vec![Some("beta"), Some("alpha")]] {
         let keys = input(
             &[Arc::new(StringArray::from(values))],
@@ -232,7 +236,7 @@ fn compact_hash_presence_keeps_membership_without_exposing_ids_and_accepts_empty
             .include_presence(&prepared, &hashes, owner.as_ref(), &CopyControl)
             .unwrap();
     }
-    index.compact(owner.as_ref(), &CopyControl).unwrap();
+    index.seal(owner.as_ref(), &CopyControl).unwrap();
     let query = input(
         &[Arc::new(StringArray::from(vec![
             Some("alpha"),
@@ -312,18 +316,30 @@ fn compact_refusal_during_long_payload_growth_latches_original_cause() {
         &[0],
         owner.as_ref(),
     );
-    insert(&mut index, &keys, &tracker, owner.as_ref());
     let cause: ExecutionFailure = ConstructionFailure::Control(
         novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let refusal = DenyLarge(owner.as_ref(), cause.clone());
-    let error = index.compact(&refusal, &CopyControl).unwrap_err();
+    // The long payload grows on append. Sealing never rewrites it.
+    let prepared = PreparedKeyBatch::new(
+        index.spec(),
+        &keys,
+        AggregateAllocator::new(tracker.clone()),
+        owner.as_ref(),
+        &|| Ok(()),
+    )
+    .unwrap();
+    let hashes = index_hash(&keys, &index, &tracker, owner.as_ref());
+    let error = index
+        .intern_batch(&prepared, &hashes, &refusal, &CopyControl)
+        .err()
+        .unwrap();
     assert_eq!(
         novarocks_failure_types::FailureProjection::failure_fact(&error),
         novarocks_failure_types::FailureProjection::failure_fact(&cause)
     );
-    let again = index.compact(owner.as_ref(), &CopyControl).unwrap_err();
+    let again = index.seal(owner.as_ref(), &CopyControl).unwrap_err();
     assert_eq!(error, again);
     assert_eq!(
         index
@@ -386,7 +402,7 @@ fn compact_releases_previous_creator_only_after_last_escaped_buffer_alias() {
     let buffer = alias.to_data().buffers()[0].clone();
     drop(read);
     drop(tagged);
-    index.compact(owner.as_ref(), &CopyControl).unwrap();
+    index.seal(owner.as_ref(), &CopyControl).unwrap();
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     assert_eq!(
         alias
@@ -398,8 +414,6 @@ fn compact_releases_previous_creator_only_after_last_escaped_buffer_alias() {
     );
     drop(alias);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
-    drop(buffer);
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
     let exported = index
         .export_keys(&[KeyId(0)], &[ty], owner.as_ref(), &CopyControl)
         .unwrap();
@@ -411,6 +425,10 @@ fn compact_releases_previous_creator_only_after_last_escaped_buffer_alias() {
             .value(0),
         "old creator retained by escaped immutable key buffer"
     );
+    drop(index);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    drop(buffer);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -430,7 +448,7 @@ fn compact_final_control_refusal_never_exposes_a_committed_prefix_as_success() {
             }
         }
         fn wait(&self, _: std::time::Duration) -> Result<(), novarocks_functions::KernelFailure> {
-            panic!("compaction never waits")
+            panic!("sealing never waits")
         }
     }
     let (owner, tracker) = owner_with_tracker();
@@ -459,7 +477,7 @@ fn compact_final_control_refusal_never_exposes_a_committed_prefix_as_success() {
         calls: AtomicUsize::new(0),
         stop: usize::MAX,
     };
-    baseline.compact(owner.as_ref(), &count).unwrap();
+    baseline.seal(owner.as_ref(), &count).unwrap();
     let calls = count.calls.load(Ordering::SeqCst);
     assert!(calls > 1);
     let mut index = make();
@@ -469,12 +487,12 @@ fn compact_final_control_refusal_never_exposes_a_committed_prefix_as_success() {
     };
     let expected = ExecutionFailure::from(novarocks_functions::KernelFailure::DeadlineExceeded);
     assert_eq!(
-        index.compact(owner.as_ref(), &final_stop).unwrap_err(),
+        index.seal(owner.as_ref(), &final_stop).unwrap_err(),
         expected
     );
     assert_eq!(final_stop.calls.load(Ordering::SeqCst), calls);
     assert_eq!(
-        index.compact(owner.as_ref(), &CopyControl).unwrap_err(),
+        index.seal(owner.as_ref(), &CopyControl).unwrap_err(),
         expected
     );
     assert_eq!(
@@ -517,7 +535,7 @@ fn compact_preserves_actual_nullable_page_declarations_when_spec_root_is_require
             owner.as_ref(),
         );
         insert(&mut index, &keys, &tracker, owner.as_ref());
-        index.compact(owner.as_ref(), &CopyControl).unwrap();
+        index.seal(owner.as_ref(), &CopyControl).unwrap();
         let read = index
             .read_keys(&[KeyId(0), KeyId(1)], owner.as_ref(), &CopyControl)
             .unwrap();
@@ -599,7 +617,7 @@ fn class_location_compact_tail_and_recompact_keep_collision_ids_and_ordered_valu
     }
     assert_eq!(index.len(), 3);
     let before = super::super::local_hash::BYTE_HASH_INITS.with(Cell::get);
-    index.compact(owner.as_ref(), &CopyControl).unwrap();
+    index.seal(owner.as_ref(), &CopyControl).unwrap();
     assert_eq!(
         super::super::local_hash::BYTE_HASH_INITS.with(Cell::get),
         before
@@ -682,7 +700,7 @@ fn class_location_compact_tail_and_recompact_keep_collision_ids_and_ordered_valu
         vec![None, Some("alpha".into()), Some("epsilon".into())]
     );
     drop(prefix_and_tail);
-    index.compact(owner.as_ref(), &CopyControl).unwrap();
+    index.seal(owner.as_ref(), &CopyControl).unwrap();
     assert_eq!(
         index
             .probe_batch(&prepared, &hashes, owner.as_ref(), &CopyControl)
@@ -753,7 +771,7 @@ fn class_range_fixed_reads_keep_local_ordinals_and_refuse_only_invalid_coordinat
     }
     for compacted in [false, true] {
         if compacted {
-            index.compact(owner.as_ref(), &CopyControl).unwrap();
+            index.seal(owner.as_ref(), &CopyControl).unwrap();
         }
         let range = index
             .read_class_range(1..3, owner.as_ref(), &CopyControl)
@@ -791,12 +809,6 @@ fn class_range_fixed_reads_keep_local_ordinals_and_refuse_only_invalid_coordinat
     }
 }
 
-fn chunk_error<T>(result: ExecutionResult<T>) -> ExecutionFailure {
-    match result {
-        Err(cause) => cause,
-        Ok(_) => panic!("invalid chunk publication cannot succeed"),
-    }
-}
 fn chunk_index(
     spec: &KeySpec,
     values: &[Option<&str>],
@@ -816,19 +828,8 @@ fn chunk_index(
     }
     index
 }
-fn drain_chunk_retirement(mut retired: super::super::table::RetiredClassBatches) {
-    let original = retired.remaining_batches();
-    for remaining in (0..original).rev() {
-        assert!(retired.retire_one());
-        assert_eq!(retired.remaining_batches(), remaining);
-    }
-    assert!(!retired.retire_one());
-}
-
 #[test]
 fn class_chunk_scoped_workers_reverse_results_keep_dense_ids_and_append_after_retirement() {
-    use super::super::table::ClassSourcePlan;
-    use std::{num::NonZeroUsize, sync::Barrier};
     let (owner, tracker) = owner_with_tracker();
     let ty = FunctionValueType::new(DataType::Utf8, true);
     let spec = KeySpec::new(
@@ -854,50 +855,18 @@ fn class_chunk_scoped_workers_reverse_results_keep_dense_ids_and_append_after_re
     }
     assert_eq!(index.len(), 33);
     let ids: Vec<_> = (0..index.len()).map(KeyId).collect();
-    let old_pages = index
-        .read_keys(&ids, owner.as_ref(), &CopyControl)
-        .unwrap()
-        .columns()[0]
-        .pages()
-        .len();
-    let source = ClassSourcePlan::new(
-        index,
-        NonZeroUsize::new(17).unwrap(),
-        owner.as_ref(),
-        &CopyControl,
-    )
-    .unwrap();
-    assert_eq!(source.chunk_count(), 2);
-    let barrier = Barrier::new(2);
-    let chunks = std::thread::scope(|scope| {
-        let first = scope.spawn(|| {
-            barrier.wait();
-            let result = source
-                .materialize_chunk(0, owner.as_ref(), &CopyControl)
-                .unwrap();
-            assert_eq!(super::super::local_hash::BYTE_HASH_INITS.with(Cell::get), 0);
-            result
-        });
-        let second = scope.spawn(|| {
-            barrier.wait();
-            let result = source
-                .materialize_chunk(1, owner.as_ref(), &CopyControl)
-                .unwrap();
-            assert_eq!(super::super::local_hash::BYTE_HASH_INITS.with(Cell::get), 0);
-            result
-        });
-        vec![second.join().unwrap(), first.join().unwrap()]
-    });
+    // The private directory must stay untouched. These 33 tiny values
+    // must already share one block before the first immutable publication.
+    let before = index.directory_capacity_for_test();
+    let hashes = super::super::local_hash::BYTE_HASH_INITS.with(Cell::get);
+    index.seal(owner.as_ref(), &CopyControl).unwrap();
     assert_eq!(
-        Arc::strong_count(&source),
-        1,
-        "new receipts do not own the old source"
+        super::super::local_hash::BYTE_HASH_INITS.with(Cell::get),
+        hashes
     );
-    let (mut index, retired) =
-        ClassSourcePlan::publish(source, chunks, owner.as_ref(), &CopyControl).unwrap();
-    assert!(retired.remaining_batches() > 2);
+    assert_eq!(index.directory_capacity_for_test(), before);
     let read = index.read_keys(&ids, owner.as_ref(), &CopyControl).unwrap();
-    assert!(read.columns()[0].pages().len() < old_pages);
+    assert_eq!(read.columns()[0].pages().len(), 1);
     assert_eq!(
         location_texts(&read),
         values
@@ -906,7 +875,6 @@ fn class_chunk_scoped_workers_reverse_results_keep_dense_ids_and_append_after_re
             .collect::<Vec<_>>()
     );
     drop(read);
-    drain_chunk_retirement(retired);
     let keys = input(
         &[Arc::new(StringArray::from(vec![
             Some("key31"),
@@ -944,7 +912,7 @@ fn class_chunk_scoped_workers_reverse_results_keep_dense_ids_and_append_after_re
             .matches(),
         &expected
     );
-    index.compact(owner.as_ref(), &CopyControl).unwrap();
+    index.seal(owner.as_ref(), &CopyControl).unwrap();
     assert_eq!(
         index
             .probe_batch(&prepared, &hashes, owner.as_ref(), &CopyControl)
@@ -982,104 +950,9 @@ fn class_chunk_scoped_workers_reverse_results_keep_dense_ids_and_append_after_re
 }
 
 #[test]
-fn class_chunk_publication_rejects_missing_foreign_repeated_and_still_shared_sources() {
-    use super::super::table::ClassSourcePlan;
-    use std::num::NonZeroUsize;
-    enum Refusal {
-        Missing,
-        Foreign,
-        Repeated,
-    }
-    let (owner, tracker) = owner_with_tracker();
-    let ty = FunctionValueType::new(DataType::Utf8, true);
-    let spec = KeySpec::new(&[ty], &[NullPolicy::Equal], owner.as_ref(), &|| Ok(())).unwrap();
-    for refusal in [Refusal::Missing, Refusal::Foreign, Refusal::Repeated] {
-        let source = ClassSourcePlan::new(
-            chunk_index(
-                &spec,
-                &[Some("alpha"), Some("beta"), Some("gamma")],
-                &tracker,
-                owner.as_ref(),
-            ),
-            NonZeroUsize::new(2).unwrap(),
-            owner.as_ref(),
-            &CopyControl,
-        )
-        .unwrap();
-        let first = source
-            .materialize_chunk(0, owner.as_ref(), &CopyControl)
-            .unwrap();
-        let chunks = match refusal {
-            Refusal::Missing => vec![first],
-            Refusal::Repeated => vec![
-                first,
-                source
-                    .materialize_chunk(0, owner.as_ref(), &CopyControl)
-                    .unwrap(),
-            ],
-            Refusal::Foreign => {
-                let other = ClassSourcePlan::new(
-                    chunk_index(
-                        &spec,
-                        &[Some("alpha"), Some("beta"), Some("gamma")],
-                        &tracker,
-                        owner.as_ref(),
-                    ),
-                    NonZeroUsize::new(2).unwrap(),
-                    owner.as_ref(),
-                    &CopyControl,
-                )
-                .unwrap();
-                let foreign = other
-                    .materialize_chunk(1, owner.as_ref(), &CopyControl)
-                    .unwrap();
-                assert_eq!(Arc::strong_count(&other), 1);
-                drop(other);
-                vec![first, foreign]
-            }
-        };
-        assert_value_failure(
-            &chunk_error(ClassSourcePlan::publish(
-                source,
-                chunks,
-                owner.as_ref(),
-                &CopyControl,
-            )),
-            ValueViolation::Layout,
-        );
-    }
-    let source = ClassSourcePlan::new(
-        chunk_index(&spec, &[Some("alpha")], &tracker, owner.as_ref()),
-        NonZeroUsize::new(2).unwrap(),
-        owner.as_ref(),
-        &CopyControl,
-    )
-    .unwrap();
-    let chunk = source
-        .materialize_chunk(0, owner.as_ref(), &CopyControl)
-        .unwrap();
-    let outstanding_source = Arc::clone(&source);
-    assert_value_failure(
-        &chunk_error(ClassSourcePlan::publish(
-            source,
-            vec![chunk],
-            owner.as_ref(),
-            &CopyControl,
-        )),
-        ValueViolation::Layout,
-    );
-    assert_eq!(outstanding_source.chunk_count(), 1);
-    drop(outstanding_source);
-}
-
-#[test]
 fn class_chunk_retirement_and_last_escaped_buffer_keep_separate_old_and_new_creators() {
-    use super::super::table::ClassSourcePlan;
     use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
-    use std::{
-        num::NonZeroUsize,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
     struct Tag(Arc<AtomicUsize>);
     impl ValueTypeStorageHold for Tag {}
     impl Drop for Tag {
@@ -1139,37 +1012,38 @@ fn class_chunk_retirement_and_last_escaped_buffer_keep_separate_old_and_new_crea
             )
             .unwrap(),
     };
-    let source = ClassSourcePlan::new(
-        index,
-        NonZeroUsize::new(2).unwrap(),
-        &new_owner,
-        &CopyControl,
-    )
-    .unwrap();
-    let chunk = source
-        .materialize_chunk(0, &new_owner, &CopyControl)
-        .unwrap();
-    assert_eq!(Arc::strong_count(&source), 1);
-    let (index, retired) =
-        ClassSourcePlan::publish(source, vec![chunk], &new_owner, &CopyControl).unwrap();
-    assert_eq!(old_drops.load(Ordering::SeqCst), 0);
-    drain_chunk_retirement(retired);
-    assert_eq!(old_drops.load(Ordering::SeqCst), 0);
-    drop(old_alias);
-    assert_eq!(old_drops.load(Ordering::SeqCst), 0);
-    drop(old_buffer);
-    assert_eq!(old_drops.load(Ordering::SeqCst), 1);
+    // An escaped page is never reopened. A later creator funds only the
+    // next tail, and each alias keeps exactly its own original block alive.
+    let next = input(
+        &[Arc::new(StringArray::from(vec![
+            "new creator owns the next representative",
+        ]))],
+        std::slice::from_ref(&ty),
+        &[0],
+        owner.as_ref(),
+    );
+    insert(&mut index, &next, &tracker, &new_owner);
+    index.seal(&new_owner, &CopyControl).unwrap();
     let read = index
-        .read_keys(&[KeyId(0)], owner.as_ref(), &CopyControl)
+        .read_keys(&[KeyId(0), KeyId(1)], owner.as_ref(), &CopyControl)
         .unwrap();
     let KeyReadValues::Bytes { array, .. } = read.columns()[0].pages()[0].values() else {
-        panic!("new byte loan")
+        panic!("first page")
+    };
+    assert!(Arc::ptr_eq(array, &old_alias));
+    let KeyReadValues::Bytes { array, .. } = read.columns()[0].pages()[1].values() else {
+        panic!("next page")
     };
     let new_alias = Arc::clone(array);
     let new_buffer = new_alias.to_data().buffers()[0].clone();
     drop(read);
     drop(new_owner);
     drop(index);
+    assert_eq!(old_drops.load(Ordering::SeqCst), 0);
+    drop(old_alias);
+    assert_eq!(old_drops.load(Ordering::SeqCst), 0);
+    drop(old_buffer);
+    assert_eq!(old_drops.load(Ordering::SeqCst), 1);
     assert_eq!(new_drops.load(Ordering::SeqCst), 0);
     assert_eq!(
         new_alias
@@ -1177,7 +1051,7 @@ fn class_chunk_retirement_and_last_escaped_buffer_keep_separate_old_and_new_crea
             .downcast_ref::<StringViewArray>()
             .unwrap()
             .value(0),
-        "old and new escaped buffers keep their real creators"
+        "new creator owns the next representative"
     );
     drop(new_alias);
     assert_eq!(new_drops.load(Ordering::SeqCst), 0);
@@ -1395,7 +1269,7 @@ fn nominal_raw_bytes_preserve_legal_domains_cross_carriers_dictionaries_and_both
         }
         for after_compact in [false, true] {
             if after_compact {
-                index.compact(owner.as_ref(), &CopyControl).unwrap();
+                index.seal(owner.as_ref(), &CopyControl).unwrap();
             }
             assert_eq!(
                 index
@@ -1665,14 +1539,102 @@ fn nominal_raw_byte_compaction_retains_the_actual_old_creator_until_the_last_buf
     let buffer = alias.to_data().buffers()[0].clone();
     drop(read);
     drop(tagged);
-    index.compact(owner.as_ref(), &CopyControl).unwrap();
+    index.seal(owner.as_ref(), &CopyControl).unwrap();
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     drop(alias);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
-    drop(buffer);
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
     let exported = index
         .export_keys(&[KeyId(0)], &[ty], owner.as_ref(), &CopyControl)
         .unwrap();
     assert_eq!(exported.arrays()[0].data_type(), &DataType::LargeBinary);
+    drop(index);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    drop(buffer);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+// Private observations compare the actual pre-seal payload address with
+// the Arrow loan and check the sealed directory size. The literals are the
+// independent oracle. The loan outlives the index and is released last.
+#[test]
+fn short_batches_share_the_tail_and_sealing_transfers_its_original_payload() {
+    let (owner, tracker) = owner_with_tracker();
+    let ty = FunctionValueType::new(DataType::Utf8, true);
+    let spec = KeySpec::new(
+        std::slice::from_ref(&ty),
+        &[NullPolicy::Equal],
+        owner.as_ref(),
+        &|| Ok(()),
+    )
+    .unwrap();
+    let large = "x".repeat(super::super::tail::PAGE_TARGET + 17);
+    let first = "first non-inline payload";
+    let mut index = chunk_index(
+        &spec,
+        &[
+            Some(&large),
+            Some(first),
+            None,
+            Some("tiny"),
+            Some(first),
+            None,
+        ],
+        &tracker,
+        owner.as_ref(),
+    );
+    assert_eq!(index.len(), 4);
+    let (sealed, tail) = index.tail_storage_for_test();
+    assert_eq!(sealed, 1);
+    let address = tail.unwrap();
+    let capacity = index.directory_capacity_for_test();
+    let prior = index
+        .read_keys(&[KeyId(0)], owner.as_ref(), &CopyControl)
+        .unwrap();
+    let KeyReadValues::Bytes { array, .. } = prior.columns()[0].pages()[0].values() else {
+        panic!("large value page")
+    };
+    let original = Arc::clone(array);
+    drop(prior);
+    index.seal(owner.as_ref(), &CopyControl).unwrap();
+    assert_eq!(index.tail_storage_for_test(), (2, None));
+    assert_eq!(capacity, index.directory_capacity_for_test());
+    let read = index
+        .read_keys(
+            &[KeyId(0), KeyId(2), KeyId(3), KeyId(1), KeyId(0)],
+            owner.as_ref(),
+            &CopyControl,
+        )
+        .unwrap();
+    assert_eq!(
+        location_texts(&read),
+        vec![
+            Some(large.clone()),
+            None,
+            Some("tiny".into()),
+            Some(first.into()),
+            Some(large.clone())
+        ]
+    );
+    let pages = read.columns()[0].pages();
+    assert_eq!(pages.len(), 2);
+    let KeyReadValues::Bytes { array, .. } = pages[0].values() else {
+        panic!("large value page")
+    };
+    assert!(Arc::ptr_eq(array, &original));
+    let KeyReadValues::Bytes { array, .. } = pages[1].values() else {
+        panic!("tail value page")
+    };
+    let published = array.as_any().downcast_ref::<StringViewArray>().unwrap();
+    assert_eq!(published.value(0).as_ptr().addr(), address);
+    drop(read);
+    drop(index);
+    assert_eq!(
+        original
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap()
+            .value(0),
+        large
+    );
+    drop(original);
 }
