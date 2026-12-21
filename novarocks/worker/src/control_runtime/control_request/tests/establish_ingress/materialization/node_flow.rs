@@ -561,10 +561,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
                         novarocks_execution_types::OperationOutcome::Accepted
                     ) && ack.receipt.state()
                         == novarocks_execution_types::NodeExecutionState::Releasing
-                        && ack.receipt.termination_cause().is_none() =>
-                {
-                    ()
-                }
+                        && ack.receipt.termination_cause().is_none() => {}
                 _ => {
                     eprintln!("actual Release refusal: {:?}", delivery.body());
                     scene.fail("actual released reply", (delivery, release));

@@ -161,3 +161,35 @@ async fn an_original_abort_can_settle_during_the_independent_supervisor_backoff(
     );
     assert_eq!(waiting.await, Decision::Closed);
 }
+
+#[tokio::test(start_paused = true)]
+async fn supervisor_cut_keeps_original_receipts_without_waiting_for_transport_retirement() {
+    let a = node();
+    let id = task_operation_id();
+    let request = CleanupRequest::Release(ReleaseNodeExecution::new(id, a));
+    let mut roster =
+        FailureLifecycle::freeze([a].into_iter(), Duration::from_secs(30), Default::default());
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let original = roster.bind_close(request, deadline, 1);
+    let replay = roster.bind_close(request, deadline + Duration::from_secs(10), 2);
+    let cleanup = roster.transfer().1.pop().unwrap();
+    assert_eq!(cleanup.reports.deadline(), deadline);
+    let confirmed = OperationAcknowledgement::worker_receipt(
+        id,
+        OperationKind::ReleaseNodeExecution,
+        OperationOutcome::Accepted,
+        AckPayload::NodeExecution(NodeExecutionReceipt::new(a, NodeExecutionState::Releasing)),
+    );
+    original.complete(&confirmed, false);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    replay.complete(
+        &OperationAcknowledgement::worker_receipt(
+            id,
+            OperationKind::ReleaseNodeExecution,
+            OperationOutcome::Gone,
+            AckPayload::NodeExecution(NodeExecutionReceipt::new(a, NodeExecutionState::Gone)),
+        ),
+        false,
+    );
+    assert_eq!(cleanup.reports.confirmed(), Some(WorkerClosure::Releasing));
+}

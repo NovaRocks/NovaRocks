@@ -1847,12 +1847,9 @@ impl RawCreate {
             .expect("a raw context carries its execution");
         let node_execution = &self.node_execution;
         let backend = match self.backend_override {
-            Some(backend) => {
-                let backend = proto::WorkerProcessId {
-                    value: backend.to_bytes().to_vec(),
-                };
-                backend
-            }
+            Some(backend) => proto::WorkerProcessId {
+                value: backend.to_bytes().to_vec(),
+            },
             None => node_execution
                 .worker_process_id
                 .clone()

@@ -918,8 +918,7 @@ impl SplitAssignmentPump {
                         .as_mut()
                         .expect("the original split assignment")
                         .adopt_enumeration(result)
-                        .err()
-                        .expect("failed source operation");
+                        .expect_err("failed source operation");
                     self.start_close(Some(failure));
                 } else if let Some(error) = worker_failure {
                     self.start_close(Some(SplitAssignmentSchedulerError::Executor(

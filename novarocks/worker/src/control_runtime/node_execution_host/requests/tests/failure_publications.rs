@@ -320,6 +320,15 @@ pub(super) fn original_lifecycle_executor(
 
 #[test]
 fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_empty_outbox() {
+    fail_with_original_reply(true);
+}
+
+#[test]
+fn failure_between_publication_and_take_delivers_only_the_committed_reply() {
+    fail_with_original_reply(false);
+}
+
+fn fail_with_original_reply(take_first: bool) {
     let mut f = original_node_execution(2);
     let ready = ready(&f, 2);
     let (published_work, mut published_handle) = admit(&mut f, &ready, operation(131));
@@ -337,12 +346,7 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
         .unwrap()
         .publish_fixture_reply(ticket)
         .unwrap();
-    let published_delivery = published_handle.try_take().unwrap();
-    let original_body = published_delivery.body() == decided.as_ref()
-        && !matches!(
-            published_delivery.body(),
-            NodeExecutionReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::OwnerFailed))
-        );
+    let held = take_first.then(|| published_handle.try_take().unwrap());
     let (empty_work, mut empty_handle) = admit(&mut f, &ready, operation(132));
     let (empty_header, node_execution_scope, root_registration) = {
         let address = f.service.node_execution(f.identity).unwrap();
@@ -507,7 +511,18 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
         failed_delivery.body(),
         NodeExecutionReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::OwnerFailed))
     );
-    let already_published_preserved = published_delivery.body() == decided.as_ref();
+    let published_delivery = held.unwrap_or_else(|| {
+        published_handle
+            .try_take()
+            .expect("the original reply survives owner failure")
+    });
+    let already_published_preserved = published_delivery.body() == decided.as_ref()
+        && !matches!(
+            published_delivery.body(),
+            NodeExecutionReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::OwnerFailed))
+        );
+    assert!(published_handle.try_take().is_none());
+    assert!(empty_handle.try_take().is_none());
     let physical_deliveries_still_paid = ready.registered() == 2;
     let (executor, ports) = original_lifecycle_executor(&f.runtime, root_registration);
     let mut feedback_retired = false;
@@ -639,7 +654,7 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
     let supervision_still_owned = failure_is_still_started(&mut f, failure_input);
     finish_failed_fixture(f, failure_input);
 
-    assert!(original_body && already_published_preserved && only_empty_failed);
+    assert!(already_published_preserved && only_empty_failed);
     assert!(zero_did_not_drain && zero_did_not_publish && one_did_not_scan_all);
     assert!(new_r_closed && original_command_returned);
     assert!(drained && alive_at_zero_and_one && failure_alive_through_drain);

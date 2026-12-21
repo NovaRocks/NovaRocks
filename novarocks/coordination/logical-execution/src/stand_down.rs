@@ -581,6 +581,25 @@ impl NodeExecutionStandDownLedger {
         Ok(())
     }
 
+    pub(crate) fn observe_supervisor(
+        &mut self,
+        p: NodeExecutionRef,
+        closure: WorkerClosure,
+    ) -> Result<(), NodeExecutionStandDownError> {
+        let old = self.record_flags(p)?;
+        let record = self.records.get_mut(&p).unwrap();
+        if record.registry_fenced {
+            return Ok(());
+        }
+        let (next, branch) = worker_transition(record, closure)?;
+        record.closure = next;
+        record.worker_branch = branch;
+        record.registry_fenced = true;
+        record.retry_at = None;
+        self.reindex(p, Some(old));
+        Ok(())
+    }
+
     pub fn observe_registry(
         &mut self,
         now: MonotonicInstant,

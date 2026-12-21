@@ -456,51 +456,53 @@ fn failure_stop_preserves_exact_installed_route_through_detach_and_request_horiz
 
 #[test]
 fn normal_close_waits_for_its_receiver_without_blocking_other_destinations() {
-    let capabilities = TaskInboundCapabilities::new();
-    let (first, first_source) = descriptor(501);
-    let (second, second_source) = descriptor(601);
-    capabilities.install(Arc::new(first.clone())).unwrap();
-    capabilities.install(Arc::new(second)).unwrap();
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    let delivering = Arc::clone(&capabilities);
-    let first_push = std::thread::spawn(move || {
-        delivering.with_claimed_stream(first_source, |_| {
-            entered_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
-            Ok::<_, ()>(())
-        })
+    std::thread::scope(|scope| {
+        let capabilities = TaskInboundCapabilities::new();
+        let (first, first_source) = descriptor(501);
+        let (second, second_source) = descriptor(601);
+        capabilities.install(Arc::new(first.clone())).unwrap();
+        capabilities.install(Arc::new(second)).unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let delivering = Arc::clone(&capabilities);
+        let first_push = scope.spawn(move || {
+            delivering.with_claimed_stream(first_source, |_| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok::<_, ()>(())
+            })
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (closed_tx, closed_rx) = mpsc::channel();
+        let closing = Arc::clone(&capabilities);
+        let close = scope.spawn(move || {
+            closing.close_normally(&first, || {
+                closed_tx.send(()).unwrap();
+            })
+        });
+        assert_eq!(
+            capabilities.with_claimed_stream(second_source, |_| Ok::<_, ()>(())),
+            Ok(Ok(()))
+        );
+        assert!(
+            closed_rx.recv_timeout(Duration::from_millis(20)).is_err(),
+            "retirement must wait for accepted delivery"
+        );
+        release_tx.send(()).unwrap();
+        assert_eq!(first_push.join().unwrap(), Ok(Ok(())));
+        close.join().unwrap();
+        assert!(matches!(
+            capabilities.claim_stream(first_source).unwrap_err(),
+            InboundFrameClaim::NormallyClosed(_)
+        ));
+        assert!(matches!(
+            capabilities
+                .claim_stream(second_source)
+                .unwrap()
+                .sender_count(),
+            1
+        ));
     });
-    entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    let (closed_tx, closed_rx) = mpsc::channel();
-    let closing = Arc::clone(&capabilities);
-    let close = std::thread::spawn(move || {
-        closing.close_normally(&first, || {
-            closed_tx.send(()).unwrap();
-        })
-    });
-    assert_eq!(
-        capabilities.with_claimed_stream(second_source, |_| Ok::<_, ()>(())),
-        Ok(Ok(()))
-    );
-    assert!(
-        closed_rx.recv_timeout(Duration::from_millis(20)).is_err(),
-        "retirement must wait for accepted delivery"
-    );
-    release_tx.send(()).unwrap();
-    assert_eq!(first_push.join().unwrap(), Ok(Ok(())));
-    close.join().unwrap();
-    assert!(matches!(
-        capabilities.claim_stream(first_source).unwrap_err(),
-        InboundFrameClaim::NormallyClosed(_)
-    ));
-    assert!(matches!(
-        capabilities
-            .claim_stream(second_source)
-            .unwrap()
-            .sender_count(),
-        1
-    ));
 }
 #[test]
 fn exact_stream_claim_uses_frozen_tasks_and_count() {
@@ -736,42 +738,46 @@ fn legacy_void_retirement_records_withdrawal_and_never_forges_consumption() {
 
 #[test]
 fn exact_stream_delivery_releases_process_lock_and_retirement_waits_for_callback() {
-    use novarocks_execution_types::ExchangeStreamIdentity;
-    let (descriptor, _) = descriptor(901);
-    let node = &descriptor.topology().inbound()[0];
-    let stream =
-        ExchangeStreamIdentity::try_new(node.sources()[0], descriptor.identity(), node.node_id())
-            .unwrap();
-    let capabilities = TaskInboundCapabilities::new();
-    capabilities.install(Arc::new(descriptor.clone())).unwrap();
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    let delivery_owner = Arc::clone(&capabilities);
-    let delivery = std::thread::spawn(move || {
-        delivery_owner.with_claimed_stream(stream, |_| {
-            assert_eq!(
-                delivery_owner.len(),
-                1,
-                "callback does not hold process lock"
-            );
-            entered_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
-            Ok::<_, ()>(())
-        })
+    std::thread::scope(|scope| {
+        use novarocks_execution_types::ExchangeStreamIdentity;
+        let (descriptor, _) = descriptor(901);
+        let node = &descriptor.topology().inbound()[0];
+        let stream = ExchangeStreamIdentity::try_new(
+            node.sources()[0],
+            descriptor.identity(),
+            node.node_id(),
+        )
+        .unwrap();
+        let capabilities = TaskInboundCapabilities::new();
+        capabilities.install(Arc::new(descriptor.clone())).unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let delivery_owner = Arc::clone(&capabilities);
+        let delivery = scope.spawn(move || {
+            delivery_owner.with_claimed_stream(stream, |_| {
+                assert_eq!(
+                    delivery_owner.len(),
+                    1,
+                    "callback does not hold process lock"
+                );
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok::<_, ()>(())
+            })
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (closed_tx, closed_rx) = mpsc::channel();
+        let close_owner = Arc::clone(&capabilities);
+        let close = scope
+            .spawn(move || close_owner.close_normally(&descriptor, || closed_tx.send(()).unwrap()));
+        assert!(closed_rx.recv_timeout(Duration::from_millis(20)).is_err());
+        release_tx.send(()).unwrap();
+        assert_eq!(delivery.join().unwrap(), Ok(Ok(())));
+        close.join().unwrap();
+        closed_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            capabilities.claim_stream(stream),
+            Err(InboundFrameClaim::NormallyClosed(_))
+        ));
     });
-    entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    let (closed_tx, closed_rx) = mpsc::channel();
-    let close_owner = Arc::clone(&capabilities);
-    let close = std::thread::spawn(move || {
-        close_owner.close_normally(&descriptor, || closed_tx.send(()).unwrap())
-    });
-    assert!(closed_rx.recv_timeout(Duration::from_millis(20)).is_err());
-    release_tx.send(()).unwrap();
-    assert_eq!(delivery.join().unwrap(), Ok(Ok(())));
-    close.join().unwrap();
-    closed_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!(matches!(
-        capabilities.claim_stream(stream),
-        Err(InboundFrameClaim::NormallyClosed(_))
-    ));
 }

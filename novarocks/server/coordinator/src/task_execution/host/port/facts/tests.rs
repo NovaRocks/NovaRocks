@@ -1645,7 +1645,7 @@ async fn original_ap_failure_session_waits_for_its_own_credit_without_stealing_l
             async move {
                 let mut session = runtime.claim_failure_publication(original_ticket).unwrap();
                 bank_view
-                    .publish_owner_lost(&runtime, &mut session, lost)
+                    .publish_supervisor(&runtime, &mut session, lost)
                     .await
                     .unwrap();
             },

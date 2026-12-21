@@ -514,3 +514,43 @@ fn an_original_stop_and_a_provider_failure_cannot_confirm_the_suffix() {
         SplitQueueErrorKind::Closed
     );
 }
+
+#[test]
+fn owner_panic_before_decode_or_after_publication_never_exposes_a_partial_suffix() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    for published in [false, true] {
+        let queue = queue();
+        let wake = counting_observer(&queue);
+        let offer = SplitOffer::from_sequences(1..=3, true).unwrap();
+        let failure = catch_unwind(AssertUnwindSafe(|| {
+            let _reply = queue
+                .offer_with(
+                    offer,
+                    |skip| {
+                        assert_eq!(skip, 0);
+                        let decoded = items(1..=3);
+                        if !published {
+                            panic!("decoder failed before returning the suffix");
+                        }
+                        Ok::<_, ()>(decoded)
+                    },
+                    || Ok(()),
+                )
+                .unwrap()
+                .unwrap();
+            panic!("caller failed before reporting the committed offer");
+        }));
+        assert!(failure.is_err());
+        assert_eq!(queue.no_more_splits(), published);
+        assert_eq!(queue.stats().max_accepted_sequence, published.then_some(3));
+        assert_eq!(queue.stats().queued_splits, if published { 3 } else { 0 });
+        assert_eq!(wake.load(Ordering::Acquire), usize::from(published));
+        let reply = queue.offer_splits(NODE, items(1..=3), true).unwrap();
+        assert_eq!(reply.enqueued, if published { 0 } else { 3 });
+        assert_eq!(wake.load(Ordering::Acquire), 1);
+        for id in 1..=3 {
+            assert!(matches!(queue.poll(),SplitPoll::Ready(split) if split.sequence_id()==id));
+        }
+        assert!(matches!(queue.poll(), SplitPoll::Exhausted));
+    }
+}

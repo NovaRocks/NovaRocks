@@ -202,7 +202,10 @@ fn assert_original_preparation_refusal(
     };
     if let Some(expected) = &expected_workload {
         let single = Arc::new(SingleSendReply {
-            cut: tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+            reports: crate::task_execution::host::failure_lifecycle::CloseReports::new(
+                node_execution,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+            ),
             key,
             kind: intent.kind(),
             value: Mutex::new(None),
@@ -543,6 +546,11 @@ fn dropping_an_apply_settles_only_the_generation_that_reached_the_channel_as_unk
         }
     }
 
+    let node_execution = NodeExecutionRef::new(
+        QueryExecutionId::new(QueryId::new(9, 13), AttemptId::new(1).unwrap()).unwrap(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
     for submitted in [false, true] {
         let key = SendKey {
             operation: novarocks_execution_types::testkit::task_operation_id(),
@@ -550,7 +558,10 @@ fn dropping_an_apply_settles_only_the_generation_that_reached_the_channel_as_unk
         };
         let kind = OperationKind::CancelTask;
         let reply = Arc::new(SingleSendReply {
-            cut: tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+            reports: crate::task_execution::host::failure_lifecycle::CloseReports::new(
+                node_execution,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+            ),
             key,
             kind,
             value: Mutex::new(None),

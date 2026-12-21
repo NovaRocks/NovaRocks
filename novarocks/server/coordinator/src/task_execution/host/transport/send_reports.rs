@@ -211,7 +211,7 @@ pub(crate) struct ActorSendReports {
 pub(super) struct SingleSendReply {
     pub(super) key: SendKey,
     pub(super) kind: novarocks_execution_types::OperationKind,
-    pub(super) cut: tokio::time::Instant,
+    pub(super) reports: crate::task_execution::host::failure_lifecycle::CloseReports,
     pub(super) value: Mutex<Option<(OperationAcknowledgement, bool)>>,
     pub(super) outcome: Mutex<Option<super::source_ports::BodyOutcome>>,
 }
@@ -238,7 +238,7 @@ impl SendReports {
                 assert_eq!(ack.operation_id(), key.operation);
                 assert_eq!(ack.kind(), reply.kind);
                 let mut original = reply.value.lock().unwrap();
-                let eligible = !violation && tokio::time::Instant::now() < reply.cut;
+                let eligible = !violation && reply.reports.submit(&ack);
                 assert!(original.replace((ack, eligible)).is_none());
             }
         }

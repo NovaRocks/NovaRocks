@@ -33,7 +33,10 @@ use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, NodeExecutionRef, OperationEnvelope, OperationOutcome,
     ReleaseNodeExecution, TaskOperationId,
 };
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{sync::oneshot, time::Instant};
 
 #[derive(Clone, Copy, Debug)]
@@ -69,21 +72,91 @@ pub(crate) enum Disposition {
 
 /// A single original SendKey has one reporting position. Keeping the receiver
 /// does not keep the whole send report, input positions or operation alive.
+/// Per-node receipt slot shared by original sends and the failure supervisor.
+/// Only the decision is shared. Each operation keeps its own disposition.
+#[derive(Clone)]
+pub(crate) struct CloseReports {
+    pub(crate) node: NodeExecutionRef,
+    state: Arc<Mutex<(Instant, Option<WorkerClosure>)>>,
+}
+impl CloseReports {
+    pub(crate) fn new(node: NodeExecutionRef, end: Instant) -> Self {
+        Self {
+            node,
+            state: Arc::new(Mutex::new((end, None))),
+        }
+    }
+    pub(crate) fn deadline(&self) -> Instant {
+        self.state.lock().unwrap().0
+    }
+    pub(crate) fn shorten(&self, end: Instant) {
+        let mut state = self.state.lock().unwrap();
+        state.0 = state.0.min(end);
+    }
+    pub(crate) fn confirmed(&self) -> Option<WorkerClosure> {
+        self.state.lock().unwrap().1
+    }
+    pub(crate) fn submit(&self, ack: &OperationAcknowledgement) -> bool {
+        let closure = match (ack.worker_outcome(), ack.payload()) {
+            (Some(outcome), AckPayload::NodeExecution(receipt)) => {
+                worker_closure(ack.kind(), self.node, outcome, receipt).ok()
+            }
+            _ => None,
+        };
+        let mut state = self.state.lock().unwrap();
+        if Instant::now() >= state.0 {
+            return false;
+        }
+        if let Some(next) = closure {
+            if let Some(old) = state.1 {
+                if old.abort_cause() != next.abort_cause() {
+                    drop(state);
+                    tracing::error!(node=?self.node,?old,?next,"Conflicting Worker closure receipts");
+                    return false;
+                }
+                if matches!(old, WorkerClosure::Gone(_))
+                    || matches!(old, WorkerClosure::TerminalRetained(_))
+                        && !matches!(next, WorkerClosure::Gone(_))
+                {
+                    return true;
+                }
+            }
+            state.1 = Some(next);
+        }
+        true
+    }
+}
 pub(crate) struct LifecycleReport {
     send: oneshot::Sender<Disposition>,
-    close: Option<(CleanupRequest, Instant)>,
+    close: Option<(CleanupRequest, CloseReports)>,
 }
 
 impl LifecycleReport {
     pub(crate) fn deadline(&self) -> Option<Instant> {
-        self.close.map(|(_, end)| end)
+        self.close.as_ref().map(|(_, reports)| reports.deadline())
     }
     pub(crate) fn unused(self) {
         let _ = self.send.send(Disposition::Unused);
     }
 
     pub(crate) fn complete(self, ack: &OperationAcknowledgement, delivered: bool) {
-        let disposition = if self.close.is_none() {
+        if let Some((request, reports)) = self.close {
+            let verdict = disposition(request, ack);
+            let before_deadline = request.envelope().operation_id() == ack.operation_id()
+                && request.envelope().kind() == ack.kind()
+                && reports.submit(ack);
+            let result = if before_deadline {
+                verdict
+            } else {
+                Disposition::Unconfirmed
+            };
+            let _ = self.send.send(result);
+            if !matches!(result, Disposition::Confirmed(_)) {
+                tracing::debug!(node=?request.node_execution(),operation=?ack.operation_id(),?before_deadline,dispatch=?ack.dispatch_result(),"Worker closure sent without confirmation");
+            }
+            return;
+        }
+        let disposition = {
             // A pending dispatch already has a TransportOwned fact. Only a
             // lost settlement with uncertain effects adds a lost-owner fact.
             let uncertain = match ack.dispatch_result() {
@@ -100,20 +173,6 @@ impl LifecycleReport {
             } else {
                 Disposition::Unconfirmed
             }
-        } else {
-            let (request, deadline) = self.close.unwrap();
-            let verdict = disposition(request, ack);
-            let before_deadline = Instant::now() < deadline;
-            let result = if before_deadline {
-                verdict
-            } else {
-                Disposition::Unconfirmed
-            };
-            let _ = self.send.send(result);
-            if !matches!(result, Disposition::Confirmed(_)) {
-                tracing::debug!(node=?request.node_execution(),operation=?ack.operation_id(),?before_deadline,dispatch=?ack.dispatch_result(),"Worker closure sent without confirmation");
-            }
-            return;
         };
         let _ = self.send.send(disposition);
     }
@@ -139,7 +198,6 @@ pub(crate) fn disposition(request: CleanupRequest, ack: &OperationAcknowledgemen
 struct Member {
     abort: AbortNodeExecution,
     dispatched: bool,
-    closed: bool,
     header: Option<oneshot::Receiver<Disposition>>,
     lost: bool,
     closing: Option<Closing>,
@@ -147,7 +205,7 @@ struct Member {
 
 struct Closing {
     request: CleanupRequest,
-    deadline: Instant,
+    reports: CloseReports,
     report: oneshot::Receiver<Disposition>,
     generation: u64,
 }
@@ -156,6 +214,7 @@ struct Closing {
 pub(crate) struct FailureLifecycle(Box<[Member]>, Duration, TaskUpdateRetryPolicy);
 
 pub(crate) struct NodeCleanup {
+    pub(crate) reports: CloseReports,
     pub(crate) request: CleanupRequest,
     pub(crate) deadline: Instant,
     pub(crate) generation: u64,
@@ -170,8 +229,6 @@ pub(crate) enum Decision {
     Unconfirmed,
 }
 impl NodeCleanup {
-    /// Release is exclusive. An in-flight Abort never delays independent
-    /// cancellation, but its original receipt can end further replays.
     // The supervisor may already be sending its own Abort when the
     // first one settles. Keep the two send results distinct.
     pub(crate) fn take_original(&mut self) -> Option<Disposition> {
@@ -189,7 +246,12 @@ impl NodeCleanup {
         }
     }
 
+    /// Release is exclusive. An in-flight Abort never delays independent
+    /// cancellation, but its original receipt can end further replays.
     pub(crate) async fn decide(&mut self) -> Decision {
+        if self.reports.confirmed().is_some() {
+            return Decision::Closed;
+        }
         if self.original.is_some() {
             let result = match self.request {
                 CleanupRequest::Release(_) => {
@@ -215,6 +277,9 @@ impl NodeCleanup {
     }
 
     fn remaining(&self) -> Decision {
+        if self.reports.confirmed().is_some() {
+            return Decision::Closed;
+        }
         if Instant::now() >= self.deadline {
             Decision::Unconfirmed
         } else {
@@ -247,10 +312,16 @@ impl Member {
     }
 
     fn cleanup(self, fallback: Instant, retry: TaskUpdateRetryPolicy) -> Option<NodeCleanup> {
-        if self.closed {
+        if self.closing.is_none() && !self.dispatched {
             return None;
         }
+        let reports = self
+            .closing
+            .as_ref()
+            .map(|c| c.reports.clone())
+            .unwrap_or_else(|| CloseReports::new(self.abort.node_execution(), fallback));
         let mut cleanup = NodeCleanup {
+            reports,
             request: CleanupRequest::Abort(self.abort),
             deadline: fallback,
             generation: 0,
@@ -262,10 +333,8 @@ impl Member {
                 cleanup.request = closing.request;
                 cleanup.generation = closing.generation;
             }
-            cleanup.deadline = closing.deadline;
+            cleanup.deadline = closing.reports.deadline();
             cleanup.original = Some(closing.report);
-        } else if !self.dispatched {
-            return None;
         }
         Some(cleanup)
     }
@@ -285,7 +354,6 @@ impl FailureLifecycle {
                     AbortCause::QueryFailed,
                 ),
                 dispatched: false,
-                closed: false,
                 header: None,
                 lost: false,
                 closing: None,
@@ -348,7 +416,7 @@ impl FailureLifecycle {
         // Replays follow a disposition of the preceding send. Keep the
         // original operation and only shorten its remaining budget.
         row.closing = Some(match row.closing.take() {
-            Some(mut old) => {
+            Some(old) => {
                 // Independent Abort senders own distinct operation IDs. Only
                 // Release is an exclusive selection for this node.
                 if matches!(old.request, CleanupRequest::Release(_)) {
@@ -358,27 +426,24 @@ impl FailureLifecycle {
                         request.envelope().operation_id()
                     );
                 }
-                let earlier = old.deadline.min(deadline);
-                if matches!(old.report.try_recv(), Ok(Disposition::Confirmed(_))) {
-                    row.closed = true;
-                }
+                old.reports.shorten(deadline);
                 Closing {
                     request,
-                    deadline: earlier,
+                    reports: old.reports,
                     report,
                     generation,
                 }
             }
             None => Closing {
                 request,
-                deadline,
+                reports: CloseReports::new(node, deadline),
                 report,
                 generation,
             },
         });
         LifecycleReport {
             send,
-            close: Some((request, row.closing.as_ref().unwrap().deadline)),
+            close: Some((request, row.closing.as_ref().unwrap().reports.clone())),
         }
     }
 

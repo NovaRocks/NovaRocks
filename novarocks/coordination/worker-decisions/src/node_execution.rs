@@ -857,7 +857,7 @@ pub enum FilterSeal {
 }
 
 #[derive(Debug)]
-// Design: ADR-0350 (docs/adr/ADR-0350-create-node-executions-with-tasks-and-confirm-closure-independently.md)
+// Design: ADR-0350 (docs/adr/ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md)
 pub struct NodeExecutionCore {
     identity: NodeExecutionRef,
     generation: NonZeroU64,
@@ -2430,8 +2430,8 @@ impl NodeExecutionCore {
             // The runtime must bind this action's started dependency to the
             // preceding publication's actual commit/completion evidence.
             // The same batch transfers its actual Accepted reservation.
-            // Initial-domain classification may finish later; the original
-            // queued holder parks until that neutral plan is ready.
+            // The preparation owner derives the installed shape from
+            // the compiled package and the accepted deployment.
             step.effects.push(NodeExecutionEffect::EnqueuePreparation {
                 measured_bytes: measured_bytes.expect("Accepted with a measured input"),
                 task,

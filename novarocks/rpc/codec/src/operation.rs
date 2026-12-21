@@ -139,10 +139,9 @@ pub fn encode_envelope(value: OperationEnvelope) -> novarocks::TaskOperationEnve
 
 /// A decoded create request.
 ///
-/// The neutral request carries everything the lifecycle owner decides on:
-/// the exact node execution, the descriptor and the initial domains. The creation
-/// input is the short-lived remainder, moved to whichever backend owner wins
-/// this identity's creation and otherwise dropped unread.
+/// The lifecycle request names the exact node execution and Task deployment.
+/// The winning preparation consumes the fragment package. A replay drops
+/// that short-lived input without decoding the package.
 pub struct DecodedCreateTask {
     request: CreateTask,
     input: TaskCreationInput,

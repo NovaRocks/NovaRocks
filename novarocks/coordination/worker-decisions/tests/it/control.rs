@@ -5412,6 +5412,62 @@ mod claim_order {
             }
         }
     }
+
+    #[test]
+    fn first_close_survives_reply_loss_before_the_next_request() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        for committed in [false, true] {
+            let mut root = control();
+            let mut port = Port::default();
+            let id = node_execution();
+            let failed = catch_unwind(AssertUnwindSafe(|| {
+                if committed {
+                    let _original = root
+                        .handle_request(
+                            at(1),
+                            request(1, 3, 140),
+                            ControlInput::Abort {
+                                node_execution: id,
+                                cause: AbortCause::QueryFailed,
+                            },
+                            &mut port,
+                        )
+                        .unwrap();
+                }
+                panic!("closing caller failed");
+            }));
+            assert!(failed.is_err());
+            let step = root
+                .handle_request(
+                    at(2),
+                    request(2, 4, 140),
+                    ControlInput::Release { node_execution: id },
+                    &mut port,
+                )
+                .unwrap();
+            assert!(port.calls.is_empty());
+            let reply = &step.requests[0];
+            if committed {
+                let ControlReplyBody::NodeExecution(ack) = &reply.body else {
+                    panic!("missing original abort")
+                };
+                assert_eq!(
+                    ack.receipt.termination_cause(),
+                    Some(AbortCause::QueryFailed)
+                );
+                assert_eq!(ack.receipt.state(), NodeExecutionState::TerminalRetained);
+                assert_eq!(root.next_deadline(), Some(at(121)));
+            } else {
+                assert_eq!(
+                    reply.result,
+                    RequestResult::Outcome(
+                        novarocks_execution_types::OperationOutcome::NodeExecutionNotEstablished
+                    )
+                );
+                assert_eq!(root.route(id), NodeExecutionState::Absent);
+            }
+        }
+    }
     #[test]
     fn early_abort_keeps_one_cause_without_a_host_or_a_second_horizon() {
         let mut root = control();

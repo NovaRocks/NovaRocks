@@ -189,6 +189,19 @@ impl LogicalExecutionCore {
                 }
                 self.accept_attempt_failure(activation, FailureReport::from_attempt(&failure))?;
             }
+            AttemptToLogicalBody::SupervisorSettled { confirmed } => {
+                let attempt = self.attempt_mut(activation)?;
+                if !attempt.attempt_lost || attempt.supervisor_settled {
+                    return Err(CoreFault::UnexpectedInput);
+                }
+                for (node, closure) in confirmed {
+                    attempt
+                        .stand_down
+                        .observe_supervisor(node, closure)
+                        .map_err(|_| CoreFault::UnexpectedInput)?;
+                }
+                attempt.supervisor_settled = true;
+            }
             AttemptToLogicalBody::DiagnosticsPublished => {
                 if !self.start.policy.retain_diagnostics
                     || self

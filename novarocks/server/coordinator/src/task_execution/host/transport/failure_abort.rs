@@ -212,19 +212,21 @@ impl FailureCleanupPort for BackendFailureCleanup {
             let remaining = cut.saturating_duration_since(ctx.clock.now());
             node.deadline = now + remaining.min(node.deadline.saturating_duration_since(now));
         }
-        let node_end = node.deadline;
+        node.reports.shorten(node.deadline);
+        let reports = node.reports.clone();
         let executor = self.executor.clone();
         let parent = self.parent;
         Box::pin(async move {
             let sender = context.as_ref().map(|context| BackendCleanupSender {
                 context,
                 parent,
+                reports,
                 executor: &executor,
             });
             let sender = sender.as_ref();
             run_node(node, |key, deadline| async move {
                 match sender {
-                    Some(sender) => sender.send(request, key, deadline, node_end).await,
+                    Some(sender) => sender.send(request, key, deadline).await,
                     None => Err(SingleSendError::WrongOwner),
                 }
             })
@@ -317,6 +319,7 @@ impl TransportCompletionObligation for SingleSendBodyReport {
 /// Uses the original target's authenticated control client and a live cleanup
 /// payer in the failed Scope.
 struct BackendCleanupSender<'a> {
+    reports: failure_lifecycle::CloseReports,
     context: &'a SendContext,
     parent: ReservationId,
     executor: &'a ActorTransportExecutor,
@@ -327,7 +330,6 @@ impl BackendCleanupSender<'_> {
         request: CleanupRequest,
         key: SendKey,
         deadline: Instant,
-        cut: Instant,
     ) -> Result<SingleSendResult, SingleSendError> {
         let ctx = self.context;
         let gates = ctx.scope.gates().map_err(SingleSendError::Runtime)?;
@@ -359,7 +361,7 @@ impl BackendCleanupSender<'_> {
         let reply = Arc::new(SingleSendReply {
             key,
             kind: operation.kind(),
-            cut,
+            reports: self.reports.clone(),
             value: Mutex::new(None),
             outcome: Mutex::new(None),
         });

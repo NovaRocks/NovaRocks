@@ -109,7 +109,7 @@ impl Core {
         });
         Ok(send)
     }
-    // Design: ADR-0350 (docs/adr/ADR-0350-create-node-executions-with-tasks-and-confirm-closure-independently.md)
+    // Design: ADR-0350 (docs/adr/ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md)
     pub(super) fn create(&mut self, p: Part) -> Result<(), Error> {
         if self.closed_business || self.closure_started.contains_key(&p) {
             return Ok(());

@@ -313,9 +313,9 @@ impl LogicalExecutionCore {
             .expect("closing attempt retains its original observation bound");
         // A live attempt owns the Backend input cut. Its completion can
         // reach us after D even when every original receipt arrived before D.
-        // Only a dormant or failed owner has no such cut left to publish.
+        // A failed attempt reports its cut through its original supervisor.
         if self.now >= deadline
-            && (!attempt.activated || attempt.attempt_lost)
+            && (!attempt.activated || attempt.supervisor_settled)
             && !attempt.stand_down.progress().tracking_complete
         {
             for &p in attempt.node_executions.iter() {
@@ -632,7 +632,7 @@ impl LogicalExecutionCore {
             {
                 offer(at);
             }
-            if (!attempt.activated || attempt.attempt_lost)
+            if (!attempt.activated || attempt.supervisor_settled)
                 && !attempt.stand_down.progress().tracking_complete
                 && let Some(at) = attempt.remote_deadline
             {

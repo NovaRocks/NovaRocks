@@ -940,10 +940,7 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
                     novarocks_execution_types::OperationOutcome::Accepted
                 ) && ack.receipt.state()
                     == novarocks_execution_types::NodeExecutionState::Releasing
-                    && ack.receipt.termination_cause().is_none() =>
-            {
-                ()
-            }
+                    && ack.receipt.termination_cause().is_none() => {}
             other => panic!("unexpected original RF Release result: {other:?}"),
         };
         drop(delivery);

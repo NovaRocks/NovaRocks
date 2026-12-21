@@ -189,6 +189,7 @@ impl FailureSupervisor {
         } = context;
         let cut = publications.remote_deadline();
         let (lost, nodes) = lifecycle.transfer();
+        let reports: Vec<_> = nodes.iter().map(|n| n.reports.clone()).collect();
         let jobs = nodes
             .into_iter()
             .map(|node| port.prepare(node, cut))
@@ -207,14 +208,22 @@ impl FailureSupervisor {
                 })
                 .await
             };
+            let (done, finished) = tokio::sync::oneshot::channel();
+            let cleanup = async move {
+                let result = cleanup_nodes(jobs).await;
+                let _ = done.send(());
+                result
+            };
             let ((publication, root_reply), (attempts, unconfirmed), drain) = tokio::join!(
                 publications.publish_original(
                     &runtime,
                     &body_ticket,
                     unresolved_actions.into_iter().collect(),
-                    lost
+                    lost,
+                    reports,
+                    finished
                 ),
-                cleanup_nodes(jobs),
+                cleanup,
                 drain,
             );
             let observation_drain = drain.unwrap_or_else(|error| match error.try_into_panic() {

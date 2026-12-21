@@ -567,10 +567,6 @@ pub(crate) struct ExchangeInputUnit {
     pub(crate) chunk: Chunk,
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "The consumer takes the decoded Unit and its storage by value without a heap allocation per Unit."
-)]
 pub(crate) enum ExchangeUnitPoll {
     Unit(ExchangeInputUnit),
     Finished(ExchangeRecvStats),

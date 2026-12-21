@@ -153,6 +153,11 @@ pub enum AttemptToLogicalBody {
         unknown_node_executions: Box<[NodeExecutionRef]>,
         unresolved_actions: Box<[AttemptActionId]>,
     },
+    /// Final handoff from the original failure supervisor. Each decision
+    /// crossed its own receipt boundary before that node's cleanup deadline.
+    SupervisorSettled {
+        confirmed: Box<[(NodeExecutionRef, WorkerClosure)]>,
+    },
     /// The original computation profile has been published. Lifecycle RF
     /// telemetry has its own observers and is not this acknowledgement.
     DiagnosticsPublished,
