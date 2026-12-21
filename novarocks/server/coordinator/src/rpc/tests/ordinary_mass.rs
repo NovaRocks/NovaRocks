@@ -180,15 +180,20 @@ impl EffectSource for ScopeOwner {
 
 struct NoFailure;
 impl FailureCleanupPort for NoFailure {
-    fn abort_once(
-        &mut self,
-        _: AbortNodeExecution,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+    fn prepare(
+        &self,
+        _: crate::task_execution::host::failure_lifecycle::NodeCleanup,
+        _: Option<novarocks_coordination_types::MonotonicInstant>,
+    ) -> futures::future::BoxFuture<
+        'static,
+        crate::task_execution::host::failure_supervisor::NodeResult,
+    > {
         panic!("the original Host must stay healthy")
     }
     fn finish(
         self: Box<Self>,
         _: FailureCleanupRequest,
+        _: Vec<transport::FailureAttempt>,
     ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         panic!("the original Host must stay healthy")
     }
@@ -379,7 +384,7 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
         registration.clone(),
         failure_work,
         observer(),
-        data.control_executor().clone(),
+        executor.clone(),
     );
     let host = HostRegistry::new(
         runtime.clone(),

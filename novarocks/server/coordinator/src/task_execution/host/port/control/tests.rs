@@ -514,6 +514,7 @@ fn committed_controls_survive_source_failure_and_tighten_without_waiting_for_ap(
         "LP completion does not wait for AP consumption"
     );
     assert!(!f.reader.custody.body_exited());
+    assert_eq!(f.slot.remote_deadline(), Some(at(60)));
     f.lp_scope.fail().unwrap();
     f.pass(1);
     let inputs = f.consume();
@@ -524,6 +525,40 @@ fn committed_controls_survive_source_failure_and_tighten_without_waiting_for_ap(
         f.consume().is_empty(),
         "unchanged committed packets never redeliver"
     );
+    f.finish();
+}
+#[test]
+fn started_convergence_retains_its_input_and_the_next_pass_takes_only_the_tighter_deadline() {
+    let mut f = Fixture::new();
+    assert_eq!(f.slot.remote_deadline(), None);
+    let command = |mode, deadline, retain_diagnostics| LogicalToAttemptBody::BeginConvergence {
+        mode,
+        remote_deadline: at(deadline),
+        computation_ready: None,
+        retain_diagnostics,
+    };
+    f.publish(command(AttemptConvergenceMode::Normal, 100, false));
+    f.pass(1);
+    let original = f.consume();
+    f.publish(command(AttemptConvergenceMode::Cleanup, 60, true));
+    f.publish(command(AttemptConvergenceMode::Normal, 200, false));
+    assert_eq!(f.slot.remote_deadline(), Some(at(60)));
+    assert_eq!(original.len(), 1);
+    assert!(
+        matches!(original[0].body, LogicalToAttemptBody::BeginConvergence {
+        mode: AttemptConvergenceMode::Normal, remote_deadline, retain_diagnostics: false, ..
+    } if remote_deadline == at(100))
+    );
+    f.pass(1);
+    let next = f.consume();
+    assert_eq!(next.len(), 1);
+    assert!(
+        matches!(next[0].body, LogicalToAttemptBody::BeginConvergence {
+        mode: AttemptConvergenceMode::Cleanup, remote_deadline, retain_diagnostics: true, ..
+    } if remote_deadline == at(60))
+    );
+    f.pass(1);
+    assert!(f.consume().is_empty());
     f.finish();
 }
 #[test]

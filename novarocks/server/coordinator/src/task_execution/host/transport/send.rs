@@ -32,7 +32,6 @@ use crate::{
         transport::Client,
     },
     task_execution::{
-        host::failure_lifecycle::LifecycleStarts,
         intent::{OperationAcknowledgement, OperationIntent},
         operation::OperationDispatchResult,
     },
@@ -53,7 +52,6 @@ pub(crate) struct BoundSend {
     pub(crate) apply: ApplySendPort,
     pub(super) reports: SendReports,
     pub(crate) clock: Arc<dyn MonotonicClock>,
-    pub(crate) lifecycle: Option<LifecycleStarts>,
 }
 pub(crate) struct SendJob {
     pub(crate) leg: TransportLeg,
@@ -68,7 +66,6 @@ pub(crate) struct ApplySend {
     pub(super) client: Client,
     pub(super) reports: SendReports,
     pub(super) clock: Arc<dyn MonotonicClock>,
-    pub(super) lifecycle: Option<LifecycleStarts>,
     pub(super) generation: Generation,
     pub(super) deadline: Instant,
 }
@@ -91,9 +88,9 @@ impl ApplySend {
                     Ok(value) => value,
                     Err(error) => {
                         let mut receipts = send.receipts();
-                        // A failure-supervisor Abort is single-shot. Failure to
+                        // A failure cleanup operation is single-shot. Failure to
                         // obtain a channel cannot prove submission or remote closure.
-                        tracing::warn!(%error, "failure Abort channel unavailable before submission");
+                        tracing::warn!(%error, "failure cleanup channel unavailable before submission");
                         receipts.uniform(OperationDispatchResult::NonWorkerRejected);
                         return BodyOutcome::ReceiptsRecorded;
                     }
@@ -165,7 +162,6 @@ impl ApplySend {
             deadline,
             &mut receipts,
             self.clock.as_ref(),
-            self.lifecycle.as_ref(),
             call,
         )
         .await
@@ -204,6 +200,7 @@ pub(crate) async fn run(job: SendJob) {
         deadline,
     };
     let generation = bound.scope_generation;
+    let reports = bound.reports.actor().expect("original actor send").clone();
     let running = GatedWork::new(exit, bound, handoff, panic).run(
         generation,
         prepare_input(input),
@@ -211,7 +208,10 @@ pub(crate) async fn run(job: SendJob) {
     );
     result.body_finished(match running.await {
         Ok(GatedOutcome::Completed(outcome)) => outcome,
-        Ok(GatedOutcome::NotStarted(reason)) => BodyOutcome::Unused(reason),
+        Ok(GatedOutcome::NotStarted(reason)) => {
+            reports.report_unused();
+            BodyOutcome::Unused(reason)
+        }
         Err(error) => BodyOutcome::RawFailure(Box::new(error)),
     });
 }
@@ -327,7 +327,6 @@ async fn execute_prepared(
         client: bound.client,
         reports: bound.reports,
         clock: bound.clock,
-        lifecycle: bound.lifecycle,
         generation: bound.scope_generation,
         deadline,
     };

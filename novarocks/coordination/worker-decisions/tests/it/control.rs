@@ -2431,7 +2431,7 @@ mod sequences {
         create(&mut c, &mut port, 1);
         for n in 1..=8 {
             let tag = RequestReplyTag {
-                operation: operation(4),
+                operation: operation(if n < 3 { 4 } else { 5 }),
                 token: NonZeroU64::new(n).unwrap(),
                 deadline: at(1),
             };
@@ -2440,11 +2440,19 @@ mod sequences {
                     at(0),
                     tag,
                     NodeExecutionCommand::Abort {
-                        cause: AbortCause::QueryFailed,
+                        cause: if n < 3 {
+                            AbortCause::QueryFailed
+                        } else {
+                            AbortCause::PeerTaskFailed
+                        },
                     },
                     &mut port,
                 )
                 .unwrap();
+            assert_eq!(
+                c.close().unwrap().abort_cause(),
+                Some(AbortCause::QueryFailed)
+            );
             assert_eq!(step.requests[0].request, tag);
             assert_eq!(
                 step.requests[0].result,
@@ -5371,11 +5379,20 @@ mod claim_order {
             ),
             (120, active_header_input(7)),
         ] {
-            let receipt = root
-                .handle_request(at(n), request(n, 2, 140), input, &mut port)
-                .unwrap();
+            // Header fixture uses operation 2. Both Abort senders own independent IDs.
+            let tag = request(
+                n,
+                match n {
+                    1 => 3,
+                    3 => 4,
+                    _ => 2,
+                },
+                140,
+            );
+            let receipt = root.handle_request(at(n), tag, input, &mut port).unwrap();
             assert!(receipt.effects.is_empty());
             assert_eq!(receipt.requests.len(), 1);
+            assert_eq!(receipt.requests[0].request, tag);
             assert!(matches!(
                 &receipt.requests[0].body,
                 ControlReplyBody::NodeExecution(ack)

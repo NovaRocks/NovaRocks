@@ -18,10 +18,13 @@
 //! The original cleanup carrier, separate from normal attempt dispatch.
 
 use super::{
+    failure_lifecycle::{CleanupRequest, NodeCleanup},
     failure_publication::FailureContext,
     observations::{ObservationError, host_turn::OrderedObservationFailure},
+    transport::{ActorTransportExecutor, FailureAttempt},
 };
 use crate::control_runtime::actor::{CoordinatorActor, CoordinatorEffect};
+use futures::future::{BoxFuture, join_all};
 use novarocks_control_runtime::{
     actor_turn::{ActorRegistration, ActorRuntime, EffectTicket},
     completion::ReportSlot,
@@ -36,8 +39,7 @@ use novarocks_control_runtime_core::{
     identity::{ConsumerId, ScopedWorkRef},
 };
 use novarocks_coordination_runtime::TransportExecutor;
-use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_types::{AbortNodeExecution, NodeExecutionRef};
+use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
 use std::{
     collections::BTreeSet,
     future::Future,
@@ -56,24 +58,56 @@ pub(crate) struct FailureCleanupRequest {
     pub(crate) publication: Result<(), Arc<super::failure_publication::FailurePublicationError>>,
     pub(crate) root_reply: Option<Result<(), Arc<super::publication::PublicationError>>>,
     pub(crate) observation_drain: Result<(), ObservationError>,
-    pub(crate) unknown_node_executions: Box<[NodeExecutionRef]>,
+    #[allow(
+        dead_code,
+        reason = "The original remote requests remain in raw custody independently of local exit."
+    )]
+    pub(crate) unconfirmed: Box<[CleanupRequest]>,
+}
+
+pub(crate) enum NodeResult {
+    Closed,
+    Unconfirmed(CleanupRequest),
+    Attempt(Box<FailureAttempt>),
 }
 
 /// The bound Backend/bridge cleanup owner consumes the original requests and
 /// transfers unresolved remote responsibility before returning. Its borrowed
 /// or child work must really exit before the enclosing job can retire.
 pub(crate) trait FailureCleanupPort: Send + 'static {
-    /// One best-effort send of the original frozen request. The port retains
-    /// its actual verdict, including refusal or unknown, for the final handoff.
-    fn abort_once(
-        &mut self,
-        request: AbortNodeExecution,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+    /// Each future owns only its original target and its own remaining budget.
+    fn prepare(
+        &self,
+        node: NodeCleanup,
+        cut: Option<MonotonicInstant>,
+    ) -> BoxFuture<'static, NodeResult>;
 
     fn finish(
         self: Box<Self>,
         original: FailureCleanupRequest,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+        attempts: Vec<FailureAttempt>,
+    ) -> BoxFuture<'static, ()>;
+}
+
+async fn cleanup_nodes(
+    nodes: Vec<BoxFuture<'static, NodeResult>>,
+) -> (Vec<FailureAttempt>, Box<[CleanupRequest]>) {
+    let mut attempts = Vec::with_capacity(nodes.len());
+    let mut unconfirmed = Vec::new();
+    // Poll independently, retain the original roster order for residual delivery.
+    for result in join_all(nodes).await {
+        match result {
+            NodeResult::Closed => {}
+            NodeResult::Unconfirmed(request) => unconfirmed.push(request),
+            NodeResult::Attempt(attempt) => {
+                if !attempt.confirmed() {
+                    unconfirmed.push(attempt.request);
+                }
+                attempts.push(*attempt);
+            }
+        }
+    }
+    (attempts, unconfirmed.into_boxed_slice())
 }
 
 struct SupervisorWake {
@@ -97,7 +131,7 @@ pub(crate) struct FailureSupervisor {
     registration: ActorRegistration,
     original: ReportedWork,
     observer: ConsumerId,
-    executor: TransportExecutor,
+    executor: ActorTransportExecutor,
 }
 
 impl FailureSupervisor {
@@ -106,7 +140,7 @@ impl FailureSupervisor {
         registration: ActorRegistration,
         original: ReportedWork,
         observer: ConsumerId,
-        executor: TransportExecutor,
+        executor: ActorTransportExecutor,
     ) -> Self {
         assert!(registration.matches_scope(original.work().scope()));
         assert_eq!(
@@ -141,7 +175,7 @@ impl FailureSupervisor {
         ticket: EffectTicket<CoordinatorEffect>,
         context: FailureContext,
         unresolved_actions: BTreeSet<AttemptActionId>,
-        mut port: Box<dyn FailureCleanupPort>,
+        port: Box<dyn FailureCleanupPort>,
         observations: Option<OrderedObservationFailure>,
     ) -> RunningFailureSupervisor {
         assert_eq!(ticket.actor, self.registration.actor());
@@ -152,42 +186,58 @@ impl FailureSupervisor {
         let ticket = Arc::new(ticket);
         let body_ticket = ticket.clone();
         let runtime = self.runtime.clone();
+        let FailureContext {
+            lifecycle,
+            publications,
+        } = context;
+        let cut = publications.remote_deadline();
+        let (lost, nodes) = lifecycle.transfer();
+        let jobs = nodes
+            .into_iter()
+            .map(|node| port.prepare(node, cut))
+            .collect();
+        let data = TransportExecutor::data(self.executor.data.clone());
         let body = async move {
-            let (publication, root_reply) = context
-                .publish_original(
+            // The original supervisor keeps all branches, including the data
+            // Join. Queue disposal precedes tail disposal on that same branch.
+            let drain = async move {
+                let Some(original) = observations else {
+                    return Ok(Ok(()));
+                };
+                data.spawn_owned(async move {
+                    original.dispose_queued()?;
+                    original.dispose_tail().await
+                })
+                .await
+            };
+            let ((publication, root_reply), (attempts, unconfirmed), drain) = tokio::join!(
+                publications.publish_original(
                     &runtime,
                     &body_ticket,
                     unresolved_actions.into_iter().collect(),
-                )
-                .await;
-            let observation_drain = observations
-                .as_ref()
-                .map_or(Ok(()), OrderedObservationFailure::dispose_queued);
-            let aborts = context.lifecycle.started_aborts().await;
-            for &request in &aborts {
-                port.abort_once(request).await;
-            }
-            let observation_drain = match observations {
-                Some(original) if observation_drain.is_ok() => original.dispose_tail().await,
-                _ => observation_drain,
-            };
-            // Starting or accepting an Abort does not prove remote exit.
-            // The logical owner can apply any original positive facts it has.
-            let unknown_node_executions = aborts
-                .iter()
-                .map(|request| request.node_execution())
-                .collect();
+                    lost
+                ),
+                cleanup_nodes(jobs),
+                drain,
+            );
+            let observation_drain = drain.unwrap_or_else(|error| match error.try_into_panic() {
+                Ok(cause) => std::panic::resume_unwind(cause),
+                Err(canceled) => std::panic::resume_unwind(Box::new(canceled)),
+            });
             let core_panic = runtime
                 .take_failure_payload(body_ticket.actor)
                 .expect("original failed actor")
                 .expect("original Core failure payload");
-            port.finish(FailureCleanupRequest {
-                core_panic,
-                publication,
-                root_reply,
-                observation_drain,
-                unknown_node_executions,
-            })
+            port.finish(
+                FailureCleanupRequest {
+                    core_panic,
+                    publication,
+                    root_reply,
+                    observation_drain,
+                    unconfirmed,
+                },
+                attempts,
+            )
             .await;
         };
         self.launch(Some(ticket), body)
@@ -219,6 +269,7 @@ impl FailureSupervisor {
         let panic = PanicSink::new();
         let join = self
             .executor
+            .control
             .spawn_owned(run_future(exit, body, panic.clone()));
         let waker = Waker::from(Arc::new(SupervisorWake {
             runtime: self.runtime.clone(),
@@ -336,3 +387,6 @@ impl RunningFailureSupervisor {
         Poll::Ready(Ok(()))
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

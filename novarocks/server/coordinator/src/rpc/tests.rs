@@ -141,6 +141,23 @@ async fn actor_send_wakes_when_its_first_warm_sdk_wait_is_retired() {
 }
 
 #[tokio::test]
+async fn failed_attempt_replays_only_its_original_release_and_skips_a_confirmed_close() {
+    use novarocks_execution_types::OperationOutcome;
+    for verdict in [
+        OperationOutcome::Accepted,
+        OperationOutcome::NodeExecutionTerminalReceipt,
+    ] {
+        run_actor_send(ActorSendMode::NormalClose, Some(verdict)).await;
+    }
+    run_actor_send(
+        ActorSendMode::UnusedRelease,
+        Some(OperationOutcome::Accepted),
+    )
+    .await;
+    run_actor_send(ActorSendMode::Closed, Some(OperationOutcome::Accepted)).await;
+}
+
+#[tokio::test]
 async fn actor_send_failure_after_control_exit_keeps_the_original_node_execution() {
     run_actor_send(
         ActorSendMode::Send,
@@ -190,6 +207,8 @@ async fn late_terminal_abort_withdraws_the_original_control_replay() {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ActorSendMode {
+    Closed,
+    UnusedRelease,
     NormalClose,
     Send,
     IdentityMismatch { replace_pending_channel: bool },
@@ -282,6 +301,8 @@ async fn run_actor_send_on(
         .then(|| novarocks_control_runtime::history::HistoryCapture::new(4096));
     let roles = Roles::with_history(history.clone());
     let fail_core = failure_verdict.is_some();
+    let closed = mode == ActorSendMode::Closed;
+    let lost_reply = fail_core && !closed;
     let identity_mismatch = match mode {
         ActorSendMode::IdentityMismatch {
             replace_pending_channel,
@@ -293,13 +314,16 @@ async fn run_actor_send_on(
     } else {
         OperationOutcome::Accepted
     };
-    let normal_close = mode == ActorSendMode::NormalClose;
+    let unused_release = mode == ActorSendMode::UnusedRelease;
+    let normal_close = mode == ActorSendMode::NormalClose || unused_release;
     let cut = match mode {
+        ActorSendMode::UnusedRelease => Some(ApplyEvent::Ready),
         ActorSendMode::WithdrawAt(stage) => Some(stage),
         _ => None,
     };
     let stopped = matches!(cut, Some(ApplyEvent::Waiting | ApplyEvent::Ready));
-    let sends = normal_close
+    let sends = closed
+        || normal_close
         || cut.is_some()
         || mode == ActorSendMode::Send
         || replay
@@ -428,24 +452,36 @@ async fn run_actor_send_on(
         });
     let execution = node_execution.query_execution_id();
     let activation = AttemptActivationIdentity::from_parts(1, execution, 1);
-    let lifecycle = FailureLifecycle::freeze([node_execution].into_iter());
-    let starts = lifecycle.starts();
+    let mut lifecycle = FailureLifecycle::freeze([node_execution].into_iter());
+    if fail_core {
+        lifecycle.dispatch_header(node_execution).complete(
+            &crate::task_execution::intent::OperationAcknowledgement::transport_unknown(
+                novarocks_execution_types::testkit::task_operation_id(),
+                OperationKind::CreationHeader,
+            ),
+            true,
+        );
+    }
     if let Some(peer) = &peer {
-        if replay {
+        if replay || (lost_reply && !unused_release) {
             peer.expect_transport_unknown();
         }
-        if let Some(seed) = creation_seed.as_ref() {
+        if lost_reply {
+            match failure_verdict.unwrap() {
+                OperationOutcome::Accepted if normal_close => peer.accept_release(node_execution),
+                OperationOutcome::NodeExecutionTerminalReceipt if normal_close => {
+                    peer.terminal_release(node_execution)
+                }
+                OperationOutcome::Accepted => peer.accept_abort(node_execution),
+                OperationOutcome::OwnerFailed => peer.fail_abort_owner(),
+                other => panic!("unsupported fixture failure verdict {other:?}"),
+            }
+        } else if let Some(seed) = creation_seed.as_ref() {
             peer.accept_create(seed.identity());
         } else if normal_close {
             peer.accept_release(node_execution);
         } else if !withdraw_replay && identity_mismatch.is_none() {
             peer.accept_abort(node_execution);
-        }
-        match failure_verdict {
-            Some(OperationOutcome::Accepted) => peer.accept_abort(node_execution),
-            Some(OperationOutcome::OwnerFailed) => peer.fail_abort_owner(),
-            None => {}
-            Some(other) => panic!("unsupported fixture failure verdict {other:?}"),
         }
     }
     let payload = PayloadRef(NonZeroU64::MIN);
@@ -558,6 +594,7 @@ async fn run_actor_send_on(
         finished: bool,
         receipt: Arc<Mutex<Option<crate::task_execution::intent::OperationAcknowledgement>>>,
         release_parent: Arc<AtomicBool>,
+        fenced: Arc<Mutex<Option<AttemptActionId>>>,
     }
     impl EffectSource for ScopeOwner {
         fn prepay_result(
@@ -596,6 +633,27 @@ async fn run_actor_send_on(
             std::panic::resume_unwind(original);
         }
         fn retain_transport_release(&mut self, original: Box<dyn std::any::Any + Send>) {
+            if let Some(refused) = original
+                .downcast_ref::<novarocks_control_runtime::causal_input::CausalFillFailure<
+                CoordinatorInput,
+            >>() {
+                assert_eq!(
+                    refused.error,
+                    novarocks_control_runtime::actor_turn::ActorTurnError::ActorFailed
+                );
+                let CoordinatorInput::Attempt(input) = &refused.event else {
+                    panic!("original attempt withdrawal");
+                };
+                let novarocks_attempt::input::AttemptInput::Executor(ExecutorFact::Withdrawn {
+                    effect,
+                    outcome: WithdrawalOutcome::DefinitelyUnsent,
+                }) = **input
+                else {
+                    panic!("fenced send must report its original unused generation");
+                };
+                assert!(self.fenced.lock().unwrap().replace(effect).is_none());
+                return;
+            }
             let report = original
                 .downcast::<transport::SendReportReturn>()
                 .unwrap_or_else(|original| std::panic::resume_unwind(original));
@@ -683,7 +741,7 @@ async fn run_actor_send_on(
         dropped: bool,
         // The SAME original raw panic, publication result and actual Original
         // attempts remain in this slot until the controlled failure F consumes it.
-        original: Option<(FailureCleanupRequest, Vec<transport::FailureAbortAttempt>)>,
+        original: Option<(FailureCleanupRequest, Vec<transport::FailureAttempt>)>,
         release: bool,
         changed: Arc<tokio::sync::Notify>,
     }
@@ -692,7 +750,7 @@ async fn run_actor_send_on(
         fn finish(
             self: Box<Self>,
             original: FailureCleanupRequest,
-            attempts: Vec<transport::FailureAbortAttempt>,
+            attempts: Vec<transport::FailureAttempt>,
         ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
             Box::pin(async move {
                 let changed = {
@@ -914,13 +972,30 @@ async fn run_actor_send_on(
         RpcEndpointDomain::WorkerControl
     };
     let mut client = Client::for_endpoint(endpoint, domain, backend, runtime.clone());
+    let before_gate_failure = Arc::new(Mutex::new(None));
     let stages = Arc::new(Mutex::new(Vec::new()));
     if let Some(stage) = cut {
         let handoff = send.handoff().unwrap().clone();
         let observed = stages.clone();
+        let actor_runtime = inbox.runtime().clone();
+        let actor = inbox.registration().actor();
+        let failure = before_gate_failure.clone();
         client.observe = Some(Arc::new(move |event| {
             let mut events = observed.lock().unwrap();
             if stage == event && !events.contains(&event) {
+                if unused_release {
+                    // Fail the original actor after the RPC is ready, before
+                    // GatedWork checks the original scope generation.
+                    let input = actor_runtime
+                        .reserve_input(actor, actor, InputClass::Lifecycle)
+                        .unwrap()
+                        .fill(CoordinatorInput::Test(u64::MAX))
+                        .unwrap();
+                    assert!(actor_runtime.poll_one(Tick(2)).unwrap());
+                    *failure.lock().unwrap() = Some(input);
+                    events.push(event);
+                    return;
+                }
                 use novarocks_control_runtime::exit_work::Withdrawal;
                 assert_eq!(
                     handoff.withdraw(),
@@ -962,6 +1037,7 @@ async fn run_actor_send_on(
             ProcessClock::default(),
         ))),
     );
+    let fenced = Arc::new(Mutex::new(None));
     let receipt = Arc::new(Mutex::new(None));
     let publications = Arc::new(FailurePublications::new(
         inbox.registration().clone(),
@@ -1111,7 +1187,7 @@ async fn run_actor_send_on(
         inbox.registration().clone(),
         failure_work,
         observer(),
-        runtime.control_executor().clone(),
+        executor.clone(),
     );
     let retirement = custody::TransportRetirements::new(
         actor_runtime.clone(),
@@ -1176,6 +1252,7 @@ async fn run_actor_send_on(
                     finished: false,
                     receipt: receipt.clone(),
                     release_parent: release_parent.clone(),
+                    fenced: fenced.clone(),
                 }),
             )),
             executor: Arc::new(transport::AttemptTransportExecutor {
@@ -1381,14 +1458,31 @@ async fn run_actor_send_on(
             assert!(client.invalidate_channel_if_current(*method, original));
             assert!(original.is_retired());
         }
-        let reports = observe_send(
-            send_id,
-            send_input,
-            key.generation,
-            replay,
-            withdraw || retire_warm_preparation || stopped,
-        )
-        .await;
+        let reports = if unused_release {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while before_gate_failure.lock().unwrap().is_none() {
+                    advance_host();
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(
+                actor_runtime
+                    .failure_proof_for(inbox.registration())
+                    .is_ok()
+            );
+            None
+        } else {
+            observe_send(
+                send_id,
+                send_input,
+                key.generation,
+                replay || lost_reply,
+                withdraw || retire_warm_preparation || stopped,
+            )
+            .await
+        };
         drop(warm_preparation);
         if let Some((original, replacement)) = mismatch_channels {
             assert!(original.is_retired());
@@ -1404,7 +1498,7 @@ async fn run_actor_send_on(
         }
         reports
     };
-    if normal_close {
+    if normal_close && !lost_reply {
         let original = receipt.lock().unwrap();
         let ack = original.as_ref().unwrap();
         assert_eq!(ack.operation_id(), operation);
@@ -1413,12 +1507,6 @@ async fn run_actor_send_on(
         );
         assert_eq!(peer.as_ref().unwrap().control_requests(), 1);
     }
-    // Create reports its exact Task send through the Original receipt path.
-    assert_eq!(
-        starts.was_started(node_execution),
-        sends && !create_replay && !retire_warm_preparation && !stopped
-    );
-    drop(starts);
     if sends {
         let peer = peer.as_ref().unwrap();
         let expected_requests = usize::from(!retire_warm_preparation && !stopped);
@@ -1638,12 +1726,17 @@ async fn run_actor_send_on(
             assert!(client.invalidate_channel_if_current(control_method, &channel));
         }
         assert!(logical_seen.lock().unwrap().is_empty());
-        let failed = actor_runtime
-            .reserve_input(actor, actor, InputClass::Lifecycle)
-            .unwrap()
-            .fill(CoordinatorInput::Test(u64::MAX))
-            .unwrap();
-        assert!(actor_runtime.poll_one(Tick(2)).unwrap());
+        let failed = if unused_release {
+            before_gate_failure.lock().unwrap().take().unwrap()
+        } else {
+            let failed = actor_runtime
+                .reserve_input(actor, actor, InputClass::Lifecycle)
+                .unwrap()
+                .fill(CoordinatorInput::Test(u64::MAX))
+                .unwrap();
+            assert!(actor_runtime.poll_one(Tick(2)).unwrap());
+            failed
+        };
         let failure_actions = actor_runtime
             .committed_batches(actor, None, 8)
             .unwrap()
@@ -1684,8 +1777,9 @@ async fn run_actor_send_on(
             novarocks_coordination_types::logical_port::AttemptToLogicalBody::AttemptLost {
                 failure, unknown_node_executions, unresolved_actions,
             } if failure.input() == &novarocks_attempt::port_projection::owner_failure()
-                && **unknown_node_executions == [node_execution] && unresolved_actions.is_empty()),
-            "completed control sends have no live Apply row: {:?}",
+                && unknown_node_executions.is_empty()
+                && unresolved_actions.iter().copied().eq(unused_release.then_some(send_id))),
+            "only the Release fenced at the gate is still in flight at transfer: {:?}",
             lost.body
         );
         assert_eq!(
@@ -1732,7 +1826,10 @@ async fn run_actor_send_on(
         );
     } else if sends && !withdraw_replay && !create_replay {
         let original = receipt.lock().unwrap().take().unwrap();
-        assert_eq!(original.worker_outcome(), Some(expected_receipt));
+        assert_eq!(
+            original.worker_outcome(),
+            (!lost_reply).then_some(expected_receipt)
+        );
     }
     if fail_core {
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -1755,31 +1852,52 @@ async fn run_actor_send_on(
                 .downcast_ref::<String>()
                 .expect("same original transport fixture Core assertion allocation");
             assert!(raw.contains("transport fixture Core failure"));
-            assert_eq!(&*residual.unknown_node_executions, &[node_execution]);
+            assert!(residual.unconfirmed.iter().map(|r| r.node_execution()).eq(
+                (failure_verdict == Some(OperationOutcome::OwnerFailed)).then_some(node_execution)
+            ));
             residual.publication.as_ref().unwrap();
             assert!(residual.root_reply.is_none());
             residual.observation_drain.as_ref().unwrap();
-            let [abort] = attempts.as_slice() else {
-                panic!("one original frozen failure Abort")
-            };
-            assert_eq!(abort.request.node_execution(), node_execution);
-            let outcome = abort
-                .result
-                .as_ref()
-                .unwrap_or_else(|error| panic!("original failure Abort delivery: {error:?}"));
-            let receipt = outcome.receipt.as_ref().unwrap();
-            assert_eq!(receipt.operation, abort.request.envelope().operation_id());
-            assert_ne!(receipt.operation, key.operation);
-            assert_eq!(
-                receipt.worker.as_ref().unwrap().outcome(),
-                failure_verdict.unwrap()
-            );
-            assert_eq!(
-                receipt.node_execution_state,
-                (failure_verdict == Some(OperationOutcome::Accepted))
-                    .then_some(novarocks_execution_types::NodeExecutionState::Aborting)
-            );
-            assert_eq!(peer.as_ref().unwrap().control_requests(), 2);
+            if closed {
+                assert!(attempts.is_empty());
+                assert_eq!(peer.as_ref().unwrap().control_requests(), 1);
+            } else {
+                let [attempt] = attempts.as_slice() else {
+                    panic!("one original failure cleanup request")
+                };
+                assert_eq!(attempt.request.node_execution(), node_execution);
+                let outcome = attempt
+                    .result
+                    .as_ref()
+                    .unwrap_or_else(|error| panic!("original failure cleanup delivery: {error:?}"));
+                let receipt = outcome.receipt.as_ref().unwrap();
+                assert_eq!(receipt.operation, attempt.request.envelope().operation_id());
+                assert_eq!(receipt.operation == key.operation, normal_close);
+                assert_eq!(
+                    receipt.worker.as_ref().unwrap().outcome(),
+                    failure_verdict.unwrap()
+                );
+                use novarocks_execution_types::{NodeExecutionState, ReleaseOutcome};
+                let (state, outcome) = match failure_verdict.unwrap() {
+                    OperationOutcome::Accepted if normal_close => (
+                        Some(NodeExecutionState::Releasing),
+                        Some(ReleaseOutcome::Released),
+                    ),
+                    OperationOutcome::NodeExecutionTerminalReceipt => (
+                        Some(NodeExecutionState::TerminalRetained),
+                        Some(ReleaseOutcome::AlreadyTerminal),
+                    ),
+                    OperationOutcome::Accepted => (Some(NodeExecutionState::Aborting), None),
+                    OperationOutcome::OwnerFailed => (None, None),
+                    _ => unreachable!(),
+                };
+                assert_eq!(receipt.node_execution_state, state);
+                assert_eq!(receipt.release, outcome);
+                assert_eq!(
+                    peer.as_ref().unwrap().control_requests(),
+                    if unused_release { 1 } else { 2 }
+                );
+            }
         }
         let changed = {
             let mut state = cleanup.lock().unwrap();
@@ -1855,6 +1973,7 @@ async fn run_actor_send_on(
     advance_host();
     assert!(*logical_exit.observe_actual_exit().borrow());
     assert!(host.is_empty() && actor_runtime.is_empty() && roles.ledger.is_empty());
+    assert_eq!(*fenced.lock().unwrap(), unused_release.then_some(send_id));
     if withdraw_replay || create_replay {
         let waits = roles
             .ledger

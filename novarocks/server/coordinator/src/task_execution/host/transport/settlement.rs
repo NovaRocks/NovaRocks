@@ -19,9 +19,8 @@
 //! evidence; neither this guard nor the host chooses a retry or protocol exit.
 use super::{SendKey, send_reports::SendReports};
 use crate::{
-    rpc::task_transport::wire::{self, AckAddress, SentOperation},
+    rpc::task_transport::wire::{self, SentOperation},
     task_execution::{
-        host::failure_lifecycle::LifecycleStarts,
         intent::{AckPayload, OperationAcknowledgement},
         operation::OperationDispatchResult,
     },
@@ -47,18 +46,9 @@ impl AcceptedReceipts {
             reports,
         }
     }
-    pub(super) fn record_lifecycle_starts(&self, starts: &LifecycleStarts) {
-        for item in &self.pending {
-            let node_execution = match item.sent.address {
-                AckAddress::NodeExecution(node_execution) => node_execution,
-                AckAddress::Task(_) | AckAddress::None => continue,
-            };
-            starts.record(node_execution);
-        }
-    }
-
     #[cfg(novarocks_dev_controls)]
     pub(super) fn record_cleanup_submissions(&self, waits: &[Option<u64>]) {
+        use crate::rpc::task_transport::wire::AckAddress;
         use novarocks_execution_types::OperationKind;
         for (item, wait) in self.pending.iter().zip(waits) {
             let (AckAddress::NodeExecution(p), Some(wait)) = (item.sent.address, wait) else {

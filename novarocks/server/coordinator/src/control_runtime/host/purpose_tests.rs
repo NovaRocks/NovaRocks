@@ -1085,6 +1085,11 @@ fn owner_failure_during_full_credit_probe_reaches_the_original_custodian_before_
 use crate::task_execution::host::failure_supervisor::{
     FailureCleanupPort, FailureCleanupRequest, FailureSupervisor, RunningFailureSupervisor,
 };
+use crate::task_execution::host::{
+    failure_lifecycle::CleanupRequest,
+    failure_supervisor::tests::CleanupPeers,
+    transport::{ActorTransportExecutor, FailureAttempt, FailureResidualPort},
+};
 
 struct SupervisorSource {
     setup: Option<(
@@ -1191,30 +1196,26 @@ impl EffectSource for SupervisorSource {
 }
 
 struct HoldCleanup {
-    reached: tokio::sync::oneshot::Sender<(
-        FailureCleanupRequest,
-        Vec<novarocks_execution_types::AbortNodeExecution>,
-    )>,
+    reached: tokio::sync::oneshot::Sender<(FailureCleanupRequest, Vec<CleanupRequest>)>,
     release: tokio::sync::oneshot::Receiver<()>,
-    aborts: Vec<novarocks_execution_types::AbortNodeExecution>,
 }
-impl FailureCleanupPort for HoldCleanup {
-    fn abort_once(
-        &mut self,
-        request: novarocks_execution_types::AbortNodeExecution,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
-        Box::pin(async move {
-            self.aborts.push(request);
-        })
-    }
-
+impl FailureResidualPort for HoldCleanup {
     fn finish(
         self: Box<Self>,
         original: FailureCleanupRequest,
+        attempts: Vec<FailureAttempt>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async move {
+            for attempt in &attempts {
+                let result = attempt.result.as_ref().unwrap();
+                assert!(attempt.confirmed());
+                assert_eq!(
+                    result.receipt.as_ref().unwrap().operation,
+                    attempt.request.envelope().operation_id()
+                );
+            }
             self.reached
-                .send((original, self.aborts))
+                .send((original, attempts.into_iter().map(|a| a.request).collect()))
                 .unwrap_or_else(|_| panic!("original cleanup observer"));
             self.release.await.unwrap();
         })
@@ -1517,9 +1518,29 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         node_execution.coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let lifecycle = FailureLifecycle::freeze([node_execution, late_node_execution].into_iter());
-    lifecycle.starts().record(node_execution);
-    let late_start = lifecycle.starts();
+    let unsent = NodeExecutionRef::new(
+        execution,
+        node_execution.coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let mut lifecycle =
+        FailureLifecycle::freeze([node_execution, late_node_execution, unsent].into_iter());
+    let header = || {
+        crate::task_execution::intent::OperationAcknowledgement::transport_unknown(
+            novarocks_execution_types::testkit::task_operation_id(),
+            novarocks_execution_types::OperationKind::CreationHeader,
+        )
+    };
+    let peers = CleanupPeers::start([node_execution, late_node_execution, unsent]).await;
+    let a = lifecycle.dispatch_header(node_execution);
+    a.complete(&peers.primary_header().await, true);
+    let late_start = lifecycle.dispatch_header(late_node_execution);
+    let pending = peers.pending_header().await;
+    if already_published {
+        lifecycle.dispatch_header(unsent).complete(&header(), true);
+    }
+    lifecycle.dispatch_header(unsent).unused();
+    peers.expect_aborts();
     let publications = Arc::new(FailurePublications::new(
         registration.clone(),
         activation,
@@ -1811,12 +1832,22 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         registration.clone(),
         ReportedWork::try_new(work, capacity, report).unwrap(),
         consumer,
-        novarocks_coordination_runtime::TransportExecutor::data(tokio::runtime::Handle::current()),
+        ActorTransportExecutor::for_test(tokio::runtime::Handle::current()),
     );
     let cleanup = Arc::new(Mutex::new(None));
     let unresolved = AttemptActionId::new(NonZeroU64::new(7).unwrap());
     let (release, wait) = tokio::sync::oneshot::channel::<()>();
     let (reached, mut reached_cleanup) = tokio::sync::oneshot::channel();
+    let port = peers.port(
+        &registration,
+        &scope,
+        &ledger,
+        &supervisor,
+        Box::new(HoldCleanup {
+            reached,
+            release: wait,
+        }),
+    );
     let executor = Arc::new(HoldingExecutor::default());
     let host = HostRegistry::new(
         runtime.clone(),
@@ -1832,15 +1863,7 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
             policy: CoordinatorLanePolicy::attempt(),
             source: Box::new(SupervisorSource {
                 cleanup: cleanup.clone(),
-                setup: Some((
-                    supervisor,
-                    context,
-                    Box::new(HoldCleanup {
-                        reached,
-                        release: wait,
-                        aborts: Vec::new(),
-                    }),
-                )),
+                setup: Some((supervisor, context, Box::new(port))),
                 running: None,
                 unresolved,
             }),
@@ -1923,6 +1946,14 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
     host.drive(Tick(1), failed_turn);
     let (supervisor, triggering) = cleanup.lock().unwrap().unwrap();
     assert_eq!(triggering, failed);
+    // Do not advance the occupied lifecycle publication, release A, or
+    // deliver B's original header until all three targets have seen Abort.
+    let mut expected = [node_execution, late_node_execution, unsent];
+    expected.sort();
+    peers.wait_aborts().await;
+    if already_published {
+        assert!(facts.try_loan(FactRole::Lifecycle).is_none());
+    }
     let lost = tokio::time::timeout(std::time::Duration::from_secs(1), async {
         loop {
             facts.progress(3, false, false).unwrap();
@@ -1957,7 +1988,7 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
     assert!(matches!(&lost.body, AttemptToLogicalBody::AttemptLost {
         failure, unknown_node_executions, unresolved_actions,
     } if failure.input() == &novarocks_attempt::port_projection::owner_failure()
-        && **unknown_node_executions == [node_execution] && **unresolved_actions == [unresolved]));
+        && unknown_node_executions.is_empty() && **unresolved_actions == [unresolved]));
     if original_prior.is_some() {
         let seen = logical_seen.lock().unwrap();
         let originals = seen
@@ -2006,8 +2037,8 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         reached_cleanup.try_recv(),
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
     ));
-    late_start.record(late_node_execution);
-    drop(late_start);
+    late_start.complete(&pending.await, true);
+    peers.release();
     let (original, aborts) =
         tokio::time::timeout(std::time::Duration::from_secs(1), reached_cleanup)
             .await
@@ -2037,9 +2068,8 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         original.core_panic.downcast_ref::<&str>().copied(),
         Some("fixture failure after original reply admission")
     );
-    let mut expected = [node_execution, late_node_execution];
-    expected.sort();
-    assert_eq!(&*original.unknown_node_executions, &expected);
+    assert!(original.unconfirmed.is_empty());
+    peers.finish().await;
     assert!(
         aborts
             .iter()

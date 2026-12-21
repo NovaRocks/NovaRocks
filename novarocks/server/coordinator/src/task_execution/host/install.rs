@@ -532,6 +532,7 @@ impl InstallAttemptHost<'_> {
                 retirement.host_waker(),
                 auxiliary.raw_failure_publisher(),
             );
+        let executor = ActorTransportExecutor::new(executor, data.control_executor().clone());
         let transport = AttemptTransportBinding {
             counter,
             retirement,
@@ -578,13 +579,13 @@ impl InstallAttemptHost<'_> {
                     split_pump.as_ref(),
                 )
                 .expect("prepaid original pump Sources"),
-            executor: ActorTransportExecutor::new(executor, data.control_executor().clone()),
+            executor: executor.clone(),
             failure: FailureSupervisor::new(
                 runtime.clone(),
                 registered.original.clone(),
                 failure_work,
                 OBSERVER,
-                data.control_executor().clone(),
+                executor,
             ),
         };
         let executor: Arc<dyn EffectExecutor> = Arc::new(AttemptAuxiliaryExecutor);

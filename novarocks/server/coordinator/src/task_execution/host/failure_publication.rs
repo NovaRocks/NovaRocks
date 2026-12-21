@@ -102,7 +102,11 @@ impl std::error::Error for FailurePublicationError {
     }
 }
 
-impl FailureContext {
+impl FailurePublications {
+    pub(crate) fn remote_deadline(&self) -> Option<novarocks_coordination_types::MonotonicInstant> {
+        self.ports.get()?.remote_deadline()
+    }
+
     /// The same running failure Work keeps its unique session across actual
     /// credit waits. Root ACKs remain in their original Source jobs; this
     /// failure path never manufactures another Seal or terminal decision.
@@ -111,11 +115,12 @@ impl FailureContext {
         runtime: &ActorRuntime<CoordinatorActor>,
         ticket: &EffectTicket<CoordinatorEffect>,
         unresolved_actions: Box<[AttemptActionId]>,
+        unknown_node_executions: Box<[novarocks_execution_types::NodeExecutionRef]>,
     ) -> (
         Result<(), Arc<FailurePublicationError>>,
         Option<Result<(), Arc<super::publication::PublicationError>>>,
     ) {
-        let Some(ports) = self.publications.ports.get() else {
+        let Some(ports) = self.ports.get() else {
             return (
                 Err(Arc::new(FailurePublicationError::Runtime(
                     ActorTurnError::PublicationTargetMismatch,
@@ -134,7 +139,7 @@ impl FailureContext {
                 failure: novarocks_coordination_types::ExecutionFailure::from_input(
                     novarocks_attempt::port_projection::owner_failure(),
                 ),
-                unknown_node_executions: self.lifecycle.started_node_executions(),
+                unknown_node_executions,
                 unresolved_actions,
             },
         };

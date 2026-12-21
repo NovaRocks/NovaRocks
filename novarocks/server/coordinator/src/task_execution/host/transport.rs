@@ -65,7 +65,7 @@ pub(crate) use effect_source::{
 };
 #[cfg(test)]
 pub(crate) use failure_abort::SingleSendError;
-pub(crate) use failure_abort::{BackendFailureCleanup, FailureAbortAttempt, FailureResidualPort};
+pub(crate) use failure_abort::{BackendFailureCleanup, FailureAttempt, FailureResidualPort};
 pub(crate) use payloads::SendPayloads;
 #[cfg(test)]
 pub(crate) use prepare::PreparationFailure;

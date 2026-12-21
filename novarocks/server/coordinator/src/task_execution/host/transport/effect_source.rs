@@ -583,14 +583,7 @@ impl AttemptTransportSource {
             context,
             reports,
         )
-        .unwrap_or_else(|original| std::panic::resume_unwind(Box::new(original)))
-        .with_lifecycle(
-            self.failure
-                .as_ref()
-                .expect("live attempt lifecycle")
-                .lifecycle
-                .starts(),
-        );
+        .unwrap_or_else(|original| std::panic::resume_unwind(Box::new(original)));
         self.pending = Some(Prepaid::Send(lane, Box::new(prepared)));
         self.send_idle[lane].pop_front()
     }
@@ -876,6 +869,7 @@ impl EffectSource for AttemptTransportSource {
                 };
                 assert!(self.in_flight.insert(effect.protocol.id));
                 let abort_receipts = prepared.abort_receipts();
+                let reports = prepared.reports().clone();
                 let (job, header) = prepared
                     .bind_tracked(
                         runtime,
@@ -888,6 +882,20 @@ impl EffectSource for AttemptTransportSource {
                         error: original.error,
                         original: Box::new(original),
                     })?;
+                // This turn owns both the bound job and the failure ticket's
+                // roster. A refusal above never registers a dispatch.
+                let EffectBody::SendBatch { batch } = &effect.protocol.body else {
+                    unreachable!("original bound send")
+                };
+                reports.bind_lifecycle(
+                    &mut self
+                        .failure
+                        .as_mut()
+                        .expect("live attempt lifecycle")
+                        .lifecycle,
+                    batch,
+                    self.contexts[&batch.backend].clock.as_ref(),
+                );
                 let abort_keys = abort_receipts
                     .into_iter()
                     .map(|(key, receipt)| {

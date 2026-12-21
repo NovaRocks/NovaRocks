@@ -20,9 +20,7 @@ use super::settlement::AcceptedReceipts;
 use crate::rpc::task_transport::wire::EncodedMethodRequest;
 #[cfg(any(test, novarocks_dev_controls))]
 use crate::rpc::transport::Client;
-use crate::task_execution::{
-    host::failure_lifecycle::LifecycleStarts, operation::OperationDispatchResult,
-};
+use crate::task_execution::operation::OperationDispatchResult;
 use novarocks_coordination_types::MonotonicClock;
 use novarocks_coordinator_rpc::apply::ReadyApply;
 pub(crate) async fn send_operations_in(
@@ -31,7 +29,6 @@ pub(crate) async fn send_operations_in(
     expires_at: tokio::time::Instant,
     receipts: &mut AcceptedReceipts,
     clock: &dyn MonotonicClock,
-    lifecycle: Option<&LifecycleStarts>,
     selected: ReadyApply,
 ) -> Result<(), OperationDispatchResult> {
     #[cfg(novarocks_dev_controls)]
@@ -55,9 +52,6 @@ pub(crate) async fn send_operations_in(
             #[cfg(test)]
             client.observe_apply(crate::rpc::transport::ApplyEvent::Submitted);
             receipts.report_submission(clock);
-            if let Some(starts) = lifecycle {
-                receipts.record_lifecycle_starts(starts);
-            }
             #[cfg(novarocks_dev_controls)]
             if let Some((scope, waits)) = &cleanup_probe
                 && scope.is_active()
