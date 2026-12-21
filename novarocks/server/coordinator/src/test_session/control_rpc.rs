@@ -35,6 +35,7 @@ use std::{
 #[serde(rename_all = "kebab-case")]
 enum Action {
     RefuseCreate,
+    AttemptPanic,
     HoldDial,
     SubscriptionLiveness,
     Observe,
@@ -167,6 +168,54 @@ impl ControlRpc {
             );
         }
     }
+    pub(crate) fn panic_after_acceptance(
+        &self,
+        observation: &novarocks_attempt::input::OperationObservation,
+    ) {
+        use novarocks_attempt::input::AckPayload;
+        use novarocks_execution_types::{OperationKind, OperationOutcome};
+        let reply = &observation.reply;
+        let AckPayload::Create(receipt) = reply.payload() else {
+            return;
+        };
+        if observation.reply_contract_violation
+            || reply.kind() != OperationKind::CreateTask
+            || reply.worker_outcome() != Some(OperationOutcome::Accepted)
+            || receipt.current_status().is_terminal()
+        {
+            return;
+        }
+        let task = receipt.identity();
+        let execution = task.query_execution_id();
+        let Some(grant) = self
+            .grant(execution)
+            .filter(|g| g.target.action == Action::AttemptPanic)
+        else {
+            return;
+        };
+        let scope = grant.permission.cancellation();
+        let ProcessBinding::Coordinator(coordinator) = scope.process() else {
+            return;
+        };
+        let Ok(mut claim) = grant.permission.claim_once(scope.process()) else {
+            return;
+        };
+        if claim.record_hit().is_err() {
+            return;
+        }
+        eprintln!(
+            "{} token={} execution_id={} coordinator={coordinator} backend={} operation={} stage={} task={}",
+            markers::CONTROL_RPC_ATTEMPT_PANIC,
+            grant.target.token.escape_default(),
+            execution_id(execution),
+            task.worker_process_id(),
+            reply.operation_id(),
+            task.stage_id().get(),
+            task.task_id().get(),
+        );
+        panic!("injected attempt failure after Worker acceptance");
+    }
+
     pub(crate) fn close_create_gate(
         &self,
         identity: TaskIdentity,

@@ -60,6 +60,7 @@ impl WorkerCalls {
         Ok(self.reserve_dial(pool, slot))
     }
 
+    // Design: ADR-0360 (docs/adr/ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md)
     pub(super) fn reserve_dial(&self, pool: &mut LanePool, slot: RpcChannelSlot) -> DialSelection {
         let row = &mut pool.rows[slot.index];
         let (generation, done, job) = match row {

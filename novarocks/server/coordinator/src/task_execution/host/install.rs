@@ -397,6 +397,10 @@ impl InstallAttemptHost<'_> {
                 .expect("prepaid original observation Source")
         };
         let (work, payer) = funding.parent();
+        #[cfg(novarocks_dev_controls)]
+        {
+            registered.control_rpc = data.control_rpc.clone();
+        }
         registered
             .bind_source_parent(runtime, work, payer)
             .expect("prepaid original attempt Source");

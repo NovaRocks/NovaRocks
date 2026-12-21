@@ -2084,6 +2084,7 @@ Native Task creation, progress, retry, and closure
 
 **System primary**
 
+- `system-scenario:control-rpc/attempt-panic` · [definition](../system-test-runner/src/scenarios/control_rpc_progress/attempt_panic.rs)
 - `system-scenario:control-rpc/local-refusal` · [definition](../system-test-runner/src/scenarios/control_rpc_progress.rs)
 - `system-scenario:execution-failure/accepted-prepared-failure-delayed-exit` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
 - `system-scenario:execution-failure/node-execution-owner-panic-held-prepared-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)

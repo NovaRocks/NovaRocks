@@ -190,6 +190,13 @@ pub(in crate::scenarios) struct ManifestSplitOpenTarget {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum ControlRpcAction<'a> {
+    RefuseCreate,
+    AttemptPanic,
+    HoldDial(&'a std::path::Path),
+}
+
+#[derive(Clone, Copy)]
 enum StatementRefinement<'a> {
     Receive(&'a super::direct_execution_controls::DirectIntentOwner),
     BeforeSchemaFailure,
@@ -201,7 +208,7 @@ enum StatementRefinement<'a> {
     WorkerDrain(usize, &'a super::work_termination::Gate),
     ManifestSplitOpen(&'a [ManifestSplitOpenTarget]),
     SubscriptionLiveness(&'a [(usize, &'static str)]),
-    ControlRpc(Option<&'a std::path::Path>),
+    ControlRpc(ControlRpcAction<'a>),
     StatementWork(&'a [(usize, &'static str)]),
 }
 impl SqlIntentOwner {
@@ -433,14 +440,14 @@ impl SqlIntentOwner {
         specs: Vec<StatementSpec>,
         cluster_size: usize,
         deadline: Instant,
-        barrier: Option<&std::path::Path>,
+        action: ControlRpcAction<'_>,
     ) -> Result<ClusterTestSessionPlan> {
         self.freeze_internal(
             specs,
             &[],
             cluster_size,
             deadline,
-            Some(StatementRefinement::ControlRpc(barrier)),
+            Some(StatementRefinement::ControlRpc(action)),
         )
     }
     pub(super) fn freeze_statement_work(
@@ -622,18 +629,21 @@ impl SqlIntentOwner {
                     );
                 }
             }
-            if let Some(StatementRefinement::ControlRpc(barrier)) = refinement
-                && (statement_index == 0 || barrier.is_some())
+            if let Some(StatementRefinement::ControlRpc(action)) = refinement
+                && (statement_index == 0 || matches!(action, ControlRpcAction::HoldDial(_)))
             {
-                let action = match (statement_index, barrier) {
-                    (0, None) => "refuse-create",
-                    (0, Some(_)) => "hold-dial",
-                    _ => "observe",
+                let (action, barrier) = match action {
+                    ControlRpcAction::RefuseCreate => ("refuse-create", None),
+                    ControlRpcAction::AttemptPanic => ("attempt-panic", None),
+                    ControlRpcAction::HoldDial(path) if statement_index == 0 => {
+                        ("hold-dial", Some(path))
+                    }
+                    ControlRpcAction::HoldDial(_) => ("observe", None),
                 };
                 add(
                     launches.get_mut(&RoleSlot::Coordinator).unwrap(),
                     "control-rpc",
-                    json!({"token":token,"action":action,"barrier":barrier.filter(|_|statement_index==0)}),
+                    json!({"token":token,"action":action,"barrier":barrier}),
                 );
             }
             if let Some(StatementRefinement::ManifestSplitOpen(targets)) = refinement {

@@ -170,6 +170,7 @@ impl FailureSupervisor {
         self.original.reservation_id()
     }
 
+    // Design: ADR-0360 (docs/adr/ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md)
     pub(crate) fn start(
         self,
         ticket: EffectTicket<CoordinatorEffect>,
