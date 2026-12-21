@@ -503,14 +503,9 @@ fn open_producer(
             operation: Some(proto::task_operation::Operation::UpdateTask(
                 proto::UpdateTaskRequest {
                     identity: Some(producer.identity.clone()),
-                    domains: vec![proto::TaskDomainUpdate {
-                        domain: Some(proto::task_domain_update::Domain::OpenExchangeEdges(
-                            proto::OpenExchangeEdgesDomain {
-                                version: 1,
-                                edge_ids,
-                            },
-                        )),
-                    }],
+                    update: Some(proto::update_task_request::Update::OpenExchangeEdges(
+                        proto::OpenExchangeEdgesDomain { edge_ids },
+                    )),
                 },
             )),
         },

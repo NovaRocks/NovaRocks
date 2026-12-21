@@ -477,7 +477,7 @@ async fn hold_connector_reader_close(
     claim.wait_for_action_end().await
 }
 
-/// Activate a held split only for the selected, accepted terminal assignment.
+/// Select the terminal reply only after the Worker has accepted its nonempty input.
 /// Publication failure leaves rollback with the caller's original reservation.
 pub fn activate_terminal_update(
     controls: &RpcTestControls,

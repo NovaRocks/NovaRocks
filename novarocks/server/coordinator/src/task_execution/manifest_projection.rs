@@ -50,6 +50,46 @@ use std::{
     time::Duration,
 };
 
+/// Stateless codec arithmetic shared by the real core and protocol fixtures.
+pub(crate) fn price_task(
+    fields: novarocks_attempt::dispatch::TaskOperationFields<'_>,
+) -> Result<novarocks_attempt::start::OperationSize, novarocks_attempt::error::TaskExecutionError> {
+    use novarocks_attempt::{
+        dispatch::TaskOperationFields, effect::TaskDomainIntent, start::OperationSize,
+    };
+    use novarocks_rpc_codec::operation::wire_size::{self, UpdateFields};
+    let sizes = match fields {
+        TaskOperationFields::Update {
+            identity,
+            wait,
+            domain,
+        } => {
+            let fields = match domain {
+                TaskDomainIntent::SplitAssignment { queued_bytes, .. } => {
+                    UpdateFields::Split(*queued_bytes)
+                }
+                TaskDomainIntent::OpenExchangeEdges { edges } => UpdateFields::Open(edges),
+                TaskDomainIntent::CloseExchangeDestination { destinations } => {
+                    UpdateFields::Withdraw(destinations)
+                }
+                TaskDomainIntent::TaskDynamicFilter { version, payload } => {
+                    UpdateFields::Filter(*version, payload.queued_bytes)
+                }
+            };
+            wire_size::task_update_sizes(wait, identity, fields)
+        }
+        TaskOperationFields::Cancel(request) => wire_size::cancel(request, true)
+            .and_then(wire_size::batch_item)
+            .and_then(|item| Ok((item, wire_size::cancel_reply_bound()?))),
+    };
+    let (request, reply) = sizes.map_err(|_| {
+        novarocks_attempt::error::TaskExecutionError::Schedule(
+            "Task operation size overflow".into(),
+        )
+    })?;
+    Ok(OperationSize { request, reply })
+}
+
 /// Facts owned by the projected attempt across the handoff to the original QA drive.
 pub(crate) struct ManifestAttemptInputs {
     pub(crate) plan: PlanSeal,

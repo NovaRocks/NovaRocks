@@ -26,7 +26,7 @@ pub(super) enum TaskDomainWaiter {
     Request {
         request: NonZeroU64,
         payload: PayloadId,
-        updates: Vec<TaskDomainInput>,
+        update: TaskDomainInput,
     },
     Completed {
         request: NonZeroU64,
@@ -99,11 +99,11 @@ impl NodeExecutionCore {
             TaskDomainWaiter::Request {
                 request,
                 payload,
-                updates,
+                update,
             } => {
-                // This request already consumed its original cut. Starting
-                // the journal never repeats task_request_cut/handle_request.
-                self.start_task_domain(request, task, payload, updates, step)?;
+                // This request already consumed its original cut. Applying
+                // the update never repeats task_request_cut/handle_request.
+                self.start_task_domain(request, task, payload, update, step)?;
             }
         }
         Ok(())

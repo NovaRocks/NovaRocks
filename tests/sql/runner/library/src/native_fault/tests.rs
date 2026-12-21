@@ -33,7 +33,8 @@ fn step(kind: Fault) -> SqlStep {
         sql: "SELECT 45".into(),
         meta: QueryMeta {
             query_lifecycle_fault: Some(QueryLifecycleFaultDirective { kind, be_index: 0 }),
-            task_update_replay_barrier: (kind == Fault::TaskUpdateTerminalAckDrop).then_some(true),
+            hold_task_status_until_replay: (kind == Fault::TaskUpdateTerminalAckDrop)
+                .then_some(true),
             ..Default::default()
         },
     }
@@ -58,7 +59,7 @@ fn only_selected_single_task_actions_require_the_native_oracle() {
     }
     assert!(!required(&step(Fault::TaskExecutionFailure)).contains(&ORACLE));
     let mut mixed = step(Fault::TaskUpdateTerminalAckDrop);
-    mixed.meta.task_update_replay_barrier = None;
+    mixed.meta.hold_task_status_until_replay = None;
     assert_eq!(
         Expectation::selected(&mixed.meta).unwrap().requirement,
         Requirement::Hit

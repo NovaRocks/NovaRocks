@@ -247,7 +247,13 @@ impl Run {
         let sources = input.sources;
         let activation = input.activation.identity;
         let mut run = Self {
-            core: Core::new(input).unwrap(),
+            core: Core::new(input, |_| {
+                Ok(novarocks_attempt::start::OperationSize {
+                    request: 256,
+                    reply: 256,
+                })
+            })
+            .unwrap(),
             sources,
             activation,
             now,

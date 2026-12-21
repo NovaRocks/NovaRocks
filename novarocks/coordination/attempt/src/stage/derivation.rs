@@ -40,7 +40,7 @@ impl DerivedEdgeEffect {
         }
     }
 }
-/// A normal close is emitted before any opening it enables.
+/// The producer rechecks demand and confirmation before freezing an open.
 pub(crate) fn destination(
     tracker: &mut EdgeOpenTracker,
     destination: TaskIdentity,

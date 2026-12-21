@@ -499,6 +499,10 @@ impl ScanOp for ConnectorScanOp {
         Arc::clone(&self.stream) as Arc<dyn ScanStreamSource>
     }
 
+    fn finish_demand(&self) {
+        self.queue.finish_demand();
+    }
+
     fn on_output_backpressure(&self, paused: bool) {
         self.flow.on_backpressure(paused);
     }

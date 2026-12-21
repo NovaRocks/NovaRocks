@@ -165,13 +165,8 @@ pub use convergence::{
     TaskConvergence, TaskConvergenceAdvance, TaskConvergenceRejection, TaskConvergenceSnapshot,
 };
 pub use credential_slot::NodeExecutionCredentialSlot;
-pub use domain::{
-    DomainPolicyRejection, NodeExecutionDomains, TaskDomains, commit_task_domain_updates,
-    plan_task_domain_updates, task_domain_reaches_execution, validate_task_domain_membership,
-};
+pub use domain::NodeExecutionDomains;
 pub use drain::{WorkerDrainState, WorkerServingState};
-#[cfg(novarocks_dev_controls)]
-pub use host::TestTaskUpdateConsumptionReservation;
 pub use host::{
     FinalNodeExecutionEvidence, FrozenCodecContent, HostRejection, NodeExecutionHost,
     NodeExecutionHostFactory, NodeExecutionHostInstance, NodeExecutionMaterializationControl,
@@ -227,11 +222,6 @@ pub use task_creation_gate::{NoopTaskCreationGate, TaskCreationGate};
 pub use task_diagnostics::{
     PreparedCleanupDiagnostic, TaskDiagnosticKind, TaskSecondaryDiagnostic,
     TaskSecondaryDiagnosticsSnapshot,
-};
-pub use task_domain_execution::{
-    DomainExecutionRejection, apply_planned_task_domain_updates, apply_task_domain_updates,
-    commit_task_domain_execution_updates, plan_task_domain_execution_updates,
-    validate_task_domain_execution_membership,
 };
 pub use task_execution_ports::{
     NodeExecutionLifecycleObserver, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolObserver,

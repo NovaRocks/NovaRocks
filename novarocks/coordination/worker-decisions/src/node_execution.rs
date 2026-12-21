@@ -20,7 +20,8 @@
 use crate::control::HeaderFacts;
 use crate::creation::RequestReplyTag;
 use crate::domain::{
-    CredentialState, NodeExecutionDomainInput, NodeExecutionDomains, TaskDomainInput, TaskDomains,
+    CredentialState, NodeExecutionDomainInput, NodeExecutionDomains, TaskDomainDecision,
+    TaskDomainInput, TaskDomains,
 };
 use crate::{
     conclusion::{adjudicate, terminal_state, terminating_state},
@@ -37,7 +38,7 @@ use novarocks_execution_types::{
 };
 use novarocks_execution_types::{
     CancelReason, DomainProgression, DomainVersion, ExchangeEdgeId, OperationDomainFailure,
-    TaskOutputFacts, TaskResourceFacts,
+    TaskDomainApplication, TaskOutputFacts, TaskResourceFacts,
 };
 use novarocks_execution_types::{
     DynamicFilterAdvertisement, FINAL_TASK_INFO_MAX_OPERATORS, FinalTaskInfo, FinalTaskInfoKey,
@@ -197,7 +198,7 @@ pub struct TaskShape {
 struct PendingTaskUpdate {
     request: NonZeroU64,
     payload: PayloadId,
-    transaction: crate::domain::TaskDomainTransaction,
+    update: TaskDomainInput,
 }
 #[derive(Debug)]
 struct PendingNodeExecutionUpdate {
@@ -261,7 +262,7 @@ pub enum NodeExecutionCommand {
     UpdateTask {
         task: TaskIdentity,
         payload: PayloadId,
-        updates: Vec<TaskDomainInput>,
+        update: TaskDomainInput,
     },
     UpdateNodeExecution {
         payload: PayloadId,
@@ -463,7 +464,7 @@ pub enum NodeExecutionInput {
     TaskUpdateApplied {
         request: NonZeroU64,
         task: TaskIdentity,
-        result: Result<Vec<Option<u64>>, TaskUpdateRefusal>,
+        result: Result<TaskDomainApplication, TaskUpdateRefusal>,
     },
     NodeExecutionUpdateApplied {
         request: NonZeroU64,
@@ -520,6 +521,7 @@ pub enum NodeExecutionInput {
     },
     /// Complete queue membership captured before enabling the sampler.
     InstalledTask {
+        withdrawable_edges: BTreeSet<ExchangeEdgeId>,
         split_progress: novarocks_execution_types::SplitProgressSnapshot,
         task: TaskIdentity,
     },
@@ -624,11 +626,11 @@ pub enum NodeExecutionEffect {
         node_execution: NodeExecutionRef,
     },
 
-    ApplyTaskDomains {
+    ApplyTaskDomain {
         request: NonZeroU64,
         task: TaskIdentity,
         payload: PayloadId,
-        progressions: Arc<Vec<DomainProgression>>,
+        change: Arc<TaskDomainInput>,
     },
     WaitTaskDomain {
         request: NonZeroU64,
@@ -795,7 +797,7 @@ impl NodeExecutionStep {
             matches!(
                 effect,
                 NodeExecutionEffect::ApplyNodeExecutionDomain { request, .. }
-                    | NodeExecutionEffect::ApplyTaskDomains { request, .. }
+                    | NodeExecutionEffect::ApplyTaskDomain { request, .. }
                     if *request == token
             )
         })
@@ -1452,11 +1454,7 @@ impl NodeExecutionCore {
                 }
                 self.task_domains.insert(
                     task,
-                    TaskDomains::from_frozen_shape(
-                        Default::default(),
-                        shape.edges,
-                        shape.destinations,
-                    ),
+                    TaskDomains::from_frozen_shape(shape.edges, shape.destinations),
                 );
             }
             NodeExecutionInput::TaskUpdateApplied {
@@ -1771,10 +1769,11 @@ impl NodeExecutionCore {
                 self.publish_installation(task, &mut step)?;
             }
             NodeExecutionInput::InstalledTask {
+                withdrawable_edges,
                 split_progress,
                 task,
             } => {
-                self.installed_task(task, split_progress, &mut step)?;
+                self.installed_task(task, split_progress, withdrawable_edges, &mut step)?;
             }
             NodeExecutionInput::Running { task } | NodeExecutionInput::Flushing { task } => {
                 let target = if matches!(input, NodeExecutionInput::Running { .. }) {
@@ -2074,8 +2073,8 @@ impl NodeExecutionCore {
             NodeExecutionCommand::UpdateTask {
                 task,
                 payload,
-                updates,
-            } => self.update_task(request, task, payload, updates, step)?,
+                update,
+            } => self.update_task(request, task, payload, update, step)?,
             NodeExecutionCommand::UpdateNodeExecution { payload, update } => {
                 self.update_node_execution(request, payload, update, step)?
             }
@@ -2870,7 +2869,7 @@ impl NodeExecutionCore {
         request: NonZeroU64,
         task: TaskIdentity,
         payload: PayloadId,
-        updates: Vec<TaskDomainInput>,
+        update: TaskDomainInput,
         step: &mut NodeExecutionStep,
     ) -> Result<(), CoreError> {
         if !matches!(self.state, NodeExecutionState::Active) {
@@ -2924,7 +2923,7 @@ impl NodeExecutionCore {
                 domain_waiters::TaskDomainWaiter::Request {
                     request,
                     payload,
-                    updates,
+                    update,
                 },
             );
             step.effects.push(NodeExecutionEffect::WaitTaskDomain {
@@ -2935,17 +2934,17 @@ impl NodeExecutionCore {
             self.refresh_task_domain_waiter(task);
             return Ok(());
         }
-        self.start_task_domain(request, task, payload, updates, step)
+        self.start_task_domain(request, task, payload, update, step)
     }
     fn start_task_domain(
         &mut self,
         request: NonZeroU64,
         task: TaskIdentity,
         payload: PayloadId,
-        updates: Vec<TaskDomainInput>,
+        update: TaskDomainInput,
         step: &mut NodeExecutionStep,
     ) -> Result<(), CoreError> {
-        let Some(domains) = self.task_domains.remove(&task) else {
+        let Some(domains) = self.task_domains.get(&task) else {
             step.reply(
                 request,
                 NodeExecutionReplyBody::Verdict(RequestResult::Outcome(
@@ -2973,33 +2972,35 @@ impl NodeExecutionCore {
         } else {
             None
         };
-        let mut transaction = crate::domain::TaskDomainTransaction::new(domains, updates);
-        let refusal = if let Some(blocked) = refusal {
+        let body = if let Some(blocked) = refusal {
             blocked
         } else {
-            match transaction.project() {
-                Ok(()) => {
-                    step.effects.push(NodeExecutionEffect::ApplyTaskDomains {
+            match domains.decide(&update) {
+                Ok(TaskDomainDecision::Apply(change)) => {
+                    step.effects.push(NodeExecutionEffect::ApplyTaskDomain {
                         request,
                         task,
                         payload,
-                        progressions: transaction.progressions(),
+                        change: Arc::new(change),
                     });
                     self.pending_task_updates.insert(
                         task,
                         PendingTaskUpdate {
                             request,
                             payload,
-                            transaction,
+                            update,
                         },
                     );
                     return Ok(());
                 }
+                Ok(TaskDomainDecision::Replay(receipt)) => NodeExecutionReplyBody::TaskDomain {
+                    outcome: OperationOutcome::Idempotent,
+                    receipt: Arc::new(receipt),
+                },
                 Err(conflict) => NodeExecutionReplyBody::Domain(DomainRefusal::policy(conflict)),
             }
         };
-        self.task_domains.insert(task, transaction.rollback());
-        step.reply(request, refusal);
+        step.reply(request, body);
         self.complete_task_domain_source(task, request, payload);
         step.effects
             .push(NodeExecutionEffect::WakeTaskDomains { task });
@@ -3010,7 +3011,7 @@ impl NodeExecutionCore {
         &mut self,
         request: NonZeroU64,
         task: TaskIdentity,
-        result: Result<Vec<Option<u64>>, TaskUpdateRefusal>,
+        result: Result<TaskDomainApplication, TaskUpdateRefusal>,
         step: &mut NodeExecutionStep,
     ) -> Result<(), CoreError> {
         self.flush(task, step)?;
@@ -3027,44 +3028,29 @@ impl NodeExecutionCore {
         {
             return Err(CoreError::IllegalFact);
         }
-        if result
-            .as_ref()
-            .is_ok_and(|q| !pending.transaction.can_commit(q))
-        {
-            return Err(CoreError::IllegalFact);
-        }
         let original = self
             .pending_task_updates
             .remove(&task)
             .expect("validated update");
-        let (domains, body) = match result {
-            Ok(queued) => {
-                let (domains, receipts, applied) = original.transaction.commit(queued);
-                let outcome = if applied {
-                    OperationOutcome::Accepted
-                } else {
-                    OperationOutcome::Idempotent
-                };
-                (
-                    domains,
-                    NodeExecutionReplyBody::TaskDomain {
-                        outcome,
-                        receipts: Arc::new(receipts),
-                    },
-                )
+        let body = match result {
+            Ok(applied) => {
+                let domains = self
+                    .task_domains
+                    .get_mut(&task)
+                    .ok_or(CoreError::UnknownTask)?;
+                let receipt = domains
+                    .commit(original.update, applied)
+                    .ok_or(CoreError::IllegalFact)?;
+                NodeExecutionReplyBody::TaskDomain {
+                    outcome: OperationOutcome::Accepted,
+                    receipt: Arc::new(receipt),
+                }
             }
-            Err(TaskUpdateRefusal::Terminal) => (
-                original.transaction.rollback(),
-                NodeExecutionReplyBody::Verdict(RequestResult::Outcome(
-                    OperationOutcome::TerminalRejected,
-                )),
+            Err(TaskUpdateRefusal::Terminal) => NodeExecutionReplyBody::Verdict(
+                RequestResult::Outcome(OperationOutcome::TerminalRejected),
             ),
-            Err(TaskUpdateRefusal::Domain(failure)) => (
-                original.transaction.rollback(),
-                NodeExecutionReplyBody::Domain(*failure),
-            ),
+            Err(TaskUpdateRefusal::Domain(failure)) => NodeExecutionReplyBody::Domain(*failure),
         };
-        self.task_domains.insert(task, domains);
         step.reply(request, body);
         self.complete_task_domain_source(task, request, original.payload);
         step.effects

@@ -176,9 +176,7 @@ impl FrozenSendRequests {
             let request = UpdateTask::try_new(
                 envelope.operation_id(),
                 identity,
-                vec![TaskDomainUpdate::SplitAssignment(
-                    original.assignment.clone(),
-                )],
+                TaskDomainUpdate::SplitAssignment(original.assignment.clone()),
             )
             .map_err(|_| SendBindingError::WrongRequest)?;
             let request = request.with_max_wait(envelope.max_wait());
@@ -223,46 +221,29 @@ impl FrozenSendRequests {
             ProtocolIntent::UpdateTask {
                 envelope,
                 identity,
-                domains,
-            } if matches!(domains.as_ref(), [TaskDomainIntent::SplitAssignment { .. }]) => {
-                self.resolve_split_payload(*envelope, *identity, &domains[0])?
+                domain,
+            } if matches!(domain.as_ref(), TaskDomainIntent::SplitAssignment { .. }) => {
+                self.resolve_split_payload(*envelope, *identity, domain)?
             }
             ProtocolIntent::UpdateTask {
                 envelope,
                 identity,
-                domains,
-            } if domains.iter().all(|domain| {
-                matches!(
-                    domain,
-                    TaskDomainIntent::OpenExchangeEdges { .. }
-                        | TaskDomainIntent::CloseExchangeDestination { .. }
-                )
-            }) =>
-            {
-                // Exchange updates have no external payload to recover. The
-                // frozen Core values are the complete immutable request.
-                let domains = domains
-                    .iter()
-                    .map(|domain| match domain {
-                        TaskDomainIntent::OpenExchangeEdges { version, edges } => {
-                            TaskDomainUpdate::OpenExchangeEdges {
-                                version: *version,
-                                edges: edges.clone(),
-                            }
+                domain,
+            } => {
+                let value = match domain.as_ref() {
+                    TaskDomainIntent::OpenExchangeEdges { edges } => {
+                        TaskDomainUpdate::OpenExchangeEdges {
+                            edges: edges.clone(),
                         }
-                        TaskDomainIntent::CloseExchangeDestination {
-                            version,
-                            edge,
-                            destination,
-                        } => TaskDomainUpdate::CloseExchangeDestination {
-                            version: *version,
-                            edge: *edge,
-                            destination: *destination,
-                        },
-                        _ => unreachable!("original inline exchange domains"),
-                    })
-                    .collect();
-                let request = UpdateTask::try_new(envelope.operation_id(), *identity, domains)
+                    }
+                    TaskDomainIntent::CloseExchangeDestination { destinations } => {
+                        TaskDomainUpdate::CloseExchangeDestination {
+                            destinations: destinations.clone(),
+                        }
+                    }
+                    _ => return Err(SendBindingError::MissingRequest),
+                };
+                let request = UpdateTask::try_new(envelope.operation_id(), *identity, value)
                     .map_err(|_| SendBindingError::WrongRequest)?;
                 let request = request.with_max_wait(envelope.max_wait());
                 if request.envelope() != *envelope {

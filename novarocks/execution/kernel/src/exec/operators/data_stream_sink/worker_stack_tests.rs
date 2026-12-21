@@ -646,7 +646,6 @@ fn run_worker_with_input(
     .unwrap();
     gates
         .open(
-            crate::task_execution::domain::EdgeOpenVersion::FIRST,
             &(0..destinations)
                 .map(|i| edge_id(i as u32 + 1))
                 .collect::<Vec<_>>(),

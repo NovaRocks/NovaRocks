@@ -37,9 +37,6 @@ use novarocks_rpc_codec::connector_read::ConnectorReadEncoder;
 #[cfg(test)]
 use super::handle::Split;
 
-/// Largest number of splits one assignment may carry, matching the wire bound.
-pub(crate) const MAX_SPLITS_PER_ASSIGNMENT: usize = 4096;
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum SplitAssignmentError {
     /// A plan node already reached its terminal marker.
@@ -48,11 +45,6 @@ pub(crate) enum SplitAssignmentError {
     },
     SequenceOverflow {
         plan_node_id: i32,
-    },
-    /// The batch would exceed the per-assignment split bound.
-    BatchTooLarge {
-        plan_node_id: i32,
-        splits: usize,
     },
 }
 
@@ -66,13 +58,6 @@ impl fmt::Display for SplitAssignmentError {
             Self::AlreadyTerminal { plan_node_id } => write!(
                 formatter,
                 "plan node {plan_node_id} already reached no-more-splits"
-            ),
-            Self::BatchTooLarge {
-                plan_node_id,
-                splits,
-            } => write!(
-                formatter,
-                "plan node {plan_node_id} assignment carries {splits} splits, above the bound"
             ),
         }
     }
@@ -167,12 +152,6 @@ impl PlanNodeAssignmentState {
         if self.is_terminal(plan_node_id) {
             return Err(SplitAssignmentError::AlreadyTerminal { plan_node_id });
         }
-        if assignment.splits.len() > MAX_SPLITS_PER_ASSIGNMENT {
-            return Err(SplitAssignmentError::BatchTooLarge {
-                plan_node_id,
-                splits: assignment.splits.len(),
-            });
-        }
         if let Some(last) = assignment.splits.last() {
             self.sequences.last.insert(plan_node_id, last.sequence_id);
         }
@@ -212,18 +191,18 @@ impl PlanNodeAssignmentState {
 /// A driver owns this value until it observes a terminal acknowledgement. It
 /// may pass the same borrowed request to its transport more than once after an
 /// unknown network outcome; every egress encoding therefore starts from these
-/// fixed assignments rather than rebuilding their sequence space.
+/// original assignment without rebuilding the sequence space.
 #[derive(Clone, Debug)]
-pub(crate) struct TaskSplitAssignments {
+pub(crate) struct TaskSplitAssignment {
     task_key: UniqueId,
-    assignments: Vec<SplitAssignment>,
+    assignment: SplitAssignment,
 }
 
-impl TaskSplitAssignments {
-    pub(crate) fn new(task_key: UniqueId, assignments: Vec<SplitAssignment>) -> Self {
+impl TaskSplitAssignment {
+    pub(crate) fn new(task_key: UniqueId, assignment: SplitAssignment) -> Self {
         Self {
             task_key,
-            assignments,
+            assignment,
         }
     }
 
@@ -231,8 +210,19 @@ impl TaskSplitAssignments {
         self.task_key
     }
 
-    pub(crate) fn assignments(&self) -> &[SplitAssignment] {
-        &self.assignments
+    pub(crate) fn assignment(&self) -> &SplitAssignment {
+        &self.assignment
+    }
+    #[cfg(test)]
+    pub(crate) fn empty_seal(task_key: UniqueId) -> Self {
+        Self::new(
+            task_key,
+            SplitAssignment(dto::SplitAssignment {
+                plan_node_id: 1,
+                splits: vec![],
+                no_more_splits: true,
+            }),
+        )
     }
 }
 
@@ -268,17 +258,6 @@ mod tests {
         assert_eq!(
             SplitAssignmentError::AlreadyTerminal { plan_node_id: 9 }.to_string(),
             "plan node 9 already reached no-more-splits"
-        );
-        assert_eq!(
-            SplitAssignmentError::BatchTooLarge {
-                plan_node_id: 9,
-                splits: MAX_SPLITS_PER_ASSIGNMENT + 1
-            }
-            .to_string(),
-            format!(
-                "plan node 9 assignment carries {} splits, above the bound",
-                MAX_SPLITS_PER_ASSIGNMENT + 1
-            )
         );
     }
 }

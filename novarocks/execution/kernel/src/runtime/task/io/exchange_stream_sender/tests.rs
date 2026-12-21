@@ -2267,7 +2267,7 @@ fn a_demand_retry_keeps_the_sender_group_live_until_the_timer_exits() {
     use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task::io::exchange_edge::{ExchangeDestinationKey, ExchangeEdgeGates};
     use crate::runtime::task::io::exchange_sender_group::ExchangeSenderGroup;
-    use crate::task_execution::domain::{EdgeOpenVersion, ExchangeEdgeId};
+    use crate::task_execution::domain::ExchangeEdgeId;
     use novarocks_execution_types::TaskFailurePhase;
 
     let transport = Scripted::granting();
@@ -2300,9 +2300,7 @@ fn a_demand_retry_keeps_the_sender_group_live_until_the_timer_exits() {
         )],
     )])
     .unwrap();
-    gates
-        .open(EdgeOpenVersion::new(1).unwrap(), &[edge])
-        .unwrap();
+    gates.open(&[edge]).unwrap();
     let group = ExchangeSenderGroup::new();
     group
         .bind(

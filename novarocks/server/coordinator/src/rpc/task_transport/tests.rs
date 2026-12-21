@@ -122,13 +122,13 @@ fn update_intent(task: u32, backend: WorkerProcessId, version: u64) -> Operation
         UpdateTask::try_new(
             novarocks_execution_types::testkit::task_operation_id(),
             identity(task, backend),
-            vec![TaskDomainUpdate::TaskDynamicFilter {
+            TaskDomainUpdate::TaskDynamicFilter {
                 version: DomainVersion::new(version).expect("a positive domain version"),
                 payload: Arc::new(WireContent::new(
                     b"novarocks.test.task_dynamic_filter.v1",
                     filter::RuntimeFilterEnvelope::default(),
                 )),
-            }],
+            },
         )
         .expect("one domain is an update"),
     ))
@@ -631,6 +631,7 @@ impl TaskWirePeer {
     async fn apply_operations(
         &self,
         request: Request<proto::ApplyTaskOperationsRequest>,
+        control: Option<Vec<codec::DecodedOperation>>,
     ) -> Result<Response<proto::ApplyTaskOperationsResponse>, Status> {
         let request = request.into_inner();
         if self
@@ -640,11 +641,11 @@ impl TaskWirePeer {
             .node_execution_only
             .is_some()
         {
-            return self.apply_node_execution_only(request);
+            return self.apply_node_execution_only(request, control);
         }
         let scripted = self.state.lock().expect("peer state").single_root.is_some();
         if scripted {
-            return self.apply_single_root(request).await;
+            return self.apply_single_root(request, control).await;
         }
         let answer = {
             let mut state = self.state.lock().expect("peer state");
@@ -766,17 +767,23 @@ impl TaskWirePeer {
     async fn apply_single_root(
         &self,
         request: proto::ApplyTaskOperationsRequest,
+        control: Option<Vec<codec::DecodedOperation>>,
     ) -> Result<Response<proto::ApplyTaskOperationsResponse>, Status> {
         use novarocks_execution_types::ReleaseOutcome;
         use novarocks_rpc_codec::operation::DecodedOperation as D;
-        let decoded = request
-            .operations
-            .iter()
-            .map(|operation| {
-                codec::decode_operation(operation, FieldPath::root("single_root_peer"))
-                    .map_err(|_| Status::invalid_argument("single-root operation did not decode"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let decoded = if let Some(control) = control {
+            control
+        } else {
+            request
+                .operations
+                .iter()
+                .map(|operation| {
+                    codec::decode_operation(operation, FieldPath::root("single_root_peer")).map_err(
+                        |_| Status::invalid_argument("single-root operation did not decode"),
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
         let release_gate = {
             let state = self.state.lock().expect("peer state");
             let script = state
@@ -871,7 +878,7 @@ impl TaskWirePeer {
                     }
                 }
                 D::UpdateTask(update) => {
-                    let (receipt, applied) = script.update_exchange_domains(update.request())?;
+                    let (receipt, applied) = script.update_exchange_domains(&update)?;
                     outcome = if applied {
                         OperationOutcome::Accepted
                     } else {
@@ -1229,7 +1236,7 @@ impl WorkerService for TaskWirePeer {
         if !RpcMethod::ApplyTaskOperations.is_allowed_at(self.domain) {
             return Err(Self::rejected("wrong endpoint domain"));
         }
-        self.apply_operations(request).await
+        self.apply_operations(request, None).await
     }
 
     async fn apply_task_control_operations(
@@ -1245,26 +1252,24 @@ impl WorkerService for TaskWirePeer {
             state.control_requests += 1;
         }
         let request = request.into_inner();
+        let decoded = codec::decode_control_operation_batch(
+            &request,
+            novarocks_rpc_codec::TransportBudget::DEFAULT,
+            FieldPath::root("test_peer"),
+        )
+        .map_err(|_| Status::invalid_argument("invalid control batch"))?;
         let operations = request
             .operations
             .into_iter()
             .map(|operation| {
                 let body = match operation.control.expect("control body") {
-                    proto::task_control_operation::Control::CloseExchangeDestinations(close) => {
-                        proto::task_operation::Operation::UpdateTask(proto::UpdateTaskRequest {
-                            identity: close.identity,
-                            domains: close
-                                .destinations
-                                .into_iter()
-                                .map(|destination| proto::TaskDomainUpdate {
-                                    domain: Some(
-                                        proto::task_domain_update::Domain::CloseExchangeDestination(
-                                            destination,
-                                        ),
-                                    ),
-                                })
-                                .collect(),
-                        })
+                    // Withdrawals have no ordinary body. Record the original envelope
+                    // for correlation and apply the independently decoded control.
+                    proto::task_control_operation::Control::WithdrawExchangeDestinations(_) => {
+                        return proto::TaskOperation {
+                            envelope: operation.envelope,
+                            operation: None,
+                        };
                     }
                     proto::task_control_operation::Control::CancelTask(cancel) => {
                         proto::task_operation::Operation::CancelTask(cancel)
@@ -1282,11 +1287,14 @@ impl WorkerService for TaskWirePeer {
                 }
             })
             .collect();
-        self.apply_operations(Request::new(proto::ApplyTaskOperationsRequest {
-            creation_header: None,
-            response_max_bytes: request.response_max_bytes,
-            operations,
-        }))
+        self.apply_operations(
+            Request::new(proto::ApplyTaskOperationsRequest {
+                creation_header: None,
+                response_max_bytes: request.response_max_bytes,
+                operations,
+            }),
+            Some(decoded),
+        )
         .await
     }
 

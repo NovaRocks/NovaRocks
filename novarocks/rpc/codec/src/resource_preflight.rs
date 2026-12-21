@@ -33,8 +33,6 @@ use novarocks_execution_types::{
     CatalogHandle, result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
 };
 
-use crate::domain::{MAX_DOMAIN_UPDATES, MAX_OPEN_EDGES};
-
 // One NodeExecutionRef with full-width query IDs, an attempt and two process
 // UUIDs, followed by two full-width uint64 fields.
 pub(crate) const MAX_STATUS_SUBSCRIPTION_BYTES: usize = 128;
@@ -509,19 +507,10 @@ fn scan_batch(raw: &[u8], control: bool) -> ScanResult {
             if !control {
                 scan_operation(operation, &mut catalog_decode_bytes)?;
             } else {
-                let mut count = 0;
+                let mut withdrawals = 0;
                 for_fields(operation, |field, value| {
-                    if let (7, Value::Bytes(close)) = (field, value) {
-                        for_fields(close, |field, value| {
-                            if let (2, Value::Bytes(_)) = (field, value) {
-                                checked_increment(
-                                    &mut count,
-                                    MAX_DOMAIN_UPDATES,
-                                    "close projection exceeds 256 destinations",
-                                )?;
-                            }
-                            Ok(())
-                        })?;
+                    if let (8, Value::Bytes(_)) = (field, value) {
+                        checked_increment(&mut withdrawals, 1, "operation repeats a withdrawal")?;
                     }
                     Ok(())
                 })?;
@@ -551,10 +540,10 @@ fn scan_batch(raw: &[u8], control: bool) -> ScanResult {
 }
 
 fn scan_operation(raw: &[u8], catalogs: &mut usize) -> ScanResult {
-    let mut update_domains = 0;
+    let mut update_bodies = 0;
     for_fields(raw, |field, value| {
         match (field, value) {
-            (3, Value::Bytes(update)) => scan_update_task(update, &mut update_domains)?,
+            (3, Value::Bytes(update)) => scan_update_task(update, &mut update_bodies)?,
             (4, Value::Bytes(update)) => scan_update_node_execution(update, catalogs)?,
             _ => {}
         }
@@ -563,31 +552,11 @@ fn scan_operation(raw: &[u8], catalogs: &mut usize) -> ScanResult {
 }
 
 fn scan_update_task(raw: &[u8], count: &mut usize) -> ScanResult {
-    // Repeated instances of the same oneof message merge in prost.
+    // Prost merges repeated messages and replaces a preceding oneof variant.
+    // Require one business update even if the operation itself was fragmented.
     for_fields(raw, |field, value| {
-        if field == 2
-            && let Value::Bytes(domain) = value
-        {
-            checked_increment(count, MAX_DOMAIN_UPDATES, "task update exceeds 256 domains")?;
-            scan_task_domain(domain)?;
-        }
-        Ok(())
-    })
-}
-
-fn scan_task_domain(raw: &[u8]) -> ScanResult {
-    for_fields(raw, |field, value| {
-        if field == 3
-            && let Value::Bytes(open) = value
-        {
-            let mut edges = 0;
-            count_repeated_varints(
-                open,
-                2,
-                &mut edges,
-                MAX_OPEN_EDGES,
-                "open exchange domain exceeds 256 edges",
-            )?;
+        if let (3..=5, Value::Bytes(_)) = (field, value) {
+            checked_increment(count, 1, "task update carries multiple bodies")?;
         }
         Ok(())
     })
@@ -703,39 +672,6 @@ fn charge_catalog_decode(decoded: &mut usize, bytes: usize, structures: usize) -
     *decoded = decoded.saturating_add(bytes).saturating_add(structures);
     if *decoded > RPC_GRPC_DECODED_MESSAGE_MAX_BYTES {
         return Err(limit("catalog metadata exceeds decode capacity"));
-    }
-    Ok(())
-}
-
-fn count_repeated_varints(
-    raw: &[u8],
-    field_number: u32,
-    count: &mut usize,
-    max: usize,
-    message: &'static str,
-) -> ScanResult {
-    for_fields(raw, |field, value| {
-        if field == field_number {
-            match value {
-                Value::Varint(_) => checked_increment(count, max, message)?,
-                Value::Bytes(packed) => count_packed_varints(packed, count, max, message)?,
-                Value::Other => {}
-            }
-        }
-        Ok(())
-    })
-}
-
-fn count_packed_varints(
-    raw: &[u8],
-    count: &mut usize,
-    max: usize,
-    message: &'static str,
-) -> ScanResult {
-    let mut cursor = Cursor::new(raw);
-    while !cursor.is_empty() {
-        cursor.varint()?;
-        checked_increment(count, max, message)?;
     }
     Ok(())
 }
@@ -1132,27 +1068,22 @@ mod root_preflight_tests {
         );
     }
     #[test]
-    fn merged_close_and_update_messages_share_their_domain_counter() {
+    fn repeated_update_or_withdrawal_bodies_cannot_replace_the_first_business_input() {
         for control in [false, true] {
-            let batch = |last_count| {
-                let mut first = Vec::new();
-                let mut second = Vec::new();
-                for _ in 0..128 {
-                    bytes_field(&mut first, 2, &[]);
-                }
-                for _ in 0..last_count {
-                    bytes_field(&mut second, 2, &[]);
-                }
+            let batch = |count| {
                 let mut operation = Vec::new();
-                let field = if control { 7 } else { 3 };
-                bytes_field(&mut operation, field, &first);
-                bytes_field(&mut operation, field, &second);
+                bytes_field(&mut operation, 1, &[0u8; 16]);
+                for i in 0..count {
+                    let mut update = Vec::new();
+                    bytes_field(&mut update, if control { 2 } else { 3 + i }, &[]);
+                    bytes_field(&mut operation, if control { 8 } else { 3 }, &update);
+                }
                 let mut batch = Vec::new();
                 bytes_field(&mut batch, 1, &operation);
                 batch
             };
-            assert!(finish(scan_batch(&batch(128), control)).is_ok());
-            assert!(finish(scan_batch(&batch(129), control)).is_err());
+            assert!(finish(scan_batch(&batch(1), control)).is_ok());
+            assert!(finish(scan_batch(&batch(2), control)).is_err());
         }
     }
 

@@ -361,7 +361,7 @@ impl SqlIntentOwner {
         )
     }
 
-    /// Hold the actual split input of the selected ACK drop until its exact replay.
+    /// Hold the selected terminal status on the RPC stream until the original request returns.
     pub fn freeze_terminal_split_replay(
         &self,
         specs: Vec<StatementSpec>,
@@ -694,8 +694,8 @@ impl SqlIntentOwner {
                 if matches!(refinement, Some(StatementRefinement::TerminalSplitReplay(selected)) if selected == statement_index)
                     && kind == "task-update-terminal-ack-drop"
                 {
-                    bind["hold_split_consumption_until_replay"] = json!(true);
-                    fault["hold_split_consumption_until_replay"] = json!(true);
+                    bind["hold_terminal_status_until_replay"] = json!(true);
+                    fault["hold_terminal_status_until_replay"] = json!(true);
                 }
                 add(
                     launches.get_mut(&RoleSlot::Coordinator).unwrap(),

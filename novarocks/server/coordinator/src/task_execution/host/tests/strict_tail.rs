@@ -583,7 +583,11 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
         let now = start.initial_now;
         assert_eq!(now, MonotonicInstant::ORIGIN);
         let sources = start.sources;
-        let mut core = <Core as AttemptCore>::new(start).unwrap();
+        let mut core = <Core as AttemptCore>::new(
+            start,
+            crate::task_execution::manifest_projection::price_task,
+        )
+        .unwrap();
         let mut publication = PublicationRecord::new(activation, publisher, None, None);
         let generations = crate::task_execution::host::adapter::tests::installed_streams(
             &mut core,

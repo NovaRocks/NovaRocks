@@ -497,7 +497,10 @@ fn apply<const BODY: usize>(case: Case) {
                 "private decoder was not reached: {result:?}"
             );
             if matches!(case, Case::Success) {
-                assert_eq!(result.unwrap(), Some(1));
+                let accepted_prefix = result.unwrap();
+                assert!(
+                    matches!(accepted_prefix,novarocks_execution_types::TaskDomainApplication::Split{watermark,no_demand:false} if watermark.no_more_splits() && watermark.accepted_through().unwrap().get()==1)
+                );
                 let accepted = memory.accounted_bytes();
                 let decode_peak = peak.load(Ordering::Relaxed);
                 assert!(accepted - initial >= BODY as i64);
@@ -508,7 +511,7 @@ fn apply<const BODY: usize>(case: Case) {
                 assert_eq!(queue.stats().max_accepted_sequence, Some(1));
                 assert!(queue.no_more_splits());
                 let decoded = calls.load(Ordering::Relaxed);
-                assert_eq!(apply().unwrap(), Some(1));
+                assert_eq!(apply().unwrap(), accepted_prefix);
                 assert_eq!(
                     calls.load(Ordering::Relaxed),
                     decoded,

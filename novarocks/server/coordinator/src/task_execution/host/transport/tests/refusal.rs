@@ -200,7 +200,11 @@ impl Cut {
         let owner = PortOwner::new(&mut start).await;
         let sources = start.sources;
         let mut cut = Self {
-            core: <Core as AttemptCore>::new(start).unwrap(),
+            core: <Core as AttemptCore>::new(
+                start,
+                crate::task_execution::manifest_projection::price_task,
+            )
+            .unwrap(),
             sources,
             clock: SampleClock::default(),
             owner,

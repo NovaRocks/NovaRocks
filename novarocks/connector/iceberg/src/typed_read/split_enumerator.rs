@@ -30,7 +30,6 @@ use novarocks_connector_api::connector::read_stack::{
 };
 use novarocks_connector_types::ConnectorError;
 use novarocks_connector_types::TupleDomain;
-use novarocks_rpc_codec::connector_read::MAX_SPLITS_PER_ASSIGNMENT;
 
 use sha2::{Digest, Sha256};
 
@@ -562,7 +561,6 @@ impl ConnectorSplitEnumerator for IcebergSplitEnumerator {
             }
         }
 
-        let max_size = max_size.min(MAX_SPLITS_PER_ASSIGNMENT);
         let mut produced = Vec::new();
         while produced.len() < max_size {
             if let Some(pending) = self.pending.as_mut() {
@@ -1004,7 +1002,6 @@ impl ConnectorSplitEnumerator for IcebergChangeWindowSplitEnumerator {
         }
         // A change window owns every split of the frozen difference. The
         // relationship consuming it may prove a zero contribution separately.
-        let max_size = max_size.min(MAX_SPLITS_PER_ASSIGNMENT);
         let mut produced = Vec::with_capacity(max_size.min(self.pending.len()));
         while produced.len() < max_size {
             let Some(split) = self.pending.pop_front() else {

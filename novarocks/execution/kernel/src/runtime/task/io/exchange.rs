@@ -250,7 +250,7 @@ pub(crate) mod test_support {
         ) -> Option<Arc<super::super::exchange_edge::ExchangeEdgeGates>> {
             use super::super::exchange_edge::{ExchangeDestinationKey, ExchangeEdgeGates};
             use crate::runtime::task::instance::TaskSinkAssignment;
-            use crate::task_execution::domain::{EdgeOpenVersion, ExchangeEdgeId};
+            use crate::task_execution::domain::ExchangeEdgeId;
             let branches: Vec<_> = match assignment {
                 TaskSinkAssignment::StreamDestinations { destinations, .. } => {
                     let mut branches = program.graph().stream_branches();
@@ -291,7 +291,7 @@ pub(crate) mod test_support {
                 .collect();
             let ids = edges.iter().map(|(id, _)| *id).collect::<Vec<_>>();
             let gates = ExchangeEdgeGates::try_new(edges).unwrap();
-            gates.open(EdgeOpenVersion::new(1).unwrap(), &ids).unwrap();
+            gates.open(&ids).unwrap();
             Some(gates)
         }
         pub(crate) fn sink(

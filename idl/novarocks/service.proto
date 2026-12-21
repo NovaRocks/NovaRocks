@@ -674,14 +674,6 @@ message TaskDescriptor {
   CoordinatorProcessId coordinator_process_id = 8;
 }
 
-// One contiguous split assignment batch for one plan node. The watermark
-// contract is exactly ADR-0123's: sequences are consecutive per plan node, an
-// exact replay is idempotent, a gap fails closed, and nothing may follow
-// no_more_splits.
-message TaskSplitAssignmentDomain {
-  novarocks.connector_read.SplitAssignment assignment = 1;
-}
-
 // A task-scoped dynamic filter domain. The status snapshot advertises only the
 // version; this payload is delivered here or read back through
 // FetchTaskDynamicFilters, never inside a status.
@@ -693,27 +685,19 @@ message TaskDynamicFilterDomain {
 // Grants send permission on edges the descriptor already froze. The only legal
 // move is closed to open; normal destination closure is a separate domain.
 message OpenExchangeEdgesDomain {
-  uint32 version = 1;             // nonzero, strictly monotonic; values may skip
-  repeated uint32 edge_ids = 2;   // 1..=256, all frozen by the descriptor
+  reserved 1;
+  reserved "version";
+  repeated uint32 edge_ids = 2;   // nonempty, all frozen by the descriptor
 }
 
 // Withdraws one exact frozen destination of one producer edge. The producer
 // Task is the UpdateTask target; the destination identity includes its BE
 // process incarnation. No destination or topology can be added here.
 message CloseExchangeDestinationDomain {
-  uint64 version = 1;             // nonzero, strictly monotonic
+  reserved 1;
+  reserved "version";
   uint32 edge_id = 2;             // frozen by the producer descriptor
   TaskIdentity destination_task = 3;
-}
-
-// A closed task-scoped domain change.
-message TaskDomainUpdate {
-  oneof domain {
-    TaskSplitAssignmentDomain split_assignment = 1;
-    TaskDynamicFilterDomain dynamic_filter = 2;
-    OpenExchangeEdgesDomain open_exchange_edges = 3;
-    CloseExchangeDestinationDomain close_exchange_destination = 4;
-  }
 }
 
 // A shared catalog binding of one query context.
@@ -770,7 +754,13 @@ message CreateTaskRequest {
 // of one request.
 message UpdateTaskRequest {
   TaskIdentity identity = 1;
-  repeated TaskDomainUpdate domains = 2;  // 1..=256
+  reserved 2;
+  reserved "domains";
+  oneof update {
+    novarocks.connector_read.SplitAssignment split_assignment = 3;
+    OpenExchangeEdgesDomain open_exchange_edges = 4;
+    TaskDynamicFilterDomain dynamic_filter = 5;
+  }
 }
 
 // A statement carries the effective user and a canonical set of groups.
@@ -922,11 +912,10 @@ message ApplyTaskOperationsRequest {
 
 // Only bounded control mutations may use the small RPC method.
 // Each item keeps its own operation identity and relative wait budget.
-// Narrow projection of the original UpdateTask operation. The operation
-// envelope and task update sequencing remain unchanged.
+// The control method carries only destination withdrawals for UpdateTask.
 message CloseExchangeDestinationsRequest {
   TaskIdentity identity = 1;
-  repeated CloseExchangeDestinationDomain destinations = 2; // 1..=256
+  repeated CloseExchangeDestinationDomain destinations = 2; // nonempty
 }
 message TaskControlOperation {
   TaskOperationEnvelope envelope = 1;
@@ -934,8 +923,10 @@ message TaskControlOperation {
     CancelTaskRequest cancel_task = 3;
     AbortNodeExecutionRequest abort_node_execution = 4;
     ReleaseNodeExecutionRequest release_node_execution = 5;
-    CloseExchangeDestinationsRequest close_exchange_destinations = 7;
+    CloseExchangeDestinationsRequest withdraw_exchange_destinations = 8;
   }
+  reserved 7;
+  reserved "close_exchange_destinations";
   reserved 2, 6;
   reserved "renew_lease", "quiesce_participation";
 }
@@ -993,23 +984,20 @@ message TaskSplitPlanNodeReceipt {
   int32 plan_node_id = 1;
   uint64 accepted_through_sequence = 2;
   bool no_more_splits = 3;
-  optional uint64 queued_splits = 4;  // absent means not reported, never zero
+  reserved 4;
+  reserved "queued_splits";
+  bool no_demand = 5;
 }
 
-message TaskSplitAssignmentReceipt {
-  repeated TaskSplitPlanNodeReceipt nodes = 1;
-}
-
-// The receipt of any scalar-versioned domain: task dynamic filter, catalog
-// binding, or shared dynamic filter. A version may skip values; only strict
-// monotonicity matters.
+// A versioned shared domain reports the retained version.
 message ScalarDomainReceipt {
   uint64 accepted_version = 1;  // 0 means nothing accepted yet
 }
 
 message OpenExchangeEdgesReceipt {
-  repeated uint32 opened_edge_ids = 1;  // <= 256
-  uint32 accepted_version = 2;  // non-zero retained EdgeOpenVersion
+  repeated uint32 opened_edge_ids = 1;
+  reserved 2;
+  reserved "accepted_version";
 }
 
 // How one accepted domain progressed.
@@ -1027,15 +1015,13 @@ enum AcceptedDomainProgression {
   ACCEPTED_DOMAIN_PROGRESSION_OLDER = 3;
 }
 
-// The receipt of one task-scoped domain.
-message TaskDomainReceipt {
-  oneof receipt {
-    TaskSplitAssignmentReceipt split_assignment = 1;
-    ScalarDomainReceipt dynamic_filter = 2;
-    OpenExchangeEdgesReceipt open_exchange_edges = 3;
-    ScalarDomainReceipt close_exchange_destination = 5;
-  }
-  AcceptedDomainProgression progression = 4;
+message TaskDynamicFilterReceipt {
+  uint64 accepted_version = 1;
+  AcceptedDomainProgression progression = 2;
+}
+
+message CloseExchangeDestinationsReceipt {
+  repeated CloseExchangeDestinationDomain destinations = 1;
 }
 
 // The receipt of one query-context domain. Only the accepted credential epoch
@@ -1065,7 +1051,14 @@ message CreateTaskAck {
 
 message UpdateTaskAck {
   TaskIdentity identity = 1;
-  repeated TaskDomainReceipt accepted_domains = 2;  // <= 256
+  reserved 2;
+  reserved "accepted_domains";
+  oneof receipt {
+    TaskSplitPlanNodeReceipt split_assignment = 3;
+    OpenExchangeEdgesReceipt open_exchange_edges = 4;
+    TaskDynamicFilterReceipt dynamic_filter = 5;
+    CloseExchangeDestinationsReceipt close_exchange_destination = 6;
+  }
 }
 
 // Lifecycle state of one query context. There is no state and no event meaning

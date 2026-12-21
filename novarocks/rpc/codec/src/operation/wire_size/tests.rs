@@ -36,8 +36,8 @@ use crate::domain::MANAGED_CATALOG_DOMAIN_TAG;
 use crate::domain::{WireContent, WireCredential, stored_credential, stored_message};
 use novarocks_execution_types::task_execution::{
     domain::{
-        ContentFingerprint, CredentialDomainId, CredentialEpoch, DomainVersion, EdgeOpenVersion,
-        ExchangeEdgeId, PlanNodeId, SplitOffer,
+        ContentFingerprint, CredentialDomainId, CredentialEpoch, DomainVersion, ExchangeEdgeId,
+        PlanNodeId, SplitOffer,
     },
     operation::{
         CredentialUpdate, NodeExecutionDomainUpdate, SplitAssignmentIntent, TaskDomainUpdate,
@@ -70,7 +70,11 @@ fn ordinary(invoice: size::SizeResult, actual: novarocks::TaskOperation) {
     );
 }
 fn control(invoice: size::SizeResult, actual: novarocks::TaskOperation) {
-    let batch = encode_control_operation_batch(vec![actual], TransportBudget::DEFAULT).unwrap();
+    let batch = encode_control_operation_batch(
+        vec![crate::operation::control_operation(actual).unwrap()],
+        TransportBudget::DEFAULT,
+    )
+    .unwrap();
     assert_eq!(invoice.unwrap(), batch.operations[0].encoded_len());
     assert_eq!(
         size::batch_item(invoice.unwrap()).unwrap(),
@@ -528,130 +532,99 @@ fn update_all_four_domains_and_control_close_match_original_projection() {
             )),
         };
         let edges = TaskDomainUpdate::OpenExchangeEdges {
-            version: EdgeOpenVersion::new(bound).unwrap(),
             edges: vec![
                 ExchangeEdgeId::new(bound).unwrap(),
                 ExchangeEdgeId::new(bound + 1).unwrap(),
             ],
         };
-        let close = TaskDomainUpdate::CloseExchangeDestination {
-            version: DomainVersion::new(bound as u64).unwrap(),
-            edge: ExchangeEdgeId::new(bound).unwrap(),
-            destination: identity,
-        };
-        let all = vec![split, dynamic, edges, close];
-        let original = all
-            .iter()
-            .map(|domain| {
-                crate::domain::encode_neutral_task_domain(domain, FieldPath::root("domain"))
-                    .unwrap()
-            })
-            .collect();
-        let request = UpdateTask::try_new(
-            novarocks_execution_types::testkit::task_operation_id(),
-            identity,
-            all.clone(),
-        )
-        .unwrap();
-        ordinary(
-            size::update(&request, false),
-            encode_update_task(&request, original),
-        );
-        for domain in all {
+        for domain in [split, dynamic, edges] {
             let wire =
                 crate::domain::encode_neutral_task_domain(&domain, FieldPath::root("domain"))
                     .unwrap();
-            assert_eq!(size::task_domain(&domain).unwrap(), wire.encoded_len());
-            let control_close =
-                matches!(&domain, TaskDomainUpdate::CloseExchangeDestination { .. });
             let request = UpdateTask::try_new(
                 novarocks_execution_types::testkit::task_operation_id(),
                 identity,
-                vec![domain],
+                domain,
             )
             .unwrap();
-            ordinary(
-                size::update(&request, false),
-                encode_update_task(&request, vec![wire.clone()]),
+            let fields = match request.domain() {
+                TaskDomainUpdate::SplitAssignment(split) => {
+                    size::UpdateFields::Split(split.payload().encoded_len())
+                }
+                TaskDomainUpdate::TaskDynamicFilter { version, payload } => {
+                    size::UpdateFields::Filter(*version, payload.encoded_len())
+                }
+                TaskDomainUpdate::OpenExchangeEdges { edges } => size::UpdateFields::Open(edges),
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                size::task_update_sizes(request.envelope().max_wait(), identity, fields).unwrap(),
+                (
+                    size::batch_item(size::update(&request, false).unwrap()).unwrap(),
+                    size::update_reply_bound(identity, request.domain()).unwrap()
+                )
             );
-            if control_close {
-                control(
-                    size::update(&request, true),
-                    encode_update_task(&request, vec![wire]),
-                );
-            } else {
-                assert_eq!(
-                    size::update(&request, true),
-                    Err(size::WireSizeError::NotCodecProduced)
-                );
-                assert!(
-                    encode_control_operation_batch(
-                        vec![encode_update_task(&request, vec![wire])],
-                        TransportBudget::DEFAULT
-                    )
-                    .is_err()
-                );
-            }
+            let ordinary_request = encode_update_task(&request, wire);
+            assert!(crate::operation::control_operation(ordinary_request.clone()).is_err());
+            ordinary(size::update(&request, false), ordinary_request);
+            assert!(size::update(&request, true).is_err());
         }
     }
     let (_, identity) = pair(1);
     for count in [0usize, 1, 63, 64, 127, 128, 256] {
         let domain = TaskDomainUpdate::OpenExchangeEdges {
-            version: EdgeOpenVersion::FIRST,
             edges: (1..=count)
                 .map(|id| ExchangeEdgeId::new(id as u32).unwrap())
                 .collect(),
         };
         let wire =
             crate::domain::encode_neutral_task_domain(&domain, FieldPath::root("packed")).unwrap();
-        assert_eq!(size::task_domain(&domain).unwrap(), wire.encoded_len());
+        let request = novarocks::UpdateTaskRequest {
+            identity: None,
+            update: Some(wire),
+        };
+        assert_eq!(size::task_domain(&domain).unwrap(), request.encoded_len());
     }
     for count in [1usize, 2, 127, 128, 256] {
-        let domains = (1..=count)
-            .map(|id| TaskDomainUpdate::CloseExchangeDestination {
-                version: DomainVersion::FIRST,
-                edge: ExchangeEdgeId::new(id as u32).unwrap(),
-                destination: identity,
-            })
-            .collect::<Vec<_>>();
-        let original = domains
-            .iter()
-            .map(|domain| {
-                crate::domain::encode_neutral_task_domain(domain, FieldPath::root("close")).unwrap()
-            })
+        let destinations = (1..=count)
+            .map(|id| (ExchangeEdgeId::new(id as u32).unwrap(), identity))
             .collect();
         let request = UpdateTask::try_new(
             novarocks_execution_types::testkit::task_operation_id(),
             identity,
-            domains,
+            TaskDomainUpdate::CloseExchangeDestination { destinations },
         )
         .unwrap();
-        control(
-            size::update(&request, true),
-            encode_update_task(&request, original),
+        assert!(size::update(&request, false).is_err());
+        let TaskDomainUpdate::CloseExchangeDestination { destinations } = request.domain() else {
+            unreachable!()
+        };
+        let wire = crate::operation::encode_withdrawal(&request).unwrap();
+        assert_eq!(
+            size::task_update_sizes(
+                request.envelope().max_wait(),
+                identity,
+                size::UpdateFields::Withdraw(destinations)
+            )
+            .unwrap(),
+            (
+                size::batch_item(wire.encoded_len()).unwrap(),
+                size::update_reply_bound(identity, request.domain()).unwrap()
+            )
+        );
+        assert_eq!(size::update(&request, true).unwrap(), wire.encoded_len());
+        let batch = encode_control_operation_batch(vec![wire], TransportBudget::DEFAULT).unwrap();
+        assert_eq!(
+            size::batch_item(size::update(&request, true).unwrap()).unwrap(),
+            batch.encoded_len() - limit_size()
         );
     }
+    let empty = TaskDomainUpdate::OpenExchangeEdges { edges: vec![] };
     assert!(
         UpdateTask::try_new(
             novarocks_execution_types::testkit::task_operation_id(),
             identity,
-            vec![]
-        )
-        .is_err()
-    );
-    let empty = TaskDomainUpdate::OpenExchangeEdges {
-        version: EdgeOpenVersion::FIRST,
-        edges: vec![],
-    };
-    let wire =
-        crate::domain::encode_neutral_task_domain(&empty, FieldPath::root("domain")).unwrap();
-    assert_eq!(size::task_domain(&empty).unwrap(), wire.encoded_len());
-    // Size observation does not bypass the original nonempty edge-set gate.
-    assert!(
-        UpdateTask::try_new(
-            novarocks_execution_types::testkit::task_operation_id(),
-            identity,
-            vec![empty]
+            empty
         )
         .is_err()
     );

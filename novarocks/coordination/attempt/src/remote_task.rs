@@ -49,7 +49,8 @@ use novarocks_execution_types::{
     TaskStatus, TerminationDetail,
 };
 
-use super::error::{CapacityBound, TaskExecutionError};
+use super::error::TaskExecutionError;
+use crate::config::DispatchLane;
 use crate::effect::{OperationIntent, TaskDomainIntent as TaskDomainUpdate};
 use crate::ids::OperationIds;
 use crate::input::{AckPayload, OperationReply as OperationAcknowledgement, UpdateAdmission};
@@ -130,9 +131,8 @@ struct ReleasedUpdate {
 }
 #[derive(Debug)]
 struct PendingUpdate {
-    ordinal: u64,
-    request: UpdateTask,
-    expected_receipt: TaskDomainReceiptExpectation,
+    operation_id: TaskOperationId,
+    domain: TaskDomainUpdate,
 }
 
 fn is_destination_close(update: &TaskDomainUpdate) -> bool {
@@ -197,9 +197,8 @@ pub struct RemoteTask {
     fenced_out: bool,
     pending_ordinary: VecDeque<PendingUpdate>,
     pending_control: VecDeque<PendingUpdate>,
-    next_pending_ordinal: u64,
-    /// separately by charged cleanup, without delaying the accepted terminal.
-    released_update: Option<ReleasedUpdate>,
+    released_ordinary: Option<ReleasedUpdate>,
+    released_control: Option<ReleasedUpdate>,
     cancel: CancelProgress,
     status: Option<TaskStatus>,
     domains: TaskDomainIntentTracker,
@@ -209,24 +208,11 @@ pub struct RemoteTask {
     converged_after_terminal: usize,
 }
 
-/// An edge-open refusal that names the version and edge set it refused.
-fn edge_regression(
-    version: novarocks_execution_types::EdgeOpenVersion,
-    edges: &[novarocks_execution_types::ExchangeEdgeId],
-    conflict: DomainConflict,
-) -> TaskExecutionError {
-    TaskExecutionError::DomainRegression {
-        domain: "open_exchange_edges",
-        token: format!("version={} edges={edges:?}", version.get()),
-        conflict,
-    }
-}
-
 /// A split-domain refusal that names the offer it refused.
 fn split_regression(
     node: novarocks_execution_types::PlanNodeId,
     offer: novarocks_execution_types::SplitOffer,
-    watermark: crate::domain_tracker::SentSplitWatermark,
+    watermark: novarocks_execution_types::SplitWatermark,
     conflict: DomainConflict,
 ) -> TaskExecutionError {
     TaskExecutionError::DomainRegression {
@@ -245,6 +231,8 @@ fn split_regression(
     }
 }
 
+type PricedIntent = (OperationIntent, crate::start::OperationSize);
+#[cfg(test)]
 pub(crate) type NextTaskUpdateIntent = Option<OperationIntent>;
 
 impl RemoteTask {
@@ -295,8 +283,8 @@ impl RemoteTask {
             fenced_out: false,
             pending_ordinary: VecDeque::new(),
             pending_control: VecDeque::new(),
-            next_pending_ordinal: 0,
-            released_update: None,
+            released_ordinary: None,
+            released_control: None,
             cancel: CancelProgress::Unrequested,
             status: None,
             domains,
@@ -352,7 +340,7 @@ impl RemoteTask {
     }
     pub(crate) fn begin_normal_stand_down(&mut self) {
         self.normal_stand_down = true;
-        self.discard_pending(false);
+        self.discard_pending(self.create_ownership_proven);
         if !self.create_ownership_proven
             && self.create_in_flight.is_none()
             && !self.create_remote_unknown
@@ -360,11 +348,12 @@ impl RemoteTask {
             self.fenced_out = true;
             self.enter_terminal();
         }
-        if self.released_update.as_ref().is_some_and(|released| {
-            !released.awaiting_outcome
-                && !released.request.domains().iter().all(is_destination_close)
-        }) {
-            self.released_update = None;
+        if self
+            .released_ordinary
+            .as_ref()
+            .is_some_and(|row| !row.awaiting_outcome)
+        {
+            self.released_ordinary = None;
         }
     }
 
@@ -373,19 +362,6 @@ impl RemoteTask {
     pub(crate) fn discard_creation_after_attempt_failure(&mut self) {
         self.close_creation();
         self.discard_pending(true);
-    }
-
-    fn pop_pending(&mut self) -> Option<PendingUpdate> {
-        let control_first = match (self.pending_ordinary.front(), self.pending_control.front()) {
-            (Some(ordinary), Some(control)) => control.ordinal < ordinary.ordinal,
-            (None, Some(_)) => true,
-            _ => false,
-        };
-        if control_first {
-            self.pending_control.pop_front()
-        } else {
-            self.pending_ordinary.pop_front()
-        }
     }
 
     fn discard_pending(&mut self, include_destination_close: bool) {
@@ -444,13 +420,10 @@ impl RemoteTask {
 
     /// Whether an operation for this task is currently released.
     #[cfg(test)]
-    pub const fn has_released_operation(&self) -> bool {
+    pub fn has_released_operation(&self) -> bool {
         self.create_in_flight.is_some()
             || matches!(self.cancel, CancelProgress::Awaiting { .. })
-            || matches!(
-                &self.released_update,
-                Some(released) if released.awaiting_outcome
-            )
+            || self.released().any(|r| r.awaiting_outcome)
     }
 
     /// Whether this task still owes a create send.
@@ -508,49 +481,25 @@ impl RemoteTask {
         operation: TaskOperationId,
         update: TaskDomainUpdate,
     ) -> Result<UpdateAdmission, TaskExecutionError> {
-        let request =
-            match UpdateTask::try_new(operation, self.identity, vec![update], self.wait_caps) {
-                Ok(request) => request,
-                Err(error) => {
-                    return Err(error.into());
-                }
-            };
-        self.enqueue_frozen_update(request)
-    }
-
-    fn enqueue_frozen_update(
-        &mut self,
-        request: UpdateTask,
-    ) -> Result<UpdateAdmission, TaskExecutionError> {
-        let update = &request.domains()[0];
-        if let Some(disposition) = self.update_disposition(update) {
+        if let Some(disposition) = self.update_disposition(&update) {
             return Ok(disposition);
         }
-        let expected_receipt = match self.admit_domain(update) {
-            Ok(expected) => expected,
-            Err(error) => {
-                return Err(error);
-            }
-        };
-        let ordinal = self.next_pending_ordinal;
-        self.next_pending_ordinal = ordinal
-            .checked_add(1)
-            .expect("Task pending ordinal exhausted");
-        let queue = if is_destination_close(update) {
+        self.admit_domain(&update)?;
+        let queue = if is_destination_close(&update) {
             &mut self.pending_control
         } else {
             &mut self.pending_ordinary
         };
         queue.push_back(PendingUpdate {
-            ordinal,
-            request,
-            expected_receipt,
+            operation_id: operation,
+            domain: update,
         });
         Ok(UpdateAdmission::Queued)
     }
 
     fn update_disposition(&self, update: &TaskDomainUpdate) -> Option<UpdateAdmission> {
-        if (self.normal_stand_down && !is_destination_close(update))
+        if (self.normal_stand_down
+            && (self.create_ownership_proven || !is_destination_close(update)))
             || matches!(self.state, RemoteTaskState::Terminal)
             || self.awaiting_terminal_status
         {
@@ -576,62 +525,7 @@ impl RemoteTask {
         None
     }
 
-    /// Records the decision to open one of this producer's frozen edges.
-    ///
-    /// The version is minted here because it is a token of *this task's*
-    /// edge-open domain, and only one version may ever name one edge set. A
-    /// producer feeding several exchange nodes -- which is what a multi-cast
-    /// CTE, and any plan that consumes one fragment twice, produces -- has its
-    /// edges decided one at a time as each edge's destinations acknowledge
-    /// creation. Giving every one of those decisions the first version would
-    /// replay that version with a different edge set, which is
-    /// `SameTokenDifferentContent` and fails the whole attempt.
-    pub fn prepare_edge_open(
-        &self,
-        edge: ExchangeEdgeId,
-    ) -> Result<TaskDomainUpdate, TaskExecutionError> {
-        let version = self
-            .domains
-            .next_edge_open_version()
-            .ok_or(TaskExecutionError::Capacity(
-                CapacityBound::EdgeOpenVersions { limit: u32::MAX },
-            ))?;
-        Ok(TaskDomainUpdate::OpenExchangeEdges {
-            version,
-            edges: vec![edge],
-        })
-    }
-
-    /// Mints the next exact per-destination close token for this producer.
-    ///
-    /// The caller admits the result through `enqueue_update`, which checks
-    /// membership against this task's frozen outbound destinations and holds
-    /// the immutable intent for an exact resend after an unknown outcome.
-    /// Closing one member never changes the eligibility of its siblings.
-    pub fn prepare_destination_close(
-        &self,
-        edge: ExchangeEdgeId,
-        destination: TaskIdentity,
-    ) -> Result<TaskDomainUpdate, TaskExecutionError> {
-        let version = self
-            .domains
-            .next_destination_close_version()
-            .ok_or_else(|| {
-                TaskExecutionError::Schedule(
-                    "the task destination-close version space is exhausted".to_owned(),
-                )
-            })?;
-        Ok(TaskDomainUpdate::CloseExchangeDestination {
-            version,
-            edge,
-            destination,
-        })
-    }
-
-    fn admit_domain(
-        &mut self,
-        update: &TaskDomainUpdate,
-    ) -> Result<TaskDomainReceiptExpectation, TaskExecutionError> {
+    fn admit_domain(&mut self, update: &TaskDomainUpdate) -> Result<(), TaskExecutionError> {
         let split_watermark = match update {
             TaskDomainUpdate::SplitAssignment { node, .. } => {
                 Some(self.domains.split_watermark(*node))
@@ -639,7 +533,7 @@ impl RemoteTask {
             _ => None,
         };
         let progression = self.domains.record(update);
-        let admitted = match update {
+        match update {
             TaskDomainUpdate::SplitAssignment { node, offer, .. } => {
                 let watermark = split_watermark.expect("a split update has a prior watermark");
                 // The same rule the backend applies. Judging by the range
@@ -695,70 +589,172 @@ impl RemoteTask {
                     }
                 }
             }
-            TaskDomainUpdate::OpenExchangeEdges { version, edges } => match progression {
-                DomainProgression::Apply => Ok(()),
-                DomainProgression::Idempotent => Err(TaskExecutionError::EdgeAlreadyOpened(
-                    *edges.first().expect("a validated edge set is nonempty"),
-                )),
-                DomainProgression::Older => Err(edge_regression(
-                    *version,
-                    edges,
-                    DomainConflict::NotMonotonic,
-                )),
-                DomainProgression::Conflict(conflict) => {
-                    Err(edge_regression(*version, edges, conflict))
-                }
-            },
-            TaskDomainUpdate::CloseExchangeDestination { version, .. } => match progression {
+            TaskDomainUpdate::OpenExchangeEdges { .. }
+            | TaskDomainUpdate::CloseExchangeDestination { .. } => match progression {
                 DomainProgression::Apply | DomainProgression::Idempotent => Ok(()),
-                DomainProgression::Older => Err(TaskExecutionError::DomainRegression {
-                    domain: "close_exchange_destination",
-                    token: format!("version={}", version.get()),
-                    conflict: DomainConflict::NotMonotonic,
-                }),
                 DomainProgression::Conflict(conflict) => {
                     Err(TaskExecutionError::DomainRegression {
-                        domain: "close_exchange_destination",
-                        token: format!("version={}", version.get()),
+                        domain: if is_destination_close(update) {
+                            "close_exchange_destination"
+                        } else {
+                            "open_exchange_edges"
+                        },
+                        token: format!("{update:?}"),
                         conflict,
                     })
                 }
+                DomainProgression::Older => unreachable!("membership has no version"),
             },
-        };
-        admitted.map(|()| self.domains.receipt_expectation(update))
+        }
     }
 
-    pub fn next_update_intent(&mut self) -> Result<NextTaskUpdateIntent, TaskExecutionError> {
+    fn released(&self) -> impl Iterator<Item = &ReleasedUpdate> {
+        self.released_control
+            .iter()
+            .chain(self.released_ordinary.iter())
+    }
+    fn slot_mut(&mut self, id: TaskOperationId) -> Option<&mut Option<ReleasedUpdate>> {
+        [&mut self.released_control, &mut self.released_ordinary]
+            .into_iter()
+            .find(|slot| slot.as_ref().is_some_and(|r| r.operation_id == id))
+    }
+
+    pub(crate) fn release_update(
+        &mut self,
+        lane: DispatchLane,
+        edges: &crate::stage::EdgeOpenTracker,
+        budget: crate::dispatch::TaskBatchLimits,
+    ) -> Result<Option<PricedIntent>, TaskExecutionError> {
+        use crate::dispatch::{Geometry, TaskOperationFields};
         if !matches!(self.state, RemoteTaskState::Created)
             || !self.installed()
             || self.awaiting_terminal_status
+            || self.normal_stand_down
         {
             return Ok(None);
         }
-        if let Some(released) = &mut self.released_update {
-            if self.normal_stand_down
-                && !released.request.domains().iter().all(is_destination_close)
-            {
-                return Ok(None);
-            }
-            if released.awaiting_outcome {
-                return Ok(None);
-            }
-            released.awaiting_outcome = true;
-            return Ok(Some(released.request.intent()));
+        let (queue, slot) = match lane {
+            DispatchLane::Control => (&mut self.pending_control, &mut self.released_control),
+            DispatchLane::Ordinary => (&mut self.pending_ordinary, &mut self.released_ordinary),
+        };
+        if slot.is_some() || queue.is_empty() {
+            return Ok(None);
         }
-        let Some(pending) = self.pop_pending() else {
+        // All pending opens are single members until their first release.
+        // An unready edge cannot occupy the slot or hold up another scan.
+        queue.retain(|item| !matches!(&item.domain,TaskDomainUpdate::OpenExchangeEdges{edges} if !self.domains.has_demand(edges[0])));
+        let ready = |item: &PendingUpdate| match &item.domain {
+            TaskDomainUpdate::OpenExchangeEdges { edges: members } => {
+                members.iter().all(|&e| edges.can_open(e, &self.domains))
+            }
+            _ => true,
+        };
+        let Some(index) = queue.iter().position(ready) else {
             return Ok(None);
         };
-        let operation_id = pending.request.envelope().operation_id();
-        let request = Arc::new(pending.request);
-        self.released_update = Some(ReleasedUpdate {
+        let operation_id = queue[index].operation_id;
+        let quote = |domain: &TaskDomainUpdate| {
+            let cost = (budget.price)(TaskOperationFields::Update {
+                identity: self.identity,
+                wait: self.wait_caps.for_kind(OperationKind::UpdateTask),
+                domain,
+            })?;
+            Geometry::for_lane(budget.limits, lane).add(cost)?;
+            Ok::<_, TaskExecutionError>(cost)
+        };
+        // No operation number in a following item is published until it
+        // becomes the first item of a fitting, immutable prefix.
+        let first = &queue[index].domain;
+        let mut count = 1;
+        if matches!(
+            first,
+            TaskDomainUpdate::CloseExchangeDestination { .. }
+                | TaskDomainUpdate::OpenExchangeEdges { .. }
+        ) {
+            count += queue
+                .iter()
+                .skip(index + 1)
+                .take_while(|p| p.domain.kind() == first.kind() && ready(p))
+                .count();
+        }
+        let prefix = |length: usize| {
+            let mut candidate = first.clone();
+            for item in queue.iter().skip(index + 1).take(length - 1) {
+                match (&mut candidate, &item.domain) {
+                    (
+                        TaskDomainUpdate::OpenExchangeEdges { edges },
+                        TaskDomainUpdate::OpenExchangeEdges { edges: more },
+                    ) => edges.extend_from_slice(more),
+                    (
+                        TaskDomainUpdate::CloseExchangeDestination { destinations },
+                        TaskDomainUpdate::CloseExchangeDestination { destinations: more },
+                    ) => destinations.extend_from_slice(more),
+                    _ => unreachable!("only adjacent exchange sets were selected"),
+                }
+            }
+            candidate
+        };
+        let mut domain = prefix(count);
+        let cost = match quote(&domain) {
+            Ok(size) => size,
+            Err(TaskExecutionError::Capacity(_)) if count > 1 => {
+                let mut low = 1;
+                let mut high = count;
+                let mut size = quote(first)?;
+                while low + 1 < high {
+                    let mid = low + (high - low) / 2;
+                    match quote(&prefix(mid)) {
+                        Ok(fit) => {
+                            size = fit;
+                            low = mid
+                        }
+                        Err(TaskExecutionError::Capacity(_)) => high = mid,
+                        Err(error) => return Err(error),
+                    }
+                }
+                count = low;
+                domain = prefix(count);
+                size
+            }
+            Err(error) => return Err(error),
+        };
+        queue.drain(index..index + count);
+        let expected_receipt = self.domains.receipt_expectation(&domain);
+        let request = Arc::new(UpdateTask::try_new(
+            operation_id,
+            self.identity,
+            domain,
+            self.wait_caps,
+        )?);
+        *slot = Some(ReleasedUpdate {
             operation_id,
             request: Arc::clone(&request),
-            expected_receipt: pending.expected_receipt,
+            expected_receipt,
             awaiting_outcome: true,
         });
-        Ok(Some(request.intent()))
+        Ok(Some((request.intent(), cost)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn next_update_intent(
+        &mut self,
+    ) -> Result<NextTaskUpdateIntent, TaskExecutionError> {
+        let edges = crate::stage::EdgeOpenTracker::installed_for_test(&self.domains);
+        for lane in [DispatchLane::Control, DispatchLane::Ordinary] {
+            if let Some((intent, _)) =
+                self.release_update(lane, &edges, crate::test_support::test_budget())?
+            {
+                return Ok(Some(intent));
+            }
+        }
+        let retry = self
+            .released()
+            .find(|r| !r.awaiting_outcome)
+            .map(|r| r.request.intent());
+        if let Some(intent) = &retry {
+            self.resume_update_receipt(intent.operation_id());
+        }
+        Ok(retry)
     }
 
     /// Rolls back a request that never crossed process queue admission.
@@ -770,14 +766,12 @@ impl RemoteTask {
             self.create_in_flight = None;
             return;
         }
-        if let Some(released) = &mut self.released_update
-            && released.operation_id == operation_id
-        {
-            released.awaiting_outcome = false;
-            if self.normal_stand_down
-                && !released.request.domains().iter().all(is_destination_close)
-            {
-                self.released_update = None;
+        let stopped = self.normal_stand_down || self.is_terminal();
+        if let Some(slot) = self.slot_mut(operation_id) {
+            if stopped {
+                *slot = None;
+            } else {
+                slot.as_mut().unwrap().awaiting_outcome = false;
             }
             return;
         }
@@ -988,16 +982,14 @@ impl RemoteTask {
         &mut self,
         ack: &OperationAcknowledgement,
     ) -> Result<UpdateSettlement, TaskExecutionError> {
-        let released = self
-            .released_update
-            .as_mut()
-            .filter(|released| {
-                released.awaiting_outcome && released.operation_id == ack.operation_id()
-            })
+        let id = ack.operation_id();
+        let mut released = self
+            .slot_mut(id)
+            .and_then(Option::take)
+            .filter(|r| r.awaiting_outcome)
             .ok_or(TaskExecutionError::UnknownOperation)?;
         released.awaiting_outcome = false;
         if ack.worker_outcome() == Some(OperationOutcome::OwnerFailed) {
-            self.released_update = None;
             self.stand_down_after_owner_failure();
             return Ok(UpdateSettlement::FailedClosed(
                 OperationOutcome::OwnerFailed,
@@ -1005,7 +997,7 @@ impl RemoteTask {
         }
         let identity = released.request.identity();
         let obsolete_input =
-            self.normal_stand_down && !released.request.domains().iter().all(is_destination_close);
+            self.normal_stand_down && !is_destination_close(released.request.domain());
         if ack.is_applied() {
             let AckPayload::Update(receipt) = ack.payload() else {
                 return Err(TaskExecutionError::MissingReceipt(
@@ -1013,35 +1005,39 @@ impl RemoteTask {
                 ));
             };
             identity.verify_matches(receipt.identity())?;
-            let [intent] = released.request.domains() else {
-                return Err(TaskExecutionError::DomainReceipt(format!(
-                    "one update operation carried {} domains",
-                    released.request.domains().len()
-                )));
-            };
-            verify_task_domain_receipt(intent, &released.expected_receipt, receipt.domains())
-                .map_err(|error| TaskExecutionError::DomainReceipt(error.to_string()))?;
-            self.released_update = None;
+            verify_task_domain_receipt(
+                released.request.domain(),
+                &released.expected_receipt,
+                receipt.receipt(),
+            )
+            .map_err(|error| TaskExecutionError::DomainReceipt(error.to_string()))?;
+            if let TaskDomainUpdate::CloseExchangeDestination { destinations } =
+                released.request.domain()
+            {
+                self.domains.confirm_withdrawal(destinations);
+            }
             return Ok(UpdateSettlement::Applied);
         }
         match coordinator_action(ack.dispatch_result()) {
             CoordinatorAction::RetryExactRequest => {
                 if obsolete_input {
-                    self.released_update = None;
                     return Ok(UpdateSettlement::DiscardedAfterNormalStandDown);
                 }
                 if matches!(self.state, RemoteTaskState::Terminal) {
                     // A terminal task owes nothing further, so an unknown
                     // outcome is abandoned rather than replayed at a task that
                     // can no longer apply it.
-                    self.released_update = None;
                     self.record_terminal_convergence();
                     return Ok(UpdateSettlement::ConvergedAfterTerminal);
+                }
+                if is_destination_close(released.request.domain()) {
+                    self.released_control = Some(released)
+                } else {
+                    self.released_ordinary = Some(released)
                 }
                 return Ok(UpdateSettlement::RetryExactRequest);
             }
             CoordinatorAction::StopSendingAndReconcile | CoordinatorAction::Settled => {
-                self.released_update = None;
                 self.record_terminal_convergence();
                 if obsolete_input {
                     return Ok(UpdateSettlement::DiscardedAfterNormalStandDown);
@@ -1056,7 +1052,6 @@ impl RemoteTask {
             | CoordinatorAction::FailAttempt
             | CoordinatorAction::RetryAfterProgress => {}
         }
-        self.released_update = None;
         let Some(outcome) = ack.worker_outcome() else {
             // An ingress refusal says nothing about the already accepted
             // task's terminal state. Failure cleanup must still stop it.
@@ -1072,17 +1067,14 @@ impl RemoteTask {
     }
 
     pub(crate) fn update_request_matches(&self, operation: TaskOperationId) -> bool {
-        self.released_update
-            .as_ref()
-            .is_some_and(|row| row.operation_id == operation)
+        self.released().any(|r| r.operation_id == operation)
     }
 
     pub(crate) fn resume_update_receipt(&mut self, operation: TaskOperationId) {
         let row = self
-            .released_update
-            .as_mut()
-            .expect("original unresolved Update");
-        debug_assert_eq!(row.operation_id, operation);
+            .slot_mut(operation)
+            .and_then(Option::as_mut)
+            .expect("original unresolved update");
         row.awaiting_outcome = true;
     }
 
@@ -1235,6 +1227,11 @@ impl RemoteTask {
     }
 
     fn enter_terminal(&mut self) {
+        for slot in [&mut self.released_control, &mut self.released_ordinary] {
+            if slot.as_ref().is_some_and(|row| !row.awaiting_outcome) {
+                *slot = None;
+            }
+        }
         self.state = RemoteTaskState::Terminal;
         self.awaiting_terminal_status = false;
         self.discard_pending(true);

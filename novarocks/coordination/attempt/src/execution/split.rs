@@ -187,20 +187,19 @@ impl QueryTaskExecution {
         source: PayloadRef,
         delivery: SplitDeliveryRef,
         task: TaskIdentity,
-        domains: Box<[TaskDomainIntent]>,
+        domain: TaskDomainIntent,
     ) -> Result<(), TaskExecutionError> {
         if !self.is_split_pump(source) {
             return Err(TaskExecutionError::Schedule(
                 "delivery has no original split pump".to_owned(),
             ));
         }
-        let mut domains = domains.into_vec().into_iter();
-        let Some(domain @ TaskDomainIntent::SplitAssignment { .. }) = domains.next() else {
+        if !matches!(domain, TaskDomainIntent::SplitAssignment { .. }) {
             return Err(TaskExecutionError::Schedule(
                 "split delivery has no original assignment".to_owned(),
             ));
         };
-        if domains.next().is_some() || self.task_by_identity_ref(task).is_none() {
+        if self.task_by_identity_ref(task).is_none() {
             return Err(TaskExecutionError::UnknownOperation);
         }
         if self.split.local_close {

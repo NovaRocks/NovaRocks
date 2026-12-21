@@ -326,7 +326,7 @@ pub enum ExecutorFact {
         pump: PayloadRef,
         delivery: SplitDeliveryRef,
         task: TaskIdentity,
-        domains: Box<[crate::effect::TaskDomainIntent]>,
+        domain: crate::effect::TaskDomainIntent,
     },
     DynamicFiltersRead {
         request: AttemptRequestToken,

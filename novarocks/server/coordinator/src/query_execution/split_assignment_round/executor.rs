@@ -133,7 +133,6 @@ impl SplitAssignmentExecutor {
             tasks,
             DEFAULT_MAX_QUEUED_SPLITS_PER_TASK,
             sources,
-            plan.retry_policy,
             plan.initial_dynamic_filter_wait_cap,
         );
         for deferred in deferred.values() {

@@ -1286,8 +1286,8 @@ fn preinstalled_protocol(
     };
 
     use novarocks_execution_types::{
-        CreateTaskReceipt, DomainProgression, NodeExecutionReceipt, OperationKind,
-        OperationOutcome, TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
+        CreateTaskReceipt, NodeExecutionReceipt, OperationKind, OperationOutcome,
+        TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
     };
     let sources = start.sources;
     let activation = start.activation.identity;
@@ -1309,7 +1309,11 @@ fn preinstalled_protocol(
         .expect("the original chain has one edge into the Root")
         .producers[0];
     let node_execution = start.plan.graph.tasks[&root.task_id()].node_execution;
-    let mut core = Core::new(start).unwrap();
+    let mut core = Core::new(
+        start,
+        crate::task_execution::manifest_projection::price_task,
+    )
+    .unwrap();
     let mut next = 1u64;
 
     let mut created = BTreeSet::new();
@@ -1560,16 +1564,24 @@ fn preinstalled_protocol(
                                 )))
                             }
                             OperationIntent::UpdateTask {
-                                identity, domains, ..
+                                identity, domain, ..
                             } => {
-                                let receipts=domains.iter().map(|domain|match domain {
-                                TaskDomainIntent::OpenExchangeEdges {version,edges}=>TaskDomainReceipt::OpenExchangeEdges {
-                                    accepted_version:*version,opened:edges.clone(),progression:DomainProgression::Apply},
-                                TaskDomainIntent::CloseExchangeDestination {version,..}=>TaskDomainReceipt::CloseExchangeDestination {
-                                    accepted_version:*version,progression:DomainProgression::Apply},
-                                other=>panic!("no split or dynamic input exists in the frozen preinstalled prefix: {other:?}"),
-                            }).collect();
-                                AckPayload::Update(UpdateTaskReceipt::new(*identity, receipts))
+                                let receipt = match domain.as_ref() {
+                                    TaskDomainIntent::OpenExchangeEdges { edges } => {
+                                        TaskDomainReceipt::OpenExchangeEdges {
+                                            opened: edges.clone(),
+                                        }
+                                    }
+                                    TaskDomainIntent::CloseExchangeDestination { destinations } => {
+                                        TaskDomainReceipt::CloseExchangeDestination {
+                                            destinations: destinations.clone(),
+                                        }
+                                    }
+                                    other => panic!(
+                                        "no split or dynamic input exists in the frozen preinstalled prefix: {other:?}"
+                                    ),
+                                };
+                                AckPayload::Update(UpdateTaskReceipt::new(*identity, receipt))
                             }
                             OperationIntent::CancelTask(request) => {
                                 assert!(mode.failure().is_none());

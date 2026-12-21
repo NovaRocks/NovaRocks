@@ -37,7 +37,6 @@ use super::scheduler::{
 };
 use super::transport::TaskUpdateTransport;
 use crate::runtime_filter::feedback::{InitialSplitFeedbackWait, RuntimeFilterFeedbackState};
-use novarocks_attempt::config::TaskUpdateRetryPolicy;
 
 /// How many splits one batch pulls from a source.
 ///
@@ -161,7 +160,6 @@ impl RoundSplitAssignment {
         tasks: BTreeMap<super::ScanNodeKey, Vec<AssignmentTarget>>,
         max_queued_splits_per_task: u64,
         sources: Vec<RoundSplitSource>,
-        retry_policy: TaskUpdateRetryPolicy,
         initial_dynamic_filter_wait_cap: Duration,
     ) -> Self {
         let stop = SplitAssignmentStop::default();
@@ -175,7 +173,6 @@ impl RoundSplitAssignment {
                     .iter()
                     .map(|source| (source.scan, Arc::clone(&source.encoder)))
                     .collect(),
-                retry_policy,
                 stop.clone(),
             ),
             sources: sources.into_iter().map(Some).collect(),
@@ -256,7 +253,9 @@ impl RoundSplitAssignment {
                 continue;
             };
             let scan = source.scan;
-            if self.scheduler.is_terminal_for(scan) {
+            if self.scheduler.is_terminal_for(scan)
+                || (!self.scheduler.is_backpressured(scan) && !self.scheduler.has_demand(scan))
+            {
                 continue;
             }
             pending = true;
@@ -529,10 +528,6 @@ impl RoundSplitAssignment {
 
     pub(crate) fn drive_delivery(&mut self) -> Result<bool, SplitAssignmentSchedulerError> {
         self.scheduler.drive_delivery()
-    }
-
-    pub(crate) fn next_delivery_wake_at(&self) -> Option<Instant> {
-        self.scheduler.next_delivery_wake_at()
     }
 
     pub(crate) fn delivery_in_progress(&self) -> bool {

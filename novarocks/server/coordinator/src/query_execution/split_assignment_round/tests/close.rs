@@ -118,13 +118,7 @@ fn closing_round_joins_its_original_sources(
     } else {
         BTreeMap::new()
     };
-    let plan = RoundSplitAssignmentPlan::new(
-        targets,
-        sources,
-        TaskUpdateRetryPolicy::default(),
-        Duration::ZERO,
-        supervisor.clone(),
-    );
+    let plan = RoundSplitAssignmentPlan::new(targets, sources, Duration::ZERO, supervisor.clone());
     let wake = Arc::new(CountingWake::default());
     let guard = SplitAssignmentSourceGuard::install(
         &mut component,

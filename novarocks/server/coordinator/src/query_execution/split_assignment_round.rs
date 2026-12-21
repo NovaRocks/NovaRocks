@@ -49,7 +49,6 @@ use crate::task_execution::error::TaskExecutionError;
 #[cfg(test)]
 use crate::task_execution::pump_health::PumpCloseUnresolved;
 use crate::wake::StatusIntakeWake;
-use novarocks_attempt::config::TaskUpdateRetryPolicy;
 
 /// How many splits one task may hold before the scheduler stops pulling for it.
 const DEFAULT_MAX_QUEUED_SPLITS_PER_TASK: u64 = 4096;
@@ -304,7 +303,6 @@ impl RoundSplitSourceRecipe {
 pub(crate) struct RoundSplitAssignmentPlan {
     targets: BTreeMap<ScanNodeKey, Vec<AssignmentTarget>>,
     sources: Vec<RoundSplitSource>,
-    retry_policy: TaskUpdateRetryPolicy,
     initial_dynamic_filter_wait_cap: std::time::Duration,
     blocking_io: ConnectorBlockingIoSupervisor,
     deferred: BTreeMap<ScanNodeKey, DeferredSourceSlot>,
@@ -447,14 +445,12 @@ impl RoundSplitAssignmentPlan {
     pub(crate) fn new(
         targets: BTreeMap<ScanNodeKey, Vec<AssignmentTarget>>,
         sources: Vec<RoundSplitSource>,
-        retry_policy: TaskUpdateRetryPolicy,
         initial_dynamic_filter_wait_cap: std::time::Duration,
         blocking_io: ConnectorBlockingIoSupervisor,
     ) -> Self {
         Self {
             targets,
             sources,
-            retry_policy,
             initial_dynamic_filter_wait_cap,
             blocking_io,
             deferred: BTreeMap::new(),
@@ -1098,11 +1094,7 @@ impl SplitAssignmentPump {
         if assignment.delivery_in_progress() {
             match assignment.drive_delivery() {
                 Ok(true) => return Ok(1),
-                Ok(false) => {
-                    if let Some(deadline) = assignment.next_delivery_wake_at() {
-                        self.arm_wake(deadline);
-                    }
-                }
+                Ok(false) => {}
                 Err(error) => {
                     self.start_close(Some(error));
                     return Ok(1);
@@ -1325,7 +1317,6 @@ impl SplitAssignmentSourceGuard {
             tasks,
             DEFAULT_MAX_QUEUED_SPLITS_PER_TASK,
             sources,
-            plan.retry_policy,
             plan.initial_dynamic_filter_wait_cap,
         );
         for deferred in deferred.values() {

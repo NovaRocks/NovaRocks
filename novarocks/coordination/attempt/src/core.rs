@@ -104,6 +104,7 @@ pub struct Core {
     caps: OperationWaitCaps,
     budget: Duration,
     limits: FrozenTransportLimits,
+    price: crate::dispatch::TaskPricing,
     next: u64,
     started: bool,
     running: bool,
@@ -165,7 +166,7 @@ impl Core {
         )
     }
 
-    fn from_start(start: AttemptStart) -> Result<Self, Error> {
+    fn from_start(start: AttemptStart, price: crate::dispatch::TaskPricing) -> Result<Self, Error> {
         let AttemptStart {
             activation,
             plan,
@@ -302,6 +303,7 @@ impl Core {
             caps: wait_caps,
             budget: max_error_duration,
             limits: transport,
+            price,
             next: 0,
             started: false,
             running: false,

@@ -132,7 +132,7 @@ impl TaskExecutionHost for RootCallbackHost {
         _: &TaskDescriptor,
         _: &novarocks_execution_types::TaskDomainUpdate,
         _: TaskOperationId,
-    ) -> Result<Option<u64>, HostRejection> {
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
         unreachable!("no task domains")
     }
 }

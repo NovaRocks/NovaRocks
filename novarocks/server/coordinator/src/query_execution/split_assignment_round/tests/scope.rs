@@ -220,7 +220,6 @@ fn deliver_held_unit(fail_close: bool, closed_target: Option<usize>) {
         BTreeMap::from([(sibling, vec![targets[0].clone()]), (scan, targets)]),
         4,
         vec![source],
-        TaskUpdateRetryPolicy::default(),
         Duration::ZERO,
     );
     round.install_deferred_encoder(sibling, Arc::new(CleanupTestEncoder));
@@ -270,7 +269,6 @@ fn deliver_held_unit(fail_close: bool, closed_target: Option<usize>) {
         round.enumerate_once().unwrap(),
         RoundSplitEnumeration::WaitingForSource
     ));
-    assert!(round.next_delivery_wake_at().is_none());
     for _ in 0..32 {
         if !round.delivery_in_progress() {
             break;

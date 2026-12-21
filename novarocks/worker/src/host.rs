@@ -412,6 +412,7 @@ impl<'a> PreparationControlLoan<'a> {
 /// The node execution's creation transaction takes the optional root atomically;
 /// transport handles never enter the shared execution-types vocabulary.
 pub struct PreparedTaskInstallation {
+    withdrawable_edges: std::collections::BTreeSet<novarocks_execution_types::ExchangeEdgeId>,
     facts: PreparedTaskFacts,
     root: Option<Arc<RootResultChannel>>,
 }
@@ -435,7 +436,11 @@ impl PreparedTaskInstallation {
                 PreparedInstallationFailure::RootSink,
             ));
         }
-        Ok(Self { facts, root })
+        Ok(Self {
+            facts,
+            root,
+            withdrawable_edges: Default::default(),
+        })
     }
     pub fn facts(&self) -> PreparedTaskFacts {
         self.facts
@@ -453,8 +458,21 @@ impl PreparedTaskInstallation {
         }
         Ok(())
     }
-    pub fn into_parts(self) -> (PreparedTaskFacts, Option<Arc<RootResultChannel>>) {
-        (self.facts, self.root)
+    pub fn with_withdrawable_edges(
+        mut self,
+        edges: std::collections::BTreeSet<novarocks_execution_types::ExchangeEdgeId>,
+    ) -> Self {
+        self.withdrawable_edges = edges;
+        self
+    }
+    pub fn into_parts(
+        self,
+    ) -> (
+        PreparedTaskFacts,
+        Option<Arc<RootResultChannel>>,
+        std::collections::BTreeSet<novarocks_execution_types::ExchangeEdgeId>,
+    ) {
+        (self.facts, self.root, self.withdrawable_edges)
     }
 }
 
@@ -565,37 +583,6 @@ fn installation_rejection(source: PreparedInstallationFailure) -> HostRejection 
     // This local formatter contains only static policy text and exact IDs.
     let detail = SafeDetail::truncating_display(&source);
     HostRejection::from_domain_with_detail(TaskFailureCategory::Protocol, source, detail)
-}
-
-#[cfg(novarocks_dev_controls)]
-#[derive(Debug)]
-pub(crate) enum TestUpdateConsumptionFailure {
-    UnsupportedHost,
-}
-#[cfg(novarocks_dev_controls)]
-impl fmt::Display for TestUpdateConsumptionFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnsupportedHost => f.write_str(
-                "this execution host does not support a controlled split-consumption gate",
-            ),
-        }
-    }
-}
-#[cfg(novarocks_dev_controls)]
-impl std::error::Error for TestUpdateConsumptionFailure {}
-#[cfg(novarocks_dev_controls)]
-impl novarocks_execution_types::failure::FailureProjection for TestUpdateConsumptionFailure {
-    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
-        use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_types::failure::{FailureClass, FailureFact};
-        FailureFact::new(
-            FailureClass::Invariant,
-            match self {
-                Self::UnsupportedHost => R::TestUpdateConsumptionUnsupportedHost.reason(),
-            },
-        )
-    }
 }
 
 /// A port refusal retaining its actual local domain source. The legacy
@@ -935,15 +922,6 @@ pub trait RunnableTask: fmt::Debug + Send + Sync {
     fn abort(&self, cause: AbortCause);
 }
 
-/// A test-only reservation rolls back unless the real ACK-drop takes custody.
-#[cfg(novarocks_dev_controls)]
-pub trait TestTaskUpdateConsumptionReservation: Send {
-    /// Called only after the actual accepted terminal ACK-drop claim exists.
-    fn activate(&mut self) -> Result<(), String>;
-    /// Transfers the pause only once the boundary really drops that ACK.
-    fn acknowledgement_dropped(&mut self);
-}
-
 /// The task side of execution.
 ///
 /// The three install steps are called in exactly the order the creation
@@ -1017,34 +995,14 @@ pub trait TaskExecutionHost: Send + Sync {
         reporter: TaskStatusReporter,
     ) -> Result<Arc<dyn RunnableTask>, HostRejection>;
 
-    /// Reserves a finite input pause for an explicitly opted-in test fault.
-    #[cfg(novarocks_dev_controls)]
-    fn reserve_test_update_consumption(
-        &self,
-        _request: &novarocks_execution_types::UpdateTask,
-        _control: novarocks_dev_controls::scope::ControlCancellation,
-    ) -> Result<Box<dyn TestTaskUpdateConsumptionReservation>, HostRejection> {
-        Err(HostRejection::from_domain(
-            TaskFailureCategory::Internal,
-            TestUpdateConsumptionFailure::UnsupportedHost,
-        ))
-    }
-
-    /// Applies a task-scoped domain advance the owner already classified as
-    /// applicable, under the original CreateTask or UpdateTask operation.
-    ///
-    /// Returns how many splits the plan node still holds after the offer, for
-    /// the domains that have a queue. The sender reads it as backpressure, so
-    /// it must be measured rather than defaulted: reporting zero for a domain
-    /// that never counted says the task is idle and invites the sender to keep
-    /// filling a queue that is already full. `None` means this domain has no
-    /// queue to report, which is a different statement from an empty one.
+    /// Apply a validated change without waiting for downstream consumption.
+    /// Split applications report the queue's actual committed prefix and seal.
     fn apply_task_domain(
         &self,
         descriptor: &TaskDescriptor,
         domain: &TaskDomainUpdate,
         operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<Option<u64>, HostRejection>;
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection>;
 }
 
 #[cfg(test)]

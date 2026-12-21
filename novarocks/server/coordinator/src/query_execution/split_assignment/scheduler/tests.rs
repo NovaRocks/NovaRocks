@@ -15,61 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Private scheduler turns expose the retained suffix and exact replay identity.
-
-use std::collections::VecDeque;
+// Private turns expose the retained suffix and immutable delivery ticket.
+use super::super::transport::TaskUpdateTransportError;
 use std::sync::{Arc, Mutex};
 
-use novarocks_execution_types::{AttemptId, QueryId};
-
-use crate::query_execution::connector_domain::TaskSplitAssignments;
+use crate::query_execution::connector_domain::TaskSplitAssignment;
 
 use super::*;
-
-struct ScriptedTransport {
-    outcomes: Mutex<VecDeque<Result<TaskUpdateOutcome, TaskUpdateTransportError>>>,
-    requests: Mutex<Vec<usize>>,
-    stop_after_first_send: bool,
-}
-
-impl TaskUpdateTransport for ScriptedTransport {
-    fn progress(
-        &self,
-        _: &crate::query_execution::split_assignment::AssignmentTarget,
-        node: i32,
-    ) -> Option<crate::query_execution::split_assignment::TargetProgress> {
-        crate::query_execution::split_assignment::installed_test_progress(node)
-    }
-    fn begin(
-        &self,
-        _execution_id: QueryExecutionId,
-        _target: &AssignmentTarget,
-        request: &TaskSplitAssignments,
-    ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
-        self.requests
-            .lock()
-            .expect("scripted transport requests")
-            .push(std::ptr::from_ref(request).addr());
-        Ok(TaskUpdateTicket(1))
-    }
-
-    fn poll(
-        &self,
-        _ticket: TaskUpdateTicket,
-        stop: &SplitAssignmentStop,
-    ) -> Option<Result<TaskUpdateOutcome, TaskUpdateTransportError>> {
-        if self.stop_after_first_send {
-            stop.stop();
-        }
-        Some(
-            self.outcomes
-                .lock()
-                .expect("scripted transport outcomes")
-                .pop_front()
-                .expect("scripted transport has an outcome"),
-        )
-    }
-}
 
 fn target() -> AssignmentTarget {
     AssignmentTarget {
@@ -78,159 +30,23 @@ fn target() -> AssignmentTarget {
     }
 }
 
-fn retry_policy(error_duration: Duration, initial_backoff: Duration) -> TaskUpdateRetryPolicy {
-    TaskUpdateRetryPolicy::try_new(
-        error_duration,
-        error_duration,
-        initial_backoff,
-        initial_backoff,
-    )
-    .expect("valid retry policy")
-}
-
-fn scheduler(
-    transport: Arc<dyn TaskUpdateTransport>,
-    retry_policy: TaskUpdateRetryPolicy,
-    stop: SplitAssignmentStop,
-) -> SplitAssignmentScheduler {
-    let execution_id =
-        QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).expect("attempt id"))
-            .expect("execution id");
-    SplitAssignmentScheduler::new(
-        execution_id,
-        transport,
-        BTreeMap::new(),
-        1,
-        BTreeMap::new(),
-        retry_policy,
-        stop,
-    )
-}
-
 #[test]
-fn retryable_unknown_outcome_reuses_the_same_immutable_request() {
-    let transport = Arc::new(ScriptedTransport {
-        outcomes: Mutex::new(VecDeque::from([
-            Err(TaskUpdateTransportError::retryable_network("ack dropped")),
-            Ok(TaskUpdateOutcome::Accepted(Vec::new())),
-        ])),
-        requests: Mutex::new(Vec::new()),
-        stop_after_first_send: false,
-    });
-    let stop = SplitAssignmentStop::default();
-    let scheduler = scheduler(
-        Arc::clone(&transport) as Arc<dyn TaskUpdateTransport>,
-        retry_policy(Duration::from_millis(50), Duration::from_millis(1)),
-        stop,
-    );
-    let target = target();
-    let request = TaskSplitAssignments::new(target.task_key, Vec::new());
-
-    assert!(matches!(
-        scheduler.send_until_confirmed(&target, &request),
-        Ok(TaskUpdateOutcome::Accepted(_))
-    ));
-    assert_eq!(
-        *transport
-            .requests
-            .lock()
-            .expect("scripted transport requests"),
-        vec![std::ptr::from_ref(&request).addr(); 2]
-    );
-}
-
-#[test]
-fn fatal_transport_error_is_not_retried() {
-    let transport = Arc::new(ScriptedTransport {
-        outcomes: Mutex::new(VecDeque::from([Err(TaskUpdateTransportError::fatal(
-            "request encoding failed",
-        ))])),
-        requests: Mutex::new(Vec::new()),
-        stop_after_first_send: false,
-    });
-    let stop = SplitAssignmentStop::default();
-    let scheduler = scheduler(
-        Arc::clone(&transport) as Arc<dyn TaskUpdateTransport>,
-        retry_policy(Duration::from_millis(50), Duration::from_millis(1)),
-        stop,
-    );
-    let target = target();
-    let request = TaskSplitAssignments::new(target.task_key, Vec::new());
-
-    let error = scheduler
-        .send_until_confirmed(&target, &request)
-        .expect_err("fatal transport failure must stop the send");
-    assert_eq!(error.kind(), TaskUpdateTransportErrorKind::Fatal);
-    assert_eq!(
-        transport
-            .requests
-            .lock()
-            .expect("scripted transport requests")
-            .len(),
-        1
-    );
-}
-
-#[test]
-fn exhausted_retry_budget_keeps_the_last_network_error_and_context() {
-    let transport = Arc::new(ScriptedTransport {
-        outcomes: Mutex::new(VecDeque::from([Err(
-            TaskUpdateTransportError::retryable_network("last response lost"),
-        )])),
-        requests: Mutex::new(Vec::new()),
-        stop_after_first_send: false,
-    });
-    let stop = SplitAssignmentStop::default();
-    let scheduler = scheduler(
-        Arc::clone(&transport) as Arc<dyn TaskUpdateTransport>,
-        retry_policy(Duration::from_millis(2), Duration::from_millis(2)),
-        stop,
-    );
-    let target = target();
-    let request = TaskSplitAssignments::new(target.task_key, Vec::new());
-
-    let error = scheduler
-        .send_until_confirmed(&target, &request)
-        .expect_err("retry budget must eventually expire");
-    assert_eq!(error.kind(), TaskUpdateTransportErrorKind::RetryableNetwork);
-    assert!(error.detail().contains("backend=7"));
-    assert!(error.detail().contains("attempts=1"));
-    assert!(error.detail().contains("elapsed_ms="));
-    assert!(error.detail().contains("last response lost"));
-}
-
-#[test]
-fn stop_interrupts_retry_backoff_without_waiting_for_the_budget() {
-    let transport = Arc::new(ScriptedTransport {
-        outcomes: Mutex::new(VecDeque::from([Err(
-            TaskUpdateTransportError::retryable_network("connection reset"),
-        )])),
-        requests: Mutex::new(Vec::new()),
-        stop_after_first_send: true,
-    });
-    let stop = SplitAssignmentStop::default();
-    let scheduler = scheduler(
-        Arc::clone(&transport) as Arc<dyn TaskUpdateTransport>,
-        retry_policy(Duration::from_secs(2), Duration::from_secs(1)),
-        stop,
-    );
-    let target = target();
-    let request = TaskSplitAssignments::new(target.task_key, Vec::new());
-    let started = Instant::now();
-
-    let error = scheduler
-        .send_until_confirmed(&target, &request)
-        .expect_err("stop must interrupt retry backoff");
-    assert_eq!(error.kind(), TaskUpdateTransportErrorKind::Closed);
-    assert!(started.elapsed() < Duration::from_millis(100));
-}
-
-#[test]
-fn malformed_ack_shape_is_a_fatal_contract_error() {
-    let request = TaskSplitAssignments::new(UniqueId::new(8, 9), Vec::new());
-    let error = validate_accepted_ack(&request, &[])
-        .expect_err("an empty request may not accept a malformed empty acknowledgement");
-    assert!(error.contains("node count"));
+fn no_demand_retires_only_one_scan_even_without_a_new_snapshot() {
+    let (mut scheduler, port) = window_scheduler(6 << 20, &[6 << 20; 3], 16 << 20);
+    port.no_demand.store(true, Ordering::SeqCst);
+    settle(&mut scheduler);
+    assert_eq!(port.lengths(), [(2, false)]);
+    assert!(scheduler.task_split_state[&target()].windows[&1].no_demand);
+    assert!(!scheduler.has_demand(scan(1)));
+    assert!(scheduler.has_demand(scan(2)));
+    scheduler
+        .start_delivery(scan(2), BTreeMap::new(), true)
+        .unwrap();
+    settle(&mut scheduler);
+    let sent = port.sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].plan_node_id, 2);
+    assert!(sent[1].no_more_splits);
 }
 
 #[test]
@@ -374,7 +190,8 @@ struct WindowPort {
     latest: Mutex<TargetProgress>,
     sent: Mutex<Vec<novarocks_proto::connector_read::SplitAssignment>>,
     pending: AtomicBool,
-    lose_ack: AtomicBool,
+    fail: AtomicBool,
+    no_demand: AtomicBool,
 }
 impl TaskUpdateTransport for WindowPort {
     fn progress(&self, _: &AssignmentTarget, _: i32) -> Option<TargetProgress> {
@@ -384,13 +201,13 @@ impl TaskUpdateTransport for WindowPort {
         &self,
         _: QueryExecutionId,
         dst: &AssignmentTarget,
-        req: &TaskSplitAssignments,
+        req: &TaskSplitAssignment,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
         assert_eq!(dst, &target());
         assert_eq!(req.task_key(), dst.task_key);
         let mut sent = self.sent.lock().unwrap();
         let ticket = TaskUpdateTicket(sent.len() as u64);
-        sent.push(req.assignments()[0].to_proto());
+        sent.push(req.assignment().to_proto());
         Ok(ticket)
     }
     fn poll(
@@ -401,19 +218,27 @@ impl TaskUpdateTransport for WindowPort {
         if self.pending.load(Ordering::SeqCst) {
             return None;
         }
-        if self.lose_ack.swap(false, Ordering::SeqCst) {
-            return Some(Err(TaskUpdateTransportError::retryable_network(
-                "unknown receipt",
+        if self.fail.swap(false, Ordering::SeqCst) {
+            return Some(Err(TaskUpdateTransportError::fatal(
+                "malformed original acknowledgement",
             )));
         }
         let sent = self.sent.lock().unwrap();
         let a = &sent[ticket.0 as usize];
-        Some(Ok(TaskUpdateOutcome::Accepted(vec![AcceptedPlanNode {
+        if self.no_demand.swap(false, Ordering::SeqCst) {
+            return Some(Ok(TaskUpdateOutcome::Accepted(AcceptedPlanNode {
+                plan_node_id: a.plan_node_id,
+                accepted_through_sequence: 0,
+                no_more_splits: false,
+                no_demand: true,
+            })));
+        }
+        Some(Ok(TaskUpdateOutcome::Accepted(AcceptedPlanNode {
             plan_node_id: a.plan_node_id,
             accepted_through_sequence: a.splits.last().map_or(0, |s| s.sequence_id),
             no_more_splits: a.no_more_splits,
-            queued_splits: 0,
-        }])))
+            no_demand: false,
+        })))
     }
 }
 impl WindowPort {
@@ -449,7 +274,8 @@ fn window_scheduler(
         latest: Mutex::new(latest),
         sent: Mutex::new(Vec::new()),
         pending: AtomicBool::new(false),
-        lose_ack: AtomicBool::new(false),
+        fail: AtomicBool::new(false),
+        no_demand: AtomicBool::new(false),
     });
     let mut scheduler = SplitAssignmentScheduler::new(
         execution,
@@ -457,7 +283,6 @@ fn window_scheduler(
         BTreeMap::from([(scan(1), vec![target()]), (scan(2), vec![target()])]),
         4096,
         BTreeMap::from([(scan(1), encoder.clone()), (scan(2), encoder)]),
-        retry_policy(Duration::from_secs(15), Duration::from_millis(1)),
         SplitAssignmentStop::default(),
     );
     scheduler
@@ -473,20 +298,29 @@ fn settle(scheduler: &mut SplitAssignmentScheduler) {
     }
     panic!("split sender failed to park or complete")
 }
-fn replay(scheduler: &mut SplitAssignmentScheduler, port: &WindowPort) {
-    port.lose_ack.store(true, Ordering::SeqCst);
-    assert!(scheduler.drive_delivery().unwrap());
-    let due = scheduler.next_delivery_wake_at().unwrap();
-    std::thread::sleep(due.saturating_duration_since(Instant::now()));
-    assert!(scheduler.drive_delivery().unwrap());
-    let sent = port.sent.lock().unwrap();
-    assert!(sent[sent.len() - 2] == sent[sent.len() - 1]);
+fn park(scheduler: &mut SplitAssignmentScheduler, port: &WindowPort) {
+    let before = port.lengths();
+    port.pending.store(true, Ordering::SeqCst);
+    assert!(!scheduler.drive_delivery().unwrap());
+    port.pending.store(false, Ordering::SeqCst);
+    assert_eq!(port.lengths(), before);
 }
 #[test]
-fn split_window_replays_original_segments_until_terminal_ack() {
+fn original_failure_ends_the_delivery_without_a_second_submission() {
+    let (mut scheduler, port) = window_scheduler(64, &[64], 1 << 20);
+    port.fail.store(true, Ordering::SeqCst);
+    assert!(scheduler.drive_delivery().unwrap());
+    let error = scheduler.drive_delivery().unwrap_err();
+    assert!(
+        matches!(error,SplitAssignmentSchedulerError::Transport{detail,..} if detail.contains("malformed original"))
+    );
+    assert_eq!(port.lengths().len(), 1);
+}
+#[test]
+fn split_window_retains_original_segments_until_terminal_ack() {
     let (mut scheduler, port) = window_scheduler(6 << 20, &[6 << 20; 3], 16 << 20);
     assert!(scheduler.drive_delivery().unwrap());
-    replay(&mut scheduler, &port);
+    park(&mut scheduler, &port);
     assert_eq!(
         scheduler.task_split_state[&target()].windows[&1]
             .uncovered
@@ -499,20 +333,17 @@ fn split_window_replays_original_segments_until_terminal_ack() {
         q.queued_items = 3;
         q.queued_bytes = 18 << 20;
     });
-    replay(&mut scheduler, &port);
+    park(&mut scheduler, &port);
     assert!(!scheduler.is_terminal_for(scan(1)));
     settle(&mut scheduler);
     assert!(scheduler.is_terminal_for(scan(1)));
-    assert_eq!(
-        port.lengths(),
-        [(2, false), (2, false), (1, true), (1, true)]
-    );
+    assert_eq!(port.lengths(), [(2, false), (1, true)]);
     let sent = port.sent.lock().unwrap();
     assert_eq!(
         [
             sent[0].splits[0].sequence_id,
             sent[0].splits[1].sequence_id,
-            sent[2].splits[0].sequence_id
+            sent[1].splits[0].sequence_id
         ],
         [1, 2, 3]
     );
@@ -531,7 +362,6 @@ fn split_window_charges_uncovered_even_after_ack_and_resumes_from_snapshot() {
             .sum::<u64>(),
         90 << 20
     );
-    assert!(scheduler.next_delivery_wake_at().is_none());
     assert!(scheduler.is_backpressured(scan(1)));
     let (_, items) = units(8, &[1]);
     scheduler
@@ -570,7 +400,6 @@ fn split_window_thresholds_allow_empty_terminal_but_never_bypass_method_limit() 
         port.change(fill);
         settle(&mut scheduler);
         assert!(port.lengths().is_empty());
-        assert!(scheduler.next_delivery_wake_at().is_none());
         scheduler.stop.stop();
         assert!(matches!(
             scheduler.drive_delivery(),
@@ -650,48 +479,18 @@ fn split_window_separates_final_seal_and_accepts_large_single() {
 }
 
 #[test]
-fn pending_split_uses_the_original_ticket_and_only_a_real_loss_starts_the_error_budget() {
+fn pending_split_uses_the_original_ticket() {
     let (mut scheduler, port) = window_scheduler(64, &[64], 1 << 20);
-    scheduler.retry_policy = TaskUpdateRetryPolicy::try_new(
-        Duration::from_millis(1),
-        Duration::from_millis(5),
-        Duration::from_millis(1),
-        Duration::from_millis(1),
-    )
-    .unwrap();
     assert!(scheduler.drive_delivery().unwrap());
     port.pending.store(true, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(10));
     for _ in 0..3 {
         assert!(!scheduler.drive_delivery().unwrap());
-        assert!(scheduler.next_delivery_wake_at().is_none());
         assert_eq!(port.lengths().len(), 1);
     }
     port.pending.store(false, Ordering::SeqCst);
     settle(&mut scheduler);
     assert!(scheduler.is_terminal_for(scan(1)));
     assert_eq!(port.lengths().len(), 1);
-
-    let (mut scheduler, port) = window_scheduler(64, &[64], 1 << 20);
-    assert!(scheduler.drive_delivery().unwrap());
-    replay(&mut scheduler, &port);
-    port.pending.store(true, Ordering::SeqCst);
-    let expiry = scheduler.next_delivery_wake_at().unwrap();
-    assert!(!scheduler.drive_delivery().unwrap());
-    assert_eq!(scheduler.next_delivery_wake_at(), Some(expiry));
-    let current = scheduler
-        .deliveries
-        .front_mut()
-        .unwrap()
-        .current
-        .as_mut()
-        .unwrap();
-    current.first_retryable_error = Some(Instant::now() - scheduler.retry_policy.error_duration());
-    let error = scheduler.drive_delivery().unwrap_err();
-    assert!(
-        matches!(error, SplitAssignmentSchedulerError::Transport { detail, .. } if detail.contains("unknown receipt"))
-    );
-    assert_eq!(port.lengths().len(), 2);
 }
 
 #[test]

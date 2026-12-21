@@ -1050,7 +1050,7 @@ impl TaskExecutionHost for CompiledTaskHost {
         _: &TaskDescriptor,
         update: &TaskDomainUpdate,
         _: TaskOperationId,
-    ) -> Result<Option<u64>, HostRejection> {
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
         assert!(matches!(
             update,
             TaskDomainUpdate::TaskDynamicFilter {
@@ -1058,7 +1058,7 @@ impl TaskExecutionHost for CompiledTaskHost {
                 ..
             }
         ));
-        Ok(None)
+        Ok(novarocks_execution_types::TaskDomainApplication::Applied)
     }
 }
 fn loading_body(job: LoadingHostJob) {
@@ -2276,7 +2276,7 @@ fn exercise_retired_task_update(
     let original = novarocks_execution_types::UpdateTask::try_new(
         operation_number(31),
         task,
-        vec![TaskDomainUpdate::TaskDynamicFilter {
+        TaskDomainUpdate::TaskDynamicFilter {
             version: novarocks_execution_types::DomainVersion::FIRST,
             payload: Arc::new(LateUpdateContent {
                 getters: getters.clone(),
@@ -2284,7 +2284,7 @@ fn exercise_retired_task_update(
                 drop_entered: drop_entered.clone(),
                 disposal: disposal.clone(),
             }),
-        }],
+        },
     )
     .unwrap();
     let ingress_gate = Arc::new(tokio::sync::Semaphore::new(1));

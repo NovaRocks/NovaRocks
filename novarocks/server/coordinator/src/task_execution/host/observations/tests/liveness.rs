@@ -91,7 +91,11 @@ impl Driver {
         };
         let sources = start.sources;
         let mut driver = Self {
-            core: Core::new(start).unwrap(),
+            core: Core::new(
+                start,
+                crate::task_execution::manifest_projection::price_task,
+            )
+            .unwrap(),
             sources,
             continuation: 100_000,
         };

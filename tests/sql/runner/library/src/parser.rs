@@ -859,12 +859,12 @@ fn parse_meta_with_name_binding(
                 parse_observation_marker(&raw_value).with_context(|| format!("@{key}: {line}"))?;
                 meta.cancel_query_after_be_log_contains = Some(raw_value);
             }
-            "task_update_replay_barrier" => {
+            "hold_task_status_until_replay" => {
                 anyhow::ensure!(
-                    meta.task_update_replay_barrier.is_none(),
-                    "duplicate task_update_replay_barrier directive"
+                    meta.hold_task_status_until_replay.is_none(),
+                    "duplicate hold_task_status_until_replay directive"
                 );
-                meta.task_update_replay_barrier = Some(parse_bool(&raw_value)?);
+                meta.hold_task_status_until_replay = Some(parse_bool(&raw_value)?);
             }
             "query_lifecycle_fault" => {
                 let fault = parse_query_lifecycle_fault(&raw_value)?;
@@ -1385,9 +1385,9 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
         query_lifecycle_fault: override_meta
             .query_lifecycle_fault
             .or(base.query_lifecycle_fault),
-        task_update_replay_barrier: override_meta
-            .task_update_replay_barrier
-            .or(base.task_update_replay_barrier),
+        hold_task_status_until_replay: override_meta
+            .hold_task_status_until_replay
+            .or(base.hold_task_status_until_replay),
         query_lifecycle_faults: if override_meta.query_lifecycle_faults.is_empty() {
             base.query_lifecycle_faults.clone()
         } else {

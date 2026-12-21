@@ -24,7 +24,7 @@ use novarocks_connector_api::connector::read_stack::{
 use novarocks_connector_types::ConnectorError;
 use novarocks_execution_types::{AttemptId, QueryId};
 
-use crate::query_execution::connector_domain::TaskSplitAssignments;
+use crate::query_execution::connector_domain::TaskSplitAssignment;
 use crate::query_execution::split_assignment::{
     TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransportError,
 };
@@ -45,7 +45,7 @@ impl TaskUpdateTransport for NeverSend {
         &self,
         _execution_id: QueryExecutionId,
         _target: &AssignmentTarget,
-        _request: &TaskSplitAssignments,
+        _request: &TaskSplitAssignment,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
         panic!("closing a round must not send a task update")
     }
@@ -168,7 +168,6 @@ fn assignment_with_source(
             initial_wait_deadline: None,
             _backing: None,
         }],
-        TaskUpdateRetryPolicy::default(),
         initial_wait,
     )
 }

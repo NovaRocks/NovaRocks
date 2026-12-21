@@ -705,7 +705,7 @@ impl NodeExecutionHostRecord {
         if matches!(
             &ticket.effect,
             WorkerAction::NodeExecution(
-                NodeExecutionEffect::ApplyTaskDomains { .. }
+                NodeExecutionEffect::ApplyTaskDomain { .. }
                     | NodeExecutionEffect::ApplyNodeExecutionDomain { .. }
                     | NodeExecutionEffect::WaitTaskDomain { .. }
                     | NodeExecutionEffect::WaitNodeExecutionDomain { .. }
@@ -1394,7 +1394,7 @@ impl NodeExecutionHostRecord {
             WorkerAction::NodeExecution(effect) => match effect {
                 NodeExecutionEffect::ApplyTaskClose { .. } => "ApplyTaskClose",
                 NodeExecutionEffect::PrepareReadPayload { .. } => "PrepareReadPayload",
-                NodeExecutionEffect::ApplyTaskDomains { .. } => "ApplyTaskDomains",
+                NodeExecutionEffect::ApplyTaskDomain { .. } => "ApplyTaskDomain",
                 NodeExecutionEffect::WaitTaskDomain { .. } => "WaitTaskDomain",
                 NodeExecutionEffect::WakeTaskDomains { .. } => "WakeTaskDomains",
                 NodeExecutionEffect::ApplyNodeExecutionDomain { .. } => "ApplyNodeExecutionDomain",

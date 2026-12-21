@@ -198,12 +198,6 @@ fn subscription_preflight_rejects_retired_and_duplicate_fields() {
 
 #[test]
 fn nested_domain_limits_are_checked_before_prost_expansion() {
-    let mut open = Vec::new();
-    write_bytes_field(&mut open, 2, &vec![0; MAX_OPEN_EDGES + 1]);
-    let mut domain = Vec::new();
-    write_bytes_field(&mut domain, 3, &open);
-    assert!(scan_task_domain(&domain).is_err());
-
     let mut credential = Vec::new();
     for _ in 0..=crate::domain::MAX_CREDENTIAL_DESCRIPTORS {
         write_bytes_field(&mut credential, 3, &[]);

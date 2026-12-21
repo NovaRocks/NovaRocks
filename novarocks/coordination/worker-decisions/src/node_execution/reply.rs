@@ -58,7 +58,7 @@ pub enum NodeExecutionReplyBody {
     RootDrain(RootDrainVerdict),
     TaskDomain {
         outcome: OperationOutcome,
-        receipts: Arc<Vec<TaskDomainReceipt>>,
+        receipt: Arc<TaskDomainReceipt>,
     },
     NodeExecutionDomain {
         outcome: OperationOutcome,
@@ -187,17 +187,17 @@ mod tests {
 
     #[test]
     fn domain_receipts_share_the_original_arc_and_payload_reads_keep_the_exact_version() {
-        let receipts = Arc::new(vec![TaskDomainReceipt::TaskDynamicFilter {
-            accepted_version: Some(DomainVersion::FIRST),
-            progression: DomainProgression::Apply,
-        }]);
+        let receipts = Arc::new(TaskDomainReceipt::TaskDynamicFilter {
+            accepted_version: DomainVersion::FIRST,
+            progression: DomainProgression::Idempotent,
+        });
         let original = NodeExecutionReplyBody::TaskDomain {
             outcome: OperationOutcome::Idempotent,
-            receipts: receipts.clone(),
+            receipt: receipts.clone(),
         };
         let body = original.clone();
         let NodeExecutionReplyBody::TaskDomain {
-            receipts: same_receipts,
+            receipt: same_receipts,
             ..
         } = &body
         else {

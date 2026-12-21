@@ -508,7 +508,7 @@ impl ActualWriteRun {
                     )
                     .map(|original| match original {
                         D::CreateTask(original) => ("Create", original.request().identity()),
-                        D::UpdateTask(original) => ("Update", original.request().identity()),
+                        D::UpdateTask(original) => ("Update", original.identity()),
                         D::CancelTask(original) => ("Cancel", original.identity()),
                         _ => unreachable!("filtered original operation kind"),
                     })

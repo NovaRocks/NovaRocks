@@ -35,8 +35,8 @@ use std::sync::Arc;
 use crate::task_execution::descriptor::TaskDescriptor;
 use crate::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, DomainProgression, DomainVersion, EdgeOpenVersion, ExchangeEdgeId, PlanNodeId,
-    SplitOffer, SplitWatermark, TaskDomainKind,
+    CredentialEpoch, DomainProgression, DomainVersion, ExchangeEdgeId, PlanNodeId, SplitOffer,
+    SplitWatermark, TaskDomainKind,
 };
 use crate::task_execution::identity::{NodeExecutionRef, TaskIdentity, TaskOperationId};
 use crate::task_execution::status::{AbortCause, CancelReason, TaskStatus};
@@ -315,26 +315,31 @@ pub enum OperationOutcome {
     ReplyCapacityExceeded,
 }
 
+/// Actual result of applying one Task update to the installed runtime.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskDomainApplication {
+    Split {
+        watermark: SplitWatermark,
+        no_demand: bool,
+    },
+    Applied,
+}
+
 /// The split receipt of one plan node.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct PlanNodeSplitReceipt {
     node: PlanNodeId,
     watermark: SplitWatermark,
-    queued_splits: Option<u64>,
+    no_demand: bool,
 }
 
 impl PlanNodeSplitReceipt {
-    pub const fn new(node: PlanNodeId, watermark: SplitWatermark) -> Self {
+    pub const fn new(node: PlanNodeId, watermark: SplitWatermark, no_demand: bool) -> Self {
         Self {
             node,
             watermark,
-            queued_splits: None,
+            no_demand,
         }
-    }
-
-    pub const fn with_queued_splits(mut self, value: u64) -> Self {
-        self.queued_splits = Some(value);
-        self
     }
 
     pub const fn node(self) -> PlanNodeId {
@@ -345,51 +350,34 @@ impl PlanNodeSplitReceipt {
         self.watermark
     }
 
-    pub const fn queued_splits(self) -> Option<u64> {
-        self.queued_splits
+    pub const fn no_demand(self) -> bool {
+        self.no_demand
     }
 }
 
 /// The receipt of one task-scoped domain.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TaskDomainReceipt {
-    /// One receipt entry per plan node the request covered. There is no
-    /// task-global split sequence.
-    SplitAssignment {
-        nodes: Vec<PlanNodeSplitReceipt>,
-        progression: DomainProgression,
-    },
+    SplitAssignment(PlanNodeSplitReceipt),
     TaskDynamicFilter {
-        accepted_version: Option<DomainVersion>,
+        accepted_version: DomainVersion,
         progression: DomainProgression,
     },
     OpenExchangeEdges {
-        accepted_version: EdgeOpenVersion,
         opened: Vec<ExchangeEdgeId>,
-        progression: DomainProgression,
     },
     CloseExchangeDestination {
-        accepted_version: DomainVersion,
-        progression: DomainProgression,
+        destinations: Vec<(ExchangeEdgeId, TaskIdentity)>,
     },
 }
 
 impl TaskDomainReceipt {
     pub const fn kind(&self) -> TaskDomainKind {
         match self {
-            Self::SplitAssignment { .. } => TaskDomainKind::SplitAssignment,
+            Self::SplitAssignment(_) => TaskDomainKind::SplitAssignment,
             Self::TaskDynamicFilter { .. } => TaskDomainKind::TaskDynamicFilter,
             Self::OpenExchangeEdges { .. } => TaskDomainKind::OpenExchangeEdges,
             Self::CloseExchangeDestination { .. } => TaskDomainKind::CloseExchangeDestination,
-        }
-    }
-
-    pub const fn progression(&self) -> DomainProgression {
-        match self {
-            Self::SplitAssignment { progression, .. }
-            | Self::TaskDynamicFilter { progression, .. }
-            | Self::OpenExchangeEdges { progression, .. }
-            | Self::CloseExchangeDestination { progression, .. } => *progression,
         }
     }
 }
@@ -456,20 +444,20 @@ impl CreateTaskReceipt {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UpdateTaskReceipt {
     identity: TaskIdentity,
-    domains: Vec<TaskDomainReceipt>,
+    receipt: TaskDomainReceipt,
 }
 
 impl UpdateTaskReceipt {
-    pub const fn new(identity: TaskIdentity, domains: Vec<TaskDomainReceipt>) -> Self {
-        Self { identity, domains }
+    pub const fn new(identity: TaskIdentity, receipt: TaskDomainReceipt) -> Self {
+        Self { identity, receipt }
     }
 
     pub const fn identity(&self) -> TaskIdentity {
         self.identity
     }
 
-    pub fn domains(&self) -> &[TaskDomainReceipt] {
-        &self.domains
+    pub fn receipt(&self) -> &TaskDomainReceipt {
+        &self.receipt
     }
 }
 
@@ -573,15 +561,11 @@ pub enum TaskDomainUpdate {
     /// Grants send permission on edges the descriptor already froze. It can
     /// neither add a destination nor widen an inbound authorization.
     OpenExchangeEdges {
-        version: EdgeOpenVersion,
         edges: Vec<ExchangeEdgeId>,
     },
-    /// Withdraws one frozen destination's send need without changing its
-    /// edge's other destinations or claiming that the receiver has stopped.
+    /// Withdraws frozen destinations without claiming the receivers have stopped.
     CloseExchangeDestination {
-        version: DomainVersion,
-        edge: ExchangeEdgeId,
-        destination: TaskIdentity,
+        destinations: Vec<(ExchangeEdgeId, TaskIdentity)>,
     },
 }
 
@@ -666,8 +650,8 @@ pub enum NodeExecutionDomainUpdate {
 /// Why a request is not a legal value.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RequestError {
-    /// An update carrying no domain change at all.
-    EmptyUpdate,
+    /// A withdrawal with no destinations.
+    EmptyDestinationSet,
     /// An edge-open naming no edge.
     EmptyEdgeSet,
 }
@@ -675,7 +659,7 @@ pub enum RequestError {
 impl fmt::Display for RequestError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyUpdate => formatter.write_str("update request carries no domain change"),
+            Self::EmptyDestinationSet => formatter.write_str("withdrawal names no destination"),
             Self::EmptyEdgeSet => formatter.write_str("edge-open request names no edge"),
         }
     }
@@ -687,7 +671,7 @@ impl crate::failure::FailureProjection for RequestError {
     fn failure_fact(&self) -> crate::failure::FailureFact {
         use crate::failure::{FailureClass, FailureFact, FailureReason, domain};
         let code = match self {
-            Self::EmptyUpdate => 1033,
+            Self::EmptyDestinationSet => 1033,
             Self::EmptyEdgeSet => 1034,
         };
         FailureFact::new(
@@ -743,7 +727,7 @@ impl CreateTask {
 pub struct UpdateTask {
     envelope: OperationEnvelope,
     identity: TaskIdentity,
-    domains: Vec<TaskDomainUpdate>,
+    domain: TaskDomainUpdate,
 }
 
 impl UpdateTask {
@@ -753,29 +737,30 @@ impl UpdateTask {
         self
     }
 
-    /// Transfer the original domain vector without cloning its rich members.
-    pub fn into_parts(self) -> (OperationEnvelope, TaskIdentity, Vec<TaskDomainUpdate>) {
-        (self.envelope, self.identity, self.domains)
+    /// Transfer the original update without cloning its rich members.
+    pub fn into_parts(self) -> (OperationEnvelope, TaskIdentity, TaskDomainUpdate) {
+        (self.envelope, self.identity, self.domain)
     }
     pub fn try_new(
         operation_id: TaskOperationId,
         identity: TaskIdentity,
-        domains: Vec<TaskDomainUpdate>,
+        domain: TaskDomainUpdate,
     ) -> Result<Self, RequestError> {
-        if domains.is_empty() {
-            return Err(RequestError::EmptyUpdate);
-        }
-        for domain in &domains {
-            if let TaskDomainUpdate::OpenExchangeEdges { edges, .. } = domain
-                && edges.is_empty()
-            {
+        match &domain {
+            TaskDomainUpdate::OpenExchangeEdges { edges } if edges.is_empty() => {
                 return Err(RequestError::EmptyEdgeSet);
             }
+            TaskDomainUpdate::CloseExchangeDestination { destinations }
+                if destinations.is_empty() =>
+            {
+                return Err(RequestError::EmptyDestinationSet);
+            }
+            _ => {}
         }
         Ok(Self {
             envelope: OperationEnvelope::with_default_wait(operation_id, OperationKind::UpdateTask),
             identity,
-            domains,
+            domain,
         })
     }
 
@@ -787,8 +772,8 @@ impl UpdateTask {
         self.identity
     }
 
-    pub fn domains(&self) -> &[TaskDomainUpdate] {
-        &self.domains
+    pub fn domain(&self) -> &TaskDomainUpdate {
+        &self.domain
     }
 }
 
@@ -1253,7 +1238,7 @@ mod tests {
         MaxWait, MaxWaitError, OperationEnvelope, OperationKind, PlanNodeSplitReceipt,
         ResultByteLimit, ResultByteLimitError, TaskDomainReceipt,
     };
-    use crate::{DomainProgression, PlanNodeId, SplitSequence, SplitWatermark, TaskDomainKind};
+    use crate::{PlanNodeId, SplitSequence, SplitWatermark, TaskDomainKind};
     use std::time::Duration;
 
     #[test]
@@ -1279,13 +1264,11 @@ mod tests {
         let node = PlanNodeId::new(4).expect("plan node");
         let watermark =
             SplitWatermark::empty().apply_batch(SplitSequence::new(9).expect("sequence"), true);
-        let receipt = PlanNodeSplitReceipt::new(node, watermark).with_queued_splits(3);
-        let domain = TaskDomainReceipt::SplitAssignment {
-            nodes: vec![receipt],
-            progression: DomainProgression::Apply,
-        };
+        let receipt = PlanNodeSplitReceipt::new(node, watermark, false);
+        let domain = TaskDomainReceipt::SplitAssignment(receipt);
         assert_eq!(domain.kind(), TaskDomainKind::SplitAssignment);
-        assert_eq!(domain.progression(), DomainProgression::Apply);
+        assert_eq!(receipt.watermark(), watermark);
+        assert!(!receipt.no_demand());
     }
 }
 
@@ -1386,7 +1369,7 @@ mod request_failure_projection_tests {
     #[test]
     fn request_shapes_keep_distinct_owner_reasons_without_task_acceptance() {
         for (error, code) in [
-            (RequestError::EmptyUpdate, 1033),
+            (RequestError::EmptyDestinationSet, 1033),
             (RequestError::EmptyEdgeSet, 1034),
         ] {
             let fact = error.failure_fact();

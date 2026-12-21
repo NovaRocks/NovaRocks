@@ -38,8 +38,12 @@ pub fn encode_operation(intent: &OperationIntent) -> Result<proto::TaskOperation
             request.parts().deployment(),
         )),
         OperationIntent::UpdateTask(request) => {
-            let domains = encode_task_domains(request.domains())?;
-            Ok(encode_update_task(request, domains))
+            let update = codec_domain::encode_neutral_task_domain(
+                request.domain(),
+                FieldPath::root("update_task"),
+            )
+            .map_err(|error| error.to_string())?;
+            Ok(encode_update_task(request, update))
         }
         OperationIntent::AdvanceNodeExecutionDomain(request) => {
             encode_node_execution_operation(request)
@@ -59,16 +63,12 @@ pub fn encode_operation(intent: &OperationIntent) -> Result<proto::TaskOperation
     }
 }
 
-pub fn encode_task_domains(
-    domains: &[novarocks_execution::task_execution::operation::TaskDomainUpdate],
-) -> Result<Vec<proto::TaskDomainUpdate>, String> {
-    domains
-        .iter()
-        .map(|domain| {
-            codec_domain::encode_neutral_task_domain(domain, FieldPath::root("update_task"))
-                .map_err(|error| error.to_string())
-        })
-        .collect()
+fn encode_control(intent: &OperationIntent) -> Result<proto::TaskControlOperation, String> {
+    match intent {
+        OperationIntent::UpdateTask(request) => codec::encode_withdrawal(request),
+        _ => codec::control_operation(encode_operation(intent)?),
+    }
+    .map_err(|error| error.to_string())
 }
 
 pub fn encode_node_execution_operation(
@@ -190,36 +190,40 @@ pub fn encode_apply_batch(
         OperationIntent::CreationHeader(header) => (Some(encode_header(header)?), &intents[1..]),
         _ => (None, intents),
     };
-    let operations = items
+    let response = crate::rpc::transport::apply_response_limit(budget.message_limits(), method);
+    let request = if control {
+        if header.is_some() {
+            return Err("creation header cannot use the control method".into());
+        }
+        let operations = items
+            .iter()
+            .map(encode_control)
+            .collect::<Result<Vec<_>, _>>()?;
+        EncodedMethodRequest::Control(
+            encode_control_operation_batch_with_response_limit(operations, budget, response)
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        let operations = items
+            .iter()
+            .map(encode_operation)
+            .collect::<Result<Vec<_>, _>>()?;
+        EncodedMethodRequest::Ordinary(
+            match header {
+                Some(header) => codec::encode_creation_batch(header, operations, budget, response),
+                None => encode_operation_batch_with_response_limit(operations, budget, response),
+            }
+            .map_err(|e| e.to_string())?,
+        )
+    };
+    let wait = intents
         .iter()
-        .map(encode_operation)
-        .collect::<Result<Vec<_>, _>>()?;
-    let wait = header
-        .iter()
-        .map(|h| h.envelope.as_ref())
-        .chain(operations.iter().map(|op| op.envelope.as_ref()))
-        .try_fold(u64::MAX, |n, envelope| {
-            Ok::<_, String>(n.min(envelope.ok_or("missing Apply envelope")?.max_wait_millis))
-        })?;
+        .map(|item| item.envelope().max_wait().get().as_millis() as u64)
+        .min()
+        .ok_or("empty Apply request")?;
     if wait == 0 {
         return Err("expired Apply budget".into());
     }
-    let response = crate::rpc::transport::apply_response_limit(budget.message_limits(), method);
-    let request = match (control, header) {
-        (true, None) => EncodedMethodRequest::Control(
-            encode_control_operation_batch_with_response_limit(operations, budget, response)
-                .map_err(|e| e.to_string())?,
-        ),
-        (false, None) => EncodedMethodRequest::Ordinary(
-            encode_operation_batch_with_response_limit(operations, budget, response)
-                .map_err(|e| e.to_string())?,
-        ),
-        (false, Some(header)) => EncodedMethodRequest::Ordinary(
-            codec::encode_creation_batch(header, operations, budget, response)
-                .map_err(|e| e.to_string())?,
-        ),
-        (true, Some(_)) => return Err("creation header cannot use the control method".into()),
-    };
     Ok(EncodedMethodBatch {
         request,
         items: intents.len(),

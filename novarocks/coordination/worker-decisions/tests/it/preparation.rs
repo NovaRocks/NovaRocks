@@ -514,7 +514,7 @@ mod sequences {
 
     #[test]
     fn acceptance_allows_cancellation_but_only_installation_allows_updates() {
-        use novarocks_execution_types::{ContentFingerprint, DomainProgression, DomainVersion};
+        use novarocks_execution_types::{ContentFingerprint, DomainVersion};
         use novarocks_worker_decisions::{domain::TaskDomainInput, node_execution::TaskShape};
         let update = |n| TaskDomainInput::Filter {
             version: DomainVersion::FIRST,
@@ -579,7 +579,7 @@ mod sequences {
                         NodeExecutionCommand::UpdateTask {
                             task: task(1),
                             payload: PayloadId(3),
-                            updates: vec![update(1)],
+                            update: update(1),
                         },
                     ),
                     &mut port,
@@ -592,7 +592,7 @@ mod sequences {
             assert!(pending.effects.iter().all(|e| !matches!(
                 e,
                 NodeExecutionEffect::WaitTaskDomain { .. }
-                    | NodeExecutionEffect::ApplyTaskDomains { .. }
+                    | NodeExecutionEffect::ApplyTaskDomain { .. }
             )));
             if canceled {
                 let accepted = c
@@ -606,6 +606,7 @@ mod sequences {
                     .handle(
                         at(2),
                         NodeExecutionInput::InstalledTask {
+                            withdrawable_edges: Default::default(),
                             task: task(1),
                             split_progress: Default::default(),
                         },
@@ -626,6 +627,7 @@ mod sequences {
                 .handle(
                     at(2),
                     NodeExecutionInput::InstalledTask {
+                        withdrawable_edges: Default::default(),
                         task: task(1),
                         split_progress: Default::default(),
                     },
@@ -648,15 +650,15 @@ mod sequences {
                         NodeExecutionCommand::UpdateTask {
                             task: task(1),
                             payload: PayloadId(4),
-                            updates: vec![update(1)],
+                            update: update(1),
                         },
                     ),
                     &mut port,
                 )
                 .unwrap();
             assert!(accepted.effects.iter().any(|e| matches!(e,
-                    NodeExecutionEffect::ApplyTaskDomains{progressions,..} if progressions.as_slice()==[DomainProgression::Apply]
-                )));
+                NodeExecutionEffect::ApplyTaskDomain{change,..} if **change==update(1)
+            )));
         }
     }
     #[test]
@@ -1145,7 +1147,10 @@ mod sequences {
             NodeExecutionCommand::UpdateTask {
                 task: task(1),
                 payload: PayloadId(99),
-                updates: Vec::new(),
+                update: novarocks_worker_decisions::domain::TaskDomainInput::Filter {
+                    version: novarocks_execution_types::DomainVersion::FIRST,
+                    fingerprint: novarocks_execution_types::ContentFingerprint::from_bytes([7; 16]),
+                },
             },
             NodeExecutionCommand::UpdateNodeExecution {
                 payload: PayloadId(99),

@@ -109,6 +109,9 @@ pub trait ScanOp: Send + Sync {
         Ok(())
     }
 
+    /// A local LIMIT or a finished downstream operator withdrew demand.
+    fn finish_demand(&self) {}
+
     /// Reports whether the scan's consumer is full and holds back more reader
     /// work. The callback must not wait: output can stay queued while the
     /// downstream pipeline is blocked.

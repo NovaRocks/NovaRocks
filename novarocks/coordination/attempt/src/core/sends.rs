@@ -206,6 +206,11 @@ impl Core {
         Ok(())
     }
     pub(super) fn drive_dirty(&mut self) -> Result<(), Error> {
+        let budget = crate::dispatch::TaskBatchLimits {
+            limits: self.limits,
+            price: self.price,
+        };
+        let mut batches = BTreeMap::new();
         for task in self.execution.take_dirty() {
             let mut row = self
                 .execution
@@ -253,12 +258,27 @@ impl Core {
                 self.close_part(p, true)?;
                 continue;
             }
-            for intent in self.execution.next_intents(task)? {
-                let id = intent.operation_id();
-                if !self.retries.contains_key(&id) {
-                    self.send(vec![intent], None)?;
+            for (intent, cost) in self.execution.priced_intents(task, budget)? {
+                if self.retries.contains_key(&intent.operation_id()) {
+                    continue;
                 }
+                let key = (
+                    intent.worker_process_id(),
+                    intent.requires_control_progress(),
+                );
+                let empty = Geometry::for_lane(self.limits, intent.lane());
+                let (geometry, items) = batches.entry(key).or_insert_with(|| (empty, Vec::new()));
+                if geometry.add(cost).is_err() {
+                    let mut next = empty;
+                    next.add(cost)?;
+                    self.send(std::mem::take(items), None)?;
+                    *geometry = next;
+                }
+                items.push(intent);
             }
+        }
+        for (_, items) in batches.into_values() {
+            self.send(items, None)?;
         }
         Ok(())
     }
@@ -684,7 +704,14 @@ impl Core {
                         self.execution.finish_split_no_more_input(id);
                     }
                 }
-                if self.closure_started.contains_key(&p) || self.closed_business {
+                if self.closure_started.contains_key(&p)
+                    || self.closed_business
+                    || (op.kind() == Kind::UpdateTask
+                        && !self
+                            .execution
+                            .task(task.task_id())
+                            .is_some_and(|row| row.update_request_matches(id)))
+                {
                     retry = false;
                 }
                 if op.kind() == Kind::CreateTask

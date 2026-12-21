@@ -53,9 +53,8 @@ fn unknown_task_request_is_refused_without_a_direct_node_execution_request_fallb
 }
 
 fn open_edge() -> novarocks_execution_types::TaskDomainUpdate {
-    use novarocks_execution_types::{EdgeOpenVersion, ExchangeEdgeId, TaskDomainUpdate};
+    use novarocks_execution_types::{ExchangeEdgeId, TaskDomainUpdate};
     TaskDomainUpdate::OpenExchangeEdges {
-        version: EdgeOpenVersion::FIRST,
         edges: vec![ExchangeEdgeId::new(1).unwrap()],
     }
 }
@@ -63,25 +62,26 @@ fn open_edge() -> novarocks_execution_types::TaskDomainUpdate {
 #[test]
 fn only_nonempty_close_updates_use_the_control_input_and_keep_their_original_operation() {
     use crate::control_runtime::process_control::rejected_ingress::task_update_class;
-    use novarocks_execution_types::{DomainVersion, ExchangeEdgeId, TaskDomainUpdate, UpdateTask};
+    use novarocks_execution_types::{ExchangeEdgeId, TaskDomainUpdate, UpdateTask};
     let mut f = original_node_execution(1);
     let ready = ready(&f, 1);
     let address = f.service.node_execution(f.identity).unwrap();
     let producer = task(f.identity, 1);
-    let close = |id| TaskDomainUpdate::CloseExchangeDestination {
-        version: DomainVersion::FIRST,
-        edge: ExchangeEdgeId::new(1).unwrap(),
-        destination: task(f.identity, id),
+    let close = |ids: &[u32]| TaskDomainUpdate::CloseExchangeDestination {
+        destinations: ids
+            .iter()
+            .map(|&id| (ExchangeEdgeId::new(1).unwrap(), task(f.identity, id)))
+            .collect(),
     };
-    assert_eq!(task_update_class(&[]), InputClass::Ordinary);
-    assert!(UpdateTask::try_new(operation(122), producer, vec![]).is_err());
+    assert_eq!(task_update_class(&close(&[])), InputClass::Ordinary);
+    assert!(UpdateTask::try_new(operation(122), producer, close(&[])).is_err());
     let deadline = MonotonicInstant::from_origin(Duration::from_secs(5));
-    for (id, domains, expected) in [
-        (123, vec![close(2), close(3)], InputClass::Control),
-        (124, vec![close(2), open_edge()], InputClass::Ordinary),
-        (125, vec![open_edge(), close(2)], InputClass::Ordinary),
+    for (id, domain, expected) in [
+        (123, close(&[2, 3]), InputClass::Control),
+        (124, open_edge(), InputClass::Ordinary),
+        (125, close(&[2]), InputClass::Control),
     ] {
-        let update = UpdateTask::try_new(operation(id), producer, domains).unwrap();
+        let update = UpdateTask::try_new(operation(id), producer, domain).unwrap();
         let (work, handle) = address
             .lock()
             .unwrap()
@@ -124,8 +124,7 @@ fn closed_task_admission_keeps_the_original_request_routable_until_unused_retire
             .external_open
     );
     let update =
-        novarocks_execution_types::UpdateTask::try_new(operation(102), task, vec![open_edge()])
-            .unwrap();
+        novarocks_execution_types::UpdateTask::try_new(operation(102), task, open_edge()).unwrap();
     let (work, handle) = f
         .service
         .node_execution(f.identity)
@@ -488,14 +487,14 @@ fn task_update_inspection_wakes_pending_future_before_its_original_raw_drop() {
     let raw = UpdateTask::try_new(
         operation,
         missing,
-        vec![TaskDomainUpdate::TaskDynamicFilter {
+        TaskDomainUpdate::TaskDynamicFilter {
             version: DomainVersion::FIRST,
             payload: Arc::new(Raw {
                 entered: entered.clone(),
                 release: Mutex::new(receiver),
                 drops: drops.clone(),
             }),
-        }],
+        },
     )
     .unwrap();
     let (work, mut handle, token) = {

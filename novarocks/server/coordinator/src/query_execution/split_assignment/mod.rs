@@ -34,12 +34,12 @@ pub(crate) use round::{
 pub(crate) use scheduler::{
     AssignmentTarget, ScanNodeKey, SplitAssignmentSchedulerError, SplitAssignmentStop,
 };
-#[cfg(test)]
-pub(crate) use transport::TaskUpdateTransportErrorKind;
 #[cfg(novarocks_dev_controls)]
 pub(crate) use transport::WindowDecision;
+#[cfg(test)]
+pub(crate) use transport::{AcceptedPlanNode, TaskUpdateTransportErrorKind};
 pub(crate) use transport::{
-    AcceptedPlanNode, TargetProgress, TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport,
+    TargetProgress, TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport,
     TaskUpdateTransportError,
 };
 

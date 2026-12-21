@@ -31,7 +31,7 @@ use novarocks_execution_types::{AttemptId, QueryId};
 
 use super::*;
 
-use crate::query_execution::connector_domain::TaskSplitAssignments;
+use crate::query_execution::connector_domain::TaskSplitAssignment;
 use crate::query_execution::split_assignment::{
     AcceptedPlanNode, TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransportError,
 };
@@ -59,10 +59,9 @@ impl TaskUpdateTransport for AcknowledgedSplitUpdates {
         &self,
         _: QueryExecutionId,
         target: &AssignmentTarget,
-        request: &TaskSplitAssignments,
+        request: &TaskSplitAssignment,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
-        assert_eq!(request.assignments().len(), 1);
-        let a = &request.assignments()[0];
+        let a = request.assignment();
         let mut requests = self.requests.lock().unwrap();
         requests.push((
             target.worker_index,
@@ -79,12 +78,12 @@ impl TaskUpdateTransport for AcknowledgedSplitUpdates {
         _: &RoundSplitAssignmentStop,
     ) -> Option<Result<TaskUpdateOutcome, TaskUpdateTransportError>> {
         let (_, _, eos, sequence, node) = self.requests.lock().unwrap()[ticket.0 as usize];
-        Some(Ok(TaskUpdateOutcome::Accepted(vec![AcceptedPlanNode {
+        Some(Ok(TaskUpdateOutcome::Accepted(AcceptedPlanNode {
             plan_node_id: node,
             accepted_through_sequence: sequence,
             no_more_splits: eos,
-            queued_splits: 0,
-        }])))
+            no_demand: false,
+        })))
     }
 }
 
@@ -250,13 +249,7 @@ pub(crate) fn failure_observation_plan_with_close(
         _backing: None,
     };
     (
-        RoundSplitAssignmentPlan::new(
-            BTreeMap::new(),
-            vec![source],
-            TaskUpdateRetryPolicy::default(),
-            Duration::ZERO,
-            supervisor,
-        ),
+        RoundSplitAssignmentPlan::new(BTreeMap::new(), vec![source], Duration::ZERO, supervisor),
         enumerations,
         closes,
     )
@@ -853,7 +846,6 @@ async fn a_round_with_no_connector_scan_starts_no_worker() {
     let plan = RoundSplitAssignmentPlan::new(
         BTreeMap::new(),
         Vec::new(),
-        TaskUpdateRetryPolicy::default(),
         std::time::Duration::ZERO,
         ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
     );
@@ -998,7 +990,7 @@ impl TaskUpdateTransport for NoCloseTaskUpdates {
         &self,
         _: QueryExecutionId,
         _: &AssignmentTarget,
-        _: &crate::query_execution::connector_domain::TaskSplitAssignments,
+        _: &crate::query_execution::connector_domain::TaskSplitAssignment,
     ) -> Result<
         crate::query_execution::split_assignment::TaskUpdateTicket,
         crate::query_execution::split_assignment::TaskUpdateTransportError,
@@ -1101,7 +1093,6 @@ fn a_source_drop_panic_retains_original_backing_and_reports_health_once() {
     let plan = RoundSplitAssignmentPlan::new(
         BTreeMap::new(),
         vec![source],
-        TaskUpdateRetryPolicy::default(),
         Duration::ZERO,
         supervisor.clone(),
     );
@@ -1253,13 +1244,7 @@ async fn split_spawn_refusal_returns_the_unstarted_source_for_original_assignmen
             task_key: novarocks_cluster_types::UniqueId::new(17, 19),
         }],
     )]);
-    let plan = RoundSplitAssignmentPlan::new(
-        tasks,
-        vec![source],
-        TaskUpdateRetryPolicy::default(),
-        Duration::ZERO,
-        supervisor,
-    );
+    let plan = RoundSplitAssignmentPlan::new(tasks, vec![source], Duration::ZERO, supervisor);
     let identity = crate::task_execution::tests::split_component_chain_graph().root_identity();
     let mut component = None;
     let guard = SplitAssignmentSourceGuard::install(
@@ -1351,13 +1336,8 @@ fn closing_waits_for_the_original_enumeration_before_its_gated_source_close() {
             task_key: novarocks_cluster_types::UniqueId::new(17, 19),
         }],
     )]);
-    let plan = RoundSplitAssignmentPlan::new(
-        tasks,
-        vec![source],
-        TaskUpdateRetryPolicy::default(),
-        Duration::ZERO,
-        supervisor.clone(),
-    );
+    let plan =
+        RoundSplitAssignmentPlan::new(tasks, vec![source], Duration::ZERO, supervisor.clone());
     let guard = SplitAssignmentSourceGuard::install(
         &mut component,
         identity.query_execution_id(),

@@ -176,27 +176,36 @@ fn task_status_reply_bound() -> SizeResult {
     ])
 }
 
-fn update_domain_reply_item_bound(domain: &DecodedTaskDomain) -> SizeResult {
-    let body = match domain {
-        DecodedTaskDomain::SplitAssignment { .. } => {
-            // Each assignment names one plan node. The Worker projects only
-            // that node, including its current watermark and optional depth.
-            let node = max_u64(1) + max_u64(2) + uint(3, 1) + max_u64(4);
-            message(1, message(1, node)?)?
-        }
-        DecodedTaskDomain::DynamicFilter { .. } => message(2, max_u64(1))?,
-        DecodedTaskDomain::OpenExchangeEdges { edges, .. } => open_domain_reply_bound(edges.len())?,
-        DecodedTaskDomain::CloseExchangeDestination { .. } => message(5, max_u64(1))?,
-    };
-    message(2, add(body, max_small_enum(4))?)
+fn exchange_reply_fields(edges: &[ExchangeEdgeId]) -> SizeResult {
+    message(4, packed(1, edge_bytes(edges)?)?)
 }
 
-fn open_domain_reply_bound(edges: usize) -> SizeResult {
-    let bytes_per_edge = prost::encoding::encoded_len_varint(u32::MAX as u64);
-    let packed_bytes = edges
-        .checked_mul(bytes_per_edge)
-        .ok_or(WireSizeError::Overflow)?;
-    message(3, add(packed(1, packed_bytes)?, max_u32(2))?)
+fn split_reply_fields() -> SizeResult {
+    message(3, max_u32(1) + max_u64(2) + uint(3, 1) + uint(5, 1))
+}
+
+fn update_reply(identity: TaskIdentity, fields: usize) -> SizeResult {
+    operation_reply_bound(6, add(message(1, task(identity)?)?, fields)?)
+}
+
+/// Bound both successful and failed replies before admitting an update.
+pub fn update_reply_bound(identity: TaskIdentity, domain: &TaskDomainUpdate) -> SizeResult {
+    let fields = match domain {
+        TaskDomainUpdate::SplitAssignment(_) => split_reply_fields()?,
+        TaskDomainUpdate::TaskDynamicFilter { .. } => filter_reply_fields()?,
+        TaskDomainUpdate::OpenExchangeEdges { edges } => exchange_reply_fields(edges)?,
+        TaskDomainUpdate::CloseExchangeDestination { destinations } => {
+            message(6, withdrawal_fields(destinations, 1)?)?
+        }
+    };
+    update_reply(identity, fields)
+}
+
+pub fn cancel_reply_bound() -> SizeResult {
+    operation_reply_bound(9, task_status_reply_bound()?)
+}
+pub fn split_reply_bound(identity: TaskIdentity) -> SizeResult {
+    update_reply(identity, split_reply_fields()?)
 }
 
 fn create_ack_bound() -> SizeResult {
@@ -244,17 +253,11 @@ pub fn scalar_operation_reply_bound(operation: &DecodedOperation) -> SizeResult 
     let (tag, body) = match operation {
         DecodedOperation::CreateTask(_) => (5, create_ack_bound()?),
         DecodedOperation::UpdateTask(update) => {
-            let bytes = update
-                .domains()
-                .iter()
-                .try_fold(message(1, maximum_task_identity()?)?, |bytes, domain| {
-                    add(bytes, update_domain_reply_item_bound(domain)?)
-                })?;
-            (6, bytes)
+            return update_reply_bound(update.identity(), update.domain());
         }
         DecodedOperation::UpdateNodeExecution(_) => (7, node_execution_ack_bound(1)?),
         DecodedOperation::AbortNodeExecution(_) => (7, node_execution_ack_bound(0)?),
-        DecodedOperation::CancelTask(_) => (9, task_status_reply_bound()?),
+        DecodedOperation::CancelTask(_) => return cancel_reply_bound(),
         DecodedOperation::ReleaseNodeExecution(_) => (
             8,
             sum([
@@ -357,38 +360,21 @@ pub fn node_execution_domain(value: &NodeExecutionDomainUpdate) -> SizeResult {
         NodeExecutionDomainUpdate::Credential(value) => message(3, credential(value)?),
     }
 }
-fn close_destination(value: &TaskDomainUpdate) -> SizeResult {
-    let TaskDomainUpdate::CloseExchangeDestination {
-        version,
-        edge,
-        destination,
-    } = value
-    else {
-        return Err(WireSizeError::NotCodecProduced);
-    };
-    close_exchange_destination(*version, *edge, *destination)
+pub fn close_exchange_destination(edge: ExchangeEdgeId, destination: TaskIdentity) -> SizeResult {
+    add(uint(2, edge.get() as u64), message(3, task(destination)?)?)
 }
-pub fn close_exchange_destination(
-    version: novarocks_execution_types::DomainVersion,
-    edge: novarocks_execution_types::ExchangeEdgeId,
-    destination: TaskIdentity,
-) -> SizeResult {
-    add(
-        uint(1, version.get()) + uint(2, edge.get() as u64),
-        message(3, task(destination)?)?,
-    )
+fn withdrawal_fields(destinations: &[(ExchangeEdgeId, TaskIdentity)], tag: u32) -> SizeResult {
+    destinations.iter().try_fold(0, |len, &(edge, dest)| {
+        add(len, message(tag, close_exchange_destination(edge, dest)?)?)
+    })
 }
-pub fn close_domain(body_bytes: usize) -> SizeResult {
-    message(4, body_bytes)
-}
-pub fn open_exchange_edges(
-    version: novarocks_execution_types::EdgeOpenVersion,
-    edges: &[novarocks_execution_types::ExchangeEdgeId],
-) -> SizeResult {
-    let values = sum(edges
+fn edge_bytes(edges: &[ExchangeEdgeId]) -> SizeResult {
+    sum(edges
         .iter()
-        .map(|edge| prost::encoding::encoded_len_varint(edge.get() as u64)))?;
-    message(3, add(uint(1, version.get() as u64), packed(2, values)?)?)
+        .map(|edge| prost::encoding::encoded_len_varint(edge.get() as u64)))
+}
+pub fn open_exchange_edges(edges: &[ExchangeEdgeId]) -> SizeResult {
+    message(4, packed(2, edge_bytes(edges)?)?)
 }
 pub fn split_assignment(value: &novarocks_execution_types::SplitAssignmentIntent) -> SizeResult {
     let original = stored_message::<novarocks_proto::connector_read::SplitAssignment>(
@@ -399,7 +385,7 @@ pub fn split_assignment(value: &novarocks_execution_types::SplitAssignmentIntent
 }
 
 fn split_domain(assignment: usize) -> SizeResult {
-    message(1, message(1, assignment)?)
+    message(3, assignment)
 }
 
 /// Cumulative length of one assignment, before the optional terminal flag.
@@ -427,7 +413,7 @@ impl SplitPrefix {
 
     pub(crate) fn price(self, terminal: bool, wait: MaxWait) -> SizeResult {
         let len = self.assignment_len(terminal)?;
-        let body = update_fields(self.identity, [split_domain(len)])?;
+        let body = update_fields(self.identity, split_domain(len)?)?;
         pending_update_item(body, false, wait)
     }
 
@@ -435,30 +421,21 @@ impl SplitPrefix {
         add(self.assignment, uint(3, u64::from(terminal)))
     }
 }
-/// Borrowed domains already quoted by this codec author. The result excludes
-/// the outer batch item, just like `update`.
+/// The field bytes include their oneof or repeated field tag.
 pub fn update_parts(
     value: OperationEnvelope,
     identity: TaskIdentity,
-    domains: impl IntoIterator<Item = SizeResult>,
+    fields: usize,
     control: bool,
 ) -> SizeResult {
     operation(
         value,
-        if control { 7 } else { 3 },
-        update_fields(identity, domains)?,
+        if control { 8 } else { 3 },
+        update_fields(identity, fields)?,
     )
 }
-
-fn update_fields(
-    identity: TaskIdentity,
-    domains: impl IntoIterator<Item = SizeResult>,
-) -> SizeResult {
-    let mut body = message(1, task(identity)?)?;
-    for domain in domains {
-        body = add(body, message(2, domain?)?)?;
-    }
-    Ok(body)
+fn update_fields(identity: TaskIdentity, fields: usize) -> SizeResult {
+    add(message(1, task(identity)?)?, fields)
 }
 
 pub fn task_domain(value: &TaskDomainUpdate) -> SizeResult {
@@ -468,16 +445,11 @@ pub fn task_domain(value: &TaskDomainUpdate) -> SizeResult {
             let original =
                 stored_message::<novarocks_proto::filter::RuntimeFilterEnvelope>(payload.as_ref())
                     .ok_or(WireSizeError::NotCodecProduced)?;
-            message(
-                2,
-                add(uint(1, version.get()), message(2, original.encoded_len())?)?,
-            )
+            filter_fields(*version, original.encoded_len())
         }
-        TaskDomainUpdate::OpenExchangeEdges { version, edges } => {
-            open_exchange_edges(*version, edges)
-        }
-        TaskDomainUpdate::CloseExchangeDestination { .. } => {
-            close_domain(close_destination(value)?)
+        TaskDomainUpdate::OpenExchangeEdges { edges } => open_exchange_edges(edges),
+        TaskDomainUpdate::CloseExchangeDestination { destinations } => {
+            withdrawal_fields(destinations, 2)
         }
     }
 }
@@ -494,23 +466,20 @@ pub fn pending_create(wait: MaxWait, fragment_len: usize, deployment_len: usize)
     let body = add(bytes(6, fragment_len)?, bytes(7, deployment_len)?)?;
     batch_item(add(message(1, envelope_wait(wait)?)?, message(2, body)?)?)
 }
-fn update_body(identity: TaskIdentity, domains: &[TaskDomainUpdate], control: bool) -> SizeResult {
-    let mut body = message(1, task(identity)?)?;
-    for value in domains {
-        let domain = if control {
-            close_destination(value)?
-        } else {
-            task_domain(value)?
-        };
-        body = add(body, message(2, domain)?)?;
-    }
-    Ok(body)
-}
 pub fn update(value: &UpdateTask, control: bool) -> SizeResult {
-    operation(
+    if control
+        != matches!(
+            value.domain(),
+            TaskDomainUpdate::CloseExchangeDestination { .. }
+        )
+    {
+        return Err(WireSizeError::NotCodecProduced);
+    }
+    update_parts(
         value.envelope(),
-        if control { 7 } else { 3 },
-        update_body(value.identity(), value.domains(), control)?,
+        value.identity(),
+        task_domain(value.domain())?,
+        control,
     )
 }
 /// Exact one-item request size before the pending domain enters its queue.
@@ -521,14 +490,54 @@ pub fn pending_update(
     domain: &TaskDomainUpdate,
 ) -> SizeResult {
     let control = matches!(domain, TaskDomainUpdate::CloseExchangeDestination { .. });
-    let body = update_body(identity, std::slice::from_ref(domain), control)?;
+    let body = update_fields(identity, task_domain(domain)?)?;
     pending_update_item(body, control, wait)
 }
 
+/// Price the complete operation and every possible answer without building
+/// either generated message or opening a split payload.
+pub fn task_update_sizes(
+    wait: MaxWait,
+    identity: TaskIdentity,
+    domain: UpdateFields<'_>,
+) -> Result<(usize, usize), WireSizeError> {
+    let (request, reply, control) = match domain {
+        UpdateFields::Split(bytes) => (split_domain(bytes)?, split_reply_fields()?, false),
+        UpdateFields::Open(edges) => (
+            open_exchange_edges(edges)?,
+            exchange_reply_fields(edges)?,
+            false,
+        ),
+        UpdateFields::Withdraw(destinations) => (
+            withdrawal_fields(destinations, 2)?,
+            message(6, withdrawal_fields(destinations, 1)?)?,
+            true,
+        ),
+        UpdateFields::Filter(version, len) => {
+            (filter_fields(version, len)?, filter_reply_fields()?, false)
+        }
+    };
+    Ok((
+        pending_update_item(update_fields(identity, request)?, control, wait)?,
+        update_reply(identity, reply)?,
+    ))
+}
+pub enum UpdateFields<'a> {
+    Split(usize),
+    Open(&'a [ExchangeEdgeId]),
+    Withdraw(&'a [(ExchangeEdgeId, TaskIdentity)]),
+    Filter(novarocks_execution_types::DomainVersion, usize),
+}
+fn filter_fields(version: novarocks_execution_types::DomainVersion, bytes: usize) -> SizeResult {
+    message(5, add(uint(1, version.get()), message(2, bytes)?)?)
+}
+fn filter_reply_fields() -> SizeResult {
+    message(5, max_u64(1) + max_small_enum(2))
+}
 fn pending_update_item(body: usize, control: bool, wait: MaxWait) -> SizeResult {
     let operation = add(
         message(1, envelope_wait(wait)?)?,
-        message(if control { 7 } else { 3 }, body)?,
+        message(if control { 8 } else { 3 }, body)?,
     )?;
     batch_item(operation)
 }

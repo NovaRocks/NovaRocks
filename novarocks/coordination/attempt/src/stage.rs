@@ -400,11 +400,12 @@ pub(crate) struct EdgeMemberResolution {
     pub(crate) newly_opened: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct EdgeOpenTracker {
     must_drain: BTreeSet<ExchangeEdgeId>,
     drain_tasks: BTreeSet<TaskIdentity>,
     awaiting: BTreeMap<ExchangeEdgeId, BTreeSet<TaskIdentity>>,
+    installed: BTreeSet<TaskIdentity>,
     normally_closed: BTreeMap<ExchangeEdgeId, BTreeSet<TaskIdentity>>,
     producers: BTreeMap<ExchangeEdgeId, Vec<TaskIdentity>>,
     edges_of_destination: BTreeMap<TaskIdentity, Vec<ExchangeEdgeId>>,
@@ -448,6 +449,7 @@ impl EdgeOpenTracker {
             must_drain,
             drain_tasks,
             awaiting,
+            installed: BTreeSet::new(),
             normally_closed: BTreeMap::new(),
             producers,
             edges_of_destination,
@@ -460,7 +462,51 @@ impl EdgeOpenTracker {
     ///
     /// Returns edges whose complete destination set is now ready or normally
     /// closed, with the exact closed members to project before opening.
+    #[cfg(test)]
+    pub(crate) fn installed_for_test(
+        domains: &crate::domain_tracker::TaskDomainIntentTracker,
+    ) -> Self {
+        Self {
+            decided: domains.edges_for_test(),
+            ..Self::default()
+        }
+    }
+    // A candidate is local. Only this producer's receipt can substitute for
+    // installation when the first send is frozen.
+    pub(crate) fn can_open(
+        &self,
+        edge: ExchangeEdgeId,
+        producer: &crate::domain_tracker::TaskDomainIntentTracker,
+    ) -> bool {
+        self.decided.contains(&edge)
+            && producer.has_demand(edge)
+            && self
+                .normally_closed
+                .get(&edge)
+                .into_iter()
+                .flatten()
+                .all(|&d| self.installed.contains(&d) || producer.confirmed(edge, d))
+    }
+    pub(crate) fn waiting_producers(
+        &self,
+        destination: TaskIdentity,
+    ) -> impl Iterator<Item = TaskIdentity> + '_ {
+        self.edges_of_destination
+            .get(&destination)
+            .into_iter()
+            .flatten()
+            .filter(move |edge| {
+                !self.installed.contains(&destination)
+                    && self
+                        .normally_closed
+                        .get(edge)
+                        .is_some_and(|set| set.contains(&destination))
+            })
+            .flat_map(|edge| self.producers_of(*edge).iter().copied())
+    }
+
     pub fn note_created(&mut self, destination: TaskIdentity) -> Vec<EdgeReadyDecision> {
+        self.installed.insert(destination);
         self.resolve_destination(destination, false).opened
     }
 
@@ -594,6 +640,7 @@ mod destination_close_tests {
             must_drain: BTreeSet::new(),
             drain_tasks: BTreeSet::new(),
             awaiting: BTreeMap::from([(edge, BTreeSet::from([target, sibling]))]),
+            installed: BTreeSet::new(),
             normally_closed: BTreeMap::new(),
             producers: BTreeMap::from([(edge, vec![producer])]),
             edges_of_destination: BTreeMap::from([(target, vec![edge]), (sibling, vec![edge])]),
@@ -628,6 +675,7 @@ mod destination_close_tests {
                 (ordinary, BTreeSet::from([target])),
                 (strict, BTreeSet::from([target])),
             ]),
+            installed: BTreeSet::new(),
             normally_closed: BTreeMap::new(),
             producers: BTreeMap::from([(ordinary, vec![producer]), (strict, vec![producer])]),
             edges_of_destination: BTreeMap::from([(target, vec![ordinary, strict])]),
@@ -725,6 +773,7 @@ mod destination_close_tests {
                     must_drain: BTreeSet::new(),
                     drain_tasks: BTreeSet::new(),
                     awaiting: BTreeMap::from([(edge, BTreeSet::from(destinations))]),
+                    installed: BTreeSet::new(),
                     normally_closed: BTreeMap::new(),
                     producers: BTreeMap::from([(edge, vec![producer])]),
                     edges_of_destination: destinations

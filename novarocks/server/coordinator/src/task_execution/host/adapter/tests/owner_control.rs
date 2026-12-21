@@ -163,7 +163,10 @@ impl Fixture {
             },
             &failure,
             |start| {
-                let mut core = Core::new(start)?;
+                let mut core = Core::new(
+                    start,
+                    crate::task_execution::manifest_projection::price_task,
+                )?;
                 if admit_original {
                     assert_eq!(members.len(), 1);
                     let streams =

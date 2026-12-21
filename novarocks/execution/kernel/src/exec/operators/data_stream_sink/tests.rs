@@ -468,7 +468,7 @@ fn open_edges(op: &DataStreamSinkOperator, edges: &[ExchangeEdgeId]) {
     op.edge_gates
         .as_ref()
         .expect("gated sink")
-        .open(crate::task_execution::domain::EdgeOpenVersion::FIRST, edges)
+        .open(edges)
         .expect("open edges");
 }
 
@@ -985,12 +985,7 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
             vec![ExchangeDestinationKey::new(target.task_identity(), 1)],
         )])
         .unwrap();
-        gates
-            .open(
-                crate::task_execution::domain::EdgeOpenVersion::FIRST,
-                &[edge_id(1)],
-            )
-            .unwrap();
+        gates.open(&[edge_id(1)]).unwrap();
         let input = DataStreamSinkOperatorFactoryInput::try_new(
             1,
             DataStreamPartitionType::Unpartitioned,

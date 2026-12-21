@@ -19,8 +19,8 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::task_execution::descriptor::{ExchangeTopology, TaskDescriptor};
 use novarocks_execution_types::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, DomainVersion, EdgeOpenVersion, ExchangeEdgeId, PlanNodeId, SplitOffer,
-    SplitSequence, TaskDomainKind,
+    CredentialEpoch, DomainVersion, ExchangeEdgeId, PlanNodeId, SplitOffer, SplitSequence,
+    TaskDomainKind,
 };
 use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::task_execution::status::{AbortCause, CancelReason};
@@ -146,19 +146,18 @@ fn an_update_must_carry_at_least_one_domain_change() {
         UpdateTask::try_new(
             novarocks_execution_types::testkit::task_operation_id(),
             identity,
-            Vec::new()
+            TaskDomainUpdate::CloseExchangeDestination {
+                destinations: vec![]
+            }
         )
-        .expect_err("an empty update is meaningless"),
-        RequestError::EmptyUpdate
+        .expect_err("an empty withdrawal is meaningless"),
+        RequestError::EmptyDestinationSet
     );
     assert_eq!(
         UpdateTask::try_new(
             novarocks_execution_types::testkit::task_operation_id(),
             identity,
-            vec![TaskDomainUpdate::OpenExchangeEdges {
-                version: EdgeOpenVersion::FIRST,
-                edges: Vec::new(),
-            }]
+            TaskDomainUpdate::OpenExchangeEdges { edges: Vec::new() }
         )
         .expect_err("an edge-open must name an edge"),
         RequestError::EmptyEdgeSet
@@ -167,19 +166,15 @@ fn an_update_must_carry_at_least_one_domain_change() {
     let request = UpdateTask::try_new(
         novarocks_execution_types::testkit::task_operation_id(),
         identity,
-        vec![TaskDomainUpdate::OpenExchangeEdges {
-            version: EdgeOpenVersion::FIRST,
+        TaskDomainUpdate::OpenExchangeEdges {
             edges: vec![ExchangeEdgeId::new(1).expect("nonzero")],
-        }],
+        },
     )
     .expect("legal update");
     assert_eq!(request.identity(), identity);
     assert_eq!(request.envelope().kind(), OperationKind::UpdateTask);
     assert_eq!(request.envelope().max_wait().get(), Duration::from_secs(5));
-    assert_eq!(
-        request.domains()[0].kind(),
-        TaskDomainKind::OpenExchangeEdges
-    );
+    assert_eq!(request.domain().kind(), TaskDomainKind::OpenExchangeEdges);
 }
 
 #[test]

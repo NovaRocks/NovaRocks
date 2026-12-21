@@ -56,7 +56,6 @@ fn a_prepared_task_opens_only_the_edges_its_descriptor_froze() {
                 .apply_task_domain(
                     descriptor,
                     &TaskDomainUpdate::OpenExchangeEdges {
-                        version: EdgeOpenVersion::FIRST,
                         edges: vec![ExchangeEdgeId::new(9).expect("nonzero edge")],
                     },
                     novarocks_execution_types::testkit::task_operation_id(),
@@ -80,13 +79,10 @@ fn a_prepared_task_opens_only_the_edges_its_descriptor_froze() {
 
             host.apply_task_domain(
                 descriptor,
-                &TaskDomainUpdate::OpenExchangeEdges {
-                    version: EdgeOpenVersion::FIRST,
-                    edges: vec![edge],
-                },
+                &TaskDomainUpdate::OpenExchangeEdges { edges: vec![edge] },
                 novarocks_execution_types::testkit::task_operation_id(),
             )
-            .expect("a frozen edge opens at version one");
+            .expect("a frozen edge opens");
         },
     );
     assert!(host.task_runtime(producer).is_none());
@@ -127,9 +123,7 @@ fn a_prepared_task_closes_only_its_exact_frozen_destination() {
                 novarocks_cluster_types::testkit::worker_process_id(),
             );
             let close = |destination| TaskDomainUpdate::CloseExchangeDestination {
-                version: DomainVersion::FIRST,
-                edge,
-                destination,
+                destinations: vec![(edge, destination)],
             };
             assert!(
                 host.apply_task_domain(
@@ -163,10 +157,7 @@ fn a_prepared_task_closes_only_its_exact_frozen_destination() {
             .expect("repeat close is harmless");
             host.apply_task_domain(
                 descriptor,
-                &TaskDomainUpdate::OpenExchangeEdges {
-                    version: EdgeOpenVersion::FIRST,
-                    edges: vec![edge],
-                },
+                &TaskDomainUpdate::OpenExchangeEdges { edges: vec![edge] },
                 novarocks_execution_types::testkit::task_operation_id(),
             )
             .expect("edge grant after close is recorded");

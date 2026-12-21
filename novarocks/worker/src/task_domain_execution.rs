@@ -15,189 +15,48 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Worker-owned task-domain execution policy.
-
-use std::fmt;
-
-use novarocks_execution_types::operation::DomainFailureOutcome;
-
+//! Apply the single writer's change under the original Task execution.
+use crate::{HostRejection, TaskExecutionHost};
 use novarocks_execution_types::{
-    DomainProgression, OperationOutcome, TaskDescriptor, TaskDomainReceipt, TaskDomainUpdate,
-    TaskFailureCategory, TaskOperationId,
+    TaskDescriptor, TaskDomainApplication, TaskDomainUpdate, TaskFailureCategory, TaskOperationId,
+    operation::DomainFailureOutcome,
 };
+use novarocks_worker_decisions::domain::TaskDomainInput;
 
-use crate::{
-    DomainPolicyRejection, HostRejection, TaskDomains, TaskExecutionHost,
-    commit_task_domain_updates, plan_task_domain_updates, task_domain_reaches_execution,
-    validate_task_domain_membership,
-};
-
-/// An operation verdict and its actual local refusal. The verdict controls
-/// replay policy; it never stands in for the failure's domain facts/source.
-#[derive(Clone, Debug)]
-pub struct DomainExecutionRejection {
-    outcome: DomainFailureOutcome,
-    cause: DomainExecutionCause,
-}
-#[derive(Clone, Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Keep the original host rejection inline so reporting a capacity refusal requires no new allocation"
-)]
-enum DomainExecutionCause {
-    Policy(DomainPolicyRejection),
-    Host(HostRejection),
-}
-impl DomainExecutionRejection {
-    pub const fn outcome(&self) -> OperationOutcome {
-        self.outcome.outcome()
-    }
-    pub(crate) const fn domain_failure_outcome(&self) -> DomainFailureOutcome {
-        self.outcome
-    }
-    pub fn detail(&self) -> &str {
-        match &self.cause {
-            DomainExecutionCause::Policy(policy) => policy.detail(),
-            DomainExecutionCause::Host(host) => host.detail().as_str(),
-        }
-    }
-    pub const fn category(&self) -> TaskFailureCategory {
-        match &self.cause {
-            DomainExecutionCause::Policy(_) => TaskFailureCategory::Protocol,
-            DomainExecutionCause::Host(host) => host.category(),
-        }
-    }
-    pub(crate) fn operation_failure(
-        &self,
-    ) -> novarocks_execution_types::operation::OperationDomainFailure {
-        match &self.cause {
-            DomainExecutionCause::Host(host) => host.operation_failure(),
-            DomainExecutionCause::Policy(policy) => {
-                novarocks_execution_types::operation::OperationDomainFailure::new(
-                    novarocks_execution_types::failure::FailureProjection::failure_fact(policy),
-                    novarocks_execution_types::SafeDetail::truncating(policy.detail()),
-                )
-            }
-        }
-    }
-    /// Preparation transfers the original host refusal into the Task owner.
-    /// Worker policy diagnostics contain frozen kinds/identities/tokens only;
-    /// no split payload or credential material is rendered into this context.
-    pub(crate) fn into_host(self) -> HostRejection {
-        match self.cause {
-            DomainExecutionCause::Host(host) => host,
-            DomainExecutionCause::Policy(policy) => {
-                let detail = novarocks_execution_types::SafeDetail::truncating(policy.detail());
-                HostRejection::from_domain_with_detail(
-                    TaskFailureCategory::Protocol,
-                    policy,
-                    detail,
-                )
-            }
-        }
-    }
-}
-impl fmt::Display for DomainExecutionRejection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.detail())
-    }
-}
-impl std::error::Error for DomainExecutionRejection {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(match &self.cause {
-            DomainExecutionCause::Policy(policy) => policy,
-            DomainExecutionCause::Host(host) => host,
-        })
-    }
-}
-impl From<DomainPolicyRejection> for DomainExecutionRejection {
-    fn from(policy: DomainPolicyRejection) -> Self {
-        Self {
-            outcome: DomainFailureOutcome::DomainConflict,
-            cause: DomainExecutionCause::Policy(policy),
-        }
-    }
-}
-
-pub fn validate_task_domain_execution_membership(
-    descriptor: &TaskDescriptor,
-    updates: &[TaskDomainUpdate],
-) -> Result<(), DomainExecutionRejection> {
-    validate_task_domain_membership(descriptor, updates).map_err(Into::into)
-}
-
-pub fn plan_task_domain_execution_updates(
-    descriptor: &TaskDescriptor,
-    domains: &TaskDomains,
-    updates: &[TaskDomainUpdate],
-) -> Result<Vec<DomainProgression>, DomainExecutionRejection> {
-    plan_task_domain_updates(descriptor, domains, updates).map_err(Into::into)
-}
-
-pub fn commit_task_domain_execution_updates(
-    domains: &mut TaskDomains,
-    updates: &[TaskDomainUpdate],
-    queued: &[Option<u64>],
-) -> Result<(Vec<TaskDomainReceipt>, bool), DomainExecutionRejection> {
-    commit_task_domain_updates(domains, updates, queued).map_err(Into::into)
-}
-
-pub fn apply_task_domain_updates(
+pub(crate) fn apply_change(
     host: &dyn TaskExecutionHost,
     descriptor: &TaskDescriptor,
-    domains: &mut TaskDomains,
-    updates: &[TaskDomainUpdate],
+    original: &TaskDomainUpdate,
+    change: &TaskDomainInput,
     operation: TaskOperationId,
-) -> Result<(Vec<TaskDomainReceipt>, bool), DomainExecutionRejection> {
-    let plan = plan_task_domain_execution_updates(descriptor, domains, updates)?;
-    let queued = apply_planned_task_domain_updates(host, descriptor, updates, &plan, operation)?;
-    commit_task_domain_execution_updates(domains, updates, &queued)
-}
-
-pub fn apply_planned_task_domain_updates(
-    host: &dyn TaskExecutionHost,
-    descriptor: &TaskDescriptor,
-    updates: &[TaskDomainUpdate],
-    plan: &[DomainProgression],
-    operation: TaskOperationId,
-) -> Result<Vec<Option<u64>>, DomainExecutionRejection> {
-    let mut queued = Vec::with_capacity(updates.len());
-    for (update, progression) in updates.iter().zip(plan) {
-        if task_domain_reaches_execution(update, *progression) {
-            let result = host.apply_task_domain(descriptor, update, operation);
-            match result {
-                Ok(depth) => queued.push(depth),
-                Err(rejection) => {
-                    tracing::warn!(
-                        task = %descriptor.identity(),
-                        kind = ?update.kind(),
-                        progression = ?progression,
-                        category = ?rejection.category(),
-                        detail = %rejection.detail(),
-                        "task domain update refused by the execution host"
-                    );
-                    return Err(rejection_from_host(rejection));
-                }
-            }
-        } else {
-            queued.push(None);
+) -> Result<TaskDomainApplication, HostRejection> {
+    let delta;
+    let update = match change {
+        TaskDomainInput::Open { edges } => {
+            delta = TaskDomainUpdate::OpenExchangeEdges {
+                edges: edges.clone(),
+            };
+            &delta
         }
-    }
-    Ok(queued)
+        TaskDomainInput::Close { destinations } => {
+            delta = TaskDomainUpdate::CloseExchangeDestination {
+                destinations: destinations.clone(),
+            };
+            &delta
+        }
+        TaskDomainInput::Split { .. } | TaskDomainInput::Filter { .. } => original,
+    };
+    host.apply_task_domain(descriptor, update, operation)
 }
 
-fn rejection_from_host(rejection: HostRejection) -> DomainExecutionRejection {
-    let outcome = match rejection.category() {
+pub(crate) fn failure_outcome(rejection: &HostRejection) -> DomainFailureOutcome {
+    match rejection.category() {
         TaskFailureCategory::ResourceExhausted => DomainFailureOutcome::ResourceExhausted,
         TaskFailureCategory::Protocol
         | TaskFailureCategory::Unsupported
         | TaskFailureCategory::Exchange
         | TaskFailureCategory::Execution
         | TaskFailureCategory::Internal => DomainFailureOutcome::InvalidStateOrRequest,
-    };
-    DomainExecutionRejection {
-        outcome,
-        cause: DomainExecutionCause::Host(rejection),
     }
 }
 
@@ -218,16 +77,12 @@ mod tests {
             .downcast_ref::<ExecutionFailure>()
             .unwrap()
             .cause() as *const _;
-        let rejected = super::rejection_from_host(host);
-        assert_eq!(rejected.outcome(), OperationOutcome::ResourceExhausted);
-        assert!(
-            rejected
-                .source()
-                .unwrap()
-                .downcast_ref::<crate::HostRejection>()
-                .is_some()
+        assert_eq!(
+            super::failure_outcome(&host).outcome(),
+            OperationOutcome::ResourceExhausted
         );
-        let returned = rejected.into_host();
+        let _failure = host.operation_failure();
+        let returned = host;
         assert_eq!(returned.category(), TaskFailureCategory::ResourceExhausted);
         let actual_pointer = returned
             .source()

@@ -1946,7 +1946,7 @@ impl NodeExecutionHostRecord {
         let task = original.identity();
         let operation = original.envelope().operation_id();
         let class = self.check_request_admission(RequestAdmissionKind::TaskUpdateInspection(
-            task_route::task_update_class(original.domains()),
+            task_route::task_update_class(original.domain()),
         ))?;
         let (mut custody, handle) = NodeExecutionRequestCustody::admit_with_endpoint(
             self,

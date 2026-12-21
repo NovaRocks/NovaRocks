@@ -17,7 +17,7 @@
 
 //! Observe opens and retained children that external results cannot distinguish.
 use super::*;
-use crate::query_execution::connector_domain::TaskSplitAssignments;
+use crate::query_execution::connector_domain::TaskSplitAssignment;
 use crate::query_execution::split_assignment::{
     AcceptedPlanNode, AssignmentTarget, SplitAssignmentSchedulerError, SplitAssignmentStop,
     TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport, TaskUpdateTransportError,
@@ -89,12 +89,10 @@ impl TaskUpdateTransport for Acks {
         &self,
         _: QueryExecutionId,
         target: &AssignmentTarget,
-        request: &TaskSplitAssignments,
+        request: &TaskSplitAssignment,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
         assert_eq!(request.task_key(), target.task_key);
-        let [assignment] = request.assignments() else {
-            panic!("one exact scan per final update");
-        };
+        let assignment = request.assignment();
         assert!(assignment.splits().is_empty());
         assert!(assignment.no_more_splits());
         let node = assignment.plan_node_id();
@@ -121,12 +119,12 @@ impl TaskUpdateTransport for Acks {
             self.accepted.fetch_add(1, Ordering::SeqCst),
             ticket.0 as usize
         );
-        Some(Ok(TaskUpdateOutcome::Accepted(vec![AcceptedPlanNode {
+        Some(Ok(TaskUpdateOutcome::Accepted(AcceptedPlanNode {
             plan_node_id: self.begins.lock().unwrap()[ticket.0 as usize].1,
             accepted_through_sequence: 0,
             no_more_splits: true,
-            queued_splits: 0,
-        }])))
+            no_demand: false,
+        })))
     }
 }
 
@@ -389,7 +387,6 @@ async fn verify_opening(end: End, nodes: &[i32]) {
             .map(|&scan| (scan, assignments.clone()))
             .collect(),
         ordinary,
-        TaskUpdateRetryPolicy::default(),
         Duration::ZERO,
         supervisor.clone(),
     )

@@ -26,12 +26,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(test)]
-use std::sync::{Condvar, Mutex};
-use std::time::{Duration, Instant};
 
 use crate::query_execution::artifact::FragmentId;
-use novarocks_attempt::config::TaskUpdateRetryPolicy;
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::{PlanNodeId, SplitProgress};
 use novarocks_rpc_codec::connector_read::{
@@ -42,10 +38,7 @@ use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 
 use super::super::connector_domain::{PlanNodeAssignmentState, Split, SplitAssignmentError};
-use super::transport::{
-    TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport, TaskUpdateTransportError,
-    TaskUpdateTransportErrorKind,
-};
+use super::transport::{TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport};
 
 /// Which scan of a plan a split source, its admitted tasks and its encoder
 /// belong to.
@@ -86,53 +79,20 @@ impl fmt::Display for ScanNodeKey {
     }
 }
 
-// Design: ADR-0123 (docs/adr/ADR-0123-task-update-watermark-retry-delivery.md)
-/// Largest number of splits one update may carry, matching the wire bound.
-pub(crate) const MAX_SPLITS_PER_UPDATE: usize = 4096;
-
 /// The one round-owned stop authority. Its atomic keeps every event-driven
 /// owner on the same monotonic stop fact without adding a blocking waiter.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct SplitAssignmentStop {
     stopped: Arc<AtomicBool>,
-    #[cfg(test)]
-    wait: Arc<(Mutex<()>, Condvar)>,
-}
-
-impl Default for SplitAssignmentStop {
-    fn default() -> Self {
-        Self {
-            stopped: Arc::new(AtomicBool::new(false)),
-            #[cfg(test)]
-            wait: Arc::new((Mutex::new(()), Condvar::new())),
-        }
-    }
 }
 
 impl SplitAssignmentStop {
     pub(crate) fn stop(&self) {
-        if !self.stopped.swap(true, Ordering::AcqRel) {
-            #[cfg(test)]
-            self.wait.1.notify_all();
-        }
+        self.stopped.store(true, Ordering::Release);
     }
 
     pub(crate) fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn wait_backoff(&self, duration: Duration) -> bool {
-        if self.is_stopped() {
-            return true;
-        }
-        let guard = self.wait.0.lock().expect("split assignment stop lock");
-        let _ = self
-            .wait
-            .1
-            .wait_timeout(guard, duration)
-            .expect("split assignment stop condvar");
-        self.is_stopped()
     }
 }
 
@@ -338,6 +298,7 @@ struct TaskSplitState {
 struct NodeWindow {
     uncovered: VecDeque<(u64, u64)>,
     paused: bool,
+    no_demand: bool,
 }
 
 impl NodeWindow {
@@ -379,7 +340,6 @@ impl NodeWindow {
         let mut count = 0;
         for split in splits
             .iter()
-            .take(MAX_SPLITS_PER_UPDATE)
             .take((item_limit - used.queued_items) as usize)
         {
             let bytes = split.split().facts().retained_size_in_bytes();
@@ -396,41 +356,7 @@ impl NodeWindow {
 
 struct PendingTaskUpdate {
     target: AssignmentTarget,
-    request: super::super::connector_domain::TaskSplitAssignments,
     ticket: TaskUpdateTicket,
-    first_retryable_error: Option<Instant>,
-    last_retryable_error: Option<TaskUpdateTransportError>,
-    retryable_attempts: u64,
-    backoff: Duration,
-    next_attempt_at: Option<Instant>,
-}
-
-impl PendingTaskUpdate {
-    fn check_network_budget(
-        &self,
-        policy: TaskUpdateRetryPolicy,
-    ) -> Result<(), SplitAssignmentSchedulerError> {
-        if let Some(started) = self.first_retryable_error
-            && started.elapsed() >= policy.error_duration()
-        {
-            let last_error = self
-                .last_retryable_error
-                .as_ref()
-                .expect("network error opened the budget");
-            return Err(SplitAssignmentSchedulerError::Transport {
-                target: self.target.clone(),
-                detail: retry_budget_exhausted(
-                    &self.target,
-                    self.retryable_attempts,
-                    started.elapsed(),
-                    last_error,
-                )
-                .detail()
-                .to_owned(),
-            });
-        }
-        Ok(())
-    }
 }
 
 struct PendingBatchDelivery {
@@ -454,7 +380,6 @@ pub(crate) struct SplitAssignmentScheduler {
     /// stops pulling new batches.
     max_queued_splits_per_task: u64,
     encoders: BTreeMap<ScanNodeKey, std::sync::Arc<dyn ConnectorReadWireEncoder>>,
-    retry_policy: TaskUpdateRetryPolicy,
     stop: SplitAssignmentStop,
     deliveries: VecDeque<PendingBatchDelivery>,
 }
@@ -466,7 +391,6 @@ impl SplitAssignmentScheduler {
         tasks: BTreeMap<ScanNodeKey, Vec<AssignmentTarget>>,
         max_queued_splits_per_task: u64,
         encoders: BTreeMap<ScanNodeKey, std::sync::Arc<dyn ConnectorReadWireEncoder>>,
-        retry_policy: TaskUpdateRetryPolicy,
         stop: SplitAssignmentStop,
     ) -> Self {
         let mut sequences = BTreeMap::new();
@@ -496,7 +420,6 @@ impl SplitAssignmentScheduler {
             closed: false,
             max_queued_splits_per_task,
             encoders,
-            retry_policy,
             stop,
             deliveries: VecDeque::new(),
         }
@@ -504,20 +427,6 @@ impl SplitAssignmentScheduler {
 
     pub(crate) fn delivery_in_progress(&self) -> bool {
         !self.deliveries.is_empty()
-    }
-
-    pub(crate) fn next_delivery_wake_at(&self) -> Option<Instant> {
-        self.deliveries
-            .iter()
-            .filter_map(|d| d.current.as_ref())
-            .filter_map(|current| {
-                current.next_attempt_at.or_else(|| {
-                    current
-                        .first_retryable_error
-                        .map(|start| start + self.retry_policy.error_duration())
-                })
-            })
-            .min()
     }
 
     /// Whether this plan node has already sent its terminal marker to every
@@ -531,6 +440,33 @@ impl SplitAssignmentScheduler {
 
     /// A source cannot enumerate a second batch while its first is parked.
     /// Other sources, even on the same Task, keep their own turn.
+    // With no snapshot the target can still consume. A closed queue stops
+    // only its own scan, even when other nodes share the same Task.
+    fn target_needs_scan(&self, target: &AssignmentTarget, node: i32) -> bool {
+        let state = &self.task_split_state[target];
+        if state.finished || state.windows.get(&node).is_some_and(|w| w.no_demand) {
+            return false;
+        }
+        self.transport
+            .progress(target, node)
+            .is_none_or(|progress| {
+                !progress.terminal
+                    && !progress
+                        .queues
+                        .iter()
+                        .any(|q| q.plan_node_id.get() == node && q.closed)
+            })
+    }
+
+    pub(crate) fn has_demand(&self, scan: ScanNodeKey) -> bool {
+        self.tasks.get(&scan).is_none_or(|targets| {
+            targets.is_empty()
+                || targets
+                    .iter()
+                    .any(|t| self.target_needs_scan(t, scan.plan_node_id()))
+        })
+    }
+
     pub(crate) fn is_backpressured(&self, scan: ScanNodeKey) -> bool {
         self.deliveries.iter().any(|delivery| delivery.scan == scan)
     }
@@ -547,13 +483,17 @@ impl SplitAssignmentScheduler {
         if self.closed {
             return Err(SplitAssignmentSchedulerError::Closed);
         }
-        let all_targets = self
+        let mut all_targets = self
             .tasks
             .get(&scan)
             .filter(|targets| !targets.is_empty())
             .ok_or(SplitAssignmentSchedulerError::NoAdmittedTask { scan })?
             .clone();
         let node = scan.plan_node_id();
+        all_targets.retain(|target| self.target_needs_scan(target, node));
+        if all_targets.is_empty() {
+            return Ok(BTreeMap::new());
+        }
         let mut targets = Vec::new();
         for target in &all_targets {
             let Some(progress) = self.transport.progress(target, node) else {
@@ -698,45 +638,26 @@ impl SplitAssignmentScheduler {
         }
 
         let had_in_flight = delivery.current.is_some();
-        if let Some(mut current) = delivery.current.take() {
-            if let Some(next_attempt_at) = current.next_attempt_at {
-                if Instant::now() < next_attempt_at {
-                    delivery.current = Some(current);
-                    self.deliveries.push_back(delivery);
-                    return Ok(false);
-                }
-                current.check_network_budget(self.retry_policy)?;
-                current.ticket = self
-                    .transport
-                    .begin(self.execution_id, &current.target, &current.request)
-                    .map_err(|error| SplitAssignmentSchedulerError::Transport {
-                        target: current.target.clone(),
-                        detail: error.detail().to_owned(),
-                    })?;
-                current.next_attempt_at = None;
-                delivery.current = Some(current);
-                self.deliveries.push_back(delivery);
-                return Ok(true);
-            }
+        if let Some(current) = delivery.current.take() {
             let Some(outcome) = self.transport.poll(current.ticket, &self.stop) else {
                 // The attempt still owns the original update. Its submission
                 // may be queued or backing off before any RPC is active.
-                // Only a real previous network loss has a second deadline.
-                current.check_network_budget(self.retry_policy)?;
                 delivery.current = Some(current);
                 self.deliveries.push_back(delivery);
                 return Ok(false);
             };
             match outcome {
-                Ok(TaskUpdateOutcome::Accepted(nodes)) => {
-                    validate_accepted_ack(&current.request, &nodes).map_err(|detail| {
-                        SplitAssignmentSchedulerError::Transport {
-                            target: current.target.clone(),
-                            detail,
-                        }
-                    })?;
-                    let state = self.task_split_state.entry(current.target).or_default();
+                Ok(TaskUpdateOutcome::Accepted(answer)) => {
+                    let state = self
+                        .task_split_state
+                        .entry(current.target.clone())
+                        .or_default();
                     state.in_flight = false;
+                    if answer.no_demand {
+                        let window = state.windows.entry(answer.plan_node_id).or_default();
+                        window.uncovered.clear();
+                        window.no_demand = true;
+                    }
                 }
                 Ok(TaskUpdateOutcome::Rejected { reason, detail }) => {
                     return Err(SplitAssignmentSchedulerError::Rejected {
@@ -756,33 +677,6 @@ impl SplitAssignmentScheduler {
                     state.finished = true;
                     state.windows.clear();
                 }
-                Err(error) if error.kind() == TaskUpdateTransportErrorKind::RetryableNetwork => {
-                    let now = Instant::now();
-                    let started = *current.first_retryable_error.get_or_insert(now);
-                    current.retryable_attempts = current.retryable_attempts.saturating_add(1);
-                    current.last_retryable_error = Some(error.clone());
-                    let remaining = self
-                        .retry_policy
-                        .error_duration()
-                        .saturating_sub(started.elapsed());
-                    current.check_network_budget(self.retry_policy)?;
-                    tracing::debug!(
-                        worker_index = current.target.worker_index,
-                        attempt_hi = current.request.task_key().high(),
-                        attempt_lo = current.request.task_key().low(),
-                        elapsed_ms = started.elapsed().as_millis(),
-                        error_kind = "retryable_network",
-                        "retrying task update after unknown outcome"
-                    );
-                    current.next_attempt_at = Some(now + current.backoff.min(remaining));
-                    current.backoff = current
-                        .backoff
-                        .saturating_mul(2)
-                        .min(self.retry_policy.max_backoff());
-                    delivery.current = Some(current);
-                    self.deliveries.push_back(delivery);
-                    return Ok(true);
-                }
                 Err(error) => {
                     return Err(SplitAssignmentSchedulerError::Transport {
                         target: current.target,
@@ -799,7 +693,7 @@ impl SplitAssignmentScheduler {
                 .task_split_state
                 .get_mut(&target)
                 .expect("original target");
-            if state.finished {
+            if state.finished || state.windows.get(&node).is_some_and(|w| w.no_demand) {
                 continue;
             }
             let Some(progress) = self.transport.progress(&target, node) else {
@@ -827,7 +721,13 @@ impl SplitAssignmentScheduler {
                     detail: "installed split target omitted a bound scan node".into(),
                 })?;
             if queue.closed {
-                state.windows.remove(&node);
+                state.windows.insert(
+                    node,
+                    NodeWindow {
+                        no_demand: true,
+                        ..NodeWindow::default()
+                    },
+                );
                 continue;
             }
             if state.in_flight {
@@ -936,9 +836,9 @@ impl SplitAssignmentScheduler {
                 delivery.recipients.push_back((target.clone(), splits));
             }
 
-            let request = super::super::connector_domain::TaskSplitAssignments::new(
+            let request = super::super::connector_domain::TaskSplitAssignment::new(
                 target.task_key,
-                vec![assignment],
+                assignment,
             );
 
             let ticket = self
@@ -952,16 +852,7 @@ impl SplitAssignmentScheduler {
                 .entry(target.clone())
                 .or_default()
                 .in_flight = true;
-            delivery.current = Some(PendingTaskUpdate {
-                target,
-                request,
-                ticket,
-                first_retryable_error: None,
-                last_retryable_error: None,
-                retryable_attempts: 0,
-                backoff: self.retry_policy.initial_backoff(),
-                next_attempt_at: None,
-            });
+            delivery.current = Some(PendingTaskUpdate { target, ticket });
             self.deliveries.push_back(delivery);
             return Ok(true);
         }
@@ -992,146 +883,6 @@ impl SplitAssignmentScheduler {
         self.task_split_state.clear();
         self.stop.stop();
     }
-
-    #[cfg(test)]
-    fn send_until_confirmed(
-        &self,
-        target: &AssignmentTarget,
-        request: &super::super::connector_domain::TaskSplitAssignments,
-    ) -> Result<TaskUpdateOutcome, TaskUpdateTransportError> {
-        let mut first_retryable_error = None;
-        let mut last_retryable_error = None;
-        let mut retryable_attempts = 0_u64;
-        let mut backoff = self.retry_policy.initial_backoff();
-        loop {
-            if self.stop.is_stopped() || self.closed {
-                return Err(TaskUpdateTransportError::closed(
-                    "split assignment round stopped",
-                ));
-            }
-            let remaining = first_retryable_error.map(|started: Instant| {
-                self.retry_policy
-                    .error_duration()
-                    .saturating_sub(started.elapsed())
-            });
-            if remaining.is_some_and(|remaining| remaining.is_zero()) {
-                let started = first_retryable_error.expect("retry budget has a first failure");
-                let last_error = last_retryable_error
-                    .as_ref()
-                    .expect("retry budget has a latest failure");
-                return Err(retry_budget_exhausted(
-                    target,
-                    retryable_attempts,
-                    started.elapsed(),
-                    last_error,
-                ));
-            }
-            let rpc_timeout = remaining
-                .map(|remaining| remaining.min(self.retry_policy.rpc_timeout()))
-                .unwrap_or(self.retry_policy.rpc_timeout());
-            let ticket = self.transport.begin(self.execution_id, target, request)?;
-            let rpc_deadline = Instant::now() + rpc_timeout;
-            let outcome = loop {
-                if let Some(outcome) = self.transport.poll(ticket, &self.stop) {
-                    break outcome;
-                }
-                if Instant::now() >= rpc_deadline {
-                    break Err(TaskUpdateTransportError::retryable_network(format!(
-                        "task update to backend {} was not acknowledged within {} ms",
-                        target.worker_index,
-                        rpc_timeout.as_millis(),
-                    )));
-                }
-                std::thread::yield_now();
-            };
-            match outcome {
-                Ok(outcome) => return Ok(outcome),
-                Err(error) if error.kind() == TaskUpdateTransportErrorKind::RetryableNetwork => {
-                    let started = *first_retryable_error.get_or_insert_with(Instant::now);
-                    retryable_attempts = retryable_attempts.saturating_add(1);
-                    last_retryable_error = Some(error.clone());
-                    let remaining = self
-                        .retry_policy
-                        .error_duration()
-                        .saturating_sub(started.elapsed());
-                    if remaining.is_zero() {
-                        return Err(retry_budget_exhausted(
-                            target,
-                            retryable_attempts,
-                            started.elapsed(),
-                            &error,
-                        ));
-                    }
-                    let wait = backoff.min(remaining);
-                    tracing::debug!(
-                        worker_index = target.worker_index,
-                        attempt_hi = request.task_key().high(),
-                        attempt_lo = request.task_key().low(),
-                        elapsed_ms = started.elapsed().as_millis(),
-                        error_kind = "retryable_network",
-                        "retrying task update after unknown outcome"
-                    );
-                    if self.stop.wait_backoff(wait) {
-                        return Err(TaskUpdateTransportError::closed(
-                            "split assignment round stopped during task update retry",
-                        ));
-                    }
-                    backoff = backoff
-                        .saturating_mul(2)
-                        .min(self.retry_policy.max_backoff());
-                }
-                Err(error) => return Err(error),
-            }
-        }
-    }
-}
-
-fn retry_budget_exhausted(
-    target: &AssignmentTarget,
-    retryable_attempts: u64,
-    elapsed: Duration,
-    last_error: &TaskUpdateTransportError,
-) -> TaskUpdateTransportError {
-    TaskUpdateTransportError::retryable_network(format!(
-        "task update retry error duration exhausted backend={} attempts={} elapsed_ms={} last_error={}",
-        target.worker_index,
-        retryable_attempts,
-        elapsed.as_millis(),
-        last_error.detail(),
-    ))
-}
-
-/// Validate that an Accepted acknowledgement covers exactly the immutable
-/// request that produced it. This remains pure so mocked transport tests cover
-/// malformed and stale acknowledgements without a live backend.
-fn validate_accepted_ack<'a>(
-    request: &super::super::connector_domain::TaskSplitAssignments,
-    accepted: &'a [super::transport::AcceptedPlanNode],
-) -> Result<&'a super::transport::AcceptedPlanNode, String> {
-    if request.assignments().len() != 1 || accepted.len() != request.assignments().len() {
-        return Err(
-            "task update accepted acknowledgement does not match request node count".to_owned(),
-        );
-    }
-    let assignment = &request.assignments()[0];
-    let node = accepted
-        .iter()
-        .find(|node| node.plan_node_id == assignment.plan_node_id())
-        .ok_or_else(|| {
-            "task update accepted acknowledgement misses request plan node".to_owned()
-        })?;
-    let max_sequence = assignment.splits().last().map(|split| split.sequence_id);
-    if max_sequence.is_some_and(|sequence| node.accepted_through_sequence < sequence) {
-        return Err(
-            "task update accepted acknowledgement watermark does not cover request".to_owned(),
-        );
-    }
-    if assignment.no_more_splits() && !node.no_more_splits {
-        return Err(
-            "task update accepted acknowledgement does not confirm no-more-splits".to_owned(),
-        );
-    }
-    Ok(node)
 }
 
 #[cfg(test)]

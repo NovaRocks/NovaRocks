@@ -37,7 +37,7 @@ pub use runtime_codec::{
 };
 pub use scan::{ConnectorTableScanSource, DynamicFilterBinding, ScanAssignment};
 pub use split::{SplitCategory, ValidatedConnectorSplit};
-pub use task_update::{ScheduledSplit, SplitAssignment, parse_task_update_assignments};
+pub use task_update::{ScheduledSplit, SplitAssignment};
 pub use value::{
     decode_temporal_value, decode_value, decode_value_type, encode_temporal_value, encode_value,
     encode_value_type,
@@ -48,8 +48,6 @@ use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 // Hard bounds. Every one of these is a wire-visible budget: exceeding it is a
 // typed rejection before any connector I/O or side effect.
 pub const SPLIT_QUEUE_WINDOW_BYTES: u64 = 64 * 1024 * 1024;
-pub const MAX_SPLITS_PER_ASSIGNMENT: usize = 4096;
-pub const MAX_ASSIGNMENTS_PER_TASK_UPDATE: usize = 64;
 pub const MAX_PATH_BYTES: usize = 16 * 1024;
 pub const MAX_AFFINITY_KEY_BYTES: usize = 4 * 1024;
 pub const MAX_PARTITION_VALUES: usize = 4096;

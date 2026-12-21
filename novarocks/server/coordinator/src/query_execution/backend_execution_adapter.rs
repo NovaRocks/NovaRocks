@@ -1574,7 +1574,6 @@ impl ProductionManifestAttemptProjection {
             window.clone(),
             prepared,
             schedule,
-            self.runtime.task_update_retry_policy,
             Arc::clone(&feedback),
             self.runtime.split_initial_wait_cap,
             connector_context,

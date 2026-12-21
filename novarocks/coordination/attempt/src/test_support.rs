@@ -208,3 +208,22 @@ pub(crate) fn installed_queue(
         closed,
     }])
 }
+
+pub(crate) fn test_budget() -> crate::dispatch::TaskBatchLimits {
+    crate::dispatch::TaskBatchLimits {
+        price: |_| {
+            Ok(crate::start::OperationSize {
+                request: 256,
+                reply: 256,
+            })
+        },
+        limits: crate::config::FrozenTransportLimits {
+            ordinary_request_max_bytes: 1 << 20,
+            ordinary_response_max_bytes: 1 << 20,
+            control_request_max_bytes: 1 << 20,
+            control_response_max_bytes: 1 << 20,
+            ordinary_response_limit_field_bytes: 5,
+            control_response_limit_field_bytes: 5,
+        },
+    }
+}

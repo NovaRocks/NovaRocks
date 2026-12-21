@@ -725,22 +725,41 @@ fn dequeue_and_close_alone_publish_complete_versions() {
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
-    loaded(&mut core, &mut port, 1);
     core.handle(
         at(0),
-        NodeExecutionInput::Installed { task: task(1) },
+        NodeExecutionInput::LoadedTask {
+            task: task(1),
+            result: Ok(cost()),
+            shape: Default::default(),
+        },
         &mut port,
     )
     .unwrap();
     let mut progress = SplitProgress {
         plan_node_id: PlanNodeId::new(3).unwrap(),
-        received_through: Some(0),
+        received_through: Some(1),
         dequeued_through: None,
         queued_items: 1,
         queued_bytes: 100,
         window_bytes: 64,
         closed: false,
     };
+    core.handle(
+        at(0),
+        NodeExecutionInput::InstalledTask {
+            withdrawable_edges: Default::default(),
+            task: task(1),
+            split_progress: vec![SplitProgress {
+                received_through: None,
+                queued_items: 0,
+                queued_bytes: 0,
+                ..progress
+            }]
+            .into(),
+        },
+        &mut port,
+    )
+    .unwrap();
     for tick in 0..3 {
         let before = core.task(task(1)).unwrap().published.clone();
         core.handle(
@@ -758,7 +777,7 @@ fn dequeue_and_close_alone_publish_complete_versions() {
         let after = &core.task(task(1)).unwrap().published;
         assert!(after.version() > before.version());
         assert_eq!(&**after.split_progress(), &[progress]);
-        progress.dequeued_through = Some(0);
+        progress.dequeued_through = Some(1);
         progress.queued_items = 0;
         progress.queued_bytes = 0;
         progress.closed = tick == 1;
@@ -804,6 +823,7 @@ fn first_installed_version_carries_the_real_initial_queue_set() {
         .handle(
             at(0),
             NodeExecutionInput::InstalledTask {
+                withdrawable_edges: Default::default(),
                 task: task(1),
                 split_progress: vec![initial].into(),
             },

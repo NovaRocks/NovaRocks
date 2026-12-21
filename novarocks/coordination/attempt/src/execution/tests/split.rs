@@ -20,8 +20,8 @@
 use super::*;
 use crate::input::{AckPayload, OperationReplyResult};
 use novarocks_execution_types::{
-    DomainProgression, PlanNodeSplitReceipt, SplitOffer, SplitSequence, SplitWatermark,
-    TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
+    PlanNodeSplitReceipt, SplitOffer, SplitSequence, SplitWatermark, TaskDomainReceipt,
+    UpdateTaskReceipt, operation::OperationResult,
 };
 
 #[test]
@@ -75,16 +75,9 @@ fn a_terminal_marker_after_the_original_task_took_its_splits_is_admitted() {
                 detail: None,
                 acknowledgement: Some(AckPayload::Update(UpdateTaskReceipt::new(
                     task,
-                    vec![TaskDomainReceipt::SplitAssignment {
-                        nodes: vec![
-                            PlanNodeSplitReceipt::new(node, watermark).with_queued_splits(0),
-                        ],
-                        progression: if index == 2 {
-                            DomainProgression::Idempotent
-                        } else {
-                            DomainProgression::Apply
-                        },
-                    }],
+                    TaskDomainReceipt::SplitAssignment(PlanNodeSplitReceipt::new(
+                        node, watermark, false,
+                    )),
                 ))),
             }),
         };
@@ -98,10 +91,10 @@ fn a_terminal_marker_after_the_original_task_took_its_splits_is_admitted() {
         else {
             panic!("the exact original accepted split receipt")
         };
-        assert_eq!(nodes[0].plan_node_id, node.get());
-        assert_eq!(nodes[0].accepted_through_sequence, first.get());
-        assert_eq!(nodes[0].no_more_splits, index != 0);
-        assert_eq!(nodes[0].queued_splits, 0);
+        assert_eq!(nodes.plan_node_id, node.get());
+        assert_eq!(nodes.accepted_through_sequence, first.get());
+        assert_eq!(nodes.no_more_splits, index != 0);
+        assert!(!nodes.no_demand);
     }
     assert_eq!(operations.len(), 3);
     assert!(execution.failure_cause().is_none());
@@ -244,12 +237,12 @@ fn late_split_after_pump_close_preserves_the_first_cut() {
                 pump,
                 delivery,
                 task,
-                Box::new([TaskDomainIntent::SplitAssignment {
+                TaskDomainIntent::SplitAssignment {
                     node,
                     offer: SplitOffer::Seal,
                     payload: PayloadRef(NonZeroU64::new(2).unwrap()),
                     queued_bytes: 16,
-                }]),
+                },
             )
             .unwrap();
         let Some(EffectBody::PumpUpdateAdmitted {
@@ -322,12 +315,12 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
                 pump,
                 delivery,
                 task,
-                Box::new([TaskDomainIntent::SplitAssignment {
+                TaskDomainIntent::SplitAssignment {
                     node,
                     offer: SplitOffer::batch(first, first, true).unwrap(),
                     payload: PayloadRef(NonZeroU64::new(2).unwrap()),
                     queued_bytes: 16,
-                }]),
+                },
             )
             .unwrap();
         assert!(matches!(
@@ -372,17 +365,22 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
                     ));
                 }
                 assert!(execution.take_split_notice().is_none());
-                let replay = execution.next_intents(task).unwrap();
+                let replay = [execution
+                    .task_by_identity(task)
+                    .unwrap()
+                    .next_update_intent()
+                    .unwrap()
+                    .unwrap()];
                 assert_eq!(replay.len(), 1);
                 assert_eq!(replay[0].operation_id(), operation);
                 let OperationIntent::UpdateTask {
-                    domains: original, ..
+                    domain: original, ..
                 } = &intents[0]
                 else {
                     unreachable!()
                 };
                 let OperationIntent::UpdateTask {
-                    domains: retried, ..
+                    domain: retried, ..
                 } = &replay[0]
                 else {
                     unreachable!()
@@ -408,16 +406,11 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
                 detail: None,
                 acknowledgement: Some(AckPayload::Update(UpdateTaskReceipt::new(
                     task,
-                    vec![TaskDomainReceipt::SplitAssignment {
-                        nodes: vec![
-                            PlanNodeSplitReceipt::new(
-                                PlanNodeId::new(reply_node).unwrap(),
-                                watermark,
-                            )
-                            .with_queued_splits(0),
-                        ],
-                        progression: DomainProgression::Apply,
-                    }],
+                    TaskDomainReceipt::SplitAssignment(PlanNodeSplitReceipt::new(
+                        PlanNodeId::new(reply_node).unwrap(),
+                        watermark,
+                        false,
+                    )),
                 ))),
             }),
         };
@@ -452,14 +445,12 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
         assert_eq!(settled, operation);
         assert_eq!(
             settlement,
-            SplitDeliverySettlement::Accepted(Box::new([
-                crate::split_delivery::AcceptedPlanNode {
-                    plan_node_id: 7,
-                    accepted_through_sequence: 1,
-                    no_more_splits: true,
-                    queued_splits: 0,
-                }
-            ]))
+            SplitDeliverySettlement::Accepted(crate::split_delivery::AcceptedPlanNode {
+                plan_node_id: 7,
+                accepted_through_sequence: 1,
+                no_more_splits: true,
+                no_demand: false,
+            })
         );
         if !terminal_first {
             assert!(matches!(

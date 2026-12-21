@@ -180,9 +180,8 @@ pub(crate) fn observe_installed_streams(
         port_output::AttemptToLogicalBody,
     };
     use novarocks_execution_types::{
-        CreateTaskReceipt, DomainProgression, NodeExecutionReceipt, NodeExecutionState,
-        OperationOutcome, TaskDomainReceipt, TaskStatus, UpdateTaskReceipt,
-        operation::OperationResult,
+        CreateTaskReceipt, NodeExecutionReceipt, NodeExecutionState, OperationOutcome,
+        TaskDomainReceipt, TaskStatus, UpdateTaskReceipt, operation::OperationResult,
     };
     let mut streams = std::collections::BTreeMap::new();
     let mut queue =
@@ -232,16 +231,24 @@ pub(crate) fn observe_installed_streams(
                                 )))
                             }
                             OperationIntent::UpdateTask {
-                                identity, domains, ..
+                                identity, domain, ..
                             } => {
-                                let receipts=domains.iter().map(|domain|match domain {
-                                TaskDomainIntent::OpenExchangeEdges {version,edges}=>TaskDomainReceipt::OpenExchangeEdges {
-                                    accepted_version:*version,opened:edges.clone(),progression:DomainProgression::Apply},
-                                TaskDomainIntent::CloseExchangeDestination {version,..}=>TaskDomainReceipt::CloseExchangeDestination {
-                                    accepted_version:*version,progression:DomainProgression::Apply},
-                                other=>panic!("no split or dynamic input exists in the frozen preinstalled prefix: {other:?}"),
-                            }).collect();
-                                AckPayload::Update(UpdateTaskReceipt::new(*identity, receipts))
+                                let receipt = match domain.as_ref() {
+                                    TaskDomainIntent::OpenExchangeEdges { edges } => {
+                                        TaskDomainReceipt::OpenExchangeEdges {
+                                            opened: edges.clone(),
+                                        }
+                                    }
+                                    TaskDomainIntent::CloseExchangeDestination { destinations } => {
+                                        TaskDomainReceipt::CloseExchangeDestination {
+                                            destinations: destinations.clone(),
+                                        }
+                                    }
+                                    other => panic!(
+                                        "no split or dynamic input exists in the frozen preinstalled prefix: {other:?}"
+                                    ),
+                                };
+                                AckPayload::Update(UpdateTaskReceipt::new(*identity, receipt))
                             }
                             other => panic!(
                                 "unexpected operation during initial subscriptions: {other:?}"
@@ -1018,7 +1025,11 @@ fn original_creation_and_response_limits_precede_freezing_the_input() {
     transport.ordinary_response_max_bytes = reply;
     let first_dispatch = |start: AttemptStart| {
         let sources = start.sources;
-        let mut core = <Core as AttemptCore>::new(start).unwrap();
+        let mut core = <Core as AttemptCore>::new(
+            start,
+            crate::task_execution::manifest_projection::price_task,
+        )
+        .unwrap();
         let mut step = |source, sequence, input| {
             core.handle(
                 MonotonicInstant::from_origin(Duration::ZERO),
@@ -1100,7 +1111,11 @@ fn ordered_root_receipt_and_original_deadline_failure_have_independent_actions()
     let activation = start.activation.identity;
     let sources = start.sources;
     let deadline = start.plan.max_error_duration;
-    let mut core = <Core as AttemptCore>::new(start).unwrap();
+    let mut core = <Core as AttemptCore>::new(
+        start,
+        crate::task_execution::manifest_projection::price_task,
+    )
+    .unwrap();
     let mut input = |at, source, sequence, value| {
         core.handle(
             MonotonicInstant::from_origin(at),

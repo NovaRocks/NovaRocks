@@ -537,8 +537,8 @@ impl TaskExecutionHost for Host {
         _: &TaskDescriptor,
         _: &TaskDomainUpdate,
         _operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<Option<u64>, HostRejection> {
-        Ok(None)
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
+        Ok(novarocks_execution_types::TaskDomainApplication::Applied)
     }
 }
 struct ComponentIngressBacking;

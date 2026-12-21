@@ -703,7 +703,7 @@ mod tests {
     use super::super::exchange::test_support::Fixture;
     use super::super::{ExchangeReceiverKey, ExchangeReceiverRegistration};
     use super::*;
-    use crate::task_execution::domain::{EdgeOpenVersion, ExchangeEdgeId};
+    use crate::task_execution::domain::ExchangeEdgeId;
     use novarocks_cluster_types::UniqueId;
 
     #[test]
@@ -741,9 +741,7 @@ mod tests {
         let destination_key = ExchangeDestinationKey::new(stream.destination(), key.node_id);
         let edge = ExchangeEdgeId::new(1).unwrap();
         let gates = ExchangeEdgeGates::try_new([(edge, vec![destination_key])]).unwrap();
-        gates
-            .open(EdgeOpenVersion::new(1).unwrap(), &[edge])
-            .unwrap();
+        gates.open(&[edge]).unwrap();
         let group = ExchangeSenderGroup::new();
         group.bind(
             fixture.state(source).error_state(),

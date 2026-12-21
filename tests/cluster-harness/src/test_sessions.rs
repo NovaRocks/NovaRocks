@@ -448,8 +448,8 @@ impl ClusterTestSessionPlan {
                 "grants":intent.declaration.domain_grants.iter().map(|grant| {
                     let mut summary = serde_json::json!({"domain":grant.domain,"grant_id":grant.grant_id,
                         "action":grant.parameters.get("action")});
-                    if let Some(enabled) = grant.parameters.get("hold_split_consumption_until_replay").and_then(Value::as_bool) {
-                        summary["hold_split_consumption_until_replay"] = Value::Bool(enabled);
+                    if let Some(enabled) = grant.parameters.get("hold_terminal_status_until_replay").and_then(Value::as_bool) {
+                        summary["hold_terminal_status_until_replay"] = Value::Bool(enabled);
                     }
                     summary
                 }).collect::<Vec<_>>()})

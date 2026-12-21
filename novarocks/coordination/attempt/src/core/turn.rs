@@ -21,8 +21,11 @@ use super::*;
 use novarocks_coordination_types::LogicalToAttempt;
 
 impl AttemptCore for Core {
-    fn new(start: AttemptStart) -> Result<Self, AttemptFailure> {
-        Self::from_start(start).map_err(protocol)
+    fn new(
+        start: AttemptStart,
+        price: crate::dispatch::TaskPricing,
+    ) -> Result<Self, AttemptFailure> {
+        Self::from_start(start, price).map_err(protocol)
     }
     fn handle(
         &mut self,
@@ -419,10 +422,10 @@ impl Core {
                 pump,
                 delivery,
                 task,
-                domains,
+                domain,
             } => self
                 .execution
-                .accept_split_delivery(pump, delivery, task, domains)?,
+                .accept_split_delivery(pump, delivery, task, domain)?,
             F::PumpFailed { pump, failure } if self.execution.is_split_pump(pump) => {
                 self.fail(failure)
             }

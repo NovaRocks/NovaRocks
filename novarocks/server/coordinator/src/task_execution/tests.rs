@@ -1295,8 +1295,11 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
             .is_initial()
     );
 
-    <Core as AttemptCore>::new(projected.start)
-        .expect("Core accepts the original wait caps and exact manifest projection");
+    <Core as AttemptCore>::new(
+        projected.start,
+        crate::task_execution::manifest_projection::price_task,
+    )
+    .expect("Core accepts the original wait caps and exact manifest projection");
 }
 
 /// The SAME frozen deployment as synchronous_root_control_round's old

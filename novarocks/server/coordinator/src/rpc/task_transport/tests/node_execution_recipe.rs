@@ -267,16 +267,23 @@ impl NodeExecutionOnly {
         &mut self,
         request: &proto::ApplyTaskOperationsRequest,
         held: &[tokio::sync::mpsc::Sender<Result<proto::TaskStatusStreamEvent, Status>>],
+        control: Option<Vec<codec::DecodedOperation>>,
     ) -> Result<Response<proto::ApplyTaskOperationsResponse>, Status> {
-        let decoded = request
-            .operations
-            .iter()
-            .map(|wire| {
-                codec::decode_operation(wire, FieldPath::root("node_execution_only")).map_err(
-                    |_| Status::invalid_argument("node-execution-only operation did not decode"),
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let decoded = if let Some(control) = control {
+            control
+        } else {
+            request
+                .operations
+                .iter()
+                .map(|wire| {
+                    codec::decode_operation(wire, FieldPath::root("node_execution_only")).map_err(
+                        |_| {
+                            Status::invalid_argument("node-execution-only operation did not decode")
+                        },
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
         let header_receipt = accept_header(request, |p| {
             self.require_node_execution(p)?;
             if self.released || self.abort_cause.is_some() {
@@ -299,13 +306,14 @@ impl NodeExecutionOnly {
                     ))
                 }
                 D::UpdateTask(update) => {
-                    let request = update.request();
+                    let request = &update;
                     if !self.established
                         || self.released
                         || ((self.abort_cause.is_some())
-                            && request.domains().iter().any(|domain| {
-                                matches!(domain, TaskDomainUpdate::OpenExchangeEdges { .. })
-                            }))
+                            && matches!(
+                                request.domain(),
+                                TaskDomainUpdate::OpenExchangeEdges { .. }
+                            ))
                     {
                         return Err(Status::failed_precondition(
                             "Update follows its original node execution fence",
@@ -545,6 +553,7 @@ impl TaskWirePeer {
     pub(super) fn apply_node_execution_only(
         &self,
         request: proto::ApplyTaskOperationsRequest,
+        control: Option<Vec<codec::DecodedOperation>>,
     ) -> Result<Response<proto::ApplyTaskOperationsResponse>, Status> {
         let mut state = self.state.lock().expect("peer state");
         state.applied.push(request.clone());
@@ -556,7 +565,7 @@ impl TaskWirePeer {
         let response = node_execution_only
             .as_mut()
             .expect("exact original node execution recipe")
-            .apply(&request, held)?;
+            .apply(&request, held, control)?;
         if node_execution_only.as_ref().unwrap().released {
             held.clear();
         }

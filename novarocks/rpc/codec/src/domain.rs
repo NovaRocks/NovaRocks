@@ -34,8 +34,8 @@ use std::sync::Arc;
 
 use novarocks_execution_types::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, DomainVersion, EdgeOpenVersion, ExchangeEdgeId, PlanNodeId, SplitOffer,
-    SplitSequence, SplitWatermark,
+    CredentialEpoch, DomainVersion, ExchangeEdgeId, PlanNodeId, SplitOffer, SplitSequence,
+    SplitWatermark,
 };
 use novarocks_execution_types::task_execution::operation::{
     CredentialUpdate, NodeExecutionDomainUpdate, PlanNodeSplitReceipt, SplitAssignmentIntent,
@@ -56,11 +56,8 @@ use crate::{FieldPath, ProtocolError};
 use crate::{invalid, missing, out_of_range};
 use novarocks_connector_api::connector::CredentialLeaseDescriptor;
 
-/// Largest number of domain changes one operation may carry.
-pub const MAX_DOMAIN_UPDATES: usize = 256;
-
-/// Largest number of edges one edge-open may name.
-pub const MAX_OPEN_EDGES: usize = 256;
+/// Maximum shared domain receipts in a NodeExecution acknowledgement.
+pub const MAX_NODE_DOMAIN_RECEIPTS: usize = 256;
 
 /// Largest number of credential descriptors one rotation may carry.
 pub const MAX_CREDENTIAL_DESCRIPTORS: usize = 64;
@@ -297,133 +294,36 @@ impl WireCredential {
     }
 }
 
-/// One decoded task-scoped domain change, with its typed content retained.
-pub enum DecodedTaskDomain {
-    SplitAssignment {
-        intent: SplitAssignmentIntent,
-        assignment: SplitAssignment,
-    },
-    DynamicFilter {
-        version: DomainVersion,
-        content: Arc<WireContent<novarocks_proto::filter::RuntimeFilterEnvelope>>,
-    },
-    OpenExchangeEdges {
-        version: EdgeOpenVersion,
-        edges: Vec<ExchangeEdgeId>,
-    },
-    CloseExchangeDestination {
-        version: DomainVersion,
-        edge: ExchangeEdgeId,
-        destination: TaskIdentity,
-    },
-}
-
-impl DecodedTaskDomain {
-    /// The neutral view the domain classifier consumes.
-    pub fn as_neutral(&self) -> TaskDomainUpdate {
-        match self {
-            Self::SplitAssignment { intent, .. } => {
-                TaskDomainUpdate::SplitAssignment(intent.clone())
-            }
-            Self::DynamicFilter { version, content } => TaskDomainUpdate::TaskDynamicFilter {
-                version: *version,
-                payload: Arc::clone(content) as Arc<dyn CodecOwnedContent>,
-            },
-            Self::OpenExchangeEdges { version, edges } => TaskDomainUpdate::OpenExchangeEdges {
-                version: *version,
-                edges: edges.clone(),
-            },
-            Self::CloseExchangeDestination {
-                version,
-                edge,
-                destination,
-            } => TaskDomainUpdate::CloseExchangeDestination {
-                version: *version,
-                edge: *edge,
-                destination: *destination,
-            },
-        }
-    }
-}
-
-/// The split-domain offer one wire assignment names.
-///
-/// Both sides of the boundary derive the offer here, from the same message the
-/// coordinator puts on the wire and the backend takes off it. A second derivation
-/// -- however carefully mirrored -- would be a second authority over one wire
-/// fact, and the two sides would then classify the same assignment against
-/// different watermarks.
-///
-/// An assignment carrying no splits is the standalone terminal marker for its
-/// plan node: it names no range, so it decodes to [`SplitOffer::Seal`] rather
-/// than to a placeholder range that a genuine one-split batch could also
-/// produce.
+/// Use the same public envelope checks for the original sender and receiver.
 pub fn split_offer(
     assignment: &novarocks_proto::connector_read::SplitAssignment,
     path: FieldPath,
 ) -> Result<SplitOffer, ProtocolError> {
-    let (Some(first), Some(last)) = (assignment.splits.first(), assignment.splits.last()) else {
-        if !assignment.no_more_splits {
-            return Err(missing(
-                path.field("splits"),
-                "an assignment with no splits must carry no_more_splits",
-            ));
-        }
-        return Ok(SplitOffer::Seal);
-    };
-    let sequence = |raw: u64| {
-        SplitSequence::new(raw)
-            .map_err(|error| out_of_range(path.clone().field("splits"), error.to_string()))
-    };
-    SplitOffer::batch(
-        sequence(first.sequence_id)?,
-        sequence(last.sequence_id)?,
-        assignment.no_more_splits,
-    )
-    .ok_or_else(|| {
-        invalid(
-            path.field("splits"),
-            "split batch sequences must not descend",
-        )
-    })
+    Ok(SplitAssignment::parse(assignment.clone(), path)?.offer())
 }
 
-/// Decodes one task-scoped domain change.
+/// Decode exactly one ordinary update. Withdrawals have a separate RPC.
 pub fn decode_task_domain(
-    src: &novarocks::TaskDomainUpdate,
+    domain: &novarocks::update_task_request::Update,
     path: FieldPath,
-) -> Result<DecodedTaskDomain, ProtocolError> {
-    let domain = src
-        .domain
-        .as_ref()
-        .ok_or_else(|| missing(path.clone(), "task domain update requires a domain"))?;
+) -> Result<TaskDomainUpdate, ProtocolError> {
     match domain {
-        novarocks::task_domain_update::Domain::SplitAssignment(split) => {
+        novarocks::update_task_request::Update::SplitAssignment(split) => {
             let split_path = path.field("split_assignment");
-            let assignment = split.assignment.as_ref().ok_or_else(|| {
-                missing(
-                    split_path.clone().field("assignment"),
-                    "split domain requires an assignment",
-                )
-            })?;
-            let assignment =
-                SplitAssignment::parse(assignment.clone(), split_path.clone().field("assignment"))?;
+            let assignment = SplitAssignment::parse(split.clone(), split_path.clone())?;
             let node = PlanNodeId::new(assignment.plan_node_id()).map_err(|error| {
-                out_of_range(
-                    split_path.clone().field("assignment").field("plan_node_id"),
-                    error.to_string(),
-                )
+                out_of_range(split_path.field("plan_node_id"), error.to_string())
             })?;
             let content = WireContent::new(SPLIT_DOMAIN_TAG, assignment.as_proto().clone());
-            let offer = split_offer(assignment.as_proto(), split_path.field("assignment"))?;
+            let offer = assignment.offer();
             let intent = SplitAssignmentIntent::new(
                 node,
                 offer,
                 Arc::new(content) as Arc<dyn CodecOwnedContent>,
             );
-            Ok(DecodedTaskDomain::SplitAssignment { intent, assignment })
+            Ok(TaskDomainUpdate::SplitAssignment(intent))
         }
-        novarocks::task_domain_update::Domain::DynamicFilter(filter) => {
+        novarocks::update_task_request::Update::DynamicFilter(filter) => {
             let filter_path = path.field("dynamic_filter");
             let version = DomainVersion::new(filter.version).map_err(|error| {
                 invalid(filter_path.clone().field("version"), error.to_string())
@@ -441,31 +341,17 @@ pub fn decode_task_domain(
                     "dynamic filter payload exceeds what a fetch can return",
                 ));
             }
-            Ok(DecodedTaskDomain::DynamicFilter {
+            Ok(TaskDomainUpdate::TaskDynamicFilter {
                 version,
-                content: Arc::new(content),
+                payload: Arc::new(content),
             })
         }
-        novarocks::task_domain_update::Domain::OpenExchangeEdges(open) => {
+        novarocks::update_task_request::Update::OpenExchangeEdges(open) => {
             let open_path = path.field("open_exchange_edges");
-            // Any nonzero version decodes. One version means one exact edge
-            // set, and a producer whose edges are decided one at a time mints
-            // a fresh version per decision, so pinning the wire to version one
-            // refused every edge after a multi-edge producer's first. Whether
-            // a version is a legal progression is the receiving domain's
-            // question, not this decoder's.
-            let version = EdgeOpenVersion::new(open.version)
-                .map_err(|error| invalid(open_path.clone().field("version"), error.to_string()))?;
             if open.edge_ids.is_empty() {
                 return Err(missing(
                     open_path.clone().field("edge_ids"),
                     "an edge-open must name at least one edge",
-                ));
-            }
-            if open.edge_ids.len() > MAX_OPEN_EDGES {
-                return Err(out_of_range(
-                    open_path.clone().field("edge_ids"),
-                    "edge count exceeds the hard limit",
                 ));
             }
             let mut edges = Vec::with_capacity(open.edge_ids.len());
@@ -477,78 +363,45 @@ pub fn decode_task_domain(
                     )
                 })?);
             }
-            Ok(DecodedTaskDomain::OpenExchangeEdges { version, edges })
-        }
-        novarocks::task_domain_update::Domain::CloseExchangeDestination(close) => {
-            let close_path = path.field("close_exchange_destination");
-            let version = DomainVersion::new(close.version)
-                .map_err(|error| invalid(close_path.clone().field("version"), error.to_string()))?;
-            let edge = ExchangeEdgeId::new(close.edge_id)
-                .map_err(|error| invalid(close_path.clone().field("edge_id"), error.to_string()))?;
-            let destination = close.destination_task.as_ref().ok_or_else(|| {
-                missing(
-                    close_path.clone().field("destination_task"),
-                    "destination close requires a task identity",
-                )
-            })?;
-            let destination = crate::identity::decode_task_identity(
-                destination,
-                close_path.field("destination_task"),
-            )?;
-            Ok(DecodedTaskDomain::CloseExchangeDestination {
-                version,
-                edge,
-                destination,
-            })
+            Ok(TaskDomainUpdate::OpenExchangeEdges { edges })
         }
     }
 }
 
-/// Encodes one task-scoped domain change.
-///
-/// The split and filter variants re-encode from the retained typed message,
-/// which is why the decoded form is what gets encoded rather than the neutral
-/// view: the neutral view holds only a fingerprint of the content.
-pub fn encode_task_domain(value: &DecodedTaskDomain) -> novarocks::TaskDomainUpdate {
-    let domain = match value {
-        DecodedTaskDomain::SplitAssignment { assignment, .. } => {
-            novarocks::task_domain_update::Domain::SplitAssignment(
-                novarocks::TaskSplitAssignmentDomain {
-                    assignment: Some(assignment.as_proto().clone()),
-                },
-            )
-        }
-        DecodedTaskDomain::DynamicFilter { version, content } => {
-            novarocks::task_domain_update::Domain::DynamicFilter(
-                novarocks::TaskDynamicFilterDomain {
-                    version: version.get(),
-                    envelope: Some(content.wire().clone()),
-                },
-            )
-        }
-        DecodedTaskDomain::OpenExchangeEdges { version, edges } => {
-            novarocks::task_domain_update::Domain::OpenExchangeEdges(
-                novarocks::OpenExchangeEdgesDomain {
-                    version: version.get(),
-                    edge_ids: edges.iter().map(|edge| edge.get()).collect(),
-                },
-            )
-        }
-        DecodedTaskDomain::CloseExchangeDestination {
-            version,
-            edge,
-            destination,
-        } => novarocks::task_domain_update::Domain::CloseExchangeDestination(
-            novarocks::CloseExchangeDestinationDomain {
-                version: version.get(),
-                edge_id: edge.get(),
-                destination_task: Some(crate::identity::encode_task_identity(*destination)),
-            },
-        ),
-    };
-    novarocks::TaskDomainUpdate {
-        domain: Some(domain),
+pub(crate) fn decode_destinations(
+    values: &[novarocks::CloseExchangeDestinationDomain],
+    path: FieldPath,
+) -> Result<Vec<(ExchangeEdgeId, TaskIdentity)>, ProtocolError> {
+    if values.is_empty() {
+        return Err(missing(path, "withdrawal names no destinations"));
     }
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let path = path.clone().index(i);
+            let edge = ExchangeEdgeId::new(value.edge_id)
+                .map_err(|e| invalid(path.clone().field("edge_id"), e.to_string()))?;
+            let field = path.field("destination_task");
+            let dest = value
+                .destination_task
+                .as_ref()
+                .ok_or_else(|| missing(field.clone(), "withdrawal requires a task identity"))?;
+            Ok((edge, crate::identity::decode_task_identity(dest, field)?))
+        })
+        .collect()
+}
+
+pub(crate) fn encode_destinations(
+    values: &[(ExchangeEdgeId, TaskIdentity)],
+) -> Vec<novarocks::CloseExchangeDestinationDomain> {
+    values
+        .iter()
+        .map(|(edge, task)| novarocks::CloseExchangeDestinationDomain {
+            edge_id: edge.get(),
+            destination_task: Some(crate::identity::encode_task_identity(*task)),
+        })
+        .collect()
 }
 
 /// Encodes one query-context domain change the owner holds neutrally.
@@ -651,7 +504,7 @@ pub fn wire_task_dynamic_filter(
 pub fn encode_neutral_task_domain(
     value: &TaskDomainUpdate,
     path: FieldPath,
-) -> Result<novarocks::TaskDomainUpdate, ProtocolError> {
+) -> Result<novarocks::update_task_request::Update, ProtocolError> {
     let domain = match value {
         TaskDomainUpdate::SplitAssignment(intent) => {
             let assignment = stored_message::<novarocks_proto::connector_read::SplitAssignment>(
@@ -663,11 +516,7 @@ pub fn encode_neutral_task_domain(
                     "split assignment payload is not a codec-produced assignment",
                 )
             })?;
-            novarocks::task_domain_update::Domain::SplitAssignment(
-                novarocks::TaskSplitAssignmentDomain {
-                    assignment: Some(assignment.clone()),
-                },
-            )
+            novarocks::update_task_request::Update::SplitAssignment(assignment.clone())
         }
         TaskDomainUpdate::TaskDynamicFilter { version, payload } => {
             let envelope = stored_message::<novarocks_proto::filter::RuntimeFilterEnvelope>(
@@ -679,36 +528,25 @@ pub fn encode_neutral_task_domain(
                     "dynamic filter payload is not a codec-produced runtime filter envelope",
                 )
             })?;
-            novarocks::task_domain_update::Domain::DynamicFilter(
+            novarocks::update_task_request::Update::DynamicFilter(
                 novarocks::TaskDynamicFilterDomain {
                     version: version.get(),
                     envelope: Some(envelope.clone()),
                 },
             )
         }
-        TaskDomainUpdate::OpenExchangeEdges { version, edges } => {
-            novarocks::task_domain_update::Domain::OpenExchangeEdges(
+        TaskDomainUpdate::OpenExchangeEdges { edges } => {
+            novarocks::update_task_request::Update::OpenExchangeEdges(
                 novarocks::OpenExchangeEdgesDomain {
-                    version: version.get(),
-                    edge_ids: edges.iter().map(|edge| edge.get()).collect(),
+                    edge_ids: edges.iter().map(|e| e.get()).collect(),
                 },
             )
         }
-        TaskDomainUpdate::CloseExchangeDestination {
-            version,
-            edge,
-            destination,
-        } => novarocks::task_domain_update::Domain::CloseExchangeDestination(
-            novarocks::CloseExchangeDestinationDomain {
-                version: version.get(),
-                edge_id: edge.get(),
-                destination_task: Some(crate::identity::encode_task_identity(*destination)),
-            },
-        ),
+        TaskDomainUpdate::CloseExchangeDestination { .. } => {
+            return Err(invalid(path, "withdrawal requires the control method"));
+        }
     };
-    Ok(novarocks::TaskDomainUpdate {
-        domain: Some(domain),
-    })
+    Ok(domain)
 }
 
 /// One decoded query-context domain change, with its typed content retained.
@@ -911,11 +749,7 @@ pub fn decode_plan_node_split_receipt(
     } else if src.no_more_splits {
         watermark = watermark.apply_no_more();
     }
-    let mut receipt = PlanNodeSplitReceipt::new(node, watermark);
-    if let Some(queued) = src.queued_splits {
-        receipt = receipt.with_queued_splits(queued);
-    }
-    Ok(receipt)
+    Ok(PlanNodeSplitReceipt::new(node, watermark, src.no_demand))
 }
 
 pub fn encode_plan_node_split_receipt(
@@ -928,7 +762,7 @@ pub fn encode_plan_node_split_receipt(
             .accepted_through()
             .map_or(0, SplitSequence::get),
         no_more_splits: value.watermark().no_more_splits(),
-        queued_splits: value.queued_splits(),
+        no_demand: value.no_demand(),
     }
 }
 
@@ -940,10 +774,10 @@ mod tests {
         stored_message,
     };
 
+    use novarocks_execution_types::TaskIdentity;
     use novarocks_execution_types::task_execution::domain::{
         CodecOwnedContent, ConfidentialContent, DomainVersion, ExchangeEdgeId,
     };
-    use novarocks_execution_types::{TaskDomainUpdate, TaskIdentity};
     use novarocks_proto::{catalog, filter, novarocks};
 
     use crate::FieldPath;
@@ -967,25 +801,14 @@ mod tests {
             TaskId::new(3).expect("task"),
             novarocks_cluster_types::testkit::worker_process_id(),
         );
-        let update = TaskDomainUpdate::CloseExchangeDestination {
-            version: DomainVersion::FIRST,
-            edge: ExchangeEdgeId::new(7).expect("edge"),
-            destination,
-        };
-        let wire =
-            super::encode_neutral_task_domain(&update, FieldPath::root("domain")).expect("encodes");
-        assert!(matches!(
-            decode_task_domain(&wire, FieldPath::root("domain"))
-                .expect("decodes").as_neutral(),
-            TaskDomainUpdate::CloseExchangeDestination { destination: decoded, .. } if decoded == destination
-        ));
-        let mut missing = wire;
-        if let Some(novarocks::task_domain_update::Domain::CloseExchangeDestination(close)) =
-            missing.domain.as_mut()
-        {
-            close.destination_task = None;
-        }
-        assert!(decode_task_domain(&missing, FieldPath::root("domain")).is_err());
+        let members = [(ExchangeEdgeId::new(7).unwrap(), destination)];
+        let mut wire = super::encode_destinations(&members);
+        assert_eq!(
+            super::decode_destinations(&wire, FieldPath::root("destinations")).unwrap(),
+            members
+        );
+        wire[0].destination_task = None;
+        assert!(super::decode_destinations(&wire, FieldPath::root("destinations")).is_err());
     }
 
     fn descriptor_for(epoch: u64, prefix: &str) -> novarocks::CredentialLeaseDescriptor {
@@ -1208,15 +1031,12 @@ mod tests {
             payload: vec![0_u8; MAX_DYNAMIC_FILTER_ENCODED_BYTES + 1],
             ..filter::RuntimeFilterEnvelope::default()
         };
-        let update = novarocks::TaskDomainUpdate {
-            domain: Some(novarocks::task_domain_update::Domain::DynamicFilter(
-                novarocks::TaskDynamicFilterDomain {
-                    version: 1,
-                    envelope: Some(oversized),
-                },
-            )),
-        };
-
+        let update = novarocks::update_task_request::Update::DynamicFilter(
+            novarocks::TaskDynamicFilterDomain {
+                version: 1,
+                envelope: Some(oversized),
+            },
+        );
         assert!(decode_task_domain(&update, FieldPath::root("domain")).is_err());
     }
 }

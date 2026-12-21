@@ -58,8 +58,8 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::CatalogHandle;
 use novarocks_execution::connector::{
-    SplitQueueConfig, SplitQueueError, SplitQueueErrorKind, SplitQueueKey, SplitQueueRegistry,
-    SplitQueues, SplitSequenceEvidence,
+    SplitOfferOutcome, SplitQueueConfig, SplitQueueError, SplitQueueErrorKind, SplitQueueKey,
+    SplitQueueRegistry, SplitQueues,
 };
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntime;
 use novarocks_execution::runtime::profile::fragment_root_profiler;
@@ -370,8 +370,6 @@ struct TaskRuntime {
     inbound_close_facts: RpcInboundCloseFacts,
     edges: Arc<ExchangeEdgeGates>,
     splits: Arc<SplitQueues<ReceivedReadSplit>>,
-    #[cfg(novarocks_dev_controls)]
-    replay_gate: Mutex<Option<Arc<super::task_update_replay_gate::TaskUpdateReplayGate>>>,
     #[cfg(novarocks_dev_controls)]
     split_hold: std::sync::OnceLock<split_consumption_hold::Pause>,
     read_context: Arc<TaskReadBindingRegistry>,
@@ -1051,6 +1049,23 @@ impl WorkerTaskExecutionHost {
             ))
         })?;
         let sink_kind = compiled_sink_kind(Some(sink)).map_err(internal_failure)?;
+        // The physical cut, including summary outputs, owns the delivery policy.
+        let withdrawable_edges = sink
+            .branches()
+            .iter()
+            .chain(
+                program
+                    .graph()
+                    .summaries()
+                    .iter()
+                    .map(|output| output.branch()),
+            )
+            .filter(|branch| {
+                branch.contract().delivery
+                    == novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven
+            })
+            .map(|branch| branch.edge())
+            .collect();
 
         let instance_input = project_task_instance(
             descriptor,
@@ -1487,7 +1502,8 @@ impl WorkerTaskExecutionHost {
         let installation = novarocks_worker::PreparedTaskInstallation::new(
             PreparedTaskFacts::new(sink_kind),
             root_channel.clone(),
-        )?;
+        )?
+        .with_withdrawable_edges(withdrawable_edges);
         if let Some(channel) = &root_channel {
             #[cfg(novarocks_dev_controls)]
             crate::task_execution_observation::emit_prepared_client_root(
@@ -1515,8 +1531,6 @@ impl WorkerTaskExecutionHost {
                 inbound_close_facts,
                 edges,
                 splits,
-                #[cfg(novarocks_dev_controls)]
-                replay_gate: Mutex::new(None),
                 #[cfg(novarocks_dev_controls)]
                 split_hold: Default::default(),
                 read_context,
@@ -1708,7 +1722,7 @@ impl WorkerTaskExecutionHost {
         task_key: UniqueId,
         assignment: &SplitAssignment,
         _operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<u64, HostRejection> {
+    ) -> Result<SplitOfferOutcome, HostRejection> {
         let node = assignment.plan_node_id();
         let queue = runtime.splits.queue(node).ok_or_else(|| {
             protocol_failure(BackendPreparationContractFailure::new(
@@ -1717,45 +1731,9 @@ impl WorkerTaskExecutionHost {
             ))
         })?;
         let control = SplitDecodeControl(runtime);
-        let mut sequences = Vec::with_capacity(assignment.splits().len());
-        for split in assignment.splits() {
-            control.check().map_err(execution_rejection)?;
-            sequences.push(SplitSequenceEvidence::new(
-                split.sequence_id(),
-                split.plan_node_id(),
-            ));
-        }
-        // Queue state classifies duplicates before any connector payload is
-        // decoded, so a retransmission at or below the watermark never
-        // recovers connector data.
-        // A delivery that lands after this plan node stopped taking input is
-        // moot, not illegal. The queue closes when the consumer needs nothing
-        // more, which is ordinary early termination: a LIMIT that already has
-        // its rows, an exchange whose downstream went away. The coordinator
-        // cannot know that happened, so it has done nothing wrong by still
-        // delivering, and the splits are genuinely unneeded -- refusing them
-        // fails a query that had already read everything it asked for.
-        //
-        // The answer is the node's measured depth, not an absent one: the
-        // coordinator refuses a receipt with no depth, correctly, because an
-        // unreported depth is not zero. A closed queue can still be measured,
-        // so this reports what it actually holds rather than defaulting.
-        //
-        // The case that stays a refusal is the coordinator contradicting itself,
-        // sending more splits to a node it already sealed. The queue reports
-        // that separately as AfterNoMoreSplits under the Protocol category,
-        // so respecting its own distinction is all this needs.
-        let preflight = match queue.preflight_sequences(node, &sequences) {
-            Ok(preflight) => preflight,
-            Err(error) if error.kind() == SplitQueueErrorKind::Closed => {
-                return Ok(queue.stats().queued_splits as u64);
-            }
-            Err(error) => return Err(split_queue_rejection(error)),
-        };
-        control.check().map_err(execution_rejection)?;
+        let outcome = queue.offer_with(assignment.offer(), |skip| {
         #[cfg(novarocks_dev_controls)]
-        if !preflight.new_sequences().is_empty()
-            && let Some(controls) = self.test_controls.as_ref()
+        if let Some(controls) = self.test_controls.as_ref()
             && let Some(hold) = split_consumption_hold::reserve(
                 controls,
                 identity,
@@ -1778,8 +1756,8 @@ impl WorkerTaskExecutionHost {
                 ))
             })?;
         }
-        let mut received = Vec::with_capacity(preflight.new_sequences().len());
-        if !preflight.new_sequences().is_empty() {
+
+        let mut received=Vec::with_capacity(assignment.splits().len()-skip);
             let binding = runtime.read_context.resolve(node).ok_or_else(|| {
                 protocol_failure(BackendPreparationContractFailure::new(BackendPreparationReason::UnknownSplitRead, format_args!(
                     "split assignment names plan node {node}, which has no connector read execution"
@@ -1789,7 +1767,7 @@ impl WorkerTaskExecutionHost {
             // A watermark partitions the strictly ordered sequence into a
             // duplicate prefix and a fresh suffix. Never touch private bytes
             // in that prefix, even on a partial retransmission.
-            for split in &assignment.splits()[preflight.duplicate_sequences().len()..] {
+            for split in &assignment.splits()[skip..] {
                 control.check().map_err(execution_rejection)?;
                 let decoded = decoder
                     .decode_scheduled_split(split, &control)
@@ -1801,26 +1779,12 @@ impl WorkerTaskExecutionHost {
                     split,
                 ));
             }
+
+        Ok(received)
+        }, || control.check().map_err(execution_rejection)).map_err(split_queue_rejection)??;
+        if outcome.no_demand {
+            return Ok(outcome);
         }
-        control.check().map_err(execution_rejection)?;
-        #[cfg(novarocks_dev_controls)]
-        let was_sealed = queue.stats().no_more_splits;
-        let outcome =
-            match queue.offer_splits_checked(node, received, assignment.no_more_splits(), || {
-                control.check()
-            }) {
-                Ok(outcome) => outcome.map_err(execution_rejection)?,
-                Err(error) if error.kind() == SplitQueueErrorKind::Closed => {
-                    return Ok(queue.stats().queued_splits as u64);
-                }
-                Err(error) => return Err(split_queue_rejection(error)),
-            };
-        // Acceptance evidence for distributed runs: it proves a real remote
-        // assignment reached this task, which a single-process smoke cannot
-        // show. The retired fragment service emitted this from its own
-        // delivery path; the cutover moved the work here and has to move the
-        // evidence with it, or every case asserting it counts zero on a
-        // cluster where splits are in fact being delivered.
         #[cfg(novarocks_dev_controls)]
         if let Some(sink) = self
             .queries
@@ -1843,7 +1807,7 @@ impl WorkerTaskExecutionHost {
         {
             let execution_id = identity.query_execution_id();
             let observed_task_key = task_key;
-            let duplicate_count = preflight.duplicate_sequences().len();
+            let duplicate_count = outcome.duplicates;
             sink.observe(&format!(
                 "{} execution_id={}:{}:{} task_key={:x}:{:x} plan_node={} enqueued={} duplicate={} accepted_through={} operation={} logical_seal={} split_bytes={}", novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED,
                 execution_id.query_id().high(),
@@ -1852,11 +1816,11 @@ impl WorkerTaskExecutionHost {
                 observed_task_key.high(),
                 observed_task_key.low(),
                 node,
-                outcome.enqueued.len(),
+                outcome.enqueued,
                 duplicate_count,
-                outcome.max_accepted_sequence.unwrap_or_default(),
+                outcome.watermark.accepted_through().map_or(0,|seq|seq.get()),
                 _operation,
-                !was_sealed && outcome.no_more_splits,
+                outcome.newly_sealed,
                 assignment.as_proto().splits.iter().map(|split|prost::Message::encoded_len(split).to_string()).collect::<Vec<_>>().join(","),
             ));
             if duplicate_count > 0 {
@@ -1872,7 +1836,7 @@ impl WorkerTaskExecutionHost {
                     queue.stats().duplicate_splits_skipped,
                 ));
             }
-            if outcome.no_more_splits {
+            if outcome.newly_sealed {
                 sink.observe(&format!(
                     "{} execution_id={}:{}:{} task_key={:x}:{:x} plan_node={}",
                     novarocks_observation_markers::TASK_SPLIT_NO_MORE,
@@ -1885,33 +1849,7 @@ impl WorkerTaskExecutionHost {
                 ));
             }
         }
-        // Measured after the offer, because that is what the sender needs:
-        // how full this node's queue is now, not how full it was before it
-        // sent. Defaulting it to zero would tell the sender the task is idle
-        // and invite it to keep filling a queue that is already full.
-        // Only this successful, open-queue duplicate path can release input.
-        // Closed/retired answers and an Idempotent registry verdict cannot.
-        #[cfg(novarocks_dev_controls)]
-        if assignment.no_more_splits()
-            && !sequences.is_empty()
-            && preflight.duplicate_sequences().len() == sequences.len()
-        {
-            let gate = runtime
-                .replay_gate
-                .lock()
-                .expect("task replay gate lock")
-                .clone();
-            if let Some(gate) = gate {
-                gate.observe_duplicate(
-                    identity,
-                    _operation,
-                    node,
-                    sequences.first().expect("nonempty").sequence_id(),
-                    sequences.last().expect("nonempty").sequence_id(),
-                );
-            }
-        }
-        Ok(queue.stats().queued_splits as u64)
+        Ok(outcome)
     }
 
     /// Recovers the typed split batch a neutral domain payload carries.
@@ -2378,56 +2316,12 @@ impl TaskExecutionHost for WorkerTaskExecutionHost {
         Ok(task)
     }
 
-    #[cfg(novarocks_dev_controls)]
-    fn reserve_test_update_consumption(
-        &self,
-        request: &novarocks_execution_types::UpdateTask,
-        control: novarocks_dev_controls::scope::ControlCancellation,
-    ) -> Result<Box<dyn novarocks_worker::TestTaskUpdateConsumptionReservation>, HostRejection>
-    {
-        let runtime = self.task_runtime(request.identity()).ok_or_else(|| {
-            internal_failure(
-                super::task_update_replay_gate::ReplayReservationFailure::InstalledTaskRequired(
-                    request.identity(),
-                ),
-            )
-        })?;
-        let controls = self.test_controls.as_ref().ok_or_else(|| {
-            internal_failure(
-                super::task_update_replay_gate::ReplayReservationFailure::ControlsRequired,
-            )
-        })?;
-        let mut slot = runtime.replay_gate.lock().expect("task replay gate lock");
-        if slot.as_ref().is_some_and(|gate| gate.is_held()) {
-            return Err(internal_failure(
-                super::task_update_replay_gate::ReplayReservationFailure::AlreadyHeld(
-                    request.identity(),
-                ),
-            ));
-        }
-        let gate = super::task_update_replay_gate::TaskUpdateReplayGate::reserve(
-            request,
-            &runtime.splits,
-            control,
-            runtime.stop.view(),
-        )
-        .map_err(internal_failure)?;
-        *slot = Some(Arc::clone(&gate));
-        Ok(Box::new(
-            super::task_update_replay_gate::ReplayReservation::new(
-                gate,
-                Arc::clone(controls),
-                self.scan_stream_host.runtime_for_test().clone(),
-            ),
-        ))
-    }
-
     fn apply_task_domain(
         &self,
         descriptor: &TaskDescriptor,
         domain: &TaskDomainUpdate,
         operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<Option<u64>, HostRejection> {
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
         let identity = descriptor.identity();
         let runtime = self.task_runtime(identity).ok_or_else(|| {
             internal_failure(BackendPreparationContractFailure::new(
@@ -2461,53 +2355,46 @@ impl TaskExecutionHost for WorkerTaskExecutionHost {
                         &assignment,
                         operation,
                     )
-                    .map(Some)
+                    .map(|result| {
+                        novarocks_execution_types::TaskDomainApplication::Split {
+                            watermark: result.watermark,
+                            no_demand: result.no_demand,
+                        }
+                    })
                 })
                 .map_err(execution_rejection)?,
-            TaskDomainUpdate::TaskDynamicFilter { version, payload } => {
-                self.node_execution_facts
-                    .deliver_task_dynamic_filter(
-                        identity.query_execution_id(),
-                        descriptor.task_key(),
-                        *version,
-                        payload,
-                    )
-                    // A filter domain has no queue to report.
-                    .map(|()| None)
+            TaskDomainUpdate::TaskDynamicFilter { version, payload } => self
+                .node_execution_facts
+                .deliver_task_dynamic_filter(
+                    identity.query_execution_id(),
+                    descriptor.task_key(),
+                    *version,
+                    payload,
+                )
+                .map(|()| novarocks_execution_types::TaskDomainApplication::Applied),
+            TaskDomainUpdate::OpenExchangeEdges { edges } => {
+                tracing::debug!(task=%identity,edges=?edges,"opening this task's frozen exchange edges");
+                runtime.edges.open(edges).map_err(protocol_failure)?;
+                Ok(novarocks_execution_types::TaskDomainApplication::Applied)
             }
-            TaskDomainUpdate::OpenExchangeEdges { version, edges } => {
-                // The one place a gated edge starts sending. Logged because a
-                // sink whose edge never opens waits silently, and the absence
-                // of this line is the evidence that distinguishes "the
-                // coordinator never decided" from "the producer never applied it".
-                tracing::debug!(
-                    task = %identity,
-                    version = ?version,
-                    edges = ?edges,
-                    "opening this task's frozen exchange edges"
-                );
-                runtime
-                    .edges
-                    .open(*version, edges)
-                    .map(|_| None)
-                    .map_err(protocol_failure)
-            }
-            TaskDomainUpdate::CloseExchangeDestination {
-                edge, destination, ..
-            } => {
-                let frozen = descriptor.topology().edge(*edge)
+            TaskDomainUpdate::CloseExchangeDestination { destinations } => {
+                for (edge, destination) in destinations {
+                    let frozen = descriptor.topology().edge(*edge)
                     .and_then(|outbound| outbound.destinations().iter().find(|member| member.task() == *destination))
                     .ok_or_else(|| protocol_failure(BackendPreparationContractFailure::new(BackendPreparationReason::UnfrozenExchangeDestination, format_args!("task {identity} did not freeze destination {destination} on edge {edge}"))))?;
-                let key =
-                    ExchangeDestinationKey::new(frozen.task(), frozen.destination_node_id().get());
-                let gate = runtime.edges.gate_for_destination(key)
+                    let key = ExchangeDestinationKey::new(
+                        frozen.task(),
+                        frozen.destination_node_id().get(),
+                    );
+                    let gate = runtime.edges.gate_for_destination(key)
                     .filter(|gate| gate.edge_id() == *edge)
                     .ok_or_else(|| protocol_failure(BackendPreparationContractFailure::new(BackendPreparationReason::MissingExchangeGate, format_args!("task {identity} has no matching runtime gate for destination {destination} on edge {edge}"))))?;
-                runtime
-                    .edges
-                    .close_destination_normally(gate.destination())
-                    .map_err(protocol_failure)?;
-                Ok(None)
+                    runtime
+                        .edges
+                        .close_destination_normally(gate.destination())
+                        .map_err(protocol_failure)?;
+                }
+                Ok(novarocks_execution_types::TaskDomainApplication::Applied)
             }
         }
     }
@@ -3562,8 +3449,8 @@ pub(crate) mod tests {
         TaskDescriptor,
     };
     use novarocks_execution_types::task_execution::domain::{
-        CodecOwnedContent, ContentFingerprint, DomainVersion, EdgeOpenVersion, ExchangeEdgeId,
-        PlanNodeId, SplitOffer, SplitSequence,
+        CodecOwnedContent, ContentFingerprint, DomainVersion, ExchangeEdgeId, PlanNodeId,
+        SplitOffer, SplitSequence,
     };
     use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
     use novarocks_execution_types::task_execution::operation::{
@@ -4627,7 +4514,6 @@ pub(crate) mod tests {
             .apply_task_domain(
                 &descriptor,
                 &TaskDomainUpdate::OpenExchangeEdges {
-                    version: EdgeOpenVersion::FIRST,
                     edges: vec![ExchangeEdgeId::new(1).expect("nonzero edge")],
                 },
                 novarocks_execution_types::testkit::task_operation_id(),
@@ -6609,7 +6495,7 @@ pub(crate) mod tests {
             descriptor: &TaskDescriptor,
             domain: &TaskDomainUpdate,
             operation: novarocks_execution_types::TaskOperationId,
-        ) -> Result<Option<u64>, HostRejection> {
+        ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
             self.inner.apply_task_domain(descriptor, domain, operation)
         }
     }
@@ -9874,12 +9760,12 @@ pub(crate) mod tests {
                     novarocks_execution_types::UpdateTask::try_new(
                         novarocks_execution_types::testkit::task_operation_id(),
                         identity,
-                        vec![split_intent(
+                        split_intent(
                             PlanNodeId::new(SCAN_NODE).unwrap(),
                             SCAN_NODE,
                             Vec::new(),
                             SplitOffer::Seal,
-                        )],
+                        ),
                     )
                     .unwrap(),
                     node.deadline(),
@@ -9977,7 +9863,7 @@ pub(crate) mod tests {
                     novarocks_execution_types::UpdateTask::try_new(
                         novarocks_execution_types::testkit::task_operation_id(),
                         identity,
-                        vec![split_intent(
+                        split_intent(
                             PlanNodeId::new(SCAN_NODE).unwrap(),
                             SCAN_NODE,
                             vec![
@@ -9987,7 +9873,7 @@ pub(crate) mod tests {
                             ],
                             SplitOffer::batch(SplitSequence::FIRST, SplitSequence::FIRST, true)
                                 .unwrap(),
-                        )],
+                        ),
                     )
                     .unwrap(),
                     node.deadline(),
@@ -10106,7 +9992,7 @@ pub(crate) mod tests {
                     novarocks_execution_types::UpdateTask::try_new(
                         novarocks_execution_types::testkit::task_operation_id(),
                         identity,
-                        vec![split_intent(
+                        split_intent(
                             PlanNodeId::new(SCAN_NODE).unwrap(),
                             SCAN_NODE,
                             vec![
@@ -10116,7 +10002,7 @@ pub(crate) mod tests {
                             ],
                             SplitOffer::batch(SplitSequence::FIRST, SplitSequence::FIRST, true)
                                 .unwrap(),
-                        )],
+                        ),
                     )
                     .unwrap(),
                     node.deadline(),

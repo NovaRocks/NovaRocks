@@ -2620,7 +2620,7 @@ impl TaskPreparationJob {
                 let installation =
                     host.install_receiver(request.descriptor(), input, preparation)?;
                 installation.validate_task(request.descriptor())?;
-                let (_, root) = installation.into_parts();
+                let (_, root, withdrawable_edges) = installation.into_parts();
                 {
                     let mut state = owner.state.lock().expect("original production captures");
                     state.installation_observed = true;
@@ -2720,6 +2720,7 @@ impl TaskPreparationJob {
                     .runnable = Some(std::mem::ManuallyDrop::new(runnable));
                 let input =
                     novarocks_worker_decisions::node_execution::NodeExecutionInput::InstalledTask {
+                        withdrawable_edges,
                         task: request.identity(),
                         split_progress,
                     };

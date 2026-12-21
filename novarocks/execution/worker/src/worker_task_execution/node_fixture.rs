@@ -558,7 +558,7 @@ impl TaskExecutionHost for MetadataExecution {
         _: &TaskDescriptor,
         _: &TaskDomainUpdate,
         _: TaskOperationId,
-    ) -> Result<Option<u64>, HostRejection> {
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
         unreachable!("no initial task domains")
     }
 }
@@ -917,7 +917,7 @@ impl TaskExecutionHost for InspectInstall {
         descriptor: &TaskDescriptor,
         domain: &TaskDomainUpdate,
         operation: TaskOperationId,
-    ) -> Result<Option<u64>, HostRejection> {
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
         self.original
             .apply_task_domain(descriptor, domain, operation)
     }

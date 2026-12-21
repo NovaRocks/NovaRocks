@@ -861,21 +861,13 @@ fn runtime_split_assignment_messages_carry_sequence_and_terminal_facts() {
         ]
     );
 
-    // Split assignments reach an admitted task as a task domain, applied
-    // through `ApplyTaskOperations`. The retired `TaskUpdate` RPC and its
-    // request message carried the same `SplitAssignment` list addressed by
-    // execution id and fragment instance instead.
-    let domain = pool
-        .get_message_by_name("novarocks.TaskSplitAssignmentDomain")
-        .expect("TaskSplitAssignmentDomain descriptor");
-    assert_eq!(
-        domain
-            .fields()
-            .map(|field| (field.number(), field.name().to_owned()))
-            .collect::<Vec<_>>(),
-        vec![(1, "assignment".to_owned())]
-    );
-
+    let update = pool
+        .get_message_by_name("novarocks.UpdateTaskRequest")
+        .unwrap();
+    let split = update.get_field_by_name("split_assignment").unwrap();
+    assert_eq!(split.number(), 3);
+    assert_eq!(split.kind(), prost_reflect::Kind::Message(assignment));
+    assert!(!split.is_list());
     let service = pool
         .get_service_by_name("novarocks.WorkerService")
         .expect("service descriptor");
@@ -884,12 +876,6 @@ fn runtime_split_assignment_messages_carry_sequence_and_terminal_facts() {
             .methods()
             .any(|method| method.name() == "ApplyTaskOperations"),
         "the runtime split-assignment entry point must exist"
-    );
-    assert!(
-        service
-            .methods()
-            .all(|method| method.name() != "TaskUpdate"),
-        "the retired runtime split-assignment RPC must not return"
     );
 }
 
@@ -1181,7 +1167,7 @@ fn the_task_operation_and_node_execution_command_sets_are_closed() {
                 "cancel_task",
                 "abort_node_execution",
                 "release_node_execution",
-                "close_exchange_destinations",
+                "withdraw_exchange_destinations",
             ][..],
         ),
         (
@@ -1201,14 +1187,9 @@ fn the_task_operation_and_node_execution_command_sets_are_closed() {
             ][..],
         ),
         (
-            "novarocks.TaskDomainUpdate",
-            "domain",
-            &[
-                "split_assignment",
-                "dynamic_filter",
-                "open_exchange_edges",
-                "close_exchange_destination",
-            ][..],
+            "novarocks.UpdateTaskRequest",
+            "update",
+            &["split_assignment", "open_exchange_edges", "dynamic_filter"][..],
         ),
         (
             "novarocks.NodeExecutionDomainUpdate",
@@ -1231,12 +1212,12 @@ fn the_task_operation_and_node_execution_command_sets_are_closed() {
             ][..],
         ),
         (
-            "novarocks.TaskDomainReceipt",
+            "novarocks.UpdateTaskAck",
             "receipt",
             &[
                 "split_assignment",
-                "dynamic_filter",
                 "open_exchange_edges",
+                "dynamic_filter",
                 "close_exchange_destination",
             ][..],
         ),
@@ -1270,15 +1251,12 @@ fn the_task_operation_and_node_execution_command_sets_are_closed() {
         .fields()
         .map(|field| (field.number(), field.name().to_owned()))
         .collect::<Vec<_>>();
-    assert_eq!(
-        edge_receipt_fields,
-        vec![
-            (1, "opened_edge_ids".to_owned()),
-            (2, "accepted_version".to_owned()),
-        ],
-        "an edge-open receipt must identify both retained edges and their exact version"
+    assert_eq!(edge_receipt_fields, vec![(1, "opened_edge_ids".to_owned())]);
+    assert!(
+        edge_receipt
+            .reserved_ranges()
+            .any(|range| range.contains(&2))
     );
-
     let subscription = pool
         .get_message_by_name("novarocks.SubscribeTaskStatusRequest")
         .expect("SubscribeTaskStatusRequest descriptor");
@@ -1944,11 +1922,20 @@ fn split_progress_is_per_node_and_independent_of_the_delivery_receipt() {
             .reserved_names()
             .any(|name| name == "queued_splits")
     );
-    assert!(
-        pool.get_message_by_name("novarocks.TaskSplitPlanNodeReceipt")
-            .unwrap()
-            .get_field_by_name("queued_splits")
-            .is_some()
+    let ack = pool
+        .get_message_by_name("novarocks.TaskSplitPlanNodeReceipt")
+        .unwrap();
+    assert!(ack.reserved_ranges().any(|r| r.contains(&4)));
+    assert_eq!(
+        ack.fields()
+            .map(|f| f.name().to_owned())
+            .collect::<Vec<_>>(),
+        [
+            "plan_node_id",
+            "accepted_through_sequence",
+            "no_more_splits",
+            "no_demand"
+        ]
     );
 }
 

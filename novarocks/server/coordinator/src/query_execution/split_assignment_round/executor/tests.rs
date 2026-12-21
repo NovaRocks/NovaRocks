@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::query_execution::connector_domain::TaskSplitAssignments;
+use crate::query_execution::connector_domain::TaskSplitAssignment;
 use crate::query_execution::split_assignment::{
     TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransportError,
 };
@@ -76,7 +76,7 @@ impl TaskUpdateTransport for NeverSend {
         &self,
         _: QueryExecutionId,
         _: &AssignmentTarget,
-        _: &TaskSplitAssignments,
+        _: &TaskSplitAssignment,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
         unreachable!("the original enumeration fails before transport delivery")
     }
@@ -312,19 +312,22 @@ impl OriginalSplitPublisher for PaidPublisher {
         );
         let projected = project(&failure);
         assert!(self.cause.lock().unwrap().replace(failure).is_none());
-        self.changed.notify_one();
         if self.refuse_failure {
+            self.changed.notify_one();
             return Err(TaskExecutionError::Schedule(
                 "original failure publication refused".into(),
             ));
         }
-        self.fill(
+        let result = self.fill(
             &self.failure,
             AttemptInput::Executor(ExecutorFact::PumpFailed {
                 pump: PayloadRef(NonZeroU64::new(1).unwrap()),
                 failure: projected,
             }),
-        )
+        );
+        // Wake the observer only after the original input has been filled.
+        self.changed.notify_one();
+        result
     }
     fn publish_original_profile(
         &self,
@@ -393,7 +396,6 @@ async fn run_case(point: FailurePoint, refuse_failure: bool, check_idle_timer: b
             }],
         )]),
         vec![source],
-        TaskUpdateRetryPolicy::default(),
         Duration::ZERO,
         supervisor,
     );
@@ -767,7 +769,6 @@ fn pending_source_allows_another_scan_and_wakes_its_original_round() {
             ),
             source(scans[1], Box::new(ReadyBatch(Arc::clone(&closes)))),
         ],
-        TaskUpdateRetryPolicy::default(),
         Duration::ZERO,
     );
     let mut next = || {
@@ -823,7 +824,6 @@ fn close_drains_held_source_before_retiring_the_round() {
         BTreeMap::new(),
         1,
         vec![source],
-        TaskUpdateRetryPolicy::default(),
         Duration::ZERO,
     );
     let RoundSplitEnumeration::Ready(request) = round

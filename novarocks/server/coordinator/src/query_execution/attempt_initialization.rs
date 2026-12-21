@@ -55,7 +55,6 @@ use crate::task_execution::blocking_io::{
     ConnectorBlockingIoAdmission, ConnectorBlockingIoError, ConnectorBlockingIoResponsibility,
     ConnectorBlockingIoSupervisor, ConnectorOperationJob as ConnectorBlockingIoJob,
 };
-use novarocks_attempt::config::TaskUpdateRetryPolicy;
 use novarocks_query::api::StatementBackendHealthFailure;
 use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 
@@ -460,7 +459,6 @@ struct ProductionInitializationState {
     runtime: tokio::runtime::Handle,
     feedback: Arc<RuntimeFilterFeedbackState>,
     sources: OpenRoundSplitSources,
-    retry_policy: TaskUpdateRetryPolicy,
     initial_dynamic_filter_wait_cap: Duration,
     blocking_io: ConnectorBlockingIoSupervisor,
     credential_lease_source: RoundCredentialLeaseSource,
@@ -1162,7 +1160,6 @@ impl SerialAttemptInitialization for ProductionInitializationState {
             RoundSplitAssignmentPlan::new(
                 targets,
                 sources,
-                self.retry_policy,
                 self.initial_dynamic_filter_wait_cap,
                 self.blocking_io.clone(),
             )
@@ -1264,7 +1261,6 @@ impl AttemptInitializing {
         result_window: ResultWindowAlias,
         artifacts: PreparedDistributedQuery,
         schedule: ValidatedFragmentSchedule,
-        retry_policy: TaskUpdateRetryPolicy,
         feedback: Arc<RuntimeFilterFeedbackState>,
         initial_dynamic_filter_wait_cap: Duration,
         connector_context: ConnectorRequestContext,
@@ -1309,7 +1305,6 @@ impl AttemptInitializing {
                     cancellation,
                     runtime: runtime.handle().clone(),
                     feedback,
-                    retry_policy,
                     initial_dynamic_filter_wait_cap,
                     blocking_io,
                     credential_lease_source: credential_lease_source
@@ -1334,7 +1329,6 @@ impl AttemptInitializing {
         result_window: ResultWindowAlias,
         artifacts: PreparedDistributedQuery,
         schedule: ValidatedFragmentSchedule,
-        retry_policy: TaskUpdateRetryPolicy,
         feedback: Arc<RuntimeFilterFeedbackState>,
         initial_dynamic_filter_wait_cap: Duration,
         connector_context: ConnectorRequestContext,
@@ -1358,7 +1352,6 @@ impl AttemptInitializing {
             result_window,
             artifacts,
             schedule,
-            retry_policy,
             feedback,
             initial_dynamic_filter_wait_cap,
             connector_context,

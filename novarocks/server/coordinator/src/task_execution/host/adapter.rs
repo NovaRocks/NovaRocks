@@ -1352,7 +1352,12 @@ impl AttemptActor {
             scope,
             config,
             failure_work,
-            Core::new,
+            |start| {
+                Core::new(
+                    start,
+                    crate::task_execution::manifest_projection::price_task,
+                )
+            },
         )
     }
 

@@ -484,24 +484,20 @@ fn deliver_split(
     split: dto::ScheduledSplit,
 ) -> Result<()> {
     let identity = task_creation::raw_create_identity(create);
-    let domains = vec![proto::TaskDomainUpdate {
-        domain: Some(proto::task_domain_update::Domain::SplitAssignment(
-            proto::TaskSplitAssignmentDomain {
-                assignment: Some(dto::SplitAssignment {
-                    plan_node_id: NODE,
-                    splits: vec![split],
-                    no_more_splits: true,
-                }),
-            },
-        )),
-    }];
+    let update = Some(proto::update_task_request::Update::SplitAssignment(
+        dto::SplitAssignment {
+            plan_node_id: NODE,
+            splits: vec![split],
+            no_more_splits: true,
+        },
+    ));
     let receipt = session.apply(
         proto::TaskOperation {
             envelope: Some(rpc::raw_operation_envelope(create.max_wait_millis)),
             operation: Some(proto::task_operation::Operation::UpdateTask(
                 proto::UpdateTaskRequest {
                     identity: Some(identity.clone()),
-                    domains,
+                    update,
                 },
             )),
         },
@@ -516,15 +512,14 @@ fn deliver_split(
         ack.identity.as_ref() == Some(&identity),
         "foreign split acknowledgement"
     );
-    let [domain] = ack.accepted_domains.as_slice() else {
-        bail!("missing split receipt")
-    };
-    let Some(proto::task_domain_receipt::Receipt::SplitAssignment(split)) = domain.receipt.as_ref()
-    else {
+    let Some(proto::update_task_ack::Receipt::SplitAssignment(split)) = ack.receipt.as_ref() else {
         bail!("wrong update receipt")
     };
     ensure!(
-        matches!(split.nodes.as_slice(), [node] if node.plan_node_id==NODE && node.accepted_through_sequence==1 && node.no_more_splits),
+        split.plan_node_id == NODE
+            && split.accepted_through_sequence == 1
+            && split.no_more_splits
+            && !split.no_demand,
         "incomplete split receipt: {split:?}"
     );
     Ok(())

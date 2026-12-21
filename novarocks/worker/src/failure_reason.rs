@@ -50,11 +50,7 @@ pub(crate) enum WorkerFailureReason {
     UnownedStopReport = 47,
     PreparedRootSink = 48,
     PreparedRootTask = 49,
-    DomainTokenContentMismatch = 60,
-    DomainTokenGap = 61,
     DomainAfterSeal = 62,
-    DomainUnknownMember = 63,
-    DomainNonMonotonic = 64,
     CredentialLeaseRepeated = 65,
     InboundNodeExecutionClosed = 74,
     InboundKeyClosed = 75,
@@ -93,8 +89,7 @@ pub(crate) enum WorkerFailureReason {
     PreparationOwnerUnavailable = 145,
     // 146 is retired and must not be reused (PreparationWorkerStart).
     PreparationPanicked = 147,
-    TestUpdateConsumptionUnsupportedHost = 149,
-    // 150 is retired and must not be reused (TestUpdateConsumptionLiveTaskRequired).
+    // 149 and 150 are retired.
     PreparationChildRegistration = 151,
     PreparationChildRollback = 152,
     PreparationInboundCleanup = 153,

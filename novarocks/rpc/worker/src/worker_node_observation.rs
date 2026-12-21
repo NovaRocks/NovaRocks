@@ -104,7 +104,7 @@ pub(crate) fn subscribe_task_status(
         response_max_bytes,
         connection_id,
         #[cfg(novarocks_dev_controls)]
-        held_counters: None,
+        held_delivery: None,
         #[cfg(novarocks_dev_controls)]
         counter_deliveries: std::collections::HashMap::new(),
         stream,
@@ -130,7 +130,7 @@ struct NodeObservationStream {
     // Drop a still-selected frame before retiring its stream. Neither drop
     // acknowledges coverage.
     #[cfg(novarocks_dev_controls)]
-    held_counters: Option<HeldFinalCounters>,
+    held_delivery: Option<HeldDelivery>,
     #[cfg(novarocks_dev_controls)]
     counter_deliveries: std::collections::HashMap<novarocks_execution_types::TaskIdentity, bool>,
     // The same original R is bounded by the outer Observation stream lane.
@@ -148,7 +148,7 @@ struct NodeObservationStream {
     initial_fault_checked: bool,
 }
 #[cfg(novarocks_dev_controls)]
-struct HeldFinalCounters {
+struct HeldDelivery {
     delivery: WorkerObservationFrameDelivery,
     end: Pin<Box<dyn Future<Output = Result<(), String>> + Send>>,
 }
@@ -277,15 +277,15 @@ impl NodeObservationStream {
     }
 
     #[cfg(novarocks_dev_controls)]
-    fn poll_held_counters(
+    fn poll_held_delivery(
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<proto::TaskStatusStreamEvent, Status>>> {
-        let original = self.held_counters.as_mut().expect("held final counters");
+        let original = self.held_delivery.as_mut().expect("held observation");
         let Poll::Ready(end) = original.end.as_mut().poll(cx) else {
             return Poll::Pending;
         };
-        let held = self.held_counters.take().expect("selected final counters");
+        let held = self.held_delivery.take().expect("selected observation");
         match end {
             Ok(()) => self.deliver(held.delivery),
             Err(error) => {
@@ -385,8 +385,8 @@ impl Stream for NodeObservationStream {
         // Real bookmarks remain valid during a held delivery. Its revision
         // is still uncovered and cannot be skipped by a resumed subscriber.
         #[cfg(novarocks_dev_controls)]
-        if this.held_counters.is_some() {
-            return this.poll_held_counters(cx);
+        if this.held_delivery.is_some() {
+            return this.poll_held_delivery(cx);
         }
         let delivery = match this.stream.poll_next(cx) {
             Poll::Pending => {
@@ -413,13 +413,31 @@ impl Stream for NodeObservationStream {
             }
         }
         #[cfg(novarocks_dev_controls)]
+        if let Some(controls) = &this.test_controls
+            && let NodeCoveredObservationFrame::CatchUp(
+                novarocks_worker::NodeCoveredObservationFact::Status(status),
+            )
+            | NodeCoveredObservationFrame::Live {
+                fact: novarocks_worker::NodeCoveredObservationFact::Status(status),
+                ..
+            } = &delivery.selected().frame
+            && status.is_terminal()
+            && let Some(end) = controls.terminal_status_hold(status.identity())
+        {
+            this.held_delivery = Some(HeldDelivery {
+                delivery,
+                end: Box::pin(end),
+            });
+            return this.poll_held_delivery(cx);
+        }
+        #[cfg(novarocks_dev_controls)]
         match this.final_counters_hold(&delivery.selected().frame) {
             Ok(Some(claim)) => {
-                this.held_counters = Some(HeldFinalCounters {
+                this.held_delivery = Some(HeldDelivery {
                     delivery,
                     end: Box::pin(claim.wait_for_action_end()),
                 });
-                return this.poll_held_counters(cx);
+                return this.poll_held_delivery(cx);
             }
             Err(error) => return this.end(error),
             Ok(None) => {}

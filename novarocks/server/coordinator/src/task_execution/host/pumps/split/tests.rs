@@ -92,11 +92,11 @@ fn fixture() -> (Arc<SplitDeliveryRecords>, AssignmentTarget, TaskIdentity) {
     );
     (records, target, task)
 }
-fn request(target: &AssignmentTarget, node: i32) -> TaskSplitAssignments {
+fn request(target: &AssignmentTarget, node: i32) -> TaskSplitAssignment {
     let assignment = PlanNodeAssignmentState::new()
         .assign(node, vec![], true, Arc::new(TerminalOnlyEncoder))
         .unwrap();
-    TaskSplitAssignments::new(target.task_key, vec![assignment])
+    TaskSplitAssignment::new(target.task_key, assignment)
 }
 fn publish(records: &SplitDeliveryRecords, pump: PayloadRef) -> SplitDeliveryRef {
     let original = records.next_unregistered().unwrap();
@@ -105,8 +105,8 @@ fn publish(records: &SplitDeliveryRecords, pump: PayloadRef) -> SplitDeliveryRef
         .unwrap();
     let input = records.next_input(pump).unwrap().unwrap();
     assert!(
-        matches!(input, ExecutorFact::PumpTaskUpdate { delivery, domains, .. }
-        if delivery == original.delivery && domains.len() == 1)
+        matches!(input, ExecutorFact::PumpTaskUpdate { delivery, domain:TaskDomainIntent::SplitAssignment{..}, .. }
+        if delivery == original.delivery)
     );
     records.input_published(original.delivery).unwrap();
     original.delivery
@@ -130,11 +130,7 @@ fn unknown_reattaches_same_canonical_delivery_and_reports_exact_selected_queue_d
         )
         .unwrap();
     let stop = SplitAssignmentStop::default();
-    let observed = records.poll(ticket, &stop).unwrap().unwrap_err();
-    assert_eq!(
-        observed.kind(),
-        TaskUpdateTransportErrorKind::RetryableNetwork
-    );
+    assert!(records.poll(ticket, &stop).is_none());
     let same = records
         .begin(task.query_execution_id(), &target, &update)
         .unwrap();
@@ -144,21 +140,20 @@ fn unknown_reattaches_same_canonical_delivery_and_reports_exact_selected_queue_d
         .operation_settled(
             delivery,
             operation,
-            SplitDeliverySettlement::Accepted(Box::new([
+            SplitDeliverySettlement::Accepted(
                 novarocks_attempt::split_delivery::AcceptedPlanNode {
                     plan_node_id: 5,
                     accepted_through_sequence: 29,
                     no_more_splits: true,
-                    queued_splits: 7,
+                    no_demand: false,
                 },
-            ])),
+            ),
         )
         .unwrap();
     let result = records.poll(ticket, &stop).unwrap().unwrap();
     assert!(
-        matches!(result, TaskUpdateOutcome::Accepted(nodes) if nodes.len()==1
-        && nodes[0].plan_node_id == 5 && nodes[0].accepted_through_sequence == 29
-        && nodes[0].no_more_splits && nodes[0].queued_splits == 7)
+        matches!(result, TaskUpdateOutcome::Accepted(nodes) if nodes.plan_node_id == 5 && nodes.accepted_through_sequence == 29
+        && nodes.no_more_splits && !nodes.no_demand)
     );
     assert!(records.records.lock().unwrap().deliveries.is_empty());
 }
@@ -381,14 +376,14 @@ fn late_reply_after_stop_only_retires_the_original_delivery() {
         .operation_settled(
             delivery,
             operation,
-            SplitDeliverySettlement::Accepted(Box::new([
+            SplitDeliverySettlement::Accepted(
                 novarocks_attempt::split_delivery::AcceptedPlanNode {
                     plan_node_id: 5,
                     accepted_through_sequence: 0,
                     no_more_splits: true,
-                    queued_splits: 0,
+                    no_demand: false,
                 },
-            ])),
+            ),
         )
         .unwrap();
     assert_eq!(

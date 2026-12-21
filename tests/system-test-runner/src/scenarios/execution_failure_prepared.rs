@@ -1403,14 +1403,9 @@ mod node_execution_owner_panic {
                     operation: Some(proto::task_operation::Operation::UpdateTask(
                         proto::UpdateTaskRequest {
                             identity: Some(raw_create_identity(completed)),
-                            domains: vec![proto::TaskDomainUpdate {
-                                domain: Some(proto::task_domain_update::Domain::OpenExchangeEdges(
-                                    proto::OpenExchangeEdgesDomain {
-                                        version: 1,
-                                        edge_ids: vec![7],
-                                    },
-                                )),
-                            }],
+                            update: Some(proto::update_task_request::Update::OpenExchangeEdges(
+                                proto::OpenExchangeEdgesDomain { edge_ids: vec![7] },
+                            )),
                         },
                     )),
                 },

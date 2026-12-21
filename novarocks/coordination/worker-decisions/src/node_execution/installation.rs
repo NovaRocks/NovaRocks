@@ -45,7 +45,7 @@ impl NodeExecutionCore {
 
         self.task_domains.insert(
             task,
-            TaskDomains::from_frozen_shape(Default::default(), shape.edges, shape.destinations),
+            TaskDomains::from_frozen_shape(shape.edges, shape.destinations),
         );
         self.loaded(task, result, capacity, step)
     }
@@ -54,6 +54,7 @@ impl NodeExecutionCore {
         &mut self,
         task: TaskIdentity,
         split_progress: novarocks_execution_types::SplitProgressSnapshot,
+        withdrawable_edges: std::collections::BTreeSet<novarocks_execution_types::ExchangeEdgeId>,
         step: &mut NodeExecutionStep,
     ) -> Result<(), CoreError> {
         self.flush(task, step)?;
@@ -73,7 +74,7 @@ impl NodeExecutionCore {
         self.task_domains
             .get_mut(&task)
             .ok_or(CoreError::IllegalFact)?
-            .install_scans(&split_progress);
+            .install(&split_progress, &withdrawable_edges);
         // The execution sampler is enabled only after capturing the initial
         // queue set. An already delivered periodic sample is therefore newer.
         record.pending_split_progress.get_or_insert(split_progress);
