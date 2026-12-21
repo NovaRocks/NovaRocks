@@ -25,8 +25,10 @@ mod number;
 mod presented_number;
 mod render;
 
+pub use build::tokens::{TextScanner, Token, visit_string};
 pub use build::{Input, encode, encode_members, parse};
 pub use codec::{Container, Entries, Entry, Kind, Lookup, Node, Number, Scalar};
+pub use presented_number::encode_element_number;
 mod frame;
 pub use frame::VERSION;
 pub(crate) use number::{FixedText, java_real_decimal, number_digits, write_scalar_text};

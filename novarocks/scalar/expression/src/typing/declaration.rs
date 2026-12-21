@@ -256,6 +256,7 @@ fn resolve_leaf(
             (ValueKind::Temporal(temporal), temporal.carrier())
         }
         "varbinary" => (ValueKind::Binary, Binary),
+        "jsonpath" => (ValueKind::Nominal(ValueLogicalType::JsonPath), LargeBinary),
         "json" => (ValueKind::Nominal(ValueLogicalType::Json), LargeBinary),
         "number" => (ValueKind::Nominal(ValueLogicalType::Number), LargeBinary),
         "variant" => (ValueKind::Nominal(ValueLogicalType::Variant), LargeBinary),

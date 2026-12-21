@@ -666,6 +666,7 @@ impl PreparedCastRecipe {
             || matches!(
                 self.body,
                 CastBody::JsonValue(json_mode::Operation::From(_))
+                    | CastBody::Number(number::Operation::FromJson)
                     | CastBody::JsonStructure
                     | CastBody::Variant(
                         variant_mode::Operation::From(_) | variant_mode::Operation::Structure

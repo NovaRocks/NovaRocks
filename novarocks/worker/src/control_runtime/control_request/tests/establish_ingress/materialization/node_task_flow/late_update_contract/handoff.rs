@@ -297,10 +297,29 @@ pub(super) fn exercise_handoffs(
             let mut caller = Box::pin(control.create(request, input, 0, deadline, ingress));
             let wake = Waker::noop();
             let mut context = Context::from_waker(wake);
-            assert!(caller.as_mut().poll(&mut context).is_pending());
-            // With the caller still alive, unused Create disposal cannot have started.
+            // Publication can win either outbox check in the first poll.
+            // The pending future or its returned delivery still owns the
+            // external exit, even while the host handoff is blocked.
+            let reply = caller.as_mut().poll(&mut context);
             assert!(wait_until(|| control.ingress_pressure().create));
+            let reply = match reply {
+                Poll::Pending => caller.as_mut().poll(&mut context),
+                ready => ready,
+            };
+            let Poll::Ready(Ok(delivery)) = reply else {
+                panic!("expected the duplicate Create reply under pressure");
+            };
+            assert_eq!(delivery.operation(), operation_number(21));
+            assert!(matches!(
+                delivery.reply(),
+                crate::WorkerCreateReply::NodeExecution(crate::WorkerNodeExecutionReplyBody::Create {
+                    outcome: OperationOutcome::Idempotent,
+                    receipt,
+                }) if receipt.identity() == task
+            ));
             assert_eq!(permit.available_permits(), 0);
+            assert_eq!(observed.drops.load(Ordering::SeqCst), 0);
+            drop(delivery);
             drop(caller);
         } else {
             if id == 181 {

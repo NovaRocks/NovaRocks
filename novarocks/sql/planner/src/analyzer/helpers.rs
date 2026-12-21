@@ -41,6 +41,7 @@ pub(crate) fn sql_logical_projection(
     match logical {
         V::Json => Some(S::Json),
         V::Number => Some(S::Number),
+        V::JsonPath => Some(S::JsonPath),
         V::Variant => Some(S::Variant),
         V::LargeInt => Some(S::LargeInt),
         V::Uuid => Some(S::Uuid),

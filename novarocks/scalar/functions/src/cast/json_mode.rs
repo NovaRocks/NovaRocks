@@ -84,7 +84,7 @@ impl Operation {
     }
 }
 
-fn checked_json<'a>(
+pub(super) fn checked_json<'a>(
     array: &'a dyn Array,
     row: usize,
     work: &mut EvaluationCheckpoints<'_>,
@@ -101,14 +101,14 @@ fn checked_json<'a>(
         })
 }
 
-fn failed_cast() -> RowFailure {
+pub(super) fn failed_cast() -> RowFailure {
     RowFailure::Data {
         reason: novarocks_function_types::kernel_failure::INVALID_CAST_ARGUMENT,
         message: "Cannot cast JSON to the requested type",
     }
 }
 
-fn encode_failure(cause: JsonError) -> RowFailure {
+pub(super) fn encode_failure(cause: JsonError) -> RowFailure {
     match cause {
         JsonError::Host(cause) => RowFailure::Outer(cause),
         JsonError::Depth => failed_cast(),

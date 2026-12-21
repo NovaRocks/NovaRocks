@@ -123,6 +123,8 @@ enum NominalValue {
   NOMINAL_VALUE_UUID = 8;
   // Canonical NUMBER v1 in LargeBinary.
   NOMINAL_VALUE_NUMBER = 9;
+  // Validated legacy JSON path text in LargeBinary.
+  NOMINAL_VALUE_JSON_PATH = 10;
 }
 
 enum TimeUnit {

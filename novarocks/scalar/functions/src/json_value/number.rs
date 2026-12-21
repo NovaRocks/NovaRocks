@@ -19,7 +19,7 @@ use super::{JsonError, JsonValueError as Error, JsonWork, Number, Scalar};
 use std::fmt::{self, Write};
 
 const PRECISION: usize = 200;
-const CAPACITY: usize = 84;
+pub(super) const CAPACITY: usize = 84;
 
 pub(super) fn minimal_signed(mut bytes: &[u8]) -> &[u8] {
     while let [.., next, last] = bytes {

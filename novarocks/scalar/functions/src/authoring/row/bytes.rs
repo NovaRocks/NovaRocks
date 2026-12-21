@@ -47,6 +47,7 @@ pub(super) enum Domain {
     Binary,
     Variant,
     Json,
+    JsonPath,
 }
 
 fn byte_layout(ty: &FunctionValueType, domain: Domain) -> Option<ByteLayout> {
@@ -63,6 +64,9 @@ pub(super) fn layout_for_binding(
             domain == Domain::Text && layout.is_utf8()
         }
         ValueKind::Binary => domain == Domain::Binary && !layout.is_utf8(),
+        ValueKind::Nominal(ValueLogicalType::JsonPath) => {
+            domain == Domain::JsonPath && layout == ByteLayout::LargeBinary
+        }
         ValueKind::Nominal(ValueLogicalType::Json) => {
             domain == Domain::Json && layout == ByteLayout::LargeBinary
         }
@@ -553,6 +557,20 @@ pub struct ByteWriter<'row, 'control>(ValueWriter<'row, 'control>);
 pub struct VariantWriter<'row, 'control>(ValueWriter<'row, 'control>);
 pub struct JsonWriter<'row, 'control>(ValueWriter<'row, 'control>);
 
+pub struct JsonPathWriter<'row, 'control>(ValueWriter<'row, 'control>);
+impl private::Output for super::JsonPath {}
+impl RowOutput for super::JsonPath {
+    type Value = ();
+    type Writer<'row, 'control: 'row> = JsonPathWriter<'row, 'control>;
+}
+impl JsonPathWriter<'_, '_> {
+    pub fn append(&mut self, path: crate::legacy_json_path::Path<'_>) -> Result<(), KernelFailure> {
+        let text = path.text();
+        self.0.write(text.len(), |row, grow, work| {
+            row.write_bytes(text.as_bytes(), grow, work)
+        })
+    }
+}
 impl private::Output for super::Json {}
 impl RowOutput for super::Json {
     type Value = ();
@@ -1040,11 +1058,11 @@ macro_rules! byte_output {
                     });
                     let result = run.invoke(work, &mut writer);
                     let $writer(transaction) = writer;
-                    if matches!(Domain::$domain, Domain::Json)
+                    if matches!(Domain::$domain, Domain::Json | Domain::JsonPath)
                         && matches!(result, Ok(RowResult::Value(())))
                         && transaction.written == 0
                     {
-                        return Err(invalid("JSON output is missing its encoded frame"));
+                        return Err(invalid("JSON or path output is missing its value"));
                     }
                     complete(transaction, result, ordinal, &mut output.offset)?
                 };
@@ -1069,6 +1087,7 @@ byte_output!(Text, TextWriter, Text);
 byte_output!(Bytes, ByteWriter, Binary);
 byte_output!(Variant, VariantWriter, Variant);
 byte_output!(super::Json, JsonWriter, Json);
+byte_output!(super::JsonPath, JsonPathWriter, JsonPath);
 
 #[cfg(test)]
 mod tests {

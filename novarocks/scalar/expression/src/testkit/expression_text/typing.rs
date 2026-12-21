@@ -712,7 +712,7 @@ impl<'a> TextTyping<'a> {
                 declared_result,
                 conversion,
             } => {
-                let mut node = TextNode::cast(TextNode::literal(input), conversion);
+                let mut node = apply_conversion(TextNode::literal(input), conversion);
                 node.typing.value_type = declared_result;
                 node
             }

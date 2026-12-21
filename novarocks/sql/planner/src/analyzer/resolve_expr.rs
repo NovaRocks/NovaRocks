@@ -2161,6 +2161,17 @@ impl<'a> super::AnalyzerContext<'a> {
             args_typed.push(typed);
         }
 
+        if is_distinct
+            && args_typed
+                .iter()
+                .any(|arg| arg.value_type.value_type().contains_json_path_leaf())
+        {
+            return Err(AnalyzeError::type_mismatch(
+                "DISTINCT requires comparable arguments, but JsonPath is not comparable",
+                func.span,
+            ));
+        }
+
         let needs_statistical_float_args = matches!(
             name.as_str(),
             "corr"
@@ -2697,6 +2708,12 @@ impl<'a> super::AnalyzerContext<'a> {
             let mut items = Vec::with_capacity(order_by.items.len());
             for ob in &order_by.items {
                 let typed = self.analyze_expr(&ob.sort_key, scope)?;
+                if typed.value_type.value_type().contains_json_path_leaf() {
+                    return Err(AnalyzeError::type_mismatch(
+                        "Aggregate ORDER BY requires an orderable key, but JsonPath is not orderable",
+                        ob.sort_key.span(),
+                    ));
+                }
                 if distinct_order
                     && !matches!(&typed.kind, ExprKind::ColumnRef { column_id, .. }
                         if args.iter().any(|arg| matches!(&arg.kind,
@@ -2744,6 +2761,12 @@ impl<'a> super::AnalyzerContext<'a> {
         let mut partition_by = Vec::new();
         for (ordinal, expr) in spec.partition_by.iter().enumerate() {
             let key = self.analyze_expr(expr, scope)?;
+            if key.value_type.value_type().contains_json_path_leaf() {
+                return Err(AnalyzeError::type_mismatch(
+                    "Window PARTITION BY cannot use a non-comparable JsonPath key",
+                    expr.span(),
+                ));
+            }
             if key.value_type.value_type().contains_json_leaf() {
                 return Err(AnalyzeError::unsupported_query_shape(
                     format!(
@@ -2769,6 +2792,12 @@ impl<'a> super::AnalyzerContext<'a> {
         for ob in spec.order_by.iter().flat_map(|order| &order.items) {
             self.check_control()?;
             let typed = self.analyze_expr(&ob.sort_key, scope)?;
+            if typed.value_type.value_type().contains_json_path_leaf() {
+                return Err(AnalyzeError::type_mismatch(
+                    "Window ORDER BY cannot use a non-comparable JsonPath key",
+                    ob.sort_key.span(),
+                ));
+            }
             if typed.value_type.value_type().contains_json_leaf() {
                 return Err(AnalyzeError::type_mismatch(
                     "Window ORDER BY key contains JSON, which is not orderable",

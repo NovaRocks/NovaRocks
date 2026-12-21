@@ -159,6 +159,7 @@ pub enum SqlType {
     String,
     BoundedCharacter(novarocks_scalar_types::CharacterType),
     Json,
+    JsonPath,
     Binary,
     /// Internal opaque value facts. These do not admit public SQL type names.
     Object,

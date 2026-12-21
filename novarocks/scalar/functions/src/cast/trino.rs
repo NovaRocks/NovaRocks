@@ -992,11 +992,26 @@ pub(super) fn number_input_text(
     row: usize,
     ty: Numeric,
 ) -> Result<crate::json_value::FixedText<64>, KernelFailure> {
+    numeric_text(read_number(array, row, ty)?)
+}
+
+pub(super) fn json_float_number_text(
+    value: crate::json_value::Scalar<'_>,
+) -> Result<crate::json_value::FixedText<64>, KernelFailure> {
+    use crate::json_value::Scalar;
+    numeric_text(match value {
+        Scalar::Real(value) => Number::Real(value),
+        Scalar::Double(value) => Number::Double(value),
+        _ => return Err(internal("Expected a floating JSON scalar")),
+    })
+}
+
+fn numeric_text(value: Number) -> Result<crate::json_value::FixedText<64>, KernelFailure> {
     use crate::json_value::{FixedText, java_double_decimal, java_real_decimal};
     use std::fmt::Write as _;
 
     let mut text = FixedText::new();
-    let decimal = match read_number(array, row, ty)? {
+    let decimal = match value {
         Number::Integer(value) => (i128::from(value), 0),
         Number::Decimal(value, scale) => (value, i32::from(scale)),
         Number::Real(value) if value.is_finite() => {

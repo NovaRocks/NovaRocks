@@ -34,7 +34,7 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
     let declaration = definition.binding_declaration().unwrap();
     declaration.validate_complete_effects().unwrap();
     let overloads = declaration.overloads();
-    assert_eq!(overloads.len(), 23);
+    assert_eq!(overloads.len(), 25);
     let decimal = ty(DataType::Decimal128(20, 1));
     let wide = ty(DataType::Decimal256(41, 2));
     let signed = ty(DataType::Int64);
@@ -69,6 +69,16 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
         (TemporalClock, text.clone(), time.clone()),
         (TryTemporal, text.clone(), short),
         (TryTemporalZone, text.clone(), zone),
+        (
+            TextJsonPath,
+            text.clone(),
+            nominal(DataType::LargeBinary, ValueLogicalType::JsonPath),
+        ),
+        (
+            TryTextJsonPath,
+            text.clone(),
+            nominal(DataType::LargeBinary, ValueLogicalType::JsonPath),
+        ),
         (TryTemporalClock, text, time),
         (ArrayCommon, decimal.clone(), double.clone()),
         (
@@ -86,7 +96,10 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
         assert_eq!(effects.null_behavior, FunctionNullBehavior::Strict);
         assert_eq!(effects.argument_control, ArgumentControl::OrderedNull);
         assert_eq!(effects.environment_dependencies.as_ref(), op.dependencies());
-        let is_try = matches!(op, TryTemporal | TryTemporalZone | TryTemporalClock);
+        let is_try = matches!(
+            op,
+            TryTextJsonPath | TryTemporal | TryTemporalZone | TryTemporalClock
+        );
         assert_eq!(
             effects.failure_behavior,
             if is_try {
@@ -115,6 +128,7 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
         );
         let expected = match op {
             ArrayCommon | TemporalWriteAssignment | OperatorDecimalFloat => None,
+            TryTextJsonPath => Some(TextJsonPath),
             TryTemporal => Some(Temporal),
             TryTemporalZone => Some(TemporalZone),
             TryTemporalClock => Some(TemporalClock),
@@ -449,4 +463,42 @@ fn nested_conversion_replay_requires_the_original_purpose_ports_and_target_layou
     reject(ArrayCommon, &original, &micros);
     reject(TemporalWriteAssignment, &original, &original);
     reject(TemporalWriteAssignment, &view, &wide);
+}
+
+#[test]
+fn jsonpath_only_converts_valid_text_and_preserves_selected_errors() {
+    use ExpectedRow::{SqlNull, Value};
+    use arrow_array::LargeBinaryArray;
+    let source = ty(DataType::Utf8);
+    let target = nominal(DataType::LargeBinary, ValueLogicalType::JsonPath);
+    let input: ArrayRef = Arc::new(StringArray::from(vec![
+        Some("$"),
+        Some("bad"),
+        None,
+        Some("$.a"),
+        Some("$[0]"),
+    ]));
+    let expected: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
+        Some(b"$".as_slice()),
+        None,
+        None,
+        Some(b"$.a".as_slice()),
+        Some(b"$[0]".as_slice()),
+    ]));
+    check(
+        TryTextJsonPath,
+        &source,
+        &input,
+        &target,
+        &expected,
+        &[Value, SqlNull, SqlNull, Value, Value],
+    );
+    let pair = prepare(TextJsonPath, &source, &target, ReportError);
+    for mut kernel in instances(&pair) {
+        let args = [EvaluatedArgument::Column(&input)];
+        let control = EvaluationRecorder::new(false, None);
+        let result = kernel.evaluate(Selection::all(5), &args, &control).unwrap();
+        assert_eq!(result.errors().len(), 1);
+        assert_eq!(result.values().to_data(), expected.to_data());
+    }
 }

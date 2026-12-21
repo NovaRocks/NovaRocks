@@ -158,8 +158,8 @@ mod number;
 pub use number::Number;
 mod json;
 pub use json::{
-    Json, JsonArray, JsonBinary, JsonPairs, JsonRowWork, JsonScalar, JsonScalarValue, JsonText,
-    JsonValues,
+    Json, JsonArray, JsonBinary, JsonPairs, JsonPath, JsonRowWork, JsonScalar, JsonScalarValue,
+    JsonText, JsonValues,
 };
 mod specialized;
 pub use specialized::{ByteWord, LikePattern};
@@ -179,8 +179,8 @@ pub use values::{
 };
 
 pub use bytes::{
-    ByteRegion, ByteValue, ByteWriter, JsonWriter, TextRegion, TextValue, TextWriter, Variant,
-    VariantWriter,
+    ByteRegion, ByteValue, ByteWriter, JsonPathWriter, JsonWriter, TextRegion, TextValue,
+    TextWriter, Variant, VariantWriter,
 };
 
 /// Text and binary results can check a row or measure a complete offset batch.

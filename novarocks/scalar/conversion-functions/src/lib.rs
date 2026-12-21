@@ -72,6 +72,7 @@ macro_rules! unary {
 
 mod array_common;
 mod decimal_float;
+mod json_path;
 mod largeint;
 mod temporal;
 mod temporal_assignment;
@@ -100,7 +101,8 @@ impl FunctionBundleContributor for ConversionFunctions {
                     op,
                     Decimal128LargeInt | Decimal256LargeInt | LargeIntDecimal
                 );
-                let safe = op.temporal_mode().is_some_and(|(_, safe)| safe);
+                let safe =
+                    op == TryTextJsonPath || op.temporal_mode().is_some_and(|(_, safe)| safe);
                 overloads.push(ScalarOverload {
                     dependencies: Vec::new(),
                     may_raise_invocation_data: false,
@@ -160,6 +162,9 @@ impl FunctionBundleContributor for ConversionFunctions {
         add(TemporalWiden, NoRowError, Row(temporal::widen()))?;
         add(TemporalZone, MayRaise, Row(temporal::factory(false)))?;
         add(TemporalClock, MayRaise, Row(temporal::factory(false)))?;
+
+        add(TextJsonPath, MayRaise, Row(json_path::factory(false)))?;
+        add(TryTextJsonPath, NoRowError, Row(json_path::factory(true)))?;
 
         // These purposes require an explicit selection by their caller.
         for op in [TryTemporal, TryTemporalZone, TryTemporalClock] {

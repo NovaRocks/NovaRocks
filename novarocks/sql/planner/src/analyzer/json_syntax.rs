@@ -153,7 +153,7 @@ impl AnalyzerContext<'_> {
                         | DataType::Float32
                         | DataType::Float64
                         | DataType::Decimal128(..)
-                )
+                ) | ValueKind::Nominal(novarocks_scalar_types::ValueLogicalType::Number)
             )
         {
             // The constructor has its own implicit text conversion for

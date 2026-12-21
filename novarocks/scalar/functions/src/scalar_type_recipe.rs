@@ -159,6 +159,7 @@ impl<'a> ScalarTypeRecipe<'a> {
                 match spec {
                     TypeSpec::LargeInt => ValueLogicalType::LargeInt,
                     TypeSpec::Number => ValueLogicalType::Number,
+                    TypeSpec::JsonPath => ValueLogicalType::JsonPath,
                     TypeSpec::Json => ValueLogicalType::Json,
                     TypeSpec::Variant => ValueLogicalType::Variant,
                     TypeSpec::Uuid => ValueLogicalType::Uuid,

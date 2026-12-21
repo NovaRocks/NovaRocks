@@ -805,6 +805,7 @@ impl TableCompletionRetainedBytes {
             | SqlType::Temporal(_)
             | SqlType::Variant
             | SqlType::Uuid
+            | SqlType::JsonPath
             | SqlType::Number => {}
         }
     }

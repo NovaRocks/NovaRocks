@@ -37,6 +37,7 @@ pub enum RenderFamilyRequest<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ClientRenderSchemaError {
     Invalid(String),
+    UnsupportedJsonPath { column: String },
     UnsupportedClientType { column: String, render_type: N },
 }
 impl From<String> for ClientRenderSchemaError {
@@ -48,6 +49,10 @@ impl std::fmt::Display for ClientRenderSchemaError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid(message) => f.write_str(message),
+            Self::UnsupportedJsonPath { column } => write!(
+                f,
+                "column '{column}' contains JsonPath, which is unsupported by the Trino client protocol"
+            ),
             Self::UnsupportedClientType {
                 column,
                 render_type,
@@ -100,6 +105,15 @@ fn family_schema(
     family: RenderFamilyRequest<'_>,
 ) -> Result<ClientRenderSchema, ClientRenderSchemaError> {
     validate_public_fields(fields)?;
+    // Public field validation bounds both depth and node count. Intermediate
+    // columns and count-only roots have no client presentation requirement.
+    for field in fields {
+        if field.ty.value_type().contains_json_path_leaf() {
+            return Err(ClientRenderSchemaError::UnsupportedJsonPath {
+                column: field.alias.as_deref().unwrap_or(&field.name).to_owned(),
+            });
+        }
+    }
     if fields.is_empty() || fields.len() > P::MAX_COLUMNS {
         return Err(invalid().into());
     }
@@ -854,6 +868,25 @@ mod tests {
                 columns: fields.iter().map(|field| field.value).collect(),
             },
             fields: fields.into_boxed_slice(),
+        }
+    }
+
+    #[test]
+    fn jsonpath_rejection_is_recursive_and_independent_of_nullability() {
+        for nullable in [false, true] {
+            let path =
+                ValueType::try_with_logical_type(D::LargeBinary, nullable, V::JsonPath).unwrap();
+            let nested = structure(&[("path", path.clone())]);
+            for ty in [path, nested] {
+                let mut column = output_type("internal", ty, Domain::Plain);
+                column.alias = Some("visible".into());
+                assert_eq!(
+                    schema(&[column]).unwrap_err(),
+                    ClientRenderSchemaError::UnsupportedJsonPath {
+                        column: "visible".into()
+                    }
+                );
+            }
         }
     }
 
