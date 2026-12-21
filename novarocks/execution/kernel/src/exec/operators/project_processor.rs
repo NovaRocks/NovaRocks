@@ -1014,7 +1014,9 @@ mod owned_project_tests {
                 .unwrap(),
             &StringArray::from(vec![Some("New"), None, Some("PAID")])
         );
-        assert!(owner.opaque.load(Ordering::SeqCst) > 0);
+        // Hydration requests the public output layouts directly.
+        assert!(owner.requests.load(Ordering::SeqCst) > 0);
+        assert_eq!(owner.opaque.load(Ordering::SeqCst), 0);
         assert!(
             DictionaryArray::<Int32Type>::try_new(
                 Int32Array::from(vec![-1]),
