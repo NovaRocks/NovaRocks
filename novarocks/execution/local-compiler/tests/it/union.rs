@@ -800,7 +800,10 @@ fn union_all_every_small_complete_compiler_control_prefix_and_ordinary_tail() {
         if shared {
             assert!(matches!(
                 outcome,
-                Err(FragmentCompileError::Unsupported { .. })
+                Err(FragmentCompileError::Unsupported {
+                    node: Some(id),
+                    feature: "shared or cyclic physical input",
+                }) if id == source.branch_nodes[0]
             ));
         } else {
             outcome.unwrap();
@@ -951,7 +954,7 @@ fn nested_union_package(layers: usize) -> (Arc<FragmentPackage>, Vec<NodeId>) {
 }
 
 #[test]
-fn nested_union_all_preserves_normalization_projects_across_the_old_expanded_depth_limit() {
+fn nested_union_all_keeps_ordered_normalizers_and_one_cost_owner_per_union() {
     let functions = functions();
     let (source, original_unions) = nested_union_package(31);
     assert_eq!(source.fragment().nodes().len(), 63);

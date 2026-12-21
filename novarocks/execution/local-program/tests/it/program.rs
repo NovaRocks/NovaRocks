@@ -366,32 +366,56 @@ fn validates_profile_layout_identity() {
 }
 
 #[test]
-fn rejects_exponential_dag_expansion_before_instantiation() {
+fn ordinary_inputs_reject_a_second_consumer_at_the_offending_port() {
     let (values, layout) = values();
-    let mut nodes = vec![ProgramNode::new_local(
+    let leaf = ProgramNode::new_local(
         ProgramNodeId::new(0),
         vec![],
         ProgramNodeKind::Values { values },
         layout.clone(),
-    )];
-    for index in 1..=17 {
-        nodes.push(ProgramNode::new_local(
+    );
+    let union = |index, inputs| {
+        ProgramNode::new_local(
             ProgramNodeId::new(index),
             vec![],
-            ProgramNodeKind::UnionAll {
-                inputs: vec![ProgramNodeId::new(index - 1); 2],
+            ProgramNodeKind::UnionAll { inputs },
+            layout.clone(),
+        )
+    };
+    let input = ProgramNodeId::new(0);
+    let repeated = union(1, vec![input, input]);
+    let parent = |index| {
+        ProgramNode::new_local(
+            ProgramNodeId::new(index),
+            vec![],
+            ProgramNodeKind::Limit {
+                input,
+                limit: Some(1),
+                offset: 0,
+                scope: novarocks_local_program::LimitScope::WholeInput,
             },
             layout.clone(),
-        ));
+        )
+    };
+    for nodes in [
+        vec![leaf.clone(), repeated],
+        vec![
+            leaf,
+            parent(1),
+            parent(2),
+            union(3, vec![ProgramNodeId::new(1), ProgramNodeId::new(2)]),
+        ],
+    ] {
+        let root = ProgramNodeId::new(nodes.len() - 1);
+        let program = LocalProgramGraph::try_new(
+            nodes,
+            root,
+            &[],
+            profile(&layout),
+            BindingRequirements::try_new(vec![]).unwrap(),
+        );
+        assert_eq!(program.unwrap_err(), LocalProgramError::InvalidChild);
     }
-    let program = LocalProgramGraph::try_new(
-        nodes,
-        ProgramNodeId::new(17),
-        &Vec::new(),
-        profile(&layout),
-        BindingRequirements::try_new(vec![]).unwrap(),
-    );
-    assert!(matches!(program, Err(LocalProgramError::ExpandedLimit)));
 }
 
 #[test]
@@ -617,46 +641,52 @@ impl std::ops::Deref for GraphFixture {
 fn exchange_fixture(edges: usize, children: bool) -> GraphFixture {
     let (_, layout) = values();
     let units = read_units(&layout);
-    let mut nodes = vec![ProgramNode::new_local(
-        ProgramNodeId::new(0),
-        vec![],
-        ProgramNodeKind::ExchangeSource {
-            runtime_filters: vec![].into(),
-            hash_partition_exprs: if children {
-                vec![]
-            } else {
-                vec![crate::fixtures::root(0, 0); edges]
+    let mut nodes = Vec::new();
+    let mut requirements = Vec::new();
+    // Ordinary inputs consume distinct nodes. Expression ports may reuse a root.
+    let sources = if children { edges } else { 1 };
+    for index in 0..sources {
+        let node = ProgramNodeId::new(index);
+        nodes.push(ProgramNode::new_local(
+            node,
+            vec![],
+            ProgramNodeKind::ExchangeSource {
+                runtime_filters: vec![].into(),
+                hash_partition_exprs: if children {
+                    vec![]
+                } else {
+                    vec![crate::fixtures::root(0, 0); edges]
+                },
             },
-        },
-        layout.clone(),
-    )];
+            layout.clone(),
+        ));
+        requirements.push(BindingRequirement::ExchangeInput {
+            order: ExchangeInputOrder::Unordered,
+            role: ProgramOutputRole::Relational,
+            delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
+            node,
+            layout: layout.clone(),
+        });
+    }
     if children {
         nodes.push(ProgramNode::new_local(
-            ProgramNodeId::new(1),
+            ProgramNodeId::new(sources),
             vec![],
             ProgramNodeKind::UnionAll {
-                inputs: vec![ProgramNodeId::new(0); edges],
+                inputs: (0..sources).map(ProgramNodeId::new).collect(),
             },
             layout.clone(),
         ));
     }
     let root = ProgramNodeId::new(nodes.len() - 1);
+    let profile = profile(&layout);
+    requirements.push(BindingRequirement::ResultSink { layout });
     let graph = LocalProgramGraph::try_new_with_sink(
         nodes,
         root,
         &units,
-        profile(&layout),
-        BindingRequirements::try_new(vec![
-            BindingRequirement::ExchangeInput {
-                order: novarocks_local_program::ExchangeInputOrder::Unordered,
-                role: novarocks_local_program::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
-                node: ProgramNodeId::new(0),
-                layout: layout.clone(),
-            },
-            BindingRequirement::ResultSink { layout },
-        ])
-        .unwrap(),
+        profile,
+        BindingRequirements::try_new(requirements).unwrap(),
         Some(StaticSinkProgram::Result),
     )
     .unwrap();
@@ -696,10 +726,14 @@ fn compile_program_preserves_real_child_and_expression_edges_and_owned_backing()
             source.profile().layout()
         );
         if children {
-            let ProgramNodeKind::UnionAll { inputs } = actual.nodes()[1].kind() else {
+            let ProgramNodeKind::UnionAll { inputs } = actual.nodes()[actual.root().index()].kind()
+            else {
                 panic!("expected exact union graph");
             };
-            assert_eq!(inputs, &vec![ProgramNodeId::new(0); 320]);
+            assert_eq!(inputs.len(), 320);
+            for (ordinal, input) in inputs.iter().enumerate() {
+                assert_eq!(input.index(), ordinal);
+            }
         } else {
             let ProgramNodeKind::ExchangeSource {
                 hash_partition_exprs,

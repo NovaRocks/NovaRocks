@@ -34,7 +34,7 @@ use crate::exec::operators::compiled_writer::{
 pub(super) fn build_table_writer(
     program: &Arc<LocalProgram>,
     id: ProgramNodeId,
-    node_id: i32,
+    owner: FactoryOwner<'_>,
     input: ProgramNodeId,
     ctx: &mut PipelineBuildContext,
     error: &Arc<RuntimeErrorState>,
@@ -52,7 +52,7 @@ pub(super) fn build_table_writer(
         )
     })?;
     let factory =
-        compiled_table_writer_factory(program, id, node_id, binding, error, ctx.work_pages)?;
+        compiled_table_writer_factory(program, id, owner.id, binding, error, ctx.work_pages)?;
     let mut build = build_node(program, input, ctx, error, ordered)?;
     if matches!(
         program.graph().nodes()[input.index()].kind(),
@@ -69,7 +69,7 @@ pub(super) fn build_table_writer(
         })?;
         use novarocks_local_program::CompiledExchangeRouting;
         use novarocks_scalar_types::PartitionHashAlgorithm;
-        let partitions = build.pipeline.dop as usize;
+        let partitions = positive_dop(build.pipeline.dop)?;
         match receiver.routing {
             CompiledExchangeRouting::ConditionalKey { applies, .. } => {
                 let keys = frozen_routing_keys(
@@ -79,11 +79,11 @@ pub(super) fn build_table_writer(
                 build = shuffle_compiled_typed_keys(
                     build,
                     ctx,
-                    node_id,
+                    owner,
                     keys,
                     Some(applies),
                     partitions,
-                );
+                )?;
             }
             CompiledExchangeRouting::Hash {
                 algorithm: PartitionHashAlgorithm::HierarchicalV1,
@@ -93,9 +93,9 @@ pub(super) fn build_table_writer(
                     receiver.routing_layout.as_ref().unwrap_or(output),
                     &receiver.hash_partition_slots,
                 )?;
-                build = shuffle_compiled_typed_keys(build, ctx, node_id, keys, None, partitions);
+                build = shuffle_compiled_typed_keys(build, ctx, owner, keys, None, partitions)?;
                 if receiver.routing_layout.is_some() {
-                    build.pipeline.factories.push(Box::new(
+                    owner.push(&mut build.pipeline, Box::new(
                         crate::exec::operators::write_layout_key::WriteLayoutProjectionOperatorFactory::drop_key(
                             output.clone(),
                         ),
@@ -118,15 +118,15 @@ pub(super) fn build_table_writer(
                 build = shuffle_compiled_group_input_slots(
                     build,
                     ctx,
-                    node_id,
+                    owner,
                     receiver.hash_partition_slots.to_vec(),
                     partitions,
-                );
+                )?;
             }
             CompiledExchangeRouting::Unpartitioned | CompiledExchangeRouting::RoundRobin => {}
         }
     }
-    build.pipeline.factories.push(Box::new(factory));
+    owner.push(&mut build.pipeline, Box::new(factory));
     build.stream = StreamDesc::any(build.pipeline.dop);
     Ok(build)
 }
@@ -134,7 +134,7 @@ pub(super) fn build_table_writer(
 pub(super) fn build_table_finish(
     program: &Arc<LocalProgram>,
     id: ProgramNodeId,
-    node_id: i32,
+    owner: FactoryOwner<'_>,
     inputs: &[ProgramNodeId],
     ctx: &mut PipelineBuildContext,
     error: &Arc<RuntimeErrorState>,
@@ -150,7 +150,7 @@ pub(super) fn build_table_finish(
         return build_logical_finish(
             program,
             id,
-            node_id,
+            owner,
             inputs,
             *input_roles,
             summary_layouts,
@@ -168,7 +168,7 @@ pub(super) fn build_table_finish(
             ),
         )
     })?;
-    let factory = compiled_table_finish_factory(program, id, node_id, binding, error)?;
+    let factory = compiled_table_finish_factory(program, id, owner.id, binding, error)?;
     let [input] = inputs else {
         return Err(program_failure(
             FragmentBindingErrorKind::InvalidAssignment,
@@ -179,8 +179,8 @@ pub(super) fn build_table_finish(
         ));
     };
     let build = build_node(program, *input, ctx, error, ordered)?;
-    let mut build = gather_to_one(build, ctx, node_id);
-    build.pipeline.factories.push(Box::new(factory));
+    let mut build = gather_to_one(build, ctx, owner)?;
+    owner.push(&mut build.pipeline, Box::new(factory));
     build.stream = StreamDesc::single();
     Ok(build)
 }
@@ -188,7 +188,7 @@ pub(super) fn build_table_finish(
 fn build_logical_finish(
     program: &Arc<LocalProgram>,
     id: ProgramNodeId,
-    node_id: i32,
+    owner: FactoryOwner<'_>,
     inputs: &[ProgramNodeId],
     roles: novarocks_result_types::FinishInputs,
     layouts: &novarocks_result_types::PerKind<Box<novarocks_local_program::StaticLayout>>,
@@ -251,22 +251,19 @@ fn build_logical_finish(
         .ok()
         .filter(|dop| *dop > 0)
         .ok_or_else(invalid)?;
-    let state = UnionAllSharedState::new(producers, node_id);
-    child
-        .pipeline
-        .factories
-        .push(Box::new(UnionAllSinkOperatorFactory::new(
-            state.clone(),
-            node_id,
-        )));
+    let state = UnionAllSharedState::new(producers, owner.id);
+    owner.push(
+        &mut child.pipeline,
+        Box::new(UnionAllSinkOperatorFactory::new(state.clone(), owner.id)),
+    );
     child.pipeline.needs_sink = false;
     let binding = ctx.compiled_writers.finisher(id).ok_or_else(invalid)?;
     let factory = crate::exec::operators::compiled_writer::compiled_logical_table_finish_factory(
-        program, id, node_id, binding, error, state, summaries,
+        program, id, owner.id, binding, error, state, summaries,
     )?;
-    let pipeline = new_source_pipeline_with_dop(ctx, Box::new(factory), 1);
+    let pipeline = owner.source(ctx, Box::new(factory), 1)?;
     let mut extra_pipelines = child.extra_pipelines;
-    extra_pipelines.push(child.pipeline);
+    ctx.push(&mut extra_pipelines, child.pipeline);
     Ok(PipelineBuildResult {
         pipeline,
         extra_pipelines,

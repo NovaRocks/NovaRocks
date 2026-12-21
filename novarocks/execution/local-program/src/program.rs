@@ -1491,6 +1491,7 @@ impl LocalProgramGraph {
         if bad_root {
             return Err(LocalProgramError::InvalidRoot.into());
         }
+        let mut consumed = vec![false; nodes.len()];
         let mut depths = Vec::with_capacity(nodes.len());
         let mut expansions = Vec::with_capacity(nodes.len());
         for (index, node) in nodes.iter().enumerate() {
@@ -1505,7 +1506,7 @@ impl LocalProgramGraph {
             node.kind.try_for_each_child(|child| {
                 let valid = child.index() < index;
                 work.step()?;
-                if !valid {
+                if !valid || std::mem::replace(&mut consumed[child.index()], true) {
                     return Err(LocalProgramError::InvalidChild.into());
                 }
                 depth = depth.max(depths[child.index()] + recursive_step);
@@ -1543,23 +1544,12 @@ impl LocalProgramGraph {
             validate_shape(node, work)?;
             validate_relationships(node, &nodes, work)?;
         }
-        let mut reachable = vec![false; nodes.len()];
-        let mut pending = vec![root];
-        while let Some(node) = pending.pop() {
-            let seen = std::mem::replace(&mut reachable[node.index()], true);
+        // Consumer indices strictly increase. Every path therefore ends at
+        // an unconsumed node, which must be the declared root alone.
+        for (index, used) in consumed.into_iter().enumerate() {
             work.step()?;
-            if seen {
-                continue;
-            }
-            nodes[node.index()].kind.try_for_each_child(|child| {
-                pending.push(child);
-                work.step()
-            })?;
-        }
-        for seen in &reachable {
-            let seen = *seen;
-            work.step()?;
-            if !seen {
+            let needs_consumer = index != root.index();
+            if used != needs_consumer {
                 return Err(LocalProgramError::UnreachableNode.into());
             }
         }
