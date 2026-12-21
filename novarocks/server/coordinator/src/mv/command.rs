@@ -409,6 +409,10 @@ impl MvCommandExecutor {
         connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Option<StatementResult>, novarocks_query::api::CommandError> {
         #[cfg(novarocks_dev_controls)]
+        crate::mv::domain::iceberg_guard::check_mv_data_operation(
+            self.ports.connector_control_host(),
+        )?;
+        #[cfg(novarocks_dev_controls)]
         return crate::mv::domain::execute_typed_novarocks_imv_stateless_rebuild(
             self.ports.connector_control(),
             self.execution_services.as_ref().ok_or_else(|| {

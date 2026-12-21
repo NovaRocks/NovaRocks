@@ -18,7 +18,7 @@ fn policy() -> (Arc<TestPolicy>, StatementAccess) {
     (policy, access)
 }
 
-fn request(
+pub(in crate::query) fn request(
     service: &CoordinatorQueryService,
     host: &novarocks_catalog::ConnectorControlHost,
 ) -> StatementSessionRequest {
@@ -39,7 +39,7 @@ fn request(
     )
 }
 
-async fn execute(
+pub(in crate::query) async fn execute(
     session: &Arc<CoordinatorQuerySession>,
     sql: &str,
 ) -> Result<(), QueryServiceError> {

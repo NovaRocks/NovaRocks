@@ -9,7 +9,7 @@ use super::*;
 mod kill_query;
 mod operation_access;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 use crate::query_execution::dml::truncate::{TruncateCommand, TruncateTarget};
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,

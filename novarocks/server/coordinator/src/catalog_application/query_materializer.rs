@@ -295,6 +295,7 @@ pub struct CatalogServiceMaterializer<'a> {
     /// shared memory catalog: SQL can only observe their projected tokenized
     /// scan after this materializer has admitted the exact connector lease.
     query_local_overlays: HashMap<(String, String, String), QueryLocalTableOverlay>,
+    restrict_mv_data: bool,
     mv_storage_for_definition:
         Option<Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>>,
 }
@@ -374,6 +375,11 @@ impl QueryLocalTableOverlay {
 }
 
 impl<'a> CatalogServiceMaterializer<'a> {
+    pub(crate) fn with_mv_restriction(mut self, restricted: bool) -> Self {
+        self.restrict_mv_data = restricted;
+        self
+    }
+
     pub(crate) fn with_mv_storage_for_definition(
         mut self,
         storage: Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>,
@@ -407,6 +413,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
             local_views: None,
             system_relations: None,
             catalog_application: None,
+            restrict_mv_data: false,
             mv_storage_for_definition: None,
             query_local_overlays: overlays
                 .into_iter()

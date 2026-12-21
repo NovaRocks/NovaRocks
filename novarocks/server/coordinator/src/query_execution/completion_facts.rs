@@ -374,6 +374,10 @@ impl CoordinatorCatalogFacts {
         }
     }
 
+    pub(crate) fn restrict_mv_data(&self) -> bool {
+        self.owners.connector_control.restrict_materialized_views()
+    }
+
     fn materializer(
         &self,
     ) -> Result<
@@ -392,6 +396,7 @@ impl CoordinatorCatalogFacts {
             self.scope.query_local_overlays.clone(),
         )
         .with_catalog_application(self.owners.catalog_application.as_deref())
+        .with_mv_restriction(self.restrict_mv_data())
         .with_local_views(self.local_views.clone()?)
         .with_system_relations(self.owners.system_relations().clone()))
     }
@@ -482,6 +487,23 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
                 target.as_ref().unwrap_or(read),
             )
             .await?;
+        }
+        if self.restrict_mv_data() {
+            for read in relations {
+                if crate::catalog_application::query_catalog::relation::is_mv_data_read(
+                    &self.scope.bindings,
+                    &read.relation,
+                )
+                .await?
+                {
+                    return Err(SqlCompileError::access(
+                        novarocks_access_control::AccessError::NotSupported(
+                            crate::mv::domain::iceberg_guard::MV_DATA_UNAVAILABLE.into(),
+                        ),
+                        read.span,
+                    ));
+                }
+            }
         }
         Ok(())
     }
