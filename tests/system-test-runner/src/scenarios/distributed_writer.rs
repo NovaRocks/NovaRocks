@@ -133,11 +133,11 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(DistributedWriterDataflow::default()),
         Box::new(DistributedWriterWideFragment {
-            clamped_sender: None,
+            lower_receive_limit: false,
             intent: SqlIntentOwner::default(),
         }),
         Box::new(DistributedWriterWideFragment {
-            clamped_sender: Some(0),
+            lower_receive_limit: true,
             intent: SqlIntentOwner::default(),
         }),
         Box::new(DistributedWriterConcurrentProgress::default()),
@@ -1448,13 +1448,11 @@ impl Scenario for DistributedWriterDataflow {
 /// An independent file-content oracle exercises one legitimate commit fragment
 /// whose exact Parquet upper bound cannot be shortened by incrementing a prefix.
 struct DistributedWriterWideFragment {
-    clamped_sender: Option<usize>,
+    lower_receive_limit: bool,
     intent: SqlIntentOwner,
 }
 
 const WIDE_FRAGMENT_BYTES: usize = 33 * 1024 * 1024;
-const WIDE_SENDER_INGRESS_BYTES: usize = 32 * 1024 * 1024;
-const WIDE_PLACEMENT_PROBE: &str = "SELECT sum(n) FROM wide_writer.wide_fragment_db.src";
 const WIDE_WRITE: &str = "INSERT INTO wide_writer.wide_fragment_db.dst SELECT rpad(X'FF', n, X'FF') FROM wide_writer.wide_fragment_db.src";
 
 impl Scenario for DistributedWriterWideFragment {
@@ -1463,7 +1461,7 @@ impl Scenario for DistributedWriterWideFragment {
     }
 
     fn name(&self) -> &'static str {
-        if self.clamped_sender.is_some() {
+        if self.lower_receive_limit {
             "connector/distributed-writer-wide-fragment-refusal"
         } else {
             "connector/distributed-writer-wide-fragment"
@@ -1480,12 +1478,12 @@ impl Scenario for DistributedWriterWideFragment {
 
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = connector_launch_config();
-        if let Some(sender) = self.clamped_sender {
+        if self.lower_receive_limit {
             launch.config_overlay.set(
-                RoleTarget::Be(sender),
-                RoleFile::Sidecar,
-                "novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes",
-                WIDE_SENDER_INGRESS_BYTES.to_string(),
+                RoleTarget::AllBe,
+                RoleFile::Config,
+                "exchange.http-client.max-response-content-length",
+                "32MB".to_owned(),
             );
         }
         Ok(launch)
@@ -1498,7 +1496,7 @@ impl Scenario for DistributedWriterWideFragment {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let mut statements = vec![StatementSpec {
+        let statements = vec![StatementSpec {
             sql: WIDE_WRITE.into(),
             faults: vec![],
             observations: (0..cluster_size)
@@ -1511,13 +1509,6 @@ impl Scenario for DistributedWriterWideFragment {
                 })
                 .collect(),
         }];
-        if self.clamped_sender.is_some() {
-            statements.extend((0..2).map(|_| StatementSpec {
-                sql: WIDE_PLACEMENT_PROBE.into(),
-                faults: vec![],
-                observations: vec![],
-            }));
-        }
         Ok(Some(self.intent.freeze(
             statements,
             &[],
@@ -1560,10 +1551,6 @@ impl Scenario for DistributedWriterWideFragment {
             .table
             .snapshots()
             .len();
-        let calibrated_destination = self
-            .clamped_sender
-            .map(|sender| self.align_remote_finish(context, &mut sql, sender))
-            .transpose()?;
         let selected = self.intent.take(0)?;
         let pending = sql.submit(WIDE_WRITE)?;
         let client_query = pending.query_id.to_string();
@@ -1588,9 +1575,9 @@ impl Scenario for DistributedWriterWideFragment {
         };
         let append = sql.run_pending(pending);
         let observed = WideRecords::read(context, &client_query)?;
-        if let Some(sender) = self.clamped_sender {
+        if self.lower_receive_limit {
             let Err(StatementFailure::Trino(refusal)) = append else {
-                bail!("expected a typed WriterResults refusal from BE[{sender}]");
+                bail!("expected a typed WriterResults refusal");
             };
             anyhow::ensure!(
                 refusal.error_name == "GENERIC_INSUFFICIENT_RESOURCES",
@@ -1606,10 +1593,6 @@ impl Scenario for DistributedWriterWideFragment {
             );
             let counters = all_write_counters(context)?;
             let delta = write_delta(&previous_writes, &counters);
-            anyhow::ensure!(
-                delta.writing_backends.contains(&sender),
-                "the clamped sender did not open an original writer"
-            );
             let deadline = context.deadline();
             let snapshot = context
                 .handle()
@@ -1625,38 +1608,60 @@ impl Scenario for DistributedWriterWideFragment {
             else {
                 bail!("original WriterResults refusal has no execution Task: {snapshot:?}");
             };
-            let sender_id = context.handle().worker_process_id(sender)?.to_string();
-            let (destination, calibrated_sequence) = calibrated_destination
-                .context("remote TableFinish placement was not calibrated")?;
+            use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeReceiptError;
+            let limit = novarocks_rpc_codec::exchange_unit_codec::grantable_delivery_payload_bytes(
+                32 << 20,
+            )
+            .unwrap()
+            .get();
+            let requested = snapshot
+                .failure_fact
+                .and_then(FailureFact::resource)
+                .and_then(|resource| resource.requested)
+                .with_context(|| format!("missing receiver refusal size: {snapshot:?}"))?;
+            let refusal_fact = ExchangeReceiptError::UnitTooLarge {
+                requested,
+                limit: limit as u64,
+            }
+            .failure_fact();
             anyhow::ensure!(
-                snapshot.local_sequence == calibrated_sequence,
-                "the isolated Coordinator allocated an execution between the probe and wide write"
+                requested > limit as u64 && snapshot.failure_fact == Some(refusal_fact),
+                "unexpected receiver refusal: {snapshot:?}"
             );
-            let destination = destination.to_string();
+            let workers = (0..context.handle().be_count())
+                .map(|index| {
+                    context
+                        .handle()
+                        .worker_process_id(index)
+                        .map(|id| id.to_string())
+                })
+                .collect::<Result<Vec<_>>>()?;
             let task = identity.to_string();
+            let failed_process = identity.worker_process_id().to_string();
             let refused = observed.units.iter().find(|event| {
-                event.backend_index == sender
-                    && event.fields.get("task") == Some(&task)
-                    && event.fields.get("execution_id") == snapshot.execution_id.as_ref()
-                    && event.fields.get("backend") == Some(&sender_id)
-                    && event.fields.get("destination") == Some(&destination)
-                    && event.fields.get("status").is_some_and(|status| status == "unit_too_large")
-            }).context("the original oversized WriterResults row was not observed on the clamped sender")?;
+                let fields = &event.fields;
+                // Either endpoint may report the original failure, depending on
+                // whether the demand travelled alone or with a delivery.
+                let endpoint_matches = |task_key, process_key| {
+                    fields.get(task_key) == Some(&task)
+                        && fields.get(process_key) == Some(&failed_process)
+                };
+                delta.writing_backends.contains(&event.backend_index)
+                    && fields.get("execution_id") == snapshot.execution_id.as_ref()
+                    && fields.get("backend") == Some(&workers[event.backend_index])
+                    && fields.get("destination").is_some_and(|id| workers.contains(id))
+                    && fields.contains_key("destination_task")
+                    && (endpoint_matches("task", "backend")
+                        || endpoint_matches("destination_task", "destination"))
+                    && wide_marker_usize(fields, "encoded_bytes").is_ok_and(|encoded| encoded as u64 == requested)
+            }).with_context(|| format!("no published WriterResults Unit matched the original receiver refusal: {snapshot:?}"))?;
             let fragment = wide_marker_usize(&refused.fields, "fragment_bytes")?;
             let encoded = wide_marker_usize(&refused.fields, "encoded_bytes")?;
-            let limit = wide_marker_usize(&refused.fields, "limit")?;
             anyhow::ensure!(
                 fragment > 16 * 1024 * 1024
                     && fragment < encoded
-                    && limit < WIDE_SENDER_INGRESS_BYTES
-                    && encoded > limit,
-                "WriterResults refusal did not cross the original grant"
-            );
-            let unit_too_large = novarocks_execution::runtime::task::io::exchange_stream_sender::ExchangeUnitSenderError::UnitTooLarge;
-            anyhow::ensure!(
-                snapshot.worker_node_executions_converged
-                    && snapshot.failure_fact == Some(unit_too_large.failure_fact()),
-                "original Task did not return the WriterResults unit limit failure: {snapshot:?}"
+                    && snapshot.worker_node_executions_converged,
+                "wide fragment refusal did not converge on the original execution: {snapshot:?}"
             );
             assert_initial_uncommitted(
                 previous_terminals,
@@ -1671,7 +1676,7 @@ impl Scenario for DistributedWriterWideFragment {
                 "the refused sealed fragment was incorrectly accepted by the original FE"
             );
             context.action(format!(
-                "refused single remote WriterResults row: {:?}",
+                "receiver refused WriterResults at {limit} bytes: {:?}",
                 refused.fields
             ));
             context.action(format!(
@@ -1694,7 +1699,12 @@ impl Scenario for DistributedWriterWideFragment {
                 );
                 record_wide_object_state(context, &remaining, "accepted-prefix", path)?;
             }
-            return settle_observation(context, 0);
+            settle_observation(context, 0)?;
+            anyhow::ensure!(
+                row_count(&mut sql, &target)? == 0,
+                "refused write exposed rows"
+            );
+            return await_resource_convergence(context, &baseline, "read after refused wide write");
         }
         append.context("write one legal wide file statistic over WriterResults")?;
         let remote_path = observed.require_remote_arrival(context)?;
@@ -1799,52 +1809,14 @@ impl Scenario for DistributedWriterWideFragment {
             "wide files contained {rows} vs {SEED_FILES} rows"
         );
         await_resource_convergence(context, &baseline, "wide distributed writer")?;
-        settle_observation(context, 1)
-    }
-}
-
-impl DistributedWriterWideFragment {
-    fn align_remote_finish(
-        &self,
-        context: &mut ScenarioContext,
-        sql: &mut SqlSession,
-        sender: usize,
-    ) -> Result<(novarocks_cluster_types::WorkerProcessId, u64)> {
-        // The native scheduler rotates singleton stages by the original
-        // query sequence over the sorted eligible worker process IDs. The
-        // fixture has no other SQL actor, and both statements can use all BEs.
-        let sender = context.handle().worker_process_id(sender)?;
-        let mut workers = (0..context.handle().be_count())
-            .map(|index| context.handle().worker_process_id(index))
-            .collect::<Result<Vec<_>>>()?;
-        workers.sort_unstable();
-        let deadline = context.deadline();
-        for index in 1..=2 {
-            let selected = self.intent.take(index)?;
-            let pending = sql.submit(WIDE_PLACEMENT_PROBE)?;
-            let (pending, binding) =
-                selected.arm_pending(context, pending, WIDE_PLACEMENT_PROBE)?;
-            sql.run_pending(pending)
-                .context("calibrate wide WriterResults placement")?;
-            let snapshot = context
-                .handle()
-                .await_query_lifecycle_statement_observation(&binding, false, deadline)?;
-            context
-                .handle()
-                .drain_query_lifecycle_statement_binding(&binding, deadline)?;
-            let next_sequence = snapshot
-                .local_sequence
-                .checked_add(1)
-                .context("query sequence overflow")?;
-            let destination = workers[usize::try_from(next_sequence)? % workers.len()];
-            if destination != sender {
-                context.action(format!(
-                    "calibrated TableFinish on {destination} for execution sequence {next_sequence}, with {sender} clamped"
-                ));
-                return Ok((destination, next_sequence));
-            }
-        }
-        bail!("could not select a TableFinish on a worker other than the clamped sender");
+        settle_observation(context, 1)?;
+        // The independent Parquet read above checked every committed byte.
+        // Exercise a small follow-up query without scanning wide file statistics.
+        anyhow::ensure!(
+            row_count(&mut sql, &source)? == SEED_FILES,
+            "source row count changed after the wide write"
+        );
+        await_resource_convergence(context, &baseline, "read after wide write")
     }
 }
 
@@ -2027,11 +1999,9 @@ impl WideRecords {
             .units
             .iter()
             .find_map(|unit| {
-                if unit
-                    .fields
-                    .get("status")
-                    .is_none_or(|status| status != "fits")
-                {
+                let source = unit.fields.get("backend")?;
+                let destination = unit.fields.get("destination")?;
+                if source == destination || !unit.fields.contains_key("destination_task") {
                     return None;
                 }
                 self.arrivals
@@ -2053,6 +2023,16 @@ impl WideRecords {
                 .count()
                 == 1,
             "the original FE accepted the same remote fragment more than once"
+        );
+        anyhow::ensure!(
+            unit.fields.get("backend")
+                == Some(
+                    &context
+                        .handle()
+                        .worker_process_id(unit.backend_index)?
+                        .to_string()
+                ),
+            "the writer process does not match its log"
         );
         let fragment = wide_marker_usize(&unit.fields, "fragment_bytes")?;
         let ipc = wide_marker_usize(&unit.fields, "encoded_bytes")?;
