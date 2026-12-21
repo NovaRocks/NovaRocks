@@ -247,3 +247,68 @@ fn concurrent_physical_limit_wins_before_the_new_block_can_be_published() {
     assert_eq!(context.query().outstanding_growth_bytes(), 0);
     assert_eq!(context.accounted_bytes(), 0);
 }
+
+/// Observe the private ledger before the operator binds it and after a
+/// physical overrun. The connector must see the original query failure.
+#[test]
+fn writer_view_checks_required_growth_before_allocation_and_layout_after_success() {
+    use novarocks_execution_types::failure::{FailureProjection, memory_reason};
+
+    let original = task(64);
+    let child = original.open_child("TableWriterOperator").unwrap();
+    let view = WorkerConnectorResourceLedger::new();
+    let layout = Layout::new::<[u8; 768]>();
+    let early = view
+        .allocate_required(layout, &mut || panic!("unbound writer"))
+        .unwrap_err();
+    assert_eq!(early.kind(), ConnectorErrorKind::InvalidRequest);
+    assert!(early.to_string().contains("before fragment admission"));
+    view.bind_memory(&child).unwrap();
+    let refusal = view
+        .allocate_required(layout, &mut || panic!("growth exceeds the query limit"))
+        .unwrap_err();
+    assert_eq!(refusal.kind(), ConnectorErrorKind::ResourceExhausted);
+    assert_eq!(
+        refusal.failure_fact().reason(),
+        memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+    );
+    assert_eq!(original.query().outstanding_growth_bytes(), 0);
+    let allocator = AttributingAllocator::new(System);
+    let mut allocation = std::ptr::null_mut();
+    let overrun = view
+        .allocate_layout(layout, &mut || {
+            allocation = unsafe { allocator.alloc(layout) };
+            !allocation.is_null()
+        })
+        .unwrap_err();
+    assert_eq!(child.accounted_bytes(), 776);
+    assert_eq!(overrun.kind(), ConnectorErrorKind::Interrupted);
+    // SAFETY: this successful allocation has not escaped the test.
+    unsafe { allocator.dealloc(allocation, layout) };
+    assert_eq!(original.accounted_bytes(), 0);
+    let later = view
+        .allocate_required(Layout::new::<u8>(), &mut || panic!("query has failed"))
+        .unwrap_err();
+    assert_eq!(later.failure_fact(), overrun.failure_fact());
+    // The limit fact is latched. Each observation of Top Consumers
+    // reports only the positive usage still held at that point.
+    use novarocks_execution_types::local_memory::{
+        LocalMemoryConsumer, LocalMemoryConsumerBytes, LocalMemoryConsumers,
+    };
+    assert_eq!(
+        LocalMemoryConsumers::decode(overrun.public_failure_detail().unwrap()).unwrap(),
+        [LocalMemoryConsumerBytes {
+            consumer: LocalMemoryConsumer::Named("TableWriterOperator"),
+            bytes: 776,
+        }]
+    );
+    assert!(
+        LocalMemoryConsumers::decode(later.public_failure_detail().unwrap())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        view.checkpoint().unwrap_err().failure_fact(),
+        overrun.failure_fact()
+    );
+}

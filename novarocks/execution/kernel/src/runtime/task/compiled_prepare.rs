@@ -176,12 +176,12 @@ impl CompiledWriterBindings {
         !self.writers.is_empty()
     }
 
-    pub fn install_resources(
+    pub fn install_resource_factory(
         &mut self,
-        resources: novarocks_connector_api::connector::ConnectorExecutionResources,
+        factory: crate::exec::node::table_writer::WriterResourceFactory,
     ) {
         for writer in self.writers.values_mut() {
-            writer.resources = Some(resources.clone());
+            writer.resource_factory = Some(factory);
         }
     }
 

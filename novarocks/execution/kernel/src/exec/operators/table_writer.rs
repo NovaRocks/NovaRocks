@@ -131,7 +131,8 @@ use crate::exec::node::table_write_relation::{
     TableWriteAggregateBoundary, TableWriteAggregateFaultHook,
 };
 use crate::exec::node::table_writer::{
-    TableWriterPhysicalContextTemplate, TableWriterRuntimeBinding,
+    TableWriterPhysicalContextTemplate, TableWriterRuntimeBinding, WriterResourceFactory,
+    WriterResourceView,
 };
 use crate::exec::operators::blocked_duration::BlockedDuration;
 use crate::exec::pipeline::async_writer::{AsyncWriterOwner, AsyncWriterQueueConfig};
@@ -158,7 +159,7 @@ struct LocalPreparedWriterPartial {
 }
 /// The immutable per-node facts every driver copies when it opens its writer.
 struct TableWriterPlan {
-    resources: Option<novarocks_connector_api::connector::ConnectorExecutionResources>,
+    resource_factory: Option<WriterResourceFactory>,
     physical_written_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytes>,
     position_shards: Option<Arc<crate::exec::node::table_writer::PositionShardWriterSources>>,
     handle: ConnectorWriterHandle,
@@ -237,7 +238,7 @@ impl TableWriterOperatorFactory {
         Ok(Self {
             name,
             plan: Arc::new(TableWriterPlan {
-                resources: binding.resources.clone(),
+                resource_factory: binding.resource_factory,
                 physical_written_bytes: binding.physical_written_bytes.clone(),
                 position_shards: binding.position_shards.clone(),
                 handle: binding.handle.clone(),
@@ -328,8 +329,13 @@ impl TableWriterOperatorFactory {
             .physical_written_bytes
             .as_ref()
             .map(novarocks_connector_api::connector::ConnectorIoBytes::child);
+        let resource_view = plan.resource_factory.map(|create| create());
         let request = ConnectorOpenWriterRequest {
-            resources: plan.resources.clone(),
+            resources: resource_view.as_ref().map(|view| {
+                novarocks_connector_api::connector::ConnectorExecutionResources::from_admitted_ledger(
+                    view.clone(),
+                )
+            }),
             physical_written_bytes: physical_written_bytes
                 .as_ref()
                 .map(novarocks_connector_api::connector::ConnectorIoBytes::recorder),
@@ -364,6 +370,7 @@ impl TableWriterOperatorFactory {
         let partial_aggregate =
             partial_aggregate.map(|partial| ChildStep::new(partial, readiness_observable.clone()));
         Transform::hydrating(TableWriterOperator {
+            resource_view,
             position_shards: plan.position_shards.clone(),
             name: self.name.clone(),
             projection: plan.projection.create(),
@@ -460,6 +467,7 @@ struct PendingAppend {
 }
 
 struct TableWriterOperator {
+    resource_view: Option<Arc<dyn WriterResourceView>>,
     position_shards: Option<Arc<crate::exec::node::table_writer::PositionShardWriterSources>>,
     name: String,
     projection: Box<dyn WriterPageProjection>,
@@ -614,6 +622,18 @@ impl OperatorLifecycle for TableWriterOperator {
             .is_some_and(|old| !Arc::ptr_eq(old, &incoming))
         {
             return Err(WriterFailure::AlreadyBound.into());
+        }
+        if let Some(view) = &self.resource_view {
+            let memory = state
+                .query_memory()
+                .and_then(|binding| binding.operator_memory_context())
+                .ok_or_else(|| {
+                    writer_contract("table writer requires an operator memory binding")
+                })?;
+            let context = memory.context().map_err(|cause| {
+                ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
+            })?;
+            view.bind_memory(context)?;
         }
         self.runtime_error = Some(incoming);
         #[cfg(novarocks_dev_controls)]
