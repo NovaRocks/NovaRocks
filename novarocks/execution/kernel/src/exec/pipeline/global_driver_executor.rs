@@ -378,6 +378,10 @@ impl DriverGroupCompletion {
     }
 }
 
+/// A temporary collection for transfer. Each runner stays in the original
+/// allocation as it moves between the batch, FIFO and blocked table.
+pub(crate) type DriverRunners = Vec<Box<DriverRunner>>;
+
 /// Schedulable driver task containing execution context and completion hooks.
 pub struct DriverRunner {
     driver: Driver,
@@ -879,7 +883,7 @@ impl GlobalDriverExecutor {
     /// receive cooperative cancellation, but a driver with live asynchronous
     /// finish work does not publish a forged stopped fact.
     #[cfg(test)]
-    pub(crate) fn submit(&self, tasks: Vec<Box<DriverRunner>>) -> bool {
+    pub(crate) fn submit(&self, tasks: DriverRunners) -> bool {
         let batch = DriverBatch::new(tasks);
         self.submit_owned(&batch, false)
     }

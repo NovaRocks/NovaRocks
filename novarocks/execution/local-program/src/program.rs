@@ -587,6 +587,10 @@ pub struct ProgramContentApply {
 }
 
 #[derive(Clone, Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Both join kinds keep their three layouts in the fallibly reserved node array without extra per-join allocations"
+)]
 pub enum ProgramNodeKind {
     AssertNumRows {
         input: ProgramNodeId,

@@ -311,7 +311,7 @@ impl DriverBatch {
     }
 
     #[cfg(test)]
-    pub(crate) fn new(tasks: Vec<Box<DriverRunner>>) -> Self {
+    pub(crate) fn new(tasks: DriverRunners) -> Self {
         let mut batch = Self::reserve(tasks.len(), None).unwrap();
         batch.fill(tasks.into_iter());
         batch
@@ -883,7 +883,7 @@ impl Retirement {
             .runner
             .as_ref()
             .map(|runner| &runner.task_ctx)
-            .or_else(|| self.context.as_deref())
+            .or(self.context.as_deref())
             .and_then(|context| context.runtime_state().memory_observation())
             .cloned();
         let observation = observation.as_ref();
