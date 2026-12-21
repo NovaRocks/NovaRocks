@@ -80,7 +80,7 @@ fn grouped_topn_shape_requires_a_complete_rank_permutation_even_at_zero_limit() 
             ],
             ProgramNodeId::new(1),
             &units,
-            profile(&layout),
+            profile(),
             BindingRequirements::try_new(Vec::new()).unwrap(),
         )
     };
@@ -163,7 +163,7 @@ fn table_finish_checks_scalar_constants_in_every_grouped_unpivot_mapping() {
             ],
             ProgramNodeId::new(1),
             &units,
-            profile(&layout),
+            profile(),
             BindingRequirements::try_new(vec![BindingRequirement::TableFinish {
                 node: ProgramNodeId::new(1),
                 layout,
@@ -226,7 +226,7 @@ fn partition_only_sort_requires_a_valid_partition_expression() {
             ],
             ProgramNodeId::new(1),
             &units,
-            profile(&layout),
+            profile(),
             BindingRequirements::try_new(vec![BindingRequirement::ResultSink { layout }]).unwrap(),
         )
     };
@@ -289,7 +289,7 @@ fn a_project_above_an_instance_limit_has_no_direct_root_bound() {
         ],
         project,
         &read_units(&layout),
-        profile(&layout),
+        profile(),
         BindingRequirements::try_new(vec![]).unwrap(),
     )
     .unwrap();
@@ -335,34 +335,11 @@ fn rejects_cycle_before_any_runtime_binding() {
             nodes,
             ProgramNodeId::new(1),
             &exprs,
-            profile(&layout),
+            profile(),
             BindingRequirements::try_new(vec![]).unwrap(),
         ),
         Err(LocalProgramError::InvalidChild)
     ));
-}
-
-#[test]
-fn validates_profile_layout_identity() {
-    let (values, layout) = values();
-    let program = LocalProgramGraph::try_new(
-        vec![ProgramNode::new_local(
-            ProgramNodeId::new(0),
-            vec![],
-            ProgramNodeKind::Values { values },
-            layout.clone(),
-        )],
-        ProgramNodeId::new(0),
-        &Vec::new(),
-        CompileProfile::new(
-            NonZeroUsize::new(1).unwrap(),
-            None,
-            LayoutIdentity::from_sha256([9; 32]),
-            KernelAbiVersion::CURRENT,
-        ),
-        BindingRequirements::try_new(vec![]).unwrap(),
-    );
-    assert!(matches!(program, Err(LocalProgramError::LayoutMismatch)));
 }
 
 #[test]
@@ -411,7 +388,7 @@ fn ordinary_inputs_reject_a_second_consumer_at_the_offending_port() {
             nodes,
             root,
             &[],
-            profile(&layout),
+            profile(),
             BindingRequirements::try_new(vec![]).unwrap(),
         );
         assert_eq!(program.unwrap_err(), LocalProgramError::InvalidChild);
@@ -431,7 +408,7 @@ fn local_identity_matches_actual_dense_position_independently_of_sparse_source()
             )],
             ProgramNodeId::new(0),
             &Vec::new(),
-            profile(&layout),
+            profile(),
             BindingRequirements::try_new(vec![]).unwrap(),
         );
         if id == 0 {
@@ -471,7 +448,7 @@ fn rejects_unreachable_nodes_and_unbound_exchange_source() {
         ],
         ProgramNodeId::new(0),
         &empty_expressions(),
-        profile(&layout),
+        profile(),
         BindingRequirements::try_new(vec![]).unwrap(),
     );
     assert!(matches!(
@@ -491,7 +468,7 @@ fn rejects_unreachable_nodes_and_unbound_exchange_source() {
         )],
         ProgramNodeId::new(0),
         &empty_expressions(),
-        profile(&layout),
+        profile(),
         BindingRequirements::try_new(vec![]).unwrap(),
     );
     assert!(matches!(
@@ -546,7 +523,7 @@ fn linear_pipeline_steps_do_not_consume_recursive_depth() {
             nodes,
             root,
             &read_units(&layout),
-            profile(&layout),
+            profile(),
             BindingRequirements::try_new(vec![]).unwrap(),
         )
     };
@@ -587,7 +564,7 @@ fn static_sink_rejects_missing_branch_binding() {
         )],
         ProgramNodeId::new(0),
         &Vec::new(),
-        profile(&layout),
+        profile(),
         BindingRequirements::try_new(vec![]).unwrap(),
         Some(sink),
     );
@@ -596,13 +573,11 @@ fn static_sink_rejects_missing_branch_binding() {
 
 #[test]
 fn local_program_rejects_the_pre_policy_kernel_abi() {
-    let (_, layout) = values();
     let units = Vec::new();
     let requirements = BindingRequirements::try_new(vec![]).unwrap();
     let old = CompileProfile::new(
         NonZeroUsize::new(1).unwrap(),
         None,
-        layout.identity().unwrap(),
         KernelAbiVersion::new(NonZeroU32::new(1).unwrap()),
     );
     assert!(matches!(
@@ -620,7 +595,7 @@ fn local_program_rejects_the_pre_policy_kernel_abi() {
             vec![],
             ProgramNodeId::new(0),
             &units,
-            profile(&layout),
+            profile(),
             requirements
         ),
         Err(LocalProgramError::Empty)
@@ -679,7 +654,7 @@ fn exchange_fixture(edges: usize, children: bool) -> GraphFixture {
         ));
     }
     let root = ProgramNodeId::new(nodes.len() - 1);
-    let profile = profile(&layout);
+    let profile = profile();
     requirements.push(BindingRequirement::ResultSink { layout });
     let graph = LocalProgramGraph::try_new_with_sink(
         nodes,
@@ -718,13 +693,10 @@ fn compile_program_preserves_real_child_and_expression_edges_and_owned_backing()
         assert_eq!(actual.profile(), source.profile());
         assert_eq!(source.units.len(), 1);
         assert!(Arc::ptr_eq(&source.units[0], &source.units[0].clone()));
-        assert_eq!(
-            actual.nodes()[actual.root().index()]
-                .output_layout()
-                .identity()
-                .unwrap(),
-            source.profile().layout()
-        );
+        let output = actual.nodes()[actual.root().index()].output_layout();
+        let original = source.nodes()[source.root().index()].output_layout();
+        assert!(Arc::ptr_eq(output.schema(), original.schema()));
+        assert_eq!(output.slots(), original.slots());
         if children {
             let ProgramNodeKind::UnionAll { inputs } = actual.nodes()[actual.root().index()].kind()
             else {
@@ -876,25 +848,6 @@ fn compile_program_preserves_shape_layout_requirement_and_reference_error_order(
             matches!(LocalProgramGraph::try_new_for_compile(nodes, ProgramNodeId::new(1), &source.units, source.profile(), source.requirements().clone(), &control), Err(ProgramCompileError::Program(actual)) if actual == expected)
         );
     }
-    let bad_profile = CompileProfile::new(
-        NonZeroUsize::new(1).unwrap(),
-        None,
-        LayoutIdentity::from_sha256([9; 32]),
-        KernelAbiVersion::CURRENT,
-    );
-    assert!(matches!(
-        LocalProgramGraph::try_new_for_compile(
-            source.nodes().to_vec(),
-            source.root(),
-            &source.units,
-            bad_profile,
-            BindingRequirements::try_new(vec![]).unwrap(),
-            &OriginalControl::default()
-        ),
-        Err(ProgramCompileError::Program(
-            LocalProgramError::LayoutMismatch
-        ))
-    ));
     assert!(matches!(
         LocalProgramGraph::try_new_for_compile(
             source.nodes().to_vec(),

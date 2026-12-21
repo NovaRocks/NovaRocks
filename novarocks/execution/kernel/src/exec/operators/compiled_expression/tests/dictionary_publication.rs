@@ -154,12 +154,7 @@ fn adjacent_projects() -> Arc<LocalProgram> {
         nodes,
         id(2),
         &units,
-        CompileProfile::new(
-            NonZeroUsize::MIN,
-            None,
-            result.identity().unwrap(),
-            KernelAbiVersion::CURRENT,
-        ),
+        CompileProfile::new(NonZeroUsize::MIN, None, KernelAbiVersion::CURRENT),
         BindingRequirements::try_new(vec![BindingRequirement::ResultSink { layout: result }])
             .unwrap(),
         Some(StaticSinkProgram::Result),

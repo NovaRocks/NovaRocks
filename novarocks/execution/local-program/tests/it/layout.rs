@@ -321,7 +321,7 @@ fn projection_keeps_exact_field_arcs_and_derives_only_known_schema_metadata() {
             Some(top),
         )
         .unwrap();
-    assert_eq!(bare.identity(), source.identity());
+    bind_result(&bare, &source, &Control).unwrap();
     let projected = source.project_by_slots(&[SlotId::new(2)]).unwrap();
     assert!(Arc::ptr_eq(
         &source.schema().fields()[1],
@@ -346,7 +346,7 @@ fn projection_keeps_exact_field_arcs_and_derives_only_known_schema_metadata() {
     let unknown = bare.project_by_slots(&[SlotId::new(2)]).unwrap();
     assert!(unknown.field_metadata_origins().is_none());
     assert!(unknown.schema_metadata_origin().is_none());
-    assert_eq!(unknown.identity(), projected.identity());
+    bind_result(&unknown, &projected, &Control).unwrap();
     // Equal values in a new allocation cannot borrow the original receipt.
     let independent = StaticLayout::try_new(
         Arc::new(source.schema().as_ref().clone()),
@@ -380,51 +380,163 @@ fn rejects_layout_that_cannot_bind_columns_exactly() {
     );
 }
 
-#[test]
-fn identity_distinguishes_complete_domains_with_the_same_carrier() {
-    let layout = |kind| {
-        let carrier = DataType::FixedSizeBinary(16);
-        typed_fixture(
-            Arc::new(Schema::new(vec![Field::new(
-                "value",
-                carrier.clone(),
-                true,
-            )])),
-            Arc::from([SlotId::new(1)]),
-            vec![(complete(value(kind, true), &carrier), None)],
-            &OriginalControl::default(),
-        )
-        .unwrap()
-    };
-    let physical = layout(ValueKind::Scalar(DataType::FixedSizeBinary(16)))
-        .identity()
-        .unwrap();
-    let large = layout(ValueKind::Nominal(ValueLogicalType::LargeInt))
-        .identity()
-        .unwrap();
-    let uuid = layout(ValueKind::Nominal(ValueLogicalType::Uuid))
-        .identity()
-        .unwrap();
-    assert_ne!(physical, large);
-    assert_ne!(physical, uuid);
-    assert_ne!(large, uuid);
+fn bind_result(
+    output: &StaticLayout,
+    required: &StaticLayout,
+    control: &dyn PureCompileControl,
+) -> Result<LocalProgramGraph, ProgramCompileError> {
+    let node = ProgramNodeId::new(0);
+    LocalProgramGraph::try_new_with_sink_for_compile(
+        vec![ProgramNode::new_local(
+            node,
+            vec![],
+            ProgramNodeKind::ExchangeSource {
+                runtime_filters: vec![].into(),
+                hash_partition_exprs: vec![],
+            },
+            output.clone(),
+        )],
+        node,
+        &[],
+        novarocks_local_program::testkit::program::profile(),
+        BindingRequirements::try_new(vec![
+            BindingRequirement::ExchangeInput {
+                node,
+                layout: output.clone(),
+                order: ExchangeInputOrder::Unordered,
+                role: ProgramOutputRole::Relational,
+                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
+            },
+            BindingRequirement::ResultSink {
+                layout: required.clone(),
+            },
+        ])
+        .unwrap(),
+        Some(StaticSinkProgram::Result),
+        control,
+    )
+}
+
+fn rejects_result(output: &StaticLayout, required: &StaticLayout) {
+    assert!(matches!(
+        bind_result(output, required, &Control),
+        Err(ProgramCompileError::Program(
+            LocalProgramError::InvalidRequirement
+        ))
+    ));
 }
 
 #[test]
-fn identity_includes_schema_and_slot_order() {
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("a", DataType::Int64, false),
-        Field::new("b", DataType::Int64, false),
-    ]));
-    let first = StaticLayout::try_new(
-        Arc::clone(&schema),
-        Arc::from([SlotId::new(1), SlotId::new(2)]),
-    )
-    .unwrap();
-    let reordered =
-        StaticLayout::try_new(schema, Arc::from([SlotId::new(2), SlotId::new(1)])).unwrap();
-    assert_eq!(first.identity().unwrap(), first.identity().unwrap());
-    assert_ne!(first.identity().unwrap(), reordered.identity().unwrap());
+fn result_binding_checks_each_ordered_slot_and_complete_domain_with_shared_schema() {
+    fn layout(
+        schema: SchemaRef,
+        slots: [u32; 3],
+        last: ValueKind,
+        unique: Option<i32>,
+    ) -> StaticLayout {
+        let binding = |kind| complete(value(kind, true), &DataType::FixedSizeBinary(16));
+        typed_fixture(
+            schema,
+            slots.map(SlotId::new).into(),
+            vec![
+                (
+                    binding(ValueKind::Scalar(DataType::FixedSizeBinary(16))),
+                    None,
+                ),
+                (
+                    binding(ValueKind::Nominal(ValueLogicalType::LargeInt)),
+                    Some(5),
+                ),
+                (binding(last), unique),
+            ],
+            &Control,
+        )
+        .unwrap()
+    }
+    let schema = || {
+        Arc::new(Schema::new(
+            ["a", "b", "c"]
+                .map(|name| Field::new(name, DataType::FixedSizeBinary(16), true))
+                .to_vec(),
+        ))
+    };
+    let slots = [9, u32::MAX, 1];
+    let uuid = || ValueKind::Nominal(ValueLogicalType::Uuid);
+    let first = layout(schema(), slots, uuid(), Some(7));
+    let equivalent = layout(schema(), slots, uuid(), Some(7));
+    assert!(!Arc::ptr_eq(first.schema(), equivalent.schema()));
+    bind_result(&first, &equivalent, &Control).unwrap();
+    assert!(first.typed_projection_matches(&[], &equivalent).unwrap());
+    let shared = first.schema();
+    for wrong in [
+        layout(shared.clone(), [9, 1, u32::MAX], uuid(), Some(7)),
+        layout(shared.clone(), slots, uuid(), Some(8)),
+        layout(shared.clone(), slots, uuid(), None),
+        layout(
+            shared.clone(),
+            slots,
+            ValueKind::Nominal(ValueLogicalType::LargeInt),
+            Some(7),
+        ),
+        layout(
+            shared.clone(),
+            slots,
+            ValueKind::Scalar(DataType::FixedSizeBinary(16)),
+            Some(7),
+        ),
+    ] {
+        assert!(Arc::ptr_eq(first.schema(), wrong.schema()));
+        rejects_result(&first, &wrong);
+        assert!(
+            !first
+                .typed_projection_matches(first.slots(), &wrong)
+                .unwrap()
+        );
+    }
+    let missing = StaticLayout::try_new(shared.clone(), first.slots().into()).unwrap();
+    rejects_result(&first, &missing);
+}
+
+#[test]
+fn independent_result_checks_schema_metadata_and_nested_fields_in_place() {
+    let layout = |metadata: &str, field: &str, nested: &str, nullable| {
+        let item = Field::new(nested, DataType::Int64, nullable).with_metadata(
+            std::collections::HashMap::from([("source".to_string(), field.to_string())]),
+        );
+        StaticLayout::try_new(
+            Arc::new(Schema::new_with_metadata(
+                vec![Field::new("values", DataType::List(Arc::new(item)), false)],
+                std::collections::HashMap::from([("provider".to_string(), metadata.to_owned())]),
+            )),
+            Arc::from([SlotId::new(25)]),
+        )
+        .unwrap()
+    };
+    let tag = "t".repeat(4097);
+    let source = layout(&tag, "s", "item", false);
+    let same = layout(&tag, "s", "item", false);
+    let baseline = OriginalControl::default();
+    bind_result(&source, &same, &baseline).unwrap();
+    let trace = baseline.trace.lock().unwrap().clone();
+    let quantum = trace.iter().position(|(_, units)| *units == 256).unwrap();
+    for cause in causes() {
+        let stop = OriginalControl {
+            stop: Some((quantum, cause.clone())),
+            ..Default::default()
+        };
+        assert!(
+            matches!(bind_result(&source, &same, &stop), Err(ProgramCompileError::Control(actual)) if actual == cause)
+        );
+        assert_eq!(stop.trace.lock().unwrap().as_slice(), &trace[..=quantum]);
+    }
+    for wrong in [
+        layout(&tag.replace('t', "u"), "s", "item", false),
+        layout(&tag, "other", "item", false),
+        layout(&tag, "s", "renamed", false),
+        layout(&tag, "s", "item", true),
+    ] {
+        rejects_result(&source, &wrong);
+    }
 }
 
 #[test]
@@ -440,72 +552,11 @@ fn sink_projection_keeps_slot_order_and_rejects_unknown_slot() {
     let projected = source.project_by_slots(&[SlotId::new(2)]).unwrap();
     assert_eq!(projected.slots(), &[SlotId::new(2)]);
     assert_eq!(projected.schema().field(0).name(), "b");
-    assert_eq!(
-        source.project_by_slots(&[]).unwrap().identity(),
-        source.identity()
-    );
+    bind_result(&source, &source.project_by_slots(&[]).unwrap(), &Control).unwrap();
     assert_eq!(
         source.project_by_slots(&[SlotId::new(3)]).unwrap_err(),
         LayoutError::UnknownSlot
     );
-}
-
-#[test]
-fn exact_slot_semantics_change_identity_without_arrow_schema_change() {
-    let schema = Arc::new(Schema::new(vec![Field::new(
-        "v",
-        DataType::LargeBinary,
-        true,
-    )]));
-    let slots: Arc<[SlotId]> = Arc::from([SlotId::new(7)]);
-    let unspecified = StaticLayout::try_new(schema.clone(), slots.clone()).unwrap();
-    let control = OriginalControl::default();
-    let plain = typed_fixture(
-        schema.clone(),
-        slots.clone(),
-        vec![(
-            complete(value(ValueKind::Binary, true), &DataType::LargeBinary),
-            None,
-        )],
-        &control,
-    )
-    .unwrap();
-    let logical = typed_fixture(
-        schema.clone(),
-        slots.clone(),
-        vec![(
-            complete(
-                value(ValueKind::Nominal(ValueLogicalType::Json), true),
-                &DataType::LargeBinary,
-            ),
-            None,
-        )],
-        &control,
-    )
-    .unwrap();
-    let unique = typed_fixture(
-        schema.clone(),
-        slots.clone(),
-        vec![(
-            complete(value(ValueKind::Binary, true), &DataType::LargeBinary),
-            Some(3),
-        )],
-        &control,
-    )
-    .unwrap();
-    assert!(!unspecified.has_exact_slot_metadata());
-    assert!(plain.has_exact_slot_metadata());
-    assert!(plain.is_typed() && logical.is_typed() && unique.is_typed());
-    assert_ne!(unspecified.identity().unwrap(), plain.identity().unwrap());
-    assert_ne!(plain.identity().unwrap(), logical.identity().unwrap());
-    assert_ne!(plain.identity().unwrap(), unique.identity().unwrap());
-    assert_eq!(
-        logical.slot_metadata_at(0).unwrap().0.domain(),
-        Some(ValueLogicalType::Json)
-    );
-    assert_eq!(unique.slot_metadata_at(0).unwrap().1, Some(3));
-    assert!(Arc::ptr_eq(plain.schema(), &schema));
-    assert!(Arc::ptr_eq(logical.schema(), &schema));
 }
 
 #[test]
@@ -551,11 +602,13 @@ fn projection_keeps_exact_nested_slot_metadata() {
     let source = typed_fixture(schema, slots, facts, &control).unwrap();
     let projected = typed_projection(&source, &[SlotId::new(2)], &control).unwrap();
     assert_eq!(projected.slot_metadata_at(0), Some((&nested, Some(9))));
-    assert_ne!(projected.identity().unwrap(), source.identity().unwrap());
-    assert_eq!(
-        typed_projection(&source, &[], &control).unwrap().identity(),
-        source.identity()
+    assert!(
+        source
+            .typed_projection_matches(&[SlotId::new(2)], &projected)
+            .unwrap()
     );
+    let all = typed_projection(&source, &[], &control).unwrap();
+    bind_result(&source, &all, &control).unwrap();
     assert_eq!(original_source.field(0).data_type(), &DataType::Int64);
     assert!(!original_source.field(0).is_nullable());
     assert_eq!(original_source.field(1).data_type(), &DataType::Utf8);
@@ -619,10 +672,7 @@ fn compile_layout_preserves_projection_schema_and_known_absence() {
     .unwrap();
     let checked = typed_fixture(schema.clone(), slots.clone(), facts, &control).unwrap();
     assert!(Arc::ptr_eq(checked.schema(), &schema));
-    assert_eq!(
-        checked.identity_for_compile(&control).unwrap(),
-        legacy.identity().unwrap()
-    );
+    bind_result(&checked, &legacy, &control).unwrap();
     let projected = typed_projection(&checked, &[SlotId::new(3)], &control).unwrap();
     assert_eq!(projected.slots(), &[SlotId::new(3)]);
     assert_eq!(projected.schema().field(0), schema.field(1));
@@ -630,19 +680,14 @@ fn compile_layout_preserves_projection_schema_and_known_absence() {
     assert!(projected.schema().metadata().as_arc().is_none());
     assert!(projected.schema().field(0).metadata().as_arc().is_none());
     assert_eq!(projected.slot_metadata_at(0), Some((&nested, Some(17))));
-    assert_eq!(
-        projected.identity_for_compile(&control).unwrap(),
-        typed_projection(&legacy, &[SlotId::new(3)], &control)
-            .unwrap()
-            .identity()
+    assert!(
+        legacy
+            .typed_projection_matches_for_compile(&[SlotId::new(3)], &projected, &control)
             .unwrap()
     );
     let unknown = StaticLayout::try_new_for_compile(schema, slots, &control).unwrap();
     assert!(!unknown.has_exact_slot_metadata());
-    assert_ne!(
-        unknown.identity_for_compile(&control).unwrap(),
-        checked.identity_for_compile(&control).unwrap()
-    );
+    rejects_result(&checked, &unknown);
     assert_eq!(original_source.field(0).data_type(), &DataType::Int64);
     assert!(!original_source.field(0).is_nullable());
     assert_eq!(original_source.field(1).metadata(), &metadata);
@@ -662,7 +707,7 @@ fn compile_layout_all_entry_points_refuse_original_control_before_work() {
     let (schema, slots) = wide_layout_input(1);
     let layout = StaticLayout::try_new(schema.clone(), slots.clone()).unwrap();
     for cause in causes() {
-        for entry in 0..4 {
+        for entry in 0..3 {
             let control = OriginalControl {
                 trace: Default::default(),
                 stop: Some((0, cause.clone())),
@@ -683,10 +728,9 @@ fn compile_layout_all_entry_points_refuse_original_control_before_work() {
                     &control,
                 )
                 .map(|_| ()),
-                2 => layout
+                _ => layout
                     .project_by_slots_for_compile(&[], &control)
                     .map(|_| ()),
-                _ => layout.identity_for_compile(&control).map(|_| ()),
             };
             assert_eq!(result, Err(LayoutCompileError::Control(cause.clone())));
             assert_eq!(
@@ -804,37 +848,101 @@ fn compile_layout_empty_projection_still_observes_completion() {
 }
 
 #[test]
-fn compile_layout_identity_observes_actual_long_schema_hash_and_completion() {
-    let mut metadata = std::collections::HashMap::new();
-    metadata.insert("source".to_string(), "x".repeat(4097));
-    let layout = StaticLayout::try_new(
-        Arc::new(Schema::new_with_metadata(
-            vec![Field::new("v", DataType::Int64, false)],
-            metadata,
-        )),
-        Arc::from([SlotId::new(4)]),
+fn list_projection_reads_each_requested_slot_from_its_original_column() {
+    use arrow_array::{ArrayRef, Int64Array, ListArray, RecordBatch, types::Int64Type};
+    let child = value(ValueKind::Scalar(DataType::Int64), true);
+    let carrier = DataType::List(Arc::new(Field::new("item", DataType::Int64, true)));
+    let binding = complete(value(ValueKind::List(child), false), &carrier);
+    let fields = ["first", "middle", "last"].map(|name| Field::new(name, carrier.clone(), false));
+    let slots = [6, 23, 81].map(SlotId::new);
+    let source = typed_fixture(
+        Arc::new(Schema::new(fields.to_vec())),
+        slots.into(),
+        vec![(binding.clone(), None); 3],
+        &Control,
     )
     .unwrap();
-    let baseline = OriginalControl::default();
-    assert_eq!(
-        layout.identity_for_compile(&baseline).unwrap(),
-        layout.identity().unwrap()
-    );
-    let trace = baseline.trace.lock().unwrap().clone();
-    let quantum = trace.iter().position(|(_, units)| *units == 256).unwrap();
-    let tail = trace.len() - 1;
-    assert!(trace[tail].1 > 0 && trace[tail].1 < 256);
-    for cause in causes() {
-        for at in [quantum, tail] {
-            let control = OriginalControl {
-                trace: Default::default(),
-                stop: Some((at, cause.clone())),
-            };
-            assert_eq!(
-                layout.identity_for_compile(&control),
-                Err(LayoutCompileError::Control(cause.clone()))
-            );
-            assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
-        }
+    let arrays = [1, 2, 3].map(|value| {
+        Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>([Some([
+            Some(value),
+        ])])) as ArrayRef
+    });
+    let batch = RecordBatch::try_new(source.schema().clone(), arrays.to_vec()).unwrap();
+    for (columns, expected) in [
+        (vec![slots[2], slots[0]], vec![3, 1]),
+        (vec![slots[2], slots[1], slots[0]], vec![3, 2, 1]),
+        (vec![], vec![1, 2, 3]),
+    ] {
+        let projected = typed_projection(&source, &columns, &Control).unwrap();
+        assert!(
+            source
+                .typed_projection_matches(&columns, &projected)
+                .unwrap()
+        );
+        let indices = projected
+            .slots()
+            .iter()
+            .map(|slot| slots.iter().position(|actual| actual == slot).unwrap())
+            .collect::<Vec<_>>();
+        let output = batch.project(&indices).unwrap();
+        assert_eq!(output.schema(), *projected.schema());
+        let actual = output
+            .columns()
+            .iter()
+            .map(|column| {
+                let list = column.as_any().downcast_ref::<ListArray>().unwrap();
+                let item = list.value(0);
+                let numbers = item.as_any().downcast_ref::<Int64Array>().unwrap();
+                assert_eq!(numbers.values().len(), 1);
+                numbers.value(0)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
     }
+    assert!(matches!(
+        typed_projection(&source, &[slots[0], slots[0]], &Control),
+        Err(LayoutCompileError::Layout(LayoutError::DuplicateSlot))
+    ));
+    for wrong in [
+        Field::new("last", DataType::Utf8, false),
+        Field::new(
+            "last",
+            DataType::List(Arc::new(Field::new("item", DataType::Int64, false))),
+            false,
+        ),
+    ] {
+        let schema = Arc::new(Schema::new(vec![
+            fields[0].clone(),
+            fields[1].clone(),
+            wrong,
+        ]));
+        assert!(matches!(
+            typed_fixture(
+                schema,
+                slots.into(),
+                vec![(binding.clone(), None); 3],
+                &Control
+            ),
+            Err(LayoutCompileError::Layout(
+                LayoutError::ValueBindingMismatch
+            ))
+        ));
+    }
+}
+
+#[test]
+fn a_single_overdeep_value_is_rejected_at_its_type_constructor() {
+    use novarocks_scalar_types::{ExecutionValueTypeError, MAX_VALUE_TYPE_DEPTH};
+    let mut item = value(ValueKind::String, true);
+    for _ in 1..MAX_VALUE_TYPE_DEPTH {
+        item = value(ValueKind::List(item), true);
+    }
+    assert!(matches!(
+        ValueTypeRef::try_new(
+            ValueKind::List(item),
+            true,
+            ValueTypeStorageLifetime::pure()
+        ),
+        Err(ExecutionValueTypeError::Depth)
+    ));
 }

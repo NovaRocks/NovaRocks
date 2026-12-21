@@ -63,11 +63,10 @@ fn layout(fields: &[(&str, DataType, u32)]) -> StaticLayout {
     )
     .unwrap()
 }
-fn profile(layout: &StaticLayout) -> CompileProfile {
+fn profile() -> CompileProfile {
     CompileProfile::new(
         NonZeroUsize::new(1).unwrap(),
         None,
-        layout.identity().unwrap(),
         KernelAbiVersion::CURRENT,
     )
 }
@@ -191,7 +190,7 @@ fn router_graph(projection: RouteProjection) -> Result<LocalProgramGraph, LocalP
         nodes,
         ProgramNodeId::new(1),
         &units,
-        profile(&root_layout),
+        profile(),
         BindingRequirements::try_new(vec![
             BindingRequirement::ExchangeOutput {
                 branch: 0,
@@ -454,7 +453,7 @@ fn finish_graph(shape: SummaryInput) -> Result<LocalProgramGraph, LocalProgramEr
         nodes,
         root,
         &[],
-        profile(&root_layout),
+        profile(),
         BindingRequirements::try_new(requirements).unwrap(),
     )
 }

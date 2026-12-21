@@ -104,7 +104,6 @@ enum ProgramReason {
     LayoutUnknownSlot = 202,
     LayoutTooDeep = 203,
     LayoutTooManyMetadataNodes = 204,
-    LayoutEncode = 205,
     LayoutMetadataOwnerConflict = 206,
     LayoutValueBindingMismatch = 207,
     LayoutTypedProjectionRequiresOwner = 208,
@@ -186,7 +185,6 @@ impl FailureProjection for LayoutError {
         match self {
             Self::ValueType(source) => source.failure_fact(),
             Self::Resource(source) => source.failure_fact(),
-            Self::Encoding(source) => source.failure_fact(),
             Self::ArityMismatch => fact(
                 FailureClass::Invariant,
                 ProgramReason::LayoutArityMismatch as u16,
@@ -209,7 +207,6 @@ impl FailureProjection for LayoutError {
                 ResourceDimension::Items,
                 crate::layout::MAX_SLOT_METADATA_NODES,
             ),
-            Self::Encode => fact(FailureClass::Invariant, ProgramReason::LayoutEncode as u16),
             Self::MetadataOwnerConflict => fact(
                 FailureClass::Invariant,
                 ProgramReason::LayoutMetadataOwnerConflict as u16,

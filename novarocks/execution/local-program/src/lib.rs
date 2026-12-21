@@ -53,8 +53,8 @@ pub use compiled::{
 pub use compiled_origins::CompiledOriginsError;
 pub use contract::{
     CompileProfile, FragmentProgramOptions, FragmentSinkAssignmentKind,
-    FragmentSinkAssignmentRequirement, KernelAbiVersion, LayoutIdentity, RuntimeFilterContract,
-    RuntimeFilterId, ScanAssignmentKind, ScanSourceContract,
+    FragmentSinkAssignmentRequirement, KernelAbiVersion, RuntimeFilterContract, RuntimeFilterId,
+    ScanAssignmentKind, ScanSourceContract,
 };
 pub use creation::ProgramCreationFailure;
 pub use layout::{LayoutCompileError, LayoutCreationFailure, LayoutError, StaticLayout};

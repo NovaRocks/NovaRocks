@@ -114,7 +114,6 @@ fn writer_fragment_compiles_a_positional_relation_over_synthetic_slot_reads() {
         let ProgramNodeKind::TableWriter {
             input,
             target,
-            expected_layout,
             projection,
             writer_multiplex_layout,
             partial_aggregates,
@@ -155,8 +154,6 @@ fn writer_fragment_compiles_a_positional_relation_over_synthetic_slot_reads() {
             Some("1")
         );
         assert_eq!(fields[1].as_ref(), &target_fields()[1]);
-        assert_eq!(expected_layout.schema(), projection.layout.schema());
-        assert_eq!(expected_layout.slots(), projection.layout.slots());
         // Each projected field is a synthetic slot read of its input
         // occurrence, never a slot the projection itself produces.
         let input_slots = graph.nodes()[input.index()].output_layout().slots();
@@ -680,3 +677,99 @@ fn actual_writer_compilation_keeps_source_types_and_checks_only_null_differences
 }
 
 mod change_stream;
+
+#[test]
+fn writer_statistics_preserve_the_selected_signature_in_both_phases() {
+    use novarocks_local_compiler::testkit::catalogue::{
+        CountInput::*, ROW_COUNT, assert_count_binding, row_count_catalog,
+    };
+    let fixture = statistics_with_catalog(row_count_catalog(&[Integer, Text]), &ROW_COUNT);
+    let writer = compile_with(&fixture.writer, &fixture.catalog, 1, None).unwrap();
+    let finish = compile_with(&fixture.finish, &fixture.catalog, 1, Some(1)).unwrap();
+    let writer_node = writer.graph().root();
+    let finish_node = finish.graph().root();
+    let ProgramNodeKind::TableWriter {
+        projection,
+        writer_multiplex_layout,
+        partial_aggregates,
+        ..
+    } = writer.graph().nodes()[writer_node.index()].kind()
+    else {
+        panic!("writer")
+    };
+    let ProgramNodeKind::TableFinish {
+        inputs,
+        final_aggregates,
+        ..
+    } = finish.graph().nodes()[finish_node.index()].kind()
+    else {
+        panic!("finish")
+    };
+    let receiver = finish.graph().nodes()[inputs[0].index()].output_layout();
+    assert_eq!(partial_aggregates.len(), 2);
+    assert_eq!(final_aggregates.calls.len(), 2);
+    for (ordinal, input_type) in [DataType::Int64, DataType::Utf8].into_iter().enumerate() {
+        let partial = &partial_aggregates[ordinal];
+        let final_call = &final_aggregates.calls[ordinal];
+        assert_eq!(partial.input_slot_id, projection.layout.slots()[ordinal]);
+        assert_eq!(
+            partial.intermediate_slot_id,
+            writer_multiplex_layout.slots()[4 + ordinal]
+        );
+        assert_eq!(
+            final_call.intermediate_input_slot_id,
+            receiver.slots()[4 + ordinal]
+        );
+        assert_eq!(partial.resolved, final_call.resolved);
+        assert_eq!(partial.resolved.argument_types, [input_type]);
+        assert_eq!(partial.resolved.intermediate_type, DataType::Binary);
+        assert_eq!(partial.resolved.output_type, DataType::Binary);
+        let call = ordinal as u32;
+        for (program, site, frozen, phase) in [
+            (
+                &writer,
+                ProgramCallSite::WriterPartial {
+                    node: writer_node,
+                    call,
+                },
+                partial.frozen.as_ref().unwrap(),
+                AggregateKernelPhase::Partial,
+            ),
+            (
+                &finish,
+                ProgramCallSite::WriterFinal {
+                    node: finish_node,
+                    call,
+                },
+                final_call.frozen.as_ref().unwrap(),
+                AggregateKernelPhase::Final,
+            ),
+        ] {
+            let Some(ProgramStateTemplate::Aggregate { kernel, .. }) = program.state_template(site)
+            else {
+                panic!("missing statistics kernel")
+            };
+            assert_eq!(kernel.contract().phase(), phase);
+            assert_count_binding(
+                &fixture.catalog,
+                frozen,
+                &partial.resolved,
+                kernel.contract(),
+            );
+        }
+    }
+    let missing_second = row_count_catalog(&[Integer]);
+    for (package, dop) in [(&fixture.writer, None), (&fixture.finish, Some(1))] {
+        let error = compile_with(package, &missing_second, 1, dop).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                FragmentCompileError::Owner {
+                    phase: "expressions",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+}

@@ -570,10 +570,14 @@ struct CountStar {
 
 impl CountStar {
     fn bind(catalog: &PureEngineFunctionCatalog) -> Self {
+        Self::bind_named(catalog, "count")
+    }
+
+    fn bind_named(catalog: &PureEngineFunctionCatalog, name: &str) -> Self {
         let bound = catalog
             .metadata()
             .resolve_bound_user(
-                "count",
+                name,
                 FunctionKind::Aggregate,
                 FunctionBindingRequest {
                     arguments: &[],
@@ -898,8 +902,14 @@ fn freeze_counts(
 /// The join produces the filter its probe scan consumes. Returns the probe
 /// package and the COUNT catalogue that compiles it.
 fn count_star_join() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
-    let catalog = count_catalog();
-    let count = CountStar::bind(&catalog);
+    count_star_join_with(count_catalog(), "count")
+}
+
+fn count_star_join_with(
+    catalog: PureEngineFunctionCatalog,
+    name: &str,
+) -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
+    let count = CountStar::bind_named(&catalog, name);
     let mut builder = FragmentBuilder::new(PROBE);
     let scan = add_scan_columns(&mut builder, Distribution::Unconstrained, 1);
     let (build, build_column, constants) = build_fragment(BUILD_EDGE, false);
@@ -1169,3 +1179,53 @@ pub(super) use grouped_topn::ordered_scan_package;
 mod grouped_topn;
 
 mod complete_topn;
+
+#[test]
+fn partial_aggregate_uses_the_installed_overload_with_its_full_signature() {
+    use novarocks_local_compiler::testkit::catalogue::{
+        CountInput::*, ROW_COUNT, assert_count_binding, row_count_catalog,
+    };
+    use novarocks_local_program::{ProgramCallSite, ProgramStateTemplate};
+    let (package, catalog) = count_star_join_with(row_count_catalog(&[Rows, Integer]), &ROW_COUNT);
+    let compile = |catalog: &_| {
+        let validated =
+            validate_fragment_connectors(Arc::clone(&package), &connectors(), &FixtureControl)
+                .unwrap();
+        compile_fragment(validated, catalog, options(None), &FixtureControl)
+    };
+    let program = compile(&catalog).unwrap();
+    let node = program.graph().root();
+    let ProgramNodeKind::Aggregate { functions, .. } = program.graph().nodes()[node.index()].kind()
+    else {
+        panic!("partial aggregate")
+    };
+    let [call] = functions.as_slice() else {
+        panic!("one call")
+    };
+    let Some(ProgramStateTemplate::Aggregate { kernel, .. }) =
+        program.state_template(ProgramCallSite::Aggregate { node, call: 0 })
+    else {
+        panic!("aggregate kernel")
+    };
+    assert_eq!(kernel.contract().phase(), AggregateKernelPhase::Partial);
+    let resolved = call.resolved.as_ref().unwrap();
+    assert!(resolved.argument_types.is_empty());
+    assert_eq!(resolved.intermediate_type, DataType::Int64);
+    assert_count_binding(
+        &catalog,
+        call.frozen.as_ref().unwrap(),
+        resolved,
+        kernel.contract(),
+    );
+    let error = compile(&row_count_catalog(&[Integer])).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            FragmentCompileError::Owner {
+                phase: "expressions",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}

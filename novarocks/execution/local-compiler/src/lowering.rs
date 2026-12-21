@@ -2265,7 +2265,6 @@ fn lower_with_creation<
     let profile = CompileProfile::new(
         options.pipeline_dop,
         options.root_sink_dop,
-        root_layout.identity_for_compile(work.control())?,
         options.kernel_abi,
     );
     let mut requirement_entries = source_requirements;

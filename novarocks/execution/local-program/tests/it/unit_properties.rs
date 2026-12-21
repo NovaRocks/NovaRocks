@@ -115,7 +115,6 @@ fn graph(
         CompileProfile::new(
             NonZeroUsize::new(1).unwrap(),
             None,
-            layout.identity().unwrap(),
             KernelAbiVersion::CURRENT,
         ),
         BindingRequirements::try_new(requirements).unwrap(),

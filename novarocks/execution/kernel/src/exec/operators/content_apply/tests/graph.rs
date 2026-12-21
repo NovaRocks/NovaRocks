@@ -404,7 +404,6 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
             },
         )
         .collect();
-    let identity = nodes[root.index()].output_layout().identity().unwrap();
     let graph = LocalProgramGraph::try_new_with_outputs(
         nodes,
         root,
@@ -412,7 +411,6 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
         CompileProfile::new(
             NonZeroUsize::new(dop).unwrap(),
             None,
-            identity,
             KernelAbiVersion::CURRENT,
         ),
         BindingRequirements::try_new(requirements).unwrap(),

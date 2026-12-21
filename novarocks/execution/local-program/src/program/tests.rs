@@ -55,7 +55,7 @@ fn shares_flat_values_and_expressions_across_instances() {
         nodes,
         ProgramNodeId::new(1),
         &exprs,
-        profile(&layout),
+        profile(),
         BindingRequirements::try_new(vec![BindingRequirement::ResultSink {
             layout: layout.clone(),
         }])
@@ -103,7 +103,7 @@ fn flat_program_node_counts_scale_n_2n_4n() {
             nodes,
             ProgramNodeId::new(width),
             &Vec::new(),
-            profile(&layout),
+            profile(),
             BindingRequirements::try_new(vec![]).unwrap(),
         )
         .unwrap();

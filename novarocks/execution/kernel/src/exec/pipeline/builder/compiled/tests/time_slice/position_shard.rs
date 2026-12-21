@@ -106,17 +106,11 @@ fn checked_program(
     requirements: Vec<BindingRequirement>,
     facts: CompiledProgramFacts,
 ) -> Arc<LocalProgram> {
-    let layout_identity = nodes[root.index()].output_layout().identity().unwrap();
     let graph = LocalProgramGraph::try_new_with_sink(
         nodes,
         root,
         &[],
-        CompileProfile::new(
-            NonZeroUsize::MIN,
-            None,
-            layout_identity,
-            KernelAbiVersion::CURRENT,
-        ),
+        CompileProfile::new(NonZeroUsize::MIN, None, KernelAbiVersion::CURRENT),
         BindingRequirements::try_new(requirements).unwrap(),
         Some(sink),
     )
