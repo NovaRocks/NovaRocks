@@ -3564,6 +3564,7 @@ dependencies = [
  "bytes",
  "futures",
  "h2",
+ "loom",
  "novarocks-cluster-types",
  "novarocks-coordination-runtime",
  "novarocks-coordination-types",

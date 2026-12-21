@@ -62,3 +62,17 @@ async fn capacity_capture_uses_original_rpc_pools_without_legacy_transport_owner
     );
     assert!(pool_refused);
 }
+
+#[tokio::test]
+async fn only_the_original_role_can_close_and_drain_connection_jobs() {
+    let mut original = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+    let mut projection = original.clone();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    assert!(projection.drain_original_rpc_until(deadline).await.is_err());
+    original.drain_original_rpc_until(deadline).await.unwrap();
+    original.drain_original_rpc_until(deadline).await.unwrap();
+    original
+        .shutdown_connector_io_until(deadline)
+        .await
+        .unwrap();
+}

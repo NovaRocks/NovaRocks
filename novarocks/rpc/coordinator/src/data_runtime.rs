@@ -1,6 +1,9 @@
 //! FE-owned runtime access for synchronous RPC transport ports.
 
-use novarocks_coordination_runtime::ControlTransportExecutor;
+use novarocks_coordination_runtime::TransportExecutor;
+
+mod dial_owner;
+pub use dial_owner::DialOwner;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::future::Future;
@@ -492,7 +495,10 @@ pub struct WorkerCalls {
     #[cfg(novarocks_dev_controls)]
     pub observation_execution: Option<novarocks_execution_types::QueryExecutionId>,
     handle: Handle,
-    pub(super) control: ControlTransportExecutor,
+    pub(super) control: TransportExecutor,
+    pub(super) dials: dial_owner::DialRegistration,
+    #[cfg(test)]
+    fixture_owner: Option<Arc<DialOwner>>,
     #[cfg(test)]
     pub(super) before_control_dial: Option<fn()>,
     rpc_trust: Arc<RpcTrust>,
@@ -507,31 +513,42 @@ pub struct WorkerCalls {
 impl WorkerCalls {
     pub fn with_admission(
         handle: Handle,
-        control: ControlTransportExecutor,
+        control: TransportExecutor,
         rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
         task_transport_budget: TransportBudget,
         transport_admission: RpcTransportAdmission,
-    ) -> Self {
-        Self {
-            handle,
-            control,
-            #[cfg(test)]
-            before_control_dial: None,
-            rpc_trust,
-            rpc_transport,
-            transport_admission,
-            task_message_limits: task_transport_budget.message_limits(),
-            channels: Arc::new(Mutex::new(ChannelPools::default())),
-            rpc_ready: Arc::new(tokio::sync::Notify::new()),
-            transport_budget: task_transport_budget,
-            #[cfg(novarocks_dev_controls)]
-            subscription_scope: None,
-            #[cfg(novarocks_dev_controls)]
-            control_rpc: None,
-            #[cfg(novarocks_dev_controls)]
-            observation_execution: None,
-        }
+    ) -> (Self, DialOwner) {
+        let (owner, dials) = DialOwner::new();
+        (
+            Self {
+                handle,
+                control,
+                dials,
+                #[cfg(test)]
+                fixture_owner: None,
+                #[cfg(test)]
+                before_control_dial: None,
+                rpc_trust,
+                rpc_transport,
+                transport_admission,
+                task_message_limits: task_transport_budget.message_limits(),
+                channels: Arc::new(Mutex::new(ChannelPools::default())),
+                rpc_ready: Arc::new(tokio::sync::Notify::new()),
+                transport_budget: task_transport_budget,
+                #[cfg(novarocks_dev_controls)]
+                subscription_scope: None,
+                #[cfg(novarocks_dev_controls)]
+                control_rpc: None,
+                #[cfg(novarocks_dev_controls)]
+                observation_execution: None,
+            },
+            owner,
+        )
+    }
+
+    pub fn control_executor(&self) -> &TransportExecutor {
+        &self.control
     }
 
     #[cfg(test)]
@@ -541,14 +558,16 @@ impl WorkerCalls {
         rpc_transport: RpcClientTransport,
         task_transport_budget: TransportBudget,
     ) -> Result<Self, String> {
-        Ok(Self::with_admission(
+        let (mut calls, owner) = Self::with_admission(
             handle.clone(),
             novarocks_coordination_runtime::CoordinationExecutor::for_test(handle).transport(),
             rpc_trust,
             rpc_transport,
             task_transport_budget,
             RpcTransportAdmission::coordinator(None).map_err(|error| error.to_string())?,
-        ))
+        );
+        calls.fixture_owner = Some(Arc::new(owner));
+        Ok(calls)
     }
     pub const fn task_message_limits(&self) -> novarocks_rpc_codec::TransportMessageLimits {
         self.task_message_limits
@@ -623,6 +642,13 @@ impl WorkerCalls {
         deadline: std::time::Instant,
     ) -> Result<(), String> {
         self.close_rpc_outgoing()?;
+        self.wait_rpc_outgoing_until(deadline).await
+    }
+
+    pub async fn wait_rpc_outgoing_until(
+        &self,
+        deadline: std::time::Instant,
+    ) -> Result<(), String> {
         self.transport_admission
             .wait_coordinator_outgoing_until(tokio::time::Instant::from_std(deadline))
             .await

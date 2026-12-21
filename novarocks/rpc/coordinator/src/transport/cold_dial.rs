@@ -202,6 +202,7 @@ pub(super) struct ControlPeer {
     pub(super) generation: HeartbeatChannelGeneration,
     pub(super) incoming: novarocks_rpc_trust::RpcIncomingAdapter,
     pub(super) calls: WorkerCalls,
+    _owner: crate::data_runtime::DialOwner,
 }
 
 impl ControlPeer {
@@ -219,7 +220,7 @@ impl ControlPeer {
         );
         let material = AutomaticTlsMaterial::for_endpoint(trust.clone(), address.clone()).unwrap();
         let incoming = RpcIncomingAdapter::automatic(&material);
-        let calls = WorkerCalls::with_admission(
+        let (calls, owner) = WorkerCalls::with_admission(
             data,
             novarocks_coordination_runtime::CoordinationExecutor::for_test(
                 tokio::runtime::Handle::current(),
@@ -261,6 +262,7 @@ impl ControlPeer {
             generation,
             incoming,
             calls,
+            _owner: owner,
         }
     }
 
