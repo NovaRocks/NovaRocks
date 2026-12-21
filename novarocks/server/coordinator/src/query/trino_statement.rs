@@ -7,6 +7,9 @@ pub(crate) mod prepared_description;
 use super::*;
 
 mod kill_query;
+mod operation_access;
+#[cfg(test)]
+mod tests;
 use crate::query_execution::dml::truncate::{TruncateCommand, TruncateTarget};
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
@@ -552,6 +555,10 @@ impl CoordinatorQuerySession {
             mut statement,
             input,
         } = entry;
+        let access = operation_access::CommandAccess::new(&self.access, &input);
+        if let Err(error) = operation_access::while_active(&input, access.product(&command)).await {
+            return Ok(self.governed_typed_error(error, statement));
+        }
         let router = self.service.product_command_router.clone();
         let command = match command {
             ProductSqlCommand::Catalog(command) => match *command {
@@ -716,6 +723,12 @@ impl CoordinatorQuerySession {
                 &preparation,
                 input.request.execution().sql_semantics(),
             )
+        {
+            return Ok(self.governed_typed_error(error, statement));
+        }
+        let access = operation_access::CommandAccess::new(&self.access, &input);
+        if let Err(error) =
+            operation_access::while_active(&input, access.preparation(&source, &preparation)).await
         {
             return Ok(self.governed_typed_error(error, statement));
         }
@@ -1354,7 +1367,10 @@ impl CoordinatorQuerySession {
         let timing = statement.take_control_timing();
         let execution_owner =
             super::command_task::CommandRoot::new(execution_owner, &input.cancellation);
+        let access = self.access.clone();
         let worker = Box::pin(async move {
+            let publisher = view.clone();
+            let original = source.clone();
             let body = move |request: &RequestContext, context: &CommandContext| {
                 let command = match &command {
                     TrinoViewInput::Create(node) => {
@@ -1381,9 +1397,46 @@ impl CoordinatorQuerySession {
                 )
                 .map_err(|error| error.with_analysis_source(&source))
             };
-            let result = execute_product_command_edge(executor, input.request, input.command, body)
+            let result = async {
+                let result = run_product_command(
+                    executor.clone(),
+                    input.request.clone(),
+                    input.command.clone(),
+                    body,
+                )
                 .await
-                .map_err(product_command_error);
+                .map_err(|error| product_command_error(error.into_command_error()))?;
+                let prepared = match result {
+                    crate::view::command::ViewExecution::Complete(output) => return Ok(output),
+                    crate::view::command::ViewExecution::Create(prepared) => prepared,
+                };
+                // INVOKER views use ordinary SELECT on the bound definition, from
+                // the same analysis that produced the declaration for publication.
+                for read in &prepared.reads {
+                    crate::query_execution::completion_facts::check_select(
+                        input.command.connector_context().stop(),
+                        &access,
+                        read,
+                    )
+                    .await
+                    .map_err(|error| {
+                        product_command_error(
+                            CommandError::from(error).with_analysis_source(&original),
+                        )
+                    })?;
+                }
+                execute_product_command_edge(
+                    executor,
+                    input.request,
+                    input.command,
+                    move |_, context| {
+                        publisher.publish_create(*prepared, &original, context.connector_context())
+                    },
+                )
+                .await
+                .map_err(product_command_error)
+            }
+            .await;
             Ok((result, execution_owner.returned()))
         }) as TypedCommandWorker;
         self.finish_command_worker(statement, input.cancellation, worker)

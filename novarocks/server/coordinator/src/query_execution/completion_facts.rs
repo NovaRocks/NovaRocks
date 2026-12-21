@@ -441,7 +441,7 @@ async fn wait_for_access(
     }
 }
 
-async fn check_select(
+pub(crate) async fn check_select(
     stop: &novarocks_resource_api::stop::StopToken,
     access: &novarocks_access_control::StatementAccess,
     read: &novarocks_sql::compiler::RelationAccess,
@@ -471,7 +471,17 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
         }
         let access = statement_access(&self.owners, &self.scope)?;
         for read in relations {
-            check_select(self.scope.connector_context.stop(), &access, read).await?;
+            let target = self
+                .scope
+                .query_local_overlays
+                .iter()
+                .find_map(|overlay| overlay.mutation_access(read));
+            check_select(
+                self.scope.connector_context.stop(),
+                &access,
+                target.as_ref().unwrap_or(read),
+            )
+            .await?;
         }
         Ok(())
     }

@@ -84,7 +84,7 @@ impl StatisticsAttemptExecutorPorts {
     }
 }
 
-fn resolve_columns(
+pub(super) fn resolve_columns(
     request: &StatisticsAttemptRequest,
     bound_columns: &[FieldRef],
 ) -> Result<Vec<FieldRef>, StatisticsApplicationError> {

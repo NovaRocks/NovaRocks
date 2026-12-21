@@ -182,28 +182,32 @@ impl IcebergMetadataCpuOriginal {
             })),
         )
     }
-    async fn read_original(
+    async fn prepare_summary(
         self: Arc<Self>,
-        cpu: Arc<dyn StatisticsCpuPort>,
         metadata: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
-    ) -> Result<(), ConnectorError> {
-        let result = self.drive_read(&cpu, &metadata).await;
-        // Ordinary result is received into the original body before this F
-        // can exit or be dropped. The CPU port independently preserves health.
-        if let Err(error) = result {
-            let mut loan = BodyLoan::take(&self);
-            let CpuBody::Read(body) = &mut loan.body.as_mut().unwrap().body else {
-                unreachable!()
-            };
-            if !body.result_ready() {
-                body.fail(error);
-            }
+    ) -> Result<Option<arrow::datatypes::Fields>, ConnectorError> {
+        let result = self.prepare_metadata(&metadata).await;
+        let mut loan = BodyLoan::take(&self);
+        let CpuBody::Read(body) = &mut loan.body.as_mut().unwrap().body else {
+            unreachable!()
+        };
+        if let Err(error) = result
+            && !body.result_ready()
+        {
+            body.fail(error);
         }
-        Ok(())
+        if body.result_ready() {
+            return Ok(None);
+        }
+        let table = body
+            .metadata
+            .as_ref()
+            .ok_or_else(|| invalid("Missing prepared statistics table"))?;
+        Ok(Some(table.schema().fields().clone()))
     }
-    async fn drive_read(
+
+    async fn prepare_metadata(
         self: &Arc<Self>,
-        cpu: &Arc<dyn StatisticsCpuPort>,
         metadata: &Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     ) -> Result<(), ConnectorError> {
         {
@@ -228,15 +232,41 @@ impl IcebergMetadataCpuOriginal {
         let mut input =
             Some(novarocks_connector_api::connector::ConnectorMetadataCpuInput(self.clone()));
         metadata.submit_metadata_in(&mut input)?;
-        std::future::poll_fn(|cx| metadata.poll_finished(cx)).await?;
+        std::future::poll_fn(|cx| metadata.poll_finished(cx)).await
+    }
+
+    async fn read_original(
+        self: Arc<Self>,
+        cpu: Arc<dyn StatisticsCpuPort>,
+        metadata: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
+    ) -> Result<(), ConnectorError> {
+        let result = self.drive_read(&cpu, &metadata).await;
+        // Ordinary result is received into the original body before this F
+        // can exit or be dropped. The CPU port independently preserves health.
+        if let Err(error) = result {
+            let mut loan = BodyLoan::take(&self);
+            let CpuBody::Read(body) = &mut loan.body.as_mut().unwrap().body else {
+                unreachable!()
+            };
+            if !body.result_ready() {
+                body.fail(error);
+            }
+        }
+        Ok(())
+    }
+    async fn drive_read(
+        self: &Arc<Self>,
+        cpu: &Arc<dyn StatisticsCpuPort>,
+        metadata: &Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
+    ) -> Result<(), ConnectorError> {
         let empty_summary = {
             let mut loan = BodyLoan::take(self);
             let original = loan.body.as_mut().unwrap();
             let CpuBody::Read(body) = &mut original.body else {
                 unreachable!()
             };
-            if body.result_ready() {
-                return Ok(());
+            if body.metadata.is_none() {
+                return Err(invalid("Statistics read requires a prepared table"));
             }
             if body.snapshot_id.is_none() {
                 body.files = Some(Vec::new());
@@ -295,10 +325,7 @@ impl IcebergMetadataCpuOriginal {
         run_read(cpu, self).await
     }
     pub(crate) fn read_future_bytes() -> usize {
-        fn bytes<A, B, C, F>(_: fn(A, B, C) -> F) -> usize {
-            std::mem::size_of::<F>()
-        }
-        bytes(Self::read_original)
+        super::future2_bytes(Self::prepare_summary).max(super::future3_bytes(Self::read_original))
     }
 }
 async fn run_read(
@@ -315,6 +342,12 @@ impl StatisticsSummaryReadOriginal for IcebergMetadataCpuOriginal {
     }
     fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
         self.incarnation
+    }
+    fn prepare(
+        self: Arc<Self>,
+        metadata: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
+    ) -> StatisticsSessionFuture<'static, Option<arrow::datatypes::Fields>> {
+        Box::pin(Self::prepare_summary(self, metadata))
     }
     fn read(
         self: Arc<Self>,

@@ -576,3 +576,134 @@ async fn quoted_metadata_fences_displaced_catalog_and_wrong_planning_pin_before_
     }
     assert!(bindings.captured_bindings().is_empty());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn suffix_access_survives_aliases_and_memo_hits_without_a_base_table_probe() {
+    with_gate(|gate, context| Box::pin(check_suffix_reads(gate, context))).await;
+}
+
+async fn check_suffix_reads(gate: &Arc<MvRefreshPreparationIo>, context: &ConnectorRequestContext) {
+    use crate::fixtures::functions::{Aggregate, Value, installed};
+    use novarocks_access_control::{
+        AccessError, AccessSubject, CatalogAction, StatementAccess, TableName,
+    };
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_sql::compiler::{SqlPreparedParameters, SqlSessionContext};
+
+    let sealed = installed(&[&Aggregate, &Value]);
+    let installed = InstalledIcebergCatalog::new().await;
+    let controls = CountedInstalledControls::new(&installed.controls);
+    let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
+    let catalog = installed.materializer(&controls, context.clone(), &bindings);
+    let initial = installed.quoted_preparation(&bindings);
+    let _ = drive_metadata_read(gate, context, &catalog, &controls, &initial.needs()[0]).await;
+    let session = SqlSessionContext {
+        current_catalog: Some("ice".into()),
+        current_database: "db".into(),
+        sql_semantics: Default::default(),
+        optimizer_settings: Default::default(),
+    };
+    let policy = Arc::new(TestPolicy::default());
+    policy.decide(|subject, call| {
+        let Call::Catalog(_, CatalogAction::SelectFromColumns { table, .. }) = call else {
+            panic!("expected SELECT")
+        };
+        match (subject.user().as_ref(), table.table.as_str()) {
+            ("base-reader", "orders") | ("metadata-reader", "orders$files") => Ok(()),
+            _ => Err(AccessError::Denied("Cannot select relation".into())),
+        }
+    });
+    for (sql, expected) in [
+        (
+            r#"SELECT count(*) FROM ice.db."orders$files""#,
+            vec![vec![]],
+        ),
+        (
+            r#"SELECT count(*) FROM ice.db."orders$files" WHERE x IS NOT NULL"#,
+            vec![vec!["x"]],
+        ),
+        (
+            r#"SELECT count(*) FROM ice.db."orders$files" a JOIN ice.db."orders$files" b ON a.x=b.x"#,
+            vec![vec!["x"], vec!["x"]],
+        ),
+    ] {
+        let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
+        let parameters = SqlPreparedParameters::describe_query(&query);
+        let qualifications = bindings
+            .observe_catalog_qualifications(&[ice()], Some(installed.application.as_ref()))
+            .unwrap();
+        let mut preparation = SqlCapturedCatalogPreparation::try_new_description(
+            query,
+            &parameters,
+            &session,
+            SqlCompileControl::unbounded(),
+            qualifications,
+        )
+        .unwrap();
+        while !preparation.needs().is_empty() {
+            let mut facts = Vec::new();
+            for need in preparation.needs() {
+                facts.push(catalog.resolve_relation_fact_async(need).await.unwrap());
+            }
+            preparation = preparation
+                .continue_catalog(facts.into_boxed_slice())
+                .unwrap();
+        }
+        let description = preparation
+            .describe(
+                &parameters,
+                &session,
+                sealed.metadata(),
+                crate::application::test_constant_policy(),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(description.relation_access.len(), expected.len());
+        for (read, columns) in description.relation_access.iter().zip(expected) {
+            assert_eq!(read.relation.table, "orders$files");
+            assert_eq!(
+                read.columns,
+                columns.into_iter().map(str::to_owned).collect()
+            );
+            for user in ["metadata-reader", "base-reader"] {
+                let access = StatementAccess {
+                    subject: AccessSubject::new(user, vec![]).unwrap(),
+                    policy: policy.clone(),
+                };
+                let result = crate::query_execution::completion_facts::check_select(
+                    context.stop(),
+                    &access,
+                    read,
+                )
+                .await;
+                if user == "metadata-reader" {
+                    result.unwrap();
+                } else {
+                    assert!(
+                        matches!(result,Err(SqlCompileError::Analyze(error)) if error.kind() == novarocks_sql::analyze_error::AnalyzeErrorKind::PermissionDenied)
+                    );
+                }
+                assert_eq!(
+                    policy.calls().last(),
+                    Some(&(
+                        access.subject,
+                        Call::Catalog(
+                            "ice".into(),
+                            CatalogAction::SelectFromColumns {
+                                table: TableName::new("db", "orders$files"),
+                                branch: None,
+                                columns: read.columns.clone(),
+                            }
+                        )
+                    ))
+                );
+            }
+        }
+    }
+    assert_eq!(installed.counts.table_prepare.load(Ordering::Relaxed), 1);
+    assert_eq!(installed.counts.table_load.load(Ordering::Relaxed), 0);
+    assert_eq!(installed.counts.reference.load(Ordering::Relaxed), 0);
+    assert_eq!(installed.counts.source_prepare.load(Ordering::Relaxed), 0);
+    assert_eq!(bindings.captured_bindings().len(), 1);
+}

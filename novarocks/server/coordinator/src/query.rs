@@ -243,6 +243,7 @@ where
 
 #[derive(Clone)]
 struct CoordinatorCatalogCommandConsumer {
+    policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
     catalog: CatalogCommandExecutor,
     view: ViewCommandExecutor,
     iceberg_ref: IcebergRefCommandExecutor,
@@ -341,6 +342,63 @@ impl CatalogCommandConsumer for CoordinatorCatalogCommandConsumer {
             });
         }
         let catalog = self.catalog.clone();
+        if let novarocks_sql::semantic::CatalogSqlCommand::ShowCreateTable { name } = command {
+            let executor = self.executor.clone();
+            let policy = self.policy.clone();
+            return Box::pin(async move {
+                let novarocks_connector_types::OperationIdentity::Statement(subject) =
+                    command_context.connector_context().identity()
+                else {
+                    return Err(CommandError::new(
+                        CommandErrorKind::Failed,
+                        "SHOW CREATE TABLE requires a statement identity",
+                    ));
+                };
+                let access = novarocks_access_control::StatementAccess {
+                    subject: subject.clone(),
+                    policy,
+                };
+                let cancellation = request_context.execution().cancellation().clone();
+                let definition = run_product_command(
+                    executor,
+                    request_context,
+                    command_context,
+                    move |request, command| {
+                        crate::catalog_application::command::execute_show_create_table(
+                            &catalog,
+                            name,
+                            request.session().current_catalog(),
+                            request.session().current_database(),
+                            command.connector_context(),
+                            local_command_producer(request).map_err(procedure_command_error)?,
+                        )
+                    },
+                )
+                .await
+                .map_err(SynchronousCommandFailure::into_command_error)?;
+                // The undisclosed result and its field list come from the same
+                // definition facts. Only release a complete, visible declaration.
+                let denied = |error| {
+                    CommandError::from(novarocks_sql::compiler::SqlCompileError::access(
+                        error,
+                        novarocks_sql_parser::SYNTHETIC,
+                    ))
+                };
+                let visible = tokio::select! {
+                    biased;
+                    _ = cancellation.cancelled() => {
+                        return Err(CommandError::new(CommandErrorKind::Cancelled, "SHOW CREATE TABLE was cancelled"));
+                    }
+                    visible = access.filter_columns(&definition.catalog, definition.columns.clone()) => visible.map_err(denied)?,
+                };
+                if visible != definition.columns {
+                    return Err(denied(novarocks_access_control::AccessError::Denied(
+                        "Cannot show table definition with hidden columns".into(),
+                    )));
+                }
+                Ok(definition.output)
+            });
+        }
         let view = self.view.clone();
         let iceberg_ref = self.iceberg_ref.clone();
         execute_product_command_edge(
@@ -381,7 +439,6 @@ impl CatalogCommandConsumer for CoordinatorCatalogCommandConsumer {
                         context.session().current_catalog(),
                         context.session().current_database(),
                         command_context.connector_context(),
-                        context,
                     ),
                 }
             },
@@ -513,9 +570,11 @@ pub(crate) fn product_command_router(
     statistics: StatisticsCommandExecutor,
     executor: DispatchExecutor,
     connector_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
+    policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
 ) -> ProductCommandRouter {
     ProductCommandRouter::new(
         Arc::new(CoordinatorCatalogCommandConsumer {
+            policy,
             catalog,
             view,
             iceberg_ref,
@@ -1448,6 +1507,8 @@ impl CoordinatorQuerySession {
         .map_err(internal_error)?;
         let context = resolve_database_context(
             &self.service.session_catalog_resolver,
+            &self.access,
+            &cancellation,
             current_catalog.as_deref(),
             namespace,
             connector_context,
@@ -1676,6 +1737,8 @@ fn normalize_session_namespace_part(raw: &str) -> Result<String, QueryServiceErr
 
 async fn resolve_database_context(
     resolver: &SessionCatalogService,
+    access: &novarocks_access_control::StatementAccess,
+    cancellation: &QueryCancellationView,
     current_catalog: Option<&str>,
     namespace: SessionNamespace<'_>,
     connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
@@ -1693,6 +1756,17 @@ async fn resolve_database_context(
     if catalog != DEFAULT_CATALOG {
         resolver.require_external_catalog_ready(catalog)?;
     }
+    let visible = tokio::select! {
+        biased;
+        reason = cancellation.cancelled() => return Err(cancellation_error(reason)),
+        visible = access.filter_catalogs([catalog.to_owned()].into()) => visible?,
+    };
+    if !visible.contains(catalog) {
+        return Err(novarocks_access_control::AccessError::Denied(format!(
+            "Cannot access catalog {catalog}"
+        ))
+        .into());
+    }
     let database = normalize_session_namespace_part(&namespace.schema.value)?;
     let exists = if catalog == DEFAULT_CATALOG {
         resolver.database_exists(&database)?
@@ -1703,6 +1777,17 @@ async fn resolve_database_context(
     };
     if !exists {
         return Err(UseAdmitError::schema_not_found(catalog, &database));
+    }
+    let visible = tokio::select! {
+        biased;
+        reason = cancellation.cancelled() => return Err(cancellation_error(reason)),
+        visible = access.filter_schemas(catalog, [database.clone()].into()) => visible?,
+    };
+    if !visible.contains(&database) {
+        return Err(novarocks_access_control::AccessError::Denied(format!(
+            "Cannot access schema {catalog}.{database}"
+        ))
+        .into());
     }
     Ok(DatabaseContext {
         catalog: requested_catalog,
@@ -2585,6 +2670,10 @@ mod tests {
                     command.connector_context(),
                     request,
                 )
+                .map(|result| match result {
+                    crate::view::command::ViewExecution::Complete(output) => output,
+                    _ => panic!("DROP VIEW cannot create a declaration"),
+                })
             },
         )
         .await

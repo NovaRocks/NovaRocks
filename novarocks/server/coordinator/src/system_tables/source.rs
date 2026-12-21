@@ -135,6 +135,10 @@ pub(crate) struct MetadataNames {
 }
 
 impl MetadataNames {
+    pub(crate) fn retain_visible(&mut self, visible: &novarocks_access_control::Names) {
+        self.names.retain(|name| visible.contains(name));
+    }
+
     /// Keep the FE copies charged while any caller borrows the listing.
     /// The provider still owns the original listing, pagination, and I/O.
     pub(crate) fn copy<'a, I: Iterator<Item = &'a str>>(
@@ -220,7 +224,6 @@ impl<'a> IntoIterator for &'a MetadataNames {
 pub(crate) struct RuntimeMetadataObservation<'a> {
     pub(crate) metadata: &'a super::runtime::CoordinatorRuntimeMetadata,
     pub(crate) capacity: &'a novarocks_query::admitted_query_context::QueryResultCapacityBinding,
-    pub(crate) access: Option<novarocks_access_control::StatementAccess>,
 }
 
 /// Implementations retain the original statement pins, I/O owner and CPU
@@ -228,6 +231,8 @@ pub(crate) struct RuntimeMetadataObservation<'a> {
 /// or cancelling a provider future does not retire those original resources.
 #[async_trait]
 pub(crate) trait StatementSystemTableSource: Send + Sync {
+    fn access(&self) -> Result<novarocks_access_control::StatementAccess, SystemTableError>;
+
     fn query_id(&self) -> Option<&str> {
         None
     }

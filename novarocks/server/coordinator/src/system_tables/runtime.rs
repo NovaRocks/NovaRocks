@@ -138,16 +138,15 @@ impl CoordinatorRuntimeMetadata {
                 .context
                 .original_operation_control()
                 .check_active()?;
-            let (rows, next) = self
-                .queries
-                .visible_client_queries(
+            let (rows, next) = super::ListingAccess::new(access, request.context)
+                .wait(self.queries.visible_client_queries(
                     access,
                     ids,
                     previous.as_deref(),
                     request.batch_target_rows,
                     columns,
                     now,
-                )
+                ))
                 .await?;
             for row in rows {
                 emit_query(batches, request, &row).await?;

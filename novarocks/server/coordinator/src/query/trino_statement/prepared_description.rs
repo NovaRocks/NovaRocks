@@ -294,6 +294,10 @@ async fn run_description(
         .connector_context()
         .clone()
         .with_io_admission(io);
+    if let TrinoStatementAction::Prepare(preparation) = job.description.target.as_ref() {
+        let access = operation_access::CommandAccess::new(&job.access, &job.input);
+        operation_access::while_active(&job.input, access.preparation(source, preparation)).await?;
+    }
     let (mut query, write, overlays) = match *job.description.target {
         TrinoStatementAction::Query(TrinoQueryAction::Read(query)) => (query, None, Vec::new()),
         TrinoStatementAction::Prepare(preparation @ TrinoStatementPreparation::Insert(_)) => {

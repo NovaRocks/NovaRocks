@@ -20,6 +20,7 @@
 
 use async_trait::async_trait;
 use novarocks_access_control::*;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
@@ -42,6 +43,10 @@ pub struct TestPolicy {
     decision: Mutex<Option<Arc<Decision>>>,
     pending: Mutex<Vec<Pending>>,
     hidden_owners: Mutex<Names>,
+    hidden_catalogs: Mutex<Names>,
+    hidden_schemas: Mutex<BTreeMap<String, Names>>,
+    hidden_tables: Mutex<BTreeMap<String, Tables>>,
+    hidden_columns: Mutex<BTreeMap<String, Columns>>,
 }
 
 struct Pending {
@@ -55,6 +60,38 @@ impl TestPolicy {
         self.hidden_owners.lock().unwrap().insert(user.to_owned());
     }
 
+    pub fn hide_catalog(&self, catalog: &str) {
+        self.hidden_catalogs
+            .lock()
+            .unwrap()
+            .insert(catalog.to_owned());
+    }
+    pub fn hide_schema(&self, catalog: &str, schema: &str) {
+        self.hidden_schemas
+            .lock()
+            .unwrap()
+            .entry(catalog.into())
+            .or_default()
+            .insert(schema.to_owned());
+    }
+    pub fn hide_table(&self, catalog: &str, table: TableName) {
+        self.hidden_tables
+            .lock()
+            .unwrap()
+            .entry(catalog.into())
+            .or_default()
+            .insert(table);
+    }
+    pub fn hide_column(&self, catalog: &str, table: TableName, column: &str) {
+        self.hidden_columns
+            .lock()
+            .unwrap()
+            .entry(catalog.into())
+            .or_default()
+            .entry(table)
+            .or_default()
+            .insert(column.to_owned());
+    }
     pub fn calls(&self) -> Vec<(AccessSubject, Call)> {
         self.calls.lock().unwrap().clone()
     }
@@ -113,8 +150,10 @@ impl SystemAccessControl for TestPolicy {
         owners.retain(|owner| !hidden.contains(owner));
         Ok(owners)
     }
-    async fn filter_catalogs(&self, s: &AccessSubject, catalogs: Names) -> AccessResult<Names> {
+    async fn filter_catalogs(&self, s: &AccessSubject, mut catalogs: Names) -> AccessResult<Names> {
         self.record(s, Call::Catalogs(catalogs.clone())).await?;
+        let hidden = self.hidden_catalogs.lock().unwrap();
+        catalogs.retain(|name| !hidden.contains(name));
         Ok(catalogs)
     }
 }
@@ -134,30 +173,43 @@ impl ConnectorAccessControl for TestPolicy {
         &self,
         s: &AccessSubject,
         catalog: &str,
-        schemas: Names,
+        mut schemas: Names,
     ) -> AccessResult<Names> {
         self.record(s, Call::Schemas(catalog.into(), schemas.clone()))
             .await?;
+        if let Some(hidden) = self.hidden_schemas.lock().unwrap().get(catalog) {
+            schemas.retain(|name| !hidden.contains(name));
+        }
         Ok(schemas)
     }
     async fn filter_tables(
         &self,
         s: &AccessSubject,
         catalog: &str,
-        tables: Tables,
+        mut tables: Tables,
     ) -> AccessResult<Tables> {
         self.record(s, Call::Tables(catalog.into(), tables.clone()))
             .await?;
+        if let Some(hidden) = self.hidden_tables.lock().unwrap().get(catalog) {
+            tables.retain(|name| !hidden.contains(name));
+        }
         Ok(tables)
     }
     async fn filter_columns(
         &self,
         s: &AccessSubject,
         catalog: &str,
-        columns: Columns,
+        mut columns: Columns,
     ) -> AccessResult<Columns> {
         self.record(s, Call::Columns(catalog.into(), columns.clone()))
             .await?;
+        if let Some(hidden) = self.hidden_columns.lock().unwrap().get(catalog) {
+            for (table, names) in &mut columns {
+                if let Some(excluded) = hidden.get(table) {
+                    names.retain(|name| !excluded.contains(name));
+                }
+            }
+        }
         Ok(columns)
     }
 }

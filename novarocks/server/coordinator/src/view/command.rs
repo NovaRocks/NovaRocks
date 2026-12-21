@@ -22,6 +22,11 @@ use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_query::view::{ViewCommand, ViewRequestContext, ViewStatementResult};
 
+pub(crate) enum ViewExecution {
+    Complete(StatementResult),
+    Create(Box<novarocks_query::view::PreparedViewCreation>),
+}
+
 #[derive(Clone)]
 pub(crate) struct ViewCommandExecutor {
     kernel: ViewExecutionKernel,
@@ -40,7 +45,7 @@ impl ViewCommandExecutor {
         statement_session: Option<&novarocks_sql::sql_mode::StatementSessionEnvironment>,
         connector_context: &ConnectorRequestContext,
         request: &novarocks_query::admitted_query_context::RequestContext,
-    ) -> Result<StatementResult, novarocks_query::api::CommandError> {
+    ) -> Result<ViewExecution, novarocks_query::api::CommandError> {
         let producer = matches!(&command, ViewCommand::ShowCreate { .. })
             .then(|| crate::query::local_command_producer(request))
             .transpose()
@@ -58,13 +63,31 @@ impl ViewCommandExecutor {
                 },
             )
             .and_then(|result| match result {
-                ViewStatementResult::Ok => Ok(StatementResult::Ok),
+                ViewStatementResult::PreparedCreate(prepared) => {
+                    Ok(ViewExecution::Create(prepared))
+                }
+                ViewStatementResult::Ok => Ok(ViewExecution::Complete(StatementResult::Ok)),
                 ViewStatementResult::Definition { name, ddl } => producer
                     .expect("SHOW CREATE VIEW owns the original Local producer")
                     .text_row(&[("View", &name), ("Create View", &ddl)])
-                    .map(|result| StatementResult::Local(result, None))
+                    .map(|result| ViewExecution::Complete(StatementResult::Local(result, None)))
                     .map_err(crate::query::procedure_command_error),
             })
+    }
+
+    pub(crate) fn publish_create(
+        &self,
+        prepared: novarocks_query::view::PreparedViewCreation,
+        source: &str,
+        context: &ConnectorRequestContext,
+    ) -> Result<StatementResult, novarocks_query::api::CommandError> {
+        self.kernel.view_service().publish_create(
+            &crate::view::engine::CoordinatorViewEngine::new(self.kernel.clone()),
+            prepared,
+            source,
+            context,
+        )?;
+        Ok(StatementResult::Ok)
     }
 
     /// Removes view metadata when typed catalog admission drops a database.

@@ -5,6 +5,7 @@ use super::*;
 use crate::query::compiler::CoordinatorQueryCompilerError;
 use crate::system_tables::SystemValueRef;
 use arrow::datatypes::DataType;
+use novarocks_access_control::{CatalogAction, TableName};
 use novarocks_catalog_types::naming::{INFORMATION_SCHEMA, SYSTEM_CATALOG};
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, DiscoveryColumnProjection, DiscoveryTableColumnsUnavailable,
@@ -194,6 +195,13 @@ impl CoordinatorSystemTableFacts {
         schema: &str,
         table: &str,
     ) -> Result<Option<DiscoveredRelation>, CoordinatorQueryCompilerError> {
+        if novarocks_connector_api::connector::is_private_mv_table_name(table)
+            && self
+                .has_public_iceberg_views(catalog)
+                .map_err(show_connector_error)?
+        {
+            return Ok(None);
+        }
         self.discover_relation(
             catalog,
             schema,
@@ -218,7 +226,8 @@ impl CoordinatorSystemTableFacts {
         functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         inputs: &SessionPropertyInputs,
     ) -> Result<PreparedShowQuery, CoordinatorQueryCompilerError> {
-        let names = self.catalog_names().map_err(show_connector_error)?;
+        let mut names = self.catalog_names().map_err(show_connector_error)?;
+        let access = self.access().map_err(show_connector_error)?;
         let context = &self.scope.connector_context;
         let mut facts = ShowFacts::default();
         let (query, private_relation) = match &show.action {
@@ -228,6 +237,13 @@ impl CoordinatorSystemTableFacts {
                     None => catalog_in_session(&show, node.span)?.to_ascii_lowercase(),
                 };
                 self.require_show_catalog(&names, &show, node.span, &catalog)?;
+                wait_for_access(
+                    context.stop(),
+                    node.span,
+                    access.check_catalog(&catalog, CatalogAction::ShowSchemas),
+                )
+                .await
+                .map_err(CoordinatorQueryCompilerError::from_compile)?;
                 if catalog != SYSTEM_CATALOG
                     && !self
                         .supports_discovery(&catalog)
@@ -254,6 +270,13 @@ impl CoordinatorSystemTableFacts {
             TrinoShowAction::Tables(node) => {
                 let (catalog, schema) = schema_scope(&show, node.schema.as_ref(), node.span)?;
                 self.require_show_catalog(&names, &show, node.span, &catalog)?;
+                wait_for_access(
+                    context.stop(),
+                    node.span,
+                    access.check_catalog(&catalog, CatalogAction::ShowTables(schema.clone())),
+                )
+                .await
+                .map_err(CoordinatorQueryCompilerError::from_compile)?;
                 self.require_show_schema(&show, node.span, &catalog, &schema)
                     .await?;
                 facts.schema = Some((catalog.clone(), schema.clone()));
@@ -274,6 +297,16 @@ impl CoordinatorSystemTableFacts {
             TrinoShowAction::Columns(node) => {
                 let (catalog, schema, table) = table_scope(&show, &node.table, node.span)?;
                 self.require_show_catalog(&names, &show, node.span, &catalog)?;
+                wait_for_access(
+                    context.stop(),
+                    node.span,
+                    access.check_catalog(
+                        &catalog,
+                        CatalogAction::ShowColumns(TableName::new(&schema, &table)),
+                    ),
+                )
+                .await
+                .map_err(CoordinatorQueryCompilerError::from_compile)?;
                 self.require_show_schema(&show, node.span, &catalog, &schema)
                     .await?;
                 let registry = &self.owners.system_relations;
@@ -313,13 +346,18 @@ impl CoordinatorSystemTableFacts {
                 )
             }
             TrinoShowAction::Catalogs(node) => {
+                let visible = ListingAccess::new(&access, context)
+                    .catalogs(names.iter().cloned().collect())
+                    .await
+                    .map_err(show_connector_error)?;
+                names.retain_visible(&visible);
                 let kind = StatementSystemRelation::ShowCatalogs;
                 let mut builder = ShowRowsBuilder::new(self, kind, names.len())?;
                 for name in &names {
                     self.check_show_progress()?;
                     builder.text_row(&[name])?;
                 }
-                let rows = builder.finish(CATALOG_COLUMNS, false)?;
+                let rows = builder.finish(CATALOG_COLUMNS, names.is_empty())?;
                 let declaration = Arc::clone(&rows.declaration);
                 facts.rows = Some(rows);
                 (
@@ -399,6 +437,11 @@ impl CoordinatorSystemTableFacts {
                 )
             }
             TrinoShowAction::Session(node) => {
+                let visible = ListingAccess::new(&access, context)
+                    .catalogs(names.iter().cloned().collect())
+                    .await
+                    .map_err(show_connector_error)?;
+                names.retain_visible(&visible);
                 let kind = StatementSystemRelation::ShowSession;
                 let mut catalogs: Vec<Arc<CatalogPropertyMetadata>> = Vec::new();
                 for name in &names {

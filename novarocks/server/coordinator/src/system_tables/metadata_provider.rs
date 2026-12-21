@@ -18,10 +18,12 @@
 use super::{Batches, CoordinatorSystemTableProvider, SystemTableBinding};
 use crate::system_tables::metadata_type::{JdbcColumnType, MetadataTypeName};
 use crate::system_tables::source::SystemValueRef as V;
+use novarocks_access_control::{Columns, TableName};
 use novarocks_catalog_types::naming::{DEFAULT_CATALOG, INFORMATION_SCHEMA, SYSTEM_CATALOG};
 use novarocks_connector_api::connector::{
-    ConnectorOperationControl, DiscoveredColumn, DiscoveryColumnProjection, DiscoveryProjection,
-    DiscoveryRelationKind, DiscoveryTableColumnsUnavailable, DiscoveryViewDomainUnavailable,
+    ConnectorOperationControl, DiscoveredColumn, DiscoveredRelation, DiscoveryColumnProjection,
+    DiscoveryProjection, DiscoveryRelationKind, DiscoveryTableColumnsUnavailable,
+    DiscoveryViewDomainUnavailable,
 };
 use novarocks_query::system_tables::{SystemTableError, SystemTableRequest};
 use novarocks_sql::system_table::SystemTableKeyValues;
@@ -35,6 +37,19 @@ enum DiscoveryTable {
 }
 
 impl CoordinatorSystemTableProvider {
+    async fn visible_catalogs(
+        &self,
+        batches: &Batches<'_>,
+    ) -> Result<crate::system_tables::MetadataNames, SystemTableError> {
+        let mut names = self.source.catalog_names()?;
+        let visible = batches
+            .listing()
+            .catalogs(names.iter().cloned().collect())
+            .await?;
+        names.retain_visible(&visible);
+        Ok(names)
+    }
+
     pub(super) async fn discovery_snapshot(
         &self,
         batches: &mut Batches<'_>,
@@ -47,7 +62,7 @@ impl CoordinatorSystemTableProvider {
             (_, "columns") => DiscoveryTable::Columns,
             (false, "views") => DiscoveryTable::ViewDefinitions,
             (true, "catalogs") => {
-                for catalog in &self.source.catalog_names()? {
+                for catalog in &self.visible_catalogs(batches).await? {
                     if request.key_constraint.allows(0, catalog) {
                         batches.push(&[Some(catalog)]).await?;
                     }
@@ -81,7 +96,7 @@ impl CoordinatorSystemTableProvider {
                 .key_constraint
                 .values_for(catalog_key)
                 .is_some_and(|v| matches!(v, SystemTableKeyValues::Values(_)));
-            for catalog in &self.source.catalog_names()? {
+            for catalog in &self.visible_catalogs(batches).await? {
                 if !request.key_constraint.allows(catalog_key, catalog) {
                     continue;
                 }
@@ -99,7 +114,13 @@ impl CoordinatorSystemTableProvider {
                 SystemTableBinding::System => SYSTEM_CATALOG,
                 SystemTableBinding::Catalog(catalog) => catalog,
             };
-            if request.key_constraint.allows(catalog_key, catalog) {
+            if request.key_constraint.allows(catalog_key, catalog)
+                && batches
+                    .listing()
+                    .catalogs([catalog.to_owned()].into())
+                    .await?
+                    .contains(catalog)
+            {
                 self.discover_catalog(batches, request, catalog, table, false, schema_key)
                     .await?;
             }
@@ -123,14 +144,17 @@ impl CoordinatorSystemTableProvider {
             SystemTableBinding::Catalog(catalog.to_owned())
         };
         if builtin {
-            for schema in self
-                .registry
-                .schemas(&binding)
+            let schemas = self.registry.schemas(&binding);
+            let names = schemas
                 .iter()
                 .map(String::as_str)
-                .chain(std::iter::once(INFORMATION_SCHEMA))
-            {
-                if request.key_constraint.allows(schema_key, schema) {
+                .chain(std::iter::once(INFORMATION_SCHEMA));
+            let visible = batches
+                .listing()
+                .schemas(catalog, names.clone().map(str::to_owned).collect())
+                .await?;
+            for schema in names {
+                if visible.contains(schema) && request.key_constraint.allows(schema_key, schema) {
                     self.discover_schema(batches, request, &binding, catalog, schema, table, jdbc)
                         .await?;
                 }
@@ -139,7 +163,11 @@ impl CoordinatorSystemTableProvider {
             request.key_constraint.values_for(schema_key)
         {
             let mut inventory = None;
+            let visible = batches.listing().schemas(catalog, values.clone()).await?;
             for schema in values {
+                if !visible.contains(schema) {
+                    continue;
+                }
                 let exists = if schema == INFORMATION_SCHEMA {
                     if !self.source.supports_discovery(catalog)? {
                         self.source.schema_names(catalog, request.context).await?;
@@ -166,8 +194,13 @@ impl CoordinatorSystemTableProvider {
             let names = self.source.schema_names(catalog, request.context).await?;
             let information_schema = (!names.iter().any(|name| name == INFORMATION_SCHEMA))
                 .then_some(INFORMATION_SCHEMA);
-            for schema in names.iter().map(String::as_str).chain(information_schema) {
-                if request.key_constraint.allows(schema_key, schema) {
+            let schemas = names.iter().map(String::as_str).chain(information_schema);
+            let visible = batches
+                .listing()
+                .schemas(catalog, schemas.clone().map(str::to_owned).collect())
+                .await?;
+            for schema in schemas {
+                if visible.contains(schema) && request.key_constraint.allows(schema_key, schema) {
                     self.discover_schema(batches, request, &binding, catalog, schema, table, jdbc)
                         .await?;
                 }
@@ -215,15 +248,39 @@ impl CoordinatorSystemTableProvider {
         if table == DiscoveryTable::ViewDefinitions {
             return Ok(());
         }
-        for declaration in self
-            .registry
-            .declarations(binding)
-            .filter(|d| d.schema == schema)
-        {
+        let declarations = || {
+            self.registry
+                .declarations(binding)
+                .filter(|d| d.schema == schema && request.key_constraint.allows(2, &d.table))
+        };
+        let visible = batches
+            .listing()
+            .tables(
+                catalog,
+                schema,
+                declarations().map(|d| d.table.clone()).collect(),
+            )
+            .await?;
+        let allowed = || declarations().filter(|d| visible.contains(&d.table));
+        let columns = if table == DiscoveryTable::Columns {
+            let proposed = allowed()
+                .map(|d| {
+                    (
+                        TableName::new(schema, &d.table),
+                        d.columns
+                            .iter()
+                            .filter(|column| !column.hidden)
+                            .map(|column| column.name.clone())
+                            .collect(),
+                    )
+                })
+                .collect();
+            batches.listing().columns(catalog, proposed).await?
+        } else {
+            Columns::new()
+        };
+        for declaration in allowed() {
             let name = declaration.table.as_str();
-            if !request.key_constraint.allows(2, name) {
-                continue;
-            }
             if table == DiscoveryTable::Relations {
                 emit_relation(
                     batches,
@@ -236,10 +293,13 @@ impl CoordinatorSystemTableProvider {
                 )
                 .await?;
             } else {
+                let Some(names) = columns.get(&TableName::new(schema, name)) else {
+                    continue;
+                };
                 for (index, column) in declaration
                     .columns
                     .iter()
-                    .filter(|column| !column.hidden)
+                    .filter(|column| !column.hidden && names.contains(&column.name))
                     .enumerate()
                 {
                     if !request.key_constraint.allows(3, &column.name) {
@@ -276,15 +336,20 @@ impl CoordinatorSystemTableProvider {
         table: DiscoveryTable,
         jdbc: bool,
     ) -> Result<(), SystemTableError> {
-        if matches!(
-            table,
-            DiscoveryTable::Relations | DiscoveryTable::ViewDefinitions
-        ) && self.source.has_public_iceberg_views(catalog)?
+        let iceberg = self.source.has_public_iceberg_views(catalog)?;
+        if iceberg
+            && matches!(
+                table,
+                DiscoveryTable::Relations | DiscoveryTable::ViewDefinitions
+            )
         {
             return self
                 .discover_iceberg_view_domain(batches, request, catalog, schema, table, jdbc)
                 .await;
         }
+        let public = |name: &str| {
+            !iceberg || !novarocks_connector_api::connector::is_private_mv_table_name(name)
+        };
         let projection = DiscoveryProjection {
             columns: (table == DiscoveryTable::Columns).then(|| {
                 if jdbc {
@@ -303,7 +368,8 @@ impl CoordinatorSystemTableProvider {
             }),
             view_definition: table == DiscoveryTable::ViewDefinitions && request.requires(3),
         };
-        let mut exact_names = false;
+        let mut pending = ColumnBatch::default();
+        let mut exact_names = None;
         if let Some(SystemTableKeyValues::Values(names)) = request.key_constraint.values_for(2) {
             let kind = if table == DiscoveryTable::ViewDefinitions {
                 Some(DiscoveryRelationKind::View)
@@ -321,12 +387,31 @@ impl CoordinatorSystemTableProvider {
             } else {
                 None
             };
-            exact_names = true;
+            let visible = batches
+                .listing()
+                .tables(
+                    catalog,
+                    schema,
+                    names.iter().filter(|name| public(name)).cloned().collect(),
+                )
+                .await?;
             let mut list = false;
             for name in names {
+                if !visible.contains(name) {
+                    continue;
+                }
                 if self.source.can_probe_discovery_name(catalog, name)? {
                     self.emit_observed(
-                        batches, request, catalog, schema, name, kind, projection, table, jdbc,
+                        batches,
+                        request,
+                        catalog,
+                        schema,
+                        name,
+                        kind,
+                        projection,
+                        table,
+                        jdbc,
+                        &mut pending,
                     )
                     .await?;
                 } else {
@@ -334,8 +419,9 @@ impl CoordinatorSystemTableProvider {
                 }
             }
             if !list {
-                return Ok(());
+                return pending.emit(batches, request, catalog, schema, jdbc).await;
             }
+            exact_names = Some(visible);
         }
 
         for kind in [DiscoveryRelationKind::Table, DiscoveryRelationKind::View] {
@@ -380,9 +466,29 @@ impl CoordinatorSystemTableProvider {
                     .local_view_snapshot()
                     .names_in_namespace(catalog, schema)
             });
-            for name in connector_names.chain(local_names.into_iter().flatten()) {
-                if !request.key_constraint.allows(2, name)
-                    || (exact_names && self.source.can_probe_discovery_name(catalog, name)?)
+            let names = connector_names
+                .chain(local_names.into_iter().flatten())
+                .filter(|name| public(name))
+                .collect::<Vec<_>>();
+            let listed;
+            let visible = if let Some(exact) = &exact_names {
+                exact
+            } else {
+                listed = batches
+                    .listing()
+                    .tables(
+                        catalog,
+                        schema,
+                        names.iter().map(|s| (*s).to_owned()).collect(),
+                    )
+                    .await?;
+                &listed
+            };
+            for name in names {
+                if !visible.contains(name)
+                    || !request.key_constraint.allows(2, name)
+                    || (exact_names.is_some()
+                        && self.source.can_probe_discovery_name(catalog, name)?)
                 {
                     continue;
                 }
@@ -403,12 +509,13 @@ impl CoordinatorSystemTableProvider {
                         projection,
                         table,
                         jdbc,
+                        &mut pending,
                     )
                     .await?;
                 }
             }
         }
-        Ok(())
+        pending.emit(batches, request, catalog, schema, jdbc).await
     }
 
     async fn discover_iceberg_view_domain(
@@ -420,9 +527,7 @@ impl CoordinatorSystemTableProvider {
         table: DiscoveryTable,
         jdbc: bool,
     ) -> Result<(), SystemTableError> {
-        use novarocks_connector_api::connector::{
-            is_aggregate_state_table_name, is_mv_storage_table_name,
-        };
+        use novarocks_connector_api::connector::is_private_mv_table_name;
         use novarocks_connector_types::ConnectorErrorKind;
         use novarocks_connector_types::ConnectorObjectKind;
 
@@ -448,6 +553,16 @@ impl CoordinatorSystemTableProvider {
         } else {
             None
         };
+        let names = tables
+            .iter()
+            .chain(views.iter())
+            .flat_map(|names| names.iter())
+            .filter(|name| {
+                request.key_constraint.allows(2, name) && !is_private_mv_table_name(name)
+            })
+            .cloned()
+            .collect();
+        let visible = batches.listing().tables(catalog, schema, names).await?;
         let needs_kind = table == DiscoveryTable::ViewDefinitions
             || request.requires(3)
             || request.key_constraint.values_for(3).is_some();
@@ -467,10 +582,7 @@ impl CoordinatorSystemTableProvider {
                 (Some(_), None) => (tables.next().expect("peeked table"), true, false),
                 (None, None) => break,
             };
-            if !request.key_constraint.allows(2, name)
-                || is_mv_storage_table_name(name)
-                || is_aggregate_state_table_name(name)
-            {
+            if !visible.contains(name) {
                 continue;
             }
             if !needs_kind {
@@ -545,6 +657,7 @@ impl CoordinatorSystemTableProvider {
         projection: DiscoveryProjection,
         table: DiscoveryTable,
         jdbc: bool,
+        pending: &mut ColumnBatch,
     ) -> Result<(), SystemTableError> {
         let observed = match self
             .source
@@ -589,9 +702,12 @@ impl CoordinatorSystemTableProvider {
                     .await
             }
             DiscoveryTable::Columns => {
-                for (index, column) in observed.columns.iter().enumerate() {
-                    if request.key_constraint.allows(3, &column.name) {
-                        emit_column(batches, catalog, schema, name, index, column.into(), jdbc)
+                if !observed.columns.is_empty() {
+                    pending.rows += observed.columns.len();
+                    pending.relations.push(observed);
+                    if pending.rows >= request.batch_target_rows {
+                        pending
+                            .emit(batches, request, catalog, schema, jdbc)
                             .await?;
                     }
                 }
@@ -599,6 +715,59 @@ impl CoordinatorSystemTableProvider {
             }
             DiscoveryTable::Schemas => unreachable!("schemas do not observe individual relations"),
         }
+    }
+}
+
+/// Keep each relation's original storage while authorizing one output-sized
+/// batch. Even an oversized table must be numbered against its full schema.
+#[derive(Default)]
+struct ColumnBatch {
+    rows: usize,
+    relations: Vec<DiscoveredRelation>,
+}
+
+impl ColumnBatch {
+    async fn emit(
+        &mut self,
+        batches: &mut Batches<'_>,
+        request: &SystemTableRequest<'_>,
+        catalog: &str,
+        schema: &str,
+        jdbc: bool,
+    ) -> Result<(), SystemTableError> {
+        let proposed = self
+            .relations
+            .iter()
+            .map(|relation| {
+                (
+                    TableName::new(schema, relation.identity.table.as_ref()),
+                    relation
+                        .columns
+                        .iter()
+                        .map(|column| column.name.to_string())
+                        .collect(),
+                )
+            })
+            .collect();
+        let columns = batches.listing().columns(catalog, proposed).await?;
+        for relation in self.relations.drain(..) {
+            let name = relation.identity.table.as_ref();
+            let Some(names) = columns.get(&TableName::new(schema, name)) else {
+                continue;
+            };
+            for (index, column) in relation
+                .columns
+                .iter()
+                .filter(|column| names.contains(column.name.as_ref()))
+                .enumerate()
+            {
+                if request.key_constraint.allows(3, &column.name) {
+                    emit_column(batches, catalog, schema, name, index, column.into(), jdbc).await?;
+                }
+            }
+        }
+        self.rows = 0;
+        Ok(())
     }
 }
 

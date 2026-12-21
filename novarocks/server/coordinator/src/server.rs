@@ -406,6 +406,7 @@ async fn build_coordinator_role_products(
     let statistics_target_resolver = Arc::new(
         crate::statistics::application::ConnectorStatisticsTargetResolver::new(
             statistics_connector_control,
+            connector_control_host.access_control(),
         ),
     );
     let statistics_read = crate::statistics::read::StatisticsReadService::new(
@@ -586,6 +587,7 @@ fn build_coordinator_query_session_factory_from_role_products(
         statistics_command_executor.clone(),
         host.dispatch_executor(),
         host.connector_blocking_io_supervisor(),
+        connector_control_host.access_control(),
     );
     let alter_mv_guard = crate::query::table_mutation_action::AlterTableMvGuard::new(Arc::clone(
         &mv_storage_observation,
@@ -1482,7 +1484,7 @@ where
 }
 
 #[cfg(test)]
-pub(crate) use tests::with_statement_service;
+pub(crate) use tests::{with_statement_service, with_statement_service_and_control};
 
 #[cfg(test)]
 mod tests {
@@ -1727,9 +1729,29 @@ mod tests {
             ) -> StatementSessionRequest,
         ),
     ) {
-        let mut host_receiving_7 = None;
-        let mut host = CoordinatorApplicationHost::open_with_role_factories(
-            &mut host_receiving_7,
+        super::with_statement_service_and_control(
+            limits,
+            termination_timeout,
+            Arc::new(novarocks_catalog::ConnectorControlHost::new()),
+            run,
+        )
+        .await;
+    }
+
+    pub(crate) async fn with_statement_service_and_control(
+        limits: novarocks_workload_control::WorkloadConfig,
+        termination_timeout: Duration,
+        connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+        run: impl AsyncFnOnce(
+            crate::query::CoordinatorQueryService,
+            novarocks_workload_control::WorkloadObservationHandle,
+            fn(
+                &novarocks_query::session_control::QueryControlService,
+                &str,
+            ) -> StatementSessionRequest,
+        ),
+    ) {
+        let mut host = CoordinatorApplicationHost::prepare_with_connector_control_host(
             CoordinatorExecutionConfig::new_for_test(
                 std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
                 identity_function_catalog(),
@@ -1738,7 +1760,7 @@ mod tests {
             .with_termination_timeout(termination_timeout)
             .with_statement_limits(limits),
             coordinator_backend_open_config(),
-            Vec::new(),
+            connector_control,
             tokio::runtime::Handle::current(),
             novarocks_coordination_runtime::CoordinationExecutor::for_test(
                 tokio::runtime::Handle::current(),
@@ -1746,8 +1768,10 @@ mod tests {
             test_rpc_trust(),
             RpcClientTransport::plaintext(),
         )
-        .await
-        .expect("open coordinator application host");
+        .expect("prepare coordinator application host");
+        host.open_prepared()
+            .await
+            .expect("open coordinator application host");
         let (session_factory, mut products) = build_coordinator_query_session_factory(
             &mut host,
             Arc::new(
