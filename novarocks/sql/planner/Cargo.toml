@@ -30,6 +30,7 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-access-control.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-expression.workspace = true
@@ -56,6 +57,7 @@ sha2.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+novarocks-access-control-testkit.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-aggregate-functions.workspace = true
 novarocks-collection-functions.workspace = true

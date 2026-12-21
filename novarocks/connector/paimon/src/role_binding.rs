@@ -300,8 +300,14 @@ impl ConnectorCatalogControlFactory for PaimonControlRoleBindingFactory {
             .and_then(|binding| binding.with_catalog_properties(catalog_properties))
             .map_err(ConnectorMaterializationError::from)?;
             context.check_active()?;
-            ConnectorControlRoleBinding::try_new(properties, Arc::new(control), None, None)
-                .map_err(ConnectorMaterializationError::from)
+            ConnectorControlRoleBinding::try_new(
+                std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
+                properties,
+                Arc::new(control),
+                None,
+                None,
+            )
+            .map_err(ConnectorMaterializationError::from)
         })
     }
 }
@@ -544,6 +550,7 @@ mod suspension_tests {
     async fn suspended_catalog_materializes_independent_generations_without_read_or_write() {
         let first = materialize(1).await;
         let second = materialize(2).await;
+        assert!(!Arc::ptr_eq(first.access_control(), second.access_control()));
         for (binding, version) in [(&first, 1), (&second, 2)] {
             assert_eq!(
                 binding.properties().as_catalog_properties(),

@@ -10,6 +10,7 @@ workspace = true
 [features]
 
 [dependencies]
+novarocks-access-control.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-catalog-types.workspace = true
@@ -44,6 +45,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+novarocks-access-control-testkit.workspace = true
 novarocks-aggregate-functions.workspace = true
 novarocks-collection-functions.workspace = true
 novarocks-functions.workspace = true

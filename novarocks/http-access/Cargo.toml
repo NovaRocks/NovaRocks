@@ -8,11 +8,13 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+novarocks-access-control.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
+novarocks-access-control-testkit.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 tower.workspace = true
 

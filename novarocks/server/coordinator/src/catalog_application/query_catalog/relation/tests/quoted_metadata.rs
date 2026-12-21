@@ -92,8 +92,14 @@ impl ConnectorCatalogControlFactory for ObservedIcebergCatalog {
             let control = binding_at_epoch(0, counts)
                 .with_catalog_properties(properties.as_catalog_properties().clone())
                 .map_err(ConnectorMaterializationError::from)?;
-            ConnectorControlRoleBinding::try_new(properties, Arc::new(control), None, None)
-                .map_err(ConnectorMaterializationError::from)
+            ConnectorControlRoleBinding::try_new(
+                std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
+                properties,
+                Arc::new(control),
+                None,
+                None,
+            )
+            .map_err(ConnectorMaterializationError::from)
         })
     }
 }

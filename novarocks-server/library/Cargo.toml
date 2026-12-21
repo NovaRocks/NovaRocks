@@ -8,6 +8,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+novarocks-access-control.workspace = true
+novarocks-access-control-rules.workspace = true
 novarocks-coordination-runtime.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-worker-rpc.workspace = true

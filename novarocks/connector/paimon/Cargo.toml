@@ -31,6 +31,8 @@ test = true
 doctest = false
 
 [dependencies]
+novarocks-access-control.workspace = true
+novarocks-access-control-rules.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-config-declaration.workspace = true
 bytes.workspace = true

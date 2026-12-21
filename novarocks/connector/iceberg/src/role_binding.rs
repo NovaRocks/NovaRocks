@@ -356,9 +356,14 @@ fn materialize_control_blocking(
         None => None,
     };
     context.check_active()?;
-    let binding =
-        ConnectorControlRoleBinding::try_new(properties, Arc::new(control), Some(read), write)
-            .map_err(ConnectorMaterializationError::from)?;
+    let binding = ConnectorControlRoleBinding::try_new(
+        std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
+        properties,
+        Arc::new(control),
+        Some(read),
+        write,
+    )
+    .map_err(ConnectorMaterializationError::from)?;
 
     Ok(binding)
 }

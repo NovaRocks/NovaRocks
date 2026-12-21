@@ -11,6 +11,8 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-access-control.workspace = true
+novarocks-access-control-rules.workspace = true
 arrow.workspace = true
 bytes.workspace = true
 futures.workspace = true

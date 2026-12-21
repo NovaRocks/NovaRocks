@@ -1237,6 +1237,7 @@ pub(crate) mod tests {
                 .with_catalog_properties(properties.clone())
                 .unwrap();
             let binding = ConnectorControlRoleBinding::try_new(
+                std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
                 NormalizedCatalogProperties::try_new(properties).unwrap(),
                 Arc::new(control),
                 None,
