@@ -18,9 +18,12 @@
 //! Closed typed executor for Iceberg MV statements.
 
 mod trino;
-pub(crate) use trino::TrinoMvPropertyPreparation;
 #[cfg(test)]
-pub(crate) use trino::{create_query_source, resolve_trino_target};
+pub(crate) use trino::create_query_source;
+pub(crate) use trino::{TrinoMvPropertyPreparation, resolve_trino_target};
+
+pub(crate) const CROSS_CATALOG_MV_RENAME: &str =
+    "Materialized View rename across catalogs is not supported";
 
 use crate::mv::domain::application::{
     MvAlterAction, MvAlterStatement, MvCreateStatement, MvDropStatement, MvRefreshRequest,

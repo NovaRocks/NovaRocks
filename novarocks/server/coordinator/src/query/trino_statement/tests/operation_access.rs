@@ -6,9 +6,17 @@ use novarocks_access_control::{CatalogAction as Action, Names};
 use novarocks_query::sql::trino_admission::admit_trino_statement;
 
 async fn check(access: &StatementAccess, sql: &str) -> Result<(), QueryServiceError> {
+    check_in_catalog(access, Some("lake"), sql).await
+}
+
+async fn check_in_catalog(
+    access: &StatementAccess,
+    catalog: Option<&str>,
+    sql: &str,
+) -> Result<(), QueryServiceError> {
     let context = CommandAccess {
         access,
-        catalog: Some("lake"),
+        catalog,
         database: "db",
     };
     let parsed = novarocks_sql_parser::parser::parse_statement(sql).unwrap();
@@ -66,6 +74,13 @@ async fn each_declared_write_requires_its_own_target_permission() {
         (
             "CREATE TABLE lake.db.t AS SELECT 1 AS id",
             vec![Action::CreateTable(t())],
+        ),
+        (
+            "ALTER MATERIALIZED VIEW lake.db.t RENAME TO t2",
+            vec![Action::RenameMaterializedView {
+                from: t(),
+                to: TableName::new("db", "t2"),
+            }],
         ),
         ("TRUNCATE TABLE lake.db.t", vec![Action::TruncateTable(t())]),
         (
@@ -149,6 +164,37 @@ async fn each_declared_write_requires_its_own_target_permission() {
             assert_eq!(recorder.calls().len(), index + 1, "{sql}");
         }
     }
+}
+
+#[tokio::test]
+async fn mv_authorization_preserves_target_resolution_errors() {
+    let (recorder, access) = policy();
+    let error = check_in_catalog(
+        &access,
+        None,
+        "CREATE MATERIALIZED VIEW t AS SELECT 1 AS id",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), QueryServiceErrorKind::InvalidValue);
+    assert!(
+        error
+            .message()
+            .contains("requires current Iceberg catalog context")
+    );
+
+    let error = check(
+        &access,
+        "ALTER MATERIALIZED VIEW lake.db.t RENAME TO other.db.t",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), QueryServiceErrorKind::Unsupported);
+    assert_eq!(
+        error.message(),
+        "Materialized View rename across catalogs is not supported"
+    );
+    assert!(recorder.calls().is_empty());
 }
 
 #[tokio::test]

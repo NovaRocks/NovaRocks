@@ -6,6 +6,7 @@ use super::{
     CommandContextInput, ProductSqlCommand, QueryServiceError, QueryServiceErrorKind,
     TrinoStatementPreparation as Prep, ast, cancellation_error,
 };
+use crate::mv::command::{CROSS_CATALOG_MV_RENAME, resolve_trino_target};
 use novarocks_access_control::{CatalogAction as Action, StatementAccess, SystemAction, TableName};
 use novarocks_catalog_types::naming::{
     normalize_catalog_name, resolve_catalog_namespace_name, resolve_catalog_table_name,
@@ -73,6 +74,20 @@ impl<'a> CommandAccess<'a> {
             database: self.database,
         };
         session.object(name, action).await
+    }
+    async fn materialized_view(
+        &self,
+        name: &ast::ObjectName,
+        action: impl FnOnce(TableName) -> Action,
+    ) -> Result<(), QueryServiceError> {
+        let (_, target) = resolve_trino_target(name, self.catalog, self.database)?;
+        self.access
+            .check_catalog(
+                &target.catalog,
+                action(TableName::new(target.namespace, target.table)),
+            )
+            .await?;
+        Ok(())
     }
     async fn schema(
         &self,
@@ -311,39 +326,36 @@ impl<'a> CommandAccess<'a> {
                 self.view(&node.name, Action::ShowCreateTable).await
             }
             Prep::CreateMaterializedView { statement, .. } => {
-                self.object(&statement.name, Action::CreateMaterializedView)
+                self.materialized_view(&statement.name, Action::CreateMaterializedView)
                     .await
             }
             Prep::DropMaterializedView(node) => {
-                self.object(&node.name, Action::DropMaterializedView).await
+                self.materialized_view(&node.name, Action::DropMaterializedView)
+                    .await
             }
             Prep::RefreshMaterializedView(node) | Prep::ExplainRefreshMaterializedView(node, _) => {
-                self.object(&node.table.name, Action::RefreshMaterializedView)
+                self.materialized_view(&node.table.name, Action::RefreshMaterializedView)
                     .await
             }
             Prep::SetMaterializedViewProperties { name, .. } => {
-                self.object(name, Action::SetMaterializedViewProperties)
+                self.materialized_view(name, Action::SetMaterializedViewProperties)
                     .await
             }
             Prep::RenameMaterializedView(node) => {
-                let (catalog, from) = self.target(&lower_object_name(&node.source).parts)?;
-                let destination = resolve_catalog_table_name(
-                    &lower_object_name(&node.target).parts,
-                    Some(&catalog),
-                    &from.schema,
-                )
-                .map_err(invalid)?;
-                if destination.catalog != catalog {
+                let (_, source) = resolve_trino_target(&node.source, self.catalog, self.database)?;
+                let (_, destination) =
+                    resolve_trino_target(&node.target, Some(&source.catalog), &source.namespace)?;
+                if destination.catalog != source.catalog {
                     return Err(QueryServiceError::new(
                         QueryServiceErrorKind::Unsupported,
-                        "Renaming a materialized view across catalogs is not supported",
+                        CROSS_CATALOG_MV_RENAME,
                     ));
                 }
                 self.access
                     .check_catalog(
-                        &catalog,
+                        &source.catalog,
                         Action::RenameMaterializedView {
-                            from,
+                            from: TableName::new(source.namespace, source.table),
                             to: TableName::new(destination.namespace, destination.table),
                         },
                     )
@@ -351,7 +363,8 @@ impl<'a> CommandAccess<'a> {
                 Ok(())
             }
             Prep::CommentMaterializedView(node) => {
-                self.object(&node.name, Action::SetViewComment).await
+                self.materialized_view(&node.name, Action::SetViewComment)
+                    .await
             }
             Prep::CommentColumn(node) => {
                 let mut parts = lower_object_name(&node.name).parts;
