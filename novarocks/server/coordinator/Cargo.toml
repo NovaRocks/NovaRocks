@@ -84,6 +84,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7", "serde"] }
 
 [dev-dependencies]
+uuid = { workspace = true, features = ["v4"] }
 novarocks-plan-codec-testkit.workspace = true
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 tonic = { workspace = true, features = ["transport"] }

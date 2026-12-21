@@ -68,6 +68,7 @@ owner 启动真实进程。
 | 算子与 pipeline 的局部行为 | Execution 的 Rust 测试 |
 | 只有在编译产物与求值器之间才看得见的性质；需要特殊输入形状、注入控制或非法 package 才能触发的行为 | 接缝测试 package `tests/compile-to-execute` |
 | 一条语句端到端的结果，以及依赖拓扑的行为 | SQL 套件，在 1FE+3BE 上运行 |
+| 必须依赖 Docker fixture 才能验证的跨服务行为 | 按验证目标放入 SQL 套件或 System 场景。Rust 单元测试和集成测试使用进程内服务或临时目录，避免通过 `#[ignore]` 引入 Docker 依赖 |
 | 启动真实进程、走真实协议的行为 | 分布式多节点测试与 System 场景；协议核心的纯逻辑仍是 owner crate 的 Rust 测试 |
 
 预期由测试手写，独立于被测代码，不引入 golden 录制。这个分工接受一个代价：跨层问题，例如分析期推导的类型与
@@ -129,8 +130,9 @@ cargo tree -p <crate> -e normal --locked --prefix none | grep '^novarocks' | sor
 接缝两侧之间如果有生产依赖，上游本来就在下游的闭包内，不会走到这一步。
 
 替换检验指向留在 owner、而这份输入在允许范围内造不出来时，看 owner 真正消费的是什么，改用它的替身。例如 Worker 的
-任务流测试用局部编译器编出 `LocalProgram` 来实现执行宿主，而 Worker 消费的是 `TaskExecutionHost`，不是 `LocalProgram`：
-测试改用允许范围内构造的宿主，期望值不变。替身保不住要断言的性质时，这条规则在真实代码上不可执行：
+[任务流测试](../../../../../novarocks/worker/src/control_runtime/control_request/tests/establish_ingress/materialization/node_task_flow.rs)中，
+`CompiledTaskHost` 实现了 Worker 消费的 `TaskExecutionHost`。只需观察宿主调用的测试可用允许范围内构造的替身。
+替身保不住要断言的性质时，这条规则在真实代码上不可执行：
 被改到的存量测试暂时保留现有依赖并在迁移记录里写明，按 ADR-0229 的再评估条件提出，不另起新的越界依赖。
 
 **得到什么。** 确认测试留在 owner，或者进入接缝测试 package。任何情况下都不为测试新增允许范围之外的 dev 依赖。
@@ -173,7 +175,8 @@ SQL 也不在它的输入契约生产者表里。把 SQL 加进 Execution 的 `[
   普通测试在这种构建里不成立，所以按模式分 target。
 
 nextest 的资源组、超时和 Miri 不在清单内：它们都能按测试名选择，例如在 `.config/nextest.toml` 的 filter 里加
-`test(...)`，或给 `cargo miri test` 传测试名过滤。需要它们的测试沿用第 3 问的位置，公开契约测试与白盒测试都一样。
+`test(...)`。[Memory 检查脚本](../../../../../tools/ci/memory-model-checks.sh)在 Miri 下按完整名选择
+`attribution::tls::shard_tests::sequential_threads_receive_distinct_stable_shards`，并核对实际通过的用例。需要它们的测试沿用第 3 问的位置，公开契约测试与白盒测试都一样。
 
 **得到什么。** 需要其中一项、且第 3 问的答案是公开契约时，放进该 crate 中理由相同的那一个独立 target；
 还没有就新建 `<crate>/tests/<name>/main.rs`，并在 target 根的顶部用一行英文注释写明是哪一项。不用 `tests/<name>.rs`
@@ -248,9 +251,9 @@ foo/tests/
 规则：
 
 - 内联 `mod tests { ... }` 只用于不需要任何 helper 的少量断言。一旦需要构造函数、fixture 或第二个主题，移到独立文件。
-  Functions 里有两组实例（路径相对 `novarocks/scalar/functions/src/`）：`json_value.rs` 与 `cast/round_cast_text.rs`
-  的内联块各有多个场景和顶层 helper，已移到各自的 `tests.rs`；`decimal_text.rs` 与 `date_float_cast.rs` 的内联块
-  都只有一个短断言、没有 helper，保留内联。行数不是判断标准。向一个已经带 helper 的内联块加用例时，先把它整体移到独立文件。
+  [数字文本测试](../../../../../novarocks/scalar/numeric-functions/src/numeric_text/tests.rs)有输入构造和多个场景，
+  由 `numeric_text.rs` 声明测试模块。[日期转换](../../../../../novarocks/scalar/functions/src/date_float_cast.rs)
+  只内联一个日历范围断言。向已有 helper 的内联块加用例时，先把它整体移到独立文件。
 - 测试主题的清单放在测试树里：测试树的根（`tests.rs`）声明它的子模块，不在生产 `mod.rs` 里逐个列出
   `#[cfg(test)] mod xxx_tests;`。已有的 `tests` 模块要承载多个主题时，它自己成为根，继续保留原有的断言与 helper；
   子文件用显式的 `super::super::` 访问被测模块，不经根的通配导入转取，以免根里的 helper 遮蔽被测模块的同名私有项。
@@ -304,8 +307,8 @@ cfg、`required-features` 或运行模式时，才拆成少数几个按领域命
 必须由 `module_path!()` 去掉 crate 段后拼出，不能写死；入口测试在开头输出一行标记，父测试先确认标记出现，再判断
 子进程的结果。这样测试移动到别的模块后不会静默空跑。入口测试只在父测试为子进程设置的环境变量存在时才执行，
 否则直接返回，作为普通测试运行时不做任何事；标记是同一文件里输出方与检查方共用的常量。生产代码输出、由测试消费的日志标记
-仍按 AGENTS.md 在 `novarocks/observation/markers/src/lib.rs` 登记。`novarocks/control-runtime/tests/it/actor_failure_policy.rs`
-是这种写法。
+仍按 AGENTS.md 在 `novarocks/observation/markers/src/lib.rs` 登记。[Actor 失败策略](../../../../../novarocks/control-runtime/tests/it/actor_failure_policy.rs)
+的 `run_child` 通过 `test_path` 定位 `failure_policy_subprocess_entry`。
 
 ### testkit 的“两份类型”规则
 
@@ -369,9 +372,15 @@ cfg、`required-features` 或运行模式时，才拆成少数几个按领域命
 检查 package 编解码本身、或要靠非法 package 触发的测试属于接缝测试；package 只是用来构造输入的，按替换检验去掉 package
 往返，改为从物理计划片段经局部编译器取输入，留在 Execution。
 
-这样做保留了规则要防的事：表里只有本来就影响 owner 输入的 crate，改局部编译器或物理计划时选中 Execution 的测试是合理的，
-SQL、parser 与应用层 crate 的改动不会因为这张表而选中 Execution 的测试。这一点要等 Execution 的过渡期越界依赖迁走后
-才完全成立，见[接缝测试 package](#接缝测试-package) 末尾。
+查依赖时应分开看正常构建、开发依赖和测试库。Execution 从 Local Compiler 的生产闭包取得 Physical Plan。
+表中的函数族许可仅限调用涉及的族。例如 [Worker Execution 的测试目录](../../../../../novarocks/execution/worker/src/test_catalogue.rs)
+从 Value 族选择扫描谓词，从 Window 族取 `row_number`。完整组装由 Server 负责，编译接缝需要验证真实安装时用开发依赖引入。
+[Query 冻结输出](../../../../../novarocks/query/statements/tests/it/frozen_output_contract.rs)把显式目录交给 SQL testkit。
+
+[相邻 Project](../../../../../novarocks/execution/kernel/src/exec/operators/compiled_expression/tests/dictionary_publication.rs)
+和 [Driver](../../../../../novarocks/execution/kernel/src/exec/pipeline/driver/tests.rs) 仍用 Iceberg 的 `reader-test-fixture`
+观察真实字典值表的身份、复用和释放。这两处按 ADR-0229 保留，待允许范围内的输入能证明相同事实再移除。
+函数族许可不包括 Connector。
 
 **Execution 自己的输入。** Execution 的算子、管线与求值宿主绑定可经物理计划片段与局部编译器取得 `LocalProgram`，
 例如 `novarocks/execution/kernel/src/exec/expr/fixtures.rs` 的本地程序 fixture。这些断言按第 3 问放在 Execution。
@@ -380,18 +389,17 @@ SQL、parser 与应用层 crate 的改动不会因为这张表而选中 Executio
 
 ### 接缝测试 package
 
-它是只含测试的 workspace 成员，按一条真实的产品接缝命名，依赖接缝两侧和它们的 testkit，不被任何成员依赖
-（过渡期的例外见本节末尾）。它不是通用的测试 crate：数量由产品接缝的数量决定，每个 package 只放穿过那条接缝、
-并且按[选层](#选层)属于接缝的断言：期望值相对上游原始输入陈述，或者要靠特殊输入形状、注入控制或非法 package 才能触发。
+每个接缝测试 package 都是只含测试的 workspace 成员，按一条真实的产品接缝命名。其他成员不依赖它。
+只放按[选层](#选层)属于这条接缝的断言，例如期望值相对上游原始输入陈述，或要靠特殊输入形状、注入控制或非法 package 才能触发。
 
 接缝测试 package 的允许范围是接缝两侧、连接两侧所需的中间 crate，以及它们的 testkit 与机械支持。新建一个接缝测试 package
 是新的长期结构决策，先在对应任务中明确设计，不在写测试时顺手新建。
 
 当前唯一的接缝是“编译到执行”：SQL 文本经 SQL 编译、package 编码和局部编译之后，由 `novarocks-expression` 求值。
 Execution 保有算子与真实宿主绑定的原边界。接缝 package 的允许范围沿用两侧、连接两侧所需的中间 crate 和它们的 testkit。
-对应的 package 是 `tests/compile-to-execute`（`novarocks-test-compile-to-execute`）：lib 承接“SQL 计划到 `LocalProgram`”
-这半条链路的 helper（`src/programs.rs`、`src/compiler_results.rs`），`tests/it` 承接期望值相对 SQL 原输入的测试。
-仅依赖物理计划片段的断言按行为 owner 取得输入。
+`novarocks-test-compile-to-execute` 仅有 [it 目标](../../../../../tests/compile-to-execute/tests/it/main.rs)，依赖都在开发区。
+[programs](../../../../../tests/compile-to-execute/tests/it/programs.rs) 和 [compiler_results](../../../../../tests/compile-to-execute/tests/it/compiler_results.rs)
+只供此目标构造局部程序和检查编译结果。仅依赖物理计划片段的局部断言按行为 owner 取得输入。
 
 **接缝测试需要一侧的私有项时**，按顺序判断：
 
@@ -406,7 +414,9 @@ Execution 保有算子与真实宿主绑定的原边界。接缝 package 的允�
 这两类观察都依赖原实例。测试借用 Execution 开发构建中的驱动或控制对象，断言留在接缝。
 在接收端启用对应的 `debug_assertions` 条件，核对开发配置的实际发现与执行，并检查 release 库没有引入这些入口。
 
-**过渡期的依赖。** Execution 的[统计物化测试](../../../../../novarocks/execution/kernel/src/exec/operators/statistics_materializer/tests.rs)仍通过编译接缝库获取输入。新测试按上面的生产者表和接缝规则选择输入。迁走最后一个调用方时，同步删除对应的开发依赖。
+[统计物化算子](../../../../../novarocks/execution/kernel/src/exec/operators/statistics_materializer/tests.rs)直接构造局部输入，
+检查原内存授权和释放。[统计映射](../../../../../tests/compile-to-execute/tests/it/statistics_materializer.rs)从 SQL 出发，
+检查冻结映射与实际输出。两处各自构造所需输入。
 
 ## fixture 归属阶梯
 
@@ -452,7 +462,7 @@ testkit 构造领域输入，也可以承载跨实现共用的行为测试，预
    [ADR-0181](../../../../adr/ADR-0181-unified-development-capabilities-and-executable-provenance.md)。
 2. 它必须触及 owner 的私有项吗？是，则在 owner 内放开发 cfg 门控、以 `_for_test` 结尾的 `pub` 函数，只转调私有项，
    不写输入构造逻辑。例如 `novarocks/execution/kernel/src/exec/operators/compiled_expression.rs` 的
-   `prepare_project_factory_for_test`，供 RPC 适配器的测试使用。如果这份支持本身是一份被 owner 白盒测试共用的输入构造，
+   `prepare_project_factory_for_test`，供 Worker Execution 和编译接缝的测试使用。如果这份支持本身是一份被 owner 白盒测试共用的输入构造，
    直接按第 3 步放进门控 testkit 模块：门控模块在 owner 内，可以使用私有项。本 crate 的 `tests/it/` 不使用薄入口。
 3. 同一份输入也被 owner 的 `src/` 白盒测试使用吗？是，则放在 owner 内开发 cfg 门控的 testkit 模块，保持单份。例如
    `novarocks/execution/plan-codec/src/physical_package_v2.rs` 的 `testkit` 模块，被 Plan Codec 自己的白盒测试和其他 crate 的测试共用。
@@ -460,12 +470,13 @@ testkit 构造领域输入，也可以承载跨实现共用的行为测试，预
 4. 其余情况放 testkit crate；需要 owner 生产闭包之外的依赖时，也只能用 testkit crate。例如 `novarocks/sql/testkit`
    （`novarocks-sql-testkit`）只用 SQL 的公共 API 构造编译输入，SQL 自己的白盒测试不使用它。testkit crate 带入的依赖
    同样要落在每个消费者的允许范围内。要给某个 crate 自己的白盒测试用的 testkit crate 不能依赖那个 crate（见“两份类型”规则），
-   它由所构造事实的 owner 持有。例如 Execution 白盒测试与 `tests/it` 共用、经局部编译器构造 `LocalProgram` 的 helper，
-   放进 `novarocks-local-program` 的领域 testkit crate：Local Program 在 Execution 的生产闭包内，这个 testkit 带入的
-   局部编译器与物理计划都在 Execution 的允许范围内，它也不依赖 Execution。目前还没有这个 crate，由第一个需要它的改动新建。
+   由所构造事实的 owner 持有。例如 Execution 白盒测试与编译接缝的 `it` 共用
+   `novarocks-local-program-testkit`。Local Program 在 Execution 的生产闭包内，测试库经局部编译器和物理计划
+   构造程序，只用 Numeric 和 Value 族提供所需标量操作。它不依赖 Execution。
 
-Functions 的门控目录 fixture 负责安装真实内置 owner。通用的调用构造、控制、计数宿主及普通标量执行器由
-调用者传入目录，通过公开协议运行，可随框架 crate 移动；内置目录 fixture 留在组装层。
+[Functions 测试支持](../../../../../novarocks/scalar/functions/src/testkit.rs)接收显式传入的函数族或定义，
+提供安装、调用构造、控制、计数宿主与普通标量执行器。
+[内置组装包](../../../../../novarocks/scalar/builtin-functions/src/testkit.rs)负责完整的内置目录。
 Expression 从原 testkit 路径重导出共享的控制替身和计数宿主，已有接缝测试继续消费同一实现。
 
 门控代码的写法与约束：
@@ -488,14 +499,15 @@ Expression 从原 testkit 路径重导出共享的控制替身和计数宿主，
 - 用生产 crate 的 feature 或无条件的 `pub` 暴露测试支持。
 
 **输入放错位置时。** 新测试需要的输入只存在于它不该依赖的位置时，由这个任务把输入移到事实 owner，原位置改为转调，
-现有使用方不必同时改动。事实 owner 是定义并解释这份输入所表达事实的 crate：SQL 编译产物属于 SQL，内置函数目录属于 Functions；
-由几部分组成的输入按部分归属，由使用它的测试树或 testkit 组装。例如 `novarocks-sql-testkit` 里的内置函数目录 helper
-只为一个控制替身依赖 SQL，它的事实 owner 是 Functions。
+现有使用方不必同时改动。事实 owner 是定义并解释这份输入所表达事实的 crate：SQL 编译产物属于 SQL，函数定义属于相应函数族，完整目录属于组装包。
+由几部分组成的输入按部分归属，由使用它的测试树或 testkit 组装。例如
+[SQL testkit](../../../../../novarocks/sql/testkit/src/source.rs) 接收调用方提供的函数目录，在 SQL 公共入口构造编译输入。
 
-[Physical Plan 测试库](../../../../../novarocks/execution/physical-plan-testkit/src/system_relation.rs)给两个使用方提供同一份 SystemRelation 物理包。
-[Execution 算子测试](../../../../../novarocks/execution/kernel/src/exec/operators/sort/creation/tests.rs)直接编译，
-[接缝测试](../../../../../tests/compile-to-execute/tests/it/sort.rs)先将物理包编码为字节，再解码和编译。
-两边各自检查排序结果和 List 声明。领域测试库只负责输入，编解码、执行和预期都留在使用方。
+[Local Program 测试库](../../../../../novarocks/execution/local-program-testkit/src/system_relation.rs) 为两个使用方构造同一份 SystemRelation 物理包。
+[Execution 算子测试](../../../../../novarocks/execution/kernel/src/exec/operators/sort/creation/tests.rs)直接提交原包，
+[接缝测试](../../../../../tests/compile-to-execute/tests/it/sort.rs)先自行编码和解码。
+两边都通过 `compile_list` 校验 Connector 并调用 Local Compiler，使用相同的五个标量操作与并行度。
+Exchange、执行与排序结果、List 声明的断言留在各自的测试中。
 
 新建领域 testkit 可使用以下清单。
 
@@ -635,11 +647,13 @@ fn concat_is_strict_on_null() {
 **与表达式层的关系。** 运算符与 CAST 迁入表达式层框架时，测试由执行迁移的任务写进新测试框架，
 旧测试在同一个改动里删除，删除时同样写明性质去处。
 
-**首次使用时验证的步骤。** 下面几项的规则已定，但具体步骤还没有在真实代码上走过。第一个用到它的任务按本指南执行并核对结果；
-需要补充步骤时直接修订本指南：
+**迁移特殊目标。** [Memory 的全局分配器](../../../../../novarocks/resource/memory/tests/attributing_allocator/main.rs)
+保留独立目标。[Miri 包装器](../../../../../tools/ci/memory-model-checks.sh)在合并后的 `it` 里用 `--exact` 单跑指定用例，
+再用 `--skip` 从整组中排除已跑项。[nextest 配置](../../../../../.config/nextest.toml)按包、目标和测试名为 Server 的进程测试选择资源组。
+迁移时逐项核对这些选择。
 
-- 迁移带自定义 harness、全局 allocator 或 `required-features` 的 target；
-- 合并只为 Miri、资源组或超时而存在的 target，把 `.config/nextest.toml` 与 Miri 包装器里按 binary 的选择改写成按测试名选择；
+自定义 harness、`required-features`、仅因超时独立的目标等情况也要在首次迁移时验证实际步骤，包括下列变化。
+
 - 处置清单的 Rust 单元键随测试身份改名；
 - 接缝测试三步次序中的第 2 步；
 - 新建门控 testkit 模块。
@@ -663,7 +677,7 @@ nextest 用 binary ID 标识测试：lib 单元测试是 `<package>`，集成 ta
 
 ## 走查用例
 
-下面的用例演示判定程序。A～D、J～L、O、P 取自现有代码，其余是假设的新测试。
+下面的用例演示判定程序。A～D、I～M、O、P 取自现有代码，其余是假设的新测试。
 
 **A：SQL 编译 `SELECT concat(a,b,c) FROM t` 后检查计划的参数个数与类型顺序。**
 这里假设断言只检查 SQL 编译结果。第 1 问：它只调用 SQL 编译器这一个入口，
@@ -707,9 +721,10 @@ nextest 用 binary ID 标识测试：lib 单元测试是 `<package>`，集成 ta
 第 6 问：到达阶梯上跨 crate 的一级，按[测试支持的暴露方式](#测试支持的暴露方式)判定：事实 owner 的白盒测试也用这份输入，
 就放 owner 内的门控 testkit 模块；否则由事实 owner 新建领域 testkit crate。两个消费者各自依赖它，不复制。
 
-**I：新增，RPC 适配器的测试要用 Execution 私有的 project 工厂准备逻辑。**
-第 2 问：RPC 适配器生产依赖 Execution。测试支持的暴露方式第 2 步：在 Execution 内放开发 cfg 门控的薄入口，
-只转调私有项。现有的例子是 `prepare_project_factory_for_test`。
+**I：Worker Execution 检查 Project 的元数据归属，需要 Execution 私有的工厂准备逻辑。**
+Worker Execution 生产依赖 Execution。按测试支持的暴露方式第 2 步，
+[元数据测试](../../../../../novarocks/execution/worker/src/worker_task_execution/compiled_metadata_host_tests.rs)
+通过开发构建的 `prepare_project_factory_for_test` 调用原工厂逻辑。输入与预期由使用方提供。
 
 **J：Plan Codec 的 package 测试输入，被 Plan Codec 自己的白盒测试和其他 crate 的测试共用。**
 测试支持的暴露方式第 3 步：放在 Plan Codec 内的门控 testkit 模块，保持单份。现有的例子是
@@ -737,10 +752,12 @@ nextest 用 binary ID 标识测试：lib 单元测试是 `<package>`，集成 ta
 `tests/it/`；旧测试在同一个改动里删除，并写明每条性质由哪个新测试断言。同一模块里没被改到的 `decimal/tests.rs` 与
 `float/tests.rs` 保持原样。
 
-**P：从物理计划片段经局部编译器取输入，检查 Execution 写入布局的路由。**
-现位于 `tests/compile-to-execute/tests/it/write_layout.rs`。第 1 问：最下游是 Execution。第 2 问：输入来自 Execution 的
-输入契约生产者，不从 SQL 文本出发，不穿过“编译到执行”接缝。结果：owner 是 Execution；它要用 Execution 的私有入口，
-所以放在 Execution 的白盒测试树里，函数目录输入取自事实 owner Functions。涉及真实跨层产物的用例见[编译到执行的参数对应测试](../../../../../tests/compile-to-execute/tests/it/scalar_catalogue/concat_trim.rs)，求值器测试见[表达式测试](../../../../../novarocks/scalar/expression/tests/it/concat_trim.rs)。
+**P：写入布局测试需要同时核对路由键的计划声明、编译绑定与实际发送列。**
+[写入布局测试](../../../../../tests/compile-to-execute/tests/it/write_layout.rs)构造带隐藏路由键的物理包，
+先验证两个逻辑列都不含该键，再核对编译后的分区表达式与输出列。它注入布局计算，将 13 和 -42 映射到 131 和 -419，
+检查实际输出的三列。这一连续断言依赖特殊的片段边界和执行输入，留在编译接缝。
+仅检查局部算子构造时，按第 2 问用 Physical Plan 和 Local Compiler 取得程序，按第 3 问决定是否需要 Execution 私有入口，
+例如[排序构造测试](../../../../../novarocks/execution/kernel/src/exec/operators/sort/creation/tests.rs)。
 
 **Q：新增一个测试，它的主题目前只在一个平铺的旧文件 `foo_tests.rs` 里有。**
 第 5 问：旧布局的文件不再接收新用例。结果：按第 3 问放到规范位置，主题文件按行为轴新建；可以在同一个改动里

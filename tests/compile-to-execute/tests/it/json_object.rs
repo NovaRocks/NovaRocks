@@ -79,11 +79,11 @@ impl JsonWork for FrameControl {
 
 #[test]
 fn c16_p1_json_object_real_sql_package_local_compiler_and_frame_keep_selected_row_errors() {
+    use crate::compiler_results::compiler_results;
     use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
     use novarocks_expression::CompiledExpressionInstance;
     use novarocks_expression_types::ExprKind;
     use novarocks_local_program::ProgramNodeKind;
-    use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 
     {
         for scenario in 0..5 {
@@ -147,14 +147,6 @@ fn c16_p1_json_object_real_sql_package_local_compiler_and_frame_keep_selected_ro
             assert_eq!(authored, if scenario == 2 { 2 } else { 1 });
 
             if scenario >= 3 {
-                if let Ok(directory) = std::env::var("C16_SQL_SOURCE_OUT") {
-                    std::fs::write(
-                        std::path::Path::new(&directory)
-                            .join(format!("nested-index-compiled-{scenario}.txt")),
-                        format!("{:#?}\n", source.plan()),
-                    )
-                    .unwrap();
-                }
                 let mut array_accesses = 0;
                 let mut key_accesses = 0;
                 for fragment in source.plan().fragments().values() {
@@ -236,9 +228,7 @@ fn c16_p1_json_object_real_sql_package_local_compiler_and_frame_keep_selected_ro
             let mut producer = None;
             for program in programs.into_values() {
                 let program = Arc::new(program.expect("actual complete JSON SQL package compiles"));
-                for (site, unit, root) in
-                    novarocks_test_compile_to_execute::programs::compiled_roots(&program)
-                {
+                for (site, unit, root) in crate::programs::compiled_roots(&program) {
                     let use_id = &root.use_id;
                     let Some(call) = unit.calls().get(use_id) else {
                         continue;
@@ -274,13 +264,11 @@ fn c16_p1_json_object_real_sql_package_local_compiler_and_frame_keep_selected_ro
                             matches!(arena.node(args[0]).unwrap().kind(), StaticExprKind::Input),
                             "real key Input"
                         );
-                        Some(
-                            novarocks_test_compile_to_execute::programs::project_input_slot_for_use(
-                                &program,
-                                site,
-                                flow.uses()[use_id].arguments[0],
-                            ),
-                        )
+                        Some(crate::programs::project_input_slot_for_use(
+                            &program,
+                            site,
+                            flow.uses()[use_id].arguments[0],
+                        ))
                     };
                     let json_use = if scenario == 2 {
                         let inner = flow.uses()[use_id].arguments[1];
@@ -315,9 +303,7 @@ fn c16_p1_json_object_real_sql_package_local_compiler_and_frame_keep_selected_ro
                         "real value Input"
                     );
                     let value_slot =
-                        novarocks_test_compile_to_execute::programs::project_input_slot_for_use(
-                            &program, site, *value_use,
-                        );
+                        crate::programs::project_input_slot_for_use(&program, site, *value_use);
                     assert!(
                         producer
                             .replace((program.clone(), site, key_slot, value_slot))

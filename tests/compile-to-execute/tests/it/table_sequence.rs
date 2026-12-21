@@ -17,6 +17,7 @@
 
 //! The frozen sequence node through LocalCompiler, batch construction and driver exit.
 
+use crate::compiler_results::compile_options;
 use arrow::{
     array::{Array, Int64Array},
     datatypes::DataType,
@@ -44,7 +45,6 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
     PureCompileControl, SemanticParameters,
 };
-use novarocks_test_compile_to_execute::compiler_results::compile_options;
 use std::{collections::BTreeMap, sync::Arc};
 
 struct Control;

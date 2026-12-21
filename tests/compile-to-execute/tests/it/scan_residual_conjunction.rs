@@ -18,6 +18,7 @@
 //! Ordered original Scan residuals use the existing conjunction consumer.
 //! This isolated required predicate preserves an explicit optimizer variant;
 //! it does not claim whole-case or connector execution acceptance.
+use crate::programs::programs_with_catalogue_and_original_inlist_source;
 use arrow::{
     array::{ArrayRef, BooleanArray, Int32Array},
     record_batch::RecordBatch,
@@ -29,7 +30,6 @@ use novarocks_expression::testkit::PassThroughCallHost;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure, Selection};
 use novarocks_local_program::ProgramNodeKind;
 use novarocks_sql_testkit::{inspect_ordered_scan_source, ordered_scan_source_in};
-use novarocks_test_compile_to_execute::programs::programs_with_catalogue_and_original_inlist_source;
 use std::{sync::Arc, time::Duration};
 struct Control;
 impl KernelEvaluationControl for Control {
@@ -212,8 +212,8 @@ fn decimal_join_keeps_the_exact_scan_equality_and_hashes_the_division() {
     use novarocks_expression_types::ExprKind;
     use novarocks_physical_plan::NodeKind;
     use novarocks_scalar_types::OperatorFunction;
+    use novarocks_sql_testkit::packages::source_packages;
     use novarocks_sql_testkit::sql_source_with_declared_fields_in;
-    use novarocks_test_compile_to_execute::compiler_results::source_packages;
 
     let decimal = DataType::Decimal128(2, 1);
     let source = sql_source_with_declared_fields_in(
@@ -316,9 +316,9 @@ fn scan_and_filter(
     with_second_wait: bool,
     expected_scan_residuals: usize,
 ) -> ScanAndFilter {
+    use crate::compiler_results::compiler_results_with_declared_read_fields;
     use arrow::datatypes::{DataType, Field};
     use novarocks_sql_testkit::sql_source_with_declared_fields_in;
-    use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
 
     let mut fields = vec![
         Field::new("id", DataType::Int8, false),

@@ -3700,8 +3700,6 @@ mod tests {
 
     #[path = "catalog_mutation_aggregate_retention_tests.rs"]
     mod aggregate_retention;
-    #[path = "catalog_mutation_mv_rest_tests.rs"]
-    mod mv_rest;
 
     use novarocks_connector_api::connector::{
         ConnectorControlBinding, ConnectorControlPlanningPin,

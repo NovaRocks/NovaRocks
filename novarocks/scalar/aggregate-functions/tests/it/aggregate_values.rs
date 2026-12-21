@@ -643,3 +643,42 @@ fn aggregate_maintenance_restores_exact_ordinary_selection_and_result() {
         Err(AggregateMaintenancePreparationError::FrozenCallMismatch)
     ));
 }
+
+#[test]
+fn t_side_excess_retraction_precedes_group_retirement() {
+    let values = Arc::new(Int64Array::from(vec![30, 7])) as ArrayRef;
+    let amount = value(&values, 0);
+    let distinct_amount = value(&values, 1);
+    for (name, visible) in [
+        ("count", AggregateNumericResult::Count(1)),
+        ("sum", AggregateNumericResult::BigInt(Some(30))),
+    ] {
+        let owner = contract(
+            name,
+            Some(DataType::Int64),
+            false,
+            DecimalOverflowPolicy::ReportError,
+        );
+        let mut seed = owner.numeric_delta().unwrap();
+        seed.add(Some(amount), 1, &Control).unwrap();
+        let old = seed
+            .apply(owner.numeric_empty_state().unwrap(), 0, 1)
+            .unwrap();
+        let mut signed = owner.numeric_delta().unwrap();
+        signed.add(Some(amount), -2, &Control).unwrap();
+        signed.add(Some(distinct_amount), 1, &Control).unwrap();
+        // The proposed 1 + 1 - 2 == 0 group count could retire the group.
+        // The original arithmetic must verify both old withdrawals first.
+        assert_eq!(
+            signed.apply(old, 1, 0),
+            Err(AggregateMaintenanceError::Inconsistent(
+                AggregateStateInconsistency::ExcessRetraction {
+                    required: 2,
+                    available: 1
+                },
+            )),
+            "{name} must retain the proved excess retraction"
+        );
+        assert_eq!(owner.finish_numeric(old, 1).unwrap(), visible);
+    }
+}

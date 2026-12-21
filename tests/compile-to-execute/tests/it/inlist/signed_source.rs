@@ -17,13 +17,13 @@
 
 //! Signed IN source/ordered lifecycle probes. UNRUN until serialized root tests.
 //! Formal host MEM grants and the Utf8 Variant environment remain separate gates.
+use crate::programs::compiled_signed_inlist_root;
 use arrow::datatypes::{DataType, Field};
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::StaticExprKind;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, ControlShape, PureCompileControl};
 use novarocks_sql_testkit::signed_inlist_source_in;
 use novarocks_sql_testkit::sql_source_with_single_field_and_core_residuals_in;
-use novarocks_test_compile_to_execute::programs::compiled_signed_inlist_root;
 
 struct Control;
 impl PureCompileControl for Control {

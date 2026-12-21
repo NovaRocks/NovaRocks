@@ -24,7 +24,6 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use novarocks_aggregate_functions::AggregateFunctions;
-use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_execution::{
     exec::{
         chunk::{ArrayNormalizationStep, Chunk, ChunkSchemaRef},
@@ -49,30 +48,17 @@ use novarocks_execution::{
     },
 };
 use novarocks_failure_types::FailureProjection;
-use novarocks_functions::{
-    ConstantPolicy, ConstantValidation, FunctionBundleContributor, PureEngineFunctionCatalog,
-    testkit::{bundle_metadata, scalar_subset},
-};
-use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
-};
-use novarocks_local_program::{KernelAbiVersion, LocalProgram, ProgramNodeId, ProgramNodeKind};
-use novarocks_numeric_functions::NumericFunctions;
-use novarocks_physical_plan_testkit::system_relation::list_package;
+use novarocks_functions::FunctionBundleContributor;
+use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
+use novarocks_local_program_testkit::system_relation::{compile_list, list_package};
 use novarocks_plan_codec::{
     physical_package_v2::{PackageDecodeLimits, decode_fragment_package, encode_fragment_package},
     resource_preflight_v2::FragmentDecodeResourceModel,
 };
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_value_arrays::{ValueError, ValueViolation};
-use novarocks_value_functions::ValueFunctions;
 use prost::Message;
-use std::{
-    error::Error,
-    num::NonZeroUsize,
-    sync::{Arc, LazyLock},
-    time::Duration,
-};
+use std::{error::Error, sync::Arc, time::Duration};
 
 struct FixtureControl;
 impl PureCompileControl for FixtureControl {
@@ -98,16 +84,7 @@ fn execution_functions() -> Arc<SealedExecutionFunctionSet> {
     Arc::new(builder.seal().unwrap())
 }
 
-// Use the same scalar declarations, DOP and constant policy as the direct
-// compiled operator fixture. There are no connector sources in this program.
 fn list_program(sort: bool, separate_batches: bool, nullable_row: bool) -> Arc<LocalProgram> {
-    use novarocks_scalar_types::OperatorFunction::*;
-    static FUNCTIONS: LazyLock<PureEngineFunctionCatalog> = LazyLock::new(|| {
-        scalar_subset(
-            &bundle_metadata(&[&NumericFunctions, &ValueFunctions]),
-            &[Add, Multiply, Modulo, LessThan, GreaterThan].map(|op| op.catalog_name()),
-        )
-    });
     let package = list_package(sort, true, separate_batches, nullable_row);
     let wire = encode_fragment_package(&package, &FixtureControl)
         .unwrap()
@@ -119,29 +96,7 @@ fn list_program(sort: bool, separate_batches: bool, nullable_row: bool) -> Arc<L
         &FixtureControl,
     )
     .unwrap();
-    let connectors =
-        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
-            .unwrap();
-    let validated =
-        validate_fragment_connectors(Arc::new(decoded), &connectors, &FixtureControl).unwrap();
-    let options = LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(4).unwrap(),
-        root_sink_dop: Some(NonZeroUsize::MIN),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        constants: ConstantValidation::bounded(ConstantPolicy {
-            max_rows: 16,
-            max_array_nodes: 128,
-            max_logical_elements: 1024,
-            max_retained_buffer_bytes: 1 << 20,
-            max_type_depth: 64,
-            max_type_nodes: 4096,
-            max_dictionary_depth: 64,
-            max_metadata_bytes: 1 << 20,
-            max_library_validation_work: 1 << 20,
-            max_library_validation_bytes: 1 << 20,
-        }),
-    };
-    Arc::new(compile_fragment(validated, &FUNCTIONS, options, &FixtureControl).unwrap())
+    compile_list(Arc::new(decoded))
 }
 
 fn exchanged_source(site: &str) -> (Chunk, Chunk, Arc<dyn InputConstructionFactory>) {

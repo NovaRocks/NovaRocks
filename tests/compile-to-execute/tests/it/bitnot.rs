@@ -17,6 +17,7 @@
 //! Actual source journal/effects, original package author, LocalCompiler and
 //! Frame. The shared SQL fixture deliberately disables folding; whole
 //! cases and production FE folding remain separate acceptance obligations.
+use crate::programs::{batch, programs_with_catalogue};
 use arrow::array::{Array, ArrayRef, Int8Array, Int16Array, Int32Array, Int64Array};
 use arrow::datatypes::DataType;
 use novarocks_expression::CompiledExpressionInstance;
@@ -29,7 +30,6 @@ use novarocks_functions::{
 };
 use novarocks_local_program::{ProgramNodeKind, ProgramRootRef, ProgramUnitId};
 use novarocks_sql_testkit::sql_source_in;
-use novarocks_test_compile_to_execute::programs::{batch, programs_with_catalogue};
 use std::sync::Arc;
 use std::time::Duration;
 struct Control;

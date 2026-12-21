@@ -194,10 +194,6 @@ impl IsolatedIcebergRestFixture {
         private_image_inputs(&repository_root()?).map(drop)
     }
 
-    pub fn start(scenario_root: impl AsRef<Path>) -> Result<Self> {
-        Self::start_profile(scenario_root.as_ref(), None, None)
-    }
-
     pub fn start_until(scenario_root: impl AsRef<Path>, deadline: Instant) -> Result<Self> {
         Self::start_profile(scenario_root.as_ref(), Some(deadline), None)
     }

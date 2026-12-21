@@ -16,7 +16,7 @@
 # under the License.
 
 [package]
-name = "novarocks-physical-plan-testkit"
+name = "novarocks-local-program-testkit"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -29,9 +29,15 @@ doctest = false
 
 [dependencies]
 arrow.workspace = true
+novarocks-connector-api.workspace = true
 novarocks-expression-types.workspace = true
+novarocks-functions.workspace = true
+novarocks-local-compiler.workspace = true
+novarocks-local-program.workspace = true
+novarocks-numeric-functions.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-scalar-types.workspace = true
+novarocks-value-functions.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

@@ -20,6 +20,7 @@
 
 use std::{io::Cursor, num::NonZeroUsize, sync::Arc, time::Duration};
 
+use crate::compiler_results::{compile_options, validate_package};
 use arrow::{
     array::{ArrayRef, Decimal128Array, Int64Array},
     datatypes::{DataType, Field},
@@ -48,10 +49,8 @@ use novarocks_plan_codec::{
     resource_preflight_v2::FragmentDecodeResourceModel,
 };
 use novarocks_proto::physical_package_v2::{FragmentPackage, physical_node::Kind};
+use novarocks_sql_testkit::packages::source_packages_with_declared_read_fields;
 use novarocks_sql_testkit::sql_source_with_declared_fields_in;
-use novarocks_test_compile_to_execute::compiler_results::{
-    compile_options, source_packages_with_declared_read_fields, validate_package,
-};
 use prost::Message;
 
 struct Control;

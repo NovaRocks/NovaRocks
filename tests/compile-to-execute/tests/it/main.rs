@@ -17,11 +17,13 @@
 mod aggregate_filter;
 mod aggregate_state;
 mod between;
+mod compiler_results;
 mod fixtures;
 #[cfg(debug_assertions)]
 mod gather_receiver;
 mod integral_decimal_cast;
 mod numeric_negation;
+mod programs;
 #[cfg(debug_assertions)]
 mod runtime_filter;
 mod signed_cast_nullability;

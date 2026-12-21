@@ -16,14 +16,13 @@
 // under the License.
 //! LocalCompiler control refusal for actual multiple-predicate Filter SQL.
 
+use crate::compiler_results::{compile_options, validate_package};
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_local_compiler::{FragmentCompileError, compile_fragment};
 use novarocks_physical_plan::NodeKind;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_sql_testkit::ndv_sql_source_in;
-use novarocks_test_compile_to_execute::compiler_results::{
-    compile_options, source_packages, validate_package,
-};
+use novarocks_sql_testkit::packages::source_packages;
 use std::sync::{Arc, Mutex};
 
 const NOVA_QUERY: &str = "SELECT k FROM fixture.ndv_null_contract GROUP BY k\nHAVING approx_distinct(v) = 0 AND approx_distinct(CAST(v AS BIGINT)) = 0 ORDER BY k;";

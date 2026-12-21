@@ -15,6 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::{
+    compiler_results::{compile_options, compiler_results, validate_package},
+    programs::compiled_roots,
+};
 use arrow::array::{
     Array, ArrayRef, BooleanArray, Int64Array, LargeBinaryArray, StringArray, StringViewArray,
 };
@@ -29,11 +33,8 @@ use novarocks_functions::ScalarInvocationActivation;
 use novarocks_functions::ScalarInvocationScope;
 use novarocks_functions::Selection;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_sql_testkit::packages::source_packages;
 use novarocks_sql_testkit::sql_source_with_declared_fields_in;
-use novarocks_test_compile_to_execute::{
-    compiler_results::{compile_options, compiler_results, source_packages, validate_package},
-    programs::compiled_roots,
-};
 use std::sync::Arc;
 
 struct Control;

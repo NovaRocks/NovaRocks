@@ -17,6 +17,7 @@
 
 //! Actual original SQL source receipts and permanent IN/NOT IN Frame witnesses.
 //! Expected truth values are fixed independently of any value evaluator.
+use crate::programs::programs_with_catalogue_and_original_inlist_source;
 use arrow::array::{Array, ArrayRef, BooleanArray, Int32Array, StringArray};
 use arrow::datatypes::{DataType, Field};
 use arrow::record_batch::RecordBatch;
@@ -32,7 +33,6 @@ use novarocks_sql_testkit::{
     inspect_inlist_source, sql_source_with_single_field_and_core_residuals_in,
     sql_source_with_single_field_in,
 };
-use novarocks_test_compile_to_execute::programs::programs_with_catalogue_and_original_inlist_source;
 use std::{sync::Arc, time::Duration};
 struct Control;
 impl KernelEvaluationControl for Control {
@@ -249,9 +249,9 @@ fn inlist_sql_source_original_required_numeric_and_nullable_region_facts() {
 
 #[test]
 fn complete_catalogue_preserves_the_independent_memberships_used_by_worker_hosts() {
+    use crate::programs::programs_with_catalogue;
     use arrow::record_batch::RecordBatchOptions;
     use novarocks_sql_testkit::sql_source_with_declared_fields_in;
-    use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
 
     let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     for (sql, expected) in [

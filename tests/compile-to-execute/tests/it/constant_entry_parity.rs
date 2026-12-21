@@ -18,6 +18,7 @@
 //! Folded SQL constants and unfolded LocalCompiler roots are checked against
 //! independent expected values. Rule exclusions keep the same runtime result.
 
+use crate::programs::programs_with_catalogue;
 use arrow::{
     array::{
         Array, ArrayRef, BooleanArray, Decimal128Array, Float32Array, Float64Array, Int8Array,
@@ -43,7 +44,6 @@ use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef, Pro
 use novarocks_sql_testkit::{
     sql_source_with_folding_and_semantics_in, sql_source_with_semantics_in,
 };
-use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
 
 use novarocks_scalar_types::{
     CharacterKind, CharacterType, CompileControlError, CompilePhase, ExpressionUseId,

@@ -16,13 +16,13 @@
 // under the License.
 
 //! Actual retained statistics SQL source and permanent package compilation expectations.
+use crate::compiler_results::compiler_results;
 use arrow::datatypes::DataType;
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression_types::ExprKind;
 use novarocks_scalar_types::{OperatorFunction, ValueLogicalType};
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
 use novarocks_sql_testkit::sql_source_with_columns_in;
-use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 fn statement(text: &str, query: u32) -> String {
     let marker = format!("-- query {query}\n");
     let start = text.find(&marker).unwrap() + marker.len();

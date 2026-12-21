@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 
+use crate::compiler_results::compiler_results;
 use arrow::{
     array::{Array, ArrayRef, BooleanArray, Int64Array, LargeBinaryArray, StringArray},
     datatypes::{DataType, Field},
@@ -43,7 +44,6 @@ use novarocks_functions::{
 };
 use novarocks_json_functions::JsonFunctions;
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef, ProgramUnitId};
-use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 use novarocks_value_functions::ValueFunctions;
 
 const PROJECT_SQL: &str = "SELECT JSON_OBJECT(k VALUE v FORMAT JSON RETURNING JSON) AS j FROM t";

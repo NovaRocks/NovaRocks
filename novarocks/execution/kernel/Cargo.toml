@@ -60,21 +60,12 @@ novarocks-string-functions.workspace = true
 novarocks-value-functions.workspace = true
 novarocks-iceberg = { workspace = true, features = ["reader-test-fixture"] }
 hex.workspace = true
-serde = { workspace = true, features = ["derive"] }
-uuid = { workspace = true, features = ["v4", "v7", "serde"] }
-novarocks-workload-control.workspace = true
-novarocks-query.workspace = true
+uuid = { workspace = true, features = ["v7"] }
 novarocks-local-compiler.workspace = true
 novarocks-physical-plan.workspace = true
-novarocks-physical-plan-testkit.workspace = true
+novarocks-local-program-testkit.workspace = true
 novarocks-iceberg-functions.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []
 env-inputs = []
-
-[package.metadata.cargo-machete]
-ignored = [
-    # Private tests include the FE dependency_artifact_storage.rs module via #[path].
-    "serde",
-]

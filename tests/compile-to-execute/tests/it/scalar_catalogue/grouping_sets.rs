@@ -16,11 +16,12 @@
 // under the License.
 
 //! Original grouping-set SQL placement source and permanent full-fragment lowering.
+use crate::compiler_results::compiler_results;
 use arrow::datatypes::DataType;
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
+use novarocks_sql_testkit::packages::source_packages;
 use novarocks_sql_testkit::sql_source_with_columns_in;
-use novarocks_test_compile_to_execute::compiler_results::{compiler_results, source_packages};
 
 const ORIGINAL_INPUT: &str = "SELECT GROUPING(a) AS g, a, count(*) AS rows_seen,\n       count(a) AS nonnull_a, count(DISTINCT a) AS distinct_a,\n       sum(a) AS sum_a, sum(b) AS sum_b,\n       array_agg(a ORDER BY b) AS ordered_a\nFROM fixture.t_grouping_input\nGROUP BY ROLLUP(a)\nORDER BY g, a NULLS FIRST;";
 const GROUPING_SET: &str =

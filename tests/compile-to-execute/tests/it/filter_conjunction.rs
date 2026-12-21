@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Actual SQL roots, package, LocalCompiler and the ordered Filter consumer.
+use crate::compiler_results::compiler_results;
 use arrow::{
     array::{ArrayRef, BooleanArray, Float64Array, Int32Array, Int64Array},
     record_batch::RecordBatch,
@@ -30,7 +31,6 @@ use novarocks_local_program::{
 use novarocks_physical_plan::{FragmentId, NodeKind};
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
 use novarocks_sql_testkit::ndv_sql_source_in;
-use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 use std::{sync::Arc, time::Duration};
 struct Control;
 impl KernelEvaluationControl for Control {

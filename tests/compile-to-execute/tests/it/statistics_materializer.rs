@@ -28,6 +28,7 @@ use novarocks_result_types::{
 use std::sync::Arc;
 
 fn sql_authored_statistics_program(label: &str, artifact_count: i32) -> Arc<LocalProgram> {
+    use crate::compiler_results::{compile_options, validate_package};
     use novarocks_connector_api::connector::{
         StatisticsArtifactIdentity, StatisticsRequiredAggregation,
     };
@@ -61,9 +62,7 @@ fn sql_authored_statistics_program(label: &str, artifact_count: i32) -> Arc<Loca
             build_final_statistics_connector_plan, statistics_connector_read_need,
         },
     };
-    use novarocks_test_compile_to_execute::compiler_results::{
-        compile_options, source_packages, validate_package,
-    };
+    use novarocks_sql_testkit::packages::source_packages;
     use prost::Message;
 
     let control = SqlCompileControl::unbounded();

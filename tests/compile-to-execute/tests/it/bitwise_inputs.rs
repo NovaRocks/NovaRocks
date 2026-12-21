@@ -20,6 +20,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use crate::compiler_results::compiler_results;
 use arrow::{
     array::{Array, ArrayRef, BooleanArray, Int8Array, Int16Array, Int32Array, Int64Array},
     datatypes::DataType,
@@ -43,7 +44,7 @@ use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef, Pro
 use novarocks_numeric_functions::NumericFunctions;
 use novarocks_physical_plan::{FunctionArgumentType, StaticFunctionArgument};
 use novarocks_scalar_types::ValueLogicalType;
-use novarocks_test_compile_to_execute::compiler_results::{compiler_results, source_packages};
+use novarocks_sql_testkit::packages::source_packages;
 use novarocks_value_functions::ValueFunctions;
 
 const NAMES: [&str; 4] = ["bitwise_and", "bitwise_or", "bitwise_xor", "bitwise_not"];

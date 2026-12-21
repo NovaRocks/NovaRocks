@@ -17,8 +17,11 @@
 
 //! Executes the actual FE storage leaf with real WorkloadControl accounts.
 //! This proves only storage admission/rollback, not dependency capture.
-#[path = "../../../../../server/coordinator/src/query_execution/dependency_artifact_storage.rs"]
-mod storage;
+
+use crate::query_execution::dependency_artifact_storage::{
+    AdmittedCaptureBytes, CaptureOutputDescriptor, CaptureRecordError, CaptureStorageError,
+    SqlDependencyArtifactFactory,
+};
 use novarocks_query::session_control::{SessionToken, StatementToken};
 use novarocks_workload_control::{
     ResourceConfig, WorkClass, WorkError, WorkRequest, WorkloadConfig, WorkloadControl,
@@ -28,10 +31,6 @@ use std::os::unix::fs::DirBuilderExt;
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
-};
-use storage::{
-    AdmittedCaptureBytes, CaptureOutputDescriptor, CaptureRecordError, CaptureStorageError,
-    SqlDependencyArtifactFactory,
 };
 fn authority(total: u64) -> WorkloadControl {
     let control = WorkloadControl::try_new(

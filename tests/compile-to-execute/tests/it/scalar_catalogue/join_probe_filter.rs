@@ -15,11 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Permanent original SQL dependency witness for probe-key runtime filters.
+use crate::compiler_results::compiler_results;
 use arrow::datatypes::DataType;
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_physical_plan::RuntimeFilterConsumerTarget;
+use novarocks_sql_testkit::packages::source_packages;
 use novarocks_sql_testkit::sql_source_with_columns_in;
-use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 
 fn sources() -> Vec<novarocks_sql::compiler::SqlAuthoredPhysicalPlan> {
     let original = include_str!(concat!(
@@ -92,10 +93,8 @@ fn join_probe_filter_actual_original_sql_complete_compilation() {
 
 #[test]
 fn join_probe_owned_actual_sql_compiler_every_callback_preserves_three_causes() {
+    use crate::compiler_results::{compile_options, validate_package};
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-    use novarocks_test_compile_to_execute::compiler_results::{
-        compile_options, source_packages, validate_package,
-    };
     use std::sync::Mutex;
     struct Trace {
         events: Mutex<Vec<(CompilePhase, u32)>>,
