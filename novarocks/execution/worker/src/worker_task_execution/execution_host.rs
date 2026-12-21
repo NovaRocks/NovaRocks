@@ -107,6 +107,7 @@ use crate::query_resources::QueryResources;
 use crate::root_result_session::{RootProducerPool, RpcRootResultSession};
 use crate::task_instance::project_task_instance;
 use crate::task_submission::compiled_task_sink_assignment;
+#[cfg(novarocks_dev_controls)]
 use novarocks_local_program::LocalProgram;
 use novarocks_worker::read_attempt::{ReceivedReadSplit, TaskReadBindingRegistry};
 use novarocks_worker::{
