@@ -40,15 +40,6 @@ use crate::{
     StaticFilterConsumer, StaticFilterProducer, StaticLayout, StaticSinkProgram, StaticValues,
 };
 
-/// Limit for the portion of a LocalProgram path that uses recursive pipeline
-/// construction. Linear projection and aggregate steps use a worklist.
-pub const MAX_RECURSIVE_PIPELINE_BUILD_DEPTH: usize = 64;
-pub const MAX_PROGRAM_NODES: usize = 65_536;
-/// A flat DAG must also bound its expanded execution shape; sharing nodes must
-/// not permit exponential pipeline construction.
-pub const MAX_PROGRAM_EXPANDED_OCCURRENCES: usize =
-    novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RowAssertion {
     Eq,
@@ -1130,12 +1121,9 @@ pub struct LocalProgramGraph {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LocalProgramError {
     Empty,
-    TooManyNodes,
     InvalidRoot,
     InvalidChild,
     UnreachableNode,
-    TooDeep,
-    ExpandedLimit,
     InvalidExpression,
     InvalidNodeShape,
     LayoutMismatch,
@@ -1434,53 +1422,26 @@ impl LocalProgramGraph {
         if empty {
             return Err(LocalProgramError::Empty.into());
         }
-        let too_many = nodes.len() > MAX_PROGRAM_NODES;
-        work.step()?;
-        if too_many {
-            return Err(LocalProgramError::TooManyNodes.into());
-        }
         let bad_root = root.index() >= nodes.len();
         work.step()?;
         if bad_root {
             return Err(LocalProgramError::InvalidRoot.into());
         }
         let mut consumed = vec![false; nodes.len()];
-        let mut depths = Vec::with_capacity(nodes.len());
-        let mut expansions = Vec::with_capacity(nodes.len());
         for (index, node) in nodes.iter().enumerate() {
             let same = node.local_id().index() == index;
             work.step()?;
             if !same {
                 return Err(LocalProgramError::InvalidNodeShape.into());
             }
-            let recursive_step = usize::from(node.kind.linear_pipeline_input().is_none());
-            let mut depth = recursive_step;
-            let mut expanded = 1usize;
             node.kind.try_for_each_child(|child| {
                 let valid = child.index() < index;
                 work.step()?;
                 if !valid || std::mem::replace(&mut consumed[child.index()], true) {
                     return Err(LocalProgramError::InvalidChild.into());
                 }
-                depth = depth.max(depths[child.index()] + recursive_step);
-                let next = expanded.checked_add(expansions[child.index()]);
-                work.step()?;
-                expanded = next.ok_or(LocalProgramError::ExpandedLimit)?;
                 Ok::<(), ProgramCompileError>(())
             })?;
-            let too_deep = depth > MAX_RECURSIVE_PIPELINE_BUILD_DEPTH;
-            work.step()?;
-            if too_deep {
-                return Err(LocalProgramError::TooDeep.into());
-            }
-            let too_expanded = expanded > MAX_PROGRAM_EXPANDED_OCCURRENCES;
-            work.step()?;
-            if too_expanded {
-                return Err(LocalProgramError::ExpandedLimit.into());
-            }
-            depths.push(depth);
-            expansions.push(expanded);
-            work.step()?;
             node.kind.try_for_each_expression(|expr, demand| {
                 let valid = expr.is_none_or(|id| {
                     crate::unit_refs::root_type(units, id).is_some()
@@ -1668,14 +1629,6 @@ impl LocalProgramGraph {
         }
         if sink.is_none() && !summaries.is_empty() {
             return Err(LocalProgramError::InvalidSink.into());
-        }
-        if sink
-            .as_ref()
-            .map_or(0, |sink| sink.branches().len())
-            .checked_add(summaries.len())
-            .is_none_or(|count| count > crate::MAX_STATIC_SINK_BRANCHES)
-        {
-            return Err(LocalProgramError::Sink(crate::StaticSinkError::TooManyBranches).into());
         }
         let mut seen_summaries = novarocks_result_types::PerKind::<()>::empty();
         for summary in &summaries {

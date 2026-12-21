@@ -150,79 +150,42 @@ fn identity_coverage_cost_ownership_and_duplicate_piece_fail_closed() {
     ));
 }
 #[test]
-fn counts_bound_sparse_identity_instead_of_allocating_by_max_id_and_observe_control() {
-    let sources = (0..MAX_PROFILE_OPERATORS)
-        .map(|id| DiagnosticSourceNodeId::new(id as u32))
-        .collect();
-    let make = |count: usize| {
-        (0..count)
-            .map(|id| direct(id as u32, id, id as u32))
-            .collect::<Vec<_>>()
-    };
-    assert!(
-        ProgramProvenance::try_new(
-            make(MAX_PROFILE_OPERATORS),
-            MAX_PROFILE_OPERATORS,
-            &sources,
-            &Control(false)
-        )
-        .is_ok()
+fn sparse_operator_identity_retains_source_and_control() {
+    let sources = BTreeSet::from([DiagnosticSourceNodeId::new(u32::MAX)]);
+    let make = || vec![direct(u32::MAX, 0, u32::MAX)];
+    let profile = ProgramProvenance::try_new(make(), 1, &sources, &Control(false)).unwrap();
+    assert_eq!(
+        profile
+            .get(LocalOperatorId::new(u32::MAX))
+            .unwrap()
+            .sources
+            .as_ref(),
+        &[DiagnosticSourceNodeId::new(u32::MAX)]
     );
     assert!(matches!(
+        ProgramProvenance::try_new(make(), 1, &sources, &Control(true)),
+        Err(ProvenanceError::Control(CompileControlError::Cancelled))
+    ));
+}
+
+#[test]
+fn unrepresentable_coverage_storage_refuses_before_initialization() {
+    assert!(matches!(
         ProgramProvenance::try_new(
-            make(MAX_PROFILE_OPERATORS + 1),
-            MAX_PROFILE_OPERATORS,
-            &sources,
+            vec![direct(0, 0, 0)],
+            usize::MAX,
+            &BTreeSet::from([DiagnosticSourceNodeId::new(0)]),
             &Control(false)
         ),
         Err(ProvenanceError::Control(
             CompileControlError::ResourceExhausted
         ))
     ));
-    assert!(matches!(
-        ProgramProvenance::try_new(make(1024), 1024, &sources, &Control(true)),
-        Err(ProvenanceError::Control(CompileControlError::Cancelled))
-    ));
 }
 
 #[test]
-fn total_reference_near_over_and_shared_metric_mismatch_have_explicit_errors() {
+fn shared_cost_owner_requires_matching_metrics() {
     let sources = BTreeSet::from([DiagnosticSourceNodeId::new(0)]);
-    let mut definitions = Vec::new();
-    for id in 0..4 {
-        let mut entry = direct(id, 0, 0);
-        entry.origin = LocalOperatorOrigin::Fused;
-        let count = if id == 3 {
-            MAX_PROGRAM_NODES - 4
-        } else {
-            MAX_PROGRAM_NODES
-        };
-        entry.lowered_nodes = (0..count).map(ProgramNodeId::new).collect();
-        definitions.push(entry);
-    }
-    assert_eq!(
-        definitions
-            .iter()
-            .map(|entry| entry.lowered_nodes.len() + entry.sources.len())
-            .sum::<usize>(),
-        MAX_PROFILE_REFERENCES
-    );
-    assert!(
-        ProgramProvenance::try_new(
-            definitions.clone(),
-            MAX_PROGRAM_NODES,
-            &sources,
-            &Control(false)
-        )
-        .is_ok()
-    );
-    definitions[3].lowered_nodes = (0..MAX_PROGRAM_NODES - 3).map(ProgramNodeId::new).collect();
-    assert!(matches!(
-        ProgramProvenance::try_new(definitions, MAX_PROGRAM_NODES, &sources, &Control(false)),
-        Err(ProvenanceError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
     let mut owner = direct(0, 0, 0);
     owner.origin = LocalOperatorOrigin::Split { piece: 0 };
     let mut member = direct(1, 0, 0);

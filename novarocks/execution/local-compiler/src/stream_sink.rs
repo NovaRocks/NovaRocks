@@ -130,9 +130,6 @@ pub(crate) fn plan_multicast_output<'a, H>(
     {
         return Err(FragmentCompileError::Invalid("multicast output cut coverage differs").into());
     }
-    if edges.len() > MAX_STATIC_SINK_BRANCHES {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let mut by_edge = BTreeMap::new();
     for cut in package.cuts().outbound.iter() {
         before_tree_insert::<EdgeId, &OutboundFragmentCut, H>(
@@ -193,9 +190,6 @@ pub(crate) fn plan_multicast_output<'a, H>(
             &cut.payload,
             &cut.partitioning,
         )?;
-        if cut.projection.len() > MAX_STATIC_SINK_COLUMNS {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         let retains = cut.kind.cte_delivery_mode() == Some(CteDeliveryMode::Retained);
         has_retained |= retains;
         let mut used = BTreeMap::<ValueId, usize>::new();
@@ -508,9 +502,6 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
             (router_cuts.as_slice(), Some((*effect, routes)))
         }
     };
-    if cuts.len() > MAX_STATIC_SINK_BRANCHES {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     // Preserve the original combined sink-read bound before creating any unit.
     let mut definitions = 0usize;
     for cut in cuts {

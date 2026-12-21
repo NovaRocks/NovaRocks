@@ -305,21 +305,3 @@ fn actual_source_walk_and_delegate_keep_entry_quantum_tail_three_causes() {
         assert_eq!(*control.trace.lock().unwrap(), trace);
     }
 }
-
-#[test]
-fn actual_graph_reference_budget_is_checked_before_source_indexing() {
-    let source = graph(vec![vec![
-        DiagnosticSourceNodeId::new(0);
-        MAX_PROFILE_REFERENCES + 1
-    ]]);
-    assert_eq!(
-        compile_origins(
-            &source,
-            vec![operator(&[0], &[0])],
-            &allowed(&[0]),
-            &Control::default()
-        )
-        .unwrap_err(),
-        CompiledOriginsError::Control(CompileControlError::ResourceExhausted)
-    );
-}

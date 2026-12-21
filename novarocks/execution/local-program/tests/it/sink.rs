@@ -234,9 +234,9 @@ fn compile_branch_and_split_walks_use_one_original_control_scope() {
     )
     .unwrap();
     let trace = assert_refusal_at_each_checkpoint(&sink);
-    // Two branch-count checks, 320 completed branches, one arity check,
+    // One nonempty check, 320 completed branches, one arity check,
     // and 320 actual split-reference checks, without a per-branch reset.
-    assert_eq!(trace, [0, 256, 256, 131]);
+    assert_eq!(trace, [0, 256, 256, 130]);
     assert!(sink.fanout());
     assert!(
         sink.branches()
@@ -275,7 +275,7 @@ fn compile_ordinary_error_tail_keeps_exact_sink_failure_and_control_cause() {
                 fanout: false,
             },
             StaticSinkError::SplitArityMismatch,
-            4,
+            3,
         ),
         (
             StaticSinkProgram::DataStream {
@@ -343,25 +343,11 @@ fn compile_preserves_original_branch_columns_and_shared_arena_contract() {
         sink.branches()[0].output_columns(),
         [SlotId::new(9), SlotId::new(3)]
     );
-    let max = StaticSinkProgram::MultiCastDataStream {
-        branches: (1..=MAX_STATIC_SINK_BRANCHES)
-            .map(|edge| multicast_branch(branch_empty(), edge as u32))
-            .collect(),
-        retained: None,
-    };
-    max.validate_for_compile(&source, &Control::new(None))
-        .unwrap();
-    let over = StaticSinkProgram::MultiCastDataStream {
-        branches: vec![branch_empty(); MAX_STATIC_SINK_BRANCHES + 1].into(),
-        retained: None,
-    };
+    let last = sink.branches().last().unwrap();
+    assert_eq!(last.output_columns(), [SlotId::new(9), SlotId::new(3)]);
     assert_eq!(
-        over.validate(&source),
-        Err(StaticSinkError::TooManyBranches)
-    );
-    assert_eq!(
-        over.validate_for_compile(&source, &Control::new(None)),
-        Err(SinkCompileError::Sink(StaticSinkError::TooManyBranches))
+        last.multicast().unwrap().edge(),
+        ExchangeEdgeId::new(2).unwrap()
     );
 }
 fn multicast_branch(branch: StaticStreamBranch, edge: u32) -> StaticStreamBranch {
@@ -369,10 +355,6 @@ fn multicast_branch(branch: StaticStreamBranch, edge: u32) -> StaticStreamBranch
         ExchangeEdgeId::new(edge).unwrap(),
         StaticMulticastInput::Coupled,
     )
-}
-
-fn branch_empty() -> StaticStreamBranch {
-    branch(Vec::new())
 }
 
 #[test]

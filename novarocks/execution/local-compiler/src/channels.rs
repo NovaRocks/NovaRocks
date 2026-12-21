@@ -109,8 +109,8 @@ pub(crate) enum ChannelLoweringError {
     ValueType(ValueTypeError),
     Repeat(RepeatLoweringError),
     Unpivot(UnpivotLoweringError),
-    /// A join planning refusal keeps its own category.
-    Join(crate::lowering::FragmentCompileError),
+    /// Nested lowering and ordinal failures retain their original causes.
+    Compile(crate::lowering::FragmentCompileError),
     Invalid(&'static str),
 }
 
@@ -119,7 +119,7 @@ impl From<crate::lowering::FragmentCompileError> for ChannelLoweringError {
         match error {
             crate::lowering::FragmentCompileError::Control(cause) => Self::Control(cause),
             crate::lowering::FragmentCompileError::Invalid(message) => Self::Invalid(message),
-            error => Self::Join(error),
+            error => Self::Compile(error),
         }
     }
 }
@@ -159,7 +159,7 @@ impl fmt::Display for ChannelLoweringError {
             Self::ValueType(error) => error.fmt(f),
             Self::Repeat(error) => error.fmt(f),
             Self::Unpivot(error) => error.fmt(f),
-            Self::Join(error) => error.fmt(f),
+            Self::Compile(error) => error.fmt(f),
             Self::Invalid(message) => write!(f, "invalid planned channels: {message}"),
         }
     }
@@ -171,7 +171,7 @@ impl Error for ChannelLoweringError {
             Self::ValueType(error) => Some(error),
             Self::Repeat(error) => Some(error),
             Self::Unpivot(error) => Some(error),
-            Self::Join(error) => Some(error),
+            Self::Compile(error) => Some(error),
             Self::Invalid(_) => None,
         }
     }
@@ -255,9 +255,6 @@ fn resolve_core_with_creation<H>(
         next_node = local_index
             .checked_add(1)
             .ok_or(CompileControlError::ResourceExhausted)?;
-        if next_node > novarocks_local_program::MAX_PROGRAM_NODES {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         let local = ProgramNodeId::new(local_index);
         work.step()?;
         let (slots, port) = match &node.kind {
@@ -892,9 +889,7 @@ fn resolve_core_with_creation<H>(
                     })
             })
             .ok_or(CompileControlError::ResourceExhausted)?;
-        if next_node >= novarocks_local_program::MAX_PROGRAM_NODES
-            || width > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS
-        {
+        if width > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS {
             return Err(CompileControlError::ResourceExhausted.into());
         }
         let local = ProgramNodeId::new(next_node);
@@ -912,8 +907,7 @@ fn resolve_core_with_creation<H>(
                     source: ProgramChannelSite::Layout {
                         node: root_channels.local,
                         role: ProgramChannelLayoutRole::NodeOutput,
-                        ordinal: u32::try_from(ordinal)
-                            .map_err(|_| CompileControlError::ResourceExhausted)?,
+                        ordinal: crate::lowering::program_ordinal(ordinal)?,
                     },
                 },
                 ty: fragment.values()[&value]
@@ -1140,8 +1134,7 @@ pub(crate) fn resolve_input(
         .ok_or(ChannelLoweringError::Invalid(
             "input occurrence has no slot",
         ))?;
-    let ordinal = u32::try_from(ordinal)
-        .map_err(|_| ChannelLoweringError::Invalid("input ordinal exhausted"))?;
+    let ordinal = crate::lowering::program_ordinal(ordinal)?;
     Ok(ResolvedInput {
         slot,
         source: ProgramChannelSite::Layout {

@@ -36,7 +36,7 @@ use novarocks_physical_plan::{
     ValueId, ValueOrigin,
 };
 
-const DEEP_LAYERS: u32 = 63;
+const DEEP_LAYERS: u32 = 127;
 const EXTRA_UNION: u32 = u32::MAX;
 
 pub(super) fn leaf(builder: &mut FragmentBuilder, node: u32, number: i64) -> (NodeId, ValueId) {

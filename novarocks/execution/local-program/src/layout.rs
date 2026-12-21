@@ -29,7 +29,6 @@ use novarocks_scalar_types::{
 };
 use novarocks_scalar_types::{TypedValueBinding, ValueTypeRef, ValueTypeStorageLifetime};
 pub(crate) const MAX_SLOT_METADATA_DEPTH: usize = 64;
-pub(crate) const MAX_SLOT_METADATA_NODES: usize = 65_536;
 
 /// Semantic slot facts that Arrow fields do not fully represent. An absent
 /// unique ID is a known absence, distinct from an unspecified slot record.
@@ -60,7 +59,6 @@ pub enum LayoutError {
     DuplicateSlot,
     UnknownSlot,
     TooDeep,
-    TooManyMetadataNodes,
     MetadataOwnerConflict,
     ValueBindingMismatch,
     TypedProjectionRequiresOwner,
@@ -76,7 +74,7 @@ impl fmt::Display for LayoutError {
             Self::DuplicateSlot => "static layout contains a duplicate slot",
             Self::UnknownSlot => "static layout projection names an unknown slot",
             Self::TooDeep => "static layout slot metadata exceeds the depth limit",
-            Self::TooManyMetadataNodes => "static layout slot metadata exceeds the node limit",
+
             Self::MetadataOwnerConflict => {
                 "static layout metadata origins conflict with exact owners"
             }
@@ -610,7 +608,6 @@ impl StaticLayout {
                 request(metadata_layout)?;
             }
             let mut metadata = Vec::with_capacity(slots.len());
-            let mut expanded = 0usize;
             for (field, (binding, unique_id)) in schema.fields().iter().zip(bindings) {
                 work.step()?;
                 if field.metadata().as_arc().is_some()
@@ -627,11 +624,6 @@ impl StaticLayout {
                 {
                     return Err(LayoutError::ValueBindingMismatch.into());
                 }
-                expanded = expanded
-                    .checked_add(binding.value_type().expanded_nodes())
-                    .filter(|nodes| *nodes <= MAX_SLOT_METADATA_NODES)
-                    .ok_or(LayoutError::TooManyMetadataNodes)?;
-                work.step()?;
                 metadata.push(StaticSlotMetadata { binding, unique_id });
             }
             request(novarocks_scalar_types::owned_resources::layout::arc_layout(
@@ -968,25 +960,14 @@ fn validate_metadata(
     metadata: &[StaticSlotMetadata],
     work: &mut LayoutWork<'_>,
 ) -> Result<(), LayoutCompileError> {
-    // Each immutable value node already passed its per-value depth/node rules.
-    // This port owns the expanded schema profile, including repeated roots.
-    let mut count = 0usize;
     for slot in metadata {
-        count = count
-            .checked_add(slot.binding.value_type().expanded_nodes())
-            .ok_or(LayoutError::TooManyMetadataNodes)?;
         work.step()?;
-        if count > MAX_SLOT_METADATA_NODES {
-            return Err(LayoutError::TooManyMetadataNodes.into());
-        }
         if slot.binding.value_type().depth() > MAX_SLOT_METADATA_DEPTH {
             return Err(LayoutError::TooDeep.into());
         }
     }
     Ok(())
 }
-#[cfg(test)]
-mod tests;
 
 impl std::fmt::Debug for StaticLayout {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

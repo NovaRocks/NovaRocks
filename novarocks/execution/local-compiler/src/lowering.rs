@@ -186,12 +186,19 @@ macro_rules! owner_error {
         }
     };
 }
+pub(crate) fn program_ordinal(index: usize) -> Result<u32, FragmentCompileError> {
+    checked_program_ordinal(index).map_err(|error| FragmentCompileError::Owner {
+        phase: "program ordinal",
+        error: novarocks_failure_types::SharedFailureCause::new(error),
+    })
+}
+
 impl From<ChannelLoweringError> for FragmentCompileError {
     fn from(error: ChannelLoweringError) -> Self {
         match error {
             ChannelLoweringError::Control(cause) => Self::Control(cause),
             ChannelLoweringError::Invalid(message) => Self::Invalid(message),
-            ChannelLoweringError::Join(error) => error,
+            ChannelLoweringError::Compile(error) => error,
             error => Self::Owner {
                 phase: "input channels",
                 error: novarocks_failure_types::SharedFailureCause::new(error),
@@ -589,15 +596,9 @@ fn lower_with_creation<
                 .ok_or(CompileControlError::ResourceExhausted)?;
         }
     }
-    if channel_count > MAX_PROGRAM_TYPED_CHANNELS
-        || expanded_nodes
-            .checked_mul(2)
-            .is_none_or(|n| n > MAX_PROFILE_REFERENCES)
-        || expanded_nodes > MAX_PROGRAM_NODES
-        || expanded_nodes > MAX_PROGRAM_EXPANDED_OCCURRENCES
-        || definition_count
-            .checked_add(derived_definitions)
-            .is_none_or(|n| n > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS)
+    if definition_count
+        .checked_add(derived_definitions)
+        .is_none_or(|n| n > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS)
         || region_count
             .checked_add(derived_roots)
             .is_none_or(|n| n > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS)
@@ -608,7 +609,7 @@ fn lower_with_creation<
     {
         return Err(CompileControlError::ResourceExhausted.into());
     }
-    std::alloc::Layout::array::<(NodeId, bool, usize)>(expanded_nodes)
+    std::alloc::Layout::array::<(NodeId, bool)>(expanded_nodes)
         .map_err(|_| CompileControlError::ResourceExhausted)?;
     work.flush()?;
     stack
@@ -619,8 +620,8 @@ fn lower_with_creation<
         .map_err(|_| CompileControlError::ResourceExhausted)?;
     // A join may consume one replica of a complete build subtree.
     let replicated_builds = crate::join::replicated_build_inputs(physical, work)?;
-    stack.push((physical.root(), false, 0usize));
-    while let Some((id, exiting, depth)) = stack.pop() {
+    stack.push((physical.root(), false));
+    while let Some((id, exiting)) = stack.pop() {
         work.step()?;
         if exiting {
             order.push(id);
@@ -637,16 +638,6 @@ fn lower_with_creation<
             .nodes()
             .get(&id)
             .ok_or(FragmentCompileError::Invalid("missing physical node"))?;
-        // Project and Aggregate lower to the linear worklist. Their outgoing
-        // chains keep the same recursive depth as the current physical node.
-        let recursive_depth = depth
-            + usize::from(!matches!(
-                node.kind,
-                NodeKind::Project { .. } | NodeKind::Aggregate { .. }
-            ));
-        if recursive_depth > MAX_RECURSIVE_PIPELINE_BUILD_DEPTH {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         // A partitioned single-copy layout only says how rows are placed
         // across instances. Families with a whole-relation meaning (global
         // Sort, Single/Final TopN, Limit, global row-count assertion) reach
@@ -679,12 +670,6 @@ fn lower_with_creation<
         let supported = match &node.kind {
             NodeKind::GenerateSeries { .. } => {
                 crate::generate_series::admit(package, node, work)?;
-                if recursive_depth
-                    .checked_add(1)
-                    .is_none_or(|depth| depth > MAX_RECURSIVE_PIPELINE_BUILD_DEPTH)
-                {
-                    return Err(CompileControlError::ResourceExhausted.into());
-                }
                 true
             }
             NodeKind::SystemRelation { .. }
@@ -776,11 +761,11 @@ fn lower_with_creation<
         if join {
             crate::join::orient_join(node)?;
         }
-        stack.push((id, true, depth));
+        stack.push((id, true));
         for &child in node.inputs.iter().rev() {
             // The derived selection, normalization and argument Projects
             // introduced by lowering also use the linear worklist.
-            stack.push((child, false, recursive_depth));
+            stack.push((child, false));
             work.step()?;
         }
     }
@@ -1323,9 +1308,7 @@ fn lower_with_creation<
                 work.control(),
                 creation,
             )?;
-            let owner = LocalOperatorId::new(
-                u32::try_from(id.index()).map_err(|_| CompileControlError::ResourceExhausted)?,
-            );
+            let owner = LocalOperatorId::new(program_ordinal(id.index())?);
             let source_id = DiagnosticSourceNodeId::new(source.get());
             allowed.insert(source_id);
             local_ids.insert(source, id);
@@ -1342,23 +1325,18 @@ fn lower_with_creation<
                         ProgramChannelSite::Layout {
                             node: emitted_id,
                             role: ProgramChannelLayoutRole::NodeOutput,
-                            ordinal: u32::try_from(ordinal)
-                                .map_err(|_| CompileControlError::ResourceExhausted)?,
+                            ordinal: program_ordinal(ordinal)?,
                         },
                         physical.values()[value].ty.clone(),
                     ));
                     work.step()?;
                 }
                 operators.push(LocalOperatorProvenance {
-                    id: LocalOperatorId::new(
-                        u32::try_from(emitted_id.index())
-                            .map_err(|_| CompileControlError::ResourceExhausted)?,
-                    ),
+                    id: LocalOperatorId::new(program_ordinal(emitted_id.index())?),
                     lowered_nodes: Box::from([emitted_id]),
                     sources: Box::from([source_id]),
                     origin: LocalOperatorOrigin::Split {
-                        piece: u32::try_from(piece)
-                            .map_err(|_| CompileControlError::ResourceExhausted)?,
+                        piece: program_ordinal(piece)?,
                     },
                     cost_owner: owner,
                     metrics: OperatorMetricAggregation {
@@ -2100,16 +2078,12 @@ fn lower_with_creation<
                 ProgramChannelSite::Layout {
                     node: id,
                     role: ProgramChannelLayoutRole::NodeOutput,
-                    ordinal: u32::try_from(ordinal)
-                        .map_err(|_| FragmentCompileError::Invalid("channel ordinal exhausted"))?,
+                    ordinal: program_ordinal(ordinal)?,
                 },
                 ty,
             ));
         }
-        let operator = LocalOperatorId::new(
-            u32::try_from(id.index())
-                .map_err(|_| FragmentCompileError::Invalid("operator identity exhausted"))?,
-        );
+        let operator = LocalOperatorId::new(program_ordinal(id.index())?);
         operators.push(LocalOperatorProvenance {
             id: operator,
             lowered_nodes: Box::from([id]),
@@ -2204,8 +2178,7 @@ fn lower_with_creation<
                 ProgramChannelSite::Layout {
                     node: projection.node,
                     role: ProgramChannelLayoutRole::NodeOutput,
-                    ordinal: u32::try_from(ordinal)
-                        .map_err(|_| CompileControlError::ResourceExhausted)?,
+                    ordinal: program_ordinal(ordinal)?,
                 },
                 source.ty.clone_observed(|| work.step())?,
             ));
@@ -2224,10 +2197,7 @@ fn lower_with_creation<
             work.step()?;
         }
         let diagnostic = DiagnosticSourceNodeId::new(physical.root().get());
-        let operator = LocalOperatorId::new(
-            u32::try_from(projection.node.index())
-                .map_err(|_| CompileControlError::ResourceExhausted)?,
-        );
+        let operator = LocalOperatorId::new(program_ordinal(projection.node.index())?);
         operators.push(LocalOperatorProvenance {
             id: operator,
             lowered_nodes: Box::from([projection.node]),
@@ -2235,9 +2205,7 @@ fn lower_with_creation<
             origin: LocalOperatorOrigin::Synthetic {
                 reason: SyntheticOperatorReason::ExpressionControl,
             },
-            cost_owner: LocalOperatorId::new(
-                u32::try_from(root.index()).map_err(|_| CompileControlError::ResourceExhausted)?,
-            ),
+            cost_owner: LocalOperatorId::new(program_ordinal(root.index())?),
             metrics: OperatorMetricAggregation {
                 cpu_time: MetricAggregation::Sum,
                 wall_time: MetricAggregation::Maximum,

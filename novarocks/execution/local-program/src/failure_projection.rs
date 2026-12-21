@@ -42,29 +42,15 @@ fn limit(code: u16, dimension: ResourceDimension, maximum: usize) -> FailureFact
     })
 }
 
+// Retired local program reasons 22, 23, 27, 204, 241, 245, 246 and 310 stay reserved.
 impl FailureProjection for StaticSinkError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::InvalidDestinationNode => fact(FailureClass::Invariant, 20),
             Self::DuplicateOutputColumn => fact(FailureClass::Invariant, 21),
-            Self::TooManyColumns => limit(
-                22,
-                ResourceDimension::Items,
-                crate::sink::MAX_STATIC_SINK_COLUMNS,
-            ),
-            Self::TooManyExpressions => limit(
-                23,
-                ResourceDimension::Items,
-                crate::sink::MAX_STATIC_SINK_EXPRESSIONS,
-            ),
             Self::InvalidPartitionExpressions => fact(FailureClass::Invariant, 24),
             Self::InvalidExpression => fact(FailureClass::Invariant, 25),
             Self::EmptyBranches => fact(FailureClass::Invariant, 26),
-            Self::TooManyBranches => limit(
-                27,
-                ResourceDimension::Items,
-                crate::sink::MAX_STATIC_SINK_BRANCHES,
-            ),
             Self::SplitArityMismatch => fact(FailureClass::Invariant, 28),
             Self::InvalidRouter => fact(FailureClass::Invariant, 29),
             Self::InvalidSummaryLayout => fact(FailureClass::Invariant, 30),
@@ -103,7 +89,6 @@ enum ProgramReason {
     LayoutDuplicateSlot = 201,
     LayoutUnknownSlot = 202,
     LayoutTooDeep = 203,
-    LayoutTooManyMetadataNodes = 204,
     LayoutMetadataOwnerConflict = 206,
     LayoutValueBindingMismatch = 207,
     LayoutTypedProjectionRequiresOwner = 208,
@@ -115,12 +100,9 @@ enum ProgramReason {
     StaticValuesColumnCoverage = 225,
     BindingRequirementsDuplicate = 230,
     LocalProgramEmpty = 240,
-    LocalProgramTooManyNodes = 241,
     LocalProgramInvalidRoot = 242,
     LocalProgramInvalidChild = 243,
     LocalProgramUnreachableNode = 244,
-    LocalProgramTooDeep = 245,
-    LocalProgramExpandedLimit = 246,
     LocalProgramInvalidExpression = 248,
     LocalProgramInvalidNodeShape = 249,
     LocalProgramLayoutMismatch = 250,
@@ -142,13 +124,14 @@ enum ProgramReason {
     ProgramResolvedCallsTypeMismatch = 296,
     ProgramResolvedCallsInvalidType = 297,
     ProgramResolvedCallsDuplicateRelationCall = 298,
-    ProgramChannelTypeTooManyChannels = 310,
     ProgramChannelTypeDuplicateSite = 311,
     ProgramChannelTypeMissingSite = 312,
     ProgramChannelTypeInvalidSite = 313,
     ProgramChannelTypeWrongShape = 314,
     ProgramChannelTypeWrongKind = 315,
     ProgramChannelTypeTypeMismatch = 316,
+    ChannelPositionOverflow = 317,
+    ChannelCountOverflow = 318,
     ProvenanceEmpty = 340,
     ProvenanceDuplicateOperator = 341,
     ProvenanceInvalidLoweredNode = 342,
@@ -201,11 +184,6 @@ impl FailureProjection for LayoutError {
                 ProgramReason::LayoutTooDeep as u16,
                 ResourceDimension::Items,
                 crate::layout::MAX_SLOT_METADATA_DEPTH,
-            ),
-            Self::TooManyMetadataNodes => limit(
-                ProgramReason::LayoutTooManyMetadataNodes as u16,
-                ResourceDimension::Items,
-                crate::layout::MAX_SLOT_METADATA_NODES,
             ),
             Self::MetadataOwnerConflict => fact(
                 FailureClass::Invariant,
@@ -275,11 +253,6 @@ impl FailureProjection for LocalProgramError {
                 FailureClass::Invariant,
                 ProgramReason::LocalProgramEmpty as u16,
             ),
-            Self::TooManyNodes => limit(
-                ProgramReason::LocalProgramTooManyNodes as u16,
-                ResourceDimension::Items,
-                crate::MAX_PROGRAM_NODES,
-            ),
             Self::InvalidRoot => fact(
                 FailureClass::Invariant,
                 ProgramReason::LocalProgramInvalidRoot as u16,
@@ -291,16 +264,6 @@ impl FailureProjection for LocalProgramError {
             Self::UnreachableNode => fact(
                 FailureClass::Invariant,
                 ProgramReason::LocalProgramUnreachableNode as u16,
-            ),
-            Self::TooDeep => limit(
-                ProgramReason::LocalProgramTooDeep as u16,
-                ResourceDimension::Items,
-                crate::MAX_RECURSIVE_PIPELINE_BUILD_DEPTH,
-            ),
-            Self::ExpandedLimit => limit(
-                ProgramReason::LocalProgramExpandedLimit as u16,
-                ResourceDimension::Items,
-                crate::MAX_PROGRAM_EXPANDED_OCCURRENCES,
             ),
             Self::InvalidExpression => fact(
                 FailureClass::Invariant,
@@ -398,17 +361,32 @@ impl FailureProjection for ProgramResolvedCallsError {
     }
 }
 
+fn channel_overflow(reason: ProgramReason) -> FailureFact {
+    use novarocks_failure_types::{
+        RepresentationBoundary, RepresentationFacts, RepresentationLayout,
+    };
+    let code = reason as u16;
+    fact(FailureClass::Representation, code).with_representation(RepresentationFacts {
+        boundary: RepresentationBoundary::MinimumUnit,
+        layout: RepresentationLayout {
+            domain: domain::LOCAL_PROGRAM,
+            code: NonZeroU16::new(code).unwrap(),
+        },
+        required: None,
+        extent_limit: u64::try_from(usize::MAX).ok(),
+        representable_prefix: None,
+    })
+}
+
 impl FailureProjection for ProgramChannelTypeError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::ValueType(source) => source.failure_fact(),
             Self::Kernel(source) => source.failure_fact(),
-            Self::TooManyChannels => limit(
-                ProgramReason::ProgramChannelTypeTooManyChannels as u16,
-                ResourceDimension::Items,
-                crate::MAX_PROGRAM_TYPED_CHANNELS,
-            ),
+            Self::Ordinal(source) => source.failure_fact(),
+            Self::PositionOverflow => channel_overflow(ProgramReason::ChannelPositionOverflow),
+            Self::CountOverflow => channel_overflow(ProgramReason::ChannelCountOverflow),
             Self::DuplicateSite => fact(
                 FailureClass::Invariant,
                 ProgramReason::ProgramChannelTypeDuplicateSite as u16,

@@ -21,8 +21,8 @@
 //! permission; the compiler still proves that such an actual entity exists.
 
 use crate::{
-    DiagnosticSourceNodeId, LocalOperatorProvenance, LocalProgramGraph, MAX_PROFILE_REFERENCES,
-    ProgramProvenance, ProvenanceError,
+    DiagnosticSourceNodeId, LocalOperatorProvenance, LocalProgramGraph, ProgramProvenance,
+    ProvenanceError,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
@@ -70,9 +70,6 @@ impl std::error::Error for CompiledOriginsError {
 }
 
 /// Borrow the actual graph: a count-equivalent receipt is not correspondence.
-/// Graph source references and the original operator-reference table keep
-/// their existing independent bounds. BTree key operations and destruction
-/// are not allocation authorization or an internal library cost proof.
 pub(crate) fn compile_origins(
     graph: &LocalProgramGraph,
     operators: Vec<LocalOperatorProvenance>,
@@ -93,15 +90,6 @@ fn compile_origins_core(
     allowed_sources: &BTreeSet<DiagnosticSourceNodeId>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ProgramProvenance, CompiledOriginsError> {
-    let mut count = 0usize;
-    // Preflight all source lengths before allocating per-node sets.
-    for node in graph.nodes() {
-        let next = count.checked_add(node.physical_sources().len());
-        work.step()?;
-        count = next
-            .filter(|n| *n <= MAX_PROFILE_REFERENCES)
-            .ok_or(CompileControlError::ResourceExhausted)?;
-    }
     for node in graph.nodes() {
         let mut sources = BTreeSet::new();
         for source in node.physical_sources() {

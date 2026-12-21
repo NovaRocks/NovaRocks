@@ -478,7 +478,7 @@ fn rejects_unreachable_nodes_and_unbound_exchange_source() {
 }
 
 #[test]
-fn linear_pipeline_steps_do_not_consume_recursive_depth() {
+fn mixed_linear_and_nested_inputs_keep_their_original_root() {
     let build = |recursive_steps| {
         let (values, layout) = values();
         let mut nodes = vec![ProgramNode::new_local(
@@ -501,7 +501,7 @@ fn linear_pipeline_steps_do_not_consume_recursive_depth() {
                 layout.clone(),
             ));
         }
-        for _ in 0..2 * MAX_RECURSIVE_PIPELINE_BUILD_DEPTH {
+        for _ in 0..192 {
             let ordinal = nodes.len();
             nodes.push(ProgramNode::new_local(
                 ProgramNodeId::new(ordinal),
@@ -528,11 +528,9 @@ fn linear_pipeline_steps_do_not_consume_recursive_depth() {
         )
     };
 
-    assert!(build(MAX_RECURSIVE_PIPELINE_BUILD_DEPTH - 1).is_ok());
-    assert!(matches!(
-        build(MAX_RECURSIVE_PIPELINE_BUILD_DEPTH),
-        Err(LocalProgramError::TooDeep)
-    ));
+    let graph = build(137).unwrap();
+    assert_eq!(graph.nodes().len(), 1 + 137 + 192);
+    assert_eq!(graph.root().index(), graph.nodes().len() - 1);
 }
 
 #[test]
