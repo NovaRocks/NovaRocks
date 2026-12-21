@@ -230,7 +230,11 @@ SQL client
 
 - `novarocks/coordination/runtime/src/**` 提供角色协调运行时和独占的 JobScope。
   `novarocks/resource/api/src/stop.rs` 传播停止。FE 的 `topology/membership.rs` 单写成员状态，
-  `novarocks/rpc/coordinator/src/transport.rs` 把控制首拨与连接驱动交给协调运行时。
+  `novarocks/rpc/coordinator/src/data_runtime/dial.rs` 按池槽登记独立限时首拨，
+  `transport/dial.rs` 按用途选择运行时，FE 的 DialOwner 收取原作业。
+  生命周期控制和长订阅的调用与连接驱动在协调运行时，普通发送、短观察和 Root 数据在数据运行时。
+  attempt 宿主在交出作业前登记创建头和原 Release，失效后由
+  `task_execution/host/failure_supervisor.rs` 按节点独立推进关闭和失败交付。见 [ADR-0360](docs/adr/ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md)。
   BE 的 `worker_announce.rs` 逐目的地监督公告。查询回收的轮询和析构仍在原数据运行时。
   进程按各角色剩余期限保管两类运行时，见 [ADR-0355](docs/adr/ADR-0355-supervise-role-coordination-separately-from-query-execution.md)。
 

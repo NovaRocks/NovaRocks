@@ -80,14 +80,14 @@ async fn stall_read(runtime: &WorkerCalls, phase: Stall) {
         process,
         deadline.into_std(),
     ));
-    // Consume seven seconds of the caller's budget before the read is scheduled.
-    tokio::time::advance(Duration::from_secs(7)).await;
-    let _leader = matches!(phase, Stall::WaitingForDial).then(|| {
+    // Consume nine seconds of the caller's budget before the read is scheduled.
+    tokio::time::advance(Duration::from_secs(9)).await;
+    let _reserved = matches!(phase, Stall::WaitingForDial).then(|| {
         let key = client(runtime, &endpoint, process)
             .channel_key(RpcMethod::GetMemoryInfo)
             .unwrap();
         runtime
-            .begin_dial(runtime.select_slot(&key).unwrap())
+            .reserve_test_dial(runtime.select_slot(&key).unwrap())
             .unwrap()
     });
     let (ready, reached) = tokio::sync::oneshot::channel();
@@ -104,7 +104,7 @@ async fn stall_read(runtime: &WorkerCalls, phase: Stall) {
         let mut connection = h2::server::handshake(socket).await.unwrap();
         let (request, mut reply) = connection.accept().await.unwrap().unwrap();
         let mut expected = Request::new(());
-        expected.set_timeout(Duration::from_secs(3));
+        expected.set_timeout(Duration::from_secs(1));
         assert_eq!(
             request.headers()["grpc-timeout"],
             expected
@@ -148,6 +148,6 @@ async fn stall_read(runtime: &WorkerCalls, phase: Stall) {
         result = reached => result.unwrap(),
     }
     assert!(futures::poll!(&mut read).is_pending());
-    tokio::time::advance(Duration::from_millis(3001)).await;
+    tokio::time::advance(Duration::from_millis(1001)).await;
     assert_eq!(read.await, Err(MemoryInfoError::Timeout), "{phase:?}");
 }

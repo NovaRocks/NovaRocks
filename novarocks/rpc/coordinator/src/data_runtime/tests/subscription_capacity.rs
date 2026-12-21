@@ -43,8 +43,8 @@ fn fill_base(runtime: &WorkerCalls, key: &RpcChannelKey) -> Vec<SelectedRpcCall>
         let SubscriptionRoute::Dial(dial, _) = opening.route().unwrap() else {
             panic!("cold position")
         };
-        assert_eq!(dial.slot.index, index);
-        let c = dial.publish(channel(runtime)).unwrap();
+        assert_eq!(dial.wait.slot().index, index);
+        let c = dial.publish(runtime, channel(runtime)).unwrap();
         for _ in 0..c.channel().stream_limit() {
             calls.push(c.channel().try_select_subscription().unwrap().unwrap());
         }
@@ -78,10 +78,10 @@ async fn full_pool_shares_one_expansion_and_last_physical_position_reclaims_it()
     let SubscriptionRoute::Dial(join, _) = b.route().unwrap() else {
         panic!("full pool")
     };
-    assert!(first.is_leader() && !join.is_leader());
-    assert_eq!(first.slot.index, base);
-    let c = first.publish(channel(&runtime)).unwrap();
-    let sibling = join.ready_channel().unwrap().unwrap();
+    assert!(first.job.is_some() && join.job.is_none());
+    assert_eq!(first.wait.slot().index, base);
+    let c = first.publish(&runtime, channel(&runtime)).unwrap();
+    let sibling = join.wait.acquire(&runtime).await.unwrap();
     assert!(Arc::ptr_eq(c.generation(), sibling.generation()));
     let one = bind(&a, &c).await;
     let two = bind(&b, &sibling).await;
@@ -92,41 +92,36 @@ async fn full_pool_shares_one_expansion_and_last_physical_position_reclaims_it()
     assert_eq!(runtime.cached_connections(&key), base);
 }
 #[tokio::test]
-async fn failed_or_cancelled_expansion_reuses_its_slot_without_evicting_the_replacement() {
+async fn failed_expansion_reuses_its_slot_without_evicting_the_replacement() {
     let runtime = data_runtime(tokio::runtime::Handle::current());
     let key = long_key();
     let _holders = fill_base(&runtime, &key);
     let a = runtime.open_subscription(key.clone()).unwrap();
-    let SubscriptionRoute::Dial(mut first, _) = a.route().unwrap() else {
+    let SubscriptionRoute::Dial(first, _) = a.route().unwrap() else {
         panic!("full pool")
     };
     let SubscriptionRoute::Dial(join, _) = a.route().unwrap() else {
         panic!("full pool")
     };
-    let slot = first.slot.clone();
-    assert!(
-        first
-            .finish(
-                Err(ChannelAcquisitionError::retryable_network(
-                    "test dial failed"
-                )),
-                None
-            )
-            .is_err()
-    );
-    drop(first);
-    assert!(join.ready_channel().is_err());
+    let slot = first.wait.slot().clone();
+    first
+        .job
+        .unwrap()
+        .finish(Err(ChannelAcquisitionError::retryable_network(
+            "test dial failed",
+        )));
+    assert!(join.wait.acquire(&runtime).await.is_err());
     let SubscriptionRoute::Dial(redial, _) = a.route().unwrap() else {
         panic!("retry")
     };
-    assert_eq!(redial.slot.index, slot.index);
-    let old = redial.publish(channel(&runtime)).unwrap();
+    assert_eq!(redial.wait.slot().index, slot.index);
+    let old = redial.publish(&runtime, channel(&runtime)).unwrap();
     let held = bind(&a, &old).await;
     assert!(runtime.invalidate_channel_if_current(&old));
     let SubscriptionRoute::Dial(next, _) = a.route().unwrap() else {
         panic!("replacement")
     };
-    let new = next.publish(channel(&runtime)).unwrap();
+    let new = next.publish(&runtime, channel(&runtime)).unwrap();
     assert_eq!(new.slot().index, slot.index);
     drop(held);
     assert!(!new.is_retired());
@@ -148,11 +143,70 @@ async fn returned_position_wins_and_invalidation_fences_old_openers() {
         panic!("returned position")
     };
     assert!(c.slot().index < coordinator_lane_connections(key.lane));
-    drop(first);
+    drop(first.wait);
+    drop(opening);
+    first.job.unwrap().finish(Ok(channel(&runtime)));
+    let base = coordinator_lane_connections(key.lane);
+    assert_eq!(runtime.cached_connections(&key), base);
+    assert_eq!(runtime.channels.lock().pools[&key].rows.len(), base);
+    let opening = runtime.open_subscription(key.clone()).unwrap();
     runtime.invalidate_pools(&key.peer);
     assert!(opening.route().is_err());
     assert!(matches!(
         runtime.open_subscription(key).unwrap().route(),
         Ok(SubscriptionRoute::Dial(..))
     ));
+}
+
+/// Observe the original extension row after the last opener exits, even
+/// when its receiver has not yet been dropped by the driver.
+#[tokio::test]
+async fn completing_expansion_rechecks_openers_before_caching_an_idle_extension() {
+    let runtime = data_runtime(tokio::runtime::Handle::current());
+    let key = long_key();
+    let base = coordinator_lane_connections(key.lane);
+    let _holders = fill_base(&runtime, &key);
+    let opening = runtime.open_subscription(key.clone()).unwrap();
+    let SubscriptionRoute::Dial(first, _) = opening.route().unwrap() else {
+        panic!("full pool")
+    };
+    drop(opening);
+    first.job.unwrap().finish(Ok(channel(&runtime)));
+    assert!(first.wait.acquire(&runtime).await.is_err());
+    assert_eq!(runtime.cached_connections(&key), base);
+    assert_eq!(runtime.channels.lock().pools[&key].rows.len(), base);
+}
+
+#[tokio::test]
+async fn returned_stream_slot_does_not_cancel_another_openers_expansion() {
+    let runtime = data_runtime(tokio::runtime::Handle::current());
+    let key = long_key();
+    let base = coordinator_lane_connections(key.lane);
+    let mut holders = fill_base(&runtime, &key);
+    let first = runtime.open_subscription(key.clone()).unwrap();
+    let sibling = runtime.open_subscription(key.clone()).unwrap();
+    let SubscriptionRoute::Dial(expansion, _) = first.route().unwrap() else {
+        panic!("full pool")
+    };
+    let SubscriptionRoute::Dial(waiting, _) = sibling.route().unwrap() else {
+        panic!("full pool")
+    };
+    assert!(waiting.job.is_none());
+    drop(holders.pop().unwrap());
+    let SubscriptionRoute::Ready(old) = first.route().unwrap() else {
+        panic!("returned stream position")
+    };
+    let old_call = bind(&first, &old).await;
+    drop((expansion.wait, first));
+    expansion.job.unwrap().finish(Ok(channel(&runtime)));
+    let new = waiting.wait.acquire(&runtime).await.unwrap();
+    assert_eq!(new.slot().index, base);
+    let new_call = bind(&sibling, &new).await;
+    drop(sibling);
+    assert_eq!(runtime.cached_connections(&key), base + 1);
+    drop(new_call);
+    assert!(new.is_retired());
+    assert!(!old.is_retired());
+    assert_eq!(runtime.cached_connections(&key), base);
+    drop(old_call);
 }

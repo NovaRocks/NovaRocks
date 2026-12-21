@@ -100,6 +100,8 @@ pub(crate) struct AttemptActorRegistration {
     membership_source: ActorId,
     members: Option<Arc<[FrozenMember]>>,
     failure_members: Arc<[FrozenMember]>,
+    #[cfg(novarocks_dev_controls)]
+    pub(super) control_rpc: Option<Arc<crate::test_session::control_rpc::ControlRpc>>,
     failure_lifecycle: Option<FailureLifecycle>,
     failure_publications: Arc<FailurePublications>,
     failure_work: ScopedWorkRef,
@@ -132,6 +134,8 @@ pub(crate) struct AttemptEffectAuthors {
 }
 
 struct AttemptBinding {
+    #[cfg(novarocks_dev_controls)]
+    control_rpc: Option<Arc<crate::test_session::control_rpc::ControlRpc>>,
     root_control: RootControlBinding,
     authors: AttemptEffectAuthors,
     generation: Generation,
@@ -884,7 +888,7 @@ impl AttemptActorRegistration {
         let cleanup = super::transport::BackendFailureCleanup::new(
             send.contexts.clone(),
             failure.reservation_id(),
-            actor_transport.0.clone(),
+            actor_transport.clone(),
             residual_sink,
         );
         let ordered_host = self
@@ -902,10 +906,10 @@ impl AttemptActorRegistration {
         // whole HostBinding registration refusal.
         let originals = originals.take();
         let source = super::transport::AttemptTransportSource::new(
+            actor_transport.clone(),
             runtime.clone(),
             self.original.clone(),
             (self.backend_source, self.transport_source),
-            self.scope.clone(),
             payloads,
             [
                 Some(lifecycle),
@@ -933,7 +937,7 @@ impl AttemptActorRegistration {
             ),
             source,
         )
-        .with_releases(actor_transport.0.clone(), retirement.host_waker())
+        .with_releases(retirement.host_waker())
         .with_counter(counter)
         .with_pumps(pumps, diagnostics, next_payload)
         .with_failure_residual(residual, self.root_control.activation())
@@ -1283,6 +1287,8 @@ impl AttemptActorRegistration {
         assert!(
             self.binding
                 .set(AttemptBinding {
+                    #[cfg(novarocks_dev_controls)]
+                    control_rpc: self.control_rpc.take(),
                     root_control: self.root_control.clone(),
                     authors,
                     generation: self.original.initial_epoch()
@@ -1444,6 +1450,8 @@ impl AttemptActor {
             membership_source,
             members: Some(members.clone()),
             failure_members: members.clone(),
+            #[cfg(novarocks_dev_controls)]
+            control_rpc: None,
             failure_lifecycle: Some(FailureLifecycle::freeze(
                 members.iter().map(|member| member.node_execution),
             )),
@@ -1504,6 +1512,15 @@ impl AttemptActor {
             input_class(&input),
             "attempt input used the wrong mailbox class"
         );
+        #[cfg(novarocks_dev_controls)]
+        if let AttemptInput::Executor(ExecutorFact::Operation(observation)) = &input
+            && let Some(control) = self
+                .binding
+                .get()
+                .and_then(|binding| binding.control_rpc.as_ref())
+        {
+            control.panic_after_acceptance(observation);
+        }
         let mut result = self
             .core
             .handle(

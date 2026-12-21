@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Private cache elections and the exact handoff into Tonic are visible here.
+//! Inspect the private pool generation, stream position and exact Tonic handoff.
 
 use super::super::{RpcEndpoint, RpcEndpointDomain, RpcLane, RpcLaneChannel, WorkerCalls};
 use super::*;
@@ -37,7 +37,7 @@ fn client(runtime: &WorkerCalls, address: std::net::SocketAddr) -> Client {
 }
 
 #[tokio::test]
-async fn independent_dials_follower_cancellation_and_one_physical_publication() {
+async fn independent_dials_waiter_cancellation_and_one_physical_publication() {
     let runtime = WorkerCalls::new(tokio::runtime::Handle::current());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let first = client(&runtime, listener.local_addr().unwrap());
@@ -47,47 +47,43 @@ async fn independent_dials_follower_cancellation_and_one_physical_publication() 
     let mut blocked = Box::pin(second.ready_call(SHORT, deadline));
     let long_client = client(&runtime, other_listener.local_addr().unwrap());
     let mut long = Box::pin(long_client.ready_call(LONG, deadline));
-    let mut leader = Box::pin(first.ready_call(SHORT, deadline));
+    let mut initial = Box::pin(first.ready_call(SHORT, deadline));
     assert!(futures::poll!(&mut blocked).is_pending());
     assert!(futures::poll!(&mut long).is_pending());
-    assert!(futures::poll!(&mut leader).is_pending());
-    let admission = runtime.transport_admission();
-    assert_eq!(
-        admission
-            .coordinator_outgoing_snapshot()
-            .unwrap()
-            .data_handshakes,
-        3
-    );
+    assert!(futures::poll!(&mut initial).is_pending());
+    // No job runs on this current-thread executor until we yield. Every
+    // original waiter already owns interest in its exact generation.
+    for (client, method) in [(&first, SHORT), (&second, SHORT), (&long_client, LONG)] {
+        let key = client.channel_key(method).unwrap();
+        let slot = crate::data_runtime::RpcChannelSlot { key, index: 0 };
+        assert!(runtime.reserve_test_dial(slot).unwrap().job.is_none());
+    }
     let mut cancelled = Box::pin(first.ready_call(SHORT, deadline));
-    let mut follower = Box::pin(first.ready_call(FILTER, deadline));
+    let mut second_waiter = Box::pin(first.ready_call(FILTER, deadline));
     assert!(futures::poll!(&mut cancelled).is_pending());
-    assert!(futures::poll!(&mut follower).is_pending());
+    assert!(futures::poll!(&mut second_waiter).is_pending());
     drop(cancelled);
-    assert_eq!(
-        admission
-            .coordinator_outgoing_snapshot()
-            .unwrap()
-            .data_handshakes,
-        3
-    );
-
-    let (_, published) = timeout_at(deadline, leader).await.unwrap().unwrap();
+    let (_, published) = timeout_at(deadline, initial).await.unwrap().unwrap();
     let (socket, _) = timeout_at(deadline, listener.accept())
         .await
         .unwrap()
         .unwrap();
-    let (_, acquired) = follower.await.unwrap();
+    let (_, acquired) = second_waiter.await.unwrap();
     assert!(published.same_generation_for_test(&acquired));
-    assert_eq!(
-        admission
-            .coordinator_outgoing_snapshot()
-            .unwrap()
-            .data_handshakes,
-        2
-    );
+    let (_, other_short) = timeout_at(deadline, blocked).await.unwrap().unwrap();
+    let (_, other_long) = timeout_at(deadline, long).await.unwrap().unwrap();
+    assert!(!other_short.same_generation_for_test(&other_long));
+    let a = timeout_at(deadline, other_listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let b = timeout_at(deadline, other_listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(futures::poll!(Box::pin(other_listener.accept())).is_pending());
     assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
-    drop((acquired, published, socket, long, blocked));
+    drop((acquired, published, socket, a, b, other_short, other_long));
     runtime.close_rpc_outgoing().unwrap();
 }
 
@@ -100,13 +96,16 @@ fn publish(client: &Client, method: RpcMethod, queue: usize) -> CachedRpcChannel
         .buffer_size(queue)
         .connect_lazy();
     runtime
-        .begin_dial(slot)
+        .reserve_test_dial(slot)
         .unwrap()
-        .publish(RpcLaneChannel::new(
-            channel,
-            RpcLane::Observation,
-            Some(runtime.transport_admission()),
-        ))
+        .publish(
+            runtime,
+            RpcLaneChannel::new(
+                channel,
+                RpcLane::Observation,
+                Some(runtime.transport_admission()),
+            ),
+        )
         .unwrap()
 }
 
@@ -129,17 +128,20 @@ async fn a_waiting_subscription_observes_a_later_sibling_publication() {
         }
     }
     let slot = runtime.select_slot(&key).unwrap();
-    let leader = runtime.begin_dial(slot).unwrap();
-    assert!(leader.is_leader());
+    let initial = runtime.reserve_test_dial(slot).unwrap();
+    assert!(initial.job.is_some());
     let mut opening = Box::pin(client.covered_subscription_for_test());
     assert!(futures::poll!(&mut opening).is_pending());
     let connection = tonic::transport::Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
-    let ready = leader
-        .publish(RpcLaneChannel::new(
-            connection,
-            RpcLane::Observation,
-            Some(runtime.transport_admission()),
-        ))
+    let ready = initial
+        .publish(
+            &runtime,
+            RpcLaneChannel::new(
+                connection,
+                RpcLane::Observation,
+                Some(runtime.transport_admission()),
+            ),
+        )
         .unwrap();
     let (_, acquired) = timeout_at(Instant::now() + Duration::from_secs(1), opening)
         .await
@@ -168,7 +170,14 @@ async fn every_long_slot_can_fill_and_release_a_non_primary_waiter() {
             );
         }
     }
-    assert_eq!(held.len(), 4 * 128);
+    let key = client.channel_key(LONG).unwrap();
+    let expanding = runtime.open_subscription(key.clone()).unwrap();
+    let crate::data_runtime::SubscriptionRoute::Dial(expansion, _) = expanding.route().unwrap()
+    else {
+        panic!("no free base position")
+    };
+    assert_eq!(expansion.wait.slot().index, connections);
+
     let mut opening = Box::pin(client.covered_subscription_for_test());
     assert!(futures::poll!(&mut opening).is_pending());
 
@@ -181,6 +190,14 @@ async fn every_long_slot_can_fill_and_release_a_non_primary_waiter() {
     drop(held.pop());
     let (_, acquired) = timeout_at(deadline, opening).await.unwrap().unwrap();
     assert_eq!(acquired.slot().index, connections - 1);
+    drop(expanding);
+    drop(expansion.wait);
+    expansion
+        .job
+        .unwrap()
+        .finish(Err(ChannelAcquisitionError::retryable_network(
+            "fixture dial refused",
+        )));
     drop(held);
     for _ in 0..connections {
         let slot = runtime
@@ -249,19 +266,20 @@ async fn original_deadline_covers_shared_cold_dial_wait_and_cancellation() {
     let admission = runtime.transport_admission();
     let key = client.channel_key(SHORT).unwrap();
     let stock = runtime
-        .begin_dial(runtime.select_slot(&key).unwrap())
+        .reserve_test_dial(runtime.select_slot(&key).unwrap())
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + Duration::from_millis(400);
     let mut first = Box::pin(client.ready_call(SHORT, deadline));
     assert!(futures::poll!(&mut first).is_pending());
-    let mut follower = Box::pin(client.ready_call(FILTER, deadline + Duration::from_secs(1)));
-    assert!(futures::poll!(&mut follower).is_pending());
-    tokio::time::advance(Duration::from_secs(3)).await;
+    let mut second_waiter =
+        Box::pin(client.ready_call(FILTER, deadline + Duration::from_millis(100)));
+    assert!(futures::poll!(&mut second_waiter).is_pending());
+    tokio::time::advance(Duration::from_millis(300)).await;
     assert!(futures::poll!(&mut first).is_pending());
-    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::advance(Duration::from_millis(100)).await;
     assert!(first.await.is_err());
-    assert!(futures::poll!(&mut follower).is_pending());
-    drop(follower);
+    assert!(futures::poll!(&mut second_waiter).is_pending());
+    drop(second_waiter);
     assert_eq!(runtime.cached_connections(&key), 0);
     drop(stock);
     runtime.close_rpc_outgoing().unwrap();
@@ -423,18 +441,21 @@ async fn opening_deadline_is_rechecked_after_ready_without_submitting() {
 }
 
 #[tokio::test]
-async fn a_follower_observes_the_same_typed_tcp_failure_as_the_leader() {
+async fn two_waiters_observe_the_same_typed_tcp_failure() {
     let runtime = WorkerCalls::new(tokio::runtime::Handle::current());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = client(&runtime, listener.local_addr().unwrap());
     drop(listener);
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut leader = Box::pin(client.ready_call(SHORT, deadline));
-    assert!(futures::poll!(&mut leader).is_pending());
-    let mut follower = Box::pin(client.ready_call(FILTER, deadline));
-    assert!(futures::poll!(&mut follower).is_pending());
-    let failed = leader.await.err().expect("the original TCP dial failed");
-    let observed = follower.await.err().expect("the shared generation failed");
+    let mut initial = Box::pin(client.ready_call(SHORT, deadline));
+    assert!(futures::poll!(&mut initial).is_pending());
+    let mut second_waiter = Box::pin(client.ready_call(FILTER, deadline));
+    assert!(futures::poll!(&mut second_waiter).is_pending());
+    let failed = initial.await.err().expect("the original TCP dial failed");
+    let observed = second_waiter
+        .await
+        .err()
+        .expect("the shared generation failed");
     assert!(failed.observed_connection_loss());
     assert!(observed.observed_connection_loss());
     assert_eq!(failed.to_string(), observed.to_string());
@@ -450,23 +471,23 @@ use super::super::{
 };
 
 #[derive(Clone, Copy, Debug)]
-enum MemoryLeader {
-    Withdrawn,
+enum MemoryWait {
+    Cancelled,
     Expired,
     Published,
 }
 
 #[tokio::test]
-async fn heartbeat_reselects_only_after_the_control_leader_withdraws_or_expires() {
+async fn heartbeat_uses_the_original_control_dial_after_the_memory_wait_ends() {
     for order in [
-        MemoryLeader::Withdrawn,
-        MemoryLeader::Expired,
-        MemoryLeader::Published,
+        MemoryWait::Cancelled,
+        MemoryWait::Expired,
+        MemoryWait::Published,
     ] {
         let peer = ControlPeer::new(tokio::runtime::Handle::current()).await;
         let deadline = Instant::now() + Duration::from_secs(5);
-        let leader_deadline = if matches!(order, MemoryLeader::Expired) {
-            Instant::now() + Duration::from_secs(1)
+        let until = if matches!(order, MemoryWait::Expired) {
+            Instant::now() + Duration::from_millis(350)
         } else {
             deadline
         };
@@ -474,7 +495,7 @@ async fn heartbeat_reselects_only_after_the_control_leader_withdraws_or_expires(
             &peer.calls,
             peer.descriptor.control_endpoint(),
             peer.descriptor.process_id(),
-            leader_deadline.into_std(),
+            until.into_std(),
         ));
         assert!(futures::poll!(&mut memory).is_pending());
         let (first, _) = timeout_at(deadline, peer.listener.accept())
@@ -483,57 +504,42 @@ async fn heartbeat_reselects_only_after_the_control_leader_withdraws_or_expires(
             .unwrap();
         let mut probe = Box::pin(peer.probe());
         assert!(futures::poll!(&mut probe).is_pending());
-        // Keep the original memory future unpolled even after its deadline.
         let mut memory = Some(memory);
-        let socket = match order {
-            MemoryLeader::Published => first,
-            MemoryLeader::Withdrawn | MemoryLeader::Expired => {
-                if matches!(order, MemoryLeader::Expired) {
-                    tokio::time::pause();
-                    tokio::time::advance(Duration::from_millis(1100)).await;
-                    tokio::time::resume();
-                } else {
-                    drop(memory.take());
-                }
-                let next = tokio::select! {
-                    _ = &mut probe => panic!("withdrawal must not complete the heartbeat"),
-                    accepted = timeout_at(deadline, peer.listener.accept()) => accepted.unwrap().unwrap().0,
-                };
-                let snapshot = peer
-                    .calls
-                    .transport_admission()
-                    .coordinator_outgoing_snapshot()
-                    .unwrap();
-                assert_eq!(
-                    (snapshot.control_connections, snapshot.control_handshakes),
-                    (1, 1)
-                );
-                drop(first);
-                next
+        match order {
+            MemoryWait::Cancelled => drop(memory.take()),
+            MemoryWait::Expired => {
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_millis(351)).await;
+                assert_eq!(memory.take().unwrap().await, Err(MemoryInfoError::Timeout));
+                tokio::time::resume();
             }
-        };
+            MemoryWait::Published => {}
+        }
+        let snapshot = peer
+            .calls
+            .transport_admission()
+            .coordinator_outgoing_snapshot()
+            .unwrap();
+        assert_eq!(
+            (snapshot.control_connections, snapshot.control_handshakes),
+            (1, 1)
+        );
         let acquired = tokio::select! {
-            _ = peer.serve(socket, &[RpcMethod::Heartbeat]) => unreachable!(),
+            _ = peer.serve(first, &[RpcMethod::Heartbeat]) => unreachable!(),
             result = timeout_at(deadline, probe) => result.unwrap(),
         };
-        if let Some(memory) = memory {
-            if matches!(order, MemoryLeader::Expired) {
-                assert_eq!(memory.await, Err(MemoryInfoError::Timeout));
-            } else {
-                // Published before the original waiter was dropped.
-                drop(memory);
-            }
-        }
+        drop(memory);
         assert!(
             acquired.same_generation_for_test(&peer.calls.cached_channel(acquired.slot()).unwrap())
         );
+        assert!(futures::poll!(Box::pin(peer.listener.accept())).is_pending());
         drop(acquired);
         peer.drain().await;
     }
 }
 
 #[tokio::test]
-async fn a_heartbeat_follower_timing_out_does_not_retire_the_memory_dial() {
+async fn a_heartbeat_waiter_timing_out_does_not_retire_the_memory_dial() {
     let peer = ControlPeer::new(tokio::runtime::Handle::current()).await;
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut memory = Box::pin(get_memory_info(
@@ -573,9 +579,9 @@ async fn a_control_dial_panic_is_local_for_all_waiters_and_only_a_fresh_call_red
     fault.before_control_dial = Some(|| panic!("control dial fixture"));
     let client = Client::for_backend(peer.descriptor.clone(), fault);
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut leader = Box::pin(client.ready_apply(RpcMethod::ApplyTaskControlOperations, deadline));
-    assert!(futures::poll!(&mut leader).is_pending());
-    let mut follower = Box::pin(heartbeat(
+    let mut initial = Box::pin(client.ready_apply(RpcMethod::ApplyTaskControlOperations, deadline));
+    assert!(futures::poll!(&mut initial).is_pending());
+    let mut second_waiter = Box::pin(heartbeat(
         &peer.calls,
         peer.address(),
         peer.generation.clone(),
@@ -583,13 +589,16 @@ async fn a_control_dial_panic_is_local_for_all_waiters_and_only_a_fresh_call_red
         peer.descriptor.node_version(),
         false,
     ));
-    assert!(futures::poll!(&mut follower).is_pending());
-    // The original caller is not polled while the follower observes the
+    assert!(futures::poll!(&mut second_waiter).is_pending());
+    // The original caller is not polled while the other caller observes the
     // panic. No JoinError handling in that caller can supply its evidence.
-    let Err(HeartbeatError::LocalInternal(detail)) = follower.await else {
+    let Err(HeartbeatError::LocalInternal(detail)) = second_waiter.await else {
         panic!("heartbeat lost the local failure");
     };
-    let error = leader.await.err().expect("the leader observed the panic");
+    let error = initial
+        .await
+        .err()
+        .expect("the first caller observed the panic");
     assert!(matches!(&error, ChannelAcquisitionError::LocalInternal(reason) if reason == &detail));
     assert!(!error.observed_connection_loss());
     assert_eq!(error.apply_rejection(), None);
@@ -620,13 +629,13 @@ async fn a_shared_control_connection_refusal_preserves_the_original_tcp_failure(
     );
     drop(listener);
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut leader = Box::pin(client.ready_call(RpcMethod::GetMemoryInfo, deadline));
-    assert!(futures::poll!(&mut leader).is_pending());
-    let mut follower =
+    let mut initial = Box::pin(client.ready_call(RpcMethod::GetMemoryInfo, deadline));
+    assert!(futures::poll!(&mut initial).is_pending());
+    let mut second_waiter =
         Box::pin(client.ready_apply(RpcMethod::ApplyTaskControlOperations, deadline));
-    assert!(futures::poll!(&mut follower).is_pending());
-    let failure = leader.await.err().unwrap();
-    let observed = follower.await.err().unwrap();
+    assert!(futures::poll!(&mut second_waiter).is_pending());
+    let failure = initial.await.err().unwrap();
+    let observed = second_waiter.await.err().unwrap();
     assert!(failure.observed_connection_loss() && observed.observed_connection_loss());
     assert_eq!(failure.to_string(), observed.to_string());
     assert_eq!(observed.apply_rejection(), None);
@@ -637,20 +646,20 @@ async fn a_shared_control_connection_refusal_preserves_the_original_tcp_failure(
 }
 
 #[tokio::test]
-async fn retirement_or_close_ends_all_control_waiters_without_reselection() {
+async fn retirement_or_close_ends_all_control_waiters_without_redialing() {
     for close in [true, false] {
         let peer = ControlPeer::new(tokio::runtime::Handle::current()).await;
         let deadline = Instant::now() + Duration::from_secs(5);
         let client = Client::for_backend(peer.descriptor.clone(), peer.calls.clone());
-        let mut leader =
+        let mut initial =
             Box::pin(client.ready_apply(RpcMethod::ApplyTaskControlOperations, deadline));
-        assert!(futures::poll!(&mut leader).is_pending());
+        assert!(futures::poll!(&mut initial).is_pending());
         let (socket, _) = timeout_at(deadline, peer.listener.accept())
             .await
             .unwrap()
             .unwrap();
-        let mut follower = Box::pin(client.ready_call(RpcMethod::GetMemoryInfo, deadline));
-        assert!(futures::poll!(&mut follower).is_pending());
+        let mut second_waiter = Box::pin(client.ready_call(RpcMethod::GetMemoryInfo, deadline));
+        assert!(futures::poll!(&mut second_waiter).is_pending());
         if close {
             peer.calls.close_rpc_outgoing().unwrap();
         } else {
@@ -661,8 +670,8 @@ async fn retirement_or_close_ends_all_control_waiters_without_reselection() {
                 &super::super::HeartbeatChannelGeneration::new(),
             );
         }
-        assert!(follower.await.is_err());
-        assert!(leader.await.is_err());
+        assert!(second_waiter.await.is_err());
+        assert!(initial.await.is_err());
         assert!(futures::poll!(Box::pin(peer.listener.accept())).is_pending());
         drop(socket);
         peer.drain().await;

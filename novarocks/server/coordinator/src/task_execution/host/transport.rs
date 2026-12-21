@@ -45,9 +45,11 @@ mod source_ports;
 mod tests;
 
 // Only these controlled original-object entry points are exposed to the host.
+#[cfg(test)]
+pub(crate) use actor_adapter::handoff_actor_transport;
 pub(crate) use actor_adapter::{
-    ActorTransportExecutor, ActorTransportWork, BoundActorTransport, handoff_actor_transport,
-    prepare_actor_pump, prepare_actor_transport,
+    ActorTransportExecutor, ActorTransportWork, BoundActorTransport, prepare_actor_pump,
+    prepare_actor_transport,
 };
 pub(crate) use call_source::{AttemptCallOwner, AttemptCallSource};
 pub(crate) use covered::{
@@ -63,7 +65,7 @@ pub(crate) use effect_source::{
 };
 #[cfg(test)]
 pub(crate) use failure_abort::SingleSendError;
-pub(crate) use failure_abort::{BackendFailureCleanup, FailureAbortAttempt, FailureResidualPort};
+pub(crate) use failure_abort::{BackendFailureCleanup, FailureAttempt, FailureResidualPort};
 pub(crate) use payloads::SendPayloads;
 #[cfg(test)]
 pub(crate) use prepare::PreparationFailure;

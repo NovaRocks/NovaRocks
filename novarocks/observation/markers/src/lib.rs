@@ -197,6 +197,7 @@ marker_registry! {
     REGEXP_SEARCH_STOPPED => ("NOVAROCKS_REGEXP_SEARCH_STOPPED", Task, Observation(TaskProtocol), ["execution_id", "offset", "task_key"]),
     QUERY_PROCESS_NAMESPACE => ("NOVAROCKS_QUERY_PROCESS_NAMESPACE", Coordinator, Unconditional, ["query_process_namespace"]),
     READY => ("NOVAROCKS_READY", Process, Unconditional, ["advertise_host", "control_endpoint", "control_grpc_port", "environment", "grpc_port", "http_port", "node_id", "pid", "process_id", "role", "trino_port"]),
+    CONTROL_RPC_ATTEMPT_PANIC => ("NOVAROCKS_CONTROL_RPC_ATTEMPT_PANIC", Coordinator, FaultInjection, ["token", "execution_id", "coordinator", "backend", "operation", "stage", "task"]),
     CONTROL_RPC_CREATE_REFUSAL => ("NOVAROCKS_CONTROL_RPC_CREATE_REFUSAL", Coordinator, FaultInjection, ["token", "execution_id", "backend", "operation", "stage", "task"]),
     CONTROL_RPC_SHORT_DIAL => ("NOVAROCKS_CONTROL_RPC_SHORT_DIAL", Coordinator, FaultInjection, ["token", "execution_id", "backend"]),
     CONTROL_RPC_DIAL_HELD => ("NOVAROCKS_CONTROL_RPC_DIAL_HELD", Coordinator, FaultInjection, ["token", "execution_id", "backend"]),

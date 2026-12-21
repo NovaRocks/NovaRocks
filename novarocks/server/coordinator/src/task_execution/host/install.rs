@@ -397,6 +397,10 @@ impl InstallAttemptHost<'_> {
                 .expect("prepaid original observation Source")
         };
         let (work, payer) = funding.parent();
+        #[cfg(novarocks_dev_controls)]
+        {
+            registered.control_rpc = data.control_rpc.clone();
+        }
         registered
             .bind_source_parent(runtime, work, payer)
             .expect("prepaid original attempt Source");
@@ -532,6 +536,7 @@ impl InstallAttemptHost<'_> {
                 retirement.host_waker(),
                 auxiliary.raw_failure_publisher(),
             );
+        let executor = ActorTransportExecutor::new(executor, data.control_executor().clone());
         let transport = AttemptTransportBinding {
             counter,
             retirement,
@@ -578,7 +583,7 @@ impl InstallAttemptHost<'_> {
                     split_pump.as_ref(),
                 )
                 .expect("prepaid original pump Sources"),
-            executor: ActorTransportExecutor(executor.clone()),
+            executor: executor.clone(),
             failure: FailureSupervisor::new(
                 runtime.clone(),
                 registered.original.clone(),

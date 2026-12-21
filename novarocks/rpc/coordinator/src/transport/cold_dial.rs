@@ -18,6 +18,9 @@
 //! Real HTTP/2 bootstrap and cached channel reuse.
 use super::*;
 use futures::{FutureExt, StreamExt};
+use novarocks_rpc_transport::rpc_transport_admission::{
+    CoordinatorOutgoingSnapshot, RpcTransportAdmission,
+};
 use novarocks_rpc_trust::RpcClientTransport;
 use novarocks_rpc_trust::{
     DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
@@ -33,6 +36,39 @@ use tonic::codegen::{Service, http};
 use tower::ServiceExt;
 
 type TestError = Box<dyn std::error::Error + Send + Sync>;
+
+// is_drained() requires role closure. These probes instead need an open
+// admission with every public connection, handshake and call returned.
+const OPEN_IDLE: CoordinatorOutgoingSnapshot = CoordinatorOutgoingSnapshot {
+    closed: false,
+    data_connections: 0,
+    control_connections: 0,
+    data_handshakes: 0,
+    control_handshakes: 0,
+    requests: [0; 4],
+};
+
+pub(super) async fn wait_for_open_idle(admission: &RpcTransportAdmission, until: DialDeadline) {
+    loop {
+        let changed = admission.coordinator_outgoing_notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let state = admission.coordinator_outgoing_snapshot().unwrap();
+        assert!(
+            !state.closed && DialDeadline::now() < until,
+            "outgoing state: {state:?}"
+        );
+        if state == OPEN_IDLE {
+            return;
+        }
+        if tokio::time::timeout_at(until, changed).await.is_err() {
+            panic!(
+                "outgoing state at deadline: {:?}",
+                admission.coordinator_outgoing_snapshot()
+            );
+        }
+    }
+}
 
 // Same unstarted/empty-owner pattern as eager_tls_reconnect_tests. No Apply
 // job/subscription is submitted and neither original reaper is started.
@@ -202,6 +238,7 @@ pub(super) struct ControlPeer {
     pub(super) generation: HeartbeatChannelGeneration,
     pub(super) incoming: novarocks_rpc_trust::RpcIncomingAdapter,
     pub(super) calls: WorkerCalls,
+    owner: crate::data_runtime::DialOwner,
 }
 
 impl ControlPeer {
@@ -219,7 +256,7 @@ impl ControlPeer {
         );
         let material = AutomaticTlsMaterial::for_endpoint(trust.clone(), address.clone()).unwrap();
         let incoming = RpcIncomingAdapter::automatic(&material);
-        let calls = WorkerCalls::with_admission(
+        let (calls, owner) = WorkerCalls::with_admission(
             data,
             novarocks_coordination_runtime::CoordinationExecutor::for_test(
                 tokio::runtime::Handle::current(),
@@ -261,6 +298,7 @@ impl ControlPeer {
             generation,
             incoming,
             calls,
+            owner,
         }
     }
 
@@ -348,9 +386,12 @@ impl ControlPeer {
         std::future::pending::<()>().await;
     }
 
-    pub(super) async fn drain(&self) {
+    pub(super) async fn drain(mut self) {
+        let until = DialDeadline::now() + Duration::from_secs(5);
+        self.calls.close_rpc_outgoing().unwrap();
+        self.owner.drain_until(until).await.unwrap();
         self.calls
-            .drain_rpc_outgoing_until(std::time::Instant::now() + Duration::from_secs(5))
+            .wait_rpc_outgoing_until(until.into_std())
             .await
             .unwrap();
     }
@@ -405,3 +446,169 @@ async fn control_apply_reports_one_submission_and_preserves_unknown_effect() {
     }
     peer.drain().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_initial_connection_budget_starts_at_registration_before_any_poll_or_io() {
+    use novarocks_rpc_transport::rpc_lane::CONNECT_DEADLINE_MS;
+    let mut peer = ControlPeer::new(tokio::runtime::Handle::current()).await;
+    peer.calls.before_control_dial =
+        Some(|| panic!("expired dial attempted endpoint construction"));
+    let client = Client::for_backend(peer.descriptor.clone(), peer.calls.clone());
+    let key = client.channel_key(RpcMethod::GetMemoryInfo).unwrap();
+    let crate::data_runtime::ChannelRoute::Dial(dial) = peer.calls.channel_route(&key).unwrap()
+    else {
+        panic!("cold slot")
+    };
+    let registered = DialDeadline::now();
+    let duration = Duration::from_millis(CONNECT_DEADLINE_MS);
+    assert_eq!(dial.job.as_ref().unwrap().deadline, registered + duration);
+    let wait = super::dial::start(&peer.calls, *dial);
+    // advance changes this runtime's clock before yielding to the queued job.
+    tokio::time::advance(duration).await;
+    let error = wait.acquire(&peer.calls).await.err().unwrap();
+    assert!(matches!(
+        error,
+        ChannelAcquisitionError::RetryableNetwork(_)
+    ));
+    assert!(error.to_string().contains("deadline"));
+    assert!(!error.observed_connection_loss());
+    assert!(futures::poll!(Box::pin(peer.listener.accept())).is_pending());
+    assert_eq!(
+        peer.calls
+            .transport_admission()
+            .coordinator_outgoing_snapshot()
+            .unwrap(),
+        OPEN_IDLE
+    );
+    peer.drain().await;
+}
+
+#[tokio::test]
+async fn rejected_job_returns_the_same_local_error_to_existing_waiters() {
+    let mut peer = ControlPeer::new(tokio::runtime::Handle::current()).await;
+    let client = Client::for_backend(peer.descriptor.clone(), peer.calls.clone());
+    let key = client.channel_key(RpcMethod::GetMemoryInfo).unwrap();
+    let ChannelRoute::Dial(first) = peer.calls.channel_route(&key).unwrap() else {
+        panic!("cold")
+    };
+    let ChannelRoute::Dial(second) = peer.calls.channel_route(&key).unwrap() else {
+        panic!("in flight")
+    };
+    assert!(second.job.is_none());
+    peer.owner
+        .drain_until(DialDeadline::now() + Duration::from_secs(1))
+        .await
+        .unwrap();
+    let a = super::dial::start(&peer.calls, *first)
+        .acquire(&peer.calls)
+        .await
+        .err()
+        .unwrap();
+    let b = second.wait.acquire(&peer.calls).await.err().unwrap();
+    assert!(matches!(a, ChannelAcquisitionError::LocalInternal(_)));
+    assert_eq!(a.to_string(), b.to_string());
+    assert!(futures::poll!(Box::pin(peer.listener.accept())).is_pending());
+    assert_eq!(peer.calls.cached_connections(&key), 0);
+    peer.drain().await;
+}
+
+#[tokio::test]
+async fn stalled_tls_expires_the_slot_with_or_without_waiters_and_a_fresh_heartbeat_connects() {
+    for abandon in [false, true] {
+        let peer = ControlPeer::new(tokio::runtime::Handle::current()).await;
+        let client = Client::for_backend(peer.descriptor.clone(), peer.calls.clone());
+        let until = DialDeadline::now() + Duration::from_secs(10);
+        let method = RpcMethod::GetMemoryInfo;
+        let mut first = Box::pin(client.ready_call(method, until));
+        let mut second = Box::pin(client.ready_call(RpcMethod::ApplyTaskControlOperations, until));
+        assert!(futures::poll!(&mut first).is_pending());
+        assert!(futures::poll!(&mut second).is_pending());
+        let (socket, _) = tokio::time::timeout_at(until, peer.listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let calls = peer.calls.transport_admission();
+        assert_eq!(
+            calls
+                .coordinator_outgoing_snapshot()
+                .unwrap()
+                .control_handshakes,
+            1
+        );
+        let waits = if abandon {
+            drop((first, second));
+            None
+        } else {
+            Some((first, second))
+        };
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_millis(
+            novarocks_rpc_transport::rpc_lane::CONNECT_DEADLINE_MS + 1,
+        ))
+        .await;
+        tokio::time::resume();
+        if let Some((first, second)) = waits {
+            let a = first.await.err().unwrap();
+            let b = second.await.err().unwrap();
+            assert!(matches!(a, ChannelAcquisitionError::RetryableNetwork(_)));
+            assert_eq!(a.to_string(), b.to_string());
+            assert!(!a.observed_connection_loss());
+        }
+        wait_for_open_idle(calls, until).await;
+        assert_eq!(
+            peer.calls
+                .cached_connections(&client.channel_key(method).unwrap()),
+            0
+        );
+        assert!(futures::poll!(Box::pin(peer.listener.accept())).is_pending());
+        drop(socket);
+        let fresh = async {
+            let (socket, _) = peer.listener.accept().await.unwrap();
+            peer.serve(socket, &[RpcMethod::Heartbeat]).await;
+        };
+        tokio::select! {
+            _ = fresh => unreachable!(),
+            result = tokio::time::timeout_at(until, peer.probe()) => drop(result.unwrap()),
+        }
+        peer.drain().await;
+    }
+}
+
+#[tokio::test]
+async fn an_unused_successful_connection_exits_without_a_synthetic_request_or_another_registration()
+{
+    let peer = ControlPeer::new(tokio::runtime::Handle::current()).await;
+    let client = Client::for_backend(peer.descriptor.clone(), peer.calls.clone());
+    let until = DialDeadline::now() + Duration::from_secs(5);
+    let method = RpcMethod::GetMemoryInfo;
+    let mut waiting = Box::pin(client.ready_call(method, until));
+    assert!(futures::poll!(&mut waiting).is_pending());
+    let (socket, _) = tokio::time::timeout_at(until, peer.listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(waiting);
+    let witness = async {
+        let tls = peer.incoming.accept(socket).await.unwrap();
+        // The stream may end before the peer reads a full HTTP/2 preface.
+        if let Ok(mut h2) = h2::server::handshake(tls).await
+            && let Some(next) = h2.accept().await
+        {
+            assert!(
+                next.is_err(),
+                "an abandoned dial wrote an application request"
+            );
+        }
+    };
+    tokio::time::timeout_at(until, witness).await.unwrap();
+    wait_for_open_idle(peer.calls.transport_admission(), until).await;
+    assert_eq!(
+        peer.calls
+            .cached_connections(&client.channel_key(method).unwrap()),
+        0
+    );
+    assert!(futures::poll!(Box::pin(peer.listener.accept())).is_pending());
+    peer.drain().await;
+}
+
+mod isolation;

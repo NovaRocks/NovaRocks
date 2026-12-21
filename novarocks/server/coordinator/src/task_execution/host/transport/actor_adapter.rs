@@ -54,6 +54,7 @@ use novarocks_control_runtime::{
     reported_work::ReportedWork,
 };
 use novarocks_control_runtime_core::identity::{ConsumerId, Generation};
+use novarocks_coordination_runtime::TransportExecutor;
 use std::{alloc::Layout, future::Future, sync::Arc};
 use tokio::runtime::Handle;
 
@@ -242,22 +243,51 @@ pub(crate) struct TransportPreparationRefusal {
     pub(crate) result: CausalInputObligation<crate::control_runtime::actor::CoordinatorActor>,
 }
 
-pub(crate) struct ActorTransportExecutor(pub(crate) Handle);
+#[derive(Clone)]
+pub(crate) struct ActorTransportExecutor {
+    pub(crate) data: Handle,
+    pub(crate) control: TransportExecutor,
+}
+
+impl ActorTransportExecutor {
+    pub(crate) fn new(data: Handle, control: TransportExecutor) -> Self {
+        Self { data, control }
+    }
+
+    pub(crate) fn subscription_executor(&self) -> &TransportExecutor {
+        &self.control
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(data: Handle) -> Self {
+        Self::new(data.clone(), TransportExecutor::data(data))
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn handoff_actor_transport(
+    data: &Handle,
+    job: PreparedEffectJob,
+) -> Result<(), PreparedEffectJob> {
+    ActorTransportExecutor::for_test(data.clone()).handoff(job)
+}
+
 impl EffectExecutor for ActorTransportExecutor {
     fn handoff(&self, job: PreparedEffectJob) -> Result<(), PreparedEffectJob> {
         // A failed launch has transferred the original result position. The
         // Source receives that same raw failure through the original owner.
-        handoff_actor_transport(&self.0, job)
+        handoff_on(self, job)
     }
 }
 
 /// Type/origin refusal retains the entire original job. Spawned proves only
 /// that the Source now has the actual Join. A factory failure is retained by
 /// that same Source for failure cleanup and is not successful handoff.
-pub(crate) fn handoff_actor_transport(
-    runtime: &Handle,
+fn handoff_on(
+    executor: &ActorTransportExecutor,
     job: PreparedEffectJob,
 ) -> Result<(), PreparedEffectJob> {
+    let runtime = &executor.data;
     if job.transport.is_some() {
         return Err(job);
     }
@@ -317,17 +347,27 @@ pub(crate) fn handoff_actor_transport(
     };
     // The original Source owns the launch error after this handoff.
     let _ = match work {
-        ActorTransportWork::Send(bound) => launch.spawn(runtime, exit, |exit, registration| {
-            run_send(SendJob {
-                leg: leg(exit, registration, panic),
-                bound,
-            })
-        }),
-        ActorTransportWork::Subscription(bound) => {
-            launch.spawn(runtime, exit, |exit, registration| {
-                run_subscription(bound, exit, registration, panic)
-            })
+        ActorTransportWork::Send(bound) => {
+            let EffectBody::SendBatch { batch } = &effect.protocol.body else {
+                unreachable!("matched send batch")
+            };
+            let make = |exit, registration| {
+                run_send(SendJob {
+                    leg: leg(exit, registration, panic),
+                    bound,
+                })
+            };
+            if batch.control_progress {
+                launch.spawn_transport(&executor.control, exit, make)
+            } else {
+                launch.spawn(runtime, exit, make)
+            }
         }
+        ActorTransportWork::Subscription(bound) => launch.spawn_transport(
+            executor.subscription_executor(),
+            exit,
+            |exit, registration| run_subscription(bound, exit, registration, panic),
+        ),
         ActorTransportWork::Pump { work, generation } if work.runs_blocking() => launch
             .spawn_blocking(runtime, exit, |exit, registration| {
                 let work = run_blocking_in_generation(

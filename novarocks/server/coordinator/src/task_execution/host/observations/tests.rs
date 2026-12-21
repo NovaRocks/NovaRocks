@@ -56,10 +56,17 @@ use std::{
 };
 
 #[derive(Debug, Default)]
-pub(in crate::task_execution::host) struct ManualClock(Mutex<Duration>);
+pub(in crate::task_execution::host) struct ManualClock(
+    Mutex<Duration>,
+    OnceLock<std::time::Instant>,
+);
 impl MonotonicClock for ManualClock {
     fn now(&self) -> MonotonicInstant {
-        MonotonicInstant::from_origin(*self.0.lock().unwrap())
+        MonotonicInstant::from_origin(
+            self.1
+                .get()
+                .map_or_else(|| *self.0.lock().unwrap(), std::time::Instant::elapsed),
+        )
     }
 }
 impl ManualClock {
@@ -204,6 +211,7 @@ struct BankState {
     used: usize,
     control_used: usize,
     waits: BTreeMap<StreamKey, Waker>,
+    read_waited_for_capacity: bool,
     next_claim: u64,
     claims: BTreeMap<u64, Option<StreamKey>>,
 }
@@ -250,6 +258,7 @@ impl Bank {
                 used: 0,
                 control_used: 0,
                 waits: BTreeMap::new(),
+                read_waited_for_capacity: false,
                 next_claim: 0,
                 claims: BTreeMap::new(),
             }),
@@ -522,7 +531,10 @@ impl ObservationSourcePool for Bank {
                 self.state.lock().unwrap().waits.remove(&key);
                 Poll::Ready(Ok(credit))
             }
-            None => Poll::Pending,
+            None => {
+                self.state.lock().unwrap().read_waited_for_capacity = true;
+                Poll::Pending
+            }
         }
     }
     fn cancel_read_wait(&self, key: StreamKey) {
@@ -625,11 +637,6 @@ impl Fixture {
         batch: Option<BatchCapture>,
         register_initial_stream: bool,
     ) -> Self {
-        assert!(!opened || register_initial_stream);
-        let ledger = RuntimeLedger::new(ResourceVector::default());
-        let scope = ledger
-            .open_scope_next(None, Generation::new(1).unwrap())
-            .unwrap();
         let budget = ObservationBudget {
             queued_frames: queue,
             total_positions: queue + 2,
@@ -637,6 +644,21 @@ impl Fixture {
             control_bytes: 512,
             total_bytes: 2048 * byte_frames + 512,
         };
+        Self::with_budget(budget, opened, trace, batch, register_initial_stream)
+    }
+
+    fn with_budget(
+        budget: ObservationBudget,
+        opened: bool,
+        trace: Option<liveness::Trace>,
+        batch: Option<BatchCapture>,
+        register_initial_stream: bool,
+    ) -> Self {
+        assert!(!opened || register_initial_stream);
+        let ledger = RuntimeLedger::new(ResourceVector::default());
+        let scope = ledger
+            .open_scope_next(None, Generation::new(1).unwrap())
+            .unwrap();
         let (mut work, mut capacity) = scope
             .reserve_next(
                 Generation::new(1).unwrap(),

@@ -139,17 +139,14 @@ fn released_batch(backend: WorkerProcessId, intents: Vec<OperationIntent>) -> Ve
     intents
 }
 
-#[test]
-fn a_creation_header_encodes_the_query_options_owned_by_its_intent() {
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let expected = proto::QueryOptions {
-        query_memory_limit_per_node_bytes: Some(4096),
-        pipeline_dop: 3,
-        ..proto::QueryOptions::default()
-    };
-    let request = NodeExecutionCreationHeader::new(
-        novarocks_execution_types::testkit::task_operation_id(),
-        node_execution(backend),
+fn creation_header(
+    node: NodeExecutionRef,
+    id: TaskOperationId,
+    expected: proto::QueryOptions,
+) -> NodeExecutionCreationHeader {
+    NodeExecutionCreationHeader::new(
+        id,
+        node,
         Arc::new(WireContent::new(
             novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
             novarocks_rpc_codec::catalog::NodeExecutionCatalogAssignment::Static(Vec::new())
@@ -172,6 +169,21 @@ fn a_creation_header_encodes_the_query_options_owned_by_its_intent() {
             ),
         ),
         novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+}
+
+#[test]
+fn a_creation_header_encodes_the_query_options_owned_by_its_intent() {
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let expected = proto::QueryOptions {
+        query_memory_limit_per_node_bytes: Some(4096),
+        pipeline_dop: 3,
+        ..proto::QueryOptions::default()
+    };
+    let request = creation_header(
+        node_execution(backend),
+        novarocks_execution_types::testkit::task_operation_id(),
+        expected,
     );
     let encoded = encode_header(&request).unwrap();
     assert_eq!(encoded.query_options, Some(expected));
@@ -260,6 +272,7 @@ enum ApplyAnswer {
     Truncated(Vec<OperationOutcome>),
     /// One receipt per request item, each with its own body.
     WithAck(Vec<(OperationOutcome, Option<proto::task_operation_verdict::Ack>)>),
+    DelayAbort(NodeExecutionRef, Arc<tokio::sync::Notify>),
     IdentityMismatchAfter(Arc<tokio::sync::Notify>),
     DamagedDuplicate,
     Reject(tonic::Code),
@@ -547,6 +560,8 @@ struct PeerState {
     control_requests: usize,
     heartbeat: Option<HeartbeatFixture>,
     heartbeats: Vec<proto::HeartbeatRequest>,
+    last_heartbeat: Option<std::time::Instant>,
+    last_control: Option<std::time::Instant>,
     apply_answers: VecDeque<ApplyAnswer>,
     subscribed: Vec<proto::SubscribeTaskStatusRequest>,
     subscribe_answers: VecDeque<SubscribeAnswer>,
@@ -569,6 +584,16 @@ impl Default for TaskWirePeer {
 }
 
 // Decode the actual header before admitting any Task in this RPC.
+fn abort_ack(node: NodeExecutionRef) -> proto::task_operation_verdict::Ack {
+    proto::task_operation_verdict::Ack::NodeExecution(
+        encode_node_execution_ack(
+            &NodeExecutionReceipt::new(node, NodeExecutionState::Aborting),
+            Some(AbortCause::QueryFailed),
+        )
+        .unwrap(),
+    )
+}
+
 fn accept_header(
     request: &proto::ApplyTaskOperationsRequest,
     bind: impl FnOnce(NodeExecutionRef) -> Result<bool, Status>,
@@ -683,6 +708,14 @@ impl TaskWirePeer {
                 }));
             }
             ApplyAnswer::WithAck(items) => (items, false, false),
+            ApplyAnswer::DelayAbort(node, release) => {
+                release.notified().await;
+                (
+                    vec![(OperationOutcome::Accepted, Some(abort_ack(node)))],
+                    false,
+                    false,
+                )
+            }
             ApplyAnswer::IdentityMismatchAfter(release) => {
                 release.notified().await;
                 (
@@ -1208,7 +1241,11 @@ impl WorkerService for TaskWirePeer {
         if !RpcMethod::ApplyTaskControlOperations.is_allowed_at(self.domain) {
             return Err(Self::rejected("wrong endpoint domain"));
         }
-        self.state.lock().expect("peer state").control_requests += 1;
+        {
+            let mut state = self.state.lock().expect("peer state");
+            state.last_control = Some(std::time::Instant::now());
+            state.control_requests += 1;
+        }
         let request = request.into_inner();
         let operations = request
             .operations
@@ -1661,6 +1698,7 @@ impl WorkerService for TaskWirePeer {
                 ));
             }
             let descriptor = heartbeat.descriptor.clone();
+            state.last_heartbeat = Some(std::time::Instant::now());
             state.heartbeats.push(request.into_inner());
             descriptor
         };
@@ -1710,7 +1748,7 @@ pub(crate) struct Loopback {
     root_connections: Option<original_root_connection::OriginalRootConnections>,
     peer: TaskWirePeer,
     endpoint: RuntimeEndpoint,
-    pub(in crate::rpc) control_endpoint: RuntimeEndpoint,
+    pub(crate) control_endpoint: RuntimeEndpoint,
     shutdown: [Option<tokio::sync::oneshot::Sender<()>>; 2],
     served: [tokio::task::JoinHandle<()>; 2],
 }
@@ -2208,6 +2246,54 @@ impl Loopback {
         self.peer.send_held_event(event).await;
     }
 
+    /// Send on the same held response channel, selected by physical open order.
+    pub(crate) fn publish_covered_batch(
+        &self,
+        index: usize,
+        events: Vec<proto::TaskStatusStreamEvent>,
+    ) {
+        let tx = self.peer.state.lock().unwrap().held[index].clone();
+        for event in events {
+            tx.try_send(Ok(event))
+                .expect("original peer stream capacity");
+        }
+    }
+
+    pub(crate) fn expect_control_probes(
+        &self,
+        runtime: &CoordinatorDataRuntime,
+        target: NodeExecutionRef,
+    ) -> WorkerProcessDescriptor {
+        let descriptor = WorkerProcessDescriptor::try_new(
+            target.worker_process_id(),
+            self.endpoint.clone(),
+            self.control_endpoint.clone(),
+            runtime.rpc_trust().deployment_id().as_str(),
+            "task-wire-test",
+            novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
+            Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
+        )
+        .unwrap();
+        install_heartbeat_fixture(
+            runtime,
+            self,
+            novarocks_rpc_codec::membership::WorkerProcessDescriptor::from_contract(
+                descriptor.clone(),
+            )
+            .as_proto()
+            .clone(),
+        );
+        self.accept_abort(target);
+        descriptor
+    }
+
+    pub(crate) fn control_arrivals(&self) -> (std::time::Instant, std::time::Instant) {
+        let state = self.peer.state.lock().unwrap();
+        assert_eq!(state.heartbeats.len(), 1);
+        assert_eq!(state.control_requests, 1);
+        (state.last_heartbeat.unwrap(), state.last_control.unwrap())
+    }
+
     pub(crate) fn reject_filter_read(&self, status: Status) {
         self.peer.state.lock().unwrap().filter_error = Some(status);
     }
@@ -2293,17 +2379,79 @@ impl Loopback {
             )),
         )]));
     }
-    pub(in crate::rpc) fn accept_abort(&self, node_execution: NodeExecutionRef) {
+    pub(in crate::rpc) fn terminal_release(&self, node_execution: NodeExecutionRef) {
+        let ack = codec::encode_release_ack(
+            node_execution,
+            novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
+            NodeExecutionState::TerminalRetained,
+        )
+        .unwrap();
         self.peer.expect_apply(ApplyAnswer::WithAck(vec![(
-            OperationOutcome::Accepted,
-            Some(proto::task_operation_verdict::Ack::NodeExecution(
-                encode_node_execution_ack(
-                    &NodeExecutionReceipt::new(node_execution, NodeExecutionState::Aborting),
-                    Some(AbortCause::QueryFailed),
-                )
-                .unwrap(),
+            OperationOutcome::NodeExecutionTerminalReceipt,
+            Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(
+                ack,
             )),
         )]));
+    }
+    pub(crate) fn accept_abort(&self, node: NodeExecutionRef) {
+        self.peer.expect_apply(ApplyAnswer::WithAck(vec![(
+            OperationOutcome::Accepted,
+            Some(abort_ack(node)),
+        )]));
+    }
+
+    pub(crate) fn delay_abort(&self, node: NodeExecutionRef, release: Arc<tokio::sync::Notify>) {
+        self.peer
+            .expect_apply(ApplyAnswer::DelayAbort(node, release));
+    }
+
+    /// Return a prepared ordinary RPC without polling its submission. The test
+    /// holds this exact future across the attempt failure and checks the reply.
+    pub(crate) async fn pending_header(
+        &self,
+        runtime: &CoordinatorDataRuntime,
+        node: NodeExecutionRef,
+    ) -> impl std::future::Future<Output = crate::task_execution::intent::OperationAcknowledgement> + use<>
+    {
+        let client =
+            Client::for_backend(self.descriptor(node.worker_process_id()), runtime.clone());
+        let active = runtime.apply_send_port().enter().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let call = client
+            .ready_apply(RpcMethod::ApplyTaskOperations, deadline)
+            .await
+            .unwrap();
+        let id = novarocks_execution_types::testkit::task_operation_id();
+        let intent = OperationIntent::CreationHeader(Arc::new(creation_header(
+            node,
+            id,
+            proto::QueryOptions {
+                pipeline_dop: 3,
+                query_memory_limit_per_node_bytes: Some(4096),
+                ..Default::default()
+            },
+        )));
+        let sent = SentOperation::from(&intent);
+        let batch = encode_apply_batch(&[intent], runtime.transport_budget()).unwrap();
+        async move {
+            let mut submitted = false;
+            let response = call
+                .submit(batch.request, 1, deadline, || submitted = true)
+                .await
+                .unwrap();
+            assert!(submitted);
+            drop(active);
+            let mut items = response.project(&[sent]).into_iter().map(project_receipt);
+            let item = items.next().unwrap();
+            assert!(items.next().is_none() && !item.reply_contract_violation);
+            let ack = item.acknowledgement;
+            assert_eq!(ack.operation_id(), id);
+            assert_eq!(ack.worker_outcome(), Some(OperationOutcome::Accepted));
+            assert!(
+                matches!(ack.payload(), AckPayload::NodeExecution(r) if r.node_execution() == node)
+            );
+            ack
+        }
     }
 
     pub(in crate::rpc) fn fail_abort_owner(&self) {
@@ -2643,7 +2791,7 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
         loopback.endpoint.rpc_endpoint().clone(),
         RpcEndpointDomain::WorkerData,
         backend,
-        runtime,
+        runtime.clone(),
     )
     .grpc_with_channel_error_for_test(RpcMethod::ApplyTaskOperations)
     .await

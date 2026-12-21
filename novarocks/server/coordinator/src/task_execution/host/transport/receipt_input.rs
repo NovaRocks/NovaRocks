@@ -158,6 +158,12 @@ impl BackendReceiptInput {
         }
     }
 
+    pub(super) fn original_ack(&self) -> &OperationAcknowledgement {
+        match self.receipt.as_ref().expect("recorded receipt") {
+            Receipt::Prepared { original, .. } | Receipt::Submitted { original, .. } => original,
+        }
+    }
+
     /// The actual fill decides Backend FIFO order. On runtime refusal retain
     /// both originals, including the already materialized passive input.
     pub(crate) fn submit(&mut self) -> Result<InputId, ActorTurnError> {

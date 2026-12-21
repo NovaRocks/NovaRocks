@@ -35,6 +35,7 @@ use std::{
 #[serde(rename_all = "kebab-case")]
 enum Action {
     RefuseCreate,
+    AttemptPanic,
     HoldDial,
     SubscriptionLiveness,
     Observe,
@@ -53,6 +54,7 @@ struct Grant {
     execution: OnceLock<QueryExecutionId>,
     statistics: OnceLock<FinalTaskInfoKey>,
     replay: OnceLock<WorkerProcessId>,
+    dial_held: tokio::sync::Notify,
 }
 mod pool;
 pub(crate) struct ControlRpc(BTreeMap<String, Grant>, OnceLock<Box<dyn pool::Probe>>);
@@ -106,6 +108,7 @@ impl ControlRpc {
                         execution: OnceLock::new(),
                         statistics: OnceLock::new(),
                         replay: OnceLock::new(),
+                        dial_held: tokio::sync::Notify::new(),
                     },
                 )
                 .is_some()
@@ -167,6 +170,54 @@ impl ControlRpc {
             );
         }
     }
+    pub(crate) fn panic_after_acceptance(
+        &self,
+        observation: &novarocks_attempt::input::OperationObservation,
+    ) {
+        use novarocks_attempt::input::AckPayload;
+        use novarocks_execution_types::{OperationKind, OperationOutcome};
+        let reply = &observation.reply;
+        let AckPayload::Create(receipt) = reply.payload() else {
+            return;
+        };
+        if observation.reply_contract_violation
+            || reply.kind() != OperationKind::CreateTask
+            || reply.worker_outcome() != Some(OperationOutcome::Accepted)
+            || receipt.current_status().is_terminal()
+        {
+            return;
+        }
+        let task = receipt.identity();
+        let execution = task.query_execution_id();
+        let Some(grant) = self
+            .grant(execution)
+            .filter(|g| g.target.action == Action::AttemptPanic)
+        else {
+            return;
+        };
+        let scope = grant.permission.cancellation();
+        let ProcessBinding::Coordinator(coordinator) = scope.process() else {
+            return;
+        };
+        let Ok(mut claim) = grant.permission.claim_once(scope.process()) else {
+            return;
+        };
+        if claim.record_hit().is_err() {
+            return;
+        }
+        eprintln!(
+            "{} token={} execution_id={} coordinator={coordinator} backend={} operation={} stage={} task={}",
+            markers::CONTROL_RPC_ATTEMPT_PANIC,
+            grant.target.token.escape_default(),
+            execution_id(execution),
+            task.worker_process_id(),
+            reply.operation_id(),
+            task.stage_id().get(),
+            task.task_id().get(),
+        );
+        panic!("injected attempt failure after Worker acceptance");
+    }
+
     pub(crate) fn close_create_gate(
         &self,
         identity: TaskIdentity,
@@ -207,7 +258,10 @@ impl ControlRpc {
 
     // The original attempt issues diagnostics serially. Replay one actual
     // retained key while it requests diagnostics from a different worker.
-    pub(crate) fn replay_for(&self, identity: TaskIdentity) -> Option<FinalTaskInfoKey> {
+    pub(crate) fn replay_for(
+        &self,
+        identity: TaskIdentity,
+    ) -> Option<(FinalTaskInfoKey, impl Future<Output = ()> + '_)> {
         let grant = self.grant(identity.query_execution_id())?;
         let key = *grant.statistics.get()?;
         let peer = key.identity().worker_process_id();
@@ -215,7 +269,7 @@ impl ControlRpc {
             return None;
         }
         grant.replay.set(peer).ok()?;
-        Some(key)
+        Some((key, grant.dial_held.notified()))
     }
 
     pub(crate) async fn before_dial(&self, execution: QueryExecutionId, backend: WorkerProcessId) {
@@ -247,6 +301,7 @@ impl ControlRpc {
             grant.target.token.escape_default(),
             execution_id(execution)
         );
+        grant.dial_held.notify_one();
         while scope.is_active() {
             if std::fs::read_to_string(barrier).is_ok_and(|text| text == grant.target.token) {
                 let _ = std::fs::write(barrier.with_extension("resumed"), &grant.target.token);

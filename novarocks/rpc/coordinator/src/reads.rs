@@ -477,6 +477,12 @@ impl Client {
             ));
         }
         let wire = novarocks_rpc_codec::root_result::transport::encode_read(request);
+        if Instant::now() >= expires_at {
+            return Err(root_failure(
+                RootFailureKind::TransportDeadline,
+                "root read expired before channel selection",
+            ));
+        }
         let (mut grpc, acquired) = tokio::time::timeout_at(
             expires_at,self.root_result_grpc_with_channel_identity(),
         ).await.map_err(|_| root_failure(
@@ -509,6 +515,14 @@ impl Client {
                     )
                 }
             })?;
+            // timeout_at polls a ready future first, even after a scheduler
+            // pause. Do not submit a late read after the original window.
+            if Instant::now() >= expires_at {
+                return Err(root_failure(
+                    RootFailureKind::TransportDeadline,
+                    "root read expired before submission",
+                ));
+            }
             let mut wire = tonic::Request::new(wire);
             wire.extensions_mut().insert(tonic::GrpcMethod::new(
                 "novarocks.WorkerService",

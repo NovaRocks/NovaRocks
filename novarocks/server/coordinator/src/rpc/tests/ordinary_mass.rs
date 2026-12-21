@@ -180,15 +180,20 @@ impl EffectSource for ScopeOwner {
 
 struct NoFailure;
 impl FailureCleanupPort for NoFailure {
-    fn abort_once(
-        &mut self,
-        _: AbortNodeExecution,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+    fn prepare(
+        &self,
+        _: crate::task_execution::host::failure_lifecycle::NodeCleanup,
+        _: Option<novarocks_coordination_types::MonotonicInstant>,
+    ) -> futures::future::BoxFuture<
+        'static,
+        crate::task_execution::host::failure_supervisor::NodeResult,
+    > {
         panic!("the original Host must stay healthy")
     }
     fn finish(
         self: Box<Self>,
         _: FailureCleanupRequest,
+        _: Vec<transport::FailureAttempt>,
     ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         panic!("the original Host must stay healthy")
     }
@@ -372,12 +377,14 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
         clock: Arc::new(ProcessMonotonicClock::default()),
         observer: observer(),
     };
+    let executor =
+        transport::ActorTransportExecutor::new(handle.clone(), data.control_executor().clone());
     let supervisor = FailureSupervisor::new(
         runtime.clone(),
         registration.clone(),
         failure_work,
         observer(),
-        handle.clone(),
+        executor.clone(),
     );
     let host = HostRegistry::new(
         runtime.clone(),
@@ -408,10 +415,10 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
             },
             policy: CoordinatorLanePolicy::attempt(),
             source: Box::new(transport::AttemptTransportSource::new(
+                executor.clone(),
                 runtime.clone(),
                 registration.clone(),
                 (inbox.source(), inbox.source()),
-                roles.scope.clone(),
                 payloads,
                 std::array::from_fn(|_| None),
                 None,
@@ -446,7 +453,7 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
                 }),
             )),
             executor: Arc::new(transport::AttemptTransportExecutor {
-                actor_transport: transport::ActorTransportExecutor(handle),
+                actor_transport: executor,
                 other: Arc::new(OnlyRpc),
             }),
             transport: Some(retirement),

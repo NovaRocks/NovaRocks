@@ -439,7 +439,7 @@ mod tests {
                     },
                     root_reply: None,
                     observation_drain: Ok(()),
-                    unknown_node_executions: Box::new([]),
+                    unconfirmed: Box::new([]),
                 },
                 Vec::new(),
             )

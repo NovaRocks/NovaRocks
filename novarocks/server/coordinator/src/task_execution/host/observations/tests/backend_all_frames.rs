@@ -67,6 +67,22 @@ pub(super) fn start_generation(
     request: Arc<SubscriptionRequest>,
     client: Client,
 ) -> OriginalGeneration {
+    start_generation_on(
+        f,
+        source,
+        request,
+        client,
+        &crate::task_execution::host::transport::ActorTransportExecutor::for_test(Handle::current()),
+    )
+}
+
+pub(super) fn start_generation_on(
+    f: &Fixture,
+    source: &Arc<SubscriptionSource<Recorder>>,
+    request: Arc<SubscriptionRequest>,
+    client: Client,
+    executors: &crate::task_execution::host::transport::ActorTransportExecutor,
+) -> OriginalGeneration {
     let phase = f.phase(request.generation.get());
     let (work, mut payer) = f
         .scope
@@ -118,15 +134,20 @@ pub(super) fn start_generation(
     let result = Arc::new(Mutex::new(None));
     let result_out = result.clone();
     handoff
-        .spawn(&Handle::current(), exit, move |exit, _registration| {
-            let running = run_future(exit, generation.run_backend(client, failure_in), panic_in);
-            async move {
-                let Ok(Ok(end)) = running.await else {
-                    panic!("same original backend subscription generation");
-                };
-                *result_out.lock().unwrap() = Some(end);
-            }
-        })
+        .spawn_transport(
+            executors.subscription_executor(),
+            exit,
+            move |exit, _registration| {
+                let running =
+                    run_future(exit, generation.run_backend(client, failure_in), panic_in);
+                async move {
+                    let Ok(Ok(end)) = running.await else {
+                        panic!("same original backend subscription generation");
+                    };
+                    *result_out.lock().unwrap() = Some(end);
+                }
+            },
+        )
         .unwrap();
     OriginalGeneration {
         role,
@@ -143,6 +164,16 @@ pub(super) fn consume_actual_inputs(
     capture: &BatchCapture,
     phases: &[&SubscriptionPhasePublisher<Recorder>],
     observed: &mut Vec<ReceivedObservation>,
+) {
+    consume_with(f, capture, phases, observed, |_, _| {});
+}
+
+pub(super) fn consume_with(
+    f: &Fixture,
+    capture: &BatchCapture,
+    phases: &[&SubscriptionPhasePublisher<Recorder>],
+    observed: &mut Vec<ReceivedObservation>,
+    mut apply: impl FnMut(InputEnvelope, &AttemptInput),
 ) {
     loop {
         let ran = f.runtime.poll_one(Tick(1)).unwrap();
@@ -223,6 +254,7 @@ pub(super) fn consume_actual_inputs(
                     "even a zero-byte EOF keeps its original ordinary position until real retirement"
                 );
             }
+            apply(envelope, &input);
             f.runtime.retire_input(actor(), envelope.input).unwrap();
             match returned {
                 Returned::Phase(index) => phases[index].input_retired(envelope.input).unwrap(),

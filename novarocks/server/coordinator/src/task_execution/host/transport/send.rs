@@ -23,6 +23,8 @@ use super::{
     settlement::{AcceptedReceipts, PendingReceipt},
     source_ports::{BodyOutcome, TransportLeg},
 };
+#[cfg(test)]
+use crate::rpc::transport::ApplyEvent;
 use crate::{
     rpc::{
         apply_send_owner::ApplySendPort,
@@ -30,7 +32,6 @@ use crate::{
         transport::Client,
     },
     task_execution::{
-        host::failure_lifecycle::LifecycleStarts,
         intent::{OperationAcknowledgement, OperationIntent},
         operation::OperationDispatchResult,
     },
@@ -51,7 +52,6 @@ pub(crate) struct BoundSend {
     pub(crate) apply: ApplySendPort,
     pub(super) reports: SendReports,
     pub(crate) clock: Arc<dyn MonotonicClock>,
-    pub(crate) lifecycle: Option<LifecycleStarts>,
 }
 pub(crate) struct SendJob {
     pub(crate) leg: TransportLeg,
@@ -66,7 +66,6 @@ pub(crate) struct ApplySend {
     pub(super) client: Client,
     pub(super) reports: SendReports,
     pub(super) clock: Arc<dyn MonotonicClock>,
-    pub(super) lifecycle: Option<LifecycleStarts>,
     pub(super) generation: Generation,
     pub(super) deadline: Instant,
 }
@@ -89,9 +88,9 @@ impl ApplySend {
                     Ok(value) => value,
                     Err(error) => {
                         let mut receipts = send.receipts();
-                        // A failure-supervisor Abort is single-shot. Failure to
+                        // A failure cleanup operation is single-shot. Failure to
                         // obtain a channel cannot prove submission or remote closure.
-                        tracing::warn!(%error, "failure Abort channel unavailable before submission");
+                        tracing::warn!(%error, "failure cleanup channel unavailable before submission");
                         receipts.uniform(OperationDispatchResult::NonWorkerRejected);
                         return BodyOutcome::ReceiptsRecorded;
                     }
@@ -131,6 +130,8 @@ impl ApplySend {
         for original in &mut self.operations {
             original.reduce_wait(remaining);
         }
+        #[cfg(test)]
+        self.client.observe_apply(ApplyEvent::Encode);
         let request = match wire::encode_apply_batch(&self.operations, self.transport) {
             Ok(request) => request,
             Err(error) => {
@@ -155,13 +156,12 @@ impl ApplySend {
             }
         }
         if let Err(dispatch) = super::execute::send_operations_in(
-            #[cfg(novarocks_dev_controls)]
+            #[cfg(any(test, novarocks_dev_controls))]
             &self.client,
             request.request,
             deadline,
             &mut receipts,
             self.clock.as_ref(),
-            self.lifecycle.as_ref(),
             call,
         )
         .await
@@ -200,6 +200,7 @@ pub(crate) async fn run(job: SendJob) {
         deadline,
     };
     let generation = bound.scope_generation;
+    let reports = bound.reports.actor().expect("original actor send").clone();
     let running = GatedWork::new(exit, bound, handoff, panic).run(
         generation,
         prepare_input(input),
@@ -207,7 +208,10 @@ pub(crate) async fn run(job: SendJob) {
     );
     result.body_finished(match running.await {
         Ok(GatedOutcome::Completed(outcome)) => outcome,
-        Ok(GatedOutcome::NotStarted(reason)) => BodyOutcome::Unused(reason),
+        Ok(GatedOutcome::NotStarted(reason)) => {
+            reports.report_unused();
+            BodyOutcome::Unused(reason)
+        }
         Err(error) => BodyOutcome::RawFailure(Box::new(error)),
     });
 }
@@ -254,11 +258,24 @@ async fn prepare_input(
                 .map_err(super::prepare::PreparationFailure::WorkloadAdmission)?,
         )
     };
-    let call = input
-        .client
-        .ready_apply(input.method, input.deadline)
+    let ready = input.client.ready_apply(input.method, input.deadline);
+    #[cfg(test)]
+    let ready = {
+        let mut call = Box::pin(ready);
+        let client = &input.client;
+        std::future::poll_fn(move |cx| {
+            let result = call.as_mut().poll(cx);
+            if result.is_pending() {
+                client.observe_apply(ApplyEvent::Waiting);
+            }
+            result
+        })
+    };
+    let call = ready
         .await
         .map_err(super::prepare::PreparationFailure::Channel)?;
+    #[cfg(test)]
+    input.client.observe_apply(ApplyEvent::Ready);
     Ok(ReadyAction {
         call,
         _active: active,
@@ -282,6 +299,8 @@ async fn execute_prepared(
                 .preparation_failed(&batch.operations, &keys, error);
         }
     };
+    #[cfg(test)]
+    bound.client.observe_apply(ApplyEvent::Materialize);
     let operations = match bound.resolved.materialize() {
         Ok(operations) => operations,
         Err(error) => {
@@ -308,7 +327,6 @@ async fn execute_prepared(
         client: bound.client,
         reports: bound.reports,
         clock: bound.clock,
-        lifecycle: bound.lifecycle,
         generation: bound.scope_generation,
         deadline,
     };

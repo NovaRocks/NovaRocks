@@ -32,7 +32,7 @@ fn role_supervision_and_transport_progress_while_data_is_not_polled() {
         let id = Handle::current().id();
         let (sent, driven) = tokio::sync::oneshot::channel();
         transport.drive(async move { sent.send(Handle::current().id()).unwrap() });
-        let dial = transport.spawn_dial(async { Handle::current().id() });
+        let owned = transport.spawn_owned(async { Handle::current().id() });
         assert!(
             scope
                 .spawn(&jobs, "control", async {
@@ -45,7 +45,7 @@ fn role_supervision_and_transport_progress_while_data_is_not_polled() {
         assert_eq!(key, "control");
         assert_eq!(result.unwrap(), id);
         assert_eq!(driven.await.unwrap(), id);
-        assert_eq!(dial.await.unwrap(), id);
+        assert_eq!(owned.await.unwrap(), id);
         tx.send(id).unwrap();
         scope.next().await.unwrap()
     });

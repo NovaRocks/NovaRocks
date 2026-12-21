@@ -19,7 +19,7 @@
 use super::{
     declarations::DOCKER_ENVIRONMENT,
     query_lifecycle as lifecycle, runtime_filter,
-    sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec},
+    sql_execution_controls::{ControlRpcAction, SelectedStatement, SqlIntentOwner, StatementSpec},
 };
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult};
 use crate::scenario::{
@@ -39,48 +39,63 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod attempt_panic;
 mod subscriptions;
 const WORKERS: usize = 3;
 const SELECT: &str = "SELECT SUM(i) FROM TABLE(sequence(1, 1000)) AS t(i)";
 const SIBLING: &str = "SELECT COUNT(v) FROM (SELECT sleep(3) AS v UNION ALL SELECT sleep(3)) t";
 const RELEASE: &str = "release-short-dial";
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Case {
+    #[default]
+    Refusal,
+    Observation,
+    AttemptPanic,
+}
 #[derive(Default)]
 struct Progress {
     intent: SqlIntentOwner,
-    observation: bool,
+    case: Case,
     directory: OnceLock<PathBuf>,
 }
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(Progress::default()),
         Box::new(Progress {
-            observation: true,
+            case: Case::AttemptPanic,
+            ..Progress::default()
+        }),
+        Box::new(Progress {
+            case: Case::Observation,
             ..Progress::default()
         }),
     ]
 }
 impl Scenario for Progress {
     fn name(&self) -> &'static str {
-        if self.observation {
-            "control-rpc/observation-isolation"
-        } else {
-            "control-rpc/local-refusal"
+        match self.case {
+            Case::AttemptPanic => "control-rpc/attempt-panic",
+            Case::Observation => "control-rpc/observation-isolation",
+            Case::Refusal => "control-rpc/local-refusal",
         }
     }
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary(if self.observation {
+        ScenarioFeatures::primary(if self.case == Case::Observation {
             "rpc.ingress"
         } else {
             "task.lifecycle"
         })
     }
     fn declaration(&self) -> ScenarioDeclaration {
-        let base = ScenarioDeclaration::container(file!())
+        let mut base = ScenarioDeclaration::container(file!())
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
                 "Scope FE control RPC actions and Task observations to their exact SQL statements",
             ));
-        if self.observation {
+        if self.case == Case::AttemptPanic {
+            attempt_panic::declare(&mut base);
+        }
+        if self.case == Case::Observation {
             base.with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
                 .with_environment(DOCKER_ENVIRONMENT)
         } else {
@@ -89,7 +104,7 @@ impl Scenario for Progress {
     }
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
-        if !self.observation {
+        if self.case == Case::Refusal {
             // The refusal must follow actual header acceptance. Refusing a
             // combined first batch locally would leave nothing to abort.
             super::task_creation::constant_capacity::isolate_creation_header(&mut launch)?;
@@ -104,11 +119,11 @@ impl Scenario for Progress {
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         let root = root.canonicalize()?;
-        let barrier = self.observation.then(|| root.join(RELEASE));
+        let barrier = root.join(RELEASE);
         self.directory
             .set(root)
             .map_err(|_| anyhow::anyhow!("duplicate control RPC launch"))?;
-        let sql = if self.observation {
+        let sql = if self.case == Case::Observation {
             let query = runtime_filter::control_rpc_filter_query();
             vec![
                 runtime_filter::control_rpc_profile_query(),
@@ -133,7 +148,11 @@ impl Scenario for Progress {
             specs,
             cluster_size,
             deadline,
-            barrier.as_deref(),
+            match self.case {
+                Case::Observation => ControlRpcAction::HoldDial(&barrier),
+                Case::Refusal => ControlRpcAction::RefuseCreate,
+                Case::AttemptPanic => ControlRpcAction::AttemptPanic,
+            },
         )?))
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -145,10 +164,10 @@ impl Scenario for Progress {
         let baseline = lifecycle::resource_snapshot(context)?;
         let mut session =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        let outcome = if self.observation {
-            self.observe(context, &mut session)
-        } else {
-            self.refuse(context, &mut session)
+        let outcome = match self.case {
+            Case::Observation => self.observe(context, &mut session),
+            Case::AttemptPanic => self.attempt_panic(context, &mut session),
+            Case::Refusal => self.refuse(context, &mut session),
         };
         let cleanup = lifecycle::await_resource_convergence(context, &baseline);
         combine(outcome, cleanup)?;
@@ -161,6 +180,7 @@ impl Scenario for Progress {
             sql::single_integer(&session.execute(SELECT)?)? == 500500,
             "successor query returned a wrong sum"
         );
+        context.action("The original FE served the successor query with sum 500500".to_string());
         context.recheck_live_process_launch_identities()?;
         lifecycle::await_resource_convergence(context, &baseline)
     }
@@ -233,7 +253,12 @@ fn wait(context: &ScenarioContext, label: &str) -> Result<()> {
     Ok(())
 }
 impl Progress {
-    fn refuse(&self, context: &mut ScenarioContext, session: &mut SqlSession) -> Result<()> {
+    fn with_sibling(
+        &self,
+        context: &mut ScenarioContext,
+        session: &mut SqlSession,
+        verify: impl FnOnce(&mut ScenarioContext, &SelectedStatement, StatementFailure) -> Result<()>,
+    ) -> Result<()> {
         let target = self.intent.take(0)?;
         let sibling = self.intent.take(1)?;
         let counts = (0..WORKERS)
@@ -253,12 +278,27 @@ impl Progress {
             let failure = Running::start(context, session.clone(), &target)?
                 .finish(context)?
                 .err()
-                .context("the first Create must be refused")?;
+                .context("the nominated statement unexpectedly succeeded")?;
+            verify(context, &target, failure)
+        })();
+        let sibling = q2
+            .finish(context)
+            .and_then(|r| sql::single_integer(&r?))
+            .and_then(|rows| {
+                ensure!(rows == 2, "concurrent query returned {rows}");
+                Ok(())
+            });
+        combine(result, sibling)?;
+        context.action("The concurrent sibling returned its two expected rows".to_string());
+        Ok(())
+    }
+    fn refuse(&self, context: &mut ScenarioContext, session: &mut SqlSession) -> Result<()> {
+        self.with_sibling(context, session, |context, target, failure| {
             ensure!(
                 matches!(&failure,StatementFailure::Trino(error) if error.message.contains("Work admission is not ready")),
                 "expected original local RPC refusal, got {failure:?}"
             );
-            let hits = read_fe(context, markers::CONTROL_RPC_CREATE_REFUSAL, &target)?;
+            let hits = read_fe(context, markers::CONTROL_RPC_CREATE_REFUSAL, target)?;
             ensure!(hits.len() == 1, "expected one Create refusal, got {hits:?}");
             let execution = field(&hits[0], "execution_id")?;
             let backend = field(&hits[0], "backend")?;
@@ -310,15 +350,7 @@ impl Progress {
                 }
                 wait(context, "matching worker header and Abort")?;
             }
-        })();
-        let sibling = q2
-            .finish(context)
-            .and_then(|r| sql::single_integer(&r?))
-            .and_then(|rows| {
-                ensure!(rows == 2, "concurrent query returned {rows}");
-                Ok(())
-            });
-        combine(result, sibling)
+        })
     }
     fn observe(&self, context: &mut ScenarioContext, session: &mut SqlSession) -> Result<()> {
         let _warehouse = runtime_filter::control_rpc_tables(context, session)?;

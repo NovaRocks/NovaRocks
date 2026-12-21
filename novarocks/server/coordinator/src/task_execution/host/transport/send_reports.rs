@@ -83,6 +83,7 @@ impl BackendProgressInput {
 }
 
 pub(crate) struct SendMemberReport {
+    lifecycle: Option<super::super::failure_lifecycle::LifecycleReport>,
     receipt: Option<BackendReceiptInput>,
     abort_receipt: Option<Arc<AbortReceiptSlot>>,
     failures: FailureRecords,
@@ -92,6 +93,7 @@ pub(crate) struct SendMemberReport {
 impl SendMemberReport {
     pub(crate) fn new(receipt: BackendReceiptInput, failures: FailureRecords) -> Self {
         Self {
+            lifecycle: None,
             receipt: Some(receipt),
             abort_receipt: None,
             failures,
@@ -158,9 +160,17 @@ impl SendMemberReport {
                         .or_insert(cause);
                 }
                 let delivery = receipt.submit();
+                if let Some(report) = self.lifecycle.take() {
+                    report.complete(receipt.original_ack(), delivery.is_ok());
+                }
                 self.receipt_delivery = Some(delivery);
             }
-            Err(refusal) => self.refused_receipt = Some(refusal),
+            Err(refusal) => {
+                if let Some(report) = self.lifecycle.take() {
+                    report.complete(&refusal.1, false);
+                }
+                self.refused_receipt = Some(refusal);
+            }
         }
     }
 }
@@ -254,6 +264,7 @@ impl SendReports {
                     // unused batch on its original start position. The Core
                     // retains prior unknown sends and all original identities.
                     let actor = self.actor().unwrap();
+                    actor.report_unused();
                     let mut loan = actor.loan();
                     loan.rows
                         .as_mut()
@@ -397,6 +408,28 @@ impl ActorSendReports {
                 ))
             })
             .collect()
+    }
+
+    pub(super) fn bind_lifecycle(
+        &self,
+        lifecycle: &mut super::super::failure_lifecycle::FailureLifecycle,
+        batch: &novarocks_attempt::effect::DispatchBatch,
+        clock: &dyn novarocks_coordination_types::MonotonicClock,
+    ) {
+        let mut loan = self.loan();
+        let rows = loan.rows.as_mut().unwrap();
+        for (member, operation) in rows.members.iter_mut().zip(&batch.operations) {
+            member.lifecycle = lifecycle.bind(operation, batch.deadline, clock);
+        }
+    }
+
+    pub(super) fn report_unused(&self) {
+        let mut loan = self.loan();
+        for member in &mut loan.rows.as_mut().unwrap().members {
+            if let Some(report) = member.lifecycle.take() {
+                report.unused();
+            }
+        }
     }
 
     fn loan(&self) -> RowLoan<'_> {
