@@ -996,21 +996,11 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         TaskId::new(1).expect("nonzero task"),
         services.worker_process_id,
     );
-    let metadata = protocol::CreationMetadata {
-        node_execution: Some(encode_node_execution_ref(node_execution)),
-        descriptor: Some(protocol::TaskDescriptor {
-            identity: Some(encode_task_identity(identity)),
-            task_key: Some(novarocks_proto::common::UniqueId { hi: 41, lo: 42 }),
-            pipeline_dop: 1,
-            split_plan_nodes: Vec::new(),
-            topology: Some(protocol::TaskExchangeTopology::default()),
-            catalog_handles: None,
-        }),
-        initial_domains: Vec::new(),
-        assignment: Some(protocol::TaskAssignment::default()),
-    };
-    let carrier = protocol::FrozenFragment {
-        package: vec![0; 65].into(),
+    let deployment = protocol::TaskDescriptor {
+        identity: Some(encode_task_identity(identity)),
+        coordinator_process_id: encode_node_execution_ref(node_execution).coordinator_process_id,
+        pipeline_dop: 1,
+        topology: Some(Default::default()),
     };
     // Exercise the composed decoder under an actual RPC ingress permit
     // and its original arrival deadline, as the production handler does.
@@ -1029,8 +1019,8 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
             }),
             operation: Some(protocol::task_operation::Operation::CreateTask(
                 protocol::CreateTaskRequest {
-                    frozen_fragment: carrier.encode_to_vec().into(),
-                    creation_metadata: metadata.encode_to_vec().into(),
+                    fragment_package: vec![0; 65].into(),
+                    deployment: deployment.encode_to_vec().into(),
                 },
             )),
         }],
@@ -1095,7 +1085,7 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
     assert!(
         error
             .message()
-            .contains("create_task.frozen_fragment.package (out of range)"),
+            .contains("create_task.fragment_package (out of range)"),
         "unexpected message: {}",
         error.message()
     );

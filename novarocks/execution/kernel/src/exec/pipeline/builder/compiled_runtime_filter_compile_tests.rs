@@ -851,7 +851,6 @@ fn state(session: Arc<LoopbackSession>) -> Arc<RuntimeState> {
             None,
             None,
             None,
-            None,
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_runtime_filter_session(Some(session as execution::RuntimeFilterSessionRef)),

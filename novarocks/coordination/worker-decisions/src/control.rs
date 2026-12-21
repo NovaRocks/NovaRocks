@@ -42,7 +42,6 @@ pub struct ControlConfig {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HeaderFacts {
-    pub requires_task_catalogs: bool,
     pub catalog: ContentFingerprint,
     pub shared_filter: ContentFingerprint,
     pub query_options: ContentFingerprint,
@@ -53,7 +52,6 @@ pub struct HeaderFacts {
 impl From<CreationHeaderIdentity> for HeaderFacts {
     fn from(identity: CreationHeaderIdentity) -> Self {
         Self {
-            requires_task_catalogs: identity.requires_task_catalogs(),
             catalog: identity.catalog_binding(),
             shared_filter: identity.initial_runtime_filter(),
             query_options: identity.query_options(),

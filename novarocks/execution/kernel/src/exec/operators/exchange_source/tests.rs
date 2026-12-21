@@ -396,7 +396,6 @@ fn waiting_pipeline(fixture: Arc<Fixture>, key: exchange::ExchangeKey) -> Waitin
         )),
         None,
         None,
-        None,
     ));
     WaitingPipeline {
         fixture,
@@ -747,7 +746,6 @@ fn every_parked_driver_observes_the_shared_three_sender_eos() {
             fixture.instance(key.task).high(),
             fixture.instance(key.task).low(),
         )),
-        None,
         None,
         None,
     ));

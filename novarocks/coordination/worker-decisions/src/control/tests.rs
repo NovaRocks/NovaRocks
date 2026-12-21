@@ -62,7 +62,6 @@ fn node_execution(coordinator: u64, query: u64) -> NodeExecutionRef {
 }
 fn semantics() -> HeaderFacts {
     HeaderFacts {
-        requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([2; 16]),
         identity: novarocks_execution_types::operation_identity_fingerprint(

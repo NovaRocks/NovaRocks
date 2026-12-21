@@ -480,82 +480,6 @@ message ExchangeGrantBatch {
   repeated ExchangeStreamState states = 4; // publication may page a larger snapshot
 }
 
-message ScanRangeParams {
-  ScanRange range = 1;
-  optional int32 volume_id = 2;
-  optional bool empty = 3;
-  optional bool has_more = 4;
-}
-
-message ScanRange {
-  oneof kind {
-    FileScanRange file = 1;
-  }
-  reserved 2;
-  reserved "starrocks_tablet";
-}
-
-message FileScanRange {
-  string file_format = 1;  // PARQUET|ORC
-  optional string full_path = 2;
-  optional string relative_path = 3;
-  optional int64 table_id = 4;
-  int64 offset = 5;
-  int64 length = 6;
-  int64 file_length = 7;
-  repeated IcebergDeleteFile delete_files = 8;
-  optional DeletionVectorDescriptor deletion_vector_descriptor = 9;
-  optional int64 first_row_id = 10;
-  optional int64 data_sequence_number = 11;
-  optional int64 modification_time = 12;
-  optional DatacacheOptions datacache_options = 13;
-  repeated int64 included_positions = 14;
-  optional string serialized_split = 15;
-  bool use_iceberg_jni_metadata_reader = 16;
-  optional int32 change_op = 17; // internal IVM change-op value for virtual __change_op.
-  map<int32, FilePruningMinMaxValue> file_pruning_min_max_values = 18; // column ordinal -> stats.
-}
-
-enum FilePruningValueKind {
-  FILE_PRUNING_VALUE_KIND_UNSPECIFIED = 0;
-  FILE_PRUNING_BOOL = 1;
-  FILE_PRUNING_INT = 2;
-  FILE_PRUNING_FLOAT = 3;
-}
-
-message FilePruningMinMaxValue {
-  FilePruningValueKind value_kind = 1;
-  bool has_null = 2;
-  bool all_null = 3;
-  optional int64 min_int_value = 4;
-  optional int64 max_int_value = 5;
-  optional double min_float_value = 6;
-  optional double max_float_value = 7;
-}
-
-// Delete-file metadata attached to a NovaRocks file scan.
-message IcebergDeleteFile {
-  optional string full_path = 1;
-  string file_format = 2;   // PARQUET for current consumed path.
-  string file_content = 3;  // POSITION_DELETES|EQUALITY_DELETES
-  optional int64 length = 4;
-}
-
-// Iceberg deletion-vector metadata attached to a NovaRocks file scan.
-message DeletionVectorDescriptor {
-  optional string storage_type = 1;
-  optional string path_or_inline_dv = 2;
-  optional int64 offset = 3;
-  optional int64 size_in_bytes = 4;
-  optional int64 cardinality = 5;
-}
-
-// Data cache behavior requested for a NovaRocks file scan.
-message DatacacheOptions {
-  optional bool enable_populate_datacache = 1;
-  optional int32 priority = 2;
-}
-
 // Query options consumed by the NovaRocks runtime.
 // Design: docs/adr/ADR-0162-in-memory-query-execution-boundary.md
 message QueryOptions {
@@ -737,74 +661,17 @@ message TaskExchangeTopology {
   repeated TaskExchangeInbound inbound = 2;
 }
 
-// The placement-independent half of one task creation. The FE encodes this
-// content once per fragment and plan version and sends the same bytes to every
-// task of the fragment; a task's endpoint and instance facts never belong here.
-message FrozenFragment {
-  reserved 1, 2, 3, 4, 5, 6;
-  reserved "plan_version", "plan_contract_revision", "fragment_contract_version",
-      "pipeline_dop_domain", "plan", "required_providers";
-  // Opaque package bytes keep generated resource preflight before DTO decode.
-  bytes package = 7;
-}
-
-
-
-// The task-local half of one creation. Each fact has exactly one owner: the
-// descriptor owns identity, kernel key, parallelism, split plan nodes and
-// topology, the established query context owns query-wide options, and the
-// assignment owns only what neither of them can know.
-message CreationMetadata {
-  NodeExecutionRef node_execution = 1;
-  TaskDescriptor descriptor = 2;
-  // A complete per-instance parameter copy used to repeat the descriptor's
-  // facts and the context's options. Its task-local remainder is the
-  // assignment below.
-  reserved 3;
-  reserved "instance_params";
-  repeated TaskDomainUpdate initial_domains = 4;
-  TaskAssignment assignment = 5;
-}
-
-// The task-local facts a static fragment cannot know and no other creation
-// field already owns.
-message TaskAssignment {
-  // This task's position among its fragment's instances, which the execution
-  // This is the fragment instance ordinal.
-  uint32 instance_ordinal = 1;
-  // Scan ranges frozen into this task at creation, one entry per scan plan
-  // node, in strictly ascending plan node order. Runtime split delivery is a
-  // separate domain and never stands in for these.
-  repeated TaskScanRanges initial_scan_ranges = 2;
-  // In static sink/route order, each entry names the outbound topology edge
-  // whose destination set serves that sink or route.
-  repeated uint32 sink_edge_ids = 3;
-}
-
-// The initial scan ranges of one scan plan node.
-message TaskScanRanges {
-  int32 plan_node_id = 1;  // nonnegative
-  repeated ScanRangeParams ranges = 2;
-}
-
 // The immutable creation contract of one task. A create replay is recognised
 // by the exact task identity under its exact query context and answered from
 // the lifecycle of the task that identity already names; a repeated body is
 // never applied and never compared.
 message TaskDescriptor {
   TaskIdentity identity = 1;
-  // The execution kernel's local key, derived one-to-one from identity. It is
-  // never a second wire admission identity: nothing selects a worker,
-  // retries, or reaches a terminal state through it.
-  novarocks.common.UniqueId task_key = 2;
-  uint32 pipeline_dop = 3;               // nonzero
-  repeated int32 split_plan_nodes = 4;   // nonnegative, no duplicates
+  reserved 2, 4, 6, 7;
+  reserved "task_key", "split_plan_nodes", "fragment", "catalog_handles";
+  uint32 pipeline_dop = 3; // nonzero
   TaskExchangeTopology topology = 5;
-  reserved 6;
-  reserved "fragment";
-  // Exact catalog generations consumed by this task. Presence is required in
-  // catalog-managed deployments, including for a task with no bindings.
-  novarocks.catalog.CatalogHandles catalog_handles = 7;
+  CoordinatorProcessId coordinator_process_id = 8;
 }
 
 // One contiguous split assignment batch for one plan node. The watermark
@@ -889,15 +756,13 @@ message NodeExecutionDomainUpdate {
   }
 }
 
-// Create one task from a static fragment and task-local metadata. Both byte
-// fields are required by the task codec. The first creation of an identity
-// validates and applies them; a later request for an identity that already
-// exists is answered from that task's lifecycle and its body is not applied.
+// Every Task of the fragment shares the package. Each deployment is an
+// encoded TaskDescriptor that independently addresses the NodeExecution.
 message CreateTaskRequest {
-  reserved 1, 2, 3;
-  reserved "query_context", "descriptor", "initial_domains";
-  bytes frozen_fragment = 4;
-  bytes creation_metadata = 5;
+  reserved 1 to 5;
+  reserved "query_context", "descriptor", "initial_domains", "frozen_fragment", "creation_metadata";
+  bytes fragment_package = 6;
+  bytes deployment = 7;
 }
 
 // Advance one task's own domains. This message has no descriptor field:
@@ -1193,7 +1058,8 @@ message NodeExecutionCredentialReceipt {
 // Accepted transfers ownership of preparation. Installation is a separate fact.
 message CreateTaskAck {
   TaskIdentity identity = 1;
-  repeated TaskDomainReceipt accepted_domains = 2;  // <= 256
+  reserved 2;
+  reserved "accepted_domains";
   TaskStatus current_status = 3;
 }
 

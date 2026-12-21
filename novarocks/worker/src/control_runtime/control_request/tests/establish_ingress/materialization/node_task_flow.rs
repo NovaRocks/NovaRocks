@@ -42,7 +42,6 @@ use crate::{
         },
     },
 };
-use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_execution::runtime::task::scan::CompiledScanSources;
 use novarocks_execution::{
@@ -52,9 +51,9 @@ use novarocks_execution::{
         function_set::ExecutionFunctionSetBuilder,
         query_options::QueryOptions,
         task::{
-            CompiledTaskSubmission, ExchangeInputAssignments, InstanceOrdinal, LocalTaskOutcome,
-            LocalTaskPrepareContext, PreparedTaskExecution, RunningTaskExecution, ScanAssignments,
-            TaskCancelDetail, TaskInstanceSpec, TaskKey, TaskRuntimeOptions, TaskSinkAssignment,
+            CompiledTaskSubmission, ExchangeInputAssignments, LocalTaskOutcome,
+            LocalTaskPrepareContext, PreparedTaskExecution, RunningTaskExecution, TaskCancelDetail,
+            TaskInstanceSpec, TaskKey, TaskRuntimeOptions, TaskSinkAssignment,
             io::{
                 ExchangeFrameTransmitter, NoopTaskEventSink, ResultWriteSpec, TaskIoError,
                 TaskResultSession, TaskResultWriter,
@@ -64,9 +63,9 @@ use novarocks_execution::{
     },
 };
 use novarocks_execution_types::{
-    AbortCause, CancelReason, CreateTask, CreationContent, ExchangeTopology, FragmentSinkKind,
-    FrozenBytes, PreparedTaskFacts, TaskCreationInput, TaskDescriptor, TaskDomainUpdate,
-    TaskIdentity, TaskOutputFacts, TaskState,
+    AbortCause, CancelReason, CreateTask, ExchangeTopology, FragmentSinkKind, FrozenBytes,
+    PreparedTaskFacts, TaskCreationInput, TaskDescriptor, TaskDomainUpdate, TaskIdentity,
+    TaskOutputFacts, TaskState,
 };
 use novarocks_execution_types::{StageId, TaskId};
 use novarocks_local_compiler::{
@@ -469,19 +468,6 @@ impl TaskResultWriter for Ports {
         panic!("Noop has no result output")
     }
 }
-#[derive(Debug)]
-struct Assignment;
-impl CreationContent for Assignment {
-    fn encoded_len(&self) -> usize {
-        0
-    }
-    fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-    }
-    fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-        self
-    }
-}
 #[derive(Default)]
 struct RunnableState {
     dormant: Option<PreparedTaskExecution>,
@@ -862,9 +848,8 @@ impl TaskExecutionHost for CompiledTaskHost {
                 window.after_original_roles();
             }
         }
-        let (fragment, assignment) = input.into_parts();
+        let fragment = input.into_package();
         assert_eq!(fragment.bytes().as_ref(), b"root");
-        assert!(assignment.into_stored().downcast::<Assignment>().is_ok());
         let control = preparation.runtime_control();
         let TaskPreparationCapture {
             completion_work,
@@ -890,12 +875,10 @@ impl TaskExecutionHost for CompiledTaskHost {
             FragmentContractVersion::CURRENT,
             descriptor.identity().query_execution_id().query_id(),
             TaskKey::new(descriptor.task_key()),
-            ScanAssignments::default(),
             ExchangeInputAssignments::default(),
             TaskSinkAssignment::None,
             TaskRuntimeOptions::new(QueryOptions::default(), false),
             NonZeroUsize::new(1).unwrap(),
-            InstanceOrdinal::try_new(1).unwrap(),
         );
         let submission = CompiledTaskSubmission::try_new(
             self.program.clone(),
@@ -1354,24 +1337,17 @@ fn submit_compiled_root_create_then(
     after_submit: impl FnOnce() -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     *scene.diagnostic_task.lock().unwrap() = Some((node_execution, task));
-    let descriptor = TaskDescriptor::try_new(
+    let descriptor = TaskDescriptor::new(
         task,
-        UniqueId::new(77, 88),
+        node_execution.coordinator_process_id(),
         NonZeroUsize::new(1).unwrap(),
-        vec![],
         ExchangeTopology::default(),
-    )
-    .unwrap();
-    let request = Arc::new(
-        CreateTask::try_new(operation_number(21), node_execution, descriptor, vec![]).unwrap(),
     );
+    let request = Arc::new(CreateTask::new(operation_number(21), descriptor));
     let payload = TaskCreatePayload {
         id: PayloadId(9),
         request,
-        input: TaskCreationInput::new(
-            FrozenBytes::freeze_encoded(b"root".to_vec()),
-            Box::new(Assignment),
-        ),
+        input: TaskCreationInput::new(FrozenBytes::freeze_encoded(b"root".to_vec())),
         ingress_retained_bytes: 0,
     };
     let ingress_gate = Arc::new(tokio::sync::Semaphore::new(1));

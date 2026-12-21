@@ -26,7 +26,6 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use crate::query_execution::artifact::FragmentId;
-use crate::query_execution::artifact::PlacementAssignment;
 use crate::rpc::fragment_encoder::frozen::{FragmentArtifact, StaticSinkTarget};
 use novarocks_attempt::start::{FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef};
 use novarocks_cluster_types::UniqueId;
@@ -52,7 +51,7 @@ use crate::query_execution::artifact::{BoundManifestPartitionKind, TaskManifestB
 #[derive(Debug)]
 pub struct TaskPlanFacts {
     pub(crate) fragment: Arc<FragmentArtifact>,
-    pub(crate) assignment: PlacementAssignment,
+    pub(crate) pipeline_dop: std::num::NonZeroUsize,
 }
 
 /// Binds each static sink branch of one producer fragment to the logical edge
@@ -66,14 +65,13 @@ fn bind_sink_edges(
     outbound: &[&EdgeNode],
     stage_of_fragment: &BTreeMap<FragmentId, StageId>,
     shard_edges: &mut BTreeSet<ExchangeEdgeId>,
-) -> Result<Arc<[ExchangeEdgeId]>, TaskExecutionError> {
+) -> Result<(), TaskExecutionError> {
     if targets.len() != outbound.len() {
         return Err(TaskExecutionError::Schedule(
             "static sink count differs from the task's outbound edge count".to_owned(),
         ));
     }
     let mut used = BTreeSet::new();
-    let mut sink_edges = Vec::with_capacity(targets.len());
     for target in targets {
         let fragment_id = target.target_fragment_id();
         let node_id = target.target_exchange_node_id();
@@ -118,9 +116,8 @@ fn bind_sink_edges(
         ) {
             shard_edges.insert(edge.edge_id());
         }
-        sink_edges.push(edge.edge_id());
     }
-    Ok(sink_edges.into())
+    Ok(())
 }
 
 /// Where a fragment instance's creation facts come from.
@@ -453,10 +450,8 @@ impl TaskGraph {
                 FrozenTask {
                     // TaskCreationSeed::freeze encodes an empty initial domain
                     // list. Static scan ranges are not split assignments.
-                    initial_splits: Box::new([]),
                     identity: node.identity,
                     node_execution: node.node_execution,
-                    task_key: node.task_key,
                     fragment_id: node.fragment_id,
                     split_plan_nodes: node.split_plan_nodes.into_boxed_slice(),
                     creation,
@@ -547,13 +542,12 @@ fn task_topology_views(
 fn bind_creation_seed(
     topology: &Arc<AttemptTopology>,
     views: &BTreeMap<TaskId, TaskTopologyView>,
-    sink_edges: Arc<[ExchangeEdgeId]>,
     node: &TaskNode,
     facts: TaskPlanFacts,
 ) -> Result<TaskCreationSeed, TaskExecutionError> {
     let TaskPlanFacts {
         fragment,
-        assignment,
+        pipeline_dop,
     } = facts;
     if fragment.facts().fragment_id() != node.fragment_id {
         return Err(TaskExecutionError::Schedule(format!(
@@ -570,18 +564,13 @@ fn bind_creation_seed(
         Arc::clone(topology),
         view,
         fragment,
-        sink_edges,
         TaskCreationFacts {
             identity: node.identity,
             node_execution: node.node_execution,
-            task_key: node.task_key,
-            pipeline_dop: assignment.pipeline_dop(),
+            pipeline_dop,
             split_plan_nodes: node.split_plan_nodes.clone(),
-            instance_ordinal: assignment.instance_ordinal(),
-            initial_scan_ranges: assignment.into_initial_scan_ranges(),
         },
-    )
-    .with_catalog_handles(Arc::clone(&node.catalog_handles)))
+    ))
 }
 
 /// Builds the Task protocol graph from the exact application-bound manifest.
@@ -657,10 +646,10 @@ pub(crate) fn build_task_graph_from_manifest(
             Some(_) => {}
         }
         let split_plan_nodes = task
-            .scan_work()
+            .scans()
             .iter()
             .map(|work| {
-                PlanNodeId::new(work.scan().node_id())
+                PlanNodeId::new(work.node_id())
                     .map_err(|error| TaskExecutionError::Schedule(error.to_string()))
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -781,16 +770,14 @@ pub(crate) fn build_task_graph_from_manifest(
         }
     }
     let mut task_plans = BTreeMap::<TaskId, TaskPlanFacts>::new();
-    let mut sink_bindings = BTreeMap::<StageId, Arc<[ExchangeEdgeId]>>::new();
+    let mut bound_stages = BTreeSet::new();
     let mut shard_edges = BTreeSet::new();
     for task in manifest.tasks() {
         #[cfg(test)]
         let control_topology_targets = plans.control_topology_targets(task.fragment_id());
         let facts = plans.take_plan(task.fragment_id(), task.instance_index())?;
         let task_id = task.identity().task_id();
-        if let std::collections::btree_map::Entry::Vacant(binding) =
-            sink_bindings.entry(task.identity().stage_id())
-        {
+        if bound_stages.insert(task.identity().stage_id()) {
             let outbound = views[&task_id]
                 .outbound()
                 .iter()
@@ -799,12 +786,7 @@ pub(crate) fn build_task_graph_from_manifest(
             let targets = facts.fragment.facts().sink_targets();
             #[cfg(test)]
             let targets = control_topology_targets.as_deref().unwrap_or(targets);
-            binding.insert(bind_sink_edges(
-                targets,
-                &outbound,
-                &stage_of_fragment,
-                &mut shard_edges,
-            )?);
+            bind_sink_edges(targets, &outbound, &stage_of_fragment, &mut shard_edges)?;
         }
         task_plans.insert(task_id, facts);
     }
@@ -819,7 +801,7 @@ pub(crate) fn build_task_graph_from_manifest(
                             "position-shard producer {producer} has no backend placement",
                         ))
                     })?;
-                u32::try_from(task.assignment.pipeline_dop().get())
+                u32::try_from(task.pipeline_dop.get())
                     .ok()
                     .and_then(std::num::NonZeroU32::new)
                     .ok_or_else(|| {
@@ -838,13 +820,7 @@ pub(crate) fn build_task_graph_from_manifest(
     let mut seeds = BTreeMap::new();
     for (task_id, facts) in task_plans {
         let task = &tasks[&task_id];
-        let seed = bind_creation_seed(
-            &topology,
-            &views,
-            Arc::clone(&sink_bindings[&task.stage_id()]),
-            task,
-            facts,
-        )?;
+        let seed = bind_creation_seed(&topology, &views, task, facts)?;
         seeds.insert(task_id, seed);
     }
 

@@ -20,7 +20,7 @@
 //!
 //! The exchange membership of an attempt is held once, per logical edge, in
 //! [`AttemptTopology`]; a task holds only the ids of the edges it produces on
-//! and consumes from. A task's creation metadata -- the one place that
+//! and consumes from. A task's deployment -- the one place that
 //! membership is spelled out per task -- does not exist until the task is
 //! first admitted to a send queue. At that point its [`TaskCreationSeed`] is
 //! consumed and encoded exactly once into [`FrozenCreationParts`], and every
@@ -38,8 +38,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
-use novarocks_cluster_types::UniqueId;
-use novarocks_connector_types::CatalogHandle;
 use novarocks_execution::exec::fragment::program::FragmentNodeId;
 use novarocks_execution::exec::fragment::sink::DataStreamPartitionType;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
@@ -48,9 +46,7 @@ use novarocks_execution::task_execution::{
     ExchangeTopology, FrozenBytes, NodeExecutionRef, OperationEnvelope, PlanNodeId, TaskDescriptor,
     TaskIdentity,
 };
-use novarocks_proto::novarocks as proto;
-use novarocks_rpc_codec::creation::encode_creation_metadata;
-use novarocks_rpc_codec::lifecycle::ScanRangeParams;
+use novarocks_rpc_codec::descriptor::encode_task_descriptor;
 use prost::Message;
 
 use super::error::TaskExecutionError;
@@ -347,37 +343,16 @@ impl TaskTopologyView {
     }
 }
 
-/// The encoded sizes a creation is priced by before it is frozen.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(crate) struct CreationLengths {
-    metadata: usize,
-    assignment: usize,
-}
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct CreationSizing {
-    pub(crate) lengths: CreationLengths,
-    #[cfg(test)]
-    pub(crate) descriptor_encoded_bytes: usize,
-}
-
-/// The move-only inputs of one task's creation.
-///
-/// It owns this task's initial scan ranges and its place in the shared
-/// topology. It is consumed by [`TaskCreationSeed::freeze`], after which only
-/// the frozen parts remain and the ranges it carried are released.
+/// The fragment is shared. The deployment stays unexpanded until admission.
+/// Planned scan membership belongs to FE scheduling and is never serialized.
 pub(crate) struct TaskCreationSeed {
     topology: Arc<AttemptTopology>,
     view: TaskTopologyView,
     fragment: Arc<FragmentArtifact>,
     identity: TaskIdentity,
     node_execution: NodeExecutionRef,
-    task_key: UniqueId,
     pipeline_dop: NonZeroUsize,
     split_plan_nodes: Vec<PlanNodeId>,
-    instance_ordinal: u32,
-    initial_scan_ranges: BTreeMap<i32, Vec<ScanRangeParams>>,
-    sink_edges: Arc<[ExchangeEdgeId]>,
-    catalog_handles: Option<Arc<[CatalogHandle]>>,
 }
 
 impl std::fmt::Debug for TaskCreationSeed {
@@ -386,7 +361,7 @@ impl std::fmt::Debug for TaskCreationSeed {
             .debug_struct("TaskCreationSeed")
             .field("identity", &self.identity)
             .field("fragment", &self.fragment.facts().fragment_id())
-            .field("initial_scan_nodes", &self.initial_scan_ranges.len())
+            .field("split_plan_nodes", &self.split_plan_nodes.len())
             .finish()
     }
 }
@@ -396,23 +371,15 @@ impl std::fmt::Debug for TaskCreationSeed {
 pub(crate) struct TaskCreationFacts {
     pub(crate) identity: TaskIdentity,
     pub(crate) node_execution: NodeExecutionRef,
-    pub(crate) task_key: UniqueId,
     pub(crate) pipeline_dop: NonZeroUsize,
     pub(crate) split_plan_nodes: Vec<PlanNodeId>,
-    pub(crate) instance_ordinal: u32,
-    pub(crate) initial_scan_ranges: BTreeMap<i32, Vec<ScanRangeParams>>,
 }
 
 impl TaskCreationSeed {
-    /// Binds one task's facts to its shared topology and frozen fragment.
-    ///
-    /// `sink_edges` lists, in the fragment's static sink branch order, the
-    /// edge each branch serves; it is shared by every task of the fragment.
     pub(crate) fn new(
         topology: Arc<AttemptTopology>,
         view: TaskTopologyView,
         fragment: Arc<FragmentArtifact>,
-        sink_edges: Arc<[ExchangeEdgeId]>,
         facts: TaskCreationFacts,
     ) -> Self {
         Self {
@@ -421,19 +388,9 @@ impl TaskCreationSeed {
             fragment,
             identity: facts.identity,
             node_execution: facts.node_execution,
-            task_key: facts.task_key,
             pipeline_dop: facts.pipeline_dop,
             split_plan_nodes: facts.split_plan_nodes,
-            instance_ordinal: facts.instance_ordinal,
-            initial_scan_ranges: facts.initial_scan_ranges,
-            sink_edges,
-            catalog_handles: None,
         }
-    }
-
-    pub(crate) fn with_catalog_handles(mut self, handles: Arc<[CatalogHandle]>) -> Self {
-        self.catalog_handles = Some(handles);
-        self
     }
 
     pub(crate) const fn identity(&self) -> TaskIdentity {
@@ -468,32 +425,16 @@ impl TaskCreationSeed {
             .iter()
             .map(|(node, edge_ids)| self.topology.inbound(*node, edge_ids))
             .collect::<Result<Vec<_>, _>>()?;
-        let descriptor = TaskDescriptor::try_new(
+        Ok(TaskDescriptor::new(
             self.identity,
-            self.task_key,
+            self.node_execution.coordinator_process_id(),
             self.pipeline_dop,
-            self.split_plan_nodes.clone(),
             ExchangeTopology::try_new(outbound, inbound)?,
-        )?;
-        match &self.catalog_handles {
-            Some(handles) => Ok(descriptor.try_with_catalog_handles(Arc::clone(handles))?),
-            None => Ok(descriptor),
-        }
+        ))
     }
 
-    /// Prices this creation without freezing it.
-    ///
-    /// The metadata message is built once to be measured and dropped at once;
-    /// only the lengths survive. The caller keeps them, so a creation that
-    /// waits behind backpressure is never measured twice.
-    #[cfg(test)]
-    pub(crate) fn lengths(&self) -> Result<CreationLengths, TaskExecutionError> {
-        self.size_without_projection().map(|sizing| sizing.lengths)
-    }
-
-    /// The same frozen facts as `freeze`, visited without descriptor/assignment
-    /// DTOs or cloned ranges. This runs before a paid input or queue is taken.
-    pub(crate) fn size_without_projection(&self) -> Result<CreationSizing, TaskExecutionError> {
+    /// Price one deployment from its borrowed membership before allocation.
+    pub(crate) fn size_without_projection(&self) -> Result<usize, TaskExecutionError> {
         use novarocks_rpc_codec::creation::size as wire_size;
         use prost::encoding::encoded_len_varint;
         let failure = || TaskExecutionError::Schedule("creation sizing overflow".into());
@@ -562,108 +503,35 @@ impl TaskCreationSeed {
                 wire_size::message(2, bytes).map_err(|_| failure())?,
             )?;
         }
-        let split_bytes = self
-            .split_plan_nodes
-            .iter()
-            .try_fold(0usize, |bytes, node| {
-                add(bytes, encoded_len_varint(node.get() as u64))
-            })?;
-        let descriptor = wire_size::descriptor(
-            self.identity,
-            self.task_key,
-            self.pipeline_dop.get(),
-            split_bytes,
-            topology_bytes,
-            self.catalog_handles.as_deref(),
-        )
-        .map_err(|_| failure())?;
-        let mut assignment = wire_size::uint(1, self.instance_ordinal as u64);
-        for (&node, ranges) in &self.initial_scan_ranges {
-            let mut bytes = wire_size::int(1, node as i64);
-            for range in ranges {
-                bytes = add(
-                    bytes,
-                    wire_size::message(2, range.as_proto().encoded_len()).map_err(|_| failure())?,
-                )?;
-            }
-            assignment = add(
-                assignment,
-                wire_size::message(2, bytes).map_err(|_| failure())?,
-            )?;
-        }
-        let sink_bytes = self.sink_edges.iter().try_fold(0usize, |bytes, edge| {
-            add(bytes, encoded_len_varint(edge.get() as u64))
-        })?;
-        assignment = add(
-            assignment,
-            wire_size::packed(3, sink_bytes).map_err(|_| failure())?,
-        )?;
-        let metadata = wire_size::metadata(self.node_execution, descriptor, assignment)
-            .map_err(|_| failure())?;
-        Ok(CreationSizing {
-            lengths: CreationLengths {
-                metadata,
-                assignment,
-            },
-            #[cfg(test)]
-            descriptor_encoded_bytes: descriptor,
-        })
+        wire_size::descriptor(self.identity, self.pipeline_dop.get(), topology_bytes)
+            .map_err(|_| failure())
     }
 
-    /// Encodes this creation's metadata, once, consuming the seed.
-    ///
-    /// `priced` are the lengths admission reserved against. The frozen
-    /// metadata must be exactly that long: a creation may not become larger
-    /// than the reservation that admitted it.
     pub(crate) fn freeze(
         self,
-        priced: CreationLengths,
+        priced: usize,
     ) -> Result<Arc<FrozenCreationParts>, TaskExecutionError> {
-        let descriptor = self.descriptor()?;
-        let assignment = assignment_message(
-            self.instance_ordinal,
-            self.initial_scan_ranges.into_iter().map(|(node, ranges)| {
-                (
-                    node,
-                    ranges
-                        .into_iter()
-                        .map(ScanRangeParams::into_proto)
-                        .collect(),
-                )
-            }),
-            &self.sink_edges,
-        );
-        let assignment_len = assignment.encoded_len();
-        let metadata =
-            encode_creation_metadata(self.node_execution, &descriptor, assignment, Vec::new())
-                .encode_to_vec();
-        if metadata.len() != priced.metadata || assignment_len != priced.assignment {
+        let deployment = encode_task_descriptor(&self.descriptor()?).encode_to_vec();
+        if deployment.len() != priced {
             return Err(TaskExecutionError::Schedule(format!(
-                "task {} froze {} metadata bytes and a {}-byte assignment but was admitted for {} and {}",
+                "task {} froze {} deployment bytes but was admitted for {priced}",
                 self.identity,
-                metadata.len(),
-                assignment_len,
-                priced.metadata,
-                priced.assignment
+                deployment.len()
             )));
         }
         #[cfg(test)]
-        tests::record_metadata_freeze();
-        let retained = crate::metrics::task_creation::create_frozen(metadata.len());
+        tests::record_deployment_freeze();
+        let retained = crate::metrics::task_creation::create_frozen(deployment.len());
         Ok(Arc::new(FrozenCreationParts {
             fragment: self.fragment,
-            metadata: FrozenBytes::freeze_encoded(metadata),
-            #[cfg(test)]
-            assignment_len,
-            _retained: retained,
+            deployment: FrozenBytes::freeze_encoded_with_custody(deployment, retained),
         }))
     }
 }
 
-/// A host-owned Create seed and the invoice fixed before admission.
 pub(crate) struct PricedTaskCreation {
     pub(crate) seed: TaskCreationSeed,
-    pub(crate) sizing: CreationSizing,
+    pub(crate) deployment_bytes: usize,
 }
 
 impl PricedTaskCreation {
@@ -672,7 +540,7 @@ impl PricedTaskCreation {
         resource: novarocks_attempt::start::PayloadRef,
         wait: novarocks_execution_types::MaxWait,
     ) -> Result<(novarocks_attempt::start::FrozenCreation, Self), TaskExecutionError> {
-        let sizing = seed.size_without_projection()?;
+        let deployment_bytes = seed.size_without_projection()?;
         crate::metrics::task_creation::create_priced();
         let fragment = seed.fragment();
         let metadata = novarocks_attempt::start::FrozenCreation {
@@ -681,7 +549,7 @@ impl PricedTaskCreation {
                 request: novarocks_rpc_codec::operation::wire_size::pending_create(
                     wait,
                     fragment.content().len(),
-                    sizing.lengths.metadata,
+                    deployment_bytes,
                 )
                 .map_err(|_| {
                     TaskExecutionError::Schedule("Create request length overflow".into())
@@ -691,56 +559,29 @@ impl PricedTaskCreation {
                 )?,
             },
         };
-        Ok((metadata, Self { seed, sizing }))
+        Ok((
+            metadata,
+            Self {
+                seed,
+                deployment_bytes,
+            },
+        ))
     }
 }
 
-fn assignment_message(
-    instance_ordinal: u32,
-    initial_scan_ranges: impl Iterator<Item = (i32, Vec<proto::ScanRangeParams>)>,
-    sink_edges: &[ExchangeEdgeId],
-) -> proto::TaskAssignment {
-    proto::TaskAssignment {
-        instance_ordinal,
-        // A BTreeMap iterates in ascending plan node order, which is the order
-        // the codec requires.
-        initial_scan_ranges: initial_scan_ranges
-            .map(|(plan_node_id, ranges)| proto::TaskScanRanges {
-                plan_node_id,
-                ranges,
-            })
-            .collect(),
-        sink_edge_ids: sink_edges.iter().map(|edge| edge.get()).collect(),
-    }
-}
-
-/// A creation's two carriers, frozen once and shared by every send.
+/// Both frozen allocations retain their own charges through the final alias.
 #[derive(Debug)]
 pub(crate) struct FrozenCreationParts {
     fragment: Arc<FragmentArtifact>,
-    metadata: FrozenBytes,
-    #[cfg(test)]
-    assignment_len: usize,
-    /// This creation's share of the retained creation-payload gauges,
-    /// returned when the last send or owner holding these parts drops them.
-    _retained: crate::metrics::task_creation::RetainedPayload,
+    deployment: FrozenBytes,
 }
 
 impl FrozenCreationParts {
     pub(crate) const fn fragment(&self) -> &Arc<FragmentArtifact> {
         &self.fragment
     }
-
-    pub(crate) const fn metadata(&self) -> &FrozenBytes {
-        &self.metadata
-    }
-
-    #[cfg(test)]
-    pub(crate) fn lengths(&self) -> CreationLengths {
-        CreationLengths {
-            metadata: self.metadata.len(),
-            assignment: self.assignment_len,
-        }
+    pub(crate) const fn deployment(&self) -> &FrozenBytes {
+        &self.deployment
     }
 }
 
@@ -754,7 +595,7 @@ struct CreateTaskBody {
     identity: TaskIdentity,
     parts: Arc<FrozenCreationParts>,
 }
-/// Replays share the same frozen operation and its original metadata.
+/// Replays share the same frozen operation and its original deployment.
 #[derive(Debug, Clone)]
 pub struct CreateTaskIntent {
     original: Arc<CreateTaskBody>,

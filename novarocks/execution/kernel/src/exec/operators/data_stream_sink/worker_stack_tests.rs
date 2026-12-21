@@ -694,7 +694,6 @@ fn run_worker_with_input(
         Some((1, 2)),
         None,
         None,
-        Some(0),
     ));
     let drivers = driver_factory
         .instantiate_drivers(&context)

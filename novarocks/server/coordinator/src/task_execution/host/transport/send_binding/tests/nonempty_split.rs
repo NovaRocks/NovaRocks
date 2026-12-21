@@ -186,14 +186,12 @@ fn original_graph(node: PlanNodeId) -> TaskGraph {
         tasks.insert(
             id,
             FrozenTask {
-                initial_splits: Box::new([]),
                 identity,
                 node_execution: NodeExecutionRef::new(
                     execution,
                     coordinator,
                     identity.worker_process_id(),
                 ),
-                task_key: UniqueId::new(592, i64::from(value)),
                 fragment_id: fragment,
                 split_plan_nodes: if value == 1 {
                     Box::new([])

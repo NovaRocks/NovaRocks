@@ -882,14 +882,12 @@ fn installed_plane(
         ],
     )
     .unwrap();
-    let descriptor = TaskDescriptor::try_new(
+    let descriptor = TaskDescriptor::new(
         stream.destination(),
-        stream.destination().task_key(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         std::num::NonZeroUsize::new(1).unwrap(),
-        Vec::new(),
         topology,
-    )
-    .unwrap();
+    );
     let capabilities = novarocks_worker::TaskInboundCapabilities::new();
     capabilities.install(Arc::new(descriptor)).unwrap();
     (
@@ -1395,12 +1393,10 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
             );
             let closed = ExchangeStreamIdentity::try_new(
                 stream.source(), destination, stream.destination_node()).unwrap();
-            let descriptor = TaskDescriptor::try_new(
-                destination, closed.destination().task_key(), std::num::NonZeroUsize::new(1).unwrap(),
-                Vec::new(), ExchangeTopology::try_new(Vec::new(), vec![ExchangeInbound::try_new(
+            let descriptor = TaskDescriptor::new(
+                destination,novarocks_cluster_types::testkit::coordinator_process_id(), std::num::NonZeroUsize::new(1).unwrap(), ExchangeTopology::try_new(Vec::new(), vec![ExchangeInbound::try_new(
                     closed.destination_node(), vec![closed.source()], delivery,
-                ).unwrap()]).unwrap(),
-            ).unwrap();
+                ).unwrap()]).unwrap());
             capabilities.install(Arc::new(descriptor.clone())).unwrap();
             if delivery == ExchangeDeliveryRequirement::MustDrain {
                 assert!(capabilities.close_normally_with_facts(&descriptor, vec![ExchangeStreamClose {
@@ -1727,11 +1723,10 @@ fn receiver_with_limit(
         None
     };
     let registry_key = key;
-    let descriptor = TaskDescriptor::try_new(
+    let descriptor = TaskDescriptor::new(
         stream.destination(),
-        stream.destination().task_key(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         std::num::NonZeroUsize::new(1).unwrap(),
-        Vec::new(),
         ExchangeTopology::try_new(
             Vec::new(),
             vec![
@@ -1744,8 +1739,7 @@ fn receiver_with_limit(
             ],
         )
         .unwrap(),
-    )
-    .unwrap();
+    );
     (
         RealUnitReceiverFixture {
             stream,

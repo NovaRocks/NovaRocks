@@ -164,7 +164,15 @@ impl TaskUpdateReplayGate {
                     last: last.get(),
                 });
             }
-            match queues.queue(node).reserve_test_consumption_gate() {
+            let Some(queue) = queues.queue(node) else {
+                for gate in &inputs {
+                    gate.release();
+                }
+                return Err(ReplayReservationFailure::InstalledTaskRequired(
+                    request.identity(),
+                ));
+            };
+            match queue.reserve_test_consumption_gate() {
                 Ok(gate) => inputs.push(gate),
                 Err(error) => {
                     for gate in &inputs {

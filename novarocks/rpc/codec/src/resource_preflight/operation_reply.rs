@@ -74,7 +74,6 @@ pub fn check_operation_reply(
 
 #[derive(Default)]
 struct AckCounts {
-    create_domains: usize,
     create_nodes: usize,
     cancel_nodes: usize,
     update_domains: usize,
@@ -87,15 +86,12 @@ impl AckCounts {
                 return Ok(());
             };
             match field {
-                5 => {
-                    task_ack(ack, &mut self.create_domains)?;
-                    for_fields(ack, |field, value| {
-                        if let (3, Value::Bytes(status)) = (field, value) {
-                            status_progress(status, &mut self.create_nodes)?;
-                        }
-                        Ok(())
-                    })
-                }
+                5 => for_fields(ack, |field, value| {
+                    if let (3, Value::Bytes(status)) = (field, value) {
+                        status_progress(status, &mut self.create_nodes)?;
+                    }
+                    Ok(())
+                }),
                 9 => status_progress(ack, &mut self.cancel_nodes),
                 6 => task_ack(ack, &mut self.update_domains),
                 7 => for_fields(ack, |field, value| {

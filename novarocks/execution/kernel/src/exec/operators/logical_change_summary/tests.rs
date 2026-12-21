@@ -93,7 +93,6 @@ impl IngressFixture {
             state.cache_options().cloned(),
             None,
             Some(UniqueId::new(946801, 946802)),
-            state.instance_ordinal(),
             Some(runtime),
             control,
         ))

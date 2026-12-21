@@ -398,7 +398,7 @@ fn task_shutdown_waits_for_the_inflight_send_before_publishing_stopped() {
             .unwrap_err()
             .same_occurrence(&submitted_failure)
     );
-    let context = Arc::new(TaskContext::new(None, state, None, None, None, None));
+    let context = Arc::new(TaskContext::new(None, state, None, None, None));
     let task = DriverRunner::new(
         driver,
         Arc::clone(&completion),

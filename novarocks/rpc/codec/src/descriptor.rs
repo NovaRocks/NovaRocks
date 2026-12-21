@@ -26,7 +26,6 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use crate::catalog::{decode_catalog_handles, encode_catalog_handles};
 use novarocks_execution_types::DataStreamPartitionType;
 use novarocks_execution_types::FragmentNodeId;
 use novarocks_execution_types::RuntimeEndpoint;
@@ -34,7 +33,7 @@ use novarocks_execution_types::task_execution::descriptor::{
     ExchangeDestination, ExchangeEdge, ExchangeInbound, ExchangeSource, ExchangeTopology,
     TaskDescriptor,
 };
-use novarocks_execution_types::task_execution::domain::{ExchangeEdgeId, PlanNodeId};
+use novarocks_execution_types::task_execution::domain::ExchangeEdgeId;
 use novarocks_proto::novarocks;
 
 use crate::identity::{decode_task_identity, encode_task_identity};
@@ -71,22 +70,6 @@ fn encode_partitioning(value: DataStreamPartitionType) -> i32 {
         }
     };
     encoded as i32
-}
-
-fn decode_unique_id(
-    src: Option<&novarocks_proto::common::UniqueId>,
-    path: FieldPath,
-    detail: &'static str,
-) -> Result<novarocks_cluster_types::UniqueId, ProtocolError> {
-    let value = src.ok_or_else(|| missing(path, detail))?;
-    Ok(novarocks_cluster_types::UniqueId::new(value.hi, value.lo))
-}
-
-fn encode_unique_id(value: novarocks_cluster_types::UniqueId) -> novarocks_proto::common::UniqueId {
-    novarocks_proto::common::UniqueId {
-        hi: value.high(),
-        lo: value.low(),
-    }
 }
 
 fn decode_nonnegative_node(value: i32, path: FieldPath) -> Result<FragmentNodeId, ProtocolError> {
@@ -345,26 +328,22 @@ pub fn decode_task_descriptor(
     })?;
     let identity = decode_task_identity(identity, path.clone().field("identity"))?;
 
-    let task_key = decode_unique_id(
-        src.task_key.as_ref(),
-        path.clone().field("task_key"),
-        "task descriptor requires a fragment catalog name",
+    let coordinator_path = path.clone().field("coordinator_process_id");
+    let coordinator = crate::identity::decode_coordinator_process_id(
+        src.coordinator_process_id.as_ref().ok_or_else(|| {
+            missing(
+                coordinator_path.clone(),
+                "task descriptor requires a coordinator process",
+            )
+        })?,
+        coordinator_path,
     )?;
-
     let pipeline_dop = NonZeroUsize::new(src.pipeline_dop as usize).ok_or_else(|| {
         invalid(
             path.clone().field("pipeline_dop"),
             "pipeline parallelism must be nonzero",
         )
     })?;
-
-    let mut split_plan_nodes = Vec::with_capacity(src.split_plan_nodes.len());
-    for (index, node) in src.split_plan_nodes.iter().enumerate() {
-        let node_path = path.clone().field("split_plan_nodes").index(index);
-        split_plan_nodes.push(
-            PlanNodeId::new(*node).map_err(|error| out_of_range(node_path, error.to_string()))?,
-        );
-    }
 
     let topology = src.topology.as_ref().ok_or_else(|| {
         missing(
@@ -374,32 +353,22 @@ pub fn decode_task_descriptor(
     })?;
     let topology = decode_topology(topology, path.clone().field("topology"))?;
 
-    let descriptor =
-        TaskDescriptor::try_new(identity, task_key, pipeline_dop, split_plan_nodes, topology)
-            .map_err(|error| inconsistent(path.clone(), error.to_string()))?;
-    let Some(handles) = src.catalog_handles.as_ref() else {
-        return Ok(descriptor);
-    };
-    let path = path.field("catalog_handles");
-    let handles = decode_catalog_handles(handles, path.clone())?;
-    descriptor
-        .try_with_catalog_handles(handles.into())
-        .map_err(|error| inconsistent(path, error.to_string()))
+    Ok(TaskDescriptor::new(
+        identity,
+        coordinator,
+        pipeline_dop,
+        topology,
+    ))
 }
 
-/// Encodes an immutable task descriptor.
 pub fn encode_task_descriptor(value: &TaskDescriptor) -> novarocks::TaskDescriptor {
     novarocks::TaskDescriptor {
         identity: Some(encode_task_identity(value.identity())),
-        task_key: Some(encode_unique_id(value.task_key())),
+        coordinator_process_id: Some(crate::identity::encode_coordinator_process_id(
+            value.coordinator_process_id(),
+        )),
         pipeline_dop: value.pipeline_dop().get() as u32,
-        split_plan_nodes: value
-            .split_plan_nodes()
-            .iter()
-            .map(|node| node.get())
-            .collect(),
         topology: Some(encode_topology(value.topology())),
-        catalog_handles: value.catalog_handles().map(encode_catalog_handles),
     }
 }
 

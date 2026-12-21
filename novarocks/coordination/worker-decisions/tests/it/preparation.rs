@@ -324,7 +324,6 @@ mod withdrawal {
                 operation: operation(10),
                 payload: PayloadId(30),
                 semantics: HeaderFacts {
-                    requires_task_catalogs: false,
                     catalog: ContentFingerprint::from_bytes([40; 16]),
                     shared_filter: ContentFingerprint::from_bytes([41; 16]),
                     identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -514,25 +513,29 @@ mod sequences {
     use std::{num::NonZeroU64, time::Duration};
 
     #[test]
-    fn accepted_initial_domains_wait_for_installation_and_preserve_rollback() {
-        use novarocks_execution_types::{
-            ContentFingerprint, DomainConflict, DomainProgression, DomainVersion,
-        };
+    fn acceptance_allows_cancellation_but_only_installation_allows_updates() {
+        use novarocks_execution_types::{ContentFingerprint, DomainProgression, DomainVersion};
         use novarocks_worker_decisions::{domain::TaskDomainInput, node_execution::TaskShape};
         let update = |n| TaskDomainInput::Filter {
             version: DomainVersion::FIRST,
             fingerprint: ContentFingerprint::from_bytes([n; 16]),
         };
-        for conflict in [false, true] {
+        for canceled in [false, true] {
             let mut c = core();
             let mut port = Port::default();
             activate(&mut c, &mut port);
             create(&mut c, &mut port, 1);
-            let initial_domains = if conflict {
-                vec![update(1), update(2)]
-            } else {
-                vec![update(1)]
+            let cancel = || NodeExecutionCommand::Cancel {
+                task: task(1),
+                reason: CancelReason::UpstreamNoLongerNeeded,
             };
+            let early = c
+                .apply_fixture(at(0), rpc(operation(2), cancel()), &mut port)
+                .unwrap();
+            assert_eq!(
+                early.requests[0].result,
+                RequestResult::Outcome(OperationOutcome::InvalidStateOrRequest)
+            );
             let ready = c
                 .handle(
                     at(0),
@@ -540,7 +543,6 @@ mod sequences {
                         task: task(1),
                         result: Ok(cost()),
                         shape: TaskShape::default(),
-                        initial_domains,
                     },
                     &mut port,
                 )
@@ -552,86 +554,109 @@ mod sequences {
             let queue = ready
                 .effects
                 .iter()
+                .position(|e| matches!(e, NodeExecutionEffect::EnqueuePreparation { .. }))
+                .unwrap();
+            let published = ready
+                .effects
+                .iter()
                 .position(|e| {
                     matches!(
                         e,
-                        NodeExecutionEffect::EnqueuePreparation {
-                            initial_pending: true,
+                        NodeExecutionEffect::PublishTask {
+                            installed: false,
                             ..
                         }
                     )
                 })
                 .unwrap();
-            let (at_ready, projection, refusal) = ready
-                .effects
-                .iter()
-                .enumerate()
-                .find_map(|(i, e)| match e {
-                    NodeExecutionEffect::InitialPreparationReady {
-                        progressions,
-                        refusal,
-                        ..
-                    } => Some((i, progressions, *refusal)),
-                    _ => None,
-                })
-                .unwrap();
-            assert!(queue < at_ready);
+            assert!(published < queue);
             assert!(!c.status(task(1)).unwrap().installed());
-            if conflict {
-                assert_eq!(refusal, Some(DomainConflict::SameTokenDifferentContent));
-                assert!(projection.is_empty());
-                c.handle(
+            let pending = c
+                .apply_fixture(
                     at(1),
-                    NodeExecutionInput::Physical {
-                        task: task(1),
-                        fact: PhysicalFact::PreparationExited,
-                    },
+                    rpc(
+                        operation(3),
+                        NodeExecutionCommand::UpdateTask {
+                            task: task(1),
+                            payload: PayloadId(3),
+                            updates: vec![update(1)],
+                        },
+                    ),
                     &mut port,
                 )
                 .unwrap();
-                assert!(!c.status(task(1)).unwrap().installed());
-            } else {
-                assert_eq!(refusal, None);
-                assert_eq!(projection.as_slice(), [DomainProgression::Apply]);
-                let pending = c
-                    .apply_fixture(
-                        at(1),
-                        rpc(
-                            operation(3),
-                            NodeExecutionCommand::UpdateTask {
-                                task: task(1),
-                                payload: PayloadId(3),
-                                updates: vec![update(1)],
-                            },
-                        ),
-                        &mut port,
-                    )
+            assert_eq!(
+                pending.requests[0].result,
+                RequestResult::Outcome(OperationOutcome::InvalidStateOrRequest)
+            );
+            assert!(pending.effects.iter().all(|e| !matches!(
+                e,
+                NodeExecutionEffect::WaitTaskDomain { .. }
+                    | NodeExecutionEffect::ApplyTaskDomains { .. }
+            )));
+            if canceled {
+                let accepted = c
+                    .apply_fixture(at(2), rpc(operation(4), cancel()), &mut port)
                     .unwrap();
-                assert!(pending.requests.is_empty());
-                assert!(
-                    pending
-                        .effects
-                        .iter()
-                        .any(|e| matches!(e, NodeExecutionEffect::WaitTaskDomain { .. }))
+                assert_eq!(
+                    accepted.requests[0].result,
+                    RequestResult::Outcome(OperationOutcome::Accepted)
                 );
-                let installed = c
+                let late = c
                     .handle(
                         at(2),
                         NodeExecutionInput::InstalledTask {
                             task: task(1),
-                            initial_queued: vec![None],
                             split_progress: Default::default(),
                         },
                         &mut port,
                     )
                     .unwrap();
-                assert!(c.status(task(1)).unwrap().installed());
-                assert!(installed.effects.iter().any(|e| matches!(
+                assert!(late.effects.iter().all(|e| !matches!(
                     e,
-                    NodeExecutionEffect::ApplyTaskDomains { progressions, .. }
-                        if progressions.as_slice() == [DomainProgression::Idempotent]
+                    NodeExecutionEffect::PublishTask {
+                        installed: true,
+                        ..
+                    }
                 )));
+                assert!(!c.status(task(1)).unwrap().installed());
+                continue;
             }
+            let installed = c
+                .handle(
+                    at(2),
+                    NodeExecutionInput::InstalledTask {
+                        task: task(1),
+                        split_progress: Default::default(),
+                    },
+                    &mut port,
+                )
+                .unwrap();
+            assert!(c.status(task(1)).unwrap().installed());
+            assert!(installed.effects.iter().any(|e| matches!(
+                e,
+                NodeExecutionEffect::PublishTask {
+                    installed: true,
+                    ..
+                }
+            )));
+            let accepted = c
+                .apply_fixture(
+                    at(3),
+                    rpc(
+                        operation(4),
+                        NodeExecutionCommand::UpdateTask {
+                            task: task(1),
+                            payload: PayloadId(4),
+                            updates: vec![update(1)],
+                        },
+                    ),
+                    &mut port,
+                )
+                .unwrap();
+            assert!(accepted.effects.iter().any(|e| matches!(e,
+                    NodeExecutionEffect::ApplyTaskDomains{progressions,..} if progressions.as_slice()==[DomainProgression::Apply]
+                )));
         }
     }
     #[test]

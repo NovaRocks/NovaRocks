@@ -1151,10 +1151,8 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                 (
                     task.task_id(),
                     FrozenTask {
-                        initial_splits: Box::new([]),
                         identity: task.identity(),
                         node_execution: task.node_execution(),
-                        task_key: task.task_key(),
                         fragment_id: task.fragment_id(),
                         split_plan_nodes: task.split_plan_nodes().into(),
                         // Creation is scripted by the original accepted statuses.

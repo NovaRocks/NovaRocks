@@ -556,7 +556,6 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
         runtime_state,
         None,
         None,
-        None,
         event_sink,
         true,
         schema_preparation,
@@ -657,7 +656,6 @@ fn prepare_pipeline_execution_from_graph(
     runtime_state: Arc<RuntimeState>,
     query_id: Option<novarocks_execution_types::QueryId>,
     fe_addr: Option<RuntimeEndpoint>,
-    instance_ordinal: Option<i32>,
     event_sink: Arc<dyn TaskEventSink>,
     report_neutral: bool,
     mut schema_preparation: Option<
@@ -678,7 +676,6 @@ fn prepare_pipeline_execution_from_graph(
             exchange_finst_id,
             query_id,
             fe_addr,
-            instance_ordinal,
         )
     });
     ctx.check_preparation()?;
@@ -840,7 +837,6 @@ fn run_compiled_component_with_writers(
     writers: crate::runtime::task::CompiledWriterBindings,
 ) -> ExecutionResult<Vec<crate::exec::chunk::Chunk>> {
     let state = Arc::new(RuntimeState::for_local_execution(
-        None,
         None,
         None,
         None,

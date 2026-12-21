@@ -341,12 +341,8 @@ fn run_installed(
         )),
     );
     let task = identity(4104, 1, 1);
-    let descriptor = producer_descriptor(task, receiver, ordinal, &[SCAN_NODE]);
-    let input = scan_input(
-        &descriptor,
-        package_carrier(&package),
-        vec![empty_scan_ranges(SCAN_NODE)],
-    );
+    let descriptor = producer_descriptor(task, receiver, ordinal);
+    let input = TaskCreationInput::new(package_carrier(&package));
     drop(package);
     let prepared = host.clone();
     // Return assertions to the test thread so a failed check still lets
@@ -450,7 +446,7 @@ fn apply<const BODY: usize>(case: Case) {
         move |host, descriptor, runtime, source, _, deadline| {
             // No driver has been submitted. Only this test can poll the installed
             // queue between acceptance and original receiver retirement.
-            let queue = runtime.splits.queue(SCAN_NODE);
+            let queue = runtime.splits.queue(SCAN_NODE).unwrap();
             let split = source.scheduled(BODY);
             assert!(split.encoded_len() > BODY && split.encoded_len() < 64 << 20);
             let update = split_intent(

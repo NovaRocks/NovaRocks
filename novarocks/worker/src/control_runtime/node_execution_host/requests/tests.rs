@@ -1764,11 +1764,9 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
         };
         use novarocks_execution::runtime::execution_health::ExecutionHealth;
         use novarocks_execution_types::{
-            CreateTask, CreationContent, ExchangeTopology, FrozenBytes, TaskCreationInput,
-            TaskDescriptor,
+            CreateTask, ExchangeTopology, FrozenBytes, TaskCreationInput, TaskDescriptor,
         };
         use std::{
-            any::Any,
             num::NonZeroUsize,
             sync::{
                 Mutex,
@@ -1811,22 +1809,7 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
         struct OriginalRaw {
             _backing: crate::WorkerIngressResponsibility,
             drops: Arc<AtomicUsize>,
-            getters: Arc<AtomicUsize>,
             thread: Arc<Mutex<Option<ThreadId>>>,
-        }
-        impl CreationContent for OriginalRaw {
-            fn encoded_len(&self) -> usize {
-                self.getters.fetch_add(1, Ordering::SeqCst);
-                1
-            }
-            fn retained_bytes(&self) -> usize {
-                self.getters.fetch_add(1, Ordering::SeqCst);
-                1
-            }
-            fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-                self.getters.fetch_add(1, Ordering::SeqCst);
-                self
-            }
         }
         impl Drop for OriginalRaw {
             fn drop(&mut self) {
@@ -1836,7 +1819,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
         }
 
         let raw_drops = Arc::new(AtomicUsize::new(0));
-        let raw_getters = Arc::new(AtomicUsize::new(0));
         let backing_drops = Arc::new(AtomicUsize::new(0));
         let raw_thread = Arc::new(Mutex::new(None));
         // This is one actual component ingress position, retained inside the
@@ -1851,23 +1833,18 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
         let raw = OriginalRaw {
             _backing: backing,
             drops: raw_drops.clone(),
-            getters: raw_getters.clone(),
             thread: raw_thread.clone(),
         };
         let (mut failed, failed_task, failed_work, mut failed_create, failed_load) =
             pending_loading_task_fixture_with_submit(None, |f, task, work| {
                 let registration = ready_owner(f);
-                let descriptor = TaskDescriptor::try_new(
+                let descriptor = TaskDescriptor::new(
                     task,
-                    novarocks_cluster_types::UniqueId::new(77, 88),
+                    f.identity.coordinator_process_id(),
                     NonZeroUsize::new(1).unwrap(),
-                    vec![],
                     ExchangeTopology::default(),
-                )
-                .unwrap();
-                let request = Arc::new(
-                    CreateTask::try_new(operation(79), f.identity, descriptor, vec![]).unwrap(),
                 );
+                let request = Arc::new(CreateTask::new(operation(79), descriptor));
                 let binding = TaskHostBinding {
                     registration,
                     node_execution: f.identity,
@@ -1879,10 +1856,10 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                 let payload = TaskCreatePayload {
                     id: PayloadId(1),
                     request,
-                    input: TaskCreationInput::new(
-                        FrozenBytes::freeze_encoded(vec![1]),
+                    input: TaskCreationInput::new(FrozenBytes::freeze_encoded_with_custody(
+                        (FrozenBytes::freeze_encoded(vec![1])).bytes().to_vec(),
                         Box::new(raw),
-                    ),
+                    )),
                     ingress_retained_bytes: 0,
                 };
                 f.service
@@ -1991,7 +1968,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
             "the failed election never obtains a loading reservation"
         );
         assert_eq!(raw_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(raw_getters.load(Ordering::SeqCst), 0);
         assert_eq!(backing_drops.load(Ordering::SeqCst), 0);
         let (executor, mut ports) =
             failure_publications::original_lifecycle_executor(&failed.runtime, root_registration);
@@ -2063,7 +2039,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
         );
         assert!(!r_header.is_retired());
         assert_eq!(raw_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(raw_getters.load(Ordering::SeqCst), 0);
         assert_eq!(backing_drops.load(Ordering::SeqCst), 0);
         assert_eq!(backing_gate.available_permits(), 0);
         {
@@ -2089,7 +2064,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                 .unwrap_or_else(|_| panic!("the original disposal host joins")),
         );
         assert_eq!(raw_drops.load(Ordering::SeqCst), 1);
-        assert_eq!(raw_getters.load(Ordering::SeqCst), 0);
         assert_eq!(backing_drops.load(Ordering::SeqCst), 1);
         assert_eq!(backing_gate.available_permits(), 1);
         assert_ne!(raw_thread.lock().unwrap().unwrap(), thread::current().id());

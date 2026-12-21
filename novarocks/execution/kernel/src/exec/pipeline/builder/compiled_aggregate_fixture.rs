@@ -1032,7 +1032,6 @@ fn runtime_state() -> Arc<RuntimeState> {
         None,
         None,
         None,
-        None,
         Some(crate::runtime::execution_runtime::test_execution_runtime()),
     ))
 }
@@ -1090,7 +1089,6 @@ pub(crate) fn try_run_with_tracker(
         None,
         None,
         Some(instance),
-        None,
         Some(fixture.runtime.clone()),
         original.error_state().clone(),
     ));

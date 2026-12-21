@@ -344,6 +344,10 @@ pub struct TaskWatermarks {
     pub close: Option<DomainVersion>,
 }
 impl TaskDomains {
+    pub(crate) fn install_scans(&mut self, queues: &[novarocks_execution_types::SplitProgress]) {
+        self.split_members = queues.iter().map(|queue| queue.plan_node_id).collect();
+    }
+
     pub(crate) fn into_watermarks(self) -> TaskWatermarks {
         TaskWatermarks {
             splits: self

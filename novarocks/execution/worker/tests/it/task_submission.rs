@@ -68,7 +68,6 @@ fn every_destination_of_an_edge_counts_the_producer_at_the_edges_position() {
     let assignment = compiled_task_sink_assignment(
         &compiled_stream(9, DataStreamPartitionType::Unpartitioned),
         &[],
-        &[3],
         &topology,
     )
     .expect("the one stream branch is bound to the one edge");
@@ -195,15 +194,16 @@ fn router_binds_connector_and_summary_to_their_exact_frozen_edges() {
         .unwrap()
     };
     let topology = ExchangeTopology::try_new(vec![edge(2, 10), edge(7, 9)], vec![]).unwrap();
-    let assignment = compiled_task_sink_assignment(&sink, &outputs, &[7, 2], &topology).unwrap();
+    let assignment = compiled_task_sink_assignment(&sink, &outputs, &topology).unwrap();
     let TaskSinkAssignment::DestinationGroups { groups, .. } = assignment else {
         panic!("router requires independent output groups")
     };
     assert_eq!(groups.len(), 2);
     assert_eq!(groups[0][0].task_identity().task_id().get(), 7);
     assert_eq!(groups[1][0].task_identity().task_id().get(), 2);
-    for edges in [vec![7], vec![2, 7], vec![7, 7]] {
-        assert!(compiled_task_sink_assignment(&sink, &outputs, &edges, &topology).is_err());
+    for edges in [vec![edge(7, 9)], vec![edge(7, 9), edge(4, 10)]] {
+        let incomplete = ExchangeTopology::try_new(edges, vec![]).unwrap();
+        assert!(compiled_task_sink_assignment(&sink, &outputs, &incomplete).is_err());
     }
 }
 
@@ -257,7 +257,6 @@ fn compiled_stream_sink_binds_its_one_edge_by_node_and_partitioning() {
     let assignment = compiled_task_sink_assignment(
         &compiled_stream(9, DataStreamPartitionType::Unpartitioned),
         &[],
-        &[3],
         &topology,
     )
     .expect("the compiled branch binds the one edge");
@@ -276,7 +275,6 @@ fn compiled_stream_sink_binds_its_one_edge_by_node_and_partitioning() {
     let wrong_node = compiled_task_sink_assignment(
         &compiled_stream(8, DataStreamPartitionType::Unpartitioned),
         &[],
-        &[3],
         &topology,
     )
     .expect_err("destination node mismatch");
@@ -289,7 +287,6 @@ fn compiled_stream_sink_binds_its_one_edge_by_node_and_partitioning() {
     let wrong_partitioning = compiled_task_sink_assignment(
         &compiled_stream(9, DataStreamPartitionType::HashPartitioned),
         &[],
-        &[3],
         &topology,
     )
     .expect_err("partitioning mismatch");
@@ -306,7 +303,6 @@ fn compiled_result_sink_binds_no_edge_and_refuses_a_stray_one() {
     let assignment = compiled_task_sink_assignment(
         &novarocks_local_program::StaticSinkProgram::Result,
         &[],
-        &[],
         &ExchangeTopology::default(),
     )
     .expect("a result sink has no outbound edge");
@@ -314,7 +310,6 @@ fn compiled_result_sink_binds_no_edge_and_refuses_a_stray_one() {
     let stray = compiled_task_sink_assignment(
         &novarocks_local_program::StaticSinkProgram::Result,
         &[],
-        &[3],
         &one_edge_topology(DataStreamPartitionType::Unpartitioned),
     )
     .expect_err("a result sink cannot own an outbound edge");
@@ -364,7 +359,7 @@ fn sink_branch_allocation_uses_explicit_edge_ids_even_when_nodes_match() {
         &[],
     )
     .unwrap();
-    let assignment = compiled_task_sink_assignment(&sink, &[], &[2, 1], &topology).unwrap();
+    let assignment = compiled_task_sink_assignment(&sink, &[], &topology).unwrap();
     let TaskSinkAssignment::DestinationGroups { groups, .. } = assignment else {
         panic!("expected both branches")
     };
@@ -432,7 +427,7 @@ fn multicast_projection_is_bound_to_its_own_destination_group() {
     };
     let sink =
         StaticSinkProgram::try_multicast(vec![branch(1, 10), branch(0, 3)], None, &[]).unwrap();
-    let assignment = compiled_task_sink_assignment(&sink, &[], &[10, 3], &topology).unwrap();
+    let assignment = compiled_task_sink_assignment(&sink, &[], &topology).unwrap();
     let TaskSinkAssignment::DestinationGroups { groups, .. } = assignment else {
         panic!("one distinct destination group per multicast projection");
     };
@@ -441,7 +436,7 @@ fn multicast_projection_is_bound_to_its_own_destination_group() {
         .branches()
         .iter()
         .zip(&groups)
-        .zip([(1, left, 1), (0, right, 2)])
+        .zip([(1, &left, 1), (0, &right, 2)])
     {
         assert_eq!(branch.output_columns(), &[SlotId::new(slot)]);
         let [actual] = group.as_slice() else {
@@ -453,8 +448,16 @@ fn multicast_projection_is_bound_to_its_own_destination_group() {
             (sender, 3)
         );
     }
-    let extra = compiled_task_sink_assignment(&sink, &[], &[10, 3, 7], &topology)
-        .expect_err("the existing binding still owns coverage after the multicast prefix");
+    let extra_topology = ExchangeTopology::try_new(
+        vec![
+            edge(3, right, 2),
+            edge(10, left.clone(), 1),
+            edge(7, left, 1),
+        ],
+        vec![],
+    )
+    .unwrap();
+    let extra = compiled_task_sink_assignment(&sink, &[], &extra_topology).unwrap_err();
     assert!(extra.detail().contains("exactly once"));
 }
 
@@ -469,7 +472,6 @@ fn split_remains_unavailable_through_rpc_sink_binding() {
     let err = compiled_task_sink_assignment(
         &split,
         &[],
-        &[3],
         &one_edge_topology(DataStreamPartitionType::Unpartitioned),
     )
     .expect_err("split keeps its named capability refusal");
@@ -478,16 +480,7 @@ fn split_remains_unavailable_through_rpc_sink_binding() {
 }
 
 #[test]
-fn compiled_stream_requires_exactly_one_assigned_edge() {
-    for ids in [vec![], vec![3, 3], vec![0], vec![7]] {
-        assert!(
-            compiled_task_sink_assignment(
-                &compiled_stream(9, DataStreamPartitionType::Unpartitioned),
-                &[],
-                &ids,
-                &one_edge_topology(DataStreamPartitionType::Unpartitioned)
-            )
-            .is_err()
-        );
-    }
+fn compiled_stream_requires_its_frozen_edge() {
+    let sink = compiled_stream(9, DataStreamPartitionType::Unpartitioned);
+    assert!(compiled_task_sink_assignment(&sink, &[], &ExchangeTopology::default()).is_err());
 }

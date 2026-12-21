@@ -872,15 +872,11 @@ impl NodeExecutionHostRecord {
         if let WorkerAction::NodeExecution(NodeExecutionEffect::EnqueuePreparation {
             measured_bytes,
             task,
-            initial_progressions,
-            initial_pending,
             ..
         }) = &ticket.effect
         {
             let measured_bytes = *measured_bytes;
             let task = *task;
-            let plan = initial_progressions.clone();
-            let initial_pending = *initial_pending;
             let (Some(host), Some(executor)) =
                 (ports.execution.as_ref(), ports.preparation.as_ref())
             else {
@@ -959,80 +955,17 @@ impl NodeExecutionHostRecord {
                 job,
                 host: host.clone(),
                 reporter: owner.reporter(),
-                plan,
-                initial_refusal: None,
-                initial_pending,
                 installed,
                 owner: preparation,
             };
             let before = ports.capacity.as_ref().map(|capacity| capacity.revision());
-            if initial_pending {
-                assert!(self.task_io.jobs.insert(task, job).is_none());
-            } else if let Err((_, job)) = job.submit_preparation(executor) {
-                assert!(self.task_io.jobs.insert(task, job).is_none());
-                if let (Some(capacity), Some(before)) = (&ports.capacity, before)
-                    && let Err(error) = capacity.register_waiter(self.registration(), before)
-                {
-                    return Err(reject(TaskIoError::Capacity(error), ticket));
-                }
-            }
-            return self
-                .complete_host_effect(ticket)
-                .map_err(|refusal| reject(TaskIoError::ActorTurn(refusal.error), refusal.ticket));
-        }
-        if let WorkerAction::NodeExecution(NodeExecutionEffect::InitialPreparationReady {
-            task,
-            progressions,
-            refusal,
-        }) = &ticket.effect
-        {
-            let task = *task;
-            let Some(executor) = ports.preparation.as_ref() else {
-                return Err(reject(TaskIoError::MissingPreparationPort, ticket));
-            };
-            let Some(mut job) = self.task_io.jobs.remove(&task) else {
-                return Err(reject(TaskIoError::EffectRequiresOriginalOwner, ticket));
-            };
-            match &mut job {
-                TaskIoHostJob::Prepare {
-                    plan,
-                    initial_refusal,
-                    initial_pending,
-                    ..
-                } if *initial_pending => {
-                    *plan = progressions.clone();
-                    *initial_refusal = *refusal;
-                    *initial_pending = false;
-                }
-                _ => {
-                    assert!(self.task_io.jobs.insert(task, job).is_none());
-                    return Err(reject(TaskIoError::EffectRequiresOriginalOwner, ticket));
-                }
-            }
-            let diagnostic_key =
-                crate::control_runtime::preparation::QueuedPreparation::queue_key(&job);
-            if refusal.is_some() {
-                tracing::debug!(pid = std::process::id(), ?task, work = ?diagnostic_key,
-                    input = ?ticket.input, action = ?ticket.descriptor.id,
-                    "Original rejected initial plan reached its paid preparation job");
-            }
-            let before = ports.capacity.as_ref().map(|capacity| capacity.revision());
             if let Err((_, job)) = job.submit_preparation(executor) {
-                if refusal.is_some() {
-                    tracing::debug!(pid = std::process::id(), ?task, work = ?diagnostic_key,
-                        "Original rejected preparation remains queued after physical pool refusal");
-                }
                 assert!(self.task_io.jobs.insert(task, job).is_none());
                 if let (Some(capacity), Some(before)) = (&ports.capacity, before)
                     && let Err(error) = capacity.register_waiter(self.registration(), before)
                 {
                     return Err(reject(TaskIoError::Capacity(error), ticket));
                 }
-            }
-            if refusal.is_some() {
-                tracing::debug!(pid = std::process::id(), ?task, work = ?diagnostic_key,
-                    still_queued = self.task_io.jobs.contains_key(&task),
-                    "Original rejected initial plan handoff finished");
             }
             return self
                 .complete_host_effect(ticket)
@@ -1480,8 +1413,7 @@ impl NodeExecutionHostRecord {
     ) -> Result<TaskIoProgress, TaskIoError> {
         let mut progress = TaskIoProgress::default();
         // Accepted jobs are cumulative-bounded by the NodeExecution's original T.
-        // Advance after every inspection, including an outstanding initial
-        // plan, so a low address cannot monopolize capacity retry hints.
+        // Rotate retry hints so one low address cannot monopolize the pool.
         let retry_budget = budget.min(self.task_io.jobs.len());
         for _ in 0..retry_budget {
             use std::ops::Bound::{Excluded, Unbounded};
@@ -1494,18 +1426,16 @@ impl NodeExecutionHostRecord {
                 ))
                 .next()
                 .or_else(|| self.task_io.jobs.first_key_value())
-                .map(|(&task, job)| (task, !job.awaiting_initial_plan()));
-            let Some((task, runnable)) = next else {
+                .map(|(&task, _)| task);
+            let Some(task) = next else {
                 break;
             };
             self.task_io.jobs_retry_after = Some(task);
-            if runnable {
-                self.task_io
-                    .ready
-                    .lock()
-                    .expect("original pending Task address")
-                    .insert(task);
-            }
+            self.task_io
+                .ready
+                .lock()
+                .expect("original pending Task address")
+                .insert(task);
         }
 
         self.flush_task_cleanup_pending(ports, budget)?;
@@ -1522,9 +1452,7 @@ impl NodeExecutionHostRecord {
             };
             progress.visited += 1;
             if let Some(job) = self.task_io.jobs.remove(&task) {
-                if job.awaiting_initial_plan() {
-                    self.task_io.jobs.insert(task, job);
-                } else if let Some(executor) = &ports.preparation {
+                if let Some(executor) = &ports.preparation {
                     let before = ports.capacity.as_ref().map(|capacity| capacity.revision());
                     if let Err((_, original)) = job.submit_preparation(executor) {
                         self.task_io.jobs.insert(task, original);
@@ -2001,9 +1929,6 @@ pub(crate) enum TaskIoHostJob {
         job: crate::control_runtime::task::TaskPreparationJob,
         host: Arc<dyn crate::TaskExecutionHost>,
         reporter: crate::TaskStatusReporter,
-        plan: Arc<Vec<novarocks_execution_types::DomainProgression>>,
-        initial_refusal: Option<novarocks_execution_types::DomainConflict>,
-        initial_pending: bool,
         installed: crate::control_runtime::causal_input::InputAuthor,
         owner: Arc<crate::control_runtime::task::ProductionPreparation>,
     },
@@ -2016,17 +1941,6 @@ pub(crate) enum TaskIoHostJob {
         owner: Arc<crate::control_runtime::task::ProductionPreparation>,
         pending: Arc<dyn crate::task_port::TaskPendingNotice>,
     },
-}
-impl TaskIoHostJob {
-    fn awaiting_initial_plan(&self) -> bool {
-        matches!(
-            self,
-            Self::Prepare {
-                initial_pending: true,
-                ..
-            }
-        )
-    }
 }
 impl crate::control_runtime::preparation::QueuedPreparation for TaskIoHostJob {
     fn queue_key(
@@ -2282,14 +2196,11 @@ impl TaskIoHostJob {
                 job,
                 host,
                 reporter,
-                plan,
-                initial_refusal,
                 installed,
                 owner,
                 ..
             } => {
-                let _ =
-                    job.install_complete(host, reporter, plan, initial_refusal, installed, owner);
+                let _ = job.install_complete(host, reporter, installed, owner);
             }
             Self::Activate {
                 preparation,

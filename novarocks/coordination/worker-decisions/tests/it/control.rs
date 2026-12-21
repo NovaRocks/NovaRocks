@@ -247,7 +247,6 @@ mod header_routes {
     }
     fn semantics() -> HeaderFacts {
         HeaderFacts {
-            requires_task_catalogs: false,
             catalog: ContentFingerprint::from_bytes([1; 16]),
             shared_filter: ContentFingerprint::from_bytes([2; 16]),
             identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -454,7 +453,6 @@ mod header_routes {
         let mut f = Fixture::new(8);
         let second = request(3, f.original.operation, 6);
         let changed = HeaderFacts {
-            requires_task_catalogs: false,
             catalog: ContentFingerprint::from_bytes([9; 16]),
             ..semantics()
         };
@@ -800,7 +798,6 @@ mod header_replay {
             operation: operation(10),
             payload: PayloadId(30),
             semantics: HeaderFacts {
-                requires_task_catalogs: false,
                 catalog: ContentFingerprint::from_bytes([40; 16]),
                 shared_filter: ContentFingerprint::from_bytes([41; 16]),
                 identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -1016,18 +1013,15 @@ mod header_replay {
     fn every_immutable_establish_field_conflicts_but_a_new_carrier_is_valid() {
         let mut core = active(700);
         let current = expected(700, CredentialEpoch::FIRST);
-        for changed in 0..10 {
+        for changed in [0, 2, 3, 4, 5, 6, 9] {
             let mut candidate = request();
             match changed {
                 0 => candidate.request.operation = operation(11),
-                1 => continue,
                 2 => candidate.semantics.catalog = ContentFingerprint::from_bytes([99; 16]),
                 3 => candidate.semantics.shared_filter = ContentFingerprint::from_bytes([99; 16]),
                 4 => candidate.semantics.query_options = ContentFingerprint::from_bytes([99; 16]),
                 5 => candidate.semantics.credential_domain_id = CredentialDomainId::new(44),
                 6 => candidate.semantics.credential_epoch = CredentialEpoch::new(2).unwrap(),
-                7 => continue,
-                8 => candidate.semantics.requires_task_catalogs = true,
                 9 => candidate.semantics.identity = ContentFingerprint::from_bytes([99; 16]),
                 _ => unreachable!(),
             }
@@ -1338,7 +1332,6 @@ mod request_correlation {
                     payload: PayloadId(1),
                     elected_at: at(0),
                     semantics: HeaderFacts {
-                        requires_task_catalogs: false,
                         catalog: ContentFingerprint::from_bytes([1; 16]),
                         shared_filter: ContentFingerprint::from_bytes([2; 16]),
                         identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -2070,7 +2063,6 @@ mod owner_fence {
                         payload: PayloadId(1),
                         elected_at: at(0),
                         semantics: HeaderFacts {
-                            requires_task_catalogs: false,
                             catalog: ContentFingerprint::from_bytes([1; 16]),
                             shared_filter: ContentFingerprint::from_bytes([2; 16]),
                             identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -3405,14 +3397,13 @@ mod sequences {
     #[test]
     fn root_routes_existing_establish_fields_without_interpreting_entity_equality() {
         use novarocks_worker_decisions::control::ControlInput;
-        for changed in 0..8 {
+        for changed in 1..8 {
             let mut f = ActiveControlFixture::new(100);
             let mut candidate = active_header_input(2);
             let ControlInput::CreationHeader { semantics, .. } = &mut candidate else {
                 unreachable!()
             };
             match changed {
-                0 => semantics.requires_task_catalogs = true,
                 1 => {
                     semantics.catalog =
                         novarocks_execution_types::ContentFingerprint::from_bytes([9; 16])
@@ -3672,7 +3663,6 @@ mod sequences {
 
             payload: PayloadId(901),
             semantics: novarocks_worker_decisions::control::HeaderFacts {
-                requires_task_catalogs: false,
                 catalog: ContentFingerprint::from_bytes([41; 16]),
                 shared_filter: ContentFingerprint::from_bytes([42; 16]),
                 identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -3759,11 +3749,10 @@ mod sequences {
         let original_core = core_with_header(original);
         // Each original header field remains independently meaningful, even when
         // the routing identity and protocol generation happen to be identical.
-        for changed in 0..10 {
+        for changed in [0, 2, 3, 4, 5, 6, 7, 8, 9] {
             let mut candidate = original;
             match changed {
                 0 => candidate.operation = operation(3),
-                1 => candidate.semantics.requires_task_catalogs = true,
                 2 => candidate.payload = PayloadId(2),
                 3 => candidate.semantics.catalog = ContentFingerprint::from_bytes([9; 16]),
                 4 => candidate.semantics.shared_filter = ContentFingerprint::from_bytes([9; 16]),

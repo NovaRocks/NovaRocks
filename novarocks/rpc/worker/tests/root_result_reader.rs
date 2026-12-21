@@ -36,7 +36,7 @@ use novarocks_worker::{
     WorkerControlReplyBody, WorkerCreateReply, WorkerNodeConfig, WorkerNodeExecutionReplyBody,
     WorkerNodeRuntime, WorkerTaskControl,
 };
-use std::any::Any;
+
 use std::future::{Future, poll_fn};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,14 +59,13 @@ use novarocks_execution_types::root_result::{
     RootResultEnd, RootResultRead, RootResultReply,
 };
 use novarocks_execution_types::task_execution::creation::{
-    CreationContent, FrozenBytes, PreparedTaskFacts, TaskCreationInput,
+    FrozenBytes, PreparedTaskFacts, TaskCreationInput,
 };
 use novarocks_execution_types::task_execution::descriptor::{
     ExchangeTopology, FragmentSinkKind, TaskDescriptor,
 };
 use novarocks_execution_types::task_execution::domain::{
-    CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, PlanNodeId,
+    CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId, CredentialEpoch,
 };
 use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::task_execution::operation::{
@@ -100,19 +99,6 @@ const PROCESS: usize = 512 * 1024 * 1024;
 #[path = "root_result_reader/node_retention.rs"]
 mod node_retention;
 
-#[derive(Debug)]
-struct Assignment;
-impl CreationContent for Assignment {
-    fn retained_bytes(&self) -> usize {
-        size_of::<Self>()
-    }
-    fn encoded_len(&self) -> usize {
-        8
-    }
-    fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-        self
-    }
-}
 #[derive(Debug)]
 struct Content;
 impl CodecOwnedContent for Content {
@@ -701,27 +687,19 @@ impl Fixture {
         ))
     }
     fn install(&self) {
-        let descriptor = TaskDescriptor::try_new(
+        let descriptor = TaskDescriptor::new(
             self.root.spec().task,
-            UniqueId::new(1, 1),
+            self.node_execution.coordinator_process_id(),
             NonZeroUsize::new(1).unwrap(),
-            vec![PlanNodeId::new(1).unwrap()],
             ExchangeTopology::default(),
-        )
-        .unwrap();
-        let create = CreateTask::try_new(
+        );
+        let create = CreateTask::new(
             novarocks_execution_types::testkit::task_operation_id(),
-            self.node_execution,
             descriptor,
-            Vec::new(),
-        )
-        .unwrap();
+        );
         let reply = await_original(self.control.create(
             Arc::new(create),
-            TaskCreationInput::new(
-                FrozenBytes::freeze(Bytes::from_static(b"root")),
-                Box::new(Assignment),
-            ),
+            TaskCreationInput::new(FrozenBytes::freeze(Bytes::from_static(b"root"))),
             0,
             deadline(&self.control),
             self.ingress_responsibility(),

@@ -104,6 +104,7 @@ fn queues(fixture: &Controlled) -> Arc<SplitQueues<Split>> {
     SplitQueueRegistry::new().open_attempt(
         SplitQueueKey::new(fixture.execution, UniqueId::new(1, 2)),
         SplitQueueConfig::default(),
+        [0, 1],
     )
 }
 fn runtime() -> tokio::runtime::Runtime {
@@ -153,7 +154,7 @@ fn claimed_ack_drop_keeps_real_input_until_only_its_exact_live_duplicate() {
         .unwrap()
         .unwrap();
     let queues = queues(&fixture);
-    let queue = queues.queue(0);
+    let queue = queues.queue(0).unwrap();
     let gate = TaskUpdateReplayGate::reserve(
         &request,
         &queues,
@@ -327,7 +328,7 @@ fn a_duplicate_between_acceptance_and_activation_is_not_lost_or_a_second_claim()
         StopSource::new().view(),
     )
     .unwrap();
-    let queue = queues.queue(0);
+    let queue = queues.queue(0).unwrap();
     queue
         .offer_splits(0, vec![Split(1), Split(2), Split(3)], true)
         .unwrap();
@@ -413,6 +414,7 @@ fn actual_action_end_session_eof_and_original_control_deadline_release_input() {
         );
         queues
             .queue(0)
+            .unwrap()
             .offer_splits(0, vec![Split(1), Split(2), Split(3)], true)
             .unwrap();
         drop_ack(&fixture, &request, &mut reservation);
@@ -429,7 +431,7 @@ fn actual_action_end_session_eof_and_original_control_deadline_release_input() {
             }
             "original-deadline" => {}
             "task-close" => {
-                queues.queue(0).close();
+                queues.queue(0).unwrap().close();
             }
             "task-stop" => {
                 task_stop.request_stop();
@@ -454,12 +456,15 @@ fn actual_action_end_session_eof_and_original_control_deadline_release_input() {
         assert_eq!(read_exit(&fixture), expected);
         assert!(fixture.controls.action_result().is_ok());
         assert!(!gate.is_held());
-        assert_eq!(queues.queue(0).stats().duplicate_splits_skipped, 0);
+        assert_eq!(queues.queue(0).unwrap().stats().duplicate_splits_skipped, 0);
         if ending == "task-close" {
-            assert!(matches!(queues.queue(0).poll(), SplitPoll::Exhausted));
+            assert!(matches!(
+                queues.queue(0).unwrap().poll(),
+                SplitPoll::Exhausted
+            ));
         } else {
             assert!(
-                matches!(queues.queue(0).poll(), SplitPoll::Ready(_)),
+                matches!(queues.queue(0).unwrap().poll(), SplitPoll::Ready(_)),
                 "release does not reopen or replace input"
             );
         }

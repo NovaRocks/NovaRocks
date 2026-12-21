@@ -1554,7 +1554,6 @@ fn preinstalled_protocol(
                             OperationIntent::CreateTask { identity, .. } => {
                                 AckPayload::Create(Box::new(CreateTaskReceipt::new(
                                     *identity,
-                                    Vec::new(),
                                     TaskStatus::created(*identity)
                                         .with_installed()
                                         .with_split_progress(chain_queues(&scans[identity], false)),

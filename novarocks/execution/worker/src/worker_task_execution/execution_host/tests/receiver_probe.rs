@@ -55,7 +55,7 @@ pub(in crate::worker_task_execution) fn check_refused_binding(body: &Body, nodes
             .collect(),
     )
     .unwrap();
-    let descriptor = descriptor_with(task, UniqueId::new(query, 1), 1, topology);
+    let descriptor = descriptor_with(task, 1, topology);
     let accepted = fixture.create(&descriptor, body);
     assert_eq!(accepted.outcome(), OperationOutcome::Accepted);
     let status =

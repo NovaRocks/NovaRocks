@@ -72,7 +72,6 @@ impl NodeExecutionCore {
             || record.accepted()
             || record.phase != CreationPhase::Retained
             || !record.retirement_ready()
-            || record.initial_creation.is_some()
             || record.scheduled_close_generation.is_some()
             || self.pending_task_updates.contains_key(&task)
             || self.task_domain_waiters.contains_key(&task)
@@ -109,7 +108,6 @@ impl NodeExecutionCore {
         if record.phase != CreationPhase::Retained
             || !record.retirement_ready()
             || !record.proposals.is_empty()
-            || record.initial_creation.is_some()
             || self.pending_task_updates.contains_key(&task)
             || self.task_domain_waiters.contains_key(&task)
             || record.scheduled_close_generation.is_some()

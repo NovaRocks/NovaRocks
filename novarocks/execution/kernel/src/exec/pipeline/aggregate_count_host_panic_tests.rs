@@ -186,7 +186,6 @@ fn original_count_overflow_real_driver_owner_stops_without_replay_and_releases_b
         Some((39001, 39002)),
         None,
         None,
-        None,
     ));
     let completion = DriverGroupCompletion::new(1, runtime.error_state());
     let task = DriverRunner::new(

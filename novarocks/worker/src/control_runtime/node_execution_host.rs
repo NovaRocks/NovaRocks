@@ -405,10 +405,6 @@ impl NodeExecutionHostRecord {
         work.set_own_activity(own, !child);
     }
 
-    pub(super) fn requires_task_catalogs(&self) -> bool {
-        self.establishment.semantics.requires_task_catalogs
-    }
-
     pub(crate) fn adopt(
         runtime: &ActorRuntime<WorkerActor>,
         ledger: &RuntimeLedger,

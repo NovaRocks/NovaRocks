@@ -25,7 +25,7 @@ use crate::{
     input::{AckPayload, OperationReply, OperationReplyResult, UpdateAdmission},
     start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef},
 };
-use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
+use novarocks_cluster_types::CoordinatorProcessId;
 
 use novarocks_execution_types::{
     CreateTaskReceipt, DomainProgression, EdgeOpenVersion, ExchangeDeliveryRequirement,
@@ -69,14 +69,12 @@ fn multicast(width: u32) -> Multicast {
         tasks.insert(
             task,
             FrozenTask {
-                initial_splits: Box::new([]),
                 identity,
                 node_execution: NodeExecutionRef::new(
                     execution,
                     coordinator,
                     identity.worker_process_id(),
                 ),
-                task_key: UniqueId::new(i64::from(index), 1),
                 fragment_id: stage.get(),
                 split_plan_nodes: Box::new([]),
                 creation: frozen_creation,
@@ -213,7 +211,6 @@ fn original_multicast_producer_versions_each_exact_edge_and_finishes_created() {
             &create,
             AckPayload::Create(Box::new(CreateTaskReceipt::new(
                 seed.identity(),
-                Vec::new(),
                 TaskStatus::created(seed.identity()).with_installed(),
             ))),
         ))

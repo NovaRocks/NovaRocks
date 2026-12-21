@@ -150,7 +150,7 @@ fn freeze(
 }
 
 struct ScanInput {
-    fragment: proto::FrozenFragment,
+    fragment: bytes::Bytes,
     split: dto::ScheduledSplit,
     evidence: Value,
 }
@@ -336,7 +336,7 @@ fn build(case: &Value, catalog: &CatalogHandle) -> Result<ScanInput> {
     )?;
     let evidence = json!({"table":name,"table_uuid":text("table_uuid")?,"snapshot_id":snapshot,
         "fields":fields,"description_sha256":description_digest,"input_version":version,"selection":selection,"catalog_version":catalog.version().as_bytes(),
-        "distinct_payload_bytes":distinct,"package_bytes":fragment.package.len(),"package_sha256":digest(&fragment.package)});
+        "distinct_payload_bytes":distinct,"package_bytes":fragment.len(),"package_sha256":digest(&fragment)});
     Ok(ScanInput {
         fragment,
         split,
@@ -344,7 +344,7 @@ fn build(case: &Value, catalog: &CatalogHandle) -> Result<ScanInput> {
     })
 }
 
-fn package(read: FrozenConnectorRead) -> Result<proto::FrozenFragment> {
+fn package(read: FrozenConnectorRead) -> Result<bytes::Bytes> {
     use novarocks_physical_plan::*;
     use novarocks_result_types::{
         ClientPresentationFamily, ClientRenderSchema, FrozenRootOutput, RenderColumn, RenderField,
@@ -475,27 +475,16 @@ fn package(read: FrozenConnectorRead) -> Result<proto::FrozenFragment> {
     )?;
     let encoded =
         novarocks_plan_codec::physical_package_v2::encode_fragment_package(&package, &Control)?;
-    Ok(proto::FrozenFragment {
-        package: encoded.encode_to_vec().into(),
-    })
+    Ok(encoded.encode_to_vec().into())
 }
 
-fn create_operation(
+fn deliver_split(
+    session: &RawBackendSession,
     create: &RawCreate,
-    catalog: &CatalogHandle,
-    fragment: proto::FrozenFragment,
     split: dto::ScheduledSplit,
-) -> Result<proto::TaskOperation> {
-    let mut metadata = create.metadata();
-    let descriptor = metadata
-        .descriptor
-        .as_mut()
-        .context("missing task descriptor")?;
-    descriptor.catalog_handles = Some(novarocks_rpc_codec::catalog::encode_catalog_handles(
-        std::slice::from_ref(catalog),
-    ));
-    descriptor.split_plan_nodes = vec![NODE];
-    metadata.initial_domains = vec![proto::TaskDomainUpdate {
+) -> Result<()> {
+    let identity = task_creation::raw_create_identity(create);
+    let domains = vec![proto::TaskDomainUpdate {
         domain: Some(proto::task_domain_update::Domain::SplitAssignment(
             proto::TaskSplitAssignmentDomain {
                 assignment: Some(dto::SplitAssignment {
@@ -506,15 +495,39 @@ fn create_operation(
             },
         )),
     }];
-    Ok(proto::TaskOperation {
-        envelope: Some(rpc::raw_operation_envelope(create.max_wait_millis)),
-        operation: Some(proto::task_operation::Operation::CreateTask(
-            proto::CreateTaskRequest {
-                frozen_fragment: fragment.encode_to_vec().into(),
-                creation_metadata: metadata.encode_to_vec().into(),
-            },
-        )),
-    })
+    let receipt = session.apply(
+        proto::TaskOperation {
+            envelope: Some(rpc::raw_operation_envelope(create.max_wait_millis)),
+            operation: Some(proto::task_operation::Operation::UpdateTask(
+                proto::UpdateTaskRequest {
+                    identity: Some(identity.clone()),
+                    domains,
+                },
+            )),
+        },
+        "deliver the installed scan's only split and seal",
+    )?;
+    let Some(proto::task_operation_verdict::Ack::UpdateTask(ack)) =
+        task_creation::receipt_verdict(&receipt)?.ack.as_ref()
+    else {
+        bail!("missing split acknowledgement: {receipt:?}")
+    };
+    ensure!(
+        ack.identity.as_ref() == Some(&identity),
+        "foreign split acknowledgement"
+    );
+    let [domain] = ack.accepted_domains.as_slice() else {
+        bail!("missing split receipt")
+    };
+    let Some(proto::task_domain_receipt::Receipt::SplitAssignment(split)) = domain.receipt.as_ref()
+    else {
+        bail!("wrong update receipt")
+    };
+    ensure!(
+        matches!(split.nodes.as_slice(), [node] if node.plan_node_id==NODE && node.accepted_through_sequence==1 && node.no_more_splits),
+        "incomplete split receipt: {split:?}"
+    );
+    Ok(())
 }
 
 fn rows(
@@ -656,7 +669,7 @@ pub(super) fn run(
     let create = RawCreate::values(&session, 1);
     let identity = task_creation::raw_create_identity(&create);
     let primary = (|| -> Result<()> {
-        let operation = create_operation(&create, &catalog, fragment, split)?;
+        let operation = create.operation_with_fragment(fragment);
         let request = proto::ApplyTaskOperationsRequest {
             creation_header: None,
             operations: vec![operation],
@@ -726,6 +739,7 @@ pub(super) fn run(
                 context.deadline(),
             )?;
         }
+        deliver_split(&session, &create, split)?;
         let actual = rows(context, &session, &identity)?;
         evidence["rows"] = json!(actual);
         ensure!(
@@ -795,16 +809,13 @@ fn static_iceberg_contract_crosses_default_apply_with_distinct_fields() -> Resul
         )?),
         task_id: 1,
         backend_override: None,
-        kernel_key_low: 1,
         pipeline_dop: 2,
         sink: task_creation::RawSink::ClientRows,
-        instance_ordinal: 0,
-        initial_domains: Vec::new(),
         max_wait_millis: 15_000,
         exchange_input: false,
         exchange_source_backend: None,
     };
-    let operation = create_operation(&create, &handle, input.fragment, input.split)?;
+    let operation = create.operation_with_fragment(input.fragment);
     let request = proto::ApplyTaskOperationsRequest {
         creation_header: None,
         response_max_bytes: rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,

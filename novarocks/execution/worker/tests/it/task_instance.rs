@@ -17,7 +17,6 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution_types::task_execution::descriptor::{
     DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeInbound, ExchangeSource,
@@ -27,10 +26,8 @@ use novarocks_execution_types::task_execution::domain::ExchangeEdgeId;
 use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
-use novarocks_proto::novarocks;
-use novarocks_rpc_codec::ProtocolErrorKind;
 
-use super::project_task_instance;
+use novarocks_worker_execution::task_instance::project_task_instance;
 
 fn task(stage: u32, task: u32) -> TaskIdentity {
     TaskIdentity::new(
@@ -67,49 +64,13 @@ fn descriptor() -> TaskDescriptor {
         NonZeroU32::new(4).expect("senders"),
     )
     .expect("legal edge");
-    TaskDescriptor::try_new(
+    TaskDescriptor::new(
         task(2, 1),
-        UniqueId::new(9, 10),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         NonZeroUsize::new(3).expect("dop"),
-        Vec::new(),
         ExchangeTopology::try_new(vec![edge], vec![inbound(20, 2), inbound(21, 1)])
             .expect("legal topology"),
     )
-    .expect("legal descriptor")
-}
-
-fn file_range() -> novarocks::ScanRangeParams {
-    novarocks::ScanRangeParams {
-        range: Some(novarocks::ScanRange {
-            kind: Some(novarocks::scan_range::Kind::File(
-                novarocks::FileScanRange {
-                    file_format: "PARQUET".into(),
-                    full_path: Some("s3://bucket/data.parquet".into()),
-                    length: 16,
-                    file_length: 128,
-                    ..Default::default()
-                },
-            )),
-        }),
-        ..Default::default()
-    }
-}
-
-fn assignment() -> novarocks::TaskAssignment {
-    novarocks::TaskAssignment {
-        instance_ordinal: 4,
-        initial_scan_ranges: vec![
-            novarocks::TaskScanRanges {
-                plan_node_id: 1,
-                ranges: vec![file_range()],
-            },
-            novarocks::TaskScanRanges {
-                plan_node_id: 2,
-                ranges: Vec::new(),
-            },
-        ],
-        sink_edge_ids: vec![5],
-    }
 }
 
 #[test]
@@ -121,11 +82,9 @@ fn a_task_instance_is_projected_from_each_fact_owner() {
     };
     let instance = project_task_instance(
         &descriptor,
-        assignment(),
         node_execution_options,
         FragmentSinkKind::DataStream,
-    )
-    .expect("every owner supplied its fact");
+    );
 
     assert_eq!(
         instance.query_id,
@@ -139,13 +98,8 @@ fn a_task_instance_is_projected_from_each_fact_owner() {
     );
     assert_eq!(
         instance.task_key.get(),
-        UniqueId::new(9, 10),
+        descriptor.identity().task_key(),
         "the descriptor's kernel key"
-    );
-    assert_eq!(
-        instance.instance_ordinal.get(),
-        4,
-        "the assignment's ordinal"
     );
     assert_eq!(
         instance.pipeline_dop.get(),
@@ -159,15 +113,6 @@ fn a_task_instance_is_projected_from_each_fact_owner() {
     );
     assert_eq!(
         instance
-            .raw_scan_ranges
-            .iter()
-            .map(|(node, ranges)| (node.get(), ranges.len()))
-            .collect::<Vec<_>>(),
-        vec![(1, 1), (2, 0)],
-        "an initial scan node with no ranges stays an explicit empty assignment"
-    );
-    assert_eq!(
-        instance
             .exchange_inputs
             .iter()
             .map(|(node, input)| (node.get(), input.sender_count().get()))
@@ -176,50 +121,14 @@ fn a_task_instance_is_projected_from_each_fact_owner() {
         "each inbound node's sender count is its complete frozen source set"
     );
     assert!(!instance.typed_result_sink);
-    assert_eq!(instance.sink_edge_ids, vec![5]);
 
     let root = project_task_instance(
         &descriptor,
-        assignment(),
         QueryOptions::default(),
         FragmentSinkKind::Result,
-    )
-    .expect("every owner supplied its fact");
+    );
     assert!(
         root.typed_result_sink,
         "only a validated result sink is typed"
     );
-}
-
-#[test]
-fn an_initial_scan_range_refusal_names_its_assignment_path() {
-    let mut malformed = assignment();
-    malformed.initial_scan_ranges[1]
-        .ranges
-        .push(novarocks::ScanRangeParams::default());
-    let error = project_task_instance(
-        &descriptor(),
-        malformed,
-        QueryOptions::default(),
-        FragmentSinkKind::Noop,
-    )
-    .expect_err("a scan range without a range is refused");
-    assert_eq!(
-        error.to_string(),
-        "RPC protocol error at creation_metadata.assignment.initial_scan_ranges[1].ranges[0].range (missing field): ScanRangeParams requires range"
-    );
-}
-
-#[test]
-fn a_repeated_initial_scan_node_is_refused_rather_than_overwritten() {
-    let mut repeated = assignment();
-    repeated.initial_scan_ranges[1].plan_node_id = 1;
-    let error = project_task_instance(
-        &descriptor(),
-        repeated,
-        QueryOptions::default(),
-        FragmentSinkKind::Noop,
-    )
-    .expect_err("one node cannot own two initial assignments");
-    assert_eq!(error.kind(), &ProtocolErrorKind::DuplicateField);
 }

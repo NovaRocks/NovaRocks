@@ -367,8 +367,7 @@ fn managed_catalog_assignments_have_exact_header_and_advance_wire_sizes() {
             )),
             credential(1, false),
             1000,
-        )
-        .with_required_task_catalogs(true);
+        );
         let actual = encoded_header(&value, Instant::now());
         let decoded =
             decode_creation_header(&actual, FieldPath::root("request"), Instant::now()).unwrap();

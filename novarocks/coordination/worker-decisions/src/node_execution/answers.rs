@@ -55,12 +55,6 @@ impl TaskAnswerRef<'_> {
             Self::Decided(task) => task.status().clone(),
         }
     }
-    fn initial_domains(self) -> Arc<Vec<novarocks_execution_types::TaskDomainReceipt>> {
-        match self {
-            Self::Live(task) => task.initial_domain_receipts.clone(),
-            Self::Decided(task) => task.initial_domains.clone(),
-        }
-    }
     fn replay_creation(self) -> Result<NodeExecutionReplyBody, CoreError> {
         match self {
             Self::Live(task) => {
@@ -89,9 +83,8 @@ impl TaskAnswerRef<'_> {
         let status = self.status();
         Ok(NodeExecutionReplyBody::Create {
             outcome: OperationOutcome::Idempotent,
-            receipt: Arc::new(novarocks_execution_types::CreateTaskReceipt::from_shared(
+            receipt: Arc::new(novarocks_execution_types::CreateTaskReceipt::new(
                 status.identity(),
-                self.initial_domains(),
                 status,
             )),
         })

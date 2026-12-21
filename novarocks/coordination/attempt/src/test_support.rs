@@ -8,22 +8,16 @@ pub(crate) fn backend(value: u64) -> novarocks_cluster_types::WorkerProcessId {
 
 #[cfg(test)]
 pub(crate) fn remote(value: u32) -> crate::remote_task::RemoteTask {
-    remote_with_scans(value, Box::new([]), Box::new([]))
+    remote_with_scans(value, Box::new([]))
 }
 
 #[cfg(test)]
 pub(crate) fn remote_with_scans(
     value: u32,
     split_plan_nodes: Box<[novarocks_execution_types::PlanNodeId]>,
-    initial_splits: Box<
-        [(
-            novarocks_execution_types::PlanNodeId,
-            novarocks_execution_types::SplitOffer,
-        )],
-    >,
 ) -> crate::remote_task::RemoteTask {
     use crate::start::{FrozenCreation, FrozenTask, FrozenTaskGraph, PayloadRef};
-    use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
+    use novarocks_cluster_types::CoordinatorProcessId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{NodeExecutionRef, TaskIdentity};
     use std::{collections::BTreeMap, num::NonZeroU64};
@@ -49,10 +43,8 @@ pub(crate) fn remote_with_scans(
         tasks: BTreeMap::from([(
             id,
             FrozenTask {
-                initial_splits,
                 identity,
                 node_execution,
-                task_key: UniqueId::new(i64::from(value), 1),
                 fragment_id: 1,
                 split_plan_nodes,
                 creation,
@@ -75,7 +67,7 @@ pub(crate) fn remote_with_scans(
 
 use crate::graph::TaskGraph;
 use crate::start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef};
-use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
+use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::descriptor::FragmentNodeId;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -109,10 +101,8 @@ pub(crate) fn frozen_graph_with_strict_input(
         tasks.insert(
             id,
             FrozenTask {
-                initial_splits: Box::new([]),
                 identity,
                 node_execution: NodeExecutionRef::new(execution, coordinator, backend),
-                task_key: UniqueId::new(i64::from(index), 1),
                 fragment_id: index,
                 split_plan_nodes: Box::new([]),
                 creation: FrozenCreation {

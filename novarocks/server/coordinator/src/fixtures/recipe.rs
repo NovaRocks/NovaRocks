@@ -25,7 +25,7 @@ pub(crate) mod split;
 use super::{CoordinatorFixture, ProgressBudget, ProgressSelection};
 use crate::control_runtime::CoordinatorAttemptRuntime;
 use crate::query_execution::{
-    artifact::{PlacementAssignment, TaskManifestBinding, ValidatedSubmission},
+    artifact::{TaskManifestBinding, ValidatedSubmission},
     lifecycle_plan::QueryCredentialLeases,
     schedule::{SchedulingPlan, TaskPlacement},
 };
@@ -916,7 +916,7 @@ impl DormantAttemptOwner for RecipeDormant {
                                 task_key: keys[&fragment_id],
                                 worker_index: 0,
                                 endpoint: self.descriptor.endpoint().clone(),
-                                scan_ranges: BTreeMap::new(),
+                                scan_nodes: Vec::new(),
                             }],
                         )
                     })
@@ -949,7 +949,7 @@ impl DormantAttemptOwner for RecipeDormant {
                             .task_key(),
                         actual.execution(),
                         fragment,
-                        PlacementAssignment::new(0, NonZeroUsize::MIN, BTreeMap::new()),
+                        NonZeroUsize::MIN,
                     )
                 })
                 .collect();

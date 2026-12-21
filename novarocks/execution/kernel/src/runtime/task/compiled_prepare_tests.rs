@@ -30,19 +30,19 @@ use crate::exec::chunk::Chunk;
 use crate::exec::expr::fixtures::{RandArgument, program};
 use crate::exec::fragment::program::FragmentContractVersion;
 use crate::exec::fragment::program::FragmentNodeId;
-use crate::exec::node::scan::{BoundScanRanges, ScanSource};
+use crate::exec::node::scan::ScanSource;
 use crate::runtime::observable::Observable;
 use crate::runtime::query_options::QueryOptions;
 use crate::runtime::task::instance::{
-    ExchangeInputAssignment, ExchangeInputAssignments, InstanceOrdinal, ScanAssignments, TaskKey,
-    TaskRuntimeOptions, TaskSinkAssignment,
+    ExchangeInputAssignment, ExchangeInputAssignments, TaskKey, TaskRuntimeOptions,
+    TaskSinkAssignment,
 };
 use crate::runtime::task::io::{
     ResultAbort, ResultWriteAdmission, ResultWriteCredit, ResultWriteSpec, TaskIoError,
     TaskResultSession, TaskResultWriter,
 };
 use crate::runtime::task::scan::compiled_fixture::{
-    FixtureScanOp, FixtureScanSource, SCAN_NODE, rows, scan_chunk, scan_program,
+    FixtureScanOp, FixtureScanSource, rows, scan_chunk, scan_program,
 };
 use crate::runtime::task::{ExecutionFailureCause, ExecutionResult};
 
@@ -116,12 +116,10 @@ fn instance(
         FragmentContractVersion::CURRENT,
         QueryId::new(task_key.high() - 2, task_key.low() - 2),
         TaskKey::new(task_key),
-        ScanAssignments::default(),
         exchange_inputs,
         TaskSinkAssignment::None,
         TaskRuntimeOptions::new(QueryOptions::default(), false),
         NonZeroUsize::new(pipeline_dop).expect("nonzero DOP"),
-        InstanceOrdinal::try_new(1).expect("backend number"),
     )
 }
 
@@ -724,28 +722,16 @@ fn a_host_root_sink_width_must_equal_the_compiled_width() {
     assert!(error.to_string().contains("root sink width"), "{error}");
 }
 
-fn scan_instance(task_key: UniqueId, assignments: ScanAssignments) -> TaskInstanceSpec {
+fn scan_instance(task_key: UniqueId) -> TaskInstanceSpec {
     TaskInstanceSpec::new(
         FragmentContractVersion::CURRENT,
         QueryId::new(task_key.high() - 2, task_key.low() - 2),
         TaskKey::new(task_key),
-        assignments,
         ExchangeInputAssignments::default(),
         TaskSinkAssignment::None,
         TaskRuntimeOptions::new(QueryOptions::default(), false),
         NonZeroUsize::new(1).expect("nonzero DOP"),
-        InstanceOrdinal::try_new(1).expect("backend number"),
     )
-}
-
-fn scan_assignments(nodes: &[i32], ranges: BoundScanRanges) -> ScanAssignments {
-    ScanAssignments::try_new(
-        nodes
-            .iter()
-            .map(|node| (FragmentNodeId::new(*node), ranges.clone()))
-            .collect(),
-    )
-    .expect("scan assignments")
 }
 
 fn scan_sources(program: &LocalProgram, op: &Arc<FixtureScanOp>) -> CompiledScanSources {
@@ -786,10 +772,7 @@ fn a_compiled_scan_submission_binds_its_task_source_and_runs_into_the_result_ses
     let submission = CompiledTaskSubmission::try_new(
         Arc::clone(&program),
         scan_sources(&program, &op),
-        scan_instance(
-            UniqueId::new(211, 212),
-            scan_assignments(&[SCAN_NODE], BoundScanRanges::None),
-        ),
+        scan_instance(UniqueId::new(211, 212)),
     )
     .expect("compiled scan submission");
     assert_eq!(submission.sink_kind(), FragmentSinkKind::Result);
@@ -839,76 +822,25 @@ fn a_compiled_scan_submission_binds_its_task_source_and_runs_into_the_result_ses
 fn a_compiled_scan_submission_refuses_unbound_and_unaddressed_scans() {
     let scanned = scan_program(1, true);
     let op = FixtureScanOp::new(Vec::new(), false);
-    let assigned = || scan_assignments(&[SCAN_NODE], BoundScanRanges::None);
 
     let unbound = submission_refusal(
         Arc::clone(&scanned),
         CompiledScanSources::new(),
-        scan_instance(UniqueId::new(213, 214), assigned()),
+        scan_instance(UniqueId::new(213, 214)),
     );
     assert!(unbound.contains("has no Task scan source"), "{unbound}");
-
-    let unassigned = submission_refusal(
-        Arc::clone(&scanned),
-        scan_sources(&scanned, &op),
-        scan_instance(UniqueId::new(215, 216), ScanAssignments::default()),
-    );
-    assert!(
-        unassigned.contains("has no instance scan assignment"),
-        "{unassigned}"
-    );
-
-    let stray = submission_refusal(
-        Arc::clone(&scanned),
-        scan_sources(&scanned, &op),
-        scan_instance(
-            UniqueId::new(217, 218),
-            scan_assignments(&[SCAN_NODE, SCAN_NODE + 2], BoundScanRanges::None),
-        ),
-    );
-    assert!(stray.contains("names no compiled scan"), "{stray}");
 
     // A program without a scan takes no scan source.
     let scanless = submission_refusal(
         program(RandArgument::Input, false),
         scan_sources(&scanned, &op),
-        scan_instance(UniqueId::new(219, 220), ScanAssignments::default()),
+        scan_instance(UniqueId::new(219, 220)),
     );
     assert!(
         scanless.contains("which is not a compiled scan"),
         "{scanless}"
     );
 
-    // The source checks its range variant when preparation binds it, and the
-    // refusal rolls back everything acquired before it.
-    let submission = CompiledTaskSubmission::try_new(
-        Arc::clone(&scanned),
-        scan_sources(&scanned, &op),
-        scan_instance(
-            UniqueId::new(221, 222),
-            scan_assignments(
-                &[SCAN_NODE],
-                BoundScanRanges::SchemaSelection { should_scan: true },
-            ),
-        ),
-    )
-    .expect("the range variant is the source's to check");
-    let error = refused(prepare_compiled_task(
-        submission,
-        LocalTaskPrepareContext::default(),
-    ));
-    assert_eq!(error.stage(), LocalTaskLaunchStage::Materialize);
-    assert_eq!(error.kind(), LocalTaskLaunchErrorKind::Materialization);
-    assert_eq!(
-        novarocks_failure_types::FailureProjection::failure_fact(error.cause()).class(),
-        novarocks_failure_types::FailureClass::Invariant
-    );
-    assert!(
-        error
-            .detail()
-            .contains("fixture scan expects no frozen range"),
-        "{error}"
-    );
     assert_eq!(op.claims(), 0, "no refused submission claims the stream");
 }
 

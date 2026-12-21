@@ -30,12 +30,11 @@ use novarocks_connector_types::CatalogHandle;
 use novarocks_execution_types::ExchangeEdgeId;
 use novarocks_query::api::RuntimeSplitPlacement;
 use novarocks_query::api::{
-    BackendScanWork, ExecutionSchedulingFacts,
-    FragmentSchedulingFacts as QueryApplicationFragmentSchedulingFacts, PlanScanIdentity, PlanSeal,
-    ScanSchedulingFacts, SchedulingEdgeFacts as QueryApplicationEdgeFacts,
+    ExecutionSchedulingFacts, FragmentSchedulingFacts as QueryApplicationFragmentSchedulingFacts,
+    PlanScanIdentity, PlanSeal, ScanSchedulingFacts,
+    SchedulingEdgeFacts as QueryApplicationEdgeFacts,
     SchedulingStreamKind as QueryApplicationStreamKind,
 };
-use novarocks_rpc_codec::lifecycle::ScanRangeParams;
 
 /// How rows move across one fragment boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,17 +49,8 @@ pub enum SchedulingStreamKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SchedulingScanFacts {
     pub node_id: i32,
-    /// The pieces of work this scan is already known to have, to spread across
-    /// its instances.
-    ///
-    /// Ordinarily empty: enumeration belongs to the attempt, not to
-    /// preparation, and a scan that starts with no work still has to be
-    /// admitted so it can be told there is none.
-    pub ranges: Vec<ScanRangeParams>,
-    /// Runtime splits can use every admitted task; a whole relation has no
-    /// split and must run on exactly one backend. Losing the distinction here
-    /// would duplicate a direct metadata read on every live backend.
-    pub runtime_splits: Option<RuntimeSplitPlacement>,
+    /// Only selects receiver width. Empty tasks still need a terminal update.
+    pub placement: RuntimeSplitPlacement,
 }
 
 /// One fragment, as scheduling sees it.
@@ -102,27 +92,7 @@ impl FragmentSchedulingFacts {
         self.fragments.get(&fragment_id)
     }
 
-    /// The work one scan is already known to have. Absent means the plan has
-    /// no such scan; empty means it has one that starts with no work, which
-    /// still has to be admitted so it can be told there is none.
-    pub fn scan_ranges(&self, fragment_id: FragmentId, node_id: i32) -> Option<&[ScanRangeParams]> {
-        self.fragment(fragment_id)?
-            .scans
-            .iter()
-            .find(|scan| scan.node_id == node_id)
-            .map(|scan| scan.ranges.as_slice())
-    }
-}
-
-impl FragmentSchedulingFacts {
-    /// The same facts, as the owner that places tasks reads them.
-    ///
-    /// That owner asks a narrower question than this projection answers: it
-    /// needs how much work each read starts with, not which pieces of work
-    /// those are, and it addresses a read by identity rather than by
-    /// position. Deriving its view from this one means a sealed plan and a
-    /// completed plan reach it the same way, because they already reach this
-    /// one the same way.
+    /// Project the exact plan membership and the connector's placement hints.
     pub(crate) fn attempt_scheduling_facts(
         &self,
         plan: PlanSeal,
@@ -133,24 +103,22 @@ impl FragmentSchedulingFacts {
             fragments: self
                 .fragments
                 .iter()
-                .map(|(&fragment_id, fragment)| {
-                    Ok(QueryApplicationFragmentSchedulingFacts {
+                .map(
+                    |(&fragment_id, fragment)| QueryApplicationFragmentSchedulingFacts {
                         fragment_id,
                         placement: fragment.placement.clone(),
                         required_catalogs: fragment.required_catalogs.clone(),
                         scans: fragment
                             .scans
                             .iter()
-                            .map(|scan| {
-                                Ok(ScanSchedulingFacts {
-                                    scan: PlanScanIdentity::new(plan, fragment_id, scan.node_id),
-                                    work: attempt_scan_work(fragment_id, scan)?,
-                                })
+                            .map(|scan| ScanSchedulingFacts {
+                                scan: PlanScanIdentity::new(plan, fragment_id, scan.node_id),
+                                placement: scan.placement,
                             })
-                            .collect::<Result<Vec<_>, String>>()?,
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()?,
+                            .collect(),
+                    },
+                )
+                .collect(),
             edges: self
                 .edges
                 .iter()
@@ -172,28 +140,6 @@ impl FragmentSchedulingFacts {
                 .collect(),
         })
     }
-}
-
-/// How much work one read starts with.
-///
-/// A connector freezes its placement hint before enumerating runtime splits.
-/// Otherwise work is the pieces already known, which may legitimately be none -- a scan
-/// that starts with nothing still has to be admitted so it can be told there
-/// is nothing.
-fn attempt_scan_work(
-    fragment_id: FragmentId,
-    scan: &SchedulingScanFacts,
-) -> Result<BackendScanWork, String> {
-    Ok(match scan.runtime_splits {
-        Some(placement) => BackendScanWork::RuntimeSplits { placement },
-        None => match std::num::NonZeroUsize::new(scan.ranges.len()) {
-            Some(count) => BackendScanWork::FrozenUnits { count },
-            None => {
-                let _ = fragment_id;
-                BackendScanWork::Empty
-            }
-        },
-    })
 }
 
 impl SchedulingFragmentFacts {

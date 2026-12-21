@@ -53,10 +53,7 @@ impl NodeExecutionCore {
     }
     pub(super) fn refresh_task_domain_waiter(&mut self, task: TaskIdentity) {
         if !self.pending_task_updates.contains_key(&task)
-            && self
-                .tasks
-                .get(&task)
-                .is_some_and(|record| record.initial_creation.is_none())
+            && self.tasks.contains_key(&task)
             && self.task_domain_waiters.contains_key(&task)
         {
             self.runnable_task_domains.insert(task);

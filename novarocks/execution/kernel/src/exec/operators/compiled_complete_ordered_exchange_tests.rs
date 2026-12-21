@@ -70,7 +70,6 @@ pub(super) fn retain_received_buffer(
         None,
         None,
         Some(destination),
-        None,
         Some(fixture.runtime.clone()),
         original.error_state().clone(),
     );

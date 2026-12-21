@@ -21,7 +21,6 @@ use std::{
     time::Duration,
 };
 
-use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
     ExchangeInbound, ExchangeSource, ExchangeStreamIdentity, ExchangeTopology, FragmentNodeId,
@@ -30,17 +29,12 @@ use novarocks_execution_types::{
 
 use novarocks_worker::{InboundFrameClaim, TaskInboundCapabilities};
 
-fn descriptor(query: i64, kernel: UniqueId) -> (TaskDescriptor, ExchangeStreamIdentity) {
-    descriptor_on(
-        query,
-        kernel,
-        novarocks_cluster_types::testkit::worker_process_id(),
-    )
+fn descriptor(query: i64) -> (TaskDescriptor, ExchangeStreamIdentity) {
+    descriptor_on(query, novarocks_cluster_types::testkit::worker_process_id())
 }
 
 fn descriptor_on(
     query: i64,
-    kernel: UniqueId,
     worker: novarocks_cluster_types::WorkerProcessId,
 ) -> (TaskDescriptor, ExchangeStreamIdentity) {
     let execution =
@@ -70,14 +64,12 @@ fn descriptor_on(
     )
     .unwrap();
     (
-        TaskDescriptor::try_new(
+        TaskDescriptor::new(
             destination,
-            kernel,
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             NonZeroUsize::new(1).unwrap(),
-            Vec::new(),
             topology,
-        )
-        .unwrap(),
+        ),
         ExchangeStreamIdentity::try_new(
             ExchangeSource::new(source, 0),
             destination,
@@ -91,8 +83,8 @@ fn descriptor_on(
 fn retained_normal_close_does_not_block_new_destination_installation() {
     use novarocks_execution_types::failure::FailureProjection;
     let capabilities = TaskInboundCapabilities::new();
-    let (first, source) = descriptor(101, UniqueId::new(1, 2));
-    let (second, second_source) = descriptor(201, UniqueId::new(3, 4));
+    let (first, source) = descriptor(101);
+    let (second, second_source) = descriptor(201);
     capabilities.install(Arc::new(first.clone())).unwrap();
     assert_eq!(capabilities.inbound_retention(), (0, 0));
     capabilities.close_normally(&first, || {});
@@ -143,8 +135,8 @@ fn retained_normal_close_keeps_original_facts_across_replay_and_late_removal() {
     use novarocks_execution_types::{ExchangeCloseDisposition, ExchangeFrameSequence};
     use std::cell::Cell;
     let owner = TaskInboundCapabilities::new();
-    let (first, source) = descriptor(111, UniqueId::new(11, 12));
-    let (second, _) = descriptor(211, UniqueId::new(13, 14));
+    let (first, source) = descriptor(111);
+    let (second, _) = descriptor(211);
     owner.install(Arc::new(first.clone())).unwrap();
     let callbacks = Cell::new(0);
     owner.close_normally(&first, || callbacks.set(callbacks.get() + 1));
@@ -199,7 +191,7 @@ fn retained_normal_close_keeps_original_facts_across_replay_and_late_removal() {
 #[test]
 fn only_exact_frozen_input_receives_normal_close() {
     let capabilities = TaskInboundCapabilities::new();
-    let (task, stream) = descriptor(301, UniqueId::new(5, 6));
+    let (task, stream) = descriptor(301);
     capabilities.install(Arc::new(task.clone())).unwrap();
     let mut delivered = 0;
     capabilities
@@ -252,7 +244,7 @@ fn assert_wrong_routes(owner: &TaskInboundCapabilities, stream: ExchangeStreamId
 #[test]
 fn an_inbound_frame_is_admitted_only_while_its_task_holds_a_capability() {
     let owner = TaskInboundCapabilities::new();
-    let (task, stream) = descriptor(11, UniqueId::new(71, 72));
+    let (task, stream) = descriptor(11);
     assert_eq!(owner.claim_stream(stream), Err(InboundFrameClaim::NotHeld));
     owner.install(Arc::new(task.clone())).unwrap();
     let admission = owner.claim_stream(stream).unwrap();
@@ -265,7 +257,7 @@ fn an_inbound_frame_is_admitted_only_while_its_task_holds_a_capability() {
 #[test]
 fn a_frame_from_a_sender_the_topology_never_froze_is_refused() {
     let owner = TaskInboundCapabilities::new();
-    let (task, stream) = descriptor(12, UniqueId::new(71, 72));
+    let (task, stream) = descriptor(12);
     owner.install(Arc::new(task)).unwrap();
     assert_wrong_routes(&owner, stream);
 }
@@ -273,7 +265,7 @@ fn a_frame_from_a_sender_the_topology_never_froze_is_refused() {
 #[test]
 fn the_task_substrate_claims_its_own_destinations_and_refuses_each_mismatch_by_reason() {
     let owner = TaskInboundCapabilities::new();
-    let (task, stream) = descriptor(14, UniqueId::new(81, 82));
+    let (task, stream) = descriptor(14);
     owner.install(Arc::new(task.clone())).unwrap();
     assert!(owner.install(Arc::new(task.clone())).is_err());
     assert_eq!(owner.claim_stream(stream).unwrap().sender_count(), 1);
@@ -284,9 +276,8 @@ fn the_task_substrate_claims_its_own_destinations_and_refuses_each_mismatch_by_r
 #[test]
 fn withdrawing_a_capability_never_removes_another_tasks_entry() {
     let owner = TaskInboundCapabilities::new();
-    let key = UniqueId::new(71, 72);
-    let (first, a) = descriptor(13, key);
-    let (second, b) = descriptor_on(14, key, first.identity().worker_process_id());
+    let (first, a) = descriptor(13);
+    let (second, b) = descriptor_on(14, first.identity().worker_process_id());
     owner.install(Arc::new(first.clone())).unwrap();
     owner.remove(&second);
     assert_eq!(owner.len(), 1);
@@ -324,7 +315,7 @@ fn withdrawing_a_capability_never_removes_another_tasks_entry() {
 fn normal_node_execution_close_keeps_installed_data_and_abort_revokes_it_while_late_install_stays_fenced()
  {
     let owner = TaskInboundCapabilities::new();
-    let (task, stream) = descriptor(15, UniqueId::new(71, 72));
+    let (task, stream) = descriptor(15);
     let node = NodeExecutionRef::new(
         task.identity().query_execution_id(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -355,8 +346,7 @@ fn normal_node_execution_close_keeps_installed_data_and_abort_revokes_it_while_l
 #[test]
 fn abort_revokes_prior_normal_close_evidence() {
     let capabilities = TaskInboundCapabilities::new();
-    let kernel = UniqueId::new(8, 9);
-    let (descriptor, source) = descriptor(401, kernel);
+    let (descriptor, source) = descriptor(401);
     capabilities.install(Arc::new(descriptor.clone())).unwrap();
     let node_execution = NodeExecutionRef::new(
         descriptor.identity().query_execution_id(),
@@ -372,19 +362,17 @@ fn abort_revokes_prior_normal_close_evidence() {
     capabilities
         .claim_stream(source)
         .expect("the same installed DATA admission remains valid");
-    let later = TaskDescriptor::try_new(
+    let later = TaskDescriptor::new(
         TaskIdentity::new(
             node_execution.query_execution_id(),
             descriptor.identity().stage_id(),
             TaskId::new(2).unwrap(),
             node_execution.worker_process_id(),
         ),
-        UniqueId::new(10, 11),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         descriptor.pipeline_dop(),
-        Vec::new(),
         descriptor.topology().clone(),
-    )
-    .unwrap();
+    );
     assert!(
         capabilities.install(Arc::new(later)).is_err(),
         "the same normal closure still fences a new destination"
@@ -400,7 +388,7 @@ fn abort_revokes_prior_normal_close_evidence() {
 #[test]
 fn failure_stop_preserves_exact_installed_route_through_detach_and_request_horizon() {
     for abort in [false, true] {
-        let (descriptor, source) = descriptor(408, UniqueId::new(17, 19));
+        let (descriptor, source) = descriptor(408);
         let owner = TaskInboundCapabilities::new();
         let task = descriptor.identity();
         let node_execution = NodeExecutionRef::new(
@@ -469,10 +457,8 @@ fn failure_stop_preserves_exact_installed_route_through_detach_and_request_horiz
 #[test]
 fn normal_close_waits_for_its_receiver_without_blocking_other_destinations() {
     let capabilities = TaskInboundCapabilities::new();
-    let first_key = UniqueId::new(31, 32);
-    let second_key = UniqueId::new(41, 42);
-    let (first, first_source) = descriptor(501, first_key);
-    let (second, second_source) = descriptor(601, second_key);
+    let (first, first_source) = descriptor(501);
+    let (second, second_source) = descriptor(601);
     capabilities.install(Arc::new(first.clone())).unwrap();
     capabilities.install(Arc::new(second)).unwrap();
     let (entered_tx, entered_rx) = mpsc::channel();
@@ -520,7 +506,7 @@ fn normal_close_waits_for_its_receiver_without_blocking_other_destinations() {
 fn exact_stream_claim_uses_frozen_tasks_and_count() {
     use novarocks_execution_types::{ExchangeSource, ExchangeStreamIdentity};
     let capabilities = TaskInboundCapabilities::new();
-    let (descriptor, _) = descriptor(501, UniqueId::new(51, 52));
+    let (descriptor, _) = descriptor(501);
     capabilities.install(Arc::new(descriptor.clone())).unwrap();
     let node = &descriptor.topology().inbound()[0];
     let source = node.sources()[0];
@@ -554,13 +540,12 @@ fn strict_normal_retirement_requires_exact_receiver_consumption_facts() {
         ExchangeCloseDisposition, ExchangeDeliveryRequirement, ExchangeFrameSequence,
         ExchangeStreamClose, ExchangeStreamIdentity,
     };
-    let (base, _) = descriptor(601, UniqueId::new(61, 62));
+    let (base, _) = descriptor(601);
     let node = &base.topology().inbound()[0];
-    let strict = TaskDescriptor::try_new(
+    let strict = TaskDescriptor::new(
         base.identity(),
-        base.task_key(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         NonZeroUsize::new(1).unwrap(),
-        Vec::new(),
         ExchangeTopology::try_new(
             Vec::new(),
             vec![
@@ -573,8 +558,7 @@ fn strict_normal_retirement_requires_exact_receiver_consumption_facts() {
             ],
         )
         .unwrap(),
-    )
-    .unwrap();
+    );
     let capabilities = TaskInboundCapabilities::new();
     capabilities.install(Arc::new(strict.clone())).unwrap();
     let retired = std::sync::atomic::AtomicBool::new(false);
@@ -618,7 +602,7 @@ fn checked_close_rejects_missing_duplicate_foreign_and_strict_withdrawn_facts() 
         ExchangeCloseDisposition, ExchangeDeliveryRequirement, ExchangeFrameSequence,
         ExchangeStreamClose, ExchangeStreamIdentity,
     };
-    let (base, _) = descriptor(701, UniqueId::new(71, 72));
+    let (base, _) = descriptor(701);
     let source = base.topology().inbound()[0].sources()[0];
     let topology = ExchangeTopology::try_new(
         Vec::new(),
@@ -638,14 +622,12 @@ fn checked_close_rejects_missing_duplicate_foreign_and_strict_withdrawn_facts() 
         ],
     )
     .unwrap();
-    let descriptor = TaskDescriptor::try_new(
+    let descriptor = TaskDescriptor::new(
         base.identity(),
-        base.task_key(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         NonZeroUsize::new(1).unwrap(),
-        Vec::new(),
         topology,
-    )
-    .unwrap();
+    );
     let capabilities = TaskInboundCapabilities::new();
     capabilities.install(Arc::new(descriptor.clone())).unwrap();
     let stream = |node| {
@@ -709,7 +691,7 @@ fn checked_close_rejects_missing_duplicate_foreign_and_strict_withdrawn_facts() 
 #[test]
 fn legacy_void_retirement_records_withdrawal_and_never_forges_consumption() {
     use novarocks_execution_types::{ExchangeCloseDisposition, ExchangeStreamIdentity};
-    let (descriptor, _) = descriptor(801, UniqueId::new(81, 82));
+    let (descriptor, _) = descriptor(801);
     let input = &descriptor.topology().inbound()[0];
     let stream =
         ExchangeStreamIdentity::try_new(input.sources()[0], descriptor.identity(), input.node_id())
@@ -755,7 +737,7 @@ fn legacy_void_retirement_records_withdrawal_and_never_forges_consumption() {
 #[test]
 fn exact_stream_delivery_releases_process_lock_and_retirement_waits_for_callback() {
     use novarocks_execution_types::ExchangeStreamIdentity;
-    let (descriptor, _) = descriptor(901, UniqueId::new(91, 92));
+    let (descriptor, _) = descriptor(901);
     let node = &descriptor.topology().inbound()[0];
     let stream =
         ExchangeStreamIdentity::try_new(node.sources()[0], descriptor.identity(), node.node_id())

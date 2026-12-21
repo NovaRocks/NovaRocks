@@ -1241,16 +1241,24 @@ fn claim(
         .claim(kind, execution_id, process_id, false)
         .map_err(tonic::Status::failed_precondition)
 }
-// Only the nominated replay receives this wrapper. A real preparation still
-// consumes its original assignment and cannot produce a disposal witness.
+// The hold is nominated only for a replay of an already live Task.
+// Keep the actual original package until disposal acknowledges release.
 use novarocks_execution::runtime::task_control::TaskExecutionControl;
-use novarocks_execution_types::creation::{CreationContent, TaskCreationInput};
+use novarocks_execution_types::creation::{FrozenBytes, TaskCreationInput};
 
-#[derive(Debug)]
-struct UnusedAssignment {
-    original: Option<Box<dyn CreationContent>>,
+struct UnusedPackage {
+    original: Option<FrozenBytes>,
     live: std::sync::Arc<TaskExecutionControl>,
     claim: novarocks_worker_execution::test_controls::RpcHoldClaim,
+}
+
+impl AsRef<[u8]> for UnusedPackage {
+    fn as_ref(&self) -> &[u8] {
+        self.original
+            .as_ref()
+            .expect("original replay package")
+            .bytes()
+    }
 }
 
 pub(crate) fn observe_unused_create(
@@ -1258,40 +1266,16 @@ pub(crate) fn observe_unused_create(
     live: std::sync::Arc<TaskExecutionControl>,
     claim: novarocks_worker_execution::test_controls::RpcHoldClaim,
 ) -> TaskCreationInput {
-    let (fragment, original) = input.into_parts();
-    TaskCreationInput::new(
-        fragment,
-        Box::new(UnusedAssignment {
-            original: Some(original),
+    TaskCreationInput::new(FrozenBytes::freeze(bytes::Bytes::from_owner(
+        UnusedPackage {
+            original: Some(input.into_package()),
             live,
             claim,
-        }),
-    )
+        },
+    )))
 }
 
-impl CreationContent for UnusedAssignment {
-    fn encoded_len(&self) -> usize {
-        self.original
-            .as_ref()
-            .expect("original assignment")
-            .encoded_len()
-    }
-    fn retained_bytes(&self) -> usize {
-        self.original
-            .as_ref()
-            .expect("original assignment")
-            .retained_bytes()
-            .saturating_add(std::mem::size_of::<Self>())
-    }
-    fn into_stored(mut self: Box<Self>) -> Box<dyn std::any::Any + Send> {
-        self.original
-            .take()
-            .expect("original assignment")
-            .into_stored()
-    }
-}
-
-impl UnusedAssignment {
+impl UnusedPackage {
     fn observe_stop(&mut self) -> Result<(), String> {
         let cancellation = self.claim.cancellation();
         let path = novarocks_dev_controls::registry_hold_socket_path(&self.claim.token)?;
@@ -1345,7 +1329,7 @@ impl UnusedAssignment {
     }
 }
 
-impl Drop for UnusedAssignment {
+impl Drop for UnusedPackage {
     fn drop(&mut self) {
         if self.original.is_some()
             && let Err(error) = self.observe_stop()

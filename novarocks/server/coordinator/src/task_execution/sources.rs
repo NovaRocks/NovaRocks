@@ -64,7 +64,6 @@ use crate::task_execution::graph::{TaskPlanFacts, TaskPlanSource};
 pub struct NodeExecutionCreationHeaderFacts {
     pub identity: novarocks_connector_types::OperationIdentity,
     pub query_deadline: Option<std::time::Instant>,
-    pub requires_task_catalogs: bool,
     pub catalog_binding: Arc<dyn CodecOwnedContent>,
     pub initial_runtime_filter: Arc<dyn CodecOwnedContent>,
     pub query_options: Arc<dyn CodecOwnedContent>,
@@ -135,7 +134,7 @@ impl SubmissionTaskPlans {
                 )));
             }
             let execution = submission.execution_id();
-            let (fragment, assignment) = submission.into_creation_parts();
+            let (fragment, pipeline_dop) = submission.into_creation_parts();
             manifest
                 .validate_submission_fragment(execution, &fragment)
                 .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?;
@@ -144,7 +143,7 @@ impl SubmissionTaskPlans {
                     (fragment_id, instance_index),
                     TaskPlanFacts {
                         fragment,
-                        assignment,
+                        pipeline_dop,
                     },
                 )
                 .is_some()
@@ -419,10 +418,6 @@ impl NodeExecutionCreationHeaderSource for AttemptCreationHeaderFacts {
         Ok(NodeExecutionCreationHeaderFacts {
             identity: self.identity.clone(),
             query_deadline: self.query_deadline,
-            requires_task_catalogs: matches!(
-                &self.catalogs,
-                CatalogCreationHeaderFacts::Managed(_)
-            ),
             catalog_binding: Arc::clone(&binding.catalog),
             initial_runtime_filter,
             query_options: Arc::clone(&self.query_options),
@@ -442,7 +437,6 @@ mod tests {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_physical_plan::PipelineDopDomain;
 
-    use crate::query_execution::artifact::PlacementAssignment;
     use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
     use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
 
@@ -478,7 +472,7 @@ mod tests {
             worker_index: instance_index,
             endpoint: RuntimeEndpoint::new("127.0.0.1", 9000 + instance_index as i32)
                 .expect("a valid endpoint"),
-            scan_ranges: BTreeMap::new(),
+            scan_nodes: Vec::new(),
         }
     }
 
@@ -523,11 +517,7 @@ mod tests {
             task_key(fragment_id, instance_index),
             execution_id(),
             Arc::clone(fragment),
-            PlacementAssignment::new(
-                instance_index as u32,
-                NonZeroUsize::new(2).expect("nonzero"),
-                BTreeMap::new(),
-            ),
+            NonZeroUsize::new(2).expect("nonzero"),
         )
     }
 
@@ -576,9 +566,8 @@ mod tests {
             Arc::ptr_eq(&first.fragment, &second.fragment),
             "two instances of one fragment share one frozen plan"
         );
-        assert_eq!(first.assignment.instance_ordinal(), 0);
-        assert_eq!(second.assignment.instance_ordinal(), 1);
-        assert_eq!(first.assignment.pipeline_dop().get(), 2);
+        assert_eq!(first.pipeline_dop.get(), 2);
+        assert_eq!(second.pipeline_dop.get(), 2);
         assert!(
             plans.take_plan(LEAF, 0).is_err(),
             "a taken instance is gone"

@@ -29,7 +29,6 @@ pub(crate) struct RuntimeStateInputs {
     pub(crate) query_options: Option<QueryOptions>,
     pub(crate) query_id: Option<QueryId>,
     pub(crate) task_key: Option<UniqueId>,
-    pub(crate) instance_ordinal: Option<i32>,
 
     pub(crate) runtime_filter_session: Option<RuntimeFilterSessionRef>,
     pub(crate) execution_runtime: Option<Arc<ExecutionRuntime>>,
@@ -101,7 +100,6 @@ pub(crate) fn build_runtime_state(
         Some(cache_options),
         inputs.query_id,
         inputs.task_key,
-        inputs.instance_ordinal,
         inputs.execution_runtime,
         Arc::new(error_state),
     )

@@ -40,7 +40,6 @@ use novarocks_connector_types::{
     ConnectorReadStaticFacts, ConnectorValueType, Domain, PureConnectorCompileError,
     StaticScanAssignment, StaticScanDynamicFilter, TupleDomain,
 };
-use novarocks_execution::exec::node::scan::BoundScanRanges;
 use novarocks_resource_api::stop::StopSource;
 
 use novarocks_local_program::SlotId;
@@ -607,10 +606,7 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
         }
     );
     // The connector opens only once admission installed the Task memory context.
-    let early = source
-        .bind(BoundScanRanges::None)
-        .err()
-        .expect("no connector before admission");
+    let early = source.bind().err().expect("no connector before admission");
     assert_eq!(
         novarocks_execution_types::failure::FailureProjection::failure_fact(&early),
         novarocks_execution_types::failure::FailureProjection::failure_fact(
@@ -641,14 +637,8 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
         .install_connector_resource_binding(&binding)
         .expect("admission installs the Task memory scope");
     source
-        .bind(BoundScanRanges::None)
-        .expect("a split-driven scan binds its empty range binding");
-    assert!(
-        source
-            .bind(BoundScanRanges::SchemaSelection { should_scan: true })
-            .is_err(),
-        "a frozen range is not a split-driven scan's assignment"
-    );
+        .bind()
+        .expect("a split-driven scan binds to its installed input");
 }
 
 #[test]

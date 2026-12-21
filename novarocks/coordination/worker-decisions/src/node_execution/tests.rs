@@ -70,7 +70,6 @@ impl Model {
                     payload: PayloadId(1),
                     elected_at: at(0),
                     semantics: HeaderFacts {
-                        requires_task_catalogs: false,
                         catalog: novarocks_execution_types::ContentFingerprint::from_bytes([1; 16]),
                         shared_filter: novarocks_execution_types::ContentFingerprint::from_bytes(
                             [2; 16],
@@ -200,6 +199,7 @@ fn original_terminal_wins_a_pending_domain_application() {
     let mut m = Model::new();
     let id = task(1);
     m.accepted(id);
+    m.fact(NodeExecutionInput::Installed { task: id });
     let (request, _) = m.update(id);
     m.command(NodeExecutionCommand::Abort {
         cause: AbortCause::QueryFailed,
@@ -237,6 +237,7 @@ fn original_terminal_wins_a_pending_domain_application() {
 fn domain_authors_park_at_the_host_boundary_and_resume_only_from_the_original_result() {
     let mut m = Model::new();
     m.accepted(task(1));
+    m.fact(NodeExecutionInput::Installed { task: task(1) });
     let (request, step) = m.update(task(1));
     assert!(step.effects.iter().any(|effect| {
         matches!(effect,
@@ -295,6 +296,7 @@ fn independent_domains_and_create_waiters_advance_on_their_own_facts() {
     );
     assert_eq!(m.load(task(1)).requests[0].request.token, slow);
     for n in [1, 2] {
+        m.fact(NodeExecutionInput::Installed { task: task(n) });
         let (token, apply) = m.update(task(n));
         assert!(apply.effects.iter().any(|effect| matches!(
             effect,

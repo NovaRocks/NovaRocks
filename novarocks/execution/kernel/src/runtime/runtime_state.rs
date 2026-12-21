@@ -58,7 +58,6 @@ pub struct RuntimeState {
     last_report_exec_state_ns: AtomicI64,
     query_id: Option<QueryId>,
     task_key: Option<UniqueId>,
-    instance_ordinal: Option<i32>,
 
     runtime_filter_session: Option<RuntimeFilterSessionRef>,
     execution_runtime: Option<std::sync::Arc<ExecutionRuntime>>,
@@ -336,7 +335,6 @@ impl Default for RuntimeState {
             last_report_exec_state_ns: AtomicI64::new(monotonic_now_ns()),
             query_id: None,
             task_key: None,
-            instance_ordinal: None,
 
             runtime_filter_session: None,
             execution_runtime: None,
@@ -366,7 +364,6 @@ impl Clone for RuntimeState {
             ),
             query_id: self.query_id,
             task_key: self.task_key,
-            instance_ordinal: self.instance_ordinal,
 
             runtime_filter_session: self.runtime_filter_session.clone(),
             execution_runtime: self.execution_runtime.clone(),
@@ -436,7 +433,6 @@ impl RuntimeState {
         cache_options: Option<ExecutionCacheOptions>,
         query_id: Option<QueryId>,
         task_key: Option<UniqueId>,
-        instance_ordinal: Option<i32>,
 
         execution_runtime: Option<std::sync::Arc<ExecutionRuntime>>,
     ) -> Self {
@@ -445,7 +441,6 @@ impl RuntimeState {
             cache_options,
             query_id,
             task_key,
-            instance_ordinal,
             execution_runtime,
             std::sync::Arc::new(RuntimeErrorState::default()),
         )
@@ -456,7 +451,6 @@ impl RuntimeState {
         cache_options: Option<ExecutionCacheOptions>,
         query_id: Option<QueryId>,
         task_key: Option<UniqueId>,
-        instance_ordinal: Option<i32>,
 
         execution_runtime: Option<std::sync::Arc<ExecutionRuntime>>,
         error_state: std::sync::Arc<RuntimeErrorState>,
@@ -468,7 +462,6 @@ impl RuntimeState {
             last_report_exec_state_ns: AtomicI64::new(monotonic_now_ns()),
             query_id,
             task_key,
-            instance_ordinal,
 
             runtime_filter_session: None,
             execution_runtime,
@@ -540,10 +533,6 @@ impl RuntimeState {
 
     pub fn cache_options(&self) -> Option<&ExecutionCacheOptions> {
         self.cache_options.as_ref()
-    }
-
-    pub fn instance_ordinal(&self) -> Option<i32> {
-        self.instance_ordinal
     }
 
     pub(crate) fn runtime_filter_scan_wait_timeout(&self) -> Option<Duration> {
@@ -705,7 +694,7 @@ mod tests {
             )
             .expect("test runtime"),
         );
-        let state = RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime));
+        let state = RuntimeState::for_local_execution(None, None, None, None, Some(runtime));
         let exec = state.sink_io_executor().expect("sink_io executor");
         let handle = exec
             .spawn(

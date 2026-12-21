@@ -123,14 +123,12 @@ struct SentScalar {
 }
 
 /// Query coordination's record of task-domain intents it has accepted from
-/// producers. It is initialized from one immutable task descriptor.
+/// producers. It is initialized from the original plan.
 #[derive(Clone, Debug, Default)]
 pub struct TaskDomainIntentTracker {
     split_members: BTreeSet<PlanNodeId>,
     splits: BTreeMap<PlanNodeId, SentSplitWatermark>,
-    // Admission may still be withdrawn. Only original releases and the
-    // Create assignment can explain a received watermark.
-    initial: BTreeMap<PlanNodeId, SplitSequence>,
+    // Only a released update can explain a received watermark.
     released: BTreeMap<PlanNodeId, SplitSequence>,
     dynamic_filter: Option<SentScalar>,
     edge_members: BTreeSet<ExchangeEdgeId>,
@@ -176,21 +174,6 @@ impl TaskDomainIntentTracker {
         }
     }
 
-    pub(crate) fn record_initial_split(&mut self, node: PlanNodeId, offer: SplitOffer) -> bool {
-        let previous = self.split_watermark(node);
-        if !self.split_members.contains(&node)
-            || previous.classify(offer) != DomainProgression::Apply
-        {
-            return false;
-        }
-        self.splits.insert(node, previous.apply(offer));
-        if let Some((_, last)) = offer.range() {
-            self.initial.insert(node, last);
-        }
-        self.note_release(node, offer);
-        true
-    }
-
     pub(crate) fn note_release(&mut self, node: PlanNodeId, offer: SplitOffer) {
         if let Some((_, last)) = offer.range() {
             self.released
@@ -212,7 +195,6 @@ impl TaskDomainIntentTracker {
                 .zip(progress.iter())
                 .all(|(&node, queue)| {
                     node == queue.plan_node_id
-                        && queue.received_through >= self.initial.get(&node).map(|s| s.get())
                         && queue.received_through <= self.released.get(&node).map(|s| s.get())
                 })
     }

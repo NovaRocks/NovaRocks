@@ -516,53 +516,79 @@ fn crossing_the_window_accepts_the_whole_fresh_suffix_and_keeps_real_watermarks(
 #[test]
 fn two_attempts_are_isolated() {
     let registry: SplitQueueRegistry<TestSplit> = SplitQueueRegistry::new();
-    let first = registry.open_attempt(attempt_key(1), SplitQueueConfig::default());
-    let second = registry.open_attempt(attempt_key(2), SplitQueueConfig::default());
+    let first = registry.open_attempt(
+        attempt_key(1),
+        SplitQueueConfig::default(),
+        [NODE, NODE + 1],
+    );
+    let second = registry.open_attempt(
+        attempt_key(2),
+        SplitQueueConfig::default(),
+        [NODE, NODE + 1],
+    );
     assert!(!Arc::ptr_eq(&first, &second));
     assert_eq!(registry.len(), 2);
 
     first
         .queue(NODE)
+        .unwrap()
         .offer_splits(NODE, vec![TestSplit::new(1, NODE, b"a")], true)
         .expect("first attempt");
     // Sequence watermarks are per attempt, so each attempt starts with a
     // fresh sequence space.
     second
         .queue(NODE)
+        .unwrap()
         .offer_splits(NODE, vec![TestSplit::new(1, NODE, b"different")], false)
         .expect("second attempt has a fresh sequence space");
-    assert!(first.queue(NODE).no_more_splits());
-    assert!(!second.queue(NODE).no_more_splits());
+    assert!(first.queue(NODE).unwrap().no_more_splits());
+    assert!(!second.queue(NODE).unwrap().no_more_splits());
 
     // Closing one attempt leaves the other untouched, and the closed handle
     // can never be revived.
     assert!(registry.close_attempt(attempt_key(1)));
     assert!(!registry.close_attempt(attempt_key(1)));
     assert!(first.is_closed());
-    assert!(first.queue(NODE).is_closed());
+    assert!(first.queue(NODE).unwrap().is_closed());
     assert!(!second.is_closed());
-    assert!(!second.queue(NODE).is_closed());
+    assert!(!second.queue(NODE).unwrap().is_closed());
     assert_eq!(registry.len(), 1);
     assert!(registry.attempt(attempt_key(1)).is_none());
 
     // Reopening the key allocates a fresh, empty attempt rather than
     // resurrecting the closed one.
-    let reopened = registry.open_attempt(attempt_key(1), SplitQueueConfig::default());
+    let reopened = registry.open_attempt(
+        attempt_key(1),
+        SplitQueueConfig::default(),
+        [NODE, NODE + 1],
+    );
     assert!(!Arc::ptr_eq(&reopened, &first));
     assert!(!reopened.is_closed());
-    assert_eq!(reopened.queue(NODE).stats(), SplitQueueStats::default());
+    assert_eq!(
+        reopened.queue(NODE).unwrap().stats(),
+        SplitQueueStats::default()
+    );
 }
 
 #[test]
 fn closing_an_execution_releases_all_of_its_attempts_only() {
     let registry: SplitQueueRegistry<TestSplit> = SplitQueueRegistry::new();
     let execution_id = attempt_key(1).execution_id();
-    let first = registry.open_attempt(attempt_key(1), SplitQueueConfig::default());
+    let first = registry.open_attempt(
+        attempt_key(1),
+        SplitQueueConfig::default(),
+        [NODE, NODE + 1],
+    );
     let sibling = registry.open_attempt(
         SplitQueueKey::new(execution_id, UniqueId::new(3, 5)),
         SplitQueueConfig::default(),
+        [NODE, NODE + 1],
     );
-    let other = registry.open_attempt(attempt_key(2), SplitQueueConfig::default());
+    let other = registry.open_attempt(
+        attempt_key(2),
+        SplitQueueConfig::default(),
+        [NODE, NODE + 1],
+    );
 
     assert_eq!(registry.close_execution(execution_id), 2);
     assert!(first.is_closed());
@@ -574,16 +600,30 @@ fn closing_an_execution_releases_all_of_its_attempts_only() {
 #[test]
 fn one_attempt_keeps_one_queue_per_plan_node() {
     let registry: SplitQueueRegistry<TestSplit> = SplitQueueRegistry::new();
-    let attempt = registry.open_attempt(attempt_key(1), SplitQueueConfig::default());
-    assert!(Arc::ptr_eq(&attempt.queue(NODE), &attempt.queue(NODE)));
-    assert!(attempt.existing_queue(NODE + 1).is_none());
-    let other = attempt.queue(NODE + 1);
+    let attempt = registry.open_attempt(
+        attempt_key(1),
+        SplitQueueConfig::default(),
+        [NODE, NODE + 1],
+    );
+    assert!(Arc::ptr_eq(
+        &attempt.queue(NODE).unwrap(),
+        &attempt.queue(NODE).unwrap()
+    ));
+    assert!(attempt.queue(NODE + 2).is_none());
+    let other = attempt.queue(NODE + 1).unwrap();
     assert_eq!(other.plan_node_id(), NODE + 1);
-    assert_eq!(attempt.plan_node_ids(), vec![NODE, NODE + 1]);
+    assert_eq!(
+        attempt.queues().map(|(node, _)| node).collect::<Vec<_>>(),
+        vec![NODE, NODE + 1]
+    );
 
     // Reopening a live attempt is idempotent: the same key keeps the same
     // queues, so a second registration never resets a running scan.
-    let again = registry.open_attempt(attempt_key(1), SplitQueueConfig::default());
+    let again = registry.open_attempt(
+        attempt_key(1),
+        SplitQueueConfig::default(),
+        [NODE, NODE + 1],
+    );
     assert!(Arc::ptr_eq(&attempt, &again));
     assert_eq!(registry.len(), 1);
 }
@@ -591,9 +631,9 @@ fn one_attempt_keeps_one_queue_per_plan_node() {
 #[test]
 fn closing_an_attempt_closes_every_plan_node_queue_once() {
     let registry: SplitQueueRegistry<TestSplit> = SplitQueueRegistry::new();
-    let attempt = registry.open_attempt(attempt_key(9), SplitQueueConfig::default());
-    let first = attempt.queue(1);
-    let second = attempt.queue(2);
+    let attempt = registry.open_attempt(attempt_key(9), SplitQueueConfig::default(), [1, 2]);
+    let first = attempt.queue(1).unwrap();
+    let second = attempt.queue(2).unwrap();
     let first_woken = counting_observer(&first);
     let second_woken = counting_observer(&second);
 
@@ -604,10 +644,9 @@ fn closing_an_attempt_closes_every_plan_node_queue_once() {
     assert!(first.is_closed());
     assert!(second.is_closed());
 
-    // A queue requested after the close is born closed rather than parked.
-    let late = attempt.queue(3);
-    assert!(late.is_closed());
-    assert!(matches!(late.poll(), SplitPoll::Exhausted));
+    assert!(attempt.queue(3).is_none());
+    assert!(Arc::ptr_eq(&first, &attempt.queue(1).unwrap()));
+    assert!(matches!(first.poll(), SplitPoll::Exhausted));
 }
 
 #[test]

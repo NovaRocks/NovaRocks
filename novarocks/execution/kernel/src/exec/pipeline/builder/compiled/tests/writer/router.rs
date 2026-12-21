@@ -636,7 +636,6 @@ fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool, dop: usize)
         None,
         None,
         None,
-        None,
         Some(fixture.runtime.clone()),
         baseline.error_state().clone(),
     ));

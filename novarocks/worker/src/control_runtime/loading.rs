@@ -91,6 +91,8 @@ struct Custody {
     input_report: ReportSlot,
     input_authority: Mutex<Option<ExitObligation>>,
     canceled: AtomicBool,
+    #[cfg(test)]
+    measure_probe: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     measured: AtomicBool,
     panic: Mutex<[Option<PanicPayload>; 3]>,
     pending: Arc<dyn TaskPendingNotice>,
@@ -120,7 +122,6 @@ pub(crate) enum LoaderOutcome {
     Loaded {
         result: Box<Result<CreationCost, AdmissionRefusal>>,
         shape: novarocks_worker_decisions::node_execution::TaskShape,
-        initial_domains: Vec<novarocks_worker_decisions::domain::TaskDomainInput>,
     },
     Canceled,
     StartRefused(ExitCustodyError),
@@ -167,6 +168,8 @@ impl LoaderCustody {
             input_report,
             input_authority: Mutex::new(Some(input_authority)),
             canceled: AtomicBool::new(false),
+            #[cfg(test)]
+            measure_probe: Default::default(),
             measured: AtomicBool::new(false),
             panic: Mutex::new([None, None, None]),
             pending,
@@ -184,6 +187,10 @@ impl LoaderCustody {
             authority: Some(authority),
         };
         (owner, job)
+    }
+    #[cfg(test)]
+    pub(super) fn on_measure(&self, probe: impl Fn() + Send + Sync + 'static) {
+        assert!(self.0.measure_probe.set(Box::new(probe)).is_ok());
     }
     pub(crate) fn cancel(&self) {
         self.0.canceled.store(true, Ordering::Release);
@@ -443,6 +450,10 @@ impl LoaderJob {
                         .take_sources()
                         .expect("one original loading source holder");
                     let result = catch_unwind(AssertUnwindSafe(|| {
+                        #[cfg(test)]
+                        if let Some(probe) = self.custody.0.measure_probe.get() {
+                            probe();
+                        }
                         let cost = crate::task_creation_cost::measure(
                             &sources.request,
                             &sources.input,
@@ -450,13 +461,9 @@ impl LoaderJob {
                         );
                         // Neutral projection belongs to the same admitted loader call.
                         // Codec getters never run on a metadata poller.
-                        use novarocks_execution_types::TaskDomainUpdate;
-                        use novarocks_worker_decisions::{
-                            domain::TaskDomainInput, node_execution::TaskShape,
-                        };
+                        use novarocks_worker_decisions::node_execution::TaskShape;
                         let descriptor = sources.request.descriptor();
                         let shape = TaskShape {
-                            split_nodes: descriptor.split_plan_nodes().iter().copied().collect(),
                             edges: descriptor.topology().edge_ids().collect(),
                             destinations: descriptor
                                 .topology()
@@ -469,44 +476,9 @@ impl LoaderJob {
                                 })
                                 .collect(),
                         };
-                        let initial_domains = sources
-                            .request
-                            .initial_domains()
-                            .iter()
-                            .map(|update| match update {
-                                TaskDomainUpdate::SplitAssignment(intent) => {
-                                    TaskDomainInput::Split {
-                                        node: intent.node(),
-                                        offer: intent.offer(),
-                                    }
-                                }
-                                TaskDomainUpdate::TaskDynamicFilter { version, payload } => {
-                                    TaskDomainInput::Filter {
-                                        version: *version,
-                                        fingerprint: payload.fingerprint(),
-                                    }
-                                }
-                                TaskDomainUpdate::OpenExchangeEdges { version, edges } => {
-                                    TaskDomainInput::Open {
-                                        version: *version,
-                                        edges: edges.clone(),
-                                    }
-                                }
-                                TaskDomainUpdate::CloseExchangeDestination {
-                                    version,
-                                    edge,
-                                    destination,
-                                } => TaskDomainInput::Close {
-                                    version: *version,
-                                    edge: *edge,
-                                    destination: *destination,
-                                },
-                            })
-                            .collect();
                         LoaderOutcome::Loaded {
                             result: Box::new(Ok(cost)),
                             shape,
-                            initial_domains,
                         }
                     }));
                     self.custody.restore_sources(sources);

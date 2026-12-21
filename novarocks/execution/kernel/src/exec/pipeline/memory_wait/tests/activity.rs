@@ -201,7 +201,6 @@ impl ExchangeCte {
                 None,
                 None,
                 Some(UniqueId::new(87_100, 1)),
-                Some(1),
                 Some(fixture.runtime.clone()),
                 receiver_state.error_state(),
             )

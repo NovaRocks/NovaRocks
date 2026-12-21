@@ -38,9 +38,7 @@ use crate::task_execution::domain::{
     CredentialEpoch, DomainProgression, DomainVersion, EdgeOpenVersion, ExchangeEdgeId, PlanNodeId,
     SplitOffer, SplitWatermark, TaskDomainKind,
 };
-use crate::task_execution::identity::{
-    IdentityMismatch, NodeExecutionRef, TaskIdentity, TaskOperationId,
-};
+use crate::task_execution::identity::{NodeExecutionRef, TaskIdentity, TaskOperationId};
 use crate::task_execution::status::{AbortCause, CancelReason, TaskStatus};
 use crate::task_execution::task_stop::FinalTaskInfoKey;
 use crate::task_execution::transition::NodeExecutionState;
@@ -430,48 +428,23 @@ impl NodeExecutionDomainReceipt {
 ///
 /// The acknowledgement proves Worker accepted this exact identity and owns
 /// its bounded preparation and eventual terminal record. Installation is a
-/// later versioned status fact; the initial domain receipts are absent until
-/// that fact, and the current snapshot closes the Create/observe race.
+/// later versioned status fact. The snapshot closes the Create/observe race.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CreateTaskReceipt {
     identity: TaskIdentity,
-    domains: Arc<Vec<TaskDomainReceipt>>,
     current_status: TaskStatus,
 }
 
 impl CreateTaskReceipt {
-    pub fn new(
-        identity: TaskIdentity,
-        domains: Vec<TaskDomainReceipt>,
-        current_status: TaskStatus,
-    ) -> Self {
+    pub fn new(identity: TaskIdentity, current_status: TaskStatus) -> Self {
         Self {
             identity,
-            domains: Arc::new(domains),
-            current_status,
-        }
-    }
-
-    /// Share the original bounded receipt vector without traversing its
-    /// members in a single protocol actor step.
-    pub fn from_shared(
-        identity: TaskIdentity,
-        domains: Arc<Vec<TaskDomainReceipt>>,
-        current_status: TaskStatus,
-    ) -> Self {
-        Self {
-            identity,
-            domains,
             current_status,
         }
     }
 
     pub const fn identity(&self) -> TaskIdentity {
         self.identity
-    }
-
-    pub fn domains(&self) -> &[TaskDomainReceipt] {
-        &self.domains
     }
 
     pub const fn current_status(&self) -> &TaskStatus {
@@ -693,9 +666,6 @@ pub enum NodeExecutionDomainUpdate {
 /// Why a request is not a legal value.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RequestError {
-    /// A create request's node execution reference does not address the same query
-    /// and backend process as its descriptor.
-    NodeExecutionMismatch(IdentityMismatch),
     /// An update carrying no domain change at all.
     EmptyUpdate,
     /// An edge-open naming no edge.
@@ -705,7 +675,6 @@ pub enum RequestError {
 impl fmt::Display for RequestError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NodeExecutionMismatch(mismatch) => write!(formatter, "create request {mismatch}"),
             Self::EmptyUpdate => formatter.write_str("update request carries no domain change"),
             Self::EmptyEdgeSet => formatter.write_str("edge-open request names no edge"),
         }
@@ -718,7 +687,6 @@ impl crate::failure::FailureProjection for RequestError {
     fn failure_fact(&self) -> crate::failure::FailureFact {
         use crate::failure::{FailureClass, FailureFact, FailureReason, domain};
         let code = match self {
-            Self::NodeExecutionMismatch(_) => 1032,
             Self::EmptyUpdate => 1033,
             Self::EmptyEdgeSet => 1034,
         };
@@ -737,54 +705,33 @@ impl crate::failure::FailureProjection for RequestError {
 #[derive(Clone, Debug)]
 pub struct CreateTask {
     envelope: OperationEnvelope,
-    node_execution: NodeExecutionRef,
     descriptor: TaskDescriptor,
-    initial_domains: Vec<TaskDomainUpdate>,
 }
 
 impl CreateTask {
-    /// Set the remaining call budget without changing the original operation identity.
     pub fn with_max_wait(mut self, wait: MaxWait) -> Self {
         self.envelope.max_wait = wait;
         self
     }
 
-    pub fn try_new(
-        operation_id: TaskOperationId,
-        node_execution: NodeExecutionRef,
-        descriptor: TaskDescriptor,
-        initial_domains: Vec<TaskDomainUpdate>,
-    ) -> Result<Self, RequestError> {
-        descriptor
-            .identity()
-            .verify_node_execution(node_execution)
-            .map_err(RequestError::NodeExecutionMismatch)?;
-        Ok(Self {
+    pub fn new(operation_id: TaskOperationId, descriptor: TaskDescriptor) -> Self {
+        Self {
             envelope: OperationEnvelope::with_default_wait(operation_id, OperationKind::CreateTask),
-            node_execution,
             descriptor,
-            initial_domains,
-        })
+        }
     }
 
     pub const fn envelope(&self) -> OperationEnvelope {
         self.envelope
     }
-
-    pub fn identity(&self) -> TaskIdentity {
+    pub const fn identity(&self) -> TaskIdentity {
         self.descriptor.identity()
     }
-
     pub const fn node_execution(&self) -> NodeExecutionRef {
-        self.node_execution
+        self.descriptor.node_execution()
     }
-
     pub const fn descriptor(&self) -> &TaskDescriptor {
         &self.descriptor
-    }
-
-    pub fn initial_domains(&self) -> &[TaskDomainUpdate] {
-        &self.initial_domains
     }
 }
 
@@ -874,7 +821,6 @@ pub fn operation_identity_fingerprint(identity: &OperationIdentity) -> ContentFi
 pub struct CreationHeaderIdentity {
     identity: ContentFingerprint,
     catalog_binding: ContentFingerprint,
-    requires_task_catalogs: bool,
     initial_runtime_filter: ContentFingerprint,
     query_options: ContentFingerprint,
     credential_domain_id: CredentialDomainId,
@@ -895,21 +841,11 @@ impl CreationHeaderIdentity {
         Self {
             identity,
             catalog_binding,
-            requires_task_catalogs: false,
             initial_runtime_filter,
             query_options,
             credential_domain_id,
             credential_epoch,
         }
-    }
-
-    pub const fn with_required_task_catalogs(mut self, required: bool) -> Self {
-        self.requires_task_catalogs = required;
-        self
-    }
-
-    pub const fn requires_task_catalogs(self) -> bool {
-        self.requires_task_catalogs
     }
 
     pub const fn identity(self) -> ContentFingerprint {
@@ -944,7 +880,6 @@ pub struct NodeExecutionCreationHeader {
     envelope: OperationEnvelope,
     node_execution: NodeExecutionRef,
     catalog_binding: Arc<dyn CodecOwnedContent>,
-    requires_task_catalogs: bool,
     initial_runtime_filter: Arc<dyn CodecOwnedContent>,
     query_options: Arc<dyn CodecOwnedContent>,
     initial_credential: CredentialUpdate,
@@ -960,7 +895,6 @@ pub struct NodeExecutionCreationHeaderParts {
     pub envelope: OperationEnvelope,
     pub node_execution: NodeExecutionRef,
     pub catalog_binding: Arc<dyn CodecOwnedContent>,
-    pub requires_task_catalogs: bool,
     pub initial_runtime_filter: Arc<dyn CodecOwnedContent>,
     pub query_options: Arc<dyn CodecOwnedContent>,
     pub initial_credential: CredentialUpdate,
@@ -980,7 +914,6 @@ impl NodeExecutionCreationHeader {
             envelope,
             node_execution,
             catalog_binding,
-            requires_task_catalogs,
             initial_runtime_filter,
             query_options,
             initial_credential,
@@ -991,7 +924,6 @@ impl NodeExecutionCreationHeader {
             envelope,
             node_execution,
             catalog_binding,
-            requires_task_catalogs,
             initial_runtime_filter,
             query_options,
             initial_credential,
@@ -1015,17 +947,11 @@ impl NodeExecutionCreationHeader {
             ),
             node_execution,
             catalog_binding,
-            requires_task_catalogs: false,
             initial_runtime_filter,
             query_options,
             initial_credential,
             query_deadline: None,
         }
-    }
-
-    pub fn with_required_task_catalogs(mut self, required: bool) -> Self {
-        self.requires_task_catalogs = required;
-        self
     }
 
     pub fn with_query_deadline(mut self, deadline: Option<std::time::Instant>) -> Self {
@@ -1071,7 +997,6 @@ impl NodeExecutionCreationHeader {
         CreationHeaderIdentity {
             identity: operation_identity_fingerprint(&self.identity),
             catalog_binding: self.catalog_binding.fingerprint(),
-            requires_task_catalogs: self.requires_task_catalogs,
             initial_runtime_filter: self.initial_runtime_filter.fingerprint(),
             query_options: self.query_options.fingerprint(),
             credential_domain_id: self.initial_credential.credential_domain_id(),
@@ -1458,16 +1383,9 @@ impl<T> OperationResult<T> {
 mod request_failure_projection_tests {
     use super::*;
     use crate::failure::{FailureClass, FailureProjection, domain};
-    use crate::identity::IdentityField;
     #[test]
     fn request_shapes_keep_distinct_owner_reasons_without_task_acceptance() {
         for (error, code) in [
-            (
-                RequestError::NodeExecutionMismatch(IdentityMismatch::new(
-                    IdentityField::BackendProcess,
-                )),
-                1032,
-            ),
             (RequestError::EmptyUpdate, 1033),
             (RequestError::EmptyEdgeSet, 1034),
         ] {

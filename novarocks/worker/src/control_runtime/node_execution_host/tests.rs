@@ -540,7 +540,6 @@ impl Harness {
                 node_execution: self.identity,
                 payload: PayloadId(1),
                 semantics: HeaderFacts {
-                    requires_task_catalogs: false,
                     catalog: ContentFingerprint::from_bytes([1; 16]),
                     shared_filter: ContentFingerprint::from_bytes([2; 16]),
                     identity: novarocks_execution_types::operation_identity_fingerprint(

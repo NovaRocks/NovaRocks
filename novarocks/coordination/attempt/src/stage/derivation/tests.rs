@@ -22,7 +22,6 @@ use crate::{
     graph::TaskGraph,
     start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef},
 };
-use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::descriptor::FragmentNodeId;
 use novarocks_execution_types::{ExchangeDeliveryRequirement, NodeExecutionRef};
 use novarocks_execution_types::{StageId, TaskId};
@@ -54,9 +53,7 @@ fn shared_producers() -> TaskGraph {
                     coordinator,
                     identity.worker_process_id(),
                 ),
-                task_key: UniqueId::new(i64::from(value), 1),
                 fragment_id: stage.get(),
-                initial_splits: Box::new([]),
                 split_plan_nodes: Box::new([]),
                 creation: FrozenCreation {
                     resource: PayloadRef(NonZeroU64::new(u64::from(value)).unwrap()),

@@ -762,7 +762,6 @@ fn try_run_single(
             None,
             None,
             None,
-            None,
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_test_query_memory(),
@@ -1296,7 +1295,7 @@ fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
         input::RawInput,
         step::{InputResult, NextStep},
     };
-    let state = RuntimeState::for_local_execution(None, None, None, None, None, None);
+    let state = RuntimeState::for_local_execution(None, None, None, None, None);
     let control = state.error_state();
     operator.bind_runtime_state(&state).unwrap();
     let duplicate = input.clone();

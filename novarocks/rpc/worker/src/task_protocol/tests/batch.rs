@@ -23,7 +23,6 @@ use novarocks_execution_types::{
     OperationOutcome, OperationWaitCaps, QueryExecutionId, QueryId, StageId, TaskId,
     TaskOperationId, testkit::task_operation_id as id,
 };
-use novarocks_proto::common;
 use novarocks_rpc_codec::{
     identity::{encode_node_execution_ref, encode_task_operation_id},
     operation::{decode_receipt_header, encode_node_execution_ack},
@@ -247,30 +246,16 @@ fn task(p: NodeExecutionRef, n: u32) -> TaskIdentity {
 fn create(p: NodeExecutionRef, n: u32, operation: TaskOperationId) -> proto::TaskOperation {
     let descriptor = proto::TaskDescriptor {
         identity: Some(encode_task_identity(task(p, n))),
-        task_key: Some(common::UniqueId {
-            hi: 42,
-            lo: i64::from(n),
-        }),
+        coordinator_process_id: encode_node_execution_ref(p).coordinator_process_id,
         pipeline_dop: 2,
-        split_plan_nodes: Vec::new(),
         topology: Some(proto::TaskExchangeTopology::default()),
-        catalog_handles: None,
-    };
-    let metadata = proto::CreationMetadata {
-        node_execution: Some(encode_node_execution_ref(p)),
-        descriptor: Some(descriptor),
-        initial_domains: Vec::new(),
-        assignment: Some(proto::TaskAssignment::default()),
-    };
-    let fragment = proto::FrozenFragment {
-        package: bytes::Bytes::from_static(b"opaque"),
     };
     proto::TaskOperation {
         envelope: Some(envelope(operation)),
         operation: Some(proto::task_operation::Operation::CreateTask(
             proto::CreateTaskRequest {
-                creation_metadata: metadata.encode_to_vec().into(),
-                frozen_fragment: fragment.encode_to_vec().into(),
+                deployment: descriptor.encode_to_vec().into(),
+                fragment_package: bytes::Bytes::from_static(b"opaque"),
             },
         )),
     }

@@ -70,10 +70,8 @@ pub(crate) fn start() -> AttemptStart {
                 tasks: [(
                     root.task_id(),
                     FrozenTask {
-                        initial_splits: Box::new([]),
                         identity: root,
                         node_execution,
-                        task_key: original.task_key(),
                         fragment_id: original.fragment_id(),
                         split_plan_nodes: Box::new([]),
                         creation: FrozenCreation {
@@ -230,7 +228,6 @@ pub(crate) fn observe_installed_streams(
                             OperationIntent::CreateTask { identity, .. } => {
                                 AckPayload::Create(Box::new(CreateTaskReceipt::new(
                                     *identity,
-                                    vec![],
                                     TaskStatus::created(*identity),
                                 )))
                             }
@@ -977,10 +974,10 @@ mod owner_control;
 #[test]
 fn original_creation_and_response_limits_precede_freezing_the_input() {
     use crate::task_execution::{
-        creation::tests::metadata_freezes_on_this_thread, tests::unstarted_chain_graph,
+        creation::tests::deployment_freezes_on_this_thread, tests::unstarted_chain_graph,
     };
     use novarocks_attempt::error::{CapacityBound, TaskExecutionError};
-    let before = metadata_freezes_on_this_thread();
+    let before = deployment_freezes_on_this_thread();
     let mut start = start();
     let mut next = NonZeroU64::new(10).unwrap();
     let (graph, creations) = unstarted_chain_graph()
@@ -1092,7 +1089,7 @@ fn original_creation_and_response_limits_precede_freezing_the_input() {
             .iter()
             .any(|e| matches!(e.body, EffectBody::SendBatch { .. }))
     );
-    assert_eq!(before, metadata_freezes_on_this_thread());
+    assert_eq!(before, deployment_freezes_on_this_thread());
     drop(creations);
 }
 

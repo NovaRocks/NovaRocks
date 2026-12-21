@@ -17,7 +17,6 @@
 
 use std::{num::NonZeroUsize, sync::Arc};
 
-use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
     ExchangeInbound, ExchangeSource, ExchangeStreamIdentity, ExchangeTopology, FragmentNodeId,
@@ -26,7 +25,7 @@ use novarocks_execution_types::{
 
 use super::{InboundFrameClaim, InboundRetentionSnapshot, TaskInboundCapabilities};
 
-fn descriptor(query: i64, kernel: UniqueId) -> (TaskDescriptor, ExchangeStreamIdentity) {
+fn descriptor(query: i64) -> (TaskDescriptor, ExchangeStreamIdentity) {
     let execution =
         QueryExecutionId::new(QueryId::new(query, query + 1), AttemptId::new(1).unwrap()).unwrap();
     let destination = TaskIdentity::new(
@@ -54,14 +53,12 @@ fn descriptor(query: i64, kernel: UniqueId) -> (TaskDescriptor, ExchangeStreamId
     )
     .unwrap();
     (
-        TaskDescriptor::try_new(
+        TaskDescriptor::new(
             destination,
-            kernel,
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             NonZeroUsize::new(1).unwrap(),
-            Vec::new(),
             topology,
-        )
-        .unwrap(),
+        ),
         ExchangeStreamIdentity::try_new(
             ExchangeSource::new(source, 0),
             destination,
@@ -73,9 +70,9 @@ fn descriptor(query: i64, kernel: UniqueId) -> (TaskDescriptor, ExchangeStreamId
 
 #[test]
 fn normal_close_metadata_grows_with_actual_records_until_each_node_execution_forgets() {
-    let (first, first_source) = descriptor(102, UniqueId::new(101, 102));
-    let (second, second_source) = descriptor(202, UniqueId::new(201, 202));
-    let (third, _) = descriptor(302, UniqueId::new(301, 302));
+    let (first, first_source) = descriptor(102);
+    let (second, second_source) = descriptor(202);
+    let (third, _) = descriptor(302);
     let capabilities = TaskInboundCapabilities::new();
     capabilities.install(Arc::new(first.clone())).unwrap();
     capabilities.close_normally(&first, || {});
@@ -162,9 +159,8 @@ fn wide_inbound_uses_the_same_index_and_exact_routes_after_normal_close() {
     use std::cell::Cell;
 
     for width in [4_097, 8_194] {
-        let (base, _) = descriptor(502, UniqueId::new(51, 52));
+        let (base, _) = descriptor(502);
         let destination = base.identity();
-        let kernel = base.task_key();
         let node = FragmentNodeId::new(7);
         let source_worker = novarocks_cluster_types::testkit::worker_process_id();
         let source = |ordinal| {
@@ -191,16 +187,12 @@ fn wide_inbound_uses_the_same_index_and_exact_routes_after_normal_close() {
             ExchangeDeliveryRequirement::DemandDriven,
         )
         .unwrap();
-        let descriptor = Arc::new(
-            TaskDescriptor::try_new(
-                destination,
-                kernel,
-                NonZeroUsize::new(1).unwrap(),
-                Vec::new(),
-                ExchangeTopology::try_new(Vec::new(), vec![other_input, strict]).unwrap(),
-            )
-            .unwrap(),
-        );
+        let descriptor = Arc::new(TaskDescriptor::new(
+            destination,
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            NonZeroUsize::new(1).unwrap(),
+            ExchangeTopology::try_new(Vec::new(), vec![other_input, strict]).unwrap(),
+        ));
         let stream =
             |sender, target| ExchangeStreamIdentity::try_new(sender, destination, target).unwrap();
         let exact_source = source(0);
@@ -331,7 +323,7 @@ fn abnormal_retirement_moves_the_original_capture_and_destroys_it_after_both_fen
             self.drops.fetch_add(1, Ordering::SeqCst);
         }
     }
-    let (descriptor, _) = descriptor(911, UniqueId::new(93, 94));
+    let (descriptor, _) = descriptor(911);
     let owner = TaskInboundCapabilities::new();
     owner.install(Arc::new(descriptor.clone())).unwrap();
     let gate = owner.state.lock().unwrap().delivery_gates[&descriptor.identity()].clone();

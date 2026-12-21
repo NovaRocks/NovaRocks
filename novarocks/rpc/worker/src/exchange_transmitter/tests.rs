@@ -135,14 +135,12 @@ pub(crate) fn unit_frame_descriptor(
         ExchangeDeliveryRequirement::MustDrain,
     )
     .unwrap();
-    TaskDescriptor::try_new(
+    TaskDescriptor::new(
         stream.destination(),
-        stream.destination().task_key(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         std::num::NonZeroUsize::MIN,
-        Vec::new(),
         ExchangeTopology::try_new(Vec::new(), vec![input]).unwrap(),
     )
-    .unwrap()
 }
 fn response(
     frame: &ExchangeUnitFrame,

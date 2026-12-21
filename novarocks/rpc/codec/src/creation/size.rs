@@ -18,11 +18,10 @@
 //! Allocation-free sizes of the original creation grammar. These helpers
 //! create no DTO, buffer, request, resource allowance or authority.
 use super::*;
-use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_execution_types::task_execution::identity::TaskIdentity;
-use novarocks_execution_types::{
-    CatalogHandle, DataStreamPartitionType, ExchangeDeliveryRequirement,
-};
+use novarocks_execution_types::{DataStreamPartitionType, ExchangeDeliveryRequirement};
+use prost::Message;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CreationSizeOverflow;
@@ -54,9 +53,6 @@ pub fn packed(tag: u32, value_bytes: usize) -> Result<usize, CreationSizeOverflo
     } else {
         message(tag, value_bytes)
     }
-}
-pub fn unique(value: UniqueId) -> usize {
-    int(1, value.high()) + int(2, value.low())
 }
 pub fn task(value: TaskIdentity) -> Result<usize, CreationSizeOverflow> {
     // QueryExecutionId's original codec creates only inline scalar messages.
@@ -128,46 +124,14 @@ pub fn inbound_header(node: i32, delivery: ExchangeDeliveryRequirement) -> usize
             },
         )
 }
-pub fn catalog_handles(handles: &[CatalogHandle]) -> Result<usize, CreationSizeOverflow> {
-    handles.iter().try_fold(0, |size, handle| {
-        let handle = add(
-            message(1, handle.catalog_name().as_str().len())?,
-            message(2, handle.version().as_bytes().len())?,
-        )?;
-        add(size, message(1, handle)?)
-    })
-}
-
 pub fn descriptor(
     identity: TaskIdentity,
-    key: UniqueId,
     dop: usize,
-    split_bytes: usize,
     topology: usize,
-    catalogs: Option<&[CatalogHandle]>,
 ) -> Result<usize, CreationSizeOverflow> {
-    let mut size = add(
-        add(message(1, task(identity)?)?, message(2, unique(key))?)?,
-        add(
-            add(uint(3, dop as u64), packed(4, split_bytes)?)?,
-            message(5, topology)?,
-        )?,
-    )?;
-    if let Some(catalogs) = catalogs {
-        size = add(size, message(7, catalog_handles(catalogs)?)?)?;
-    }
-    Ok(size)
-}
-pub fn metadata(
-    node_execution_ref: NodeExecutionRef,
-    descriptor: usize,
-    assignment: usize,
-) -> Result<usize, CreationSizeOverflow> {
+    let coordinator = message(1, 16)?;
     add(
-        add(
-            message(1, node_execution(node_execution_ref)?)?,
-            message(2, descriptor)?,
-        )?,
-        message(5, assignment)?,
+        add(message(1, task(identity)?)?, uint(3, dop as u64))?,
+        add(message(5, topology)?, message(8, coordinator)?)?,
     )
 }

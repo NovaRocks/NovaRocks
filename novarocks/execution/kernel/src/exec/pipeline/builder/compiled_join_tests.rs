@@ -1532,7 +1532,6 @@ fn key_and_residual_row_errors_are_required_errors_of_their_own_roots() {
                     None,
                     None,
                     None,
-                    None,
                     Some(crate::runtime::execution_runtime::test_execution_runtime()),
                 )
                 .with_test_query_memory(),
@@ -1770,7 +1769,7 @@ fn compiled_join_schema_last_slot_keeps_creator_after_plan_and_operators_exit() 
         let tracker = crate::runtime::layout_probe::LayoutProbe::new(
             "join independent output schema creator",
         );
-        let runtime = RuntimeState::new(None, None, None, None, None, None, Arc::clone(&error));
+        let runtime = RuntimeState::new(None, None, None, None, None, Arc::clone(&error));
         let factory =
             super::aggregate_fixture::runtime_construction_factory(tracker.clone(), error);
         operator.set_construction_factory(factory.clone());
@@ -2077,7 +2076,7 @@ fn compiled_join_output_last_batch_ref_keeps_original_source_creator() {
         assert!(source_tracker.current() > 0);
         let tracker =
             crate::runtime::layout_probe::LayoutProbe::new("join owned output construction");
-        let runtime = RuntimeState::new(None, None, None, None, None, None, Arc::clone(&error));
+        let runtime = RuntimeState::new(None, None, None, None, None, Arc::clone(&error));
         let factory =
             super::aggregate_fixture::runtime_construction_factory(tracker.clone(), error);
         operator.set_construction_factory(factory.clone());
@@ -2306,7 +2305,7 @@ pub(crate) fn with_hash_probe(
         ChunkSchema::from_compiled_layout(source.output_layout()).unwrap(),
     );
     let tracker = crate::runtime::layout_probe::LayoutProbe::new("duplicate hash match cursor");
-    let runtime = RuntimeState::new(None, None, None, None, None, None, Arc::clone(&error));
+    let runtime = RuntimeState::new(None, None, None, None, None, Arc::clone(&error));
     let factory =
         super::aggregate_fixture::runtime_construction_factory(tracker.clone(), error.clone());
     for operator in [&mut probe, &mut build, &mut finalize] {
@@ -2754,7 +2753,6 @@ fn b3_input_sinks_seal_each_real_e_and_leave_construction_to_finalize_sources() 
             let task_owner = task_owned.then(Owner::new);
             let runtime = if let Some(owner) = &task_owner {
                 RuntimeState::new(
-                    None,
                     None,
                     None,
                     None,
@@ -3460,7 +3458,6 @@ fn b3_naa_required_eligibility_error_keeps_sparse_original_pair_row_after_earlie
                 None,
                 None,
                 None,
-                None,
                 Some(crate::runtime::execution_runtime::test_execution_runtime()),
             )
             .with_test_query_memory(),
@@ -3568,7 +3565,6 @@ fn nested_loop_left_mark_preserves_a_late_required_error_after_true() {
         1,
         Arc::new(
             RuntimeState::for_local_execution(
-                None,
                 None,
                 None,
                 None,

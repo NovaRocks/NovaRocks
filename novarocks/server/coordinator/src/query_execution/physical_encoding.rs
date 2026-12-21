@@ -925,8 +925,7 @@ fn completed_plan_scheduling_facts(
             })?;
             scans.push(SchedulingScanFacts {
                 node_id: wire_node_id(node.id)?,
-                ranges: Vec::new(),
-                runtime_splits: Some(encoding.placement),
+                placement: encoding.placement,
             });
         }
         fragments.insert(
@@ -1600,10 +1599,8 @@ mod tests {
         (plan, encoded)
     }
 
-    /// The compiled carrier freezes every fragment of a real FE plan once, as
-    /// a `FrozenFragment` that holds only the package. The task codec reads
-    /// it as a compiled carrier, the package receiver reads the package back,
-    /// and every fact the Coordinator keeps equals the physical plan's.
+    /// Each deployment shares the exact original package. Decode it through the
+    /// production reader and compare retained facts with the physical plan.
     #[test]
     fn the_compiled_carrier_freezes_each_fragment_as_a_package_with_the_plans_facts() {
         use novarocks_plan_codec::physical_package_v2::decode_fragment_package;
@@ -1684,23 +1681,16 @@ mod tests {
                     "{sql}: fragment {id} sink branches are the plan edges' destinations"
                 );
 
-                let carried = novarocks_rpc_codec::creation::decode_static_package(
-                    artifact.content(),
-                    novarocks_rpc_codec::FieldPath::root("frozen_fragment"),
-                )
-                .unwrap_or_else(|error| {
-                    panic!("{sql}: fragment {id} is a compiled carrier: {error}")
-                });
+                let carried = artifact.content().bytes();
                 assert_eq!(
-                    carried.package().as_ref(),
+                    carried.as_ref(),
                     packages[&fragment.id()].as_slice(),
                     "{sql}: fragment {id} carries exactly its frozen package"
                 );
-                let decoded =
-                    decode_fragment_package(carried.package(), &model, &decode_limits(), &control)
-                        .unwrap_or_else(|error| {
-                            panic!("{sql}: fragment {id} package receives: {error}")
-                        });
+                let decoded = decode_fragment_package(carried, &model, &decode_limits(), &control)
+                    .unwrap_or_else(|error| {
+                        panic!("{sql}: fragment {id} package receives: {error}")
+                    });
                 assert_eq!(decoded.fragment().id(), fragment.id());
                 assert_eq!(decoded.fragment().root(), fragment.root());
                 assert_eq!(decoded.fragment().sink(), fragment.sink());

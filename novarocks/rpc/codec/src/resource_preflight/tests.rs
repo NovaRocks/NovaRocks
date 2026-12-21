@@ -21,8 +21,7 @@ use novarocks_proto::novarocks;
 use prost::Message;
 
 #[test]
-fn creation_decodes_wide_frozen_topology_and_exact_assignment() {
-    use crate::creation::take_task_assignment;
+fn creation_decodes_wide_frozen_topology() {
     use crate::descriptor::encode_task_descriptor;
     use crate::identity::{encode_node_execution_ref, encode_task_identity};
     use crate::operation::{DecodedOperation, decode_operation, encode_create_task};
@@ -31,7 +30,6 @@ fn creation_decodes_wide_frozen_topology_and_exact_assignment() {
     use novarocks_execution_types::{
         FrozenBytes, NodeExecutionRef, OperationEnvelope, OperationKind, TaskIdentity,
     };
-    use novarocks_proto::common;
 
     let execution =
         QueryExecutionId::new(QueryId::new(11, 12), AttemptId::new(3).unwrap()).unwrap();
@@ -49,7 +47,6 @@ fn creation_decodes_wide_frozen_topology_and_exact_assignment() {
             process,
         )
     };
-    let unique = |hi, lo| common::UniqueId { hi, lo };
     let destinations = |node, count| {
         (1..=count)
             .map(|id| novarocks::TaskExchangeDestination {
@@ -98,46 +95,21 @@ fn creation_decodes_wide_frozen_topology_and_exact_assignment() {
             .collect(),
     };
     let descriptor = novarocks::TaskDescriptor {
-        split_plan_nodes: (0..1_025).collect(),
         topology: Some(topology),
         identity: Some(encode_task_identity(identity(2, 3))),
-        task_key: Some(unique(7, 8)),
+        coordinator_process_id: encode_node_execution_ref(node_execution).coordinator_process_id,
         pipeline_dop: 4,
-        catalog_handles: None,
     };
-    let assignment = novarocks::TaskAssignment {
-        sink_edge_ids: (1..=257).rev().collect(),
-        initial_scan_ranges: (0..1_025)
-            .map(|plan_node_id| novarocks::TaskScanRanges {
-                plan_node_id,
-                ..Default::default()
-            })
-            .collect(),
-        instance_ordinal: 0,
-    };
-    let fragment = FrozenBytes::freeze_encoded(
-        novarocks::FrozenFragment {
-            package: prost::bytes::Bytes::from_static(b"opaque fragment package"),
-        }
-        .encode_to_vec(),
-    );
-    let decode = |descriptor, assignment| -> Result<_, ProtocolError> {
-        let metadata = FrozenBytes::freeze_encoded(
-            novarocks::CreationMetadata {
-                node_execution: Some(encode_node_execution_ref(node_execution)),
-                descriptor: Some(descriptor),
-                initial_domains: Vec::new(),
-                assignment: Some(assignment),
-            }
-            .encode_to_vec(),
-        );
+    let fragment = FrozenBytes::freeze_encoded(b"opaque fragment package".to_vec());
+    let decode = |descriptor: novarocks::TaskDescriptor| -> Result<_, ProtocolError> {
+        let deployment = FrozenBytes::freeze_encoded(descriptor.encode_to_vec());
         let operation = encode_create_task(
             OperationEnvelope::with_default_wait(
                 novarocks_execution_types::testkit::task_operation_id(),
                 OperationKind::CreateTask,
             ),
             &fragment,
-            &metadata,
+            &deployment,
         );
         match decode_operation(&operation, FieldPath::root("operation"))? {
             DecodedOperation::CreateTask(create) => Ok(create),
@@ -145,39 +117,13 @@ fn creation_decodes_wide_frozen_topology_and_exact_assignment() {
         }
     };
 
-    let accepted = decode(descriptor.clone(), assignment.clone()).unwrap();
+    let accepted = decode(descriptor.clone()).unwrap();
     assert_eq!(encode_task_descriptor(accepted.descriptor()), descriptor);
-    let (_, input) = accepted.into_parts();
-    let (_, content) = input.into_parts();
     assert_eq!(
-        take_task_assignment(content).unwrap().into_wire().unwrap(),
-        assignment
+        accepted.input().fragment_package().bytes(),
+        fragment.bytes()
     );
 
-    let mut wrong_sink = assignment.clone();
-    wrong_sink.sink_edge_ids[0] = 258;
-    assert_eq!(
-        decode(descriptor.clone(), wrong_sink).err().unwrap().kind(),
-        &ProtocolErrorKind::InconsistentFields
-    );
-    let mut duplicate_sink = assignment.clone();
-    duplicate_sink.sink_edge_ids[0] = 256;
-    assert_eq!(
-        decode(descriptor.clone(), duplicate_sink)
-            .err()
-            .unwrap()
-            .kind(),
-        &ProtocolErrorKind::DuplicateField
-    );
-    let mut duplicate_scan = assignment.clone();
-    duplicate_scan.initial_scan_ranges[1_024].plan_node_id = 1_023;
-    assert_eq!(
-        decode(descriptor.clone(), duplicate_scan)
-            .err()
-            .unwrap()
-            .kind(),
-        &ProtocolErrorKind::DuplicateField
-    );
     let mut wrong_roster = descriptor;
     wrong_roster.topology.as_mut().unwrap().inbound[0]
         .position_shard_source_dops
@@ -186,33 +132,8 @@ fn creation_decodes_wide_frozen_topology_and_exact_assignment() {
         .sender_dops
         .pop();
     assert_eq!(
-        decode(wrong_roster, assignment).err().unwrap().kind(),
+        decode(wrong_roster).err().unwrap().kind(),
         &ProtocolErrorKind::InconsistentFields
-    );
-}
-
-#[test]
-fn catalog_metadata_bounds_decoded_allocations_across_merged_descriptors() {
-    let mut empty_handle = Vec::new();
-    write_bytes_field(&mut empty_handle, 1, &[]);
-    let per_object = 2
-        * (std::mem::size_of::<novarocks_proto::catalog::CatalogHandle>()
-            + std::mem::size_of::<CatalogHandle>())
-        + 2 * std::mem::size_of::<usize>();
-    let count = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES / per_object / 2 + 1;
-    let mut handles = Vec::new();
-    for _ in 0..count {
-        handles.extend_from_slice(&empty_handle);
-    }
-    let mut descriptor = Vec::new();
-    write_bytes_field(&mut descriptor, 7, &handles);
-    let mut metadata = Vec::new();
-    write_bytes_field(&mut metadata, 2, &descriptor);
-    assert!(check_creation_metadata(&metadata).is_ok());
-    write_bytes_field(&mut metadata, 2, &descriptor);
-    assert_eq!(
-        check_creation_metadata(&metadata).unwrap_err().to_string(),
-        "catalog metadata exceeds decode capacity"
     );
 }
 
@@ -244,15 +165,6 @@ fn managed_catalog_domains_share_the_decode_budget_across_batch_items() {
         check_operation_batch(&batch).unwrap_err().to_string(),
         "catalog metadata exceeds decode capacity"
     );
-}
-
-#[test]
-fn a_retired_instance_parameter_field_is_no_longer_a_creation_carrier() {
-    // Field 3 is reserved and is not walked. Prost remains the sole
-    // interpreter of unknown fields.
-    let mut metadata = Vec::new();
-    write_bytes_field(&mut metadata, 3, &[0x5a, 0x00]);
-    assert!(check_creation_metadata(&metadata).is_ok());
 }
 
 #[test]
@@ -290,12 +202,7 @@ fn nested_domain_limits_are_checked_before_prost_expansion() {
     write_bytes_field(&mut open, 2, &vec![0; MAX_OPEN_EDGES + 1]);
     let mut domain = Vec::new();
     write_bytes_field(&mut domain, 3, &open);
-    let mut metadata = Vec::new();
-    write_bytes_field(&mut metadata, 4, &domain);
-    assert_eq!(
-        check_creation_metadata(&metadata).unwrap_err().to_string(),
-        "open exchange domain exceeds 256 edges"
-    );
+    assert!(scan_task_domain(&domain).is_err());
 
     let mut credential = Vec::new();
     for _ in 0..=crate::domain::MAX_CREDENTIAL_DESCRIPTORS {

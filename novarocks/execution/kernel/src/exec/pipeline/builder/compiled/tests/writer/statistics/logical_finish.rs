@@ -385,7 +385,6 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
         None,
         None,
         Some(WRITER_FINST),
-        None,
         Some(fixture.runtime.clone()),
         baseline.error_state().clone(),
     ));
@@ -539,7 +538,6 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
         None,
         None,
         Some(FINISH_FINST),
-        None,
         Some(fixture.runtime.clone()),
         finish_original.error_state().clone(),
     ));

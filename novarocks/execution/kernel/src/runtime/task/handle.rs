@@ -112,8 +112,7 @@ mod owner_tests {
     use crate::exec::fragment::program::FragmentContractVersion;
     use crate::runtime::query_options::QueryOptions;
     use crate::runtime::task::instance::{
-        ExchangeInputAssignments, InstanceOrdinal, ScanAssignments, TaskInstanceSpec, TaskKey,
-        TaskRuntimeOptions, TaskSinkAssignment,
+        ExchangeInputAssignments, TaskInstanceSpec, TaskKey, TaskRuntimeOptions, TaskSinkAssignment,
     };
     use crate::runtime::task::io::{
         ExchangeReceiverKey, ExchangeReceiverPort, ExchangeReceiverRegistration,
@@ -294,12 +293,10 @@ mod owner_tests {
             FragmentContractVersion::CURRENT,
             QueryId::new(task_key.high() - 2, task_key.low() - 2),
             TaskKey::new(task_key),
-            ScanAssignments::default(),
             ExchangeInputAssignments::default(),
             TaskSinkAssignment::None,
             TaskRuntimeOptions::new(QueryOptions::default(), false),
             NonZeroUsize::MIN,
-            InstanceOrdinal::try_new(1).unwrap(),
         );
         CompiledTaskSubmission::try_new(
             program,
@@ -1439,7 +1436,6 @@ mod owner_tests {
             FragmentContractVersion::CURRENT,
             QueryId::new(84_498, 1),
             TaskKey::new(id),
-            ScanAssignments::default(),
             ExchangeInputAssignments::new(BTreeMap::from([(
                 node,
                 ExchangeInputAssignment::new(NonZeroUsize::MIN),
@@ -1447,7 +1443,6 @@ mod owner_tests {
             TaskSinkAssignment::None,
             TaskRuntimeOptions::new(QueryOptions::default(), false),
             NonZeroUsize::MIN,
-            InstanceOrdinal::try_new(1).unwrap(),
         );
         let submission = CompiledTaskSubmission::try_new(
             program,

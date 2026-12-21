@@ -516,7 +516,6 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
             task_key,
             None,
             None,
-            None,
         ));
         let completion = DriverGroupCompletion::new_prepared(2, control);
         let (stopped_tx, stopped_rx) = mpsc::channel();

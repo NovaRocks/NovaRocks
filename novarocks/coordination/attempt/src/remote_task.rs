@@ -273,16 +273,9 @@ impl RemoteTask {
             .verify_node_execution(seed.node_execution())
             .map(|()| seed.node_execution())
             .map_err(TaskExecutionError::Identity)?;
-        let mut domains =
+        let domains =
             TaskDomainIntentTracker::new(seed.split_plan_nodes().iter().copied(), outbound_edges)
                 .with_exchange_destinations(outbound_destinations);
-        for &(node, offer) in &seed.initial_splits {
-            if !domains.record_initial_split(node, offer) {
-                return Err(TaskExecutionError::DomainReceipt(format!(
-                    "invalid initial split assignment for {identity} node {node}"
-                )));
-            }
-        }
         Ok(Self {
             released_payloads: Vec::new(),
             identity,

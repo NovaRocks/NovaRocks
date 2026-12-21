@@ -58,14 +58,12 @@ use novarocks_execution_types::task_execution::transition::NodeExecutionState;
 use novarocks_proto::{catalog, novarocks};
 use prost::Message;
 
-use crate::creation::decode_task_assignment;
 use crate::descriptor::decode_task_descriptor;
 use crate::domain::{
     DecodedNodeExecutionDomain, DecodedTaskDomain, MAX_DOMAIN_UPDATES, WireContent,
     decode_catalog_assignment, decode_credential_domain, decode_node_execution_domain,
     decode_plan_node_split_receipt, decode_task_domain,
 };
-use crate::resource_preflight::check_creation_metadata;
 
 /// Domain separation tags for the shared facts the creation header installs.
 /// They are distinct from the tags an advance uses, because the same content
@@ -148,7 +146,6 @@ pub fn encode_envelope(value: OperationEnvelope) -> novarocks::TaskOperationEnve
 pub struct DecodedCreateTask {
     request: CreateTask,
     input: TaskCreationInput,
-    initial_domains: Vec<DecodedTaskDomain>,
     retained_bytes: usize,
 }
 
@@ -164,10 +161,6 @@ impl DecodedCreateTask {
     /// The creation input, for the owner that will move it to its winner.
     pub const fn input(&self) -> &TaskCreationInput {
         &self.input
-    }
-
-    pub fn initial_domains(&self) -> &[DecodedTaskDomain] {
-        &self.initial_domains
     }
 
     /// The neutral request and the creation input it travels with.
@@ -268,7 +261,6 @@ impl DecodedCreationHeader {
                 request.identity.clone(),
             )
             .with_max_wait(request.envelope.max_wait())
-            .with_required_task_catalogs(true)
             .with_query_deadline(request.query_deadline),
         )
     }
@@ -378,101 +370,32 @@ pub fn decode_operation(
                 OperationKind::CreateTask,
                 path.field("envelope"),
             )?;
-            check_creation_metadata(create.creation_metadata.as_ref()).map_err(|error| {
-                out_of_range(
-                    create_path.clone().field("creation_metadata"),
-                    error.to_string(),
-                )
-            })?;
-            // The static fragment stays opaque here: only the backend
-            // that wins this identity's creation interprets it.
-            // Each retained item owns only its bounded fields. Prost Bytes can
-            // otherwise keep a whole multi-item request allocation alive.
-            let metadata = novarocks::CreationMetadata::decode(
-                prost::bytes::Bytes::copy_from_slice(create.creation_metadata.as_ref()),
-            )
-            .map_err(|error| {
-                invalid(
-                    create_path.clone().field("creation_metadata"),
-                    format!("invalid creation metadata: {error}"),
-                )
-            })?;
-            let node_execution = metadata.node_execution.as_ref().ok_or_else(|| {
-                missing(
-                    create_path
-                        .clone()
-                        .field("creation_metadata")
-                        .field("node_execution"),
-                    "create requires a node execution reference",
-                )
-            })?;
-            let node_execution = decode_node_execution_ref(
-                node_execution,
-                create_path
-                    .clone()
-                    .field("creation_metadata")
-                    .field("node_execution"),
-            )?;
-            let descriptor = metadata.descriptor.as_ref().ok_or_else(|| {
-                missing(
-                    create_path
-                        .clone()
-                        .field("creation_metadata")
-                        .field("descriptor"),
-                    "create requires a descriptor",
-                )
-            })?;
-            let descriptor = decode_task_descriptor(
-                descriptor,
-                create_path
-                    .clone()
-                    .field("creation_metadata")
-                    .field("descriptor"),
-            )?;
-            let assignment = metadata.assignment.ok_or_else(|| {
-                missing(
-                    create_path
-                        .clone()
-                        .field("creation_metadata")
-                        .field("assignment"),
-                    "create requires a task assignment",
-                )
-            })?;
-            let assignment = decode_task_assignment(
-                assignment,
-                &descriptor,
-                create_path
-                    .clone()
-                    .field("creation_metadata")
-                    .field("assignment"),
-            )?;
-            let initial_domains = decode_task_domains(
-                &metadata.initial_domains,
-                create_path
-                    .clone()
-                    .field("creation_metadata")
-                    .field("initial_domains"),
-            )?;
-            let request = CreateTask::try_new(
-                envelope.operation_id(),
-                node_execution,
-                descriptor,
-                initial_domains
-                    .iter()
-                    .map(DecodedTaskDomain::as_neutral)
-                    .collect(),
-            )
-            .map_err(|error| invalid(create_path, error.to_string()))?;
-            let input = TaskCreationInput::new(
-                FrozenBytes::freeze(prost::bytes::Bytes::copy_from_slice(
-                    create.frozen_fragment.as_ref(),
-                )),
-                Box::new(assignment),
-            );
+            if create.fragment_package.is_empty() {
+                return Err(missing(
+                    create_path.field("fragment_package"),
+                    "create requires a fragment package",
+                ));
+            }
+            let deployment_path = create_path.field("deployment");
+            if create.deployment.is_empty() {
+                return Err(missing(deployment_path, "create requires a deployment"));
+            }
+            let wire =
+                novarocks::TaskDescriptor::decode(create.deployment.as_ref()).map_err(|error| {
+                    invalid(
+                        deployment_path.clone(),
+                        format!("invalid task deployment: {error}"),
+                    )
+                })?;
+            let descriptor = decode_task_descriptor(&wire, deployment_path)?;
+            let request = CreateTask::new(envelope.operation_id(), descriptor);
+            // Isolate the package so that the winner cannot pin an entire batch.
+            let input = TaskCreationInput::new(FrozenBytes::freeze(
+                prost::bytes::Bytes::copy_from_slice(&create.fragment_package),
+            ));
             Ok(DecodedOperation::CreateTask(DecodedCreateTask {
                 request: request.with_max_wait(envelope.max_wait()),
                 input,
-                initial_domains,
                 retained_bytes: src.encoded_len(),
             }))
         }
@@ -1375,15 +1298,15 @@ pub fn encode_node_execution_state(value: NodeExecutionState) -> Option<i32> {
 /// re-encodes the plan or the metadata.
 pub fn encode_create_task(
     envelope: OperationEnvelope,
-    frozen_fragment: &FrozenBytes,
-    creation_metadata: &FrozenBytes,
+    fragment_package: &FrozenBytes,
+    deployment: &FrozenBytes,
 ) -> novarocks::TaskOperation {
     novarocks::TaskOperation {
         envelope: Some(encode_envelope(envelope)),
         operation: Some(novarocks::task_operation::Operation::CreateTask(
             novarocks::CreateTaskRequest {
-                frozen_fragment: frozen_fragment.to_bytes(),
-                creation_metadata: creation_metadata.to_bytes(),
+                fragment_package: fragment_package.to_bytes(),
+                deployment: deployment.to_bytes(),
             },
         )),
     }
@@ -1943,21 +1866,14 @@ pub fn encode_node_execution_domain_receipt(
     })
 }
 
-/// Encodes a create acknowledgement.
-///
-/// Returns `None` when any accepted domain holds a progression the wire cannot
-/// carry, so a conflict can never be shipped as part of an applied create.
-pub fn encode_create_task_ack(value: &CreateTaskReceipt) -> Option<novarocks::CreateTaskAck> {
-    Some(novarocks::CreateTaskAck {
+pub fn encode_create_task_ack(value: &CreateTaskReceipt) -> novarocks::CreateTaskAck {
+    novarocks::CreateTaskAck {
         identity: Some(crate::identity::encode_task_identity(value.identity())),
-        accepted_domains: encode_task_domain_receipts(value.domains())?,
         current_status: Some(crate::status::encode_task_status(value.current_status())),
-    })
+    }
 }
 
-/// Encodes an update acknowledgement.
-///
-/// Returns `None` for the same reason a create acknowledgement does.
+/// A domain conflict cannot be encoded as an applied update.
 pub fn encode_update_task_ack(value: &UpdateTaskReceipt) -> Option<novarocks::UpdateTaskAck> {
     Some(novarocks::UpdateTaskAck {
         identity: Some(crate::identity::encode_task_identity(value.identity())),
@@ -1995,7 +1911,6 @@ pub fn decode_create_task_ack(
             "a create acknowledgement names a different task than the request",
         ));
     }
-    let domains = decode_task_domain_receipts(&src.accepted_domains, path.clone())?;
     let status = src.current_status.as_ref().ok_or_else(|| {
         missing(
             path.clone().field("current_status"),
@@ -2010,7 +1925,7 @@ pub fn decode_create_task_ack(
             "a create acknowledgement carries the status of a different task",
         ));
     }
-    Ok(CreateTaskReceipt::new(identity, domains, status))
+    Ok(CreateTaskReceipt::new(identity, status))
 }
 
 /// Decodes an update acknowledgement against the identity the caller sent.

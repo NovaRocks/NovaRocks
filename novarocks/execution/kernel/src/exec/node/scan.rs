@@ -123,38 +123,9 @@ pub trait ScanOp: Send + Sync {
     }
 }
 
-/// Instance-decoded, proto-free connector ranges handed to [`ScanSource::bind`].
-///
-/// The wire -> connector-range conversion lives in the decoders; this enum is
-/// that conversion's already-enriched output. Keeping it proto-free lets the
-/// wire-free connector layer materialize a per-instance [`ScanOp`] from static
-/// config plus these ranges.
-///
-/// Every variant is consumed at execution time: the decoders route the
-/// enriched ranges into the instance's `ScanAssignment`, and
-/// `materialize_scan_bindings` replays them through `ScanSource::bind` to
-/// produce the per-instance `ScanOp`.
-#[derive(Clone, Debug)]
-pub enum BoundScanRanges {
-    /// No frozen range: a connector scan's work arrives as splits at runtime,
-    /// and a system relation is read without any.
-    None,
-    /// Schema scans carry only the per-instance assignment gate.
-    SchemaSelection { should_scan: bool },
-}
-
-/// Static, proto-free description of a scan source that materializes a
-/// per-instance [`ScanOp`] from [`BoundScanRanges`].
-///
-/// `bind` performs only "connector-ranges + static config -> op"; all wire
-/// decoding happens earlier in the decoders. This keeps the connector layer
-/// uniform and free of proto/thrift types. Later KRN-1 phases store an
-/// Task-owned `Arc<dyn ScanSource>` values bind their exact assignment at execution time.
+/// A Task-owned source binds a fresh operation to its installed split queue.
 pub trait ScanSource: Send + Sync {
-    fn bind(
-        &self,
-        ranges: BoundScanRanges,
-    ) -> crate::runtime::task::ExecutionResult<Arc<dyn ScanOp>>;
+    fn bind(&self) -> crate::runtime::task::ExecutionResult<Arc<dyn ScanOp>>;
 
     fn profile_name(&self) -> Option<String> {
         None

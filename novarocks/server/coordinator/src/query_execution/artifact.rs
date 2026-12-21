@@ -29,10 +29,9 @@ mod task_manifest_binding;
     reason = "These move-only bindings form the internal RPC adapter contract."
 )]
 pub(crate) use task_manifest_binding::{
-    BoundManifestBackend, BoundManifestEdge, BoundManifestFrozenUnits, BoundManifestNodeExecution,
-    BoundManifestPartitionKind, BoundManifestProducer, BoundManifestScanAssignment,
-    BoundManifestScanWork, BoundManifestTask, BoundWriterCohort, FrozenAttemptTopology,
-    TaskManifestBinding,
+    BoundManifestBackend, BoundManifestEdge, BoundManifestNodeExecution,
+    BoundManifestPartitionKind, BoundManifestProducer, BoundManifestTask, BoundWriterCohort,
+    FrozenAttemptTopology, TaskManifestBinding,
 };
 
 pub use submission::{
@@ -589,20 +588,6 @@ impl PreparedDistributedQuery {
         Arc::ptr_eq(&self.bundle, &other.bundle)
     }
 
-    /// The facts scheduling reads, as a value rather than a borrow of the
-    /// plan carrier.
-    ///
-    /// Scheduling never wanted the carrier: it reads which fragments exist, in
-    /// what order, which of them read a connector and how that read gets its
-    /// work, and how rows flow between them. Handing it a value keeps it that
-    /// way, and is what lets a completed plan and a sealed plan reach the same
-    /// scheduler by projecting into the same facts.
-    pub fn scheduling_facts(
-        &self,
-    ) -> &crate::query_execution::fragment_scheduling::FragmentSchedulingFacts {
-        self.plan_facts.scheduling()
-    }
-
     pub(crate) fn statement_detail_nodes(
         &self,
     ) -> Option<Arc<crate::query_execution::attempt_plan_facts::StatementDetailNodes>> {
@@ -707,7 +692,6 @@ impl PreparedDistributedQuery {
             }
         }
 
-        let scheduling = self.scheduling_facts();
         let mut by_fragment = BTreeMap::<FragmentId, Vec<TaskPlacement>>::new();
         let mut task_location = BTreeMap::new();
         for task in manifest.tasks() {
@@ -720,43 +704,6 @@ impl PreparedDistributedQuery {
                         task.identity()
                     ))
                 })?;
-            let mut scan_ranges = BTreeMap::new();
-            for work in task.scan_work() {
-                let node_id = work.scan().node_id();
-                let ranges = scheduling
-                    .scan_ranges(task.fragment_id(), node_id)
-                    .ok_or_else(|| {
-                        contract_error(format!(
-                            "Task manifest scan node {node_id} has no frozen scan work in fragment {}",
-                            task.fragment_id()
-                        ))
-                    })?;
-                let assigned = match work.assignment() {
-                    BoundManifestScanAssignment::RuntimeSplits => Vec::new(),
-                    BoundManifestScanAssignment::FrozenUnits(units) => {
-                        let mut selected = Vec::with_capacity(units.len().get());
-                        for offset in 0..units.len().get() {
-                            let index = units
-                                .stride()
-                                .get()
-                                .checked_mul(offset)
-                                .and_then(|delta| units.first_ordinal().checked_add(delta))
-                                .ok_or_else(|| {
-                                    contract_error(format!(
-                                        "Task manifest frozen scan assignment overflows for node {node_id}"
-                                    ))
-                                })?;
-                            selected.push(ranges.get(index).cloned().ok_or_else(|| {
-                                contract_error(format!(
-                                    "Task manifest frozen scan assignment index {index} is outside node {node_id} work"
-                                ))
-                            })?);
-                        }
-                        selected
-                    }
-                };
-                scan_ranges.insert(node_id, assigned);
-            }
             let placements = by_fragment.entry(task.fragment_id()).or_default();
             if placements.len() != task.instance_index() {
                 return Err(contract_error(format!(
@@ -765,16 +712,21 @@ impl PreparedDistributedQuery {
                     task.instance_index()
                 )));
             }
-            task_location.insert(task.identity(), (task.fragment_id(), task.instance_index()));
-            placements.push(TaskPlacement {
+            let placement = TaskPlacement {
                 fragment_id: task.fragment_id(),
                 instance_index: task.instance_index(),
                 task_key: task.task_key(),
                 worker_index: backend.worker_index(),
                 #[cfg(test)]
                 endpoint: backend.endpoint().clone(),
-                scan_ranges,
-            });
+                #[cfg(test)]
+                scan_nodes: task.scans().iter().map(|scan| scan.node_id()).collect(),
+            };
+            task_location.insert(
+                task.identity(),
+                (placement.fragment_id, placement.instance_index),
+            );
+            placements.push(placement);
         }
 
         let (root_fragment_id, root_instance_index) = task_location
@@ -1347,63 +1299,12 @@ impl ValidatedFragmentSchedule {
     }
 }
 
-/// The task-local creation facts of one placement, before its task is bound
-/// to exact exchange edges.
-///
-/// These are the only per-instance facts the coordinator decides at placement:
-/// the instance's position in its fragment, the task width its fragment was
-/// given, and the scan ranges frozen into it. Identity, kernel key and
-/// topology come from the task graph, and query-wide options from the
-/// established node execution, so none of them is repeated here.
-#[derive(Clone, Debug)]
-pub(crate) struct PlacementAssignment {
-    instance_ordinal: u32,
-    pipeline_dop: std::num::NonZeroUsize,
-    initial_scan_ranges: BTreeMap<i32, Vec<novarocks_rpc_codec::lifecycle::ScanRangeParams>>,
-}
-
-impl PlacementAssignment {
-    pub(crate) fn new(
-        instance_ordinal: u32,
-        pipeline_dop: std::num::NonZeroUsize,
-        initial_scan_ranges: BTreeMap<i32, Vec<novarocks_rpc_codec::lifecycle::ScanRangeParams>>,
-    ) -> Self {
-        Self {
-            instance_ordinal,
-            pipeline_dop,
-            initial_scan_ranges,
-        }
-    }
-
-    /// This instance's position among its fragment's instances.
-    pub(crate) const fn instance_ordinal(&self) -> u32 {
-        self.instance_ordinal
-    }
-
-    /// The task width this instance's fragment was given.
-    pub(crate) const fn pipeline_dop(&self) -> std::num::NonZeroUsize {
-        self.pipeline_dop
-    }
-
-    /// Moves the scan ranges frozen into this instance out, per scan plan
-    /// node, so the creation seed that takes them is their only holder.
-    ///
-    /// A node served by runtime split delivery is present with no ranges:
-    /// the entry is how the instance says the node is its, and the ranges
-    /// arrive later as a separate domain.
-    pub(crate) fn into_initial_scan_ranges(
-        self,
-    ) -> BTreeMap<i32, Vec<novarocks_rpc_codec::lifecycle::ScanRangeParams>> {
-        self.initial_scan_ranges
-    }
-}
-
 pub struct ValidatedSubmission {
     worker_index: usize,
     task_key: UniqueId,
     execution_id: QueryExecutionId,
     fragment: Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
-    assignment: PlacementAssignment,
+    pipeline_dop: std::num::NonZeroUsize,
 }
 
 impl ValidatedSubmission {
@@ -1412,14 +1313,14 @@ impl ValidatedSubmission {
         submission_task_key: UniqueId,
         execution_id: QueryExecutionId,
         fragment: Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
-        assignment: PlacementAssignment,
+        pipeline_dop: std::num::NonZeroUsize,
     ) -> Self {
         Self {
             worker_index,
             task_key: submission_task_key,
             execution_id,
             fragment,
-            assignment,
+            pipeline_dop,
         }
     }
 
@@ -1439,19 +1340,14 @@ impl ValidatedSubmission {
         self.execution_id
     }
 
-    /// Hands the shared frozen fragment and this instance's own assignment to
-    /// the task protocol.
-    ///
-    /// Every placement of one fragment holds the same frozen fragment. The
-    /// task graph binds the instance to its exact edges later, and only then
-    /// can its creation metadata exist.
+    /// Retain the shared package until the graph binds the task's topology.
     pub(crate) fn into_creation_parts(
         self,
     ) -> (
         Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
-        PlacementAssignment,
+        std::num::NonZeroUsize,
     ) {
-        (self.fragment, self.assignment)
+        (self.fragment, self.pipeline_dop)
     }
 }
 

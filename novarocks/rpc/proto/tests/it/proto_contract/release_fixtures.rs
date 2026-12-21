@@ -15,8 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::collections::HashMap;
-
 use prost::Message;
 
 use novarocks_proto::{common, novarocks};
@@ -53,57 +51,6 @@ fn release_query_options() -> novarocks::QueryOptions {
     }
 }
 
-fn release_scan_range() -> novarocks::ScanRangeParams {
-    novarocks::ScanRangeParams {
-        range: Some(novarocks::ScanRange {
-            kind: Some(novarocks::scan_range::Kind::File(
-                novarocks::FileScanRange {
-                    file_format: "PARQUET".to_string(),
-                    full_path: Some("s3://bucket/data.parquet".to_string()),
-                    relative_path: Some("data.parquet".to_string()),
-                    table_id: Some(99),
-                    offset: 8,
-                    length: 16,
-                    file_length: 128,
-                    delete_files: vec![novarocks::IcebergDeleteFile {
-                        full_path: Some("s3://bucket/delete.parquet".to_string()),
-                        file_format: "PARQUET".to_string(),
-                        file_content: "POSITION_DELETES".to_string(),
-                        length: Some(64),
-                    }],
-                    deletion_vector_descriptor: None,
-                    first_row_id: Some(1_000),
-                    data_sequence_number: Some(44),
-                    modification_time: Some(123_456),
-                    datacache_options: Some(novarocks::DatacacheOptions {
-                        enable_populate_datacache: Some(true),
-                        priority: Some(3),
-                    }),
-                    included_positions: vec![3, 5, 8],
-                    serialized_split: Some("{\"split\":1}".to_string()),
-                    use_iceberg_jni_metadata_reader: true,
-                    change_op: Some(-1),
-                    file_pruning_min_max_values: HashMap::from([(
-                        1,
-                        novarocks::FilePruningMinMaxValue {
-                            value_kind: novarocks::FilePruningValueKind::FilePruningInt as i32,
-                            has_null: true,
-                            all_null: false,
-                            min_int_value: Some(10),
-                            max_int_value: Some(20),
-                            min_float_value: None,
-                            max_float_value: None,
-                        },
-                    )]),
-                },
-            )),
-        }),
-        volume_id: Some(13),
-        empty: Some(false),
-        has_more: Some(false),
-    }
-}
-
 fn release_destination() -> novarocks::TaskExchangeDestination {
     novarocks::TaskExchangeDestination {
         task: Some(novarocks::TaskIdentity {
@@ -120,14 +67,6 @@ fn release_destination() -> novarocks::TaskExchangeDestination {
     }
 }
 
-/// The two CreateTask carriers keep the plan independent of placement while
-/// preserving the release corpus for scan ranges and runtime endpoints.
-fn release_frozen_fragment() -> novarocks::FrozenFragment {
-    novarocks::FrozenFragment {
-        package: b"opaque release package".to_vec().into(),
-    }
-}
-
 fn release_query_execution_id() -> novarocks::QueryExecutionId {
     novarocks::QueryExecutionId {
         query_id: Some(id(1, 2)),
@@ -141,54 +80,36 @@ fn release_worker_process_id() -> novarocks::WorkerProcessId {
     }
 }
 
-fn release_creation_metadata() -> novarocks::CreationMetadata {
-    novarocks::CreationMetadata {
-        node_execution: Some(novarocks::NodeExecutionRef {
+fn release_deployment() -> novarocks::TaskDescriptor {
+    novarocks::TaskDescriptor {
+        coordinator_process_id: Some(novarocks::CoordinatorProcessId {
+            value: vec![1, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 2],
+        }),
+        identity: Some(novarocks::TaskIdentity {
             query_execution_id: Some(release_query_execution_id()),
-            coordinator_process_id: Some(novarocks::CoordinatorProcessId {
-                value: vec![1, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 2],
-            }),
+            stage_id: 1,
+            task_id: 1,
             worker_process_id: Some(release_worker_process_id()),
         }),
-        descriptor: Some(novarocks::TaskDescriptor {
-            identity: Some(novarocks::TaskIdentity {
-                query_execution_id: Some(release_query_execution_id()),
-                stage_id: 1,
-                task_id: 1,
-                worker_process_id: Some(release_worker_process_id()),
-            }),
-            task_key: Some(id(3, 4)),
-            pipeline_dop: 8,
-            split_plan_nodes: vec![11],
-            topology: Some(novarocks::TaskExchangeTopology {
-                outbound: vec![novarocks::TaskExchangeEdge {
-                    edge_id: 1,
-                    destination_node_id: 20,
-                    partitioning: novarocks::ExchangePartitioning::Hash as i32,
-                    destinations: vec![release_destination()],
-                    sender_ordinal: 0,
-                    sender_count: 1,
-                }],
-                inbound: vec![],
-            }),
-            catalog_handles: None,
-        }),
-        initial_domains: vec![],
-        assignment: Some(novarocks::TaskAssignment {
-            instance_ordinal: 9,
-            initial_scan_ranges: vec![novarocks::TaskScanRanges {
-                plan_node_id: 11,
-                ranges: vec![release_scan_range()],
+        pipeline_dop: 8,
+        topology: Some(novarocks::TaskExchangeTopology {
+            outbound: vec![novarocks::TaskExchangeEdge {
+                edge_id: 1,
+                destination_node_id: 20,
+                partitioning: novarocks::ExchangePartitioning::Hash as i32,
+                destinations: vec![release_destination()],
+                sender_ordinal: 0,
+                sender_count: 1,
             }],
-            sink_edge_ids: vec![1],
+            inbound: vec![],
         }),
     }
 }
 
 fn release_create_task_request() -> novarocks::CreateTaskRequest {
     novarocks::CreateTaskRequest {
-        frozen_fragment: release_frozen_fragment().encode_to_vec().into(),
-        creation_metadata: release_creation_metadata().encode_to_vec().into(),
+        fragment_package: bytes::Bytes::from_static(b"compiled package"),
+        deployment: release_deployment().encode_to_vec().into(),
     }
 }
 
@@ -197,151 +118,17 @@ fn release_create_task_carrier_fixtures_decode() {
     let request = release_create_task_request();
     let request = novarocks::CreateTaskRequest::decode(request.encode_to_vec().as_slice())
         .expect("CreateTaskRequest fixture decodes");
-    let fragment = novarocks::FrozenFragment::decode(request.frozen_fragment.as_ref())
-        .expect("FrozenFragment fixture decodes");
-    let metadata = novarocks::CreationMetadata::decode(request.creation_metadata.as_ref())
-        .expect("CreationMetadata fixture decodes");
-    assert_eq!(fragment.package.as_ref(), b"opaque release package");
-    assert_eq!(
-        metadata.node_execution.as_ref().unwrap().query_execution_id,
-        Some(release_query_execution_id())
-    );
-    assert_eq!(
-        metadata.descriptor.as_ref().unwrap().task_key,
-        Some(id(3, 4))
-    );
-    let assignment = metadata
-        .assignment
-        .as_ref()
-        .expect("CreationMetadata fixture assignment");
-    assert_eq!(
-        assignment.instance_ordinal, 9,
-        "CreationMetadata fixture instance_ordinal"
-    );
-    let scan_ranges = assignment
-        .initial_scan_ranges
-        .iter()
-        .find(|node| node.plan_node_id == 11)
-        .expect("CreationMetadata fixture initial_scan_ranges[11]");
-    assert_eq!(
-        scan_ranges.ranges.len(),
-        1,
-        "CreationMetadata fixture initial_scan_ranges[11].ranges.len"
-    );
-    let scan_range = scan_ranges
-        .ranges
-        .first()
-        .and_then(|params| params.range.as_ref())
-        .expect("CreationMetadata fixture initial_scan_ranges[11].ranges[0].range");
-    let file_range = match scan_range.kind.as_ref() {
-        Some(novarocks::scan_range::Kind::File(file)) => file,
-        other => panic!(
-            "CreationMetadata fixture initial_scan_ranges[11].ranges[0].range.kind expected File, got {other:?}"
-        ),
-    };
-    assert_eq!(
-        file_range.file_format, "PARQUET",
-        "CreationMetadata fixture FileScanRange.file_format"
-    );
-    assert_eq!(
-        file_range.full_path.as_deref(),
-        Some("s3://bucket/data.parquet"),
-        "CreationMetadata fixture FileScanRange.full_path"
-    );
-    assert_eq!(
-        file_range.delete_files.len(),
-        1,
-        "CreationMetadata fixture FileScanRange.delete_files.len"
-    );
-    let delete_file = &file_range.delete_files[0];
-    assert_eq!(
-        delete_file.full_path.as_deref(),
-        Some("s3://bucket/delete.parquet"),
-        "CreationMetadata fixture FileScanRange.delete_files[0].full_path"
-    );
-    assert_eq!(
-        delete_file.file_content, "POSITION_DELETES",
-        "CreationMetadata fixture FileScanRange.delete_files[0].file_content"
-    );
-    assert_eq!(
-        delete_file.length,
-        Some(64),
-        "CreationMetadata fixture FileScanRange.delete_files[0].length"
-    );
-    assert_eq!(
-        file_range.first_row_id,
-        Some(1_000),
-        "CreationMetadata fixture FileScanRange.first_row_id"
-    );
-    assert_eq!(
-        file_range.data_sequence_number,
-        Some(44),
-        "CreationMetadata fixture FileScanRange.data_sequence_number"
-    );
-    assert_eq!(
-        file_range
-            .datacache_options
-            .as_ref()
-            .and_then(|options| options.priority),
-        Some(3),
-        "CreationMetadata fixture FileScanRange.datacache_options.priority"
-    );
-    assert_eq!(
-        file_range.included_positions,
-        vec![3, 5, 8],
-        "CreationMetadata fixture FileScanRange.included_positions"
-    );
-    assert_eq!(
-        file_range.serialized_split.as_deref(),
-        Some("{\"split\":1}"),
-        "CreationMetadata fixture FileScanRange.serialized_split"
-    );
-    assert_eq!(
-        file_range.change_op,
-        Some(-1),
-        "CreationMetadata fixture FileScanRange.change_op"
-    );
-    let pruning = file_range
-        .file_pruning_min_max_values
-        .get(&1)
-        .expect("CreationMetadata fixture FileScanRange.file_pruning_min_max_values[1]");
-    assert_eq!(
-        pruning.min_int_value,
-        Some(10),
-        "CreationMetadata fixture FileScanRange.file_pruning_min_max_values[1].min_int_value"
-    );
-    assert_eq!(
-        pruning.max_int_value,
-        Some(20),
-        "CreationMetadata fixture FileScanRange.file_pruning_min_max_values[1].max_int_value"
-    );
-
-    assert_eq!(assignment.sink_edge_ids, vec![1]);
-    let edge = metadata
-        .descriptor
-        .as_ref()
-        .and_then(|descriptor| descriptor.topology.as_ref())
-        .and_then(|topology| topology.outbound.first())
-        .expect("CreationMetadata fixture outbound edge");
-    assert_eq!(edge.edge_id, assignment.sink_edge_ids[0]);
-    assert_eq!(edge.destination_node_id, 20);
-    assert_eq!((edge.sender_ordinal, edge.sender_count), (0, 1));
-    let destination = edge
+    assert_eq!(request.fragment_package.as_ref(), b"compiled package");
+    let deployment = novarocks::TaskDescriptor::decode(request.deployment).unwrap();
+    assert_eq!(deployment, release_deployment());
+    let destination = deployment
+        .topology
+        .unwrap()
+        .outbound
+        .remove(0)
         .destinations
-        .first()
-        .expect("CreationMetadata fixture destination");
-    let endpoint = destination.endpoint.as_ref().expect("destination endpoint");
-    assert_eq!(endpoint.host, "10.0.0.8");
-    assert_eq!(endpoint.port, 8060);
-    assert_eq!(destination.task.as_ref().unwrap().stage_id, 2);
-    assert!(
-        scan_ranges
-            .ranges
-            .first()
-            .and_then(|range| range.range.as_ref())
-            .and_then(|range| range.kind.as_ref())
-            .is_some_and(|kind| matches!(kind, novarocks::scan_range::Kind::File(_)))
-    );
+        .remove(0);
+    assert_eq!(destination, release_destination());
 }
 
 /// Query-wide options travel only in the header that creates a context: a

@@ -20,16 +20,15 @@
 //! The metadata fixture pauses the real preparation callback. Its weak view
 //! neither accepts a conclusion nor creates replacement preparation authority.
 
-use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::{
     execution_health::ExecutionHealth, task::ExecutionFailure, task_control::TaskExecutionControl,
 };
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, CancelReason, CancelTask, CodecOwnedContent,
-    ConfidentialContent, ContentFingerprint, CreateTask, CreationContent, CredentialDomainId,
-    CredentialEpoch, CredentialUpdate, ExchangeTopology, FrozenBytes, NodeExecutionCreationHeader,
-    NodeExecutionRef, OperationOutcome, TaskCreationInput, TaskDescriptor, TaskDomainUpdate,
-    TaskFailureCategory, TaskIdentity, TaskOperationId,
+    ConfidentialContent, ContentFingerprint, CreateTask, CredentialDomainId, CredentialEpoch,
+    CredentialUpdate, ExchangeTopology, FrozenBytes, NodeExecutionCreationHeader, NodeExecutionRef,
+    OperationOutcome, TaskCreationInput, TaskDescriptor, TaskDomainUpdate, TaskFailureCategory,
+    TaskIdentity, TaskOperationId,
 };
 use novarocks_worker::{
     FinalNodeExecutionEvidence, HostRejection, ManualClock, NodeControlConfig, NodeExecutionConfig,
@@ -384,19 +383,6 @@ impl ConfidentialContent for Secret {
         other.encoded_len() == 1
     }
 }
-#[derive(Debug)]
-struct Assignment;
-impl CreationContent for Assignment {
-    fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-    }
-    fn encoded_len(&self) -> usize {
-        0
-    }
-    fn into_stored(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
-        self
-    }
-}
 pub fn factory_from_host(
     host: Arc<dyn novarocks_worker::NodeExecutionHost>,
 ) -> Arc<dyn NodeExecutionHostFactory> {
@@ -653,32 +639,19 @@ impl RpcNodePreparation {
         node.establish_with(node_execution, contents);
         let mut originals = Vec::new();
         for (ordinal, &task) in tasks.iter().enumerate() {
-            let descriptor = TaskDescriptor::try_new(
+            let descriptor = TaskDescriptor::new(
                 task,
-                UniqueId::new(
-                    i64::from(task.stage_id().get()),
-                    i64::from(task.task_id().get()),
-                ),
+                node_execution.coordinator_process_id(),
                 nz(1),
-                vec![],
                 ExchangeTopology::default(),
-            )
-            .unwrap();
-            let request = Arc::new(
-                CreateTask::try_new(
-                    novarocks_execution_types::testkit::task_operation_id(),
-                    node_execution,
-                    descriptor,
-                    vec![],
-                )
-                .unwrap(),
             );
+            let request = Arc::new(CreateTask::new(
+                novarocks_execution_types::testkit::task_operation_id(),
+                descriptor,
+            ));
             let delivery = await_original(node.control.create(
                 request,
-                TaskCreationInput::new(
-                    FrozenBytes::freeze(bytes::Bytes::from_static(&[1])),
-                    Box::new(Assignment),
-                ),
+                TaskCreationInput::new(FrozenBytes::freeze(bytes::Bytes::from_static(&[1]))),
                 0,
                 node.deadline(),
                 node.ingress_responsibility(),
@@ -973,20 +946,13 @@ pub fn inspect_install(
         health,
         1,
     );
-    let node_execution = NodeExecutionRef::new(
-        task.query_execution_id(),
-        novarocks_cluster_types::testkit::coordinator_process_id(),
-        task.worker_process_id(),
-    );
+    let node_execution = descriptor.node_execution();
     node.establish(node_execution);
     let result = node.create(
-        CreateTask::try_new(
+        CreateTask::new(
             novarocks_execution_types::testkit::task_operation_id(),
-            node_execution,
             descriptor,
-            vec![],
-        )
-        .unwrap(),
+        ),
         input,
     );
     assert!(

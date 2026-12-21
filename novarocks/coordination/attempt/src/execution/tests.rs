@@ -31,7 +31,6 @@ fn normal_drain_waits_for_both_sides_of_the_strict_input() {
 }
 
 use crate::start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph};
-use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::{
     ExchangeDeliveryRequirement, ExchangeEdgeId, PlanNodeId, TaskOutputFacts, TaskStatusVersion,
     descriptor::FragmentNodeId,
@@ -58,9 +57,7 @@ fn many_tasks_with_split_node(count: u32, node: Option<PlanNodeId>) -> QueryTask
             FrozenTask {
                 identity,
                 node_execution: seed.node_execution(),
-                task_key: UniqueId::new(i64::from(n), 1),
                 fragment_id: n,
-                initial_splits: Box::new([]),
                 split_plan_nodes: node.into_iter().collect(),
                 creation: FrozenCreation {
                     resource: PayloadRef(NonZeroU64::new(u64::from(n)).unwrap()),

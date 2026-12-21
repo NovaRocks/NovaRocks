@@ -118,7 +118,6 @@ pub(crate) enum NodeCancelHandle {
 pub(crate) enum NodeCreateHandle {
     NodeExecution(super::node_execution_host::NodeExecutionRequestHandle),
     BeforeNodeExecution(ControlRequestHandle),
-    MissingCatalogMetadata,
 }
 
 /// A refusal owns the original uncompleted ticket/captures. Returning this
@@ -1752,15 +1751,6 @@ impl WorkerNodeHost {
                 },
                 ingress,
             ));
-        }
-        if host.requires_task_catalogs() && payload.request.descriptor().catalog_handles().is_none()
-        {
-            // Ingress decoded this metadata before taking the Worker port.
-            // A refused shape cannot read the original Task decision, and its
-            // unadmitted body drops in the caller after the owner unlocks.
-            drop(host);
-            drop(payload);
-            return Ok(NodeCreateHandle::MissingCatalogMetadata);
         }
         if !admission.external_open {
             let inspection = host.inspect_creation(

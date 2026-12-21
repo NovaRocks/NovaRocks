@@ -556,17 +556,6 @@ pub fn validate_task_domain_membership(
 ) -> Result<(), DomainPolicyRejection> {
     for update in updates {
         match update {
-            TaskDomainUpdate::SplitAssignment(intent)
-                if !descriptor.accepts_split_plan_node(intent.node()) =>
-            {
-                return Err(DomainPolicyRejection::new(
-                    DomainConflict::UnknownMember,
-                    format!(
-                        "split assignment names plan node {} which the descriptor did not freeze",
-                        intent.node()
-                    ),
-                ));
-            }
             TaskDomainUpdate::OpenExchangeEdges { edges, .. } => {
                 if let Some(edge) = edges
                     .iter()

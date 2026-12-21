@@ -25,8 +25,8 @@ use novarocks_control_runtime_core::{
     completion::ConsumerKind,
     identity::{ConsumerId, Generation},
 };
+use novarocks_execution_types::FrozenBytes;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-use novarocks_execution_types::{CreationContent, FrozenBytes};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn generation() -> Generation {
@@ -57,22 +57,13 @@ impl Drop for Assignment {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
-impl CreationContent for Assignment {
-    fn encoded_len(&self) -> usize {
-        1
-    }
-    fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-    }
-    fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-        self
-    }
-}
 fn input(drops: Arc<AtomicUsize>) -> TaskCreationInput {
-    TaskCreationInput::new(
-        FrozenBytes::freeze(Bytes::from_static(b"actual-plan")),
+    TaskCreationInput::new(FrozenBytes::freeze_encoded_with_custody(
+        (FrozenBytes::freeze(Bytes::from_static(b"actual-plan")))
+            .bytes()
+            .to_vec(),
         Box::new(Assignment(drops)),
-    )
+    ))
 }
 struct Fixture {
     usage: Arc<crate::control_runtime::node_metrics::PreparationUsage>,
@@ -258,17 +249,6 @@ struct ReentrantDrop {
     drops: Arc<AtomicUsize>,
     expected_origin: novarocks_memory::lane::RecordRef,
 }
-impl CreationContent for ReentrantDrop {
-    fn encoded_len(&self) -> usize {
-        1
-    }
-    fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-    }
-    fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-        self
-    }
-}
 impl Drop for ReentrantDrop {
     fn drop(&mut self) {
         let queue = self.queue.upgrade().unwrap();
@@ -362,14 +342,14 @@ fn queued_cancel_and_refused_start_dispose_the_original_input_outside_queue_lock
     let owner_a = memory.create_service_observation();
     let owner_b = memory.create_service_observation();
     let create_input = |owner: &LaneShards| {
-        TaskCreationInput::new(
-            FrozenBytes::freeze(Bytes::new()),
+        TaskCreationInput::new(FrozenBytes::freeze_encoded_with_custody(
+            (FrozenBytes::freeze(Bytes::new())).bytes().to_vec(),
             Box::new(ReentrantDrop {
                 queue: Arc::downgrade(&queue.0),
                 drops: drops.clone(),
                 expected_origin: owner.explicit_owner().reference().unwrap(),
             }),
-        )
+        ))
     };
     let (a, mut job_a) = fixture.admitted(&scope, 1, create_input(&owner_a));
     job_a.set_memory_observation(Some(owner_a.clone()));
@@ -427,17 +407,6 @@ impl Drop for PanicGraph {
 }
 #[derive(Debug)]
 struct PanickingInput(Arc<AtomicUsize>);
-impl CreationContent for PanickingInput {
-    fn encoded_len(&self) -> usize {
-        1
-    }
-    fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-    }
-    fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-        self
-    }
-}
 impl Drop for PanickingInput {
     fn drop(&mut self) {
         std::panic::panic_any(PanicGraph(self.0.clone()));
@@ -449,10 +418,10 @@ fn input_destructor_panic_retains_unknown_work_and_payload_while_other_context_p
     let a = fixture.scope();
     let b = fixture.scope();
     let payload_drops = Arc::new(AtomicUsize::new(0));
-    let bad_input = TaskCreationInput::new(
-        FrozenBytes::freeze(Bytes::new()),
+    let bad_input = TaskCreationInput::new(FrozenBytes::freeze_encoded_with_custody(
+        (FrozenBytes::freeze(Bytes::new())).bytes().to_vec(),
         Box::new(PanickingInput(payload_drops.clone())),
-    );
+    ));
     let (bad, bad_job) = fixture.admitted(&a, 1, bad_input);
     let (good, good_job) = fixture.admitted(&b, 2, input(Arc::new(AtomicUsize::new(0))));
     let queue = PreparationQueue::new(2, 1, 1);

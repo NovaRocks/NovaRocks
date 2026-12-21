@@ -26,7 +26,6 @@ pub(crate) enum WorkerFailureReason {
     ConnectorBeforeAdmission = 3,
     ConnectorWrongScope = 4,
     ConnectorWrongExecution = 5,
-    ScanWrongRangeKind = 6,
     ScanOutputSlots = 7,
     ScanStreamReclaimed = 8,
     // 9 is retired and must not be reused (SinkCommitAlreadyRegistered).

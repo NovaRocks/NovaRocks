@@ -4534,7 +4534,6 @@ mod terminal_signal_tests {
             None,
             None,
             None,
-            None,
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
                 Arc::new(owner.view(TaskFailurePhase::Execution)),
             )),
@@ -5675,7 +5674,6 @@ mod root_quantum_retirement_tests {
                     None,
                     None,
                     Some(task_key),
-                    state.instance_ordinal(),
                     Some(fixture.runtime.clone()),
                     state.error_state(),
                 )

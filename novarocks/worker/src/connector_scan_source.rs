@@ -58,9 +58,7 @@ use novarocks_connector_api::connector::read_stack::{
 };
 use novarocks_execution::connector::{SplitQueue, SplitQueues};
 use novarocks_execution::exec::chunk::{Chunk, ChunkSchemaRef};
-use novarocks_execution::exec::node::scan::{
-    BoundScanRanges, ScanOp, ScanSource, ScanStreamSource,
-};
+use novarocks_execution::exec::node::scan::{ScanOp, ScanSource, ScanStreamSource};
 use novarocks_execution::runtime_filter::RuntimeFilterConsumerContract;
 use novarocks_local_program::SlotId;
 use novarocks_resource_api::stop::StopSource;
@@ -442,14 +440,7 @@ impl ConnectorScanSource {
 }
 
 impl ScanSource for ConnectorScanSource {
-    fn bind(&self, ranges: BoundScanRanges) -> ExecutionResult<Arc<dyn ScanOp>> {
-        match ranges {
-            // Connector scans carry no frozen range: their work arrives as splits.
-            BoundScanRanges::None => {}
-            BoundScanRanges::SchemaSelection { .. } => {
-                return Err(ConnectorScanBindingFailure::WrongRangeKind.into());
-            }
-        }
+    fn bind(&self) -> ExecutionResult<Arc<dyn ScanOp>> {
         if self.shared.output_materialization.is_none()
             && self.shared.slot_ids.as_slice() != self.shared.output_schema.slot_ids()
         {
@@ -457,10 +448,10 @@ impl ScanSource for ConnectorScanSource {
         }
         self.shared
             .check_liveness(ConnectorOperation::PrepareReader)?;
-        // Created empty on first use, and born closed when the attempt is
-        // already terminal, so a late bind observes termination instead of
-        // parking on a queue nobody will ever serve.
-        let queue = self.queues.queue(self.shared.plan_node_id);
+        let queue = self
+            .queues
+            .queue(self.shared.plan_node_id)
+            .ok_or(ConnectorScanBindingFailure::MissingExecutionSource)?;
         // Subscribing here rather than at decode: this is the first moment the
         // attempt will hand out its runtime-filter session.
         let mut shared = match self.live_dynamic_filter()? {
@@ -534,7 +525,6 @@ impl ScanOp for ConnectorScanOp {
 
 #[derive(Debug)]
 enum ConnectorScanBindingFailure {
-    WrongRangeKind,
     OutputSlots,
     ReclaimedStream,
     MissingExecutionSource,
@@ -542,7 +532,6 @@ enum ConnectorScanBindingFailure {
 impl std::fmt::Display for ConnectorScanBindingFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::WrongRangeKind => "connector scan source requires an empty range binding",
             Self::OutputSlots => "connector scan read slots do not match the frozen output slots",
             Self::ReclaimedStream => "connector scan stream is already claimed",
             Self::MissingExecutionSource => {
@@ -557,7 +546,6 @@ impl novarocks_execution_types::failure::FailureProjection for ConnectorScanBind
         use crate::failure_reason::WorkerFailureReason as R;
         use novarocks_execution_types::failure::{FailureClass, FailureFact};
         let reason = match self {
-            Self::WrongRangeKind => R::ScanWrongRangeKind,
             Self::OutputSlots => R::ScanOutputSlots,
             Self::ReclaimedStream => R::ScanStreamReclaimed,
             Self::MissingExecutionSource => R::ScanMissingExecutionSource,

@@ -911,16 +911,23 @@ impl fmt::Display for SplitQueueKey {
 pub struct SplitQueues<S> {
     key: SplitQueueKey,
     config: SplitQueueConfig,
-    nodes: Mutex<HashMap<i32, Arc<SplitQueue<S>>>>,
+    nodes: std::collections::BTreeMap<i32, Arc<SplitQueue<S>>>,
     closed: AtomicBool,
 }
 
 impl<S: ScheduledSplitFacts> SplitQueues<S> {
-    fn new(key: SplitQueueKey, config: SplitQueueConfig) -> Arc<Self> {
+    fn new(
+        key: SplitQueueKey,
+        config: SplitQueueConfig,
+        members: impl IntoIterator<Item = i32>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             key,
             config,
-            nodes: Mutex::new(HashMap::new()),
+            nodes: members
+                .into_iter()
+                .map(|id| (id, SplitQueue::new(id, config)))
+                .collect(),
             closed: AtomicBool::new(false),
         })
     }
@@ -933,71 +940,25 @@ impl<S: ScheduledSplitFacts> SplitQueues<S> {
         self.config
     }
 
-    /// The queue for one plan node, created empty on first use.
-    ///
-    /// Both sides call this: the scan operator when it starts, possibly before
-    /// any split has arrived, and the split receiver when the first assignment
-    /// lands. After the attempt is closed this hands back a closed queue rather
-    /// than growing the map, so a late caller observes termination instead of a
-    /// queue that can never be served.
-    pub fn queue(&self, plan_node_id: i32) -> Arc<SplitQueue<S>> {
-        if self.closed.load(Ordering::Acquire) {
-            let queue = SplitQueue::new(plan_node_id, self.config);
-            queue.close();
-            return queue;
-        }
-        let mut nodes = self.nodes.lock().expect("task attempt split queues lock");
-        if self.closed.load(Ordering::Acquire) {
-            let queue = SplitQueue::new(plan_node_id, self.config);
-            queue.close();
-            return queue;
-        }
-        Arc::clone(
-            nodes
-                .entry(plan_node_id)
-                .or_insert_with(|| SplitQueue::new(plan_node_id, self.config)),
-        )
+    /// Look up the installed queue, including its final state after closure.
+    pub fn queue(&self, plan_node_id: i32) -> Option<Arc<SplitQueue<S>>> {
+        self.nodes.get(&plan_node_id).map(Arc::clone)
     }
 
-    /// The queue for one plan node, without creating it.
-    pub fn existing_queue(&self, plan_node_id: i32) -> Option<Arc<SplitQueue<S>>> {
-        let nodes = self.nodes.lock().expect("task attempt split queues lock");
-        nodes.get(&plan_node_id).map(Arc::clone)
-    }
-
-    pub fn plan_node_ids(&self) -> Vec<i32> {
-        let nodes = self.nodes.lock().expect("task attempt split queues lock");
-        let mut ids: Vec<i32> = nodes.keys().copied().collect();
-        ids.sort_unstable();
-        ids
+    pub fn queues(&self) -> impl Iterator<Item = (i32, &Arc<SplitQueue<S>>)> {
+        self.nodes.iter().map(|(&id, queue)| (id, queue))
     }
 
     pub fn stats(&self) -> Vec<(i32, SplitQueueStats)> {
-        let queues: Vec<(i32, Arc<SplitQueue<S>>)> = {
-            let nodes = self.nodes.lock().expect("task attempt split queues lock");
-            nodes
-                .iter()
-                .map(|(plan_node_id, queue)| (*plan_node_id, Arc::clone(queue)))
-                .collect()
-        };
-        let mut stats: Vec<(i32, SplitQueueStats)> = queues
-            .into_iter()
-            .map(|(plan_node_id, queue)| (plan_node_id, queue.stats()))
-            .collect();
-        stats.sort_unstable_by_key(|(plan_node_id, _)| *plan_node_id);
-        stats
+        self.nodes.iter().map(|(&id, q)| (id, q.stats())).collect()
     }
 
-    /// Close every queue of this attempt. Idempotent; each queue wakes once.
+    /// Close every queue of this attempt. Each original queue wakes once.
     pub fn close(&self) {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
-        let queues: Vec<Arc<SplitQueue<S>>> = {
-            let mut nodes = self.nodes.lock().expect("task attempt split queues lock");
-            nodes.drain().map(|(_, queue)| queue).collect()
-        };
-        for queue in queues {
+        for queue in self.nodes.values() {
             queue.close();
         }
     }
@@ -1032,12 +993,13 @@ impl<S: ScheduledSplitFacts> SplitQueueRegistry<S> {
         &self,
         key: SplitQueueKey,
         config: SplitQueueConfig,
+        members: impl IntoIterator<Item = i32>,
     ) -> Arc<SplitQueues<S>> {
         let mut attempts = self.attempts.lock().expect("split queue registry lock");
         Arc::clone(
             attempts
                 .entry(key)
-                .or_insert_with(|| SplitQueues::new(key, config)),
+                .or_insert_with(|| SplitQueues::new(key, config, members)),
         )
     }
 

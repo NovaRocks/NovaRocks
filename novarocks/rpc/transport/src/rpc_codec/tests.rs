@@ -35,8 +35,8 @@ async fn original_unary_plan_encodes_a_real_frame_and_keeps_its_backing_after_bo
             }),
             operation: Some(proto::task_operation::Operation::CreateTask(
                 proto::CreateTaskRequest {
-                    frozen_fragment: bytes::Bytes::from(vec![0x31; 9000]),
-                    creation_metadata: bytes::Bytes::from(vec![0x42; 128]),
+                    fragment_package: bytes::Bytes::from(vec![0x31; 9000]),
+                    deployment: bytes::Bytes::from(vec![0x42; 128]),
                 },
             )),
         }],

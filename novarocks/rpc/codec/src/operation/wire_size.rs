@@ -21,7 +21,7 @@ use super::*;
 use crate::creation::size::{
     CreationSizeOverflow, message as raw_message, node_execution, packed, task, uint,
 };
-use crate::domain::{MAX_OPEN_EDGES, stored_credential, stored_message};
+use crate::domain::{stored_credential, stored_message};
 use novarocks_execution_types::task_execution::operation::{
     CredentialUpdate, NodeExecutionDomainUpdate, TaskDomainUpdate,
 };
@@ -200,21 +200,10 @@ fn open_domain_reply_bound(edges: usize) -> SizeResult {
 }
 
 fn create_ack_bound() -> SizeResult {
-    // Create replay returns the original accepted domains even if a different
-    // body is supplied. The largest Worker-produced domain reports up to
-    // MAX_OPEN_EDGES packed edge IDs; split assignments each report one node.
-    let largest_domain = message(
-        2,
-        add(open_domain_reply_bound(MAX_OPEN_EDGES)?, max_small_enum(4))?,
-    )?;
-    let domains = MAX_DOMAIN_UPDATES
-        .checked_mul(largest_domain)
-        .ok_or(WireSizeError::Overflow)?;
-    sum([
+    add(
         message(1, maximum_task_identity()?)?,
-        domains,
         message(3, task_status_reply_bound()?)?,
-    ])
+    )
 }
 
 fn node_execution_ack_bound(domain_receipts: usize) -> SizeResult {
@@ -492,17 +481,17 @@ pub fn task_domain(value: &TaskDomainUpdate) -> SizeResult {
         }
     }
 }
-pub fn create(value: OperationEnvelope, fragment_len: usize, metadata_len: usize) -> SizeResult {
+pub fn create(value: OperationEnvelope, fragment_len: usize, deployment_len: usize) -> SizeResult {
     operation(
         value,
         2,
-        add(bytes(4, fragment_len)?, bytes(5, metadata_len)?)?,
+        add(bytes(6, fragment_len)?, bytes(7, deployment_len)?)?,
     )
 }
 /// Exact one-item Create request size before assigning its operation identity.
 /// Quote the exact wait and fixed UUID-v7 representation before assigning the ID.
-pub fn pending_create(wait: MaxWait, fragment_len: usize, metadata_len: usize) -> SizeResult {
-    let body = add(bytes(4, fragment_len)?, bytes(5, metadata_len)?)?;
+pub fn pending_create(wait: MaxWait, fragment_len: usize, deployment_len: usize) -> SizeResult {
+    let body = add(bytes(6, fragment_len)?, bytes(7, deployment_len)?)?;
     batch_item(add(message(1, envelope_wait(wait)?)?, message(2, body)?)?)
 }
 fn update_body(identity: TaskIdentity, domains: &[TaskDomainUpdate], control: bool) -> SizeResult {

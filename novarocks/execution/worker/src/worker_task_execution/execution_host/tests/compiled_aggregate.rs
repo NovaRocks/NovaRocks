@@ -55,7 +55,7 @@ fn compiled_aggregate_host_creates_a_task_with_and_without_profiling() {
     for profile in [false, true] {
         let (fixture, _, _pump) = aggregate_fixture(44, 1, profile);
         let task = fixture.identity(1);
-        let descriptor = consistent_descriptor(task, UniqueId::new(291, 292));
+        let descriptor = consistent_descriptor(task);
         let reply = fixture.create(
             &descriptor,
             &Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[1]),
@@ -314,7 +314,7 @@ fn grouped_body(with_count: bool) -> (Body, u64) {
         inbound: Box::from([cut]),
         ..Default::default()
     };
-    let mut body = if let Some(frozen) = frozen {
+    let body = if let Some(frozen) = frozen {
         use creation_body::Control;
         creation_body::seal_units(&mut builder);
         let fragment = builder
@@ -353,7 +353,6 @@ fn grouped_body(with_count: bool) -> (Body, u64) {
     } else {
         creation_body::finish(builder, group, sink, 2, ConstantPools::empty(), cuts)
     };
-    body.assignment.instance_ordinal = 0;
     (body, block)
 }
 
@@ -375,12 +374,7 @@ fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler
         let task = fixture.identity(1);
         let node = FragmentNodeId::new(RECEIVER as i32);
         let source = ExchangeSource::new(identity(query, 2, 1), 0);
-        let descriptor = descriptor_with(
-            task,
-            UniqueId::new(query, 1),
-            2,
-            inbound_topology(node, vec![source]),
-        );
+        let descriptor = descriptor_with(task, 2, inbound_topology(node, vec![source]));
         let reply = fixture.create(&descriptor, &body);
         assert_eq!(reply.outcome(), OperationOutcome::Accepted, "{reply:?}");
         original_installed_read(&fixture.host, task);

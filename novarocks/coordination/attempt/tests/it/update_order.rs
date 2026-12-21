@@ -49,7 +49,6 @@ fn only_the_actual_protocol_publication_result_releases_the_common_source() {
         OperationOutcome::Accepted,
         AckPayload::Create(Box::new(novarocks_execution_types::CreateTaskReceipt::new(
             identity,
-            vec![],
             TaskStatus::created(identity).with_installed(),
         ))),
     );

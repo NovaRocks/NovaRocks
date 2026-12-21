@@ -15,14 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect exact creation ownership and metadata sizing before request materialization.
+//! Inspect exact creation ownership and deployment sizing before request materialization.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
-use novarocks_cluster_types::UniqueId;
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution::exec::fragment::program::FragmentNodeId;
 use novarocks_execution::exec::fragment::sink::DataStreamPartitionType;
@@ -40,17 +39,17 @@ use super::*;
 use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
 
 thread_local! {
-    static METADATA_FREEZES: Cell<usize> = const { Cell::new(0) };
+    static DEPLOYMENT_FREEZES: Cell<usize> = const { Cell::new(0) };
 }
 
-pub(super) fn record_metadata_freeze() {
-    METADATA_FREEZES.with(|count| count.set(count.get() + 1));
+pub(super) fn record_deployment_freeze() {
+    DEPLOYMENT_FREEZES.with(|count| count.set(count.get() + 1));
 }
 
-/// How many creation metadata carriers this thread has frozen. Tests read
+/// How many creation deployment carriers this thread has frozen. Tests read
 /// the delta around the call they measure.
-pub(crate) fn metadata_freezes_on_this_thread() -> usize {
-    METADATA_FREEZES.with(Cell::get)
+pub(crate) fn deployment_freezes_on_this_thread() -> usize {
+    DEPLOYMENT_FREEZES.with(Cell::get)
 }
 
 fn execution() -> QueryExecutionId {
@@ -206,7 +205,6 @@ fn position_shard_creation_freezes_the_exact_priced_inbound_roster() {
         edge.delivery = novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain;
         let receiver = &edge.destinations[0];
         let identity = receiver.task;
-        let task_key = identity.task_key();
         if shards {
             edge.bind_position_shard_source_dops(|task| {
                 let width = if task == fixture.producers[0] { 1 } else { 300 };
@@ -222,7 +220,6 @@ fn position_shard_creation_freezes_the_exact_priced_inbound_roster() {
             Arc::new(AttemptTopology::try_new(vec![edge], &[&view]).unwrap()),
             view,
             producer_artifact(),
-            Arc::from([]),
             TaskCreationFacts {
                 identity,
                 node_execution: NodeExecutionRef::new(
@@ -230,11 +227,8 @@ fn position_shard_creation_freezes_the_exact_priced_inbound_roster() {
                     fixture.coordinator,
                     fixture.backend,
                 ),
-                task_key,
                 pipeline_dop: NonZeroUsize::new(1).unwrap(),
                 split_plan_nodes: Vec::new(),
-                instance_ordinal: 0,
-                initial_scan_ranges: BTreeMap::new(),
             },
         )
     };
@@ -246,12 +240,12 @@ fn position_shard_creation_freezes_the_exact_priced_inbound_roster() {
     };
     let roster_wire =
         novarocks_rpc_codec::creation::size::message(4, roster.encoded_len()).unwrap();
-    let metadata_delta = priced.lengths.metadata - ordinary.lengths.metadata;
-    assert!(metadata_delta >= roster_wire);
-    let parts = shards.freeze(priced.lengths).unwrap();
-    assert_eq!(parts.lengths(), priced.lengths);
-    let metadata = proto::CreationMetadata::decode(parts.metadata().bytes().clone()).unwrap();
-    let topology = metadata.descriptor.unwrap().topology.unwrap();
+    let deployment_delta = priced - ordinary;
+    assert!(deployment_delta >= roster_wire);
+    let parts = shards.freeze(priced).unwrap();
+    assert_eq!(parts.deployment().len(), priced);
+    let deployment = proto::TaskDescriptor::decode(parts.deployment().bytes().clone()).unwrap();
+    let topology = deployment.topology.unwrap();
     assert_eq!(
         topology.inbound[0].position_shard_source_dops.as_ref(),
         Some(&roster)
@@ -284,20 +278,6 @@ fn inbound_preserves_must_drain_and_rejects_mixed_delivery() {
     assert!(topology.inbound(node, &[]).is_err());
 }
 
-fn scan_range() -> ScanRangeParams {
-    ScanRangeParams::parse(proto::ScanRangeParams {
-        range: Some(proto::ScanRange {
-            kind: Some(proto::scan_range::Kind::File(proto::FileScanRange {
-                file_format: "PARQUET".to_owned(),
-                full_path: Some("s3://bucket/data.parquet".to_owned()),
-                ..Default::default()
-            })),
-        }),
-        ..Default::default()
-    })
-    .expect("a legal scan range")
-}
-
 fn seed(fixture: &Fixture, producer: usize) -> TaskCreationSeed {
     let identity = fixture.producers[producer];
     TaskCreationSeed::new(
@@ -307,7 +287,6 @@ fn seed(fixture: &Fixture, producer: usize) -> TaskCreationSeed {
             BTreeMap::new(),
         ),
         producer_artifact(),
-        Arc::from(vec![ExchangeEdgeId::new(1).expect("nonzero edge")]),
         TaskCreationFacts {
             identity,
             node_execution: NodeExecutionRef::new(
@@ -315,11 +294,8 @@ fn seed(fixture: &Fixture, producer: usize) -> TaskCreationSeed {
                 fixture.coordinator,
                 fixture.backend,
             ),
-            task_key: UniqueId::new(1, producer as i64),
             pipeline_dop: NonZeroUsize::new(2).expect("nonzero"),
             split_plan_nodes: Vec::new(),
-            instance_ordinal: producer as u32,
-            initial_scan_ranges: BTreeMap::from([(7, vec![scan_range()]), (9, Vec::new())]),
         },
     )
 }
@@ -336,15 +312,15 @@ fn producer_roster_width_does_not_add_lookup_work_to_quote_or_freeze() {
         // Observe the actual index at both lifecycle sites, using the
         // last producer and a fixed destination count in both runs.
         let before = PRODUCER_ORDINAL_LOOKUPS.with(Cell::get);
-        let lengths = original.size_without_projection().unwrap().lengths;
+        let lengths = original.size_without_projection().unwrap();
         let after_quote = PRODUCER_ORDINAL_LOOKUPS.with(Cell::get);
         let parts = original.freeze(lengths).unwrap();
         let after_freeze = PRODUCER_ORDINAL_LOOKUPS.with(Cell::get);
         assert_eq!(after_quote - before, 1);
         assert_eq!(after_freeze - after_quote, 1);
 
-        let metadata = proto::CreationMetadata::decode(parts.metadata().bytes().clone()).unwrap();
-        let edge = &metadata.descriptor.unwrap().topology.unwrap().outbound[0];
+        let deployment = proto::TaskDescriptor::decode(parts.deployment().bytes().clone()).unwrap();
+        let edge = &deployment.topology.unwrap().outbound[0];
         assert_eq!(edge.sender_ordinal, producers - 1);
         assert_eq!(edge.sender_count, producers);
     }
@@ -366,15 +342,15 @@ fn a_producers_descriptor_expands_the_shared_edge_at_its_own_position() {
 }
 
 #[test]
-fn freezing_encodes_the_priced_metadata_once_and_the_codec_decodes_it() {
+fn freezing_encodes_the_priced_deployment_once_and_the_codec_decodes_it() {
     let fixture = fixture();
     let seed = seed(&fixture, 0);
     let fragment = Arc::clone(seed.fragment());
-    let priced = seed.lengths().expect("priced");
-    let before = metadata_freezes_on_this_thread();
+    let priced = seed.size_without_projection().expect("priced");
+    let before = deployment_freezes_on_this_thread();
     let parts = seed.freeze(priced).expect("frozen");
-    assert_eq!(metadata_freezes_on_this_thread() - before, 1);
-    assert_eq!(parts.lengths(), priced);
+    assert_eq!(deployment_freezes_on_this_thread() - before, 1);
+    assert_eq!(parts.deployment().len(), priced);
     assert!(
         parts
             .fragment()
@@ -383,31 +359,30 @@ fn freezing_encodes_the_priced_metadata_once_and_the_codec_decodes_it() {
         "a creation reuses its fragment's frozen static bytes"
     );
 
-    let metadata = proto::CreationMetadata::decode(parts.metadata().bytes().clone())
-        .expect("frozen metadata decodes");
-    let assignment = metadata.assignment.expect("assignment");
-    assert_eq!(assignment.instance_ordinal, 0);
-    assert_eq!(assignment.sink_edge_ids, vec![1]);
+    let deployment = proto::TaskDescriptor::decode(parts.deployment().bytes().clone())
+        .expect("frozen deployment decodes");
+    let descriptor = novarocks_rpc_codec::descriptor::decode_task_descriptor(
+        &deployment,
+        novarocks_rpc_codec::FieldPath::root("deployment"),
+    )
+    .unwrap();
+    assert_eq!(descriptor.identity(), fixture.producers[0]);
+    assert_eq!(descriptor.topology().outbound()[0].edge_id().get(), 1);
     assert_eq!(
-        assignment
-            .initial_scan_ranges
-            .iter()
-            .map(|node| (node.plan_node_id, node.ranges.len()))
-            .collect::<Vec<_>>(),
-        vec![(7, 1), (9, 0)],
-        "an empty entry still names the node as this task's"
+        descriptor.node_execution().coordinator_process_id(),
+        fixture.coordinator
     );
 
     let envelope = OperationEnvelope::with_default_wait(
         novarocks_execution_types::testkit::task_operation_id(),
         OperationKind::CreateTask,
     );
-    let operation = encode_create_task(envelope, parts.fragment().content(), parts.metadata());
+    let operation = encode_create_task(envelope, parts.fragment().content(), parts.deployment());
     assert_eq!(
         novarocks_rpc_codec::operation::wire_size::pending_create(
             envelope.max_wait(),
             parts.fragment().content().len(),
-            parts.lengths().metadata
+            parts.deployment().len()
         )
         .unwrap(),
         novarocks_rpc_codec::operation::wire_size::batch_item(operation.encoded_len()).unwrap(),
@@ -419,13 +394,10 @@ fn freezing_encodes_the_priced_metadata_once_and_the_codec_decodes_it() {
 fn a_creation_may_not_outgrow_the_length_it_was_admitted_at() {
     let fixture = fixture();
     let seed = seed(&fixture, 0);
-    let priced = seed.lengths().expect("priced");
-    let understated = CreationLengths {
-        metadata: priced.metadata - 1,
-        assignment: priced.assignment,
-    };
+    let priced = seed.size_without_projection().expect("priced");
+    let understated = priced - 1;
     assert!(
         seed.freeze(understated).is_err(),
-        "a reservation smaller than the frozen metadata is refused"
+        "a reservation smaller than the frozen deployment is refused"
     );
 }

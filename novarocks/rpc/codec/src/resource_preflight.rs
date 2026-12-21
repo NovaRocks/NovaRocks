@@ -466,11 +466,6 @@ fn scan_status_subscription(raw: &[u8]) -> ScanResult {
     })
 }
 
-/// Checks initial mutation granularity and catalog decode capacity before prost.
-pub fn check_creation_metadata(raw: &[u8]) -> Result<(), ResourcePreflightError> {
-    finish(scan_creation_metadata(raw))
-}
-
 fn checked_increment(count: &mut usize, max: usize, message: &'static str) -> ScanResult {
     *count += 1;
     if *count > max {
@@ -678,40 +673,6 @@ fn scan_credential_domain(raw: &[u8], count: &mut usize) -> ScanResult {
                 crate::domain::MAX_CREDENTIAL_DESCRIPTORS,
                 "query credential domain exceeds 64 descriptors",
             )?;
-        }
-        Ok(())
-    })
-}
-
-#[derive(Default)]
-struct MetadataCounts {
-    initial_domains: usize,
-    catalog_decode_bytes: usize,
-}
-
-fn scan_creation_metadata(raw: &[u8]) -> ScanResult {
-    let mut counts = MetadataCounts::default();
-    for_fields(raw, |field, value| {
-        match (field, value) {
-            (2, Value::Bytes(descriptor)) => scan_descriptor(descriptor, &mut counts)?,
-            (4, Value::Bytes(domain)) => {
-                checked_increment(
-                    &mut counts.initial_domains,
-                    MAX_DOMAIN_UPDATES,
-                    "creation metadata exceeds 256 initial domains",
-                )?;
-                scan_task_domain(domain)?;
-            }
-            _ => {}
-        }
-        Ok(())
-    })
-}
-
-fn scan_descriptor(raw: &[u8], counts: &mut MetadataCounts) -> ScanResult {
-    for_fields(raw, |field, value| {
-        if let (7, Value::Bytes(catalogs)) = (field, value) {
-            scan_catalog_handles(catalogs, &mut counts.catalog_decode_bytes)?;
         }
         Ok(())
     })

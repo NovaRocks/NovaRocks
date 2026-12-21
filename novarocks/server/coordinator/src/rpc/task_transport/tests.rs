@@ -236,8 +236,7 @@ fn both_managed_catalog_assignments_survive_header_encoding() {
                 Arc::new(WireCredential::decode(&[], FieldPath::root("credential")).unwrap()),
             ),
             novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .with_required_task_catalogs(true);
+        );
         let intent = OperationIntent::CreationHeader(Arc::new(request));
         let batch =
             encode_apply_batch(std::slice::from_ref(&intent), TransportBudget::DEFAULT).unwrap();
@@ -1118,10 +1117,9 @@ impl TaskWirePeer {
     }
 
     fn create_ack(task: TaskIdentity, status: TaskStatus) -> proto::task_operation_verdict::Ack {
-        proto::task_operation_verdict::Ack::CreateTask(
-            codec::encode_create_task_ack(&CreateTaskReceipt::new(task, Vec::new(), status))
-                .expect("the exact Create acknowledgement encodes"),
-        )
+        proto::task_operation_verdict::Ack::CreateTask(codec::encode_create_task_ack(
+            &CreateTaskReceipt::new(task, status),
+        ))
     }
 
     fn rejected(rpc: &str) -> Status {
@@ -3207,10 +3205,13 @@ async fn local_reply_preflight_failure_preserves_remote_effect_without_worker_ve
             OperationOutcome::Accepted,
             Some(proto::task_operation_verdict::Ack::CreateTask(
                 proto::CreateTaskAck {
-                    accepted_domains: vec![
-                        proto::TaskDomainReceipt::default();
-                        novarocks_rpc_codec::domain::MAX_DOMAIN_UPDATES + 1
-                    ],
+                    current_status: Some(proto::TaskStatus {
+                        split_progress: vec![
+                            proto::SplitProgress::default();
+                            novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES + 1
+                        ],
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 },
             )),
@@ -3959,10 +3960,9 @@ fn an_applied_create_acknowledgement_carries_the_task_status() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let mine = identity(1, backend);
     let status = TaskStatus::created(mine);
-    let ack = proto::task_operation_verdict::Ack::CreateTask(
-        codec::encode_create_task_ack(&CreateTaskReceipt::new(mine, Vec::new(), status.clone()))
-            .expect("an applied create encodes"),
-    );
+    let ack = proto::task_operation_verdict::Ack::CreateTask(codec::encode_create_task_ack(
+        &CreateTaskReceipt::new(mine, status.clone()),
+    ));
     let receipt = proto::TaskOperationReceipt {
         operation_id: None,
         result: Some(proto::task_operation_receipt::Result::Verdict(
@@ -4034,10 +4034,8 @@ async fn an_applied_operation_whose_body_cannot_be_read_settles_as_a_refusal() {
             Some(proto::task_operation_verdict::Ack::CreateTask(
                 codec::encode_create_task_ack(&CreateTaskReceipt::new(
                     task,
-                    Vec::new(),
                     TaskStatus::created(task),
-                ))
-                .expect("an applied create encodes"),
+                )),
             )),
         )]));
 

@@ -1287,7 +1287,6 @@ mod tests {
             None,
             None,
             None,
-            None,
             control.clone(),
         ));
         let data_drops = Arc::new(AtomicUsize::new(0));
@@ -1595,14 +1594,12 @@ mod tests {
             None,
             None,
             None,
-            None,
             completion.control.clone(),
         ));
         let context = Arc::new(TaskContext::new(
             None,
             runtime.clone(),
             Some((4301, id.into())),
-            None,
             None,
             None,
         ));

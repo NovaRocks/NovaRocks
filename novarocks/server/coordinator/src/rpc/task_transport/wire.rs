@@ -35,7 +35,7 @@ pub fn encode_operation(intent: &OperationIntent) -> Result<proto::TaskOperation
         OperationIntent::CreateTask(request) => Ok(encode_create_task(
             request.envelope(),
             request.parts().fragment().content(),
-            request.parts().metadata(),
+            request.parts().deployment(),
         )),
         OperationIntent::UpdateTask(request) => {
             let domains = encode_task_domains(request.domains())?;
@@ -65,7 +65,7 @@ pub fn encode_task_domains(
     domains
         .iter()
         .map(|domain| {
-            codec_domain::encode_neutral_task_domain(domain, FieldPath::root("initial_domains"))
+            codec_domain::encode_neutral_task_domain(domain, FieldPath::root("update_task"))
                 .map_err(|error| error.to_string())
         })
         .collect()

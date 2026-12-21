@@ -113,16 +113,14 @@ mod tests {
         loading::TaskCreatePayload,
         task::{LoadingSubmission, TaskHostRecord},
     };
-    use novarocks_cluster_types::UniqueId;
     use novarocks_control_runtime::actor_turn::InputPhase;
     use novarocks_control_runtime_core::{completion::ReturnState, identity::Tick};
     use novarocks_execution_types::{
-        CreateTask, CreationContent, ExchangeTopology, FrozenBytes, OperationOutcome,
-        TaskCreationInput, TaskDescriptor,
+        CreateTask, ExchangeTopology, FrozenBytes, OperationOutcome, TaskCreationInput,
+        TaskDescriptor,
     };
     use novarocks_worker_decisions::creation::PayloadId;
     use std::{
-        any::Any,
         num::NonZeroUsize,
         sync::{
             Arc,
@@ -130,23 +128,8 @@ mod tests {
         },
     };
 
-    #[derive(Debug)]
     struct Input {
-        bytes: Vec<u8>,
-        getters: Arc<AtomicUsize>,
         drops: Arc<AtomicUsize>,
-    }
-    impl CreationContent for Input {
-        fn encoded_len(&self) -> usize {
-            self.bytes.len()
-        }
-        fn retained_bytes(&self) -> usize {
-            self.getters.fetch_add(1, Ordering::SeqCst);
-            self.bytes.len()
-        }
-        fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-            self
-        }
     }
     impl Drop for Input {
         fn drop(&mut self) {
@@ -163,37 +146,26 @@ mod tests {
         let mut f = Fixture::with_policy();
         let task = task(f.identity, 1);
         let host = f.adopt_task_host(task);
-        let request = Arc::new(
-            CreateTask::try_new(
-                operation(1),
-                f.identity,
-                TaskDescriptor::try_new(
-                    task,
-                    UniqueId::new(1, 1),
-                    NonZeroUsize::new(1).unwrap(),
-                    vec![],
-                    ExchangeTopology::default(),
-                )
-                .unwrap(),
-                vec![],
-            )
-            .unwrap(),
-        );
+        let request = Arc::new(CreateTask::new(
+            operation(1),
+            TaskDescriptor::new(
+                task,
+                f.identity.coordinator_process_id(),
+                NonZeroUsize::new(1).unwrap(),
+                ExchangeTopology::default(),
+            ),
+        ));
         let getters = Arc::new(AtomicUsize::new(0));
         let drops = Arc::new(AtomicUsize::new(0));
         let payload = TaskCreatePayload {
             id: PayloadId(1),
             request,
-            input: TaskCreationInput::new(
-                FrozenBytes::freeze(bytes::Bytes::from_static(b"plan")),
-                Box::new(Input {
-                    bytes: vec![0; 8192],
-                    getters: getters.clone(),
+            input: TaskCreationInput::new(FrozenBytes::freeze_encoded_with_custody(
+                vec![0; 8192],
+                Input {
                     drops: drops.clone(),
-                }),
-            ),
-            // Exercise disposal after a real checked-sum failure, independently
-            // of the request's measured payload and the executor queue.
+                },
+            )),
             ingress_retained_bytes: usize::MAX,
         };
         (f, host, payload, getters, drops)
@@ -209,6 +181,10 @@ mod tests {
         let job = host
             .begin_host_loader(payload)
             .unwrap_or_else(|_| panic!("claim the original paid return before capture"));
+        let calls = getters.clone();
+        host.loader().unwrap().on_measure(move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+        });
         (f, host, job, getters, drops)
     }
     fn retire_cut(
@@ -431,6 +407,10 @@ mod tests {
         assert_eq!(getters.load(Ordering::SeqCst), 0);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
         assert!(host.take_loading_return().unwrap().is_none());
+        let calls = getters.clone();
+        host.loader().unwrap().on_measure(move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+        });
         let original = host.loader().unwrap().work_id();
         let waiting = f.scope.snapshot().unwrap();
         assert_eq!(

@@ -63,7 +63,6 @@ impl Fixture {
             None,
             Some(source.query_execution_id().query_id()),
             Some(UniqueId::new(1, 2)),
-            Some(0),
             Some(runtime),
             error.clone(),
         );

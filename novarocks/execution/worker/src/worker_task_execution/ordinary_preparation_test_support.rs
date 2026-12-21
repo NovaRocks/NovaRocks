@@ -36,7 +36,6 @@ use novarocks_proto::novarocks as proto;
 use novarocks_worker::{
     FinalNodeExecutionEvidence, NodeExecutionHost, SharedFactsRequest, WorkerResultRetainedLimits,
 };
-use prost::Message;
 use std::num::NonZeroUsize;
 
 struct ClosedPreparationFacts(Arc<NodeExecutionResources>);
@@ -255,32 +254,13 @@ pub fn observe_original_worker_preparation(
         TaskId::new(1).unwrap(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let sink_edge_ids = topology.edge_ids().map(|edge| edge.get()).collect();
-    let descriptor = TaskDescriptor::try_new(
+    let descriptor = TaskDescriptor::new(
         identity,
-        UniqueId::new(1, 2),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         NonZeroUsize::MIN,
-        Vec::new(),
         topology,
-    )
-    .unwrap();
-    let assignment = novarocks_rpc_codec::creation::decode_task_assignment(
-        proto::TaskAssignment {
-            instance_ordinal: 0,
-            initial_scan_ranges: Vec::new(),
-            sink_edge_ids,
-        },
-        &descriptor,
-        FieldPath::root("assignment"),
-    )
-    .unwrap();
-    let carrier = FrozenBytes::freeze(
-        proto::FrozenFragment {
-            package: package.into(),
-        }
-        .encode_to_vec()
-        .into(),
     );
+    let carrier = FrozenBytes::freeze_encoded(package);
     let observed_outcome = Arc::new(Mutex::new(None));
     let write = observed_outcome.clone();
     let inspecting = host.clone();
@@ -290,7 +270,7 @@ pub fn observe_original_worker_preparation(
         factory_from_host(facts),
         health,
         descriptor,
-        TaskCreationInput::new(carrier, Box::new(assignment)),
+        TaskCreationInput::new(carrier),
         None,
         move |original| {
             use novarocks_execution_types::failure::FailureProjection;

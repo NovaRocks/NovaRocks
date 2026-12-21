@@ -17,7 +17,6 @@
 
 //! RPC static sink projection against the task's frozen outbound edges.
 
-use crate::task_instance::task_sink_edge_ids_path;
 use novarocks_execution::runtime::endpoint::TaskDestination;
 use novarocks_execution::runtime::task::TaskSinkAssignment;
 use novarocks_execution_types::task_execution::descriptor::{ExchangeEdge, ExchangeTopology};
@@ -29,7 +28,6 @@ use std::collections::BTreeSet;
 pub fn compiled_task_sink_assignment(
     sink: &novarocks_local_program::StaticSinkProgram,
     summaries: &[novarocks_local_program::StaticSummaryBranch],
-    sink_edge_ids: &[u32],
     topology: &ExchangeTopology,
 ) -> Result<TaskSinkAssignment, ProtocolError> {
     use novarocks_local_program::StaticSinkProgram;
@@ -45,11 +43,13 @@ pub fn compiled_task_sink_assignment(
         .branches()
         .iter()
         .chain(summaries.iter().map(|output| output.branch()));
-    let ids_path = task_sink_edge_ids_path();
+    let topology_path = FieldPath::root("deployment")
+        .field("topology")
+        .field("outbound");
     let count = sink.branches().len() + summaries.len();
-    if sink_edge_ids.len() != count || topology.outbound().len() != count {
+    if topology.outbound().len() != count {
         return Err(error(
-            ids_path,
+            topology_path,
             ProtocolErrorKind::InconsistentFields,
             "sink edge assignment must cover each static branch and outbound edge exactly once",
         ));
@@ -58,13 +58,6 @@ pub fn compiled_task_sink_assignment(
     let mut groups = Vec::with_capacity(count);
     for (index, branch) in branches.enumerate() {
         let id = branch.edge();
-        if sink_edge_ids[index] != id.get() {
-            return Err(error(
-                ids_path.index(index),
-                ProtocolErrorKind::InconsistentFields,
-                "assigned edge differs from the frozen physical branch",
-            ));
-        }
         if !seen.insert(id) {
             return Err(error(
                 path.clone(),
@@ -74,7 +67,7 @@ pub fn compiled_task_sink_assignment(
         }
         let edge = topology.edge(id).ok_or_else(|| {
             error(
-                ids_path.index(index),
+                path.clone().index(index),
                 ProtocolErrorKind::InconsistentFields,
                 "sink edge id is absent from the task topology",
             )

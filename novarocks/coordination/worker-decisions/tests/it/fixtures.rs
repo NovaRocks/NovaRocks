@@ -237,7 +237,6 @@ pub(crate) fn loaded(core: &mut NodeExecutionCore, port: &mut Port, n: u8) -> Lo
 pub(crate) fn semantics() -> novarocks_worker_decisions::control::HeaderFacts {
     use novarocks_execution_types::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
     novarocks_worker_decisions::control::HeaderFacts {
-        requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([2; 16]),
         identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -625,7 +624,6 @@ pub(crate) mod terminal {
     impl Model {
         pub(crate) fn new() -> Self {
             let semantics = HeaderFacts {
-                requires_task_catalogs: false,
                 catalog: ContentFingerprint::from_bytes([1; 16]),
                 shared_filter: ContentFingerprint::from_bytes([2; 16]),
                 identity: novarocks_execution_types::operation_identity_fingerprint(

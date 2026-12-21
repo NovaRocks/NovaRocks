@@ -730,16 +730,6 @@ fn encode_create(
         WorkerCreateReply::Root(WorkerControlReplyBody::Verdict(result)) => {
             encode_result(operation, *result)
         }
-        WorkerCreateReply::MissingCatalogMetadata => Ok(encode_receipt(
-            operation,
-            OperationResult::Verdict {
-                outcome: OperationOutcome::InvalidStateOrRequest,
-                detail: Some(novarocks_execution_types::SafeDetail::truncating(
-                    "Task descriptor requires its exact catalog handle subset",
-                )),
-                acknowledgement: None,
-            },
-        )),
         _ => Err(Status::internal(
             "original Create reply has another body shape",
         )),
@@ -859,12 +849,9 @@ fn project_node_execution(
                 },
             ));
         }
-        (ReplyKind::Create, WorkerNodeExecutionReplyBody::Create { outcome, receipt }) => (
-            *outcome,
-            Ack::CreateTask(encode_create_task_ack(receipt).ok_or_else(|| {
-                Status::internal("original Create acknowledgement has no wire state")
-            })?),
-        ),
+        (ReplyKind::Create, WorkerNodeExecutionReplyBody::Create { outcome, receipt }) => {
+            (*outcome, Ack::CreateTask(encode_create_task_ack(receipt)))
+        }
         (ReplyKind::NodeExecution, WorkerNodeExecutionReplyBody::NodeExecution(ack))
         | (
             ReplyKind::NodeExecution,

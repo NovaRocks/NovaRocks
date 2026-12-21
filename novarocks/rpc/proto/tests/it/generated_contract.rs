@@ -982,7 +982,7 @@ fn the_connector_write_carriers_use_connector_owned_payloads() {
 /// Neither the old typed outer fields nor their wire tags may return: a second
 /// query context or descriptor there would be another creation authority.
 #[test]
-fn task_creation_has_two_bytes_sections_and_reserves_the_old_outer_fields() {
+fn task_creation_has_two_required_byte_sections() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
     let create = pool
@@ -996,212 +996,75 @@ fn task_creation_has_two_bytes_sections_and_reserves_the_old_outer_fields() {
     assert_eq!(
         fields,
         [
-            (4, "frozen_fragment".to_owned()),
-            (5, "creation_metadata".to_owned())
+            (6, "fragment_package".to_owned()),
+            (7, "deployment".to_owned())
         ]
     );
-    for name in ["frozen_fragment", "creation_metadata"] {
+    for name in ["fragment_package", "deployment"] {
         let field = create.get_field_by_name(name).expect(name);
         assert!(matches!(field.kind(), prost_reflect::Kind::Bytes));
         assert!(!field.is_list() && !field.is_map());
     }
     // The generated Rust fields must retain shared byte backing, not Vec<u8>.
     let generated_create = novarocks::CreateTaskRequest::default();
-    let _: bytes::Bytes = generated_create.frozen_fragment;
-    let _: bytes::Bytes = generated_create.creation_metadata;
+    let _: bytes::Bytes = generated_create.fragment_package;
+    let _: bytes::Bytes = generated_create.deployment;
 
-    for (tag, name) in [
-        (1, "query_context"),
-        (2, "descriptor"),
-        (3, "initial_domains"),
-    ] {
+    for tag in 1..=5 {
         assert!(create.reserved_ranges().any(|range| range.contains(&tag)));
-        assert!(create.reserved_names().any(|reserved| reserved == name));
     }
 }
 
 #[test]
-fn frozen_fragment_and_creation_metadata_keep_their_exact_fact_owners() {
-    let pool =
-        DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
-    let frozen = pool
-        .get_message_by_name("novarocks.FrozenFragment")
-        .expect("FrozenFragment descriptor");
-    for (name, tag) in [
-        ("plan_version", 1),
-        ("plan_contract_revision", 2),
-        ("fragment_contract_version", 3),
-        ("pipeline_dop_domain", 4),
-        ("plan", 5),
+fn deployment_and_receipt_have_only_their_task_facts() {
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    for (name, fields, reserved) in [
+        (
+            "novarocks.TaskDescriptor",
+            vec![
+                (1, "identity"),
+                (3, "pipeline_dop"),
+                (5, "topology"),
+                (8, "coordinator_process_id"),
+            ],
+            vec![2, 4, 6, 7],
+        ),
+        (
+            "novarocks.CreateTaskAck",
+            vec![(1, "identity"), (3, "current_status")],
+            vec![2],
+        ),
     ] {
-        assert!(frozen.get_field_by_name(name).is_none());
-        assert!(frozen.reserved_ranges().any(|range| range.contains(&tag)));
-        assert!(frozen.reserved_names().any(|reserved| reserved == name));
+        let message = pool.get_message_by_name(name).unwrap();
+        assert_eq!(message.fields().count(), fields.len());
+        for (tag, name) in fields {
+            let field = message.get_field_by_name(name).unwrap();
+            assert_eq!(field.number(), tag);
+            assert!(!field.is_list() && !field.is_map());
+        }
+        for tag in reserved {
+            assert!(message.reserved_ranges().any(|range| range.contains(&tag)));
+        }
     }
-    assert_eq!(frozen.fields().count(), 1);
-    // The compiled-package carrier is opaque bytes, never a nested message:
-    // decoding it must wait for the receiver's generated resource preflight.
-    let package = frozen.get_field_by_name("package").expect("package");
-    assert_eq!(package.number(), 7);
-    assert!(matches!(package.kind(), prost_reflect::Kind::Bytes));
-    assert!(frozen.get_field_by_name("instance_params").is_none());
-    // The empty connector requirement placeholder is retired with its number
-    // and name. A later requirement carrier must use a new field.
-    assert!(frozen.get_field_by_name("required_providers").is_none());
-    assert!(frozen.reserved_ranges().any(|range| range.contains(&6)));
-    assert!(
-        frozen
-            .reserved_names()
-            .any(|name| name == "required_providers")
-    );
-    assert!(
-        pool.get_message_by_name("novarocks.ProviderComponentRequirement")
-            .is_none()
-    );
-
-    assert!(
-        pool.get_message_by_name("novarocks.PipelineDopDomain")
-            .is_none()
-    );
-    let metadata = pool
-        .get_message_by_name("novarocks.CreationMetadata")
-        .expect("CreationMetadata descriptor");
-    for (name, tag, type_name) in [
-        ("node_execution", 1, "novarocks.NodeExecutionRef"),
-        ("descriptor", 2, "novarocks.TaskDescriptor"),
-        ("initial_domains", 4, "novarocks.TaskDomainUpdate"),
-        ("assignment", 5, "novarocks.TaskAssignment"),
+    let descriptor = pool
+        .get_message_by_name("novarocks.TaskDescriptor")
+        .unwrap();
+    for (field, ty) in [
+        ("identity", "novarocks.TaskIdentity"),
+        ("topology", "novarocks.TaskExchangeTopology"),
+        ("coordinator_process_id", "novarocks.CoordinatorProcessId"),
     ] {
-        let field = metadata.get_field_by_name(name).expect(name);
-        assert_eq!(field.number(), tag);
         assert_eq!(
-            field
+            descriptor
+                .get_field_by_name(field)
+                .unwrap()
                 .kind()
                 .as_message()
-                .expect("typed metadata field")
+                .unwrap()
                 .full_name(),
-            type_name
-        );
-        assert_eq!(field.is_list(), name == "initial_domains");
-    }
-    // A complete per-instance parameter copy no longer travels: identity,
-    // parallelism and topology have one owner in the descriptor, and query-wide
-    // options one owner in the headered context.
-    assert!(metadata.get_field_by_name("instance_params").is_none());
-    assert!(metadata.reserved_ranges().any(|range| range.contains(&3)));
-    assert!(
-        metadata
-            .reserved_names()
-            .any(|name| name == "instance_params")
-    );
-
-    let assignment = pool
-        .get_message_by_name("novarocks.TaskAssignment")
-        .expect("TaskAssignment descriptor");
-    for (name, tag) in [
-        ("instance_ordinal", 1),
-        ("initial_scan_ranges", 2),
-        ("sink_edge_ids", 3),
-    ] {
-        assert_eq!(
-            assignment.get_field_by_name(name).expect(name).number(),
-            tag
+            ty
         );
     }
-    assert_eq!(
-        assignment.fields().count(),
-        3,
-        "the assignment owns only these facts"
-    );
-    for absent in [
-        "query_id",
-        "task_key",
-        "query_options",
-        "per_exch_num_senders",
-    ] {
-        assert!(
-            assignment.get_field_by_name(absent).is_none(),
-            "{absent} has another owner and must not be repeated"
-        );
-    }
-    let scan = pool
-        .get_message_by_name("novarocks.TaskScanRanges")
-        .expect("TaskScanRanges descriptor");
-    assert_eq!(
-        scan.get_field_by_name("plan_node_id")
-            .expect("node")
-            .number(),
-        1
-    );
-    let ranges = scan.get_field_by_name("ranges").expect("ranges");
-    assert_eq!(ranges.number(), 2);
-    assert!(ranges.is_list());
-    assert_eq!(
-        ranges
-            .kind()
-            .as_message()
-            .expect("range message")
-            .full_name(),
-        "novarocks.ScanRangeParams"
-    );
-    assert!(metadata.get_field_by_name("plan").is_none());
-
-    let descriptor = pool
-        .get_message_by_name("novarocks.TaskDescriptor")
-        .expect("TaskDescriptor descriptor");
-    assert!(descriptor.get_field_by_name("fragment").is_none());
-    assert!(descriptor.reserved_ranges().any(|range| range.contains(&6)));
-    assert!(descriptor.reserved_names().any(|name| name == "fragment"));
-    let catalogs = descriptor.get_field_by_name("catalog_handles").unwrap();
-    assert_eq!(catalogs.number(), 7);
-    assert!(catalogs.supports_presence());
-    let handles = catalogs
-        .kind()
-        .as_message()
-        .unwrap()
-        .get_field_by_name("handles")
-        .unwrap();
-    assert_eq!(handles.number(), 1);
-    assert!(handles.is_list());
-    assert_eq!(
-        handles.kind().as_message().unwrap().full_name(),
-        "novarocks.catalog.CatalogHandle"
-    );
-}
-
-#[test]
-fn dynamic_sink_destinations_cannot_return_to_the_static_plan() {
-    let pool =
-        DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
-    // Destinations stay out of the static plan because the task assignment
-    // binds each static sink position to a topology edge instead.
-    let assignment = pool
-        .get_message_by_name("novarocks.TaskAssignment")
-        .expect("TaskAssignment descriptor");
-    assert!(assignment.get_field_by_name("destinations").is_none());
-    let sink_edges = assignment
-        .get_field_by_name("sink_edge_ids")
-        .expect("task-local sink edge mapping");
-    assert_eq!(sink_edges.number(), 3);
-    assert!(sink_edges.is_list());
-    assert!(matches!(sink_edges.kind(), prost_reflect::Kind::Uint32));
-    assert!(
-        pool.get_message_by_name("novarocks.InstanceParams")
-            .is_none(),
-        "no carrier states a copied per-instance parameter set"
-    );
-
-    let descriptor = pool
-        .get_message_by_name("novarocks.TaskDescriptor")
-        .expect("TaskDescriptor descriptor");
-    let topology = descriptor
-        .get_field_by_name("topology")
-        .expect("task topology");
-    assert_eq!(topology.number(), 5);
-    assert_eq!(
-        topology.kind().as_message().unwrap().full_name(),
-        "novarocks.TaskExchangeTopology"
-    );
 }
 
 #[test]
@@ -1256,37 +1119,9 @@ fn small_control_method_has_a_closed_input_schema() {
     assert!(control.get_field_by_name("advance_domain").is_none());
 }
 
-/// The inner sections keep static plan facts and task-local facts separate.
-/// A descriptor has exactly one home in CreationMetadata, so update requests
-/// cannot smuggle one in under another field name.
 #[test]
-fn the_task_protocol_separates_create_from_update_on_the_descriptor() {
-    let pool =
-        DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
-
-    let metadata = pool
-        .get_message_by_name("novarocks.CreationMetadata")
-        .expect("CreationMetadata descriptor");
-    let descriptor = metadata
-        .get_field_by_name("descriptor")
-        .expect("creation metadata carries a descriptor");
-    assert_eq!(
-        descriptor
-            .kind()
-            .as_message()
-            .expect("TaskDescriptor message")
-            .full_name(),
-        "novarocks.TaskDescriptor"
-    );
-    assert!(
-        !descriptor.is_list() && !descriptor.is_map(),
-        "a task is created from exactly one descriptor"
-    );
-    assert!(
-        metadata.get_field_by_name("node_execution").is_some(),
-        "creation metadata must address the query context of its own backend"
-    );
-
+fn updates_never_include_a_task_descriptor() {
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
     // Nothing that updates may carry a descriptor, under that name or any
     // other. Checking the field type as well as the name is what makes this a
     // contract rather than a naming convention.

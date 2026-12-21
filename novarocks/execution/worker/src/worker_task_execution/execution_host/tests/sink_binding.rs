@@ -24,24 +24,19 @@ fn a_static_sink_that_disagrees_with_its_assigned_edge_is_refused_before_receive
     let edge = ExchangeEdgeId::new(1).expect("nonzero edge");
     let descriptor = descriptor_with(
         identity(48, 1, 1),
-        UniqueId::new(151, 152),
         1,
         outbound_topology(edge, identity(48, 2, 1)),
     );
     // The frozen edge is unpartitioned; the static sink hashes. Binding
     // the one to the other would send rows to destinations the coordinator
     // never planned for that partitioning.
-    let body = Body::with_sink(
-        1,
-        stream_sink(DataStreamPartitionType::HashPartitioned),
-        vec![edge.get()],
-    );
+    let body = Body::with_sink(1, stream_sink(DataStreamPartitionType::HashPartitioned));
 
     inspect_rpc_receiver(
         &host,
         facts.clone(),
         descriptor.clone(),
-        body.input(&descriptor),
+        body.input(),
         None,
         move |result| {
             let rejection = result
@@ -81,24 +76,24 @@ fn multicast_binds_equal_node_and_partition_to_exact_physical_edges() {
         )
         .unwrap()
     };
-    let topology = ExchangeTopology::try_new(vec![edge(3, 3), edge(10, 2)], vec![]).unwrap();
-    let descriptor = descriptor_with(producer, UniqueId::new(query, 1), 1, topology);
-    let body = Body::multicast();
-    for swapped in [true, false] {
+    for missing in [true, false] {
+        let topology = ExchangeTopology::try_new(
+            vec![edge(3, 3), edge(if missing { 9 } else { 10 }, 2)],
+            vec![],
+        )
+        .unwrap();
+        let descriptor = descriptor_with(producer, 1, topology);
+        let body = Body::multicast();
         let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
-        let mut body = body.clone();
-        if swapped {
-            body.assignment.sink_edge_ids.swap(0, 1);
-        }
         inspect_rpc_receiver(
             &host,
             facts.clone(),
             descriptor.clone(),
-            body.input(&descriptor),
+            body.input(),
             None,
             move |result| {
-                if swapped {
+                if missing {
                     let refusal = result
                         .as_ref()
                         .expect_err("the original package order disambiguates the routes");
@@ -107,8 +102,8 @@ fn multicast_binds_equal_node_and_partition_to_exact_physical_edges() {
                         TaskFailureCategory::Protocol,
                         6,
                         novarocks_rpc_codec::error::ProtocolErrorKind::InconsistentFields,
-                        crate::task_instance::task_sink_edge_ids_path().index(0),
-                        "assigned edge differs from the frozen physical branch",
+                        FieldPath::root("fragment_package").field("sink").index(0),
+                        "sink edge id is absent from the task topology",
                     );
                 } else {
                     assert_eq!(
@@ -122,7 +117,7 @@ fn multicast_binds_equal_node_and_partition_to_exact_physical_edges() {
                 }
             },
         );
-        if swapped {
+        if missing {
             assert_nothing_prepared(&host, &facts);
         }
     }

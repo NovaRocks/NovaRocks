@@ -162,7 +162,6 @@ pub(crate) mod test_support {
                 None,
                 None,
                 Some(instance),
-                Some(1),
                 Some(self.runtime.clone()),
                 control,
             ));

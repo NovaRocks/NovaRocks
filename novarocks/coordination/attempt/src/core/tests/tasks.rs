@@ -133,7 +133,6 @@ fn frozen_tail_preserves_suffix_verdict_and_first_error_before_qa_settlement() {
         OperationOutcome::Accepted,
         AckPayload::Create(Box::new(CreateTaskReceipt::new(
             task,
-            vec![],
             TaskStatus::created(task),
         ))),
     );
@@ -451,7 +450,6 @@ fn unused_cancel_retries_the_original_request_without_overtaking() {
         OperationOutcome::Accepted,
         AckPayload::Create(Box::new(CreateTaskReceipt::new(
             root,
-            vec![],
             TaskStatus::created(root),
         ))),
     );

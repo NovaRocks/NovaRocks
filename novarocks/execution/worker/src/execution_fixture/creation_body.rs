@@ -19,12 +19,7 @@
 // validated, encoded, decoded and compiled through the production package path.
 
 #[cfg(test)]
-use novarocks_execution_types::{
-    DataStreamPartitionType, FrozenBytes, TaskCreationInput, TaskDescriptor,
-};
-use novarocks_proto::novarocks as proto;
-#[cfg(test)]
-use novarocks_rpc_codec::FieldPath;
+use novarocks_execution_types::{DataStreamPartitionType, FrozenBytes, TaskCreationInput};
 use prost::Message;
 use std::sync::Arc;
 
@@ -57,8 +52,7 @@ pub(crate) enum BodySink {
 
 #[derive(Clone)]
 pub struct Body {
-    pub frozen: proto::FrozenFragment,
-    pub assignment: proto::TaskAssignment,
+    pub package: bytes::Bytes,
 }
 
 fn constant_policy() -> ConstantValidation {
@@ -248,14 +242,7 @@ pub(crate) fn package(fragment: Fragment, constants: ConstantPools, cuts: Fragme
         novarocks_plan_codec::physical_package_v2::encode_fragment_package(&package, &Control)
             .unwrap();
     Body {
-        frozen: proto::FrozenFragment {
-            package: encoded.encode_to_vec().into(),
-        },
-        assignment: proto::TaskAssignment {
-            instance_ordinal: 3,
-            initial_scan_ranges: Vec::new(),
-            sink_edge_ids: Vec::new(),
-        },
+        package: encoded.encode_to_vec().into(),
     }
 }
 
@@ -267,7 +254,7 @@ impl Body {
         body
     }
     #[cfg(test)]
-    pub(crate) fn with_sink(dop: u32, sink: BodySink, edge_ids: Vec<u32>) -> Self {
+    pub(crate) fn with_sink(dop: u32, sink: BodySink) -> Self {
         let mut builder = FragmentBuilder::new(FragmentId::new(7));
         let root = NodeId::new(10);
         let ty = novarocks_functions::FunctionValueType::new(DataType::Int64, false);
@@ -312,9 +299,7 @@ impl Body {
                 FragmentSink::Stream { edge }
             }
         };
-        let mut body = finish(builder, root, sink, dop, ConstantPools::empty(), cuts);
-        body.assignment.sink_edge_ids = edge_ids;
-        body
+        finish(builder, root, sink, dop, ConstantPools::empty(), cuts)
     }
 
     #[cfg(test)]
@@ -393,7 +378,7 @@ impl Body {
             .collect();
         let mut constants = ConstantPools::empty();
         constants.insert(ConstantPoolId::new(0), source).unwrap();
-        let mut body = finish(
+        finish(
             builder,
             root,
             FragmentSink::Multicast {
@@ -405,9 +390,7 @@ impl Body {
                 outbound,
                 ..FragmentCuts::default()
             },
-        );
-        body.assignment.sink_edge_ids = vec![10, 3];
-        body
+        )
     }
 
     pub fn bounded_root(output: novarocks_result_types::FrozenRootOutput, rows: &[i64]) -> Self {
@@ -642,9 +625,9 @@ impl Body {
     }
     #[cfg(test)]
     pub(crate) fn mutate_package(&mut self, mutate: impl FnOnce(&mut wire::FragmentPackage)) {
-        let mut package = wire::FragmentPackage::decode(self.frozen.package.as_ref()).unwrap();
+        let mut package = wire::FragmentPackage::decode(self.package.as_ref()).unwrap();
         mutate(&mut package);
-        self.frozen.package = package.encode_to_vec().into();
+        self.package = package.encode_to_vec().into();
     }
     #[cfg(test)]
     pub(crate) fn set_dop(&mut self, dop: u32) {
@@ -658,16 +641,10 @@ impl Body {
     }
     #[cfg(test)]
     pub(crate) fn frozen_bytes(&self) -> FrozenBytes {
-        FrozenBytes::freeze(self.frozen.encode_to_vec().into())
+        FrozenBytes::freeze(self.package.clone())
     }
     #[cfg(test)]
-    pub(crate) fn input(&self, descriptor: &TaskDescriptor) -> TaskCreationInput {
-        let assignment = novarocks_rpc_codec::creation::decode_task_assignment(
-            self.assignment.clone(),
-            descriptor,
-            FieldPath::root("assignment"),
-        )
-        .expect("a structurally legal assignment");
-        TaskCreationInput::new(self.frozen_bytes(), Box::new(assignment))
+    pub(crate) fn input(&self) -> TaskCreationInput {
+        TaskCreationInput::new(self.frozen_bytes())
     }
 }
