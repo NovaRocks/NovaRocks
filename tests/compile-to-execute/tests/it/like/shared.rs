@@ -17,13 +17,13 @@
 
 //! Exact ordered LIKE definitions and recipes from the original SQL source.
 
+use crate::programs::programs_with_catalogue_and_original_inlist_source;
 use arrow::datatypes::{DataType, Field};
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::RootOrdinal;
 use novarocks_local_program::{LocalProgram, ProgramRootRef, ProgramUnitId};
 use novarocks_scalar_types::ControlShape;
 use novarocks_sql_testkit::sql_source_with_single_field_and_core_residuals_in;
-use novarocks_test_compile_to_execute::programs::programs_with_catalogue_and_original_inlist_source;
 use std::sync::Arc;
 
 fn like_use(

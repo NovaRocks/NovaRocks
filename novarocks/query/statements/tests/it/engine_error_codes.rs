@@ -14,6 +14,24 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Shared SQL-plan-to-LocalProgram inputs; runtime assertions belong in tests/it.
-pub mod compiler_results;
-pub mod programs;
+
+use novarocks_query::engine_error::EngineErrorCode;
+
+#[test]
+fn unsupported_compiled_shape_code_round_trips() {
+    let code = EngineErrorCode::UnsupportedCompiledShape;
+    assert_eq!(code.as_str(), "UnsupportedCompiledShape");
+    assert_eq!(EngineErrorCode::parse(code.as_str()), Some(code));
+}
+
+#[test]
+fn unsupported_position_delete_descriptor_code_round_trips() {
+    assert_eq!(
+        EngineErrorCode::UnsupportedPositionDeleteDescriptor.as_str(),
+        "UnsupportedPositionDeleteDescriptor"
+    );
+    assert_eq!(
+        EngineErrorCode::parse("UnsupportedPositionDeleteDescriptor"),
+        Some(EngineErrorCode::UnsupportedPositionDeleteDescriptor)
+    );
+}

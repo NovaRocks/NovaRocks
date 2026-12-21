@@ -17,6 +17,7 @@
 
 //! Actual SQL-authored Window input roots at the runtime funding boundary.
 
+use crate::compiler_results::compiler_results;
 use arrow::{
     array::{ArrayRef, Int32Array, Int64Array},
     datatypes::DataType,
@@ -31,7 +32,6 @@ use novarocks_execution::{
     runtime::layout_probe::LayoutProbe,
 };
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
-use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 
 use novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
 use novarocks_execution::exec::pipeline::pipeline::representation_construction_profile;

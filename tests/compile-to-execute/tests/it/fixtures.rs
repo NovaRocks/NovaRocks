@@ -27,6 +27,7 @@ pub(super) fn compile_sql_package_roundtrip(
     novarocks_physical_plan::FragmentId,
     std::sync::Arc<novarocks_local_program::LocalProgram>,
 > {
+    use crate::compiler_results::{compile_options, validate_package};
     use novarocks_plan_codec::{
         physical_package_v2::{
             decode_fragment_package, encode_fragment_package, testkit::decode_limits,
@@ -34,9 +35,7 @@ pub(super) fn compile_sql_package_roundtrip(
         resource_preflight_v2::FragmentDecodeResourceModel,
     };
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-    use novarocks_test_compile_to_execute::compiler_results::{
-        compile_options, source_packages_with_declared_read_fields, validate_package,
-    };
+    use novarocks_sql_testkit::packages::source_packages_with_declared_read_fields;
     use prost::Message;
     use std::sync::Arc;
 

@@ -20,7 +20,4 @@
 pub(crate) mod fixtures;
 
 #[cfg(test)]
-mod sql_dependency_artifact_storage_tests;
-
-#[cfg(test)]
 pub(crate) mod test_support;

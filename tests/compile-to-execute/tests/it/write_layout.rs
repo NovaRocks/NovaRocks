@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::compiler_results::compile_options;
 use arrow::{array::Int64Array, datatypes::DataType};
 use novarocks_connector_api::{
     ConnectorWriteLayoutRecipeCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
@@ -35,7 +36,6 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
     SemanticParameters,
 };
-use novarocks_test_compile_to_execute::compiler_results::compile_options;
 use std::{collections::BTreeMap, sync::Arc};
 
 struct Control;

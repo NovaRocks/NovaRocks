@@ -16,6 +16,7 @@
 // under the License.
 
 //! Actual required signed source binding; no name-based re-resolution or fake connector.
+use crate::programs::programs_with_catalogue;
 use arrow::array::{Array, Decimal128Array, Int64Array};
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
@@ -27,7 +28,6 @@ use novarocks_expression_types::{ExprKind, RootOrdinal};
 use novarocks_functions::{KernelEvaluationControl, KernelFailure, Selection};
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope};
 use novarocks_sql_testkit::sql_source_in;
-use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
 
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, TrinoCastMode,

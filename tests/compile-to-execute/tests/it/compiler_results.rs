@@ -24,12 +24,10 @@ use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::*;
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
 use novarocks_sql_testkit::packages::{Control, connectors};
-pub use novarocks_sql_testkit::packages::{
-    source_packages, source_packages_with_declared_read_fields,
-};
+use novarocks_sql_testkit::packages::{source_packages, source_packages_with_declared_read_fields};
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
-pub fn compile_options() -> LocalCompileOptions {
+pub(super) fn compile_options() -> LocalCompileOptions {
     LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(1).unwrap(),
         root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
@@ -37,7 +35,7 @@ pub fn compile_options() -> LocalCompileOptions {
         constants: novarocks_sql_testkit::sql_fixture_constant_policy(),
     }
 }
-pub fn compiler_results(
+pub(super) fn compiler_results(
     source: &SqlAuthoredPhysicalPlan,
     functions: &PureEngineFunctionCatalog,
 ) -> BTreeMap<FragmentId, Result<LocalProgram, novarocks_local_compiler::FragmentCompileError>> {
@@ -45,7 +43,7 @@ pub fn compiler_results(
 }
 /// Preserve the supplied SQL source's complete multi-field declaration. The
 /// original conjunction fixture retains its separate all-nullable contract.
-pub fn compiler_results_with_declared_read_fields(
+pub(super) fn compiler_results_with_declared_read_fields(
     source: &SqlAuthoredPhysicalPlan,
     declared_fields: &[Field],
     functions: &PureEngineFunctionCatalog,
@@ -74,7 +72,7 @@ fn compiler_results_from_packages(
         })
         .collect()
 }
-pub fn validate_package(
+pub(super) fn validate_package(
     package: Arc<FragmentPackage>,
 ) -> novarocks_local_compiler::ConnectorValidatedFragment {
     validate_fragment_connectors(package, &connectors(), &Control).unwrap()

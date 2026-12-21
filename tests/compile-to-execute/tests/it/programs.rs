@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 //! SQL-authored package extraction and LocalCompiler inputs.
-//! These fixtures stop at LocalProgram; runtime assertions live in tests/it.
 //! This fixture does not execute a connector or claim a host memory grant.
 use crate::compiler_results::compile_options;
 use arrow::{array::ArrayRef, record_batch::RecordBatch};
@@ -30,31 +29,30 @@ use novarocks_scalar_types::{
     ValueSchemaScopeBeginFailure, ValueTypeStorageHold, ValueTypeStorageLifetime,
 };
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-pub use novarocks_sql_testkit::packages::frozen_reads_with_explicit_source_shape;
 use novarocks_sql_testkit::packages::{
     Control, connectors, fixture_package_admission, single_column_packages,
 };
 use std::{alloc::Layout, cell::RefCell, collections::BTreeMap, sync::Arc};
 
-pub fn programs_with_catalogue(
+pub(super) fn programs_with_catalogue(
     source: &SqlAuthoredPhysicalPlan,
     functions: &PureEngineFunctionCatalog,
 ) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
     programs_with_original_frozen_reads(source, functions, false, false)
 }
-pub fn programs_with_catalogue_and_original_scan_residuals(
+pub(super) fn programs_with_catalogue_and_original_scan_residuals(
     source: &SqlAuthoredPhysicalPlan,
     functions: &PureEngineFunctionCatalog,
 ) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
     programs_with_original_frozen_reads(source, functions, true, false)
 }
-pub fn programs_with_catalogue_and_original_inlist_source(
+pub(super) fn programs_with_catalogue_and_original_inlist_source(
     source: &SqlAuthoredPhysicalPlan,
     functions: &PureEngineFunctionCatalog,
 ) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
     programs_with_original_frozen_reads(source, functions, true, true)
 }
-pub fn programs_with_catalogue_and_nullable_source(
+pub(super) fn programs_with_catalogue_and_nullable_source(
     source: &SqlAuthoredPhysicalPlan,
     functions: &PureEngineFunctionCatalog,
 ) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
@@ -139,7 +137,7 @@ impl ValueSchemaCreationFactory<&'static str> for FixtureCreationFactory {
 }
 
 /// Exercise checked call preparation with fixture-owned construction scopes.
-pub fn programs_with_checked_catalogue(
+pub(super) fn programs_with_checked_catalogue(
     source: &SqlAuthoredPhysicalPlan,
     functions: &PureEngineFunctionCatalog,
 ) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
@@ -171,7 +169,7 @@ pub fn programs_with_checked_catalogue(
         .collect()
 }
 
-pub fn producer_root(
+pub(super) fn producer_root(
     programs: &BTreeMap<FragmentId, Arc<LocalProgram>>,
 ) -> (Arc<LocalProgram>, ProgramRootRef) {
     let mut found = None;
@@ -197,7 +195,7 @@ pub fn producer_root(
     }
     found.expect("actual SQL source retains its producer projection")
 }
-pub fn batch(program: &LocalProgram, root: ProgramRootRef, input: ArrayRef) -> RecordBatch {
+pub(super) fn batch(program: &LocalProgram, root: ProgramRootRef, input: ArrayRef) -> RecordBatch {
     let mut parents = program
         .graph()
         .nodes()
@@ -224,7 +222,7 @@ pub fn batch(program: &LocalProgram, root: ProgramRootRef, input: ArrayRef) -> R
 }
 
 /// Enumerate actual retained roots without a fragment-global expression bank.
-pub fn compiled_roots(
+pub(super) fn compiled_roots(
     program: &novarocks_local_program::LocalProgram,
 ) -> impl Iterator<
     Item = (
@@ -254,7 +252,7 @@ pub fn compiled_roots(
 }
 
 /// A positive IN call can stand alone or be the exact operand of the selected NOT.
-pub fn membership_use(
+pub(super) fn membership_use(
     unit: &novarocks_expression::CompiledExprSet,
     root: novarocks_scalar_types::ExpressionUseId,
 ) -> Option<novarocks_scalar_types::ExpressionUseId> {
@@ -280,7 +278,7 @@ pub fn membership_use(
 }
 
 /// Find the original signed membership root in the checked compiler output.
-pub fn compiled_signed_inlist_root(
+pub(super) fn compiled_signed_inlist_root(
     source: &SqlAuthoredPhysicalPlan,
     functions: &PureEngineFunctionCatalog,
 ) -> (Arc<LocalProgram>, ProgramRootRef) {
@@ -298,7 +296,7 @@ pub fn compiled_signed_inlist_root(
 }
 
 /// Resolve a real Input use through its root's actual Project input layout.
-pub fn project_input_slot_for_use(
+pub(super) fn project_input_slot_for_use(
     program: &novarocks_local_program::LocalProgram,
     site: novarocks_local_program::ProgramRootRef,
     use_id: novarocks_scalar_types::ExpressionUseId,

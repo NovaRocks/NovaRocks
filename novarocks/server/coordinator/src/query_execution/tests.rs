@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod dependency_artifact_storage;
+
 use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
 
 #[test]

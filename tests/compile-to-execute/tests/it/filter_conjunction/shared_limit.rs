@@ -19,6 +19,7 @@
 
 use std::{sync::Arc, time::Duration};
 
+use crate::compiler_results::compiler_results_with_declared_read_fields;
 use arrow::datatypes::{DataType, Field};
 use novarocks_execution::exec::pipeline::driver::{DriverState, shared_limit_drivers_for_test};
 use novarocks_expression::{StaticExprKind, testkit::HarnessControl};
@@ -27,7 +28,6 @@ use novarocks_functions::{CastOperation, testkit::installed_bundles};
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, ProgramRootRef};
 use novarocks_scalar_types::{CompilePhase, OperatorFunction, TrinoCastMode};
 use novarocks_sql_testkit::sql_source_with_columns_in;
-use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
 
 fn cast_filter() -> (Arc<LocalProgram>, ProgramNodeId) {
     let functions = installed_bundles(&[

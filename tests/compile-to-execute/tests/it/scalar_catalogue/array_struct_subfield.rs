@@ -130,7 +130,7 @@ fn array_struct_subfield_actual_required_sql_full_binding_source() {
 #[test]
 fn array_struct_subfield_actual_required_sql_compiler_closure() {
     for source in sources() {
-        let results = novarocks_test_compile_to_execute::compiler_results::compiler_results(
+        let results = crate::compiler_results::compiler_results(
             &source,
             &novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue(),
         );
@@ -146,6 +146,7 @@ fn array_struct_subfield_actual_required_sql_compiler_closure() {
 #[test]
 fn unused_mark_has_a_definition_but_no_probe_or_argument_use() {
     use super::late_call::{Control, decoded_programs};
+    use crate::programs::compiled_roots;
     use arrow::{
         array::{ArrayRef, BooleanArray, Int32Array, ListArray, StringArray, StringViewArray},
         record_batch::{RecordBatch, RecordBatchOptions},
@@ -156,7 +157,6 @@ fn unused_mark_has_a_definition_but_no_probe_or_argument_use() {
     };
     use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
     use novarocks_scalar_types::ControlShape;
-    use novarocks_test_compile_to_execute::programs::compiled_roots;
     use std::sync::Arc;
 
     for (extra, text) in [

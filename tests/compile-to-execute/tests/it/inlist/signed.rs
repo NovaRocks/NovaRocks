@@ -17,6 +17,7 @@
 
 //! Signed IN source/ordered lifecycle probes. UNRUN until serialized root tests.
 //! Formal host MEM grants and the Utf8 Variant environment remain separate gates.
+use crate::programs::{compiled_signed_inlist_root, membership_use};
 use arrow::array::{Array, ArrayRef, BooleanArray, Int8Array, Int16Array, Int32Array, Int64Array};
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
@@ -32,7 +33,6 @@ use novarocks_functions::{
 };
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use novarocks_sql_testkit::signed_inlist_source_in;
-use novarocks_test_compile_to_execute::programs::{compiled_signed_inlist_root, membership_use};
 
 use novarocks_scalar_types::ControlShape;
 use std::{sync::Arc, time::Duration};

@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::programs::programs_with_catalogue_and_nullable_source;
 use arrow::array::{ArrayRef, Float32Array, Float64Array, Int64Array};
 use arrow::datatypes::Field;
 use arrow::record_batch::RecordBatch;
@@ -28,7 +29,6 @@ use novarocks_functions::{
 };
 use novarocks_scalar_types::ControlShape;
 use novarocks_sql_testkit::sql_source_with_single_field_in;
-use novarocks_test_compile_to_execute::programs::programs_with_catalogue_and_nullable_source;
 use std::sync::Arc;
 use std::time::Duration;
 

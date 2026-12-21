@@ -16,6 +16,7 @@
 // under the License.
 //! Actual SQL -> LocalCompiler -> Project -> RootResult materialization.
 
+use crate::compiler_results::compiler_results_with_declared_read_fields;
 use arrow::array::{Array, ArrayRef, Float64Array, Int64Array};
 use arrow::datatypes::{DataType, Field};
 use arrow::record_batch::RecordBatch;
@@ -33,7 +34,6 @@ use novarocks_execution::runtime::scalar_memory::test_support::{
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, StaticSinkProgram};
-use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
 use std::sync::Arc;
 
 // Preserve each SQL source declaration through the real package extraction and

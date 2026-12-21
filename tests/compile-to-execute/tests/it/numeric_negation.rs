@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 mod scalar {
+    use crate::programs::{batch, producer_root, programs_with_catalogue};
     use arrow::{
         array::{Array, ArrayRef, Int8Array, Int16Array, Int32Array, Int64Array},
         datatypes::DataType,
@@ -29,9 +30,6 @@ mod scalar {
     use novarocks_functions::*;
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_sql_testkit::sql_source_in;
-    use novarocks_test_compile_to_execute::programs::{
-        batch, producer_root, programs_with_catalogue,
-    };
     use std::{
         sync::{Arc, Mutex},
         time::Duration,
@@ -378,13 +376,13 @@ mod scalar {
     }
 }
 mod ordered {
+    use crate::programs::programs_with_catalogue;
     use arrow::datatypes::DataType;
     use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
     use novarocks_physical_plan::{
         FunctionArgumentType, NodeKind, PhysicalCallSite, StaticFunctionArgument,
     };
     use novarocks_sql_testkit::sql_source_with_semantics_in;
-    use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
 
     fn check(sql: &str) {
         let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default();

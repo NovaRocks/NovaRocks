@@ -17,6 +17,7 @@
 
 //! Follow the SQL-authored shift through its original Project and the
 //! separately compiled runtime-filter occurrence on the same Scan.
+use crate::compiler_results::compiler_results;
 use arrow::datatypes::DataType;
 use novarocks_aggregate_functions::AggregateFunctions;
 use novarocks_execution::{
@@ -28,7 +29,6 @@ use novarocks_functions::{FunctionBundleContributor, testkit::installed_bundles}
 use novarocks_local_program::ProgramNodeKind;
 use novarocks_numeric_functions::NumericFunctions;
 use novarocks_scalar_types::CompilePhase;
-use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 use std::sync::Arc;
 
 #[test]

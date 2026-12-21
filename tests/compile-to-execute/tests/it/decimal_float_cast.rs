@@ -16,6 +16,7 @@
 // under the License.
 //! Actual non-NULL Connector SQL source -> owned transaction -> LocalCompiler -> Frame.
 //! SQL-authored decimal casts and their exact evaluator results.
+use crate::programs::{batch, producer_root, programs_with_catalogue};
 use arrow::array::{Array, ArrayRef, Decimal128Array, Float32Array};
 use arrow::datatypes::DataType;
 use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
@@ -30,7 +31,6 @@ use novarocks_functions::ScalarInvocationScope;
 use novarocks_functions::Selection;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_sql_testkit::sql_source_in;
-use novarocks_test_compile_to_execute::programs::{batch, producer_root, programs_with_catalogue};
 use std::{sync::Arc, time::Duration};
 
 struct Control;

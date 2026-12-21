@@ -16,6 +16,7 @@
 // under the License.
 
 //! SQL-authored aggregate channels through the frozen package and LocalCompiler.
+use crate::programs::{programs_with_catalogue, programs_with_checked_catalogue};
 use arrow::datatypes::DataType;
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::StaticExprKind;
@@ -29,9 +30,6 @@ use novarocks_physical_plan::{
 };
 use novarocks_scalar_types::EvaluationDemand;
 use novarocks_sql_testkit::sql_source_in;
-use novarocks_test_compile_to_execute::programs::{
-    programs_with_catalogue, programs_with_checked_catalogue,
-};
 
 fn aggregates(
     plan: &PhysicalPlan,
@@ -671,7 +669,7 @@ fn aggregate_package_preserves_long_overload_and_original_zip_binding() {
         },
         resource_preflight_v2::FragmentDecodeResourceModel,
     };
-    use novarocks_test_compile_to_execute::compiler_results::source_packages_with_declared_read_fields;
+    use novarocks_sql_testkit::packages::source_packages_with_declared_read_fields;
     use prost::Message;
     let control = novarocks_functions::binding_test_control();
     let model = FragmentDecodeResourceModel::try_new(control).unwrap();

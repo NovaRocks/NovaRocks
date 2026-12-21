@@ -23,7 +23,7 @@ use arrow::{
     array::{Array, ListArray, StringArray, UInt32Array},
     datatypes::{DataType, Field},
 };
-use novarocks_physical_plan_testkit::system_relation::list_package;
+use novarocks_local_program_testkit::system_relation::{compile_list, list_package};
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{error::Error, sync::Arc};
 
@@ -43,10 +43,12 @@ fn list_program(
     separate_batches: bool,
     nullable_row: bool,
 ) -> Arc<novarocks_local_program::LocalProgram> {
-    crate::exec::operators::family_fixture::compile(
-        list_package(sort, filter_project, separate_batches, nullable_row),
-        4,
-    )
+    compile_list(list_package(
+        sort,
+        filter_project,
+        separate_batches,
+        nullable_row,
+    ))
 }
 
 #[test]

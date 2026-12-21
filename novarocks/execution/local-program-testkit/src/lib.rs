@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Physical inputs shared by downstream test targets.
+//! Local programs shared by direct execution and package round-trip tests.
 
 #[cfg(debug_assertions)]
 pub mod system_relation;

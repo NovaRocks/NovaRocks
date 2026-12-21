@@ -1411,12 +1411,15 @@ function's values to Functions. Then answer the
    it calls, not by its file, file name or imports.
 2. Are all needed crates allowed? The owner may depend on its production
    dependency closure, domain testkits of that closure, mechanical test support,
-   and the input-contract producers the guide lists for it (today only
-   Execution, which may use local-compiler and physical-plan). Across a
-   composition with no production edge, a test whose expectation is stated
+   and the input-contract producers listed for that owner in the guide.
+   Execution may use Physical Plan and Local Compiler to build a LocalProgram.
+   The catalog consumers in the table may use the function families required
+   by the call. This permission excludes the full built-in catalog assembly.
+   Across a composition with no production edge, a test whose expectation is stated
    against upstream raw input, such as SQL text evaluated in Execution, and
    whose property the layer table assigns to the seam goes to the seam test
-   package (`tests/compile-to-execute`).
+   package (`tests/compile-to-execute`). Its helpers are private to `tests/it`.
+   No workspace member depends on the seam package.
 3. Can the assertion and its input be expressed through the public API? Then
    it is a public-contract test in `<crate>/tests/it`, the first choice. Only a
    test that must observe an internal property, or whose input can only be

@@ -52,15 +52,14 @@ impl KernelEvaluationControl for Control {
 pub(super) fn decoded_programs(
     source: &novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
 ) -> Vec<novarocks_local_program::LocalProgram> {
+    use crate::compiler_results::{compile_options, validate_package};
     use novarocks_plan_codec::{
         physical_package_v2::{
             decode_fragment_package, encode_fragment_package, testkit::decode_limits,
         },
         resource_preflight_v2::FragmentDecodeResourceModel,
     };
-    use novarocks_test_compile_to_execute::compiler_results::{
-        compile_options, source_packages, validate_package,
-    };
+    use novarocks_sql_testkit::packages::source_packages;
     use prost::Message;
     use std::sync::Arc;
 
@@ -87,6 +86,7 @@ pub(super) fn decoded_programs(
 
 #[test]
 fn wide_coalesce_preserves_the_last_cast_through_the_package_and_active_frame() {
+    use crate::programs::compiled_roots;
     use arrow::{
         array::{ArrayRef, Int32Array, StringArray, StringViewArray},
         datatypes::Field,
@@ -100,7 +100,6 @@ fn wide_coalesce_preserves_the_last_cast_through_the_package_and_active_frame() 
     use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
     use novarocks_physical_plan::StaticFunctionArgument;
     use novarocks_scalar_types::ControlShape;
-    use novarocks_test_compile_to_execute::programs::compiled_roots;
     use std::sync::Arc;
 
     for width in [4096, 4097] {

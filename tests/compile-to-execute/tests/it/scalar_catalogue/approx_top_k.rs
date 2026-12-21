@@ -100,7 +100,7 @@ fn approx_most_frequent_actual_sql_retains_exact_map_binding() {
 #[test]
 fn approx_most_frequent_actual_sql_complete_compilation() {
     let source = source(true);
-    let results = novarocks_test_compile_to_execute::compiler_results::compiler_results(
+    let results = crate::compiler_results::compiler_results(
         &source,
         &novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue(),
     );

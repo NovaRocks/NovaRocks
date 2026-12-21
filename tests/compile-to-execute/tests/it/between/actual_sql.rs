@@ -16,6 +16,7 @@
 // under the License.
 
 //! Actual SQL/package/Frame witnesses with independent interval truth tables.
+use crate::programs::{producer_root, programs_with_catalogue_and_original_scan_residuals};
 use arrow::array::{ArrayRef, BooleanArray, Decimal128Array, Int64Array};
 use arrow::datatypes::{DataType, Field};
 use arrow::record_batch::RecordBatch;
@@ -31,9 +32,6 @@ use novarocks_local_program::ProgramNodeKind;
 use novarocks_scalar_types::OperatorFunction;
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
 use novarocks_sql_testkit::{sql_source_in, try_sql_source_with_declared_fields_in};
-use novarocks_test_compile_to_execute::programs::{
-    producer_root, programs_with_catalogue_and_original_scan_residuals,
-};
 use std::{sync::Arc, time::Duration};
 struct Control;
 impl KernelEvaluationControl for Control {

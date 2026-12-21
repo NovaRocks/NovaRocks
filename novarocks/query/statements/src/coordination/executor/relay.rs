@@ -812,5 +812,4 @@ fn paced_read(
 }
 
 #[cfg(test)]
-#[path = "relay/tests.rs"]
 mod tests;

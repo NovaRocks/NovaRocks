@@ -89,27 +89,3 @@ impl fmt::Display for EngineErrorCode {
         f.write_str(self.as_str())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unsupported_compiled_shape_code_round_trips() {
-        let code = EngineErrorCode::UnsupportedCompiledShape;
-        assert_eq!(code.as_str(), "UnsupportedCompiledShape");
-        assert_eq!(EngineErrorCode::parse(code.as_str()), Some(code));
-    }
-
-    #[test]
-    fn unsupported_position_delete_descriptor_code_round_trips() {
-        assert_eq!(
-            EngineErrorCode::UnsupportedPositionDeleteDescriptor.as_str(),
-            "UnsupportedPositionDeleteDescriptor"
-        );
-        assert_eq!(
-            EngineErrorCode::parse("UnsupportedPositionDeleteDescriptor"),
-            Some(EngineErrorCode::UnsupportedPositionDeleteDescriptor)
-        );
-    }
-}

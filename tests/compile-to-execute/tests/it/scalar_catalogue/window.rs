@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Real SQL fact/resume sources and complete BY window compilation oracles.
+use crate::compiler_results::compiler_results_with_declared_read_fields;
 use arrow::datatypes::{DataType, Field};
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
 use novarocks_sql_testkit::sql_source_with_declared_fields_in;
-use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
 fn fields(nullable: bool) -> Vec<Field> {
     vec![
         Field::new("c0", DataType::Int32, nullable),

@@ -23,7 +23,17 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::{ExprKind, RootScope};
+use novarocks_functions::{
+    ConstantPolicy, ConstantValidation, PureEngineFunctionCatalog,
+    testkit::{bundle_metadata, scalar_subset},
+};
+use novarocks_local_compiler::{
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
+};
+use novarocks_local_program::{KernelAbiVersion, LocalProgram};
+use novarocks_numeric_functions::NumericFunctions;
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentId, FragmentPackage, FragmentSink, NodeId, NullOrdering,
     PipelineDopDomain, PlanVersionId, ResultField, ResultPort, ResultValueDomain, SortDirection,
@@ -35,7 +45,44 @@ use novarocks_physical_plan::{
     },
 };
 use novarocks_scalar_types::{EvaluationDemand, FunctionValueType, ValueTypeStorageLifetime};
-use std::sync::Arc;
+use novarocks_value_functions::ValueFunctions;
+use std::{
+    num::NonZeroUsize,
+    sync::{Arc, LazyLock},
+};
+
+/// Compile either the original SystemRelation package or its decoded form
+/// with the same five scalar operators and a single root driver.
+pub fn compile_list(package: Arc<FragmentPackage>) -> Arc<LocalProgram> {
+    use novarocks_scalar_types::OperatorFunction::*;
+    static FUNCTIONS: LazyLock<PureEngineFunctionCatalog> = LazyLock::new(|| {
+        scalar_subset(
+            &bundle_metadata(&[&NumericFunctions, &ValueFunctions]),
+            &[Add, Multiply, Modulo, LessThan, GreaterThan].map(|op| op.catalog_name()),
+        )
+    });
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let validated = validate_fragment_connectors(package, &connectors, &Control).unwrap();
+    let options = LocalCompileOptions {
+        pipeline_dop: NonZeroUsize::new(4).unwrap(),
+        root_sink_dop: Some(NonZeroUsize::MIN),
+        kernel_abi: KernelAbiVersion::CURRENT,
+        constants: ConstantValidation::bounded(ConstantPolicy {
+            max_rows: 16,
+            max_array_nodes: 128,
+            max_logical_elements: 1024,
+            max_retained_buffer_bytes: 1 << 20,
+            max_type_depth: 64,
+            max_type_nodes: 4096,
+            max_dictionary_depth: 64,
+            max_metadata_bytes: 1 << 20,
+            max_library_validation_work: 1 << 20,
+            max_library_validation_bytes: 1 << 20,
+        }),
+    };
+    Arc::new(compile_fragment(validated, &FUNCTIONS, options, &Control).unwrap())
+}
 
 /// Build the original SystemRelation with optional Filter, Project and Sort nodes.
 pub fn list_package(

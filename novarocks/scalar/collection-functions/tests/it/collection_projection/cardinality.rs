@@ -24,7 +24,7 @@ use novarocks_functions::{
     authoring::{ArgumentControl, FunctionNullBehavior},
     opaque_memory::OpaqueAllocationHost,
     testkit::{
-        CallBinding, CallCase, CountingAllocator,
+        CallBinding, CallCase, CountingAllocator, PreparedCallPair,
         scalar::ExpectedRow::{SqlNull, Value},
     },
 };
@@ -51,6 +51,79 @@ fn counts(values: ArrayRef) -> Vec<Option<i64>> {
         .unwrap()
         .iter()
         .collect()
+}
+
+#[test]
+fn non_nullable_containers_count_null_children_under_both_overflow_policies() {
+    use novarocks_scalar_types::DecimalOverflowPolicy;
+
+    let list = crate::map::list(
+        Arc::new(Int32Array::from(vec![
+            None,
+            Some(7),
+            None,
+            Some(8),
+            None,
+            Some(9),
+        ])),
+        &[0, 3, 3, 5, 6],
+        None,
+    );
+    let map = |sorted| {
+        maps(
+            Arc::new(Int32Array::from(vec![1, 2, 3, 4, 5])),
+            Arc::new(Int32Array::from(vec![None, Some(20), None, None, Some(50)])),
+            &[0, 2, 2, 4, 5],
+            None,
+            sorted,
+        )
+    };
+    for (array, expected) in [
+        (list, [3, 0, 2, 1]),
+        (map(false), [2, 0, 2, 1]),
+        (map(true), [2, 0, 2, 1]),
+    ] {
+        let source = FunctionValueType::new(array.data_type().clone(), false);
+        let args = [argument(source.clone())];
+        for policy in [
+            DecimalOverflowPolicy::ReportError,
+            DecimalOverflowPolicy::OutputNull,
+        ] {
+            let mut case = CallCase::scalar(
+                "cardinality",
+                catalogue(),
+                CallBinding::User("cardinality"),
+                &args,
+            );
+            case.decimal_overflow_policy = policy;
+            let control = CompileRecorder::new(None);
+            let bound = case.bind(&control).unwrap();
+            assert_eq!(
+                bound.selected.argument_types[0],
+                FunctionArgumentType::Value(source.clone())
+            );
+            let fresh = case.prepare_fresh(&bound, &control).unwrap();
+            let frozen = case
+                .prepare_frozen(&bound, fresh.call_contract().effects(), &control)
+                .unwrap();
+            let pair = PreparedCallPair::try_new(bound, fresh, frozen).unwrap();
+            assert!(control.snapshot().violation.is_none());
+            for call in [pair.fresh(), pair.frozen()] {
+                assert_eq!(call.call_contract().decimal_overflow_policy(), policy);
+            }
+            let columns = [EvaluatedArgument::Column(&array)];
+            for kernel in kernels(&pair) {
+                let evaluation = EvaluationRecorder::new(false, None);
+                let output = instance(kernel)
+                    .evaluate(Selection::all(4), &columns, &evaluation)
+                    .unwrap();
+                assert!(evaluation.snapshot().violation.is_none());
+                assert!(output.errors().is_empty());
+                assert_eq!(output.selection().len(), 4);
+                assert_eq!(counts(Arc::clone(output.values())), expected.map(Some));
+            }
+        }
+    }
 }
 
 #[test]

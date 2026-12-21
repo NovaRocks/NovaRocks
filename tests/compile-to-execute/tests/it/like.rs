@@ -17,6 +17,7 @@
 
 //! Actual original LIKE source FVT and permanent Frame success oracles.
 //! Before preparation these are RED at UnsupportedExpression(Like).
+use crate::programs::programs_with_catalogue_and_original_inlist_source as original_source_programs;
 use arrow::array::{Array, ArrayRef, BooleanArray, StringArray, UInt64Array};
 use arrow::datatypes::{DataType, Field};
 use arrow::record_batch::RecordBatch;
@@ -31,7 +32,6 @@ use novarocks_local_program::ProgramNodeKind;
 use novarocks_sql_testkit::{
     inspect_like_source, sql_source_with_single_field_and_core_residuals_in,
 };
-use novarocks_test_compile_to_execute::programs::programs_with_catalogue_and_original_inlist_source as original_source_programs;
 use std::{sync::Arc, time::Duration};
 struct Control;
 impl KernelEvaluationControl for Control {

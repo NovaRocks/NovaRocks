@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::compiler_results::{compile_options, validate_package};
 use arrow::{
     array::{Array, ArrayRef, Int8Array, Int16Array, Int32Array, Int64Array},
     datatypes::{DataType, Field},
@@ -43,9 +44,8 @@ use novarocks_scalar_types::{
     PureCompileControl, TrinoCastMode,
 };
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
+use novarocks_sql_testkit::packages::frozen_reads_with_explicit_source_shape;
 use novarocks_sql_testkit::sql_source_with_declared_fields_in;
-use novarocks_test_compile_to_execute::compiler_results::{compile_options, validate_package};
-use novarocks_test_compile_to_execute::programs::frozen_reads_with_explicit_source_shape;
 use prost::Message;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 

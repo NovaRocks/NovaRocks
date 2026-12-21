@@ -3650,13 +3650,12 @@ dependencies = [
  "novarocks-json-functions",
  "novarocks-local-compiler",
  "novarocks-local-program",
+ "novarocks-local-program-testkit",
  "novarocks-memory",
  "novarocks-memory-failure",
  "novarocks-numeric-functions",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
- "novarocks-physical-plan-testkit",
- "novarocks-query",
  "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-scalar-types",
@@ -3664,12 +3663,10 @@ dependencies = [
  "novarocks-value-arrays",
  "novarocks-value-functions",
  "novarocks-window-functions",
- "novarocks-workload-control",
  "once_cell",
  "prometheus",
  "rand 0.8.8",
  "roaring 0.10.12",
- "serde",
  "sha2 0.10.9",
  "tokio",
  "tokio-util",
@@ -4016,6 +4013,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-local-program-testkit"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "novarocks-connector-api",
+ "novarocks-expression-types",
+ "novarocks-functions",
+ "novarocks-local-compiler",
+ "novarocks-local-program",
+ "novarocks-numeric-functions",
+ "novarocks-physical-plan",
+ "novarocks-scalar-types",
+ "novarocks-value-functions",
+]
+
+[[package]]
 name = "novarocks-logical-execution"
 version = "0.1.0"
 dependencies = [
@@ -4160,16 +4173,6 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-function-types",
  "novarocks-result-types",
- "novarocks-scalar-types",
-]
-
-[[package]]
-name = "novarocks-physical-plan-testkit"
-version = "0.1.0"
-dependencies = [
- "arrow",
- "novarocks-expression-types",
- "novarocks-physical-plan",
  "novarocks-scalar-types",
 ]
 
@@ -4668,7 +4671,6 @@ dependencies = [
  "http",
  "ldap3",
  "libc",
- "novarocks-builtin-functions",
  "novarocks-cluster-harness",
  "novarocks-cluster-types",
  "novarocks-connector-api",
@@ -4756,10 +4758,10 @@ dependencies = [
  "novarocks-json-functions",
  "novarocks-local-compiler",
  "novarocks-local-program",
+ "novarocks-local-program-testkit",
  "novarocks-memory",
  "novarocks-numeric-functions",
  "novarocks-physical-plan",
- "novarocks-physical-plan-testkit",
  "novarocks-plan-codec",
  "novarocks-proto",
  "novarocks-result-types",

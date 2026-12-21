@@ -249,7 +249,7 @@ fn map_agg_actual_original_required_sql_full_signature_source() {
 fn map_agg_actual_original_required_sql_complete_compilation() {
     // Permanent intended equality: actual Missing before, whole-source success after.
     let source = map_agg_sql_source(SQL);
-    let results = novarocks_test_compile_to_execute::compiler_results::compiler_results(
+    let results = crate::compiler_results::compiler_results(
         &source,
         &novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue(),
     );

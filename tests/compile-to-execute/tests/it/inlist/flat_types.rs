@@ -14,6 +14,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+use crate::compiler_results::compiler_results_with_declared_read_fields;
+use crate::programs::compiled_roots;
 use arrow::array::{
     ArrayRef, BinaryArray, BooleanArray, Date32Array, FixedSizeBinaryArray, Float64Array,
     UInt64Array,
@@ -42,8 +44,6 @@ use novarocks_scalar_types::{
     FunctionValueType, OperatorFunction, SemanticParameters, ValueLogicalType,
 };
 use novarocks_sql_testkit::sql_source_with_declared_fields_in;
-use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
-use novarocks_test_compile_to_execute::programs::compiled_roots;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 struct Control;
@@ -144,9 +144,9 @@ fn evaluate_unit(
 
 #[test]
 fn wide_in_actual_sql_roundtrip_with_dynamic_probe_hits_and_misses() {
+    use crate::programs::producer_root;
     use arrow::array::Int64Array;
     use novarocks_physical_plan::StaticFunctionArgument;
-    use novarocks_test_compile_to_execute::programs::producer_root;
 
     let fields = [Field::new("k", DataType::Int64, true)];
     let start = i64::from(i32::MAX) + 1;

@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod carrier_kind;
+
 use super::*;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::{future::Future, pin::Pin, task::Poll};
