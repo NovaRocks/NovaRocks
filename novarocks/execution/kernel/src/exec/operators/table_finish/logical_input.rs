@@ -52,6 +52,9 @@ impl TableFinishOperatorFactory {
     }
 }
 impl OperatorFactory for LogicalTableFinishOperatorFactory {
+    fn memory_role(&self) -> &'static str {
+        self.core.memory_role()
+    }
     fn name(&self) -> &str {
         &self.core.name
     }
