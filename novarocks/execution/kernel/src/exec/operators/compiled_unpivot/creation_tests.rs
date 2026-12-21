@@ -51,7 +51,7 @@ fn input(
     for values in [[1, 2, 3], [10, 20, 30], [11, 21, 31]] {
         let mut owned = unpivot_vec::<i64>(3, owner.as_ref()).unwrap();
         owned.extend_from_slice(&values);
-        primitive_adoption(owner.as_ref(), &control).unwrap();
+        observe_primitive_construction(owner.as_ref(), &control).unwrap();
         request_arc::<Int64Array>(owner.as_ref()).unwrap();
         columns.push(Arc::new(Int64Array::from(owned)) as ArrayRef);
     }
