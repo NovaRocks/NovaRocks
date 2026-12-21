@@ -1159,6 +1159,8 @@ impl CoordinatorQueryService {
         request: StatementSessionRequest,
     ) -> Result<Arc<CoordinatorQuerySession>, StatementSessionError> {
         let admission = request.admission();
+        let access = request.access();
+        let execution_authorization = request.execution_authorization();
         let (query_id, statement, value, claim) = request.into_parts_with_client_query_claim();
         let principal = Arc::clone(statement.user());
         let prepared_statements = value.prepared_statements().clone();
@@ -1182,6 +1184,8 @@ impl CoordinatorQueryService {
                 ))
             })?;
         Ok(Arc::new(CoordinatorQuerySession {
+            access,
+            execution_authorization,
             service: self.clone(),
             origin: novarocks_query::session_control::SessionOrigin::ClientStatement(query_id),
             lease: Mutex::new(Some(lease)),
@@ -1228,6 +1232,8 @@ fn query_service_admission_error(error: CoordinatorAdmissionError) -> QueryServi
 }
 
 pub(crate) struct CoordinatorQuerySession {
+    pub(crate) access: novarocks_access_control::StatementAccess,
+    execution_authorization: novarocks_query::session::StatementExecutionAuthorization,
     origin: novarocks_query::session_control::SessionOrigin,
     service: CoordinatorQueryService,
     lease: Mutex<Option<QuerySessionLease>>,
@@ -1567,6 +1573,7 @@ impl QuerySession for CoordinatorQuerySession {
     }
 
     fn cancel_current(&self, reason: QueryCancellationReason) {
+        self.execution_authorization.stop();
         let token = self
             .lease
             .lock()

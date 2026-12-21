@@ -11,6 +11,8 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-config-value.workspace = true
+tracing.workspace = true
 async-trait.workspace = true
 novarocks-access-control.workspace = true
 futures.workspace = true

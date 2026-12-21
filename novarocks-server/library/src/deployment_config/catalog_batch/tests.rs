@@ -532,7 +532,7 @@ fn role_directory_observes_default_and_explicit_plugin_selection_without_passwor
         "access-control.name=example\n",
     );
     let mut default = role_directory(root, ClusterRole::Coordinator, "", true, missing).unwrap();
-    let error = prepare_role_catalogs(&mut default).err().unwrap();
+    let error = default.system_access_control().err().unwrap();
     assert!(
         error.to_string().contains("UnsupportedPlugin(Security)"),
         "{error:#}"
@@ -541,7 +541,7 @@ fn role_directory_observes_default_and_explicit_plugin_selection_without_passwor
     let config = "access-control.config-files=etc/alternative.properties\n";
     let mut explicit =
         role_directory(root, ClusterRole::Coordinator, config, true, missing).unwrap();
-    let error = prepare_role_catalogs(&mut explicit).err().unwrap();
+    let error = explicit.system_access_control().err().unwrap();
     let visible = error.to_string();
     assert!(
         visible.contains("alternative.properties") && visible.contains("MissingFile"),
@@ -556,10 +556,166 @@ fn role_directory_observes_default_and_explicit_plugin_selection_without_passwor
     );
     let mut explicit =
         role_directory(root, ClusterRole::Coordinator, config, true, missing).unwrap();
-    let error = prepare_role_catalogs(&mut explicit).err().unwrap();
+    let error = explicit.system_access_control().err().unwrap();
     let visible = error.to_string();
     assert!(
         visible.contains("alternative.properties") && visible.contains("UnsupportedPlugin"),
         "{visible}"
     );
+}
+
+#[test]
+fn ordered_system_access_control_preflight_does_not_fetch_rules() {
+    use novarocks_access_control_rules::SystemPolicy;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let mut default = role_directory(dir, ClusterRole::Coordinator, "", true, missing).unwrap();
+    assert!(matches!(
+        default.system_access_control().unwrap().as_slice(),
+        [SystemPolicy::Default]
+    ));
+    for (path, body) in [
+        ("access-control", "access-control.name=read-only\n"),
+        ("first", "access-control.name=allow-all\n"),
+        (
+            "second",
+            "access-control.name=file\nsecurity.config-file=https://rules.invalid/secret\nsecurity.json-pointer=/roles\nsecurity.refresh-period=1ms\n",
+        ),
+    ] {
+        write(dir, &format!("role/{path}.properties"), body);
+    }
+    for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+        let mut implicit = role_directory(dir, role, "", true, missing).unwrap();
+        assert!(matches!(
+            implicit.system_access_control().unwrap().as_slice(),
+            [SystemPolicy::ReadOnly]
+        ));
+        let mut explicit = role_directory(
+            dir,
+            role,
+            "access-control.config-files=etc/first.properties,etc/second.properties\n",
+            true,
+            missing,
+        )
+        .unwrap();
+        assert!(matches!(
+            explicit.system_access_control().unwrap().as_slice(),
+            [SystemPolicy::AllowAll, SystemPolicy::File(_)]
+        ));
+        let row = explicit
+            .report_mut()
+            .properties
+            .iter()
+            .find(|row| row.source.key.as_deref() == Some("security.config-file"))
+            .unwrap();
+        assert_eq!(row.runtime, RuntimeState::Redacted);
+    }
+}
+
+#[test]
+fn invalid_system_access_control_preflight_preserves_key_and_redacts_values() {
+    for (body, key) in [
+        (
+            "access-control.name=read-only\nsecurity.config-file=secret\n",
+            "security.config-file",
+        ),
+        (
+            "access-control.name=file\nsecurity.config-file=secret\nsecurity.refresh-period=999us\n",
+            "security.refresh-period",
+        ),
+        (
+            "access-control.name=file\nsecurity.config-file=secret\nsecurity.json-pointer=invalid\n",
+            "security.json-pointer",
+        ),
+        (
+            "access-control.name=file\nsecurity.config-file=secret\naccess-control.http-client.request-timeout=1s\n",
+            "access-control.http-client.request-timeout",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), "role/access-control.properties", body);
+        let mut input =
+            role_directory(root.path(), ClusterRole::Worker, "", true, missing).unwrap();
+        let error = input.system_access_control().err().unwrap();
+        assert_eq!(error.source.key.as_deref(), Some(key));
+        assert!(!error.to_string().contains("secret"));
+    }
+}
+
+#[test]
+fn file_catalog_is_frozen_before_role_local_authorization_lookup() {
+    use novarocks_access_control_rules::ConnectorPolicy;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    write(
+        dir,
+        "role/catalog/lake.properties",
+        concat!(
+            "connector.name=iceberg\niceberg.catalog.type=REST\niceberg.rest-catalog.uri=https://rest.invalid\n",
+            "iceberg.security=FILE\nsecurity.config-file=${ENV:RULE_URL}\n",
+            "security.json-pointer=${ENV:POINTER}\nsecurity.refresh-period=${ENV:PERIOD}\n",
+        ),
+    );
+    let mut coordinator = role_directory(dir, ClusterRole::Coordinator, "", true, |name| {
+        Some(
+            match name {
+                "RULE_URL" => "https://rules.invalid/secret",
+                "POINTER" => "/iceberg",
+                "PERIOD" => "1ms",
+                _ => panic!("unexpected lookup"),
+            }
+            .into(),
+        )
+    })
+    .unwrap();
+    let mut worker = role_directory(dir, ClusterRole::Worker, "", true, |_| {
+        panic!("worker must not fetch rule inputs")
+    })
+    .unwrap();
+    let fe = prepare_role_catalogs(&mut coordinator).unwrap();
+    let be = prepare_role_catalogs(&mut worker).unwrap();
+    assert_eq!(fe.manifest().unwrap().root(), be.manifest().unwrap().root());
+    let (PreparedCatalogDeployment::Static(fe), PreparedCatalogDeployment::Static(be)) = (fe, be)
+    else {
+        panic!("expected static deployments");
+    };
+    let (Some(PreparedRoleCatalog::Iceberg(fe)), Some(PreparedRoleCatalog::Iceberg(be))) =
+        (fe.values().next(), be.values().next())
+    else {
+        panic!("missing Iceberg catalogs");
+    };
+    assert!(matches!(&fe.access_control, Some(ConnectorPolicy::File(_))));
+    assert!(be.access_control.is_none());
+    for key in novarocks_iceberg::catalog_config::declarations::FILE_SECURITY_KEYS {
+        let rows = &worker.report_mut().catalog_properties;
+        assert!(
+            rows.iter()
+                .any(|row| row.property.source.key.as_deref() == Some(*key)
+                    && row.property.runtime == RuntimeState::Redacted)
+        );
+    }
+}
+
+#[test]
+fn unsupported_or_misbound_iceberg_security_settings_fail_preflight() {
+    for settings in [
+        "iceberg.security=SYSTEM\n",
+        "iceberg.security=FILE\n",
+        "iceberg.security=ALLOW_ALL\nsecurity.config-file=secret\n",
+        "iceberg.security=FILE\nsecurity.config-file=https://rules.invalid/secret\naccess-control.http-client.request-timeout=1s\n",
+        "iceberg.security=FILE\nsecurity.config-file=secret\nsecurity.refresh-period=0ms\n",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            root.path(),
+            "role/catalog/lake.properties",
+            &format!(
+                "connector.name=iceberg\niceberg.catalog.type=REST\niceberg.rest-catalog.uri=https://rest.invalid\n{settings}"
+            ),
+        );
+        let mut input =
+            role_directory(root.path(), ClusterRole::Coordinator, "", true, missing).unwrap();
+        let error = prepare_role_catalogs(&mut input).err().unwrap();
+        assert!(!format!("{error:#}").contains("secret"));
+    }
 }

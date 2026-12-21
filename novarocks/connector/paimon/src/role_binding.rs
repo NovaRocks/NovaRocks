@@ -550,7 +550,10 @@ mod suspension_tests {
     async fn suspended_catalog_materializes_independent_generations_without_read_or_write() {
         let first = materialize(1).await;
         let second = materialize(2).await;
-        assert!(!Arc::ptr_eq(first.access_control(), second.access_control()));
+        assert!(!Arc::ptr_eq(
+            first.access_control(),
+            second.access_control()
+        ));
         for (binding, version) in [(&first, 1), (&second, 2)] {
             assert_eq!(
                 binding.properties().as_catalog_properties(),

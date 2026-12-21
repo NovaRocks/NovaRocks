@@ -170,34 +170,33 @@ impl SqlLogicalExplainCatalog {
         environment: SqlPlanningEnvironment,
         level: ExplainLevel,
     ) -> Result<Vec<String>, SqlCompileError> {
-        self.finish_with_table_arguments(
+        self.bind_with_table_arguments(
             facts,
             functions,
             sealed_functions,
             policy,
             environment,
-            level,
             |_| {
                 Err(SqlCompileError::InvalidRequest(
                     "Logical EXPLAIN requires the original table argument evaluator".into(),
                 ))
             },
         )
+        .and_then(|bound| bound.explain(level))
     }
 
-    pub fn finish_with_table_arguments(
+    pub fn bind_with_table_arguments(
         self,
         facts: &[CatalogRelationFact],
         functions: &dyn SqlFunctionCatalog,
         sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
         policy: novarocks_functions::ConstantValidation,
         environment: SqlPlanningEnvironment,
-        level: ExplainLevel,
         evaluate: impl FnOnce(
             Box<[super::TableSequenceArgumentNeed]>,
         )
             -> Result<Box<[super::TableSequenceArgumentFact]>, SqlCompileError>,
-    ) -> Result<Vec<String>, SqlCompileError> {
+    ) -> Result<super::SqlBoundQuery, SqlCompileError> {
         use super::table_sequence::TableSequencePass;
         self.control.check()?;
         let facts = self.catalog.fact_catalog(facts)?;
@@ -224,12 +223,12 @@ impl SqlLogicalExplainCatalog {
                 self.control.clone(),
             );
             request.table_sequence = Some(pass);
-            let analyzed = SqlCompiler::analyze_with_table_sequence(request);
+            let analyzed = SqlCompiler::bind_query(request);
             if !matches!(analyzed, Ok(None)) {
                 self.control
                     .observe_final_plan(super::SqlFinalPlanEvent::AnalysisFinished);
             }
-            analyzed?.map(|output| output.into_complete()).transpose()
+            analyzed
         };
         let pass = TableSequencePass::request(
             std::sync::Arc::clone(&sealed_functions),
@@ -266,7 +265,7 @@ impl SqlLogicalExplainCatalog {
             pass.check_consumed()?;
             analyzed
         };
-        analyzed.into_explain_lines(level, true, &self.control)
+        Ok(analyzed)
     }
 }
 

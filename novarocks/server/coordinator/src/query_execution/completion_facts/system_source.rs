@@ -160,6 +160,9 @@ fn work_error(error: novarocks_workload_control::WorkError) -> SystemTableError 
 }
 fn sql_error(error: SystemTableError) -> SqlCompileError {
     match error {
+        SystemTableError::Access(error) => {
+            SqlCompileError::access(error, novarocks_sql_parser::SYNTHETIC)
+        }
         SystemTableError::Connector(error) => {
             use std::error::Error;
             if let Some(cause) = error
@@ -1218,7 +1221,15 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
             crate::system_tables::RuntimeMetadataObservation {
                 metadata,
                 capacity: &self.scope.capacity,
-                principal: self.scope.query_observer_principal.as_deref(),
+                access: match self.scope.connector_context.identity() {
+                    novarocks_connector_types::OperationIdentity::Statement(subject) => {
+                        Some(novarocks_access_control::StatementAccess {
+                            subject: subject.clone(),
+                            policy: self.owners.connector_control.access_control(),
+                        })
+                    }
+                    novarocks_connector_types::OperationIdentity::Background => None,
+                },
             }
         })
     }

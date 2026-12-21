@@ -66,6 +66,7 @@ pub struct IcebergControlRoleBindingFactory {
 /// The preflighted local settings accompanying a static catalog handle.
 #[derive(Clone)]
 pub struct IcebergControlCatalogDeployment {
+    pub access_control: Arc<dyn novarocks_access_control::ConnectorAccessControl>,
     pub configuration: crate::catalog_config::IcebergCatalogConfiguration,
     pub rest_access: Option<crate::catalog_config::IcebergRestDeploymentAccess>,
     pub storage: Option<crate::catalog_config::IcebergS3Deployment>,
@@ -243,6 +244,11 @@ fn materialize_control_blocking(
     let capture = Arc::clone(&captured_read);
     #[cfg(novarocks_dev_controls)]
     let observation_slot = resources.planning_binding().test_observation().cloned();
+    let access_control = match &deployment {
+        Some(entry) => Arc::clone(&entry.access_control),
+        // Dynamic development catalogs do not accept security properties.
+        None => Arc::new(novarocks_access_control_rules::AllowAll),
+    };
     let factory = IcebergConnectorFactory::new(resources)
         .with_role_deployment(deployment)
         .with_read_control_installer(Arc::new(
@@ -357,7 +363,7 @@ fn materialize_control_blocking(
     };
     context.check_active()?;
     let binding = ConnectorControlRoleBinding::try_new(
-        std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
+        access_control,
         properties,
         Arc::new(control),
         Some(read),

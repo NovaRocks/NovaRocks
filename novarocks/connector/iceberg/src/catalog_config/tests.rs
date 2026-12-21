@@ -693,3 +693,33 @@ fn requires_an_explicit_supported_catalog_type_before_io() {
         assert!(!warehouse.exists());
     }
 }
+
+#[test]
+fn static_access_control_modes_do_not_expand_dynamic_catalog_admission() {
+    use novarocks_access_control_rules::ConnectorPolicy;
+    use novarocks_connector_api::connector::{
+        DevMemoryCatalogDefinitionError, canonical_dev_memory_catalog_properties,
+    };
+    use novarocks_connector_types::ConnectorName;
+    assert!(matches!(
+        declarations::access_control(|_| None),
+        Ok(ConnectorPolicy::AllowAll)
+    ));
+    assert!(matches!(
+        declarations::access_control(|key| (key == "iceberg.security").then_some("read-only")),
+        Ok(ConnectorPolicy::ReadOnly)
+    ));
+    assert!(declarations::access_control(|_| Some("SYSTEM")).is_err());
+    assert!(
+        declarations::access_control(|key| (key == "iceberg.security").then_some("FILE")).is_err()
+    );
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    for key in
+        std::iter::once("iceberg.security").chain(declarations::FILE_SECURITY_KEYS.iter().copied())
+    {
+        assert_eq!(
+            canonical_dev_memory_catalog_properties(&connector, [(key, "file")]),
+            Err(DevMemoryCatalogDefinitionError::UnadmittedProperty)
+        );
+    }
+}

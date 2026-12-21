@@ -220,7 +220,7 @@ impl<'a> IntoIterator for &'a MetadataNames {
 pub(crate) struct RuntimeMetadataObservation<'a> {
     pub(crate) metadata: &'a super::runtime::CoordinatorRuntimeMetadata,
     pub(crate) capacity: &'a novarocks_query::admitted_query_context::QueryResultCapacityBinding,
-    pub(crate) principal: Option<&'a str>,
+    pub(crate) access: Option<novarocks_access_control::StatementAccess>,
 }
 
 /// Implementations retain the original statement pins, I/O owner and CPU

@@ -20,6 +20,8 @@
 //! This module performs name resolution, type inference, and scope management
 //! without producing any physical plan concepts (tuple_id, slot_id, etc.).
 
+pub(crate) mod access_columns;
+
 /// A view TypeId carries no value NULL promises. Reuse the original recursive
 /// declaration author without changing the analyzed source or its domains.
 pub(crate) fn view_value_type(
@@ -438,7 +440,7 @@ pub(crate) fn describe_prepared_query(
         .prepared_description
         .take()
         .expect("description state belongs to the original analysis");
-    Ok(description.into_description(resolved.output_columns))
+    Ok(description.into_description(resolved.output_columns, factory.access.take()))
 }
 
 /// Test-only analysis helper that threads an existing [`ColumnRefFactory`] so that
@@ -1328,7 +1330,7 @@ impl<'a> AnalyzerContext<'a> {
                 let (from, scope) = self.analyze_table_query(table)?;
                 let mut projection = Vec::new();
                 let mut columns = Vec::new();
-                self.append_wildcard_projection(&scope, &mut projection, &mut columns)?;
+                self.append_wildcard_projection(table.span, &scope, &mut projection, &mut columns)?;
                 Ok((
                     QueryBody::Select(ResolvedSelect {
                         from: Some(from),
@@ -2834,6 +2836,7 @@ impl<'a> AnalyzerContext<'a> {
                     }
                     let Some(target) = &columns.target else {
                         self.append_wildcard_projection(
+                            columns.span,
                             scope,
                             &mut projection,
                             &mut output_columns,
@@ -2879,6 +2882,10 @@ impl<'a> AnalyzerContext<'a> {
                     {
                         self.check_control()?;
                         found = true;
+                        self.factory
+                            .borrow_mut()
+                            .access
+                            .reference(*col_id, columns.span);
                         let typed = TypedExpr {
                             kind: ExprKind::ColumnRef {
                                 column_id: *col_id,
@@ -2918,12 +2925,14 @@ impl<'a> AnalyzerContext<'a> {
 
     fn append_wildcard_projection(
         &self,
+        span: novarocks_sql_parser::Span,
         scope: &AnalyzerScope,
         projection: &mut Vec<ProjectItem>,
         output_columns: &mut Vec<OutputColumn>,
     ) -> Result<(), AnalyzeError> {
         for (qualifier, col_name, col_id, value_type, field_name) in scope.iter_columns() {
             self.check_control()?;
+            self.factory.borrow_mut().access.reference(*col_id, span);
             let (typed, id) = if let Some(expr) = field_name
                 .as_deref()
                 .and_then(|name| scope.computed_column_for(name))
@@ -2990,6 +2999,10 @@ impl<'a> AnalyzerContext<'a> {
                     for (qualifier, col_name, col_id, value_type, field_name) in
                         wildcard_scope.iter_columns()
                     {
+                        self.factory
+                            .borrow_mut()
+                            .access
+                            .reference(*col_id, columns.span);
                         self.check_control()?;
                         let typed = TypedExpr {
                             kind: ExprKind::ColumnRef {
@@ -3622,6 +3635,7 @@ impl<'a> AnalyzerContext<'a> {
                 let column_id = if inside_agg {
                     match from_scope.resolve_value_type(qualifier.as_deref(), &column) {
                         Ok((base_id, base_type)) => {
+                            self.factory.borrow_mut().access.user_reference(base_id);
                             value_type = base_type;
                             base_id
                         }

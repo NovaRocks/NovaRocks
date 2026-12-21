@@ -41,6 +41,7 @@ pub struct TestPolicy {
     calls: Mutex<Vec<(AccessSubject, Call)>>,
     decision: Mutex<Option<Arc<Decision>>>,
     pending: Mutex<Vec<Pending>>,
+    hidden_owners: Mutex<Names>,
 }
 
 struct Pending {
@@ -50,6 +51,10 @@ struct Pending {
 }
 
 impl TestPolicy {
+    pub fn hide_query_owner(&self, user: &str) {
+        self.hidden_owners.lock().unwrap().insert(user.to_owned());
+    }
+
     pub fn calls(&self) -> Vec<(AccessSubject, Call)> {
         self.calls.lock().unwrap().clone()
     }
@@ -101,9 +106,11 @@ impl SystemAccessControl for TestPolicy {
     async fn filter_view_query_owned_by(
         &self,
         s: &AccessSubject,
-        owners: Names,
+        mut owners: Names,
     ) -> AccessResult<Names> {
         self.record(s, Call::Owners(owners.clone())).await?;
+        let hidden = self.hidden_owners.lock().unwrap();
+        owners.retain(|owner| !hidden.contains(owner));
         Ok(owners)
     }
     async fn filter_catalogs(&self, s: &AccessSubject, catalogs: Names) -> AccessResult<Names> {

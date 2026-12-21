@@ -183,17 +183,12 @@ impl RecentClientQueries {
         self.get(id).filter(|row| row.created_at <= now)
     }
 
-    pub(super) fn next(
-        &self,
-        can_view: impl Fn(&str) -> bool,
-        after: Option<&str>,
-        now: Instant,
-    ) -> Option<&HistoricalQuery> {
+    pub(super) fn next(&self, after: Option<&str>, now: Instant) -> Option<&HistoricalQuery> {
         let start = after.map_or(Bound::Unbounded, |id| Bound::Excluded(id.as_bytes()));
         self.rows
             .range::<[u8], _>((start, Bound::Unbounded))
             .map(|(_, row)| row)
-            .find(|row| row.created_at <= now && can_view(row.user.as_str()))
+            .find(|row| row.created_at <= now)
     }
 
     fn next_expiry(&self) -> Option<Instant> {

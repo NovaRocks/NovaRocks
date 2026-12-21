@@ -153,7 +153,6 @@ pub(crate) struct LogicalFinishInput {
     pub(crate) sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     pub(crate) policy: novarocks_functions::ConstantValidation,
     pub(crate) environment: SqlPlanningEnvironment,
-    pub(crate) level: ExplainLevel,
 }
 struct CatalogQualificationSource {
     bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
@@ -331,15 +330,12 @@ enum PlanningCpuInput {
         facts: Box<[CatalogRelationFact]>,
     },
     LogicalFinish(Box<LogicalFinishInput>),
+    LogicalRender(Box<novarocks_sql::compiler::SqlBoundQuery>, ExplainLevel),
 }
+
 enum PlanningCpuOutput {
     PreparedDescription(
-        Box<
-            Result<
-                novarocks_query::api::OwnedLocalResult,
-                novarocks_query::session_error::QueryServiceError,
-            >,
-        >,
+        Box<crate::query::trino_statement::prepared_description::DescriptionCpuResult>,
     ),
     TableSequenceArguments(
         Result<Vec<novarocks_sql::compiler::TableSequenceArgumentFact>, SqlCompileError>,
@@ -439,6 +435,7 @@ enum PlanningCpuOutput {
     Encoded(Box<Result<ReadEncodedParts, CoordinatorQueryCompilerError>>),
     Rendered(Result<Vec<String>, FinalPlanCompletionError>),
     LogicalCatalog(Box<Result<SqlLogicalExplainCatalog, SqlCompileError>>),
+    LogicalBound(Box<Result<novarocks_sql::compiler::SqlBoundQuery, SqlCompileError>>),
     LogicalLines(Result<Vec<String>, SqlCompileError>),
 }
 struct PlanningCpuBody {
@@ -626,15 +623,17 @@ impl PlanningCpuOriginal {
             PlanningCpuInput::LogicalContinue { logical, facts } => {
                 PlanningCpuOutput::LogicalCatalog(Box::new(logical.continue_catalog(facts)))
             }
+            PlanningCpuInput::LogicalRender(bound, level) => {
+                PlanningCpuOutput::LogicalLines(bound.explain(level))
+            }
             PlanningCpuInput::LogicalFinish(input) => {
                 let input = *input;
-                PlanningCpuOutput::LogicalLines(input.logical.finish_with_table_arguments(
+                PlanningCpuOutput::LogicalBound(Box::new(input.logical.bind_with_table_arguments(
                     &[],
                     input.functions.as_ref(),
                     input.sealed_functions,
                     input.policy,
                     input.environment,
-                    input.level,
                     |needs| {
                         TableSequenceArgumentsInput {
                             interpreter: input.required_constants,
@@ -644,7 +643,7 @@ impl PlanningCpuOriginal {
                         .evaluate()
                         .map(Vec::into_boxed_slice)
                     },
-                ))
+                )))
             }
         };
         body.output = Some(output);
@@ -1607,10 +1606,7 @@ impl CoordinatorPlanningCpuSource {
         &self,
         input: crate::query::trino_statement::prepared_description::DescriptionCpuInput,
     ) -> Result<
-        Result<
-            novarocks_query::api::OwnedLocalResult,
-            novarocks_query::session_error::QueryServiceError,
-        >,
+        crate::query::trino_statement::prepared_description::DescriptionCpuResult,
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::PreparedDescription(Box::new(input)));
@@ -1712,8 +1708,23 @@ impl CoordinatorPlanningCpuSource {
     pub(crate) async fn logical_finish(
         &self,
         input: LogicalFinishInput,
-    ) -> Result<Result<Vec<String>, SqlCompileError>, StatementBackendHealthFailure> {
+    ) -> Result<
+        Result<novarocks_sql::compiler::SqlBoundQuery, SqlCompileError>,
+        StatementBackendHealthFailure,
+    > {
         self.install(PlanningCpuInput::LogicalFinish(Box::new(input)));
+        self.receive(|output| match output {
+            PlanningCpuOutput::LogicalBound(result) => *result,
+            _ => panic!("logical analysis returned another phase"),
+        })
+        .await
+    }
+    pub(crate) async fn logical_render(
+        &self,
+        bound: novarocks_sql::compiler::SqlBoundQuery,
+        level: ExplainLevel,
+    ) -> Result<Result<Vec<String>, SqlCompileError>, StatementBackendHealthFailure> {
+        self.install(PlanningCpuInput::LogicalRender(Box::new(bound), level));
         self.receive(|output| match output {
             PlanningCpuOutput::LogicalLines(result) => result,
             _ => panic!("logical finish returned another phase"),
@@ -1743,7 +1754,9 @@ impl SqlCompletionCpuPort for CoordinatorPlanningCpuSource {
         &self,
         request: SqlFinalPlanCompileRequest,
     ) -> SqlCompletionCpuResult<SqlCompileProgress> {
-        self.install(PlanningCpuInput::Start(Box::new(request)));
+        self.install(PlanningCpuInput::Start(Box::new(
+            request.require_relation_access(),
+        )));
         self.receive(|output| match output {
             PlanningCpuOutput::Progress(result) => result,
             _ => panic!("planning start returned another phase"),

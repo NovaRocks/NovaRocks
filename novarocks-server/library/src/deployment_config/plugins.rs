@@ -18,6 +18,7 @@
 use crate::deployment_config::public_declaration;
 
 use super::{DefaultSource, RoleValue, declared};
+use novarocks_access_control_rules::{FileConfig, SystemPolicy};
 use novarocks_http_security::config::{
     GroupCase, GroupFile, LdapBind, LdapConfig, LdapSearch, PasswordConfig, PasswordFile,
 };
@@ -74,10 +75,10 @@ pub(super) fn inspect_role(
     };
     let dynamic = directory.catalog_mode() == CatalogManagementMode::DevMemory;
     for rule in &registry.upstream.plugin_files {
-        // Authentication files are selected during listener preparation.
+        // Authentication and access control files are selected during listener preparation.
         if matches!(
             rule.id.as_str(),
-            "password-authenticator" | "group-provider"
+            "password-authenticator" | "group-provider" | "access-control"
         ) {
             continue;
         }
@@ -325,8 +326,202 @@ const GROUP_KEYS: &[&str] = &[
     "group-provider.group-case",
 ];
 
+const ACCESS_KEYS: &[&str] = &[
+    "access-control.name",
+    "security.config-file",
+    "security.json-pointer",
+    "security.refresh-period",
+];
+
+impl RoleDirectory {
+    /// Read only the selected plugin properties. The role loads the rule
+    /// sources after preflight, before opening listeners.
+    pub(crate) fn system_access_control(&mut self) -> Result<Vec<SystemPolicy>, Diagnostic> {
+        let rule = self
+            .registry()
+            .upstream
+            .plugin_files
+            .iter()
+            .find(|r| r.id == "access-control")
+            .expect("registered access control plugin");
+        let default = self.loader_path(
+            rule.default_path
+                .as_deref()
+                .expect("default access control path"),
+        );
+        let key = "access-control.config-files";
+        let selection = self.take_public(public_declaration(key))?;
+        let mut paths = Vec::new();
+        if let Some(value) = &selection {
+            paths.extend(
+                parse_list(value.as_str())
+                    .into_iter()
+                    .map(|path| self.loader_path(path)),
+            );
+            self.record_value(
+                key,
+                value,
+                RuntimeState::Effective(value.as_str().to_owned()),
+                "Ordered access control files",
+            );
+        } else {
+            self.record_default(
+                FilePurpose::Server,
+                key,
+                RuntimeState::Effective(String::new()),
+                DefaultSource::Trino,
+                "Ordered access control files",
+            );
+        }
+        let explicit = !paths.is_empty();
+        if !explicit {
+            paths.push(default);
+        } else if !paths.contains(&default) {
+            record(
+                self.report_mut(),
+                rule,
+                path_source(&default),
+                PluginState::Replaced,
+            );
+        }
+        paths
+            .into_iter()
+            .map(|path| {
+                let origin = selection
+                    .as_ref()
+                    .filter(|v| v.is_sensitive())
+                    .map_or_else(|| path_source(&path), |v| v.source.clone());
+                let Some(file) = open_role_plugin(&path).map_err(|error| {
+                    self.error(
+                        &origin,
+                        DiagnosticKind::UnreadableFile(error.kind()),
+                        Some("Access control plugin file"),
+                    )
+                })?
+                else {
+                    if explicit {
+                        return Err(self.error(
+                            &origin,
+                            DiagnosticKind::MissingFile,
+                            Some("Selected access control plugin file"),
+                        ));
+                    }
+                    record(self.report_mut(), rule, origin, PluginState::Absent);
+                    return Ok(SystemPolicy::Default);
+                };
+                let policy = self.access_policy(file, &origin)?;
+                record(self.report_mut(), rule, origin, PluginState::Active);
+                Ok(policy)
+            })
+            .collect()
+    }
+
+    fn access_policy(
+        &mut self,
+        mut file: fs::File,
+        origin: &Source,
+    ) -> Result<SystemPolicy, Diagnostic> {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(|error| {
+            self.error(
+                origin,
+                DiagnosticKind::UnreadableFile(error.kind()),
+                Some("Access control plugin file"),
+            )
+        })?;
+        let settings = properties::read(&bytes).map_err(|error| {
+            self.error(
+                &Source {
+                    key: error.key,
+                    line: Some(error.line),
+                    ..origin.clone()
+                },
+                error.kind.into(),
+                Some("Access control properties"),
+            )
+        })?;
+        let mut values = BTreeMap::new();
+        for (key, raw) in settings {
+            let source = Source {
+                key: Some(key.clone()),
+                line: Some(raw.line),
+                ..origin.clone()
+            };
+            if !ACCESS_KEYS.contains(&key.as_str()) {
+                return Err(self.error(
+                    &source,
+                    DiagnosticKind::UnsupportedPlugin(Impact::Security),
+                    Some("Unsupported access control setting"),
+                ));
+            }
+            let value = self.resolve_plugin(&key, source, raw)?;
+            self.record_value(
+                &key,
+                &value,
+                RuntimeState::Effective(value.as_str().to_owned()),
+                declared(FilePurpose::Plugin, &key).description,
+            );
+            values.insert(key, value);
+        }
+        let required = |key: &str| {
+            values.get(key).ok_or_else(|| {
+                self.error(
+                    &Source {
+                        key: Some(key.into()),
+                        ..origin.clone()
+                    },
+                    DiagnosticKind::MissingValue,
+                    Some("Required access control setting"),
+                )
+            })
+        };
+        let name = required("access-control.name")?;
+        if name.as_str() != "file"
+            && let Some((_, value)) = values
+                .iter()
+                .find(|(k, _)| k.as_str() != "access-control.name")
+        {
+            return Err(self.error(
+                &value.source,
+                DiagnosticKind::WrongBinding,
+                Some("Requires file access control"),
+            ));
+        }
+        match name.as_str() {
+            "default" => Ok(SystemPolicy::Default),
+            "allow-all" => Ok(SystemPolicy::AllowAll),
+            "read-only" => Ok(SystemPolicy::ReadOnly),
+            "file" => {
+                let path = required("security.config-file")?;
+                let mut config = FileConfig::new(
+                    path.as_str(),
+                    values.get("security.json-pointer").map(RoleValue::as_str),
+                    values.get("security.refresh-period").map(RoleValue::as_str),
+                )
+                .map_err(|error| {
+                    self.error(
+                        &values[error.key].source,
+                        DiagnosticKind::InvalidValue,
+                        Some(error.reason),
+                    )
+                })?;
+                config.resolve_local_path(|path| self.loader_path(path));
+                Ok(SystemPolicy::File(config))
+            }
+            _ => Err(self.error(
+                &name.source,
+                DiagnosticKind::UnsupportedPlugin(Impact::Security),
+                Some("Unsupported access control implementation"),
+            )),
+        }
+    }
+}
+
 pub(super) fn security_property(key: &str) -> bool {
-    PASSWORD_KEYS.contains(&key) || LDAP_KEYS.contains(&key) || GROUP_KEYS.contains(&key)
+    ACCESS_KEYS.contains(&key)
+        || PASSWORD_KEYS.contains(&key)
+        || LDAP_KEYS.contains(&key)
+        || GROUP_KEYS.contains(&key)
 }
 
 #[derive(Default)]

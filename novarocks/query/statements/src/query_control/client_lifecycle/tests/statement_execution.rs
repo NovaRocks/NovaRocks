@@ -302,7 +302,6 @@ fn local_memory_history_retains_only_the_authorized_original_public_message() {
         max_history: 0,
         min_expire_age: Duration::from_millis(5),
     }));
-    fixture.control.lock().client_queries.access = Box::new(Restricted);
     let failure = ClientQueryFailure {
         code: 131079,
         name: "EXCEEDED_LOCAL_MEMORY_LIMIT",
@@ -326,7 +325,10 @@ fn local_memory_history_retains_only_the_authorized_original_public_message() {
         let read = |user, pruned, at| {
             fixture
                 .service
-                .observe_client_query_detail(user, id, pruned, fixture.at(at))
+                .visible_query_detail(&restricted(user), id, pruned, fixture.at(at))
+                .now_or_never()
+                .unwrap()
+                .unwrap()
         };
         assert!(matches!(
             read("guest", false, 2),

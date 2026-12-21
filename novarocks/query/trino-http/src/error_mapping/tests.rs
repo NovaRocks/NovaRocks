@@ -212,6 +212,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.admit.schema_already_exists" => "SCHEMA_ALREADY_EXISTS",
         "sql.analyze.unknown_column" => "COLUMN_NOT_FOUND",
         "sql.analyze.ambiguous_name" => "AMBIGUOUS_NAME",
+        "sql.analyze.permission_denied" => "PERMISSION_DENIED",
         "sql.analyze.unknown_function" => "FUNCTION_NOT_FOUND",
         "sql.analyze.operator_not_found" => "OPERATOR_NOT_FOUND",
         "sql.analyze.ambiguous_function_call" => "AMBIGUOUS_FUNCTION_CALL",

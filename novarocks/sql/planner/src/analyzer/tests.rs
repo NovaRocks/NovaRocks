@@ -332,7 +332,7 @@ fn qualified_struct_base_keeps_its_column_when_an_alias_has_the_same_name() {
     }
 }
 
-struct TestCatalog;
+pub(super) struct TestCatalog;
 
 #[test]
 fn count_nodes_keep_static_values_and_direct_capability_refusals() {
@@ -4981,7 +4981,7 @@ fn analyzer_passes_uppercase_three_part_catalog_to_catalog_provider() {
 }
 
 #[derive(Default)]
-struct PartitionsLookupCatalog {
+pub(super) struct PartitionsLookupCatalog {
     lookups: std::cell::Cell<usize>,
     extra_predicate: &'static str,
 }

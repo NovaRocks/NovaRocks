@@ -29,6 +29,7 @@ use std::time::Instant;
 
 use crate::analyze_error::AnalyzeError;
 use crate::analyzer::QueryAnalysisPurpose;
+pub use crate::analyzer::access_columns::RelationAccess;
 pub use crate::explain::ExplainLevel;
 pub use crate::optimizer::options::SessionOptimizerSettings;
 mod prepared_description;
@@ -2204,6 +2205,22 @@ impl std::fmt::Display for SqlCompileError {
 }
 
 impl SqlCompileError {
+    pub fn access(
+        error: novarocks_access_control::AccessError,
+        span: novarocks_sql_parser::Span,
+    ) -> Self {
+        use novarocks_access_control::AccessError;
+        match error {
+            AccessError::Denied(_) => {
+                AnalyzeError::permission_denied(error.to_string(), span).into()
+            }
+            AccessError::NotSupported(reason) => {
+                AnalyzeError::unsupported_query_shape(reason, span).into()
+            }
+            AccessError::SourceUnavailable(reason) => Self::Compilation(reason),
+        }
+    }
+
     pub fn source_failure(&self) -> Option<&novarocks_failure_types::SharedFailureCause> {
         match self {
             Self::CompilationSource(source) => Some(source),
@@ -2249,7 +2266,7 @@ pub(crate) use completion_driver::{
     collect_connector_needs,
 };
 use completion_driver::{
-    SqlCatalogCompletionState, SqlConnectorReadCompletionState, SqlMaterializedViewCompletionState,
+    SqlCatalogCompletionState, SqlConnectorReadCompletionState, SqlPostAnalysisState,
     SqlStatisticsCompletionState, resume_catalog, resume_connector_read, resume_materialized_view,
     resume_statistics,
 };
@@ -2268,98 +2285,198 @@ pub(crate) fn admit_owned_function_catalog(
     scalar_presence_catalog::scope_execution(functions, Arc::clone(installed))
 }
 
+/// The bound statement owns the exact expressions and declarations produced
+/// by analysis. No catalog borrow, planner or policy provider crosses the wait.
+pub struct SqlBoundQuery {
+    body: BoundBody,
+    factory: crate::column_id::ColumnRefFactory,
+    intent: SqlCompileIntent,
+    session: SqlSessionContext,
+    environment: SqlPlanningEnvironment,
+    functions: Option<Arc<dyn SqlFunctionCatalog>>,
+    sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    constant_policy: novarocks_functions::ConstantValidation,
+    control: SqlCompileControl,
+    consumer_requires_semantic_snapshot: bool,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
+}
+
+enum BoundBody {
+    Query(
+        Box<(
+            crate::analysis::ResolvedQuery,
+            crate::analysis::cte::CTERegistry,
+            novarocks_sql_parser::Span,
+        )>,
+    ),
+    Logical(
+        Box<(
+            crate::planner::logical::LogicalPlanNode,
+            root_output::RootOutputSemantics,
+        )>,
+    ),
+}
+
+impl SqlBoundQuery {
+    pub fn take_relation_access(&mut self) -> Vec<RelationAccess> {
+        self.factory.access.take()
+    }
+
+    pub fn plan(self) -> Result<SqlAnalyzedQuery, SqlCompileError> {
+        SqlCompiler::plan_bound(self, None, None, None)?.into_pending()
+    }
+
+    pub fn explain(self, level: ExplainLevel) -> Result<Vec<String>, SqlCompileError> {
+        let control = self.control.clone();
+        SqlCompiler::plan_bound(self, None, None, None)?
+            .into_complete()?
+            .into_explain_lines(level, true, &control)
+    }
+}
+
 impl SqlCompiler {
     pub fn analyze(request: SqlAnalyzeRequest<'_>) -> Result<SqlAnalyzeOutput, SqlCompileError> {
-        Self::analyze_with_table_sequence(request)?.ok_or_else(|| {
+        let (catalog, mv_rewrite, imv_rewrite) =
+            (request.catalog, request.mv_rewrite, request.imv_rewrite);
+        let bound = Self::bind_query(request)?.ok_or_else(|| {
             SqlCompileError::InvalidRequest(
                 "Original table arguments are required before analysis can publish a plan".into(),
             )
-        })
+        })?;
+        Self::plan_bound(bound, catalog, mv_rewrite, imv_rewrite)
     }
 
-    fn analyze_with_table_sequence(
+    fn bind_query(
         mut request: SqlAnalyzeRequest<'_>,
-    ) -> Result<Option<SqlAnalyzeOutput>, SqlCompileError> {
+    ) -> Result<Option<SqlBoundQuery>, SqlCompileError> {
         request.check_control()?;
         request.freeze_scalar_presence_scope();
-        let (
-            mut logical_plan,
-            mut factory,
-            mut root_semantics,
-            logical_input,
+        let (body, factory, consumer_requires_semantic_snapshot, decimal_overflow_policy) =
+            match &request.statement.kind {
+                SqlStatementInputKind::LogicalPlan {
+                    plan,
+                    factory,
+                    root_semantics,
+                } => (
+                    BoundBody::Logical(Box::new((plan.clone(), root_semantics.clone()))),
+                    factory.clone(),
+                    !request
+                        .session
+                        .sql_semantics
+                        .has_default_computation_semantics(),
+                    request
+                        .session
+                        .sql_semantics
+                        .sql_mode()
+                        .decimal_overflow_policy(),
+                ),
+                _ => {
+                    let query = parse_query(&request.statement)?;
+                    let catalog = request
+                        .catalog
+                        .ok_or_else(|| {
+                            SqlCompileError::InvalidRequest(
+                                "SQL analysis requires a catalog snapshot".to_string(),
+                            )
+                        })?
+                        .planner_table_provider();
+                    let functions = request.function_catalog().ok_or_else(|| {
+                        SqlCompileError::InvalidRequest(
+                            "SQL analysis requires a function catalog".to_string(),
+                        )
+                    })?;
+                    let (resolved, ctes, factory) =
+                        crate::analyzer::analyze_with_write_assignments_and_sql_semantics(
+                            &query,
+                            catalog,
+                            &request.session.current_database,
+                            functions,
+                            &request.session.sql_semantics,
+                            request.constant_policy,
+                            &request.control,
+                            match &request.statement.kind {
+                                SqlStatementInputKind::MaterializedValuesQuery {
+                                    source, ..
+                                } => Some(source),
+                                _ => None,
+                            },
+                            request.write_assignments.as_deref(),
+                            request.statement.root_session_admitted(),
+                            match &request.statement.kind {
+                                SqlStatementInputKind::StatementSystemRelationQuery {
+                                    source,
+                                    ..
+                                } => Some(source),
+                                _ => None,
+                            },
+                            request.statement.prepared_parameters.as_deref(),
+                            request.table_sequence,
+                            request.analysis_purpose,
+                        )
+                        .map_err(SqlCompileError::from)?;
+                    request.check_control()?;
+
+                    if request
+                        .table_sequence
+                        .is_some_and(table_sequence::TableSequencePass::has_requests)
+                    {
+                        return Ok(None);
+                    }
+                    let query_semantics;
+                    let effective = if request.statement.root_session_admitted() {
+                        &request.session.sql_semantics
+                    } else {
+                        query_semantics = crate::sql_mode::query_sql_semantics(
+                            &request.session.sql_semantics,
+                            &query,
+                        )
+                        .map_err(SqlCompileError::from)?;
+                        &query_semantics
+                    };
+                    let consumer_requires_semantic_snapshot =
+                        !effective.has_default_computation_semantics();
+                    (
+                        BoundBody::Query(Box::new((resolved, ctes, query.span))),
+                        factory,
+                        consumer_requires_semantic_snapshot,
+                        effective.sql_mode().decimal_overflow_policy(),
+                    )
+                }
+            };
+        request.check_control()?;
+
+        Ok(Some(SqlBoundQuery {
+            body,
+            factory,
+            intent: request.intent,
+            session: request.session,
+            environment: request.environment,
+            functions: request.owned_functions,
+            sealed_functions: request.sealed_functions,
+            constant_policy: request.constant_policy,
+            control: request.control,
             consumer_requires_semantic_snapshot,
             decimal_overflow_policy,
-        ) = match &request.statement.kind {
-            SqlStatementInputKind::LogicalPlan {
-                plan,
-                factory,
-                root_semantics,
-            } => (
-                plan.clone(),
-                factory.clone(),
-                root_semantics.clone(),
-                true,
-                !request
-                    .session
-                    .sql_semantics
-                    .has_default_computation_semantics(),
-                request
-                    .session
-                    .sql_semantics
-                    .sql_mode()
-                    .decimal_overflow_policy(),
-            ),
-            _ => {
-                let query = parse_query(&request.statement)?;
-                let catalog = request
-                    .catalog
-                    .ok_or_else(|| {
-                        SqlCompileError::InvalidRequest(
-                            "SQL analysis requires a catalog snapshot".to_string(),
-                        )
-                    })?
-                    .planner_table_provider();
-                let functions = request.function_catalog().ok_or_else(|| {
-                    SqlCompileError::InvalidRequest(
-                        "SQL analysis requires a function catalog".to_string(),
-                    )
-                })?;
-                let (resolved, ctes, mut factory) =
-                    crate::analyzer::analyze_with_write_assignments_and_sql_semantics(
-                        &query,
-                        catalog,
-                        &request.session.current_database,
-                        functions,
-                        &request.session.sql_semantics,
-                        request.constant_policy,
-                        &request.control,
-                        match &request.statement.kind {
-                            SqlStatementInputKind::MaterializedValuesQuery { source, .. } => {
-                                Some(source)
-                            }
-                            _ => None,
-                        },
-                        request.write_assignments.as_deref(),
-                        request.statement.root_session_admitted(),
-                        match &request.statement.kind {
-                            SqlStatementInputKind::StatementSystemRelationQuery {
-                                source, ..
-                            } => Some(source),
-                            _ => None,
-                        },
-                        request.statement.prepared_parameters.as_deref(),
-                        request.table_sequence,
-                        request.analysis_purpose,
-                    )
-                    .map_err(SqlCompileError::from)?;
-                request.check_control()?;
+        }))
+    }
 
-                if request
-                    .table_sequence
-                    .is_some_and(table_sequence::TableSequencePass::has_requests)
-                {
-                    return Ok(None);
-                }
+    fn plan_bound(
+        request: SqlBoundQuery,
+        catalog: Option<&dyn SqlCatalogSnapshot>,
+        mv_rewrite: Option<&MvRewriteDefinitionIndex>,
+        imv_rewrite: Option<&SqlImvPlanningInput>,
+    ) -> Result<SqlAnalyzeOutput, SqlCompileError> {
+        request.control.check()?;
+        let mut factory = request.factory;
+        let decimal_overflow_policy = request.decimal_overflow_policy;
+        let consumer_requires_semantic_snapshot = request.consumer_requires_semantic_snapshot;
+        let (mut logical_plan, mut root_semantics, logical_input) = match request.body {
+            BoundBody::Logical(input) => {
+                let (plan, root) = *input;
+                (plan, root, true)
+            }
+            BoundBody::Query(input) => {
+                let (resolved, ctes, span) = *input;
                 let analyzed_fields = resolved.output_columns.clone();
                 let logical_plan =
                     crate::planner::plan_query(resolved, ctes, &mut factory, &request.control)?;
@@ -2368,50 +2485,28 @@ impl SqlCompiler {
                     &crate::planner::plan_output_columns(&logical_plan)?,
                     &factory,
                 )?
-                .with_analysis_span(query.span);
-                let query_semantics;
-                let effective = if request.statement.root_session_admitted() {
-                    &request.session.sql_semantics
-                } else {
-                    query_semantics = crate::sql_mode::query_sql_semantics(
-                        &request.session.sql_semantics,
-                        &query,
-                    )
-                    .map_err(SqlCompileError::from)?;
-                    &query_semantics
-                };
-                let consumer_requires_semantic_snapshot =
-                    !effective.has_default_computation_semantics();
-                (
-                    logical_plan,
-                    factory,
-                    root_semantics,
-                    false,
-                    consumer_requires_semantic_snapshot,
-                    effective.sql_mode().decimal_overflow_policy(),
-                )
+                .with_analysis_span(span);
+                (logical_plan, root_semantics, false)
             }
         };
-        request.check_control()?;
-
+        request.control.check()?;
         if matches!(request.intent, SqlCompileIntent::AnalyzeOnly) {
-            return Ok(Some(SqlAnalyzeOutput::Complete(
-                SqlCompileOutput::analysis(SqlAnalysisOutput {
-                    logical_plan,
-                    factory,
-                    root_semantics,
-                }),
-            )));
-        }
-        if matches!(request.intent, SqlCompileIntent::LogicalOnly) && request.imv_rewrite.is_none()
-        {
-            return Ok(Some(SqlAnalyzeOutput::Complete(SqlCompileOutput::logical(
+            return Ok(SqlAnalyzeOutput::Complete(SqlCompileOutput::analysis(
                 SqlAnalysisOutput {
                     logical_plan,
                     factory,
                     root_semantics,
                 },
-            ))));
+            )));
+        }
+        if matches!(request.intent, SqlCompileIntent::LogicalOnly) && imv_rewrite.is_none() {
+            return Ok(SqlAnalyzeOutput::Complete(SqlCompileOutput::logical(
+                SqlAnalysisOutput {
+                    logical_plan,
+                    factory,
+                    root_semantics,
+                },
+            )));
         }
         let settings = request.session.optimizer_settings.clone();
         if !matches!(request.intent, SqlCompileIntent::LogicalOnly)
@@ -2429,7 +2524,7 @@ impl SqlCompiler {
         } else {
             Default::default()
         };
-        if let Some(input) = request.imv_rewrite {
+        if let Some(input) = imv_rewrite {
             if !matches!(
                 request.intent,
                 SqlCompileIntent::ChangeStreamWrite
@@ -2457,7 +2552,8 @@ impl SqlCompiler {
                     column_ref_factory: std::rc::Rc::clone(&factory_cell),
                     #[cfg(not(test))]
                     function_catalog: request
-                        .function_catalog()
+                        .functions
+                        .as_deref()
                         .ok_or_else(|| {
                             SqlCompileError::InvalidRequest(
                                 "IMV rewrite requires a function catalog".to_string(),
@@ -2480,20 +2576,21 @@ impl SqlCompiler {
                     )
                 })?
                 .into_inner();
-            request.check_control()?;
+            request.control.check()?;
         }
         if matches!(request.intent, SqlCompileIntent::LogicalOnly) {
-            return Ok(Some(SqlAnalyzeOutput::Complete(SqlCompileOutput::logical(
+            return Ok(SqlAnalyzeOutput::Complete(SqlCompileOutput::logical(
                 SqlAnalysisOutput {
                     logical_plan,
                     factory,
                     root_semantics,
                 },
-            ))));
+            )));
         }
 
         let function_catalog = request
-            .function_catalog()
+            .functions
+            .as_deref()
             .ok_or_else(|| {
                 SqlCompileError::InvalidRequest(
                     "SQL optimization requires an immutable function catalog".to_string(),
@@ -2501,9 +2598,8 @@ impl SqlCompiler {
             })?
             .snapshot();
 
-        let mv_rewrite = if let Some(definitions) = request.mv_rewrite {
-            let catalog = request
-                .catalog
+        let mv_rewrite = if let Some(definitions) = mv_rewrite {
+            let catalog = catalog
                 .ok_or_else(|| {
                     SqlCompileError::InvalidRequest(
                         "MV rewrite analysis requires a catalog snapshot".to_string(),
@@ -2528,9 +2624,9 @@ impl SqlCompiler {
         } else {
             mv_rewrite::SqlMvRewriteAnalysis::empty(request.constant_policy)
         };
-        request.check_control()?;
+        request.control.check()?;
 
-        Ok(Some(SqlAnalyzeOutput::Pending(SqlAnalyzedQuery {
+        Ok(SqlAnalyzeOutput::Pending(SqlAnalyzedQuery {
             root_semantics,
             logical_plan,
             factory,
@@ -2543,7 +2639,7 @@ impl SqlCompiler {
             function_catalog,
             constant_policy: request.constant_policy,
             sealed_functions: request.sealed_functions,
-        })))
+        }))
     }
 
     pub fn optimize(request: SqlOptimizeRequest<'_>) -> Result<SqlCompileOutput, SqlCompileError> {

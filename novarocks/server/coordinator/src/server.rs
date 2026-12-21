@@ -32,7 +32,6 @@ use crate::capabilities as core_capabilities;
 use crate::workload_lifecycle::{
     CoordinatorServingSnapshotReader, LateBoundCoordinatorServingSnapshotReader,
 };
-use novarocks_connector_api::connector::ConnectorControlRoleBindingFactory;
 use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_mv::service::MvKeyedProductService;
 use novarocks_node_management::management_http::{
@@ -63,8 +62,8 @@ pub struct CoordinatorApplicationOpenConfig {
     pub coordination: novarocks_coordination_runtime::CoordinationExecutor,
     pub execution: CoordinatorExecutionConfig,
     pub backend_open: ClusterWorkerOpenConfig,
-    /// Connector-owned FE control role factories composed by the server root.
-    pub connector_control_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
+    /// The FE generation host shared by query compilation and HTTP authorization.
+    pub connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
     /// Server-owned deployment trust capability. It is mandatory for every
     /// production FE RPC channel and authenticated worker announcement.
     pub rpc_trust: Arc<RpcTrust>,
@@ -195,10 +194,10 @@ pub fn prepare_coordinator_application_for_server(
     config: &CoordinatorApplicationOpenConfig,
     data_runtime: Handle,
 ) -> Result<CoordinatorApplicationHost, CoordinatorApplicationError> {
-    CoordinatorApplicationHost::prepare_with_role_factories(
+    CoordinatorApplicationHost::prepare_with_connector_control_host(
         config.execution.clone(),
         config.backend_open.clone(),
-        config.connector_control_role_factories.clone(),
+        config.connector_control.clone(),
         data_runtime,
         config.coordination.clone(),
         Arc::clone(&config.rpc_trust),
@@ -1651,6 +1650,7 @@ mod tests {
             )
             .unwrap()
             .with_prepared_statements(prepared),
+            Arc::new(novarocks_access_control_testkit::TestPolicy::default()),
         );
         let session = session_factory.open_statement_session(request).unwrap();
         let statement = session
@@ -1791,6 +1791,7 @@ mod tests {
                 ),
             )
             .unwrap(),
+            Arc::new(novarocks_access_control_testkit::TestPolicy::default()),
         )
     }
 
@@ -2014,6 +2015,7 @@ mod tests {
                     ),
                 )
                 .unwrap(),
+                Arc::new(novarocks_access_control_testkit::TestPolicy::default()),
             )
         };
         // Header admission observes the development catalog without inventing
@@ -2731,6 +2733,7 @@ mod tests {
                     ),
                 )
                 .unwrap(),
+                Arc::new(novarocks_access_control_testkit::TestPolicy::default()),
             )
         }
 

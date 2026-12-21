@@ -382,14 +382,14 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                         .nodes(&mut batches, request, observation.capacity)
                         .await?;
                 } else {
-                    let principal = observation.principal.ok_or_else(|| {
+                    let access = observation.access.ok_or_else(|| {
                         SystemTableError::Internal(
                             "runtime queries require an admitted observer".into(),
                         )
                     })?;
                     observation
                         .metadata
-                        .queries(&mut batches, request, principal)
+                        .queries(&mut batches, request, &access)
                         .await?;
                 }
             }

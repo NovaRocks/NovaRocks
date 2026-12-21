@@ -15,8 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod matching;
+mod refresh;
+
+use async_trait::async_trait;
 use novarocks_access_control::*;
 use novarocks_access_control_rules::DefaultSystemAccessControl;
+use novarocks_access_control_rules::{
+    ConnectorPolicy, FileConfig, RuleReader, RuleSource, SystemPolicy,
+};
+use std::sync::Arc;
 
 #[tokio::test]
 async fn default_allows_cross_user_query_control_but_not_impersonation_or_management_writes() {
@@ -38,4 +46,38 @@ async fn default_allows_cross_user_query_control_but_not_impersonation_or_manage
             Err(AccessError::Denied(_))
         ));
     }
+}
+
+struct Static(Vec<u8>);
+
+#[async_trait]
+impl RuleReader for Static {
+    fn role(&self) -> &'static str {
+        "coordinator"
+    }
+    async fn read(&self, _: &RuleSource) -> Result<Vec<u8>, String> {
+        Ok(self.0.clone())
+    }
+}
+
+fn file() -> FileConfig {
+    FileConfig::new("rules.json", None, None).unwrap()
+}
+
+async fn system(text: &str) -> Arc<dyn SystemAccessControl> {
+    SystemPolicy::File(file())
+        .load(Arc::new(Static(text.into())))
+        .await
+        .unwrap()
+}
+
+async fn connector(text: &str) -> Arc<dyn ConnectorAccessControl> {
+    ConnectorPolicy::File(file())
+        .load(Arc::new(Static(text.into())))
+        .await
+        .unwrap()
+}
+
+fn alice() -> AccessSubject {
+    AccessSubject::new("alice", vec!["data".into()]).unwrap()
 }

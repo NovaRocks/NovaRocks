@@ -111,6 +111,7 @@ impl CoordinatorQuerySession {
         io.configure_read_source(&profile)
             .map_err(connector_error)?;
         let job = DescriptionPreparation {
+            access: self.access.clone(),
             source,
             description,
             parameters,
@@ -145,6 +146,7 @@ impl CoordinatorQuerySession {
 }
 
 struct DescriptionPreparation {
+    access: novarocks_access_control::StatementAccess,
     source: TrinoStatementSource,
     description: TrinoDescriptionAction,
     parameters: Arc<SqlPreparedParameters>,
@@ -520,6 +522,13 @@ async fn run_description(
             ));
         };
         query = *body;
+        tokio::select! {
+            biased;
+            reason = job.input.cancellation.cancelled() => {
+                return Err(novarocks_query::session_outcome::cancellation_error(reason));
+            }
+            check = prepared.state.property_inputs().check_query_properties(&job.access, query.session_properties.iter()) => check?,
+        }
         let (catalog, database, _, optimizer, settings, properties) =
             prepared.state.into_query_attempt_inputs();
         sql_session = SqlSessionContext {
@@ -627,23 +636,29 @@ async fn run_description(
         capacity.window_alias().clone(),
         family,
     )?;
-    cpu.describe_prepared(DescriptionCpuInput {
-        source: job.source,
-        kind: job.description.kind,
-        parameters: job.parameters,
-        preparation,
-        session: sql_session,
-        functions: job.compiler.description_functions(),
-        policy: job.compiler.constant_policy(),
-        write,
-        family,
-        producer,
-    })
-    .await
-    .map_err(|failure| {
-        *health = Some(failure);
-        internal_error("Description CPU has no proven exit")
-    })?
+    let (result, relations) = cpu
+        .describe_prepared(DescriptionCpuInput {
+            source: job.source.clone(),
+            kind: job.description.kind,
+            parameters: job.parameters,
+            preparation,
+            session: sql_session,
+            functions: job.compiler.description_functions(),
+            policy: job.compiler.constant_policy(),
+            write,
+            family,
+            producer,
+        })
+        .await
+        .map_err(|failure| {
+            *health = Some(failure);
+            internal_error("Description CPU has no proven exit")
+        })??;
+    catalog
+        .check_relation_access(&relations)
+        .await
+        .map_err(sql_error)?;
+    Ok(result)
 }
 
 fn connector_error(cause: novarocks_connector_types::ConnectorError) -> QueryServiceError {
@@ -669,8 +684,16 @@ struct DescriptionWrite {
     result_field: ResultField,
 }
 
+pub(crate) type DescriptionCpuResult = Result<
+    (
+        OwnedLocalResult,
+        Vec<novarocks_sql::compiler::RelationAccess>,
+    ),
+    QueryServiceError,
+>;
+
 impl DescriptionCpuInput {
-    pub(crate) fn run(self) -> Result<OwnedLocalResult, QueryServiceError> {
+    pub(crate) fn run(self) -> DescriptionCpuResult {
         let mut write = self.write;
         let ctas = write.as_mut().and_then(|write| write.ctas_target.take());
         let described = match ctas.as_ref() {
@@ -722,7 +745,10 @@ impl DescriptionCpuInput {
             }
             TrinoDescriptionKind::Output => output_result(&self.producer, described.columns, facts),
         }?;
-        self.producer.finish_prepaid(result, backing)
+        Ok((
+            self.producer.finish_prepaid(result, backing)?,
+            described.relation_access,
+        ))
     }
 }
 

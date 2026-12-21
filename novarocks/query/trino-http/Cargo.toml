@@ -39,6 +39,7 @@ prometheus.workspace = true
 zstd-safe = "8.2"
 
 [dev-dependencies]
+novarocks-access-control-rules.workspace = true
 novarocks-access-control-testkit.workspace = true
 loom.workspace = true
 tempfile.workspace = true

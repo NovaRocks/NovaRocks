@@ -1223,7 +1223,7 @@ impl CoordinatorApplicationHost {
         )
     }
 
-    fn prepare_with_connector_control_host(
+    pub(crate) fn prepare_with_connector_control_host(
         execution: CoordinatorExecutionConfig,
         backend: ClusterWorkerOpenConfig,
         connector_control: Arc<ConnectorControlHost>,

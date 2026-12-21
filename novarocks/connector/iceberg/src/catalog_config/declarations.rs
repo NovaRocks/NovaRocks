@@ -106,7 +106,7 @@ enum Check {
     StorageProtocol,
     Boolean,
     DisabledCapability,
-    AllowAll,
+    Security,
     RestSecurity,
     RestSession,
     Vending,
@@ -119,6 +119,7 @@ enum Canonicalization {
     StorageProtocol,
     Boolean,
     StrictBoolean,
+    Security,
     RestSecurity,
     RestSession,
 }
@@ -256,6 +257,43 @@ use DefaultPolicy::{Fixed, Required, Trino, Unavailable};
 use Policy::{Mapped, Supported};
 use Roles::{Be, Both, Fe};
 use ValueSyntax::{Boolean, Duration, Enum, List, NonEmptyText, Text};
+
+const SECURITY_VALUES: &[&str] = &["ALLOW_ALL", "READ_ONLY", "FILE"];
+pub const FILE_SECURITY_KEYS: &[&str] = &[
+    "security.config-file",
+    "security.json-pointer",
+    "security.refresh-period",
+];
+
+pub fn file_security(mode: Option<&str>) -> Result<bool, Rejection> {
+    parse_enum(mode.unwrap_or("ALLOW_ALL"), SECURITY_VALUES)
+        .map(|v| v == "FILE")
+        .map_err(|_| Rejection::UnsupportedIcebergSecurity)
+}
+
+pub fn access_control<'a>(
+    value: impl Fn(&str) -> Option<&'a str>,
+) -> Result<novarocks_access_control_rules::ConnectorPolicy, &'static str> {
+    use novarocks_access_control_rules::{ConnectorPolicy, FileConfig};
+    let mode = parse_enum(
+        value("iceberg.security").unwrap_or("ALLOW_ALL"),
+        SECURITY_VALUES,
+    )
+    .map_err(|_| "Unsupported iceberg.security")?;
+    match mode {
+        "ALLOW_ALL" => Ok(ConnectorPolicy::AllowAll),
+        "READ_ONLY" => Ok(ConnectorPolicy::ReadOnly),
+        "FILE" => Ok(ConnectorPolicy::File(
+            FileConfig::new(
+                value("security.config-file").ok_or("Missing security.config-file")?,
+                value("security.json-pointer"),
+                value("security.refresh-period"),
+            )
+            .map_err(|error| error.reason)?,
+        )),
+        _ => unreachable!("validated Iceberg security mode"),
+    }
+}
 
 const REST_SECURITY_VALUES: &[&str] = &["NONE", "OAUTH2"];
 const REST_SESSION_VALUES: &[&str] = &["NONE"];
@@ -436,9 +474,16 @@ const RULES: &[Rule] = rules! {
     "s3.security-mapping.enabled", ALL, Supported(Boolean), Fixed("false"), Role(Both),
         "Trino S3 security mapping must remain disabled"
         => disabled_capability("Provide an equivalent role-local S3 security mapping", Binding::S3);
-    "iceberg.security", ALL, Supported(Enum(&["ALLOW_ALL"])), Fixed("ALLOW_ALL"), Role(Both),
-        "Catalog security mode supports ALLOW_ALL"
-        => check(Check::AllowAll, Canonicalization::Unchanged);
+    "iceberg.security", ALL, Supported(Enum(SECURITY_VALUES)), Trino("ALLOW_ALL"), Role(Both),
+        "Catalog access control implementation"
+        => check(Check::Security, Canonicalization::Security);
+    "security.config-file", ALL, Supported(NonEmptyText), Required, Role(Fe),
+        "Catalog authorization JSON file or URL"
+        => sensitive();
+    "security.json-pointer", ALL, Supported(Text), Trino(""), Role(Fe),
+        "JSON Pointer to the catalog authorization rules";
+    "security.refresh-period", ALL, Supported(Duration), Unavailable, Role(Fe),
+        "Catalog authorization rules refresh interval";
 };
 
 const fn public_declarations() -> [CatalogPropertyDeclaration; RULES.len()] {
@@ -498,7 +543,7 @@ impl fmt::Display for Rejection {
             Self::InvalidStorageProtocol => "requires s3 or oss",
             Self::InvalidBoolean => "requires true or false",
             Self::UnsupportedCapability => "enables an unsupported capability",
-            Self::UnsupportedIcebergSecurity => "only supports ALLOW_ALL",
+            Self::UnsupportedIcebergSecurity => "requires ALLOW_ALL, READ_ONLY or FILE",
             Self::UnsupportedRestSecurity => "supports NONE or OAUTH2",
             Self::UnsupportedRestSession => "only supports NONE",
             Self::VendingRequiresS3 => "requires fs.s3.enabled=true",
@@ -559,7 +604,7 @@ pub fn validate(key: &str, value: &str, profile: Profile) -> Result<(), Rejectio
         Check::Boolean => boolean(value).map(|_| ()),
         Check::DisabledCapability if boolean(value)? => Err(Rejection::UnsupportedCapability),
         Check::DisabledCapability => Ok(()),
-        Check::AllowAll => parse_enum(value, &["ALLOW_ALL"])
+        Check::Security => parse_enum(value, SECURITY_VALUES)
             .map(|_| ())
             .map_err(|_| Rejection::UnsupportedIcebergSecurity),
         Check::RestSecurity => rest_oauth2(value).map(|_| ()),
@@ -594,6 +639,7 @@ pub fn normalize_definition_literal<'a>(key: &str, value: &'a str) -> Result<&'a
                 "false"
             }
         }
+        Canonicalization::Security => parse_enum(value, SECURITY_VALUES).unwrap_or(value),
         Canonicalization::RestSecurity => parse_enum(value, REST_SECURITY_VALUES).unwrap_or(value),
         Canonicalization::RestSession => parse_enum(value, REST_SESSION_VALUES).unwrap_or(value),
     })

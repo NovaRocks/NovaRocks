@@ -142,6 +142,7 @@ impl HttpAccess {
                         request.headers_mut().remove(header::AUTHORIZATION);
                         match result {
                             Ok(identity) => {
+                                request.extensions_mut().insert(auth.access_control());
                                 request.extensions_mut().insert(identity);
                             }
                             Err(AuthenticationError::PermissionDenied)

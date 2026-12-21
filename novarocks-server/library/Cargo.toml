@@ -8,6 +8,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
+reqwest = { workspace = true, features = ["rustls-tls-manual-roots"] }
 novarocks-access-control.workspace = true
 novarocks-access-control-rules.workspace = true
 novarocks-coordination-runtime.workspace = true
@@ -88,6 +90,9 @@ default = ["jemalloc"]
 jemalloc = ["dep:tikv-jemalloc-ctl", "dep:tikv-jemalloc-sys", "dep:tikv-jemallocator"]
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util", "io-util", "net"] }
+tokio-rustls.workspace = true
+rcgen.workspace = true
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 novarocks-expression.workspace = true
 novarocks-expression-types.workspace = true

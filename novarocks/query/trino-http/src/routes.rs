@@ -137,6 +137,7 @@ async fn submit(
     Extension(base): Extension<PublicOrigin>,
     denied: Option<Extension<ImpersonationDenied>>,
     admitted: Option<Extension<RequestIdentity>>,
+    policy: Option<Extension<Arc<dyn novarocks_access_control::SystemAccessControl>>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -148,6 +149,9 @@ async fn submit(
     }
     let Some(Extension(user)) = admitted else {
         return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some(Extension(policy)) = policy else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let method = match user.method {
         Method::Insecure => AuthenticationMethod::Insecure,
@@ -172,11 +176,16 @@ async fn submit(
         Ok(body) => body,
         Err(error) => return error.into_response(),
     };
-    let request =
-        match ParsedStatementRequest::parse_with_identity(&headers, body, identity, state.limit) {
-            Ok(request) => request,
-            Err(error) => return (error.status, error.message).into_response(),
-        };
+    let request = match ParsedStatementRequest::parse_with_identity(
+        &headers,
+        body,
+        identity,
+        policy,
+        state.limit,
+    ) {
+        Ok(request) => request,
+        Err(error) => return (error.status, error.message).into_response(),
+    };
     let page = registry.register(request, base.base);
     body::response(page, Arc::new(Notify::new()))
 }
@@ -196,27 +205,41 @@ async fn next(
     }
 }
 
+type AccessPolicy = Arc<dyn novarocks_access_control::SystemAccessControl>;
+
 async fn query(
     State(registry): State<Arc<TrinoQueryRegistry>>,
     Path(id): Path<String>,
     RawQuery(query): RawQuery,
     Extension(identity): Extension<RequestIdentity>,
+    Extension(policy): Extension<AccessPolicy>,
 ) -> Response {
     let pruned = match query.as_deref() {
         None | Some("" | "pruned=false") => false,
         Some("pruned=true") => true,
         Some(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
-    query_detail::response(registry.control(), &identity.user, &id, pruned)
+    let Ok(subject) = novarocks_access_control::AccessSubject::new(identity.user, identity.groups)
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let access = novarocks_access_control::StatementAccess { subject, policy };
+    query_detail::response(registry.control(), &access, &id, pruned).await
 }
 
 async fn manage_query(
     State(registry): State<Arc<TrinoQueryRegistry>>,
     Path(id): Path<String>,
     Extension(identity): Extension<RequestIdentity>,
+    Extension(policy): Extension<AccessPolicy>,
     request: axum::extract::Request,
 ) -> Response {
-    let user = Arc::<str>::from(identity.user);
+    let Ok(subject) = novarocks_access_control::AccessSubject::new(identity.user, identity.groups)
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let user = Arc::clone(subject.user());
+    let access = novarocks_access_control::StatementAccess { subject, policy };
     let delete = request.method() == axum::http::Method::DELETE;
     let action = if delete {
         ManagementCancellationRequest::Cancel { user }
@@ -230,8 +253,13 @@ async fn manage_query(
     };
     match registry
         .control()
-        .request_query_cancellation(&id, action, ClientQueryTime::now())
-    {
+        .authorize_query_cancellation(&access, &id, action, ClientQueryTime::now())
+        .await
+        .and_then(|checked| {
+            registry
+                .control()
+                .cancel_authorized_query(checked, ClientQueryTime::now())
+        }) {
         Ok(_) | Err(KillClientQueryError::NotRunning | KillClientQueryError::NotFound)
             if delete =>
         {
@@ -240,6 +268,7 @@ async fn manage_query(
         Ok(_) => StatusCode::ACCEPTED,
         Err(KillClientQueryError::NotRunning) => StatusCode::CONFLICT,
         Err(KillClientQueryError::NotFound) => StatusCode::GONE,
+        Err(KillClientQueryError::Authorization(_)) => StatusCode::SERVICE_UNAVAILABLE,
         Err(KillClientQueryError::PermissionDenied) => StatusCode::FORBIDDEN,
         Err(KillClientQueryError::InvalidId) => StatusCode::BAD_REQUEST,
         Err(KillClientQueryError::UnknownRequester | KillClientQueryError::Work(_)) => {

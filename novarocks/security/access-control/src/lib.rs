@@ -233,6 +233,47 @@ pub struct StatementAccess {
 }
 
 impl StatementAccess {
+    /// Keep the authenticated subject paired with its policy for every batch.
+    pub async fn filter_catalogs(&self, catalogs: Names) -> AccessResult<Names> {
+        self.policy.filter_catalogs(&self.subject, catalogs).await
+    }
+
+    pub async fn filter_schemas(&self, catalog: &str, schemas: Names) -> AccessResult<Names> {
+        self.policy
+            .filter_schemas(&self.subject, catalog, schemas)
+            .await
+    }
+
+    pub async fn filter_tables(&self, catalog: &str, tables: Tables) -> AccessResult<Tables> {
+        self.policy
+            .filter_tables(&self.subject, catalog, tables)
+            .await
+    }
+
+    pub async fn filter_columns(&self, catalog: &str, columns: Columns) -> AccessResult<Columns> {
+        self.policy
+            .filter_columns(&self.subject, catalog, columns)
+            .await
+    }
+
+    pub async fn check_select_from_columns(
+        &self,
+        catalog: &str,
+        table: TableName,
+        branch: Option<String>,
+        columns: Names,
+    ) -> AccessResult {
+        self.check_catalog(
+            catalog,
+            CatalogAction::SelectFromColumns {
+                table,
+                branch,
+                columns,
+            },
+        )
+        .await
+    }
+
     pub async fn check_system(&self, action: SystemAction) -> AccessResult {
         self.policy.check_system(&self.subject, &action).await
     }

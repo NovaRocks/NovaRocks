@@ -30,6 +30,7 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-access-control-rules.workspace = true
 novarocks-access-control.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-catalog-types.workspace = true
@@ -45,7 +46,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
-novarocks-access-control-rules.workspace = true
+novarocks-access-control-testkit.workspace = true
 serde_json.workspace = true
 novarocks-iceberg = { workspace = true, features = ["rest-test-catalog"] }
 novarocks-fs.workspace = true

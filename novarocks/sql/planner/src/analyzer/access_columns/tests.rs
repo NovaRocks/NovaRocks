@@ -1,0 +1,255 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::*;
+use crate::analyzer::{
+    analyze,
+    tests::{PartitionsLookupCatalog, TestCatalog},
+};
+use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable};
+use novarocks_sql_parser::parser::parse_query;
+
+struct WithFile;
+
+impl PlannerTableProvider for WithFile {
+    fn resolve_table_for_analysis(
+        &self,
+        catalog: Option<&str>,
+        db: &str,
+        table: &str,
+    ) -> Result<ResolvedAnalyzerTable, String> {
+        let mut resolved = TestCatalog.resolve_table_for_analysis(catalog, db, table)?;
+        let mut file = resolved.catalog.columns[2].clone();
+        file.name = "_file".into();
+        resolved.catalog.hidden_columns.push(file.clone());
+        resolved
+            .planner
+            .iceberg_row_lineage_metadata_columns
+            .push(file);
+        Ok(resolved)
+    }
+}
+
+fn reads(sql: &str) -> Vec<RelationAccess> {
+    let query = parse_query(sql).unwrap();
+    let (_, _, mut factory) = analyze(
+        sql_catalog![Identity, Value, Aggregate, Numeric, Collection],
+        &query,
+        &WithFile,
+        "db",
+    )
+    .unwrap();
+    factory.access.take()
+}
+
+fn names(values: &[&str]) -> Names {
+    values.iter().copied().map(String::from).collect()
+}
+
+#[test]
+fn wildcard_keeps_visible_names_and_count_keeps_the_empty_read() {
+    for sql in ["SELECT * FROM t1", "SELECT a.* FROM t1 a", "TABLE t1"] {
+        let result = reads(sql);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].columns, names(&["k1", "k2", "v1"]));
+    }
+    let result = reads("SELECT count(*) FROM t1");
+    assert_eq!(result.len(), 1);
+    assert!(result[0].columns.is_empty());
+    assert_eq!(
+        reads("SELECT a.y FROM t1 AS a(x,y,z)")[0].columns,
+        names(&["k2"])
+    );
+}
+
+#[test]
+fn references_survive_pruning_join_and_nested_scopes() {
+    let result = reads(
+        "WITH a AS (SELECT k1, v1 FROM t1) SELECT k1 FROM a JOIN t2 USING(k1) WHERE t2.k2 > 5 GROUP BY k1",
+    );
+    assert_eq!(result.len(), 2);
+    assert_eq!(result[0].columns, names(&["k1", "v1"]));
+    assert_eq!(result[1].columns, names(&["k1", "k2"]));
+    let result = reads("SELECT 1 FROM (SELECT k1 FROM t1 WHERE false AND k2 > 5) a");
+    assert_eq!(result[0].columns, names(&["k1", "k2"]));
+    let result = reads("SELECT a.details.id FROM iv_orders AS a");
+    assert_eq!(result[0].columns, names(&["details"]));
+}
+
+#[test]
+fn file_is_a_separate_explicit_column_in_all_clauses() {
+    for sql in [
+        "SELECT _file FROM t1",
+        "SELECT 1 FROM t1 WHERE _file IS NOT NULL",
+        "SELECT 1 FROM t1 t ORDER BY t._file",
+    ] {
+        assert_eq!(reads(sql)[0].columns, names(&["_file"]));
+    }
+}
+
+#[test]
+fn same_table_keeps_occurrences_and_generated_mutation_fields_are_private() {
+    let result = reads("SELECT a.k2, b.v1 FROM t1 a JOIN t1 b ON a.k1 = b.k1");
+    assert_eq!(result[0].relation, result[1].relation);
+    assert_ne!(result[0].span, result[1].span);
+    assert_eq!(result[0].columns, names(&["k1", "k2"]));
+    assert_eq!(result[1].columns, names(&["k1", "v1"]));
+
+    let mut access = AccessColumns::default();
+    let target = access.bind(
+        result[0].relation.clone(),
+        SYNTHETIC,
+        [(ColumnId(1), "_file"), (ColumnId(2), "k1")],
+    );
+    access.generated_target(target);
+    access.bind(
+        result[1].relation.clone(),
+        result[1].span,
+        [(ColumnId(3), "k2")],
+    );
+    access.reference(ColumnId(1), SYNTHETIC);
+    access.reference(ColumnId(2), SYNTHETIC);
+    access.reference(ColumnId(3), result[1].span);
+    assert_eq!(access.clone().take().len(), 1);
+    access.reference(ColumnId(2), result[0].span);
+    let reads = access.take();
+    assert_eq!(reads[0].columns, names(&["k1"]));
+    assert_eq!(reads[1].columns, names(&["k2"]));
+}
+
+#[test]
+fn partitions_and_its_files_definition_both_require_access() {
+    let catalog = PartitionsLookupCatalog::default();
+    let query = parse_query(r#"SELECT record_count FROM ice.db."orders$partitions""#).unwrap();
+    let (_, _, mut factory) =
+        analyze(sql_catalog![Value, Aggregate], &query, &catalog, "default").unwrap();
+    let reads = factory.access.take();
+    assert_eq!(reads.len(), 2);
+    assert_eq!(
+        reads[1].relation,
+        TableIdentity::new("ice", "db", "orders$files")
+    );
+    assert_eq!(
+        reads[1].columns,
+        names(&["content", "record_count", "file_size_in_bytes"])
+    );
+    assert_eq!(
+        reads[0].relation,
+        TableIdentity::new("ice", "db", "orders$partitions")
+    );
+    assert_eq!(reads[0].columns, names(&["record_count"]));
+}
+
+#[test]
+fn mutation_scan_keeps_only_source_references_and_explicit_target_uses() {
+    use crate::analyzer::{QueryAnalysisPurpose, analyze_with_write_assignments_and_sql_semantics};
+    use novarocks_sql_parser::{ast, build};
+    let mut query =
+        parse_query("SELECT t.*, t._file, s.v1 FROM t1 t JOIN t1 s ON t.k1 = s.k2").unwrap();
+    let ast::SetExpr::Select(select) = query.body.as_mut() else {
+        panic!("select")
+    };
+    let Some(ast::Relation::Join(join)) = &mut select.from else {
+        panic!("join")
+    };
+    let ast::Relation::Aliased(target) = join.left.as_mut() else {
+        panic!("alias")
+    };
+    let ast::Relation::Table(table) = target.relation.as_mut() else {
+        panic!("table")
+    };
+    table.name.span = SYNTHETIC;
+    select.projection[0] = build::qualified_wildcard(vec![build::ident("t", false)]).unwrap();
+    select.projection[1] = build::item(
+        build::column(build::ident("t", false), build::ident("_file", false)),
+        None,
+    );
+    let (_, _, mut factory) = analyze_with_write_assignments_and_sql_semantics(
+        &query,
+        &WithFile,
+        "db",
+        sql_catalog![Value, Numeric],
+        &Default::default(),
+        crate::constant::test_constant_policy(),
+        &crate::compiler::SqlCompileControl::unbounded(),
+        None,
+        None,
+        true,
+        None,
+        None,
+        None,
+        QueryAnalysisPurpose::WriteSource,
+    )
+    .unwrap();
+    let result = factory.access.take();
+    assert_eq!(result.len(), 2);
+    assert_eq!(result[0].relation, result[1].relation);
+    assert_eq!(result[0].columns, names(&["k1"]));
+    assert_eq!(result[1].columns, names(&["v1", "k2"]));
+}
+
+#[test]
+fn invoker_view_names_do_not_collapse_same_value_outputs() {
+    use crate::catalog::{SqlViewColumn, SqlViewDefinition, SqlViewDialect, SqlViewOrigin};
+    struct View(SqlViewDefinition);
+    impl PlannerTableProvider for View {
+        fn resolve_table_for_analysis(
+            &self,
+            catalog: Option<&str>,
+            database: &str,
+            table: &str,
+        ) -> Result<ResolvedAnalyzerTable, String> {
+            TestCatalog.resolve_table_for_analysis(catalog, database, table)
+        }
+        fn resolve_view_for_analysis(
+            &self,
+            _: Option<&str>,
+            _: &str,
+            view: &str,
+        ) -> Result<Option<&SqlViewDefinition>, crate::analyze_error::AnalyzeError> {
+            Ok((view == "v").then_some(&self.0))
+        }
+    }
+    let view = View(SqlViewDefinition {
+        identity: TableIdentity::new("ice", "db", "v"),
+        origin: SqlViewOrigin::Session,
+        dialect: SqlViewDialect::Trino,
+        version: "v1".into(),
+        raw_sql: "SELECT k1 AS a, k1 AS b FROM t1 WHERE k2 IS NOT NULL".into(),
+        default_catalog: "ice".into(),
+        default_database: "saved".into(),
+        columns: ["a", "b"]
+            .map(|name| SqlViewColumn {
+                name: name.into(),
+                value_type: novarocks_scalar_types::FunctionValueType::new(
+                    arrow::datatypes::DataType::Int64,
+                    true,
+                ),
+            })
+            .into(),
+    });
+    for (projection, column) in [("x", "a"), ("y", "b")] {
+        let query = parse_query(&format!("SELECT {projection} FROM v AS t(x,y)")).unwrap();
+        let (_, _, mut factory) = analyze(sql_catalog![Value], &query, &view, "db").unwrap();
+        let reads = factory.access.take();
+        assert_eq!(reads.len(), 2);
+        assert_eq!(reads[0].columns, names(&[column]));
+        assert_eq!(reads[0].span, reads[1].span);
+        assert_eq!(reads[1].relation, TableIdentity::new("ice", "saved", "t1"));
+        assert_eq!(reads[1].columns, names(&["k1", "k2"]));
+    }
+}
