@@ -127,7 +127,7 @@ fn origin_admitted_sole_grammar_preserves_all_variants_and_monotone_actual_clone
 }
 
 #[test]
-fn origin_admitted_all_four_axes_and_parent_refusal_precede_actual_payload_promotion() {
+fn origin_admitted_source_work_and_parent_refusals_precede_payload_clone() {
     let control = Control::default();
     let origin = connector(ConnectorCodecCategory::ReadColumn, &[1, 2, 3]);
     let inputs = [(0, original(&origin))];
@@ -144,15 +144,9 @@ fn origin_admitted_all_four_axes_and_parent_refusal_precede_actual_payload_promo
     let facts =
         preflight_decode_admitted(&raw, &decoded, SOURCE, limits(), &mut |_| Ok(()), &mut work)
             .unwrap();
-    for axis in 0..4 {
-        let mut limit = exact(facts);
-        let n = match axis {
-            0 => &mut limit.max_allocation_requests,
-            1 => &mut limit.max_allocation_request_bytes,
-            2 => &mut limit.max_coexisting_source_and_request_bytes,
-            _ => &mut limit.max_work,
-        };
-        *n -= 1;
+    assert_eq!(facts.allocation_requests_upper_bound, 0);
+    assert_eq!(facts.allocation_request_bytes_upper_bound, 0);
+    for limit in insufficient_limits(facts) {
         assert!(matches!(
             decode_admitted(&raw, &decoded, SOURCE, limit, &mut |_| Ok(()), &mut work),
             Err(Error::Control(CompileControlError::ResourceExhausted))
@@ -160,11 +154,21 @@ fn origin_admitted_all_four_axes_and_parent_refusal_precede_actual_payload_promo
         assert!(payload.payload().is_unique());
     }
     for cause in CAUSES {
-        assert!(
-            matches!(decode_admitted(&raw, &decoded, SOURCE, limits(), &mut |facts| {
-            if facts.allocation_requests_upper_bound != 0 { Err(cause.clone()) } else { Ok(()) }
-        }, &mut work), Err(Error::Control(actual)) if actual == cause)
+        let result = decode_admitted(
+            &raw,
+            &decoded,
+            SOURCE,
+            limits(),
+            &mut |facts| {
+                if facts.reference_count == 2 {
+                    Err(cause.clone())
+                } else {
+                    Ok(())
+                }
+            },
+            &mut work,
         );
+        assert!(matches!(result, Err(Error::Control(actual)) if actual == cause));
         assert!(payload.payload().is_unique());
     }
     let no_caps = ValueOriginProjectionLimits {
@@ -173,17 +177,19 @@ fn origin_admitted_all_four_axes_and_parent_refusal_precede_actual_payload_promo
         max_coexisting_source_and_request_bytes: usize::MAX,
         max_work: usize::MAX,
     };
-    assert!(matches!(
-        preflight_decode_admitted(
-            &raw,
-            &decoded,
-            usize::MAX,
-            no_caps,
-            &mut |_| Ok(()),
-            &mut work
-        ),
-        Err(Error::Control(CompileControlError::ResourceExhausted))
-    ));
+    let facts = preflight_decode_admitted(
+        &raw,
+        &decoded,
+        usize::MAX,
+        no_caps,
+        &mut |_| Ok(()),
+        &mut work,
+    )
+    .unwrap();
+    assert_eq!(
+        facts.coexisting_source_and_request_bytes_upper_bound,
+        usize::MAX
+    );
     assert!(payload.payload().is_unique());
     work.finish().unwrap();
 }

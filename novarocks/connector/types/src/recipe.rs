@@ -324,16 +324,6 @@ fn preflight_read_recipe_payloads<O: OwnedCopy>(
     {
         observer.source_floor(payload.payload().len())?;
         observer.array::<u8>(payload.payload().len(), 1)?;
-        if !payload.payload().is_empty() {
-            let shared = novarocks_scalar_types::owned_resources::layout::bytes_shared_upper()
-                .map_err(|error| match error {
-                    novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel =>
-                        O::Error::from(ConnectorError::new(crate::ConnectorErrorKind::InvalidRequest,
-                            "read recipe bytes request source model differs from the locked implementation")),
-                    _ => observer.arithmetic(),
-                })?;
-            observer.array::<u8>(shared, 1)?;
-        }
         let text = observer.add(
             payload.header().connector_name().as_str().len(),
             payload.header().catalog().catalog_name().as_str().len(),

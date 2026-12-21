@@ -21,8 +21,8 @@ use crate::physical_connector_binding_v2::{
     encode_joint_connector_bindings_in,
 };
 use crate::physical_connector_payload_v2::{
-    ConnectorPayloadCodecError, arc_u8_slice_bytes, bytes_shared_upper,
-    decode_connector_payloads_in, encode_connector_payloads_in,
+    ConnectorPayloadCodecError, arc_u8_slice_bytes, decode_connector_payloads_in,
+    encode_connector_payloads_in,
 };
 use novarocks_connector_types::ConnectorWriteBinding;
 
@@ -209,14 +209,13 @@ fn caller_owned_read_exact_layout_and_all_five_axes_replay_without_prefix_overch
         let mut snapshots = Vec::new();
         run_read(&c, None, decode, false, 1, limits(), &mut snapshots).unwrap();
         let f = *snapshots.last().unwrap();
-        let expected_requests = if decode { 6 } else { 3 };
+        let expected_requests = if decode { 4 } else { 3 };
         assert_eq!(f.allocation_requests_upper_bound, expected_requests);
         let bytes = if decode {
             Layout::array::<usize>(1).unwrap().size()
                 + Layout::array::<ConnectorReadReference>(1).unwrap().size()
                 + ConnectorReadInputVersion::invalid_length_diagnostic().len()
                 + arc_u8_slice_bytes(3).unwrap()
-                + 2 * bytes_shared_upper().unwrap()
         } else {
             Layout::array::<usize>(1).unwrap().size()
                 + Layout::array::<wire::ConnectorReadReferenceDefinition>(1)
@@ -317,14 +316,14 @@ fn caller_owned_known_namespace_headers_precede_pending_quantum_and_late_causes(
 }
 
 #[test]
-fn caller_owned_payload_promotion_gates_captured_request_before_lookup_callback() {
-    // Receiver: index Vec + output Vec + one terminal diagnostic = three;
-    // actual InputVersion Arc = fourth; selected nonempty table Bytes = fifth.
+fn caller_owned_read_version_refusal_precedes_the_next_lookup_callback() {
+    // Index, output, diagnostic and first version fit. The table and view
+    // share their backing. The next version requires a second Arc.
     let c = Control::default();
     let mut l = limits();
     l.max_allocation_requests = 4;
     let mut snapshots = Vec::new();
-    let result = run_read(&c, None, true, false, 1, l, &mut snapshots);
+    let result = run_read(&c, None, true, false, 2, l, &mut snapshots);
     assert!(matches!(
         result,
         Err(Error::Control(CompileControlError::ResourceExhausted))
@@ -338,7 +337,7 @@ fn caller_owned_payload_promotion_gates_captured_request_before_lookup_callback(
             Some((refused_prefix.len(), cause)),
             true,
             false,
-            1,
+            2,
             l,
             &mut Vec::new(),
         );
@@ -472,10 +471,13 @@ fn caller_owned_payload_all_six_categories_original_data_and_exact_axes() {
         } else {
             *encoded.facts()
         };
-        // Every category has one nonempty original body. Sender output owns
-        // connector/catalog/body/version; receiver uses two identity Arcs and
-        // one body Vec plus its conditional Bytes Shared allocation.
-        assert_eq!(f.allocation_requests_upper_bound, 26);
+        // Each sender copies connector, catalog, body and version. Each
+        // receiver creates two identity Arcs and copies the body once.
+        let per_payload = if decode { 3 } else { 4 };
+        assert_eq!(
+            f.allocation_requests_upper_bound,
+            2 + sources.len() * per_payload
+        );
         assert_eq!(f.payload_bytes, 18);
         for axis in 0..=6 {
             let mut l = exact(f);
@@ -576,7 +578,6 @@ fn original_arc_numeric_author_keeps_plain_diagnostics_and_parent_first_cause() 
         LayoutResourceError::ArcHeader,
         LayoutResourceError::ArcBacking,
         LayoutResourceError::Arithmetic,
-        LayoutResourceError::BytesShared,
     ] {
         assert!(matches!(
             layout_resource_error_for_mode(error, true, "numeric"),

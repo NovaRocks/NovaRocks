@@ -578,9 +578,8 @@ fn scan_independent_wire_preserves_distinct_equal_column_owners() {
             };
             let mut raw = expected();
             let body = physical(&node).unwrap();
-            for (i, (schema_id, output_id)) in
-                [(7, u32::MAX), (8, u32::MAX - 1)].into_iter().enumerate()
-            {
+            let ids = [(7, u32::MAX), (8, u32::MAX - 1)];
+            for (i, (schema_id, output_id)) in ids.into_iter().enumerate() {
                 assert_eq!(schema[i].column_payload_id, Some(schema_id));
                 assert_eq!(
                     wire_scan(&mut raw).connector_outputs[i].column_payload_id,
@@ -596,8 +595,21 @@ fn scan_independent_wire_preserves_distinct_equal_column_owners() {
                 .unwrap()
                 .0;
             assert_eq!(decoded, node);
+            let body = physical(&decoded).unwrap();
+            let payloads = rdrelations.reads().payloads();
+            for (i, (schema_id, output_id)) in ids.into_iter().enumerate() {
+                // Equal contents have distinct IDs. Each reference must share
+                // the backing of the indicated namespace entry.
+                for (id, selected) in [
+                    (schema_id, &body.relation.schema()[i].column.column_payload),
+                    (output_id, &body.columns[i].0.column_payload),
+                ] {
+                    let original = payloads.payload(id).unwrap().unwrap();
+                    assert_eq!(selected.payload().as_ptr(), original.payload().as_ptr());
+                }
+            }
             assert_eq!(
-                physical(&decoded).unwrap().relation.schema()[0].ty,
+                body.relation.schema()[0].ty,
                 FunctionValueType::new(DataType::Int64, true)
             );
             // Presence and raw integers are representation; positive budget is the
@@ -747,26 +759,6 @@ fn under(mut limits: ScanProjectionLimits, axis: usize) -> ScanProjectionLimits 
     };
     limits
 }
-// Locked bytes::Shared has a pointer, a usize length/capacity and an
-// AtomicUsize reference count. Per-field padding plus final alignment bounds
-// its repr(Rust) request without pretending its private layout is exact.
-fn independent_shared_request() -> usize {
-    use std::{
-        alloc::Layout,
-        mem::{align_of, size_of},
-        sync::atomic::AtomicUsize,
-    };
-    let alignment = align_of::<*mut u8>()
-        .max(align_of::<usize>())
-        .max(align_of::<AtomicUsize>());
-    Layout::from_size_align(
-        size_of::<*mut u8>() + size_of::<usize>() + size_of::<AtomicUsize>() + 3 * (alignment - 1),
-        alignment,
-    )
-    .unwrap()
-    .pad_to_align()
-    .size()
-}
 #[test]
 fn scan_independent_layout_selected_child_and_all_seven_caps_in_both_directions() {
     let node = source();
@@ -806,15 +798,13 @@ fn scan_independent_layout_selected_child_and_all_seven_caps_in_both_directions(
             )
             .unwrap();
             let child = *child.facts();
-            let shared = independent_shared_request();
             let child_bytes = std::alloc::Layout::array::<usize>(1).unwrap().size()
                 + std::mem::size_of::<p::Relation>()
                 + 4 * std::mem::size_of::<p::RelationField>()
-                + 2 * std::mem::size_of::<p::PredicateGuarantee>()
-                + 4 * shared;
-            assert_eq!(child.allocation_requests_upper_bound, 10);
+                + 2 * std::mem::size_of::<p::PredicateGuarantee>();
+            assert_eq!(child.allocation_requests_upper_bound, 6);
             assert_eq!(child.allocation_request_bytes_upper_bound, child_bytes);
-            assert_eq!(d.allocation_requests_upper_bound, 13 + 10);
+            assert_eq!(d.allocation_requests_upper_bound, 11 + 6);
             assert_eq!(
                 d.allocation_request_bytes_upper_bound,
                 2 * (std::mem::size_of::<p::NodeId>()
@@ -823,7 +813,6 @@ fn scan_independent_layout_selected_child_and_all_seven_caps_in_both_directions(
                     + 3 * std::mem::size_of::<RootOrdinal>()
                     + 2 * std::mem::size_of::<(p::ConnectorColumnReference, p::ValueId)>())
                     + std::mem::size_of::<p::Relation>()
-                    + 2 * shared
                     + child_bytes
             );
             for decode in [false, true] {

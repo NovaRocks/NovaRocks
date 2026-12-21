@@ -18,8 +18,7 @@
 use super::*;
 use crate::{
     physical_connector_payload_v2::{
-        ConnectorPayloadProjectionLimits, bytes_shared_upper, decode_connector_payloads,
-        encode_connector_payloads,
+        ConnectorPayloadProjectionLimits, decode_connector_payloads, encode_connector_payloads,
     },
     physical_type_v2::{TypeProjectionLimits, decode_type_table, encode_type_table_sources},
 };
@@ -605,10 +604,10 @@ fn value_namespace_all_six_caps_aggregate_dictionary_and_origin_requests_before_
     )
     .unwrap();
     let f = *received.facts();
-    assert_eq!(f.allocation_requests_upper_bound, 3); // index, values, potential Bytes Shared; binding clones share both owners.
+    assert_eq!(f.allocation_requests_upper_bound, 2); // Index and values.
     assert_eq!(
         f.allocation_request_bytes_upper_bound,
-        size_of::<usize>() + size_of::<p::ValueDef>() + bytes_shared_upper().unwrap()
+        size_of::<usize>() + size_of::<p::ValueDef>()
     );
     assert_eq!(f.origin_reference_count, 2);
     assert_eq!(encoded.facts().allocation_requests_upper_bound, 2);
@@ -648,7 +647,7 @@ fn value_namespace_all_six_caps_aggregate_dictionary_and_origin_requests_before_
         );
     }
     let mut l = limits();
-    l.origins.max_allocation_requests = 0;
+    l.origins.max_work = 0;
     assert!(
         decode_values(
             encoded.as_wire(),

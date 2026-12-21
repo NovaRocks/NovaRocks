@@ -233,8 +233,7 @@ impl Model {
         self.references = add(self.references, facts.reference_count)?;
         self.requests = add(self.requests, facts.allocation_requests_upper_bound)?;
         self.bytes = add(self.bytes, facts.allocation_request_bytes_upper_bound)?;
-        // Numerical preflight and the sole observed projection each run once.
-        // Only projection allocates, so requests are counted ONCE.
+        // Both passes perform lookup work. The origin shares its payload.
         self.work = add(self.work, mul(facts.cumulative_work_upper_bound, 2)?)?;
         Ok(())
     }
@@ -372,8 +371,7 @@ impl Admission<'_, '_> {
                     prev.map_or(0, |f| f.allocation_request_bytes_upper_bound),
                 )?,
             ))?;
-            // One original numerical/decision pass and one later emission;
-            // only emission allocates, so its requests are accumulated once.
+            // Count the work of both preflight and emission for each origin.
             model.work = self.numeric(add(
                 model.work,
                 self.numeric(mul(

@@ -146,11 +146,6 @@ impl ConnectorWriteRecipeDraft {
         observer.source_floor(payload.payload().len())?;
         observer.array::<u8>(payload.payload().len(), 1)?;
         observer.arc::<ConnectorWriteInputShape>()?;
-        if observer.source_invoice().is_some() && !payload.payload().is_empty() {
-            let shared = novarocks_scalar_types::owned_resources::layout::bytes_shared_upper()
-                .map_err(|_| observer.arithmetic())?;
-            observer.array::<u8>(shared, 1)?;
-        }
         observer.work(observer.add(observer.mul(payload.payload().len(), 2)?, 128)?)?;
         if let Some(source) = observer.source_invoice() {
             // All identity spellings are inside the truthful source union.
@@ -275,14 +270,6 @@ impl ConnectorWriteRecipeDraft {
             observer.step()?;
         }
         observer.flush()?;
-        if !copied_payload.is_empty() {
-            let shared = novarocks_scalar_types::owned_resources::layout::bytes_shared_upper()
-                .map_err(|_| observer.arithmetic())?;
-            observer.prefunded_request(
-                std::alloc::Layout::array::<u8>(shared).map_err(|_| observer.arithmetic())?,
-                1,
-            )?;
-        }
         let payload = ConnectorEncodedPayload::new(
             payload.header().clone(),
             bytes::Bytes::from(copied_payload),

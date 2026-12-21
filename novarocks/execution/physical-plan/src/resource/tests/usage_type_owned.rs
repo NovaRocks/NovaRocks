@@ -894,7 +894,7 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
         ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadRelationKind,
         ConnectorReadRelationPayload,
     };
-    use novarocks_scalar_types::owned_resources::layout::{arc_layout, bytes_shared_upper};
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     let connector = ConnectorName::parse("iceberg").unwrap();
     let selected_catalog_name = CatalogName::parse("resource-fixture").unwrap();
     let binding = ConnectorReadBinding::new(
@@ -959,7 +959,7 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
             .unwrap()
             .size()
         + arc_layout(Layout::array::<u8>(1).unwrap()).unwrap().size()
-        + 3 * (1 + bytes_shared_upper().unwrap());
+        + 3;
     let actual = run_fragment(&fragment, source, &Control::default()).unwrap();
     assert_plain(&fragment, &actual);
     assert_primitives(actual.facts, 1, 1);

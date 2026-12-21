@@ -187,8 +187,16 @@ fn connector_read_namespace_preserves_sparse_wire_kinds_and_original_sources() {
         // Hand-authored expected definitions, not a roundtrip-only oracle.
         let raw = [expected(0, wire_kind), expected(u32::MAX, wire_kind)];
         let received = decode_connector_reads(&raw, &b, &p, SOURCE, limits()).unwrap();
-        assert_eq!(received.read(0).unwrap(), Some(&source));
-        assert_eq!(received.read(u32::MAX).unwrap(), Some(&source));
+        for id in [0, u32::MAX] {
+            let read = received.read(id).unwrap().unwrap();
+            assert_eq!(read, &source);
+            for (payload_id, selected) in
+                [(0, read.relation.table()), (u32::MAX, read.relation.view())]
+            {
+                let original = p.payload(payload_id).unwrap().unwrap();
+                assert_eq!(selected.payload().as_ptr(), original.payload().as_ptr());
+            }
+        }
         assert!(std::ptr::eq(received.as_wire(), raw.as_slice()));
         assert!(std::ptr::eq(received.bindings(), &b));
         assert!(std::ptr::eq(received.payloads(), &p));
@@ -452,7 +460,7 @@ fn connector_read_namespace_five_exact_caps_source_capacity_and_checked_arithmet
     let dp = decode_connector_payloads(p.as_wire(), PRIOR_SOURCE, payload_limits(), &ctrl).unwrap();
     let raw = [expected(0, 1)];
     let decoded = decode_connector_reads(&raw, &db, &dp, SOURCE, limits()).unwrap();
-    assert_eq!(decoded.facts().allocation_requests_upper_bound, 6);
+    assert_eq!(decoded.facts().allocation_requests_upper_bound, 4);
     let exact = constrained(decoded.facts());
     decode_connector_reads(&raw, &db, &dp, SOURCE, exact).unwrap();
     for which in 0..5 {

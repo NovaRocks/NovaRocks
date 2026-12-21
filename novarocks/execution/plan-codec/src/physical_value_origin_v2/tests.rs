@@ -293,17 +293,20 @@ fn value_origin_complete_nine_variants_have_independent_wire_and_typed_receiving
             column_payload_id: Some(u32::MAX),
         },
     ));
-    let (wire, facts) = encode_value_origin(&source, &namespace, SOURCE, limits()).unwrap();
+    let (wire, encoded_facts) = encode_value_origin(&source, &namespace, SOURCE, limits()).unwrap();
     assert_eq!(wire, expected);
-    assert_eq!(facts.reference_count, 2);
+    assert_eq!(encoded_facts.reference_count, 2);
     let received =
         decode_connector_payloads(namespace.as_wire(), NAMESPACE_SOURCE, ns_limits(), &control)
             .unwrap();
     let (decoded, facts) = decode_value_origin(&expected, &received, SOURCE, limits()).unwrap();
     assert_eq!(decoded, source);
+    assert_eq!(facts, encoded_facts);
+    assert_eq!(facts.allocation_requests_upper_bound, 0);
+    assert_eq!(facts.allocation_request_bytes_upper_bound, 0);
     assert_eq!(
-        facts.allocation_request_bytes_upper_bound,
-        bytes_shared_upper().unwrap()
+        facts.coexisting_source_and_request_bytes_upper_bound,
+        SOURCE
     );
     let namespace_payload = received.payload(u32::MAX).unwrap().unwrap();
     assert_eq!(
@@ -591,8 +594,15 @@ fn exact(facts: ValueOriginProjectionFacts) -> ValueOriginProjectionLimits {
         max_work: facts.cumulative_work_upper_bound,
     }
 }
+fn insufficient_limits(facts: ValueOriginProjectionFacts) -> [ValueOriginProjectionLimits; 2] {
+    let mut source = exact(facts);
+    let mut work = source;
+    source.max_coexisting_source_and_request_bytes -= 1;
+    work.max_work -= 1;
+    [source, work]
+}
 #[test]
-fn value_origin_all_request_work_and_source_limits_precede_clone_and_cover_empty_nonconnector() {
+fn value_origin_work_and_source_limits_precede_clone_and_cover_empty_payload() {
     let control = Control::default();
     let source = connector(ConnectorCodecCategory::ReadColumn, &[1, 2, 3]);
     let inputs = [(0, original(&source))];
@@ -608,20 +618,12 @@ fn value_origin_all_request_work_and_source_limits_precede_clone_and_cover_empty
         .unwrap()
         .1;
     assert!(decode_value_origin(&wire, &decoded, SOURCE, exact(facts)).is_ok());
-    for at in 0..4 {
-        let mut limits = exact(facts);
-        let field = match at {
-            0 => &mut limits.max_allocation_requests,
-            1 => &mut limits.max_allocation_request_bytes,
-            2 => &mut limits.max_coexisting_source_and_request_bytes,
-            _ => &mut limits.max_work,
-        };
-        *field -= 1;
+    for limits in insufficient_limits(facts) {
         assert!(decode_value_origin(&wire, &decoded, SOURCE, limits).is_err());
     }
     assert!(encode_value_origin(&source, &encoded, 0, limits()).is_err());
     assert!(decode_value_origin(&wire, &decoded, NAMESPACE_SOURCE, limits()).is_err());
-    assert!(work_bound(usize::MAX, false).is_err());
+    assert!(work_bound(usize::MAX).is_err());
     assert!(add(usize::MAX, 1).is_err());
     let source = connector(ConnectorCodecCategory::ReadColumn, &[]);
     let inputs = [(0, original(&source))];
@@ -790,9 +792,9 @@ fn value_origin_composing_preflight_keeps_connector_unique_until_admitted_emissi
         payload.payload().is_unique(),
         "preflight must not clone or promote the payload"
     );
-    assert_eq!(before.allocation_requests_upper_bound, 1);
+    assert_eq!(before.allocation_requests_upper_bound, 0);
     let mut refused = limits();
-    refused.max_allocation_requests = 0;
+    refused.max_work = 0;
     assert!(matches!(
         preflight_decode_observed(&wire, &decoded, SOURCE, refused, &mut meter),
         Err(Error::InvalidShape(_))

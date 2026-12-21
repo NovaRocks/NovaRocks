@@ -1514,22 +1514,6 @@ fn simple_writer() -> p::PhysicalNode {
     };
     n
 }
-fn shared_upper() -> usize {
-    use std::{
-        mem::{align_of, size_of},
-        sync::atomic::AtomicUsize,
-    };
-    let a = align_of::<*mut u8>()
-        .max(align_of::<usize>())
-        .max(align_of::<AtomicUsize>());
-    Layout::from_size_align(
-        size_of::<*mut u8>() + size_of::<usize>() + size_of::<AtomicUsize>() + 3 * (a - 1),
-        a,
-    )
-    .unwrap()
-    .pad_to_align()
-    .size()
-}
 #[test]
 fn table_write_independent_layout_and_exact_under_seven_axes_cover_both_nodes_and_directions() {
     let f = Fixture::new();
@@ -1556,11 +1540,10 @@ fn table_write_independent_layout_and_exact_under_seven_axes_cover_both_nodes_an
                 + layout::<p::ValueId>(1)
                 + layout::<p::WriterTargetField>(1)
                 + layout::<p::WriterRelationField>(1))
-            + 4
-            + shared_upper();
+            + 4;
         assert_eq!(s.allocation_requests_upper_bound, 9);
         assert_eq!(s.allocation_request_bytes_upper_bound, send);
-        assert_eq!(d.allocation_requests_upper_bound, 17);
+        assert_eq!(d.allocation_requests_upper_bound, 16);
         assert_eq!(d.allocation_request_bytes_upper_bound, receive);
     });
     for n in [writer(), finisher(true)] {
