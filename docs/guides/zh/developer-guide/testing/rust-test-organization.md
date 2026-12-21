@@ -68,6 +68,7 @@ owner 启动真实进程。
 | 算子与 pipeline 的局部行为 | Execution 的 Rust 测试 |
 | 只有在编译产物与求值器之间才看得见的性质；需要特殊输入形状、注入控制或非法 package 才能触发的行为 | 接缝测试 package `tests/compile-to-execute` |
 | 一条语句端到端的结果，以及依赖拓扑的行为 | SQL 套件，在 1FE+3BE 上运行 |
+| 必须依赖 Docker fixture 才能验证的跨服务行为 | 按验证目标放入 SQL 套件或 System 场景。Rust 单元测试和集成测试使用进程内服务或临时目录，避免通过 `#[ignore]` 引入 Docker 依赖 |
 | 启动真实进程、走真实协议的行为 | 分布式多节点测试与 System 场景；协议核心的纯逻辑仍是 owner crate 的 Rust 测试 |
 
 预期由测试手写，独立于被测代码，不引入 golden 录制。这个分工接受一个代价：跨层问题，例如分析期推导的类型与

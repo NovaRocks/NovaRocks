@@ -237,7 +237,7 @@ mod keyed_publication_trace_tests {
 
     #[derive(Debug)]
     struct RecordingCatalog {
-        inner: Option<Arc<dyn Catalog>>,
+        inner: Arc<dyn Catalog>,
         commits: Mutex<Vec<RecordedCommit>>,
         raw_updates: Mutex<Vec<Vec<TableUpdate>>>,
         next_error: Arc<Mutex<Option<crate::iceberg::ErrorKind>>>,
@@ -245,10 +245,6 @@ mod keyed_publication_trace_tests {
 
     impl RecordingCatalog {
         fn new(inner: Arc<dyn Catalog>) -> Arc<Self> {
-            Self::for_transport(Some(inner))
-        }
-
-        fn for_transport(inner: Option<Arc<dyn Catalog>>) -> Arc<Self> {
             Arc::new(Self {
                 inner,
                 commits: Mutex::new(Vec::new()),
@@ -315,11 +311,7 @@ mod keyed_publication_trace_tests {
 
     impl RecordingCatalog {
         async fn load_table(&self, table: &TableIdent) -> crate::iceberg::Result<Table> {
-            self.inner
-                .as_ref()
-                .expect("local catalog")
-                .load_table(table)
-                .await
+            self.inner.load_table(table).await
         }
     }
 
@@ -353,7 +345,7 @@ mod keyed_publication_trace_tests {
         table: Table,
         connector: crate::metadata::IcebergMetadata,
         catalog_handle: novarocks_connector_types::CatalogHandle,
-        _warehouse: Option<crate::testkit::rest_catalog::RestTestCatalog>,
+        _warehouse: crate::testkit::rest_catalog::RestTestCatalog,
         load_modes: Arc<Mutex<Vec<crate::catalog::SnapshotLoading>>>,
     }
 
@@ -545,7 +537,7 @@ mod keyed_publication_trace_tests {
             table,
             connector,
             catalog_handle,
-            _warehouse: Some(warehouse),
+            _warehouse: warehouse,
         }
     }
 
@@ -565,14 +557,9 @@ mod keyed_publication_trace_tests {
             incarnation,
             Arc::clone(fixture.connector.runtime()),
         ));
-        let management: Arc<dyn ConnectorDocumentStorageManagement> =
-            if fixture.catalog.inner.is_some() {
-                Arc::new(LocalDocumentTestCapability {
-                    storage: storage.clone(),
-                })
-            } else {
-                storage.clone()
-            };
+        let management = Arc::new(LocalDocumentTestCapability {
+            storage: storage.clone(),
+        });
         let document_storage = ConnectorDocumentStorageBinding::try_new(
             descriptor.clone(),
             incarnation,

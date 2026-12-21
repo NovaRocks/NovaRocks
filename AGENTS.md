@@ -1420,6 +1420,8 @@ function's values to Functions. Then answer the
    whose property the layer table assigns to the seam goes to the seam test
    package (`tests/compile-to-execute`). Its helpers are private to `tests/it`.
    No workspace member depends on the seam package.
+   Keep Rust unit and integration tests independent of Docker fixtures.
+   Put checks that require those services in SQL suites or System scenarios.
 3. Can the assertion and its input be expressed through the public API? Then
    it is a public-contract test in `<crate>/tests/it`, the first choice. Only a
    test that must observe an internal property, or whose input can only be

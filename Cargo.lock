@@ -3897,7 +3897,6 @@ dependencies = [
  "iceberg-catalog-hms",
  "iceberg-catalog-rest",
  "novarocks-catalog-types",
- "novarocks-cluster-harness",
  "novarocks-cluster-types",
  "novarocks-config-declaration",
  "novarocks-config-value",

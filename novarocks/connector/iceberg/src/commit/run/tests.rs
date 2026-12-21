@@ -40,151 +40,6 @@ async fn aggregate_state_first_full_publication_installs_changed_empty_layout() 
     verify_aggregate_layout_retention(&fixture, true).await;
 }
 
-#[test]
-#[ignore = "starts a private Docker Iceberg REST and MinIO fixture"]
-fn aggregate_state_layout_retention_on_real_rest() {
-    use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
-
-    if let Some(manifest) = std::env::var_os("NOVA_UEA7B4_REST_FIXTURE_MANIFEST") {
-        let manifest =
-            serde_json::from_slice(&std::fs::read(manifest).expect("read REST fixture manifest"))
-                .expect("decode isolated fixture endpoints and credentials");
-        verify_rest_aggregate_fixture(manifest);
-        return;
-    }
-
-    let root = tempfile::tempdir().expect("create isolated REST fixture root");
-    let mut fixture = IsolatedIcebergRestFixture::start(root.path())
-        .expect("start isolated Iceberg REST and MinIO");
-    let endpoints = fixture.endpoints();
-    let identity = fixture.static_s3_identity();
-    verify_rest_aggregate_fixture(FixtureManifest {
-        minio: FixtureMinio {
-            endpoint: endpoints.minio_endpoint.clone(),
-            access_key_id: identity.access_key_id,
-            secret_access_key: identity.secret_access_key,
-        },
-        iceberg_rest: FixtureRest {
-            uri: endpoints.rest_uri.clone(),
-            warehouse: endpoints.rest_warehouse.clone(),
-        },
-    });
-    fixture
-        .shutdown()
-        .expect("close isolated Iceberg REST and MinIO");
-}
-
-#[derive(serde::Deserialize)]
-struct FixtureManifest {
-    minio: FixtureMinio,
-    iceberg_rest: FixtureRest,
-}
-
-#[derive(serde::Deserialize)]
-struct FixtureMinio {
-    endpoint: String,
-    access_key_id: String,
-    secret_access_key: String,
-}
-
-#[derive(serde::Deserialize)]
-struct FixtureRest {
-    uri: String,
-    warehouse: String,
-}
-
-fn verify_rest_aggregate_fixture(manifest: FixtureManifest) {
-    // Keep fixture management outside the async connector runtime.
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("start connector test runtime")
-        .block_on(async {
-            let fixture = rest_aggregate_fixture(manifest).await;
-            verify_aggregate_layout_retention(&fixture, false).await;
-            verify_aggregate_layout_retention(&fixture, true).await;
-        });
-}
-
-async fn rest_aggregate_fixture(manifest: FixtureManifest) -> Fixture {
-    let store = novarocks_fs::ObjectStoreConfig {
-        endpoint: manifest.minio.endpoint,
-        access_key_id: novarocks_fs::SecretValue::new(manifest.minio.access_key_id),
-        access_key_secret: novarocks_fs::SecretValue::new(manifest.minio.secret_access_key),
-        session_token: None,
-        enable_path_style_access: Some(true),
-        region: Some("us-east-1".into()),
-        retry_max_times: None,
-        retry_min_delay_ms: None,
-        retry_max_delay_ms: None,
-        timeout_ms: None,
-        io_timeout_ms: None,
-    };
-    let runtime = tokio::runtime::Handle::current();
-    let binding = crate::access_binding::IcebergReadBinding::new(
-        Some(store.clone()),
-        novarocks_fs::FsAccessResolver::new(),
-        Arc::new(novarocks_fs::TokioFileIoRuntime::new(runtime.clone())),
-        novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
-        Arc::new(novarocks_fs::TokioFileIoSpawner::new(runtime.clone())),
-    );
-    let configuration =
-        crate::catalog_config::parse_catalog_configuration_with_object_store_binding(
-            "ice",
-            &[
-                ("iceberg.catalog.type".into(), "rest".into()),
-                ("uri".into(), manifest.iceberg_rest.uri),
-                ("warehouse".into(), manifest.iceberg_rest.warehouse),
-            ],
-            Some(&store),
-        )
-        .unwrap();
-    let runtime = Arc::new(
-        crate::metadata_context::IcebergMetadataContext::try_new(
-            crate::catalog_control::IcebergCatalogControlState::new(configuration),
-            crate::resources::IcebergMetadataResources::new(binding, runtime),
-        )
-        .unwrap(),
-    );
-    let descriptor = novarocks_connector_types::CatalogConnectorBinding {
-        connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
-        catalog_name: novarocks_connector_types::CatalogName::parse("ice").unwrap(),
-    };
-    let incarnation = novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes([6; 16]);
-    let catalog_handle = novarocks_connector_types::CatalogHandle::new(
-        descriptor.catalog_name.clone(),
-        novarocks_connector_types::CatalogVersion::from_bytes([17; 32]),
-    );
-    let table = crate::catalog::admission_test_support::create_static_fixture_table(
-        &runtime,
-        incarnation,
-        crate::catalog::CatalogNamespaceName::new("db"),
-        TableCreation::builder()
-            .name("aggregate_state_visible_storage".into())
-            .schema(
-                Schema::builder()
-                    .with_fields([Arc::new(NestedField::required(
-                        1,
-                        "id",
-                        Type::Primitive(PrimitiveType::Long),
-                    ))])
-                    .build()
-                    .unwrap(),
-            )
-            .format_version(FormatVersion::V3)
-            .build(),
-    )
-    .await;
-    Fixture {
-        catalog: RecordingCatalog::for_transport(None),
-        table,
-        connector: crate::metadata::IcebergMetadata::new(descriptor, incarnation, runtime),
-        catalog_handle,
-        _warehouse: None,
-        load_modes: Arc::new(Mutex::new(Vec::new())),
-    }
-}
-
 async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
     use crate::document_storage::keyed::{keys, record};
     use novarocks_connector_api::connector::{
@@ -605,23 +460,21 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
             ConnectorAggregateStateHistory::Changes(vec![latest])
         );
     }
-    if fixture.catalog.inner.is_some() {
-        let commits = fixture.catalog.commits();
-        assert_eq!(commits.len(), 1);
-        assert_eq!(commits[0].uuid_requirements, [committed.uuid()]);
-        assert_eq!(commits[0].ref_requirements, [("main".into(), parent)]);
-        assert_eq!(commits[0].ref_updates, [("main".into(), head)]);
-        for requirement in [
-            "assert-current-schema-id",
-            "assert-last-field-id",
-            "assert-default-spec-id",
-            "assert-last-partition-id",
-            "assert-default-sort-order-id",
-        ] {
-            assert!(commits[0].requirement_kinds.contains(&requirement));
-        }
-        assert_eq!(actual_snapshot_updates(fixture).len(), 1);
+    let commits = fixture.catalog.commits();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].uuid_requirements, [committed.uuid()]);
+    assert_eq!(commits[0].ref_requirements, [("main".into(), parent)]);
+    assert_eq!(commits[0].ref_updates, [("main".into(), head)]);
+    for requirement in [
+        "assert-current-schema-id",
+        "assert-last-field-id",
+        "assert-default-spec-id",
+        "assert-last-partition-id",
+        "assert-default-sort-order-id",
+    ] {
+        assert!(commits[0].requirement_kinds.contains(&requirement));
     }
+    assert_eq!(actual_snapshot_updates(fixture).len(), 1);
     if let Some(parent) = parent {
         verify_compacted_layout_retention(
             fixture,
