@@ -6,6 +6,8 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0362
+    scope: "Only rule 8 on pinning private sizes for Arrow, bytes and codec operations covered here."
   - id: ADR-0335
     scope: "Replace per-object FE prepayment for results and metadata. Keep public library configuration and real representation limits."
     link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"
@@ -27,7 +29,7 @@ code-anchors:
   - "Cargo.toml ([patch.crates-io])"
   - "novarocks/native-adapter/src/native_transport_admission.rs (NativeTransportAdmission)"
   - "novarocks/worker/src/guarded_bytes.rs (bytes_with_exit_guard)"
-  - "novarocks/execution/src/exec/chunk/root_array_storage.rs (ARROW_BUFFER_OWNER_METADATA_BOUND)"
+  - "novarocks/execution/kernel/src/exec/chunk/root_array_storage.rs (borrowed_root_array_storage)"
   - "novarocks/connector/iceberg/src/catalog/listing_admission.rs (ListingAdmission)"
   - "novarocks/connector/iceberg/src/metadata.rs (frozen_copy_on_write_source_payload)"
   - "vendor/iceberg-0.11.0/src/spec/table_metadata.rs (TableMetadata::serialize)"

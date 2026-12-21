@@ -75,7 +75,6 @@ pub mod physical_writer_grouped_unpivot_v2;
 pub mod physical_writer_recipe_v2;
 pub mod physical_writer_schema_v2;
 pub mod resource_preflight_v2;
-mod resource_source_model;
 mod runtime_filter_facts;
 mod sealed_write_targets;
 pub use runtime_filter_facts::runtime_filter_comparator_digest;

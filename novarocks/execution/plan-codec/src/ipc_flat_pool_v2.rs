@@ -20,7 +20,7 @@
 //! Source-preflight scratch is admitted before that phase; the full combined
 //! gate precedes all schema/batch/output construction. No general writer fallback.
 
-use crate::{physical_type_v2::TypeCodecError, resource_source_model::LOCKED_FAMILY};
+use crate::physical_type_v2::TypeCodecError;
 use flatbuffers::FlatBufferBuilder;
 use novarocks_constant_types::ConstantPool;
 use novarocks_scalar_types::{
@@ -146,11 +146,8 @@ fn prepare_core<H>(
     if let Some(admission) = admission.as_deref_mut() {
         admission.gate()?;
     }
-    if !(LOCKED_FAMILY
-        && arrow::ARROW_VERSION == crate::resource_source_model::LOCKED_ARROW_VERSION
-        && cfg!(target_endian = "little"))
-    {
-        return Err((shape("flat pool writer source or endian model changed")).into());
+    if !cfg!(target_endian = "little") {
+        return Err((shape("flat pool writer requires a little-endian target")).into());
     }
     let retained = usize::try_from(pool.resource_facts().retained_buffer_capacity_bytes)
         .map_err(|_| shape("flat pool source retention is not representable"))?;
@@ -331,11 +328,8 @@ fn prepare_from_input(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Prepared, TypeCodecError> {
     work.flush()?;
-    if !(LOCKED_FAMILY
-        && arrow::ARROW_VERSION == crate::resource_source_model::LOCKED_ARROW_VERSION
-        && cfg!(target_endian = "little"))
-    {
-        return Err(shape("flat pool writer source or endian model changed"));
+    if !cfg!(target_endian = "little") {
+        return Err(shape("flat pool writer requires a little-endian target"));
     }
     let geometry = geometry::inspect_pure(pool, work)?;
     let construction = construction_geometry(&geometry)?;

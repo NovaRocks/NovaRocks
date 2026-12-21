@@ -5,6 +5,9 @@ domain: [memory-governance, crate-boundary]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0362
+    scope: "Only the build-time dependency source assertions for resource estimates."
 partially-supersedes:
   - id: ADR-0190
     scope: "Only the build-time compiler identity checks for resource projections. Library source checks, admission estimates and dependency governance remain active."
@@ -13,7 +16,7 @@ provenance:
   - "discussion: 2026-12-16 compiler upgrades, admission estimates and Root metadata accounting"
 code-anchors:
   - "novarocks/scalar/types/src/owned_resources/mod.rs"
-  - "novarocks/scalar/types/build.rs"
+  - "novarocks/scalar/functions/src/opaque_memory.rs (reconcile_opaque_retained)"
   - "novarocks/scalar/functions/build.rs"
   - "novarocks/resource/memory/src/query_pool/growth.rs"
   - "novarocks/worker/src/root_result_channel.rs"

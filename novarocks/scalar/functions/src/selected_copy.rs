@@ -1807,9 +1807,8 @@ pub fn preflight_original_take(
     work.boundary()
 }
 
-/// Observe the original take's source metadata, exact recursive scratch and
-/// locked copy invoice. The caller retains its original source/index lifetime;
-/// this borrowed port neither allocates the output nor authorizes memory.
+/// Observe source metadata, recursive scratch and the requested copy.
+/// The caller keeps the source and indices alive and funds the output.
 pub fn preflight_take_construction<H>(
     array: &dyn Array,
     indices: CopyIndexView<'_>,

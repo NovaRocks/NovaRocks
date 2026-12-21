@@ -23,7 +23,7 @@ use super::{
     FieldRootSources, PackageTypeProjectionFacts, PackageTypeProjectionLimits, TypeCodecError,
     ValueRootSources,
 };
-use crate::{btree_resources_v2 as btree, resource_source_model::LOCKED_FAMILY};
+use crate::btree_resources_v2 as btree;
 use arrow::datatypes::{DataType, Field};
 use novarocks_proto::{physical_type_v2 as wire, plan};
 use novarocks_scalar_types::CompileControlError;
@@ -183,9 +183,6 @@ impl Model {
         limits: impl Into<Option<PackageTypeProjectionLimits>>,
     ) -> Result<Self, E> {
         let limits = limits.into();
-        if !LOCKED_FAMILY {
-            return Err(E::ResourceSource("type encoder library source model drift"));
-        }
         // Borrowed root slices may alias/share allocation, so their necessary
         // payload floors are combined by max, never summed into a fake union.
         let (value_roots, strict_field_roots) = roots.counts();

@@ -174,7 +174,7 @@ fn preflight_interleave_with_profile<H>(
             interleave_validity(sources, choices.len(), &mut work)?;
         } else {
             // Only Boolean/FixedSizeBinary remain in the existing Values gate.
-            // The pinned original uses MutableArrayData with all real sources.
+            // MutableArrayData takes all source arrays.
             let mut data = work.scratch::<ArrayData>(sources.len(), None)?;
             for source in sources {
                 work.boundary()?;
@@ -234,8 +234,8 @@ pub fn preflight_empty_construction<H>(
     preflight_null_construction(layout, 0, creation, control)
 }
 
-/// The SAME locked Arrow ArrayData::new_null/make_array construction author.
-/// This is a construction envelope, not a payload funding or custody receipt.
+/// Estimate construction for Arrow ArrayData::new_null and make_array.
+/// The result's owner settles the retained payload separately.
 /// The caller must checkpoint before/after the actual opaque Arrow operation.
 pub fn preflight_null_construction<H>(
     layout: &novarocks_scalar_types::ValueLayout,

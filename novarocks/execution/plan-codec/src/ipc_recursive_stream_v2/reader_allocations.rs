@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Structural requests of the locked recursive reader and constant owner.
+//! Structural requests of the recursive reader and constant owner.
 //! Each list/map ancestor causes another child to_data/make_array projection;
 //! Struct uses its direct constructor. No payload or allocation grant is added.
 

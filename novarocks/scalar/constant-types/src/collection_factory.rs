@@ -669,9 +669,8 @@ fn empty_collection_data<E: super::PoolFailure>(
         )?;
     }
     // u128 alignment suffices for every accepted zero-length primitive/view
-    // child, including Decimal256. All offsets are literal zero bytes. Reuse
-    // this same backing even for empty buffers, rather than allocating one
-    // private Arrow Bytes owner for every empty child.
+    // child, including Decimal256. All offsets are literal zero bytes.
+    // Every empty child shares this backing.
     let mut zero = empty_reserve::<u128, E>(1, observer, work)?;
     zero.push(0);
     let zeros = buffer(zero, work)?;

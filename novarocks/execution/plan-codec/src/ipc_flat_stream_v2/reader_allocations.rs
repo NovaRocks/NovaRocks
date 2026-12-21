@@ -22,7 +22,6 @@
 
 use super::{FlatConstantStream, FlatPoolResourceError};
 use crate::ipc_flat_stream_v2::resource_work::ResourceWork;
-use crate::resource_source_model::LOCKED_FAMILY;
 use crate::{
     ipc_flat_batch_v2::{Layout as FlatLayout, layout},
     physical_type_v2::TypeCodecError,
@@ -76,12 +75,9 @@ pub(crate) fn arc_layout(payload: Layout) -> Result<Layout, FlatPoolResourceErro
 }
 
 pub(crate) fn environment<W: ResourceWork>(work: &mut W) -> Result<(), W::Error> {
-    let supported = LOCKED_FAMILY
-        && arrow::ARROW_VERSION == crate::resource_source_model::LOCKED_ARROW_VERSION
-        && cfg!(target_endian = "little");
     work.step()?;
-    if !supported {
-        return Err(invalid("flat reader allocation source changed").into());
+    if !cfg!(target_endian = "little") {
+        return Err(invalid("flat pool reader requires a little-endian target").into());
     }
     Ok(())
 }

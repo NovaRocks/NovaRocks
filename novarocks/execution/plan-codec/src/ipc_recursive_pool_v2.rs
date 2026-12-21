@@ -26,7 +26,6 @@ use crate::{
         geometry::{add, mul},
     },
     physical_type_v2::TypeCodecError,
-    resource_source_model::LOCKED_FAMILY,
 };
 use flatbuffers::FlatBufferBuilder;
 use novarocks_constant_types::ConstantPool;
@@ -251,12 +250,9 @@ type HostError<H> = ProjectionFailure<TypeCodecError, H>;
 type HostPoolAdmit<'a, H> = dyn FnMut(&RecursivePoolWriteFacts) -> Result<(), HostError<H>> + 'a;
 
 fn validate_writer_environment() -> Result<(), TypeCodecError> {
-    if !(LOCKED_FAMILY
-        && arrow::ARROW_VERSION == crate::resource_source_model::LOCKED_ARROW_VERSION
-        && cfg!(target_endian = "little"))
-    {
+    if !cfg!(target_endian = "little") {
         return Err(shape(
-            "recursive writer source model does not match this target",
+            "recursive pool writer requires a little-endian target",
         ));
     }
     Ok(())

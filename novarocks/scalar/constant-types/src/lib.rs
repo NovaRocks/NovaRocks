@@ -958,8 +958,8 @@ impl ConstantPool {
     }
 
     /// Construct on the same caller's meter with independent original source
-    /// and new structure responsibility. The caller owns locked Arrow operation
-    /// bounds; this observer bills only this actual constant owner's requests.
+    /// and new structure responsibility. The caller estimates the Arrow operation.
+    /// This observer records the constant owner's own requests.
     pub fn try_new_with_creator_in<H>(
         field: Arc<Field>,
         value_type: FunctionValueType,

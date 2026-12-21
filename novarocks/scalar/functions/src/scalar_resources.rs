@@ -19,8 +19,8 @@
 //! These facts authorize no allocation. The exact prepared implementation
 //! selects a closed source; the runtime must separately prove its controller
 //! and actual Arrow carriers and acquire its own account's grant.
-//! Estimates of private Arrow allocations use the reviewed dependency configuration
-//! for admission (ADR-0190). The memory subsystem owns actual allocation accounting.
+//! Estimate logical payloads and public descriptors before construction.
+//! Live capacity is observed when the caller takes custody of its output.
 
 use std::alloc::Layout;
 use std::any::TypeId;
@@ -29,9 +29,6 @@ use std::mem::size_of;
 
 use arrow_array::Int64Array;
 use arrow_buffer::Buffer;
-
-#[cfg(test)]
-mod profile;
 
 /// Arithmetic refusal and source/model defects remain distinct from a
 /// kernel's original SQL result and from a runtime funding refusal.
