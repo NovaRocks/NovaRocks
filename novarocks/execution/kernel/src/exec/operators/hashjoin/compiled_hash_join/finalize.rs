@@ -317,7 +317,9 @@ impl OperatorLifecycle for JoinFinalizeSourceOperator {
                 .ok_or(ConstructionFailure::MissingOwner)?,
             control: &self.control,
         };
-        frame.activate(&work).map_err(|cause| frame.fail(cause))
+        frame
+            .activate(&work, self.control.query_memory())
+            .map_err(|cause| frame.fail(cause))
     }
     fn cancel(&mut self) {
         if let Some(cause) = self.error.error()
@@ -409,13 +411,16 @@ impl SourceKernel for JoinFinalizeSourceOperator {
             control: &self.control,
         };
         let pages = ctx.pages();
-        let publication = ctx.publication_memory();
+        let publication = frame.publication();
+        let work = frame.build_work(work);
         let worker = self
             .worker
             .as_mut()
             .ok_or_else(|| build_contract("join finalizer polled after its real exit"))?;
-        let result = ctx.with_growth(None, |step, gate| {
-            worker.step_with_growth(&frame, pages, step, &work, publication, gate)
+        let result = publication.run(|| {
+            ctx.with_growth(frame.context(), |step, gate| {
+                worker.step_with_growth(&frame, pages, step, &work, publication, gate)
+            })
         });
         self.record_key_work();
         let (step, wait) = match result {

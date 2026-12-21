@@ -28,7 +28,7 @@ use crate::{
     exec::{
         hash_table::key_index::{BulkAssignments, BulkKey, BulkMatch, BulkWork, IndexView},
         phased_work::{PhasedRangeWork, RangeObligation},
-        pipeline::driver_step::WorkPages,
+        pipeline::driver_step::{GrowthGate, PendingGrowth, WorkPages},
     },
     runtime::{
         observable::Observable,
@@ -136,7 +136,19 @@ pub(crate) enum CsrStage {
     Prefix,
     Scatter,
 }
+/// Only the worker that took the transition keeps its posted balance.
+/// Observers see Transition until all capacities have been installed.
+pub(super) struct CsrGrowth {
+    count: usize,
+    scatter: Option<(Arc<CsrSlots>, Arc<Bases>)>,
+    growth: Option<PendingGrowth>,
+}
+
 enum State {
+    Prepare {
+        count: usize,
+        scatter: Option<(Arc<CsrSlots>, Arc<Bases>)>,
+    },
     Initializing(Arc<CsrSlotsInit>),
     Count(Arc<CsrSlots>),
     Prefix(Arc<CsrSlots>),
@@ -273,13 +285,7 @@ impl CsrBuilder {
                 _storage: work.owner.storage_lifetime(),
             },
         )?;
-        let init = CsrSlotsInit::new(
-            keys.checked_mul(3).ok_or_else(arithmetic)?,
-            workers,
-            Arc::clone(&changed),
-            work.owner,
-            work.control,
-        )?;
+        let count = keys.checked_mul(3).ok_or_else(arithmetic)?;
         let ranges = funded_shared(
             work.owner,
             PhasedRangeWork::with_retention(
@@ -291,7 +297,10 @@ impl CsrBuilder {
         funded_shared(
             work.owner,
             Self {
-                state: Mutex::new(State::Initializing(init)),
+                state: Mutex::new(State::Prepare {
+                    count,
+                    scatter: None,
+                }),
                 layout,
                 source: Source {
                     assignments,
@@ -341,11 +350,25 @@ impl CsrBuilder {
             _ => None,
         })
     }
+    #[cfg(test)]
     pub(crate) fn claim(self: &Arc<Self>, work: &BulkWork<'_>) -> ExecutionResult<CsrClaim> {
-        let result = self.claim_inner(work);
-        result.map_err(|cause| self.fail(cause))
+        self.claim_with_growth(work, &mut None, &mut GrowthGate::default())
     }
-    fn claim_inner(self: &Arc<Self>, work: &BulkWork<'_>) -> ExecutionResult<CsrClaim> {
+    pub(super) fn claim_with_growth(
+        self: &Arc<Self>,
+        work: &BulkWork<'_>,
+        pending: &mut Option<CsrGrowth>,
+        gate: &mut GrowthGate<'_>,
+    ) -> ExecutionResult<CsrClaim> {
+        self.claim_inner(work, pending, gate)
+            .map_err(|cause| self.fail(cause))
+    }
+    fn claim_inner(
+        self: &Arc<Self>,
+        work: &BulkWork<'_>,
+        pending: &mut Option<CsrGrowth>,
+        gate: &mut GrowthGate<'_>,
+    ) -> ExecutionResult<CsrClaim> {
         work.control.checkpoint(0)?;
         self.ranges.check()?;
         // A transition does O(F + P) metadata work and a single backing
@@ -355,11 +378,16 @@ impl CsrBuilder {
             match &*state {
                 State::Retired => return Ok(CsrClaim::Retired),
                 State::Ready(_) => return Ok(CsrClaim::Ready),
+                State::Transition if pending.is_some() => {
+                    drop(state);
+                    return self.allocate_slots(work, pending, gate);
+                }
                 State::Transition => return Ok(CsrClaim::Pending),
+                State::Prepare { .. } => {}
                 State::Initializing(init) | State::InitializingRows { init, .. } => {
                     let init = Arc::clone(init);
                     drop(state);
-                    match init.claim(work.owner, work.control)? {
+                    match init.claim(work.control)? {
                         SlotsClaim::Range(obligation) => {
                             return Ok(CsrClaim::Initialize(obligation));
                         }
@@ -416,7 +444,63 @@ impl CsrBuilder {
             }
             std::mem::replace(&mut *state, State::Transition)
         };
-        let next = self.transition(old, work)?;
+        let next = match old {
+            State::Prepare { .. } => old,
+            _ => self.transition(old, work)?,
+        };
+        if let State::Prepare { count, scatter } = next {
+            let bytes = crate::exec::shared_stage::segment_bytes::<AtomicUsize>(
+                count,
+                count.min(self.workers.get()),
+            )?;
+            let growth = gate
+                .context
+                .map(|ctx| PendingGrowth::post(ctx, bytes))
+                .transpose()?;
+            *pending = Some(CsrGrowth {
+                count,
+                scatter,
+                growth,
+            });
+            return self.allocate_slots(work, pending, gate);
+        }
+        self.install(next)
+    }
+    fn allocate_slots(
+        &self,
+        work: &BulkWork<'_>,
+        pending: &mut Option<CsrGrowth>,
+        gate: &mut GrowthGate<'_>,
+    ) -> ExecutionResult<CsrClaim> {
+        if let Some(growth) = &mut pending.as_mut().expect("claimed transition").growth
+            && gate.check(growth)?
+        {
+            return Ok(CsrClaim::Progressed);
+        }
+        let CsrGrowth {
+            count,
+            scatter,
+            growth,
+        } = pending.take().expect("original CSR transition");
+        let allocate = || {
+            CsrSlotsInit::new(
+                count,
+                self.workers,
+                Arc::clone(&self.changed),
+                work.owner,
+                work.control,
+            )
+        };
+        let init = match growth {
+            Some(growth) => growth.finish(allocate)?,
+            None => allocate()?,
+        };
+        self.install(match scatter {
+            None => State::Initializing(init),
+            Some((cells, bases)) => State::InitializingRows { cells, bases, init },
+        })
+    }
+    fn install(&self, next: State) -> ExecutionResult<CsrClaim> {
         {
             let mut state = self.state()?;
             if matches!(&*state, State::Retired) {
@@ -471,14 +555,10 @@ impl CsrBuilder {
                         _storage: work.owner.storage_lifetime(),
                     },
                 )?;
-                let init = CsrSlotsInit::new(
-                    total,
-                    self.workers,
-                    Arc::clone(&self.changed),
-                    work.owner,
-                    work.control,
-                )?;
-                Ok(State::InitializingRows { cells, bases, init })
+                Ok(State::Prepare {
+                    count: total,
+                    scatter: Some((cells, bases)),
+                })
             }
             State::InitializingRows { cells, bases, init } => {
                 let SlotsFreeze::Ready(rows) = init.try_freeze()? else {
@@ -701,5 +781,4 @@ impl Drop for CsrObligation {
 }
 
 #[cfg(test)]
-#[path = "build_csr_tests.rs"]
 pub(super) mod tests;

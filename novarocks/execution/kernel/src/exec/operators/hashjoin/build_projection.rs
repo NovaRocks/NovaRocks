@@ -147,6 +147,7 @@ pub(crate) enum ProjectionStep {
 pub(crate) struct ProjectionWorker {
     keys: KeyBuildWorker,
     csr: Option<CsrWork>,
+    growth: Option<super::build_csr::CsrGrowth>,
 }
 enum CsrWork {
     Initialize(SlotsObligation),
@@ -382,6 +383,7 @@ impl ProjectionWorker {
         Self {
             keys: KeyBuildWorker::new(work, build_contract),
             csr: None,
+            growth: None,
         }
     }
     /// Synchronous lifecycle retirement needs no new CPU/control capability.
@@ -397,6 +399,7 @@ impl ProjectionWorker {
             ));
         }
         drop(phase);
+        self.growth = None;
         if let Some(mut pending) = self.csr.take() {
             match &mut pending {
                 CsrWork::Initialize(lease) => lease.retire()?,
@@ -522,7 +525,7 @@ impl ProjectionWorker {
         }
         let csr = csr.expect("original phase has K or CSR work");
         if self.csr.is_none() {
-            match csr.claim(work)? {
+            match csr.claim_with_growth(work, &mut self.growth, gate)? {
                 CsrClaim::Initialize(lease) => self.csr = Some(CsrWork::Initialize(lease)),
                 CsrClaim::Work(lease) => self.csr = Some(CsrWork::Range(lease)),
                 CsrClaim::Ready => return build.csr_ready(&csr, work),
