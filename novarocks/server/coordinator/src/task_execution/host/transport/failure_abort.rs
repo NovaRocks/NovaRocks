@@ -18,7 +18,7 @@
 //! Send and supervise the original failure Abort on the control path.
 
 use super::{
-    SendContext, SendKey, send,
+    ActorTransportExecutor, SendContext, SendKey, send,
     send_reports::{SendReports, SingleSendReply},
     send_source::control_work_resources,
     source_ports::{BodyOutcome, TransportCompletionObligation, TransportLeg},
@@ -158,7 +158,7 @@ pub(crate) trait FailureResidualPort: Send + 'static {
 pub(crate) struct BackendFailureCleanup {
     targets: Arc<BTreeMap<WorkerProcessId, SendContext>>,
     parent: ReservationId,
-    executor: Handle,
+    executor: ActorTransportExecutor,
     attempts: Vec<FailureAbortAttempt>,
     residual: Box<dyn FailureResidualPort>,
 }
@@ -167,7 +167,7 @@ impl BackendFailureCleanup {
     pub(crate) fn new(
         targets: Arc<BTreeMap<WorkerProcessId, SendContext>>,
         parent: ReservationId,
-        executor: Handle,
+        executor: ActorTransportExecutor,
         residual: Box<dyn FailureResidualPort>,
     ) -> Self {
         let attempts = Vec::with_capacity(targets.len());
@@ -227,7 +227,7 @@ impl TransportCompletionObligation for SingleSendBodyReport {
 struct BackendAbortSender<'a> {
     context: &'a SendContext,
     parent: ReservationId,
-    executor: &'a Handle,
+    executor: &'a ActorTransportExecutor,
 }
 impl BackendAbortSender<'_> {
     async fn send(&self, request: AbortNodeExecution) -> Result<SingleSendResult, SingleSendError> {
@@ -278,7 +278,7 @@ impl BackendAbortSender<'_> {
             deadline,
         };
         let retirement = Box::new(TransportRetirement::new(owner));
-        let _ = launch.spawn(self.executor, exit, |exit, _| {
+        let _ = launch.spawn_transport(&self.executor.control, exit, |exit, _| {
             control.run(TransportLeg {
                 exit,
                 handoff: Arc::new(HandoffCell::new()),
@@ -286,7 +286,15 @@ impl BackendAbortSender<'_> {
                 result: Box::new(SingleSendBodyReport(reply.clone())),
             })
         });
-        finish_abort(self.executor, &ctx.scope, header, panic, retirement, reply).await
+        finish_abort(
+            &self.executor.data,
+            &ctx.scope,
+            header,
+            panic,
+            retirement,
+            reply,
+        )
+        .await
     }
 }
 

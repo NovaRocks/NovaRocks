@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod runtime;
+
 use super::*;
 use novarocks_attempt::{
     AttemptCore, AttemptStep, Core, InputSelection,
@@ -52,7 +54,26 @@ struct Driver {
 
 impl Driver {
     fn bootstrap() -> (Self, StreamKey, TaskIdentity) {
-        let mut start = crate::task_execution::host::adapter::tests::start();
+        let start = crate::task_execution::host::adapter::tests::start();
+        let root = start.plan.graph.root;
+        let (driver, _, request) = Self::install(start);
+        (
+            driver,
+            StreamKey {
+                node_execution: request.node_execution,
+                generation: request.generation,
+            },
+            root,
+        )
+    }
+
+    fn install(
+        mut start: novarocks_attempt::start::AttemptStart,
+    ) -> (
+        Self,
+        novarocks_coordination_types::AttemptActionId,
+        Arc<novarocks_attempt::observation::SubscriptionRequest>,
+    ) {
         let root = start.plan.graph.root;
         let node_execution = start.plan.graph.tasks[&root.task_id()].node_execution;
         let source = |n| AttemptSourceId(positive(n));
@@ -79,19 +100,20 @@ impl Driver {
             bootstrap.selection,
             InputSelection::Prefer(sources.backend_source)
         );
-        let generation = crate::task_execution::host::adapter::tests::confirmed_streams(
+        let mut opening = None;
+        crate::task_execution::host::adapter::tests::observe_installed_streams(
             &mut driver.core,
             sources,
             at(0),
-        )[&node_execution];
-        (
-            driver,
-            StreamKey {
-                node_execution,
-                generation,
+            None,
+            |id, request| {
+                if request.node_execution == node_execution {
+                    assert!(opening.replace((id, request)).is_none());
+                }
             },
-            root,
-        )
+        );
+        let (effect, request) = opening.expect("original subscription after ordinary receipts");
+        (driver, effect, request)
     }
 
     fn synthetic(

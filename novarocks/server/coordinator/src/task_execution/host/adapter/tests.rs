@@ -161,7 +161,17 @@ pub(crate) fn installed_streams(
     core: &mut novarocks_attempt::Core,
     sources: AttemptSources,
     now: MonotonicInstant,
+    record: Option<&mut crate::task_execution::host::publication::PublicationRecord>,
+) -> std::collections::BTreeMap<novarocks_execution_types::NodeExecutionRef, NonZeroU64> {
+    observe_installed_streams(core, sources, now, record, |_, _| {})
+}
+
+pub(crate) fn observe_installed_streams(
+    core: &mut novarocks_attempt::Core,
+    sources: AttemptSources,
+    now: MonotonicInstant,
     mut record: Option<&mut crate::task_execution::host::publication::PublicationRecord>,
+    mut opened: impl FnMut(AttemptActionId, Arc<novarocks_attempt::observation::SubscriptionRequest>),
 ) -> std::collections::BTreeMap<novarocks_execution_types::NodeExecutionRef, NonZeroU64> {
     use novarocks_attempt::{
         AttemptCore,
@@ -267,6 +277,7 @@ pub(crate) fn installed_streams(
                             .insert(request.node_execution, request.generation)
                             .is_none()
                     );
+                    opened(effect.id, request);
                     continue;
                 }
                 EffectBody::Publish(publication) if record.is_some() => record

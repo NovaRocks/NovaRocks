@@ -578,13 +578,13 @@ impl InstallAttemptHost<'_> {
                     split_pump.as_ref(),
                 )
                 .expect("prepaid original pump Sources"),
-            executor: ActorTransportExecutor(executor.clone()),
+            executor: ActorTransportExecutor::new(executor, data.control_executor().clone()),
             failure: FailureSupervisor::new(
                 runtime.clone(),
                 registered.original.clone(),
                 failure_work,
                 OBSERVER,
-                executor,
+                data.control_executor().clone(),
             ),
         };
         let executor: Arc<dyn EffectExecutor> = Arc::new(AttemptAuxiliaryExecutor);

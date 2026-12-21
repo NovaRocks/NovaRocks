@@ -131,6 +131,7 @@ pub(crate) struct FailedSendResult {
 }
 
 pub(crate) struct AttemptTransportSource {
+    executor: ActorTransportExecutor,
     runtime: ActorRuntime<CoordinatorActor>,
     registration: ActorRegistration,
     backend_source: ActorId,
@@ -184,6 +185,7 @@ pub(crate) struct AttemptTransportSource {
 
 impl AttemptTransportSource {
     pub(crate) fn new(
+        executor: ActorTransportExecutor,
         runtime: ActorRuntime<CoordinatorActor>,
         registration: ActorRegistration,
         (backend_source, transport_source): (ActorId, ActorId),
@@ -205,6 +207,7 @@ impl AttemptTransportSource {
         assert!(scope.same_scope(send.report_author.work().scope()));
         let capacity = send.idle.iter().map(VecDeque::len).sum();
         Self {
+            executor,
             runtime,
             registration,
             backend_source,
@@ -334,9 +337,9 @@ impl AttemptTransportSource {
         self
     }
 
-    pub(crate) fn with_releases(mut self, executor: tokio::runtime::Handle, wake: Waker) -> Self {
+    pub(crate) fn with_releases(mut self, wake: Waker) -> Self {
         assert!(self.calls[RELEASE_CALL].is_some());
-        self.releases = Some(TransportReleases::new(executor, wake));
+        self.releases = Some(TransportReleases::new(self.executor.data.clone(), wake));
         self
     }
 
@@ -1200,9 +1203,8 @@ impl EffectSource for AttemptTransportSource {
         if matches!(&pending.ticket.effect, CoordinatorEffect::Attempt(effect) if effect.uses_join_custody())
             && pending.job.captures.is::<super::BoundActorTransport>()
         {
-            let releases = self.releases.as_ref().expect("original Release executor");
             let PendingHandoff { ticket, job } = pending;
-            match super::handoff_actor_transport(releases.executor(), job) {
+            match self.executor.handoff(job) {
                 Ok(_) => {
                     if let Err(original) = self.runtime.effect_completed(ticket) {
                         self.other.retain_transport_failure(Box::new(original));
@@ -1396,17 +1398,7 @@ impl EffectSource for AttemptTransportSource {
             units += control.units;
             progressed |= control.progressed;
             port_more |= control.more;
-            let progress = ports.progress(
-                runtime,
-                &ActorTransportExecutor(
-                    self.releases
-                        .as_ref()
-                        .expect("same original executor")
-                        .executor()
-                        .clone(),
-                ),
-                budget - units,
-            );
+            let progress = ports.progress(runtime, &self.executor, budget - units);
             units += progress.units;
             progressed |= progress.progressed;
             port_more |= progress.more;

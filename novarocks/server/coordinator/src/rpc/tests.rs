@@ -16,6 +16,8 @@
 // under the License.
 
 mod late_abort;
+mod send_progress;
+use crate::rpc::transport::ApplyEvent;
 use crate::rpc::{data_runtime::CoordinatorDataRuntime, transport::Client};
 use crate::task_execution::host::{custody, transport};
 use novarocks_control_runtime::exit_work::PanicSink;
@@ -198,12 +200,21 @@ enum ActorSendMode {
     LateTerminal,
     WithdrawReplay,
     Withdraw,
+    WithdrawAt(ApplyEvent),
     Release,
 }
 
 async fn run_actor_send(
     mode: ActorSendMode,
     failure_verdict: Option<novarocks_execution_types::OperationOutcome>,
+) {
+    run_actor_send_on(mode, failure_verdict, None).await
+}
+
+async fn run_actor_send_on(
+    mode: ActorSendMode,
+    failure_verdict: Option<novarocks_execution_types::OperationOutcome>,
+    isolated: Option<&send_progress::Isolated>,
 ) {
     use crate::control_runtime::{
         actor::{CoordinatorActor, CoordinatorActorKind, CoordinatorEffect, CoordinatorInput},
@@ -283,7 +294,13 @@ async fn run_actor_send(
         OperationOutcome::Accepted
     };
     let normal_close = mode == ActorSendMode::NormalClose;
+    let cut = match mode {
+        ActorSendMode::WithdrawAt(stage) => Some(stage),
+        _ => None,
+    };
+    let stopped = matches!(cut, Some(ApplyEvent::Waiting | ApplyEvent::Ready));
     let sends = normal_close
+        || cut.is_some()
         || mode == ActorSendMode::Send
         || replay
         || identity_mismatch.is_some()
@@ -313,8 +330,15 @@ async fn run_actor_send(
         }
     });
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let handle = Handle::current();
-    let mut runtime = CoordinatorDataRuntime::new(handle.clone());
+    let handle = isolated.map_or_else(Handle::current, |role| role.data.clone());
+    let mut runtime = match isolated {
+        None => CoordinatorDataRuntime::new(handle.clone()),
+        Some(role) => CoordinatorDataRuntime::new_with_executors(
+            handle.clone(),
+            role.control.clone(),
+            TransportBudget::DEFAULT,
+        ),
+    };
     let held_mismatch = if let Some(replace_pending_channel) = identity_mismatch {
         let method = RpcMethod::ApplyTaskControlOperations;
         let client = Client::for_endpoint(
@@ -889,13 +913,41 @@ async fn run_actor_send(
     } else {
         RpcEndpointDomain::WorkerControl
     };
+    let mut client = Client::for_endpoint(endpoint, domain, backend, runtime.clone());
+    let stages = Arc::new(Mutex::new(Vec::new()));
+    if let Some(stage) = cut {
+        let handoff = send.handoff().unwrap().clone();
+        let observed = stages.clone();
+        client.observe = Some(Arc::new(move |event| {
+            let mut events = observed.lock().unwrap();
+            if stage == event && !events.contains(&event) {
+                use novarocks_control_runtime::exit_work::Withdrawal;
+                assert_eq!(
+                    handoff.withdraw(),
+                    if stopped {
+                        Withdrawal::Withdrawn
+                    } else {
+                        Withdrawal::TooLate
+                    }
+                );
+            }
+            events.push(event);
+        }));
+    }
+    let control_method = RpcMethod::ApplyTaskControlOperations;
+    if isolated.is_some_and(|role| role.warm) {
+        client
+            .grpc_with_channel_identity_for_test(control_method)
+            .await
+            .unwrap();
+    }
     let context = transport::SendContext {
         registration: inbox.registration().clone(),
         ledger: roles.ledger.clone(),
         scope: roles.scope.clone(),
         parent: payer.id(),
         transport: TransportBudget::DEFAULT,
-        client: Client::for_endpoint(endpoint, domain, backend, runtime.clone()),
+        client: client.clone(),
         apply: runtime.apply_send_port().clone(),
         clock: Arc::new(ProcessMonotonicClock::default()),
         observer: observer(),
@@ -1046,10 +1098,12 @@ async fn run_actor_send(
     let cleanup = Arc::new(Mutex::new(CleanupState::default()));
     let _cleanup_release = CleanupRelease(cleanup.clone());
     let release_parent = Arc::new(AtomicBool::new(!fail_core));
+    let executor =
+        transport::ActorTransportExecutor::new(handle.clone(), runtime.control_executor().clone());
     let failure_port = transport::BackendFailureCleanup::new(
         contexts.clone(),
         failure_payer,
-        handle.clone(),
+        executor.clone(),
         Box::new(CleanupPort(cleanup.clone())),
     );
     let supervisor = FailureSupervisor::new(
@@ -1057,7 +1111,7 @@ async fn run_actor_send(
         inbox.registration().clone(),
         failure_work,
         observer(),
-        handle.clone(),
+        runtime.control_executor().clone(),
     );
     let retirement = custody::TransportRetirements::new(
         actor_runtime.clone(),
@@ -1089,6 +1143,7 @@ async fn run_actor_send(
             },
             policy: CoordinatorLanePolicy::attempt(),
             source: Box::new(transport::AttemptTransportSource::new(
+                executor.clone(),
                 actor_runtime.clone(),
                 inbox.registration().clone(),
                 (inbox.source(), inbox.source()),
@@ -1124,7 +1179,7 @@ async fn run_actor_send(
                 }),
             )),
             executor: Arc::new(transport::AttemptTransportExecutor {
-                actor_transport: transport::ActorTransportExecutor(handle.clone()),
+                actor_transport: executor,
                 other: Arc::new(OtherExecutor),
             }),
             transport: Some(retirement),
@@ -1331,7 +1386,7 @@ async fn run_actor_send(
             send_input,
             key.generation,
             replay,
-            withdraw || retire_warm_preparation,
+            withdraw || retire_warm_preparation || stopped,
         )
         .await;
         drop(warm_preparation);
@@ -1361,12 +1416,28 @@ async fn run_actor_send(
     // Create reports its exact Task send through the Original receipt path.
     assert_eq!(
         starts.was_started(node_execution),
-        sends && !create_replay && !retire_warm_preparation
+        sends && !create_replay && !retire_warm_preparation && !stopped
     );
     drop(starts);
     if sends {
         let peer = peer.as_ref().unwrap();
-        let expected_requests = usize::from(!retire_warm_preparation);
+        let expected_requests = usize::from(!retire_warm_preparation && !stopped);
+        if let Some(stage) = cut {
+            let actual = stages.lock().unwrap();
+            assert!(actual.contains(&stage));
+            let count = |event| actual.iter().filter(|e| **e == event).count();
+            assert_eq!(
+                count(ApplyEvent::Ready),
+                usize::from(stage != ApplyEvent::Waiting)
+            );
+            for event in [
+                ApplyEvent::Materialize,
+                ApplyEvent::Encode,
+                ApplyEvent::Submitted,
+            ] {
+                assert_eq!(count(event), expected_requests);
+            }
+        }
         assert_eq!(peer.applied_requests().len(), expected_requests);
         assert_eq!(
             peer.control_requests(),
@@ -1559,6 +1630,13 @@ async fn run_actor_send(
         actor_runtime.retire_input(actor, command).unwrap();
     }
     if fail_core {
+        if isolated.is_some_and(|role| !role.warm) {
+            let (_, channel) = client
+                .grpc_with_channel_identity_for_test(control_method)
+                .await
+                .unwrap();
+            assert!(client.invalidate_channel_if_current(control_method, &channel));
+        }
         assert!(logical_seen.lock().unwrap().is_empty());
         let failed = actor_runtime
             .reserve_input(actor, actor, InputClass::Lifecycle)
@@ -1647,7 +1725,7 @@ async fn run_actor_send(
     actor_runtime.close_timer_source(actor).unwrap();
     host.close_registration();
     advance_host();
-    if retire_warm_preparation {
+    if retire_warm_preparation || stopped {
         assert!(
             receipt.lock().unwrap().is_none(),
             "a retired SDK wait never produced an RPC receipt"
@@ -1787,7 +1865,7 @@ async fn run_actor_send(
     }
     let deadline = Instant::now() + Duration::from_secs(3);
     runtime.drain_original_apply_until(deadline).await.unwrap();
-    runtime.drain_rpc_outgoing_until(deadline).await.unwrap();
+    runtime.drain_original_rpc_until(deadline).await.unwrap();
     if let Some(peer) = peer.as_mut() {
         assert!(peer.settle().await);
     }

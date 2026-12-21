@@ -1811,7 +1811,7 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         registration.clone(),
         ReportedWork::try_new(work, capacity, report).unwrap(),
         consumer,
-        tokio::runtime::Handle::current(),
+        novarocks_coordination_runtime::TransportExecutor::data(tokio::runtime::Handle::current()),
     );
     let cleanup = Arc::new(Mutex::new(None));
     let unresolved = AttemptActionId::new(NonZeroU64::new(7).unwrap());

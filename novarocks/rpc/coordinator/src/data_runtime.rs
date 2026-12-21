@@ -87,6 +87,10 @@ impl std::hash::Hash for HeartbeatChannelGeneration {
 }
 
 impl RpcChannelKey {
+    pub(crate) fn is_subscription(&self) -> bool {
+        self.lane == CoordinatorRpcLane::Observation && !self.short_read
+    }
+
     fn peer_retired(&self) -> bool {
         match &self.peer {
             RpcChannelPeer::Heartbeat(generation) => generation.is_retired(),
@@ -155,25 +159,19 @@ impl CachedRpcChannel {
 
 struct DialGeneration {
     retired: AtomicBool,
-    // Immutable evidence for callers of this same failed dial. The
-    // original cache row, not this diagnostic, governs election and wakes.
-    end: OnceLock<DialEnd>,
-}
-
-enum DialEnd {
-    Failed(ChannelAcquisitionError),
-    Withdrawn,
+    // Diagnostic retained only by the original generation's waiters.
+    failure: OnceLock<ChannelAcquisitionError>,
 }
 
 enum RpcChannelCacheRow {
-    Dialing(Arc<DialGeneration>),
+    Dialing(dial::PendingDial),
     Ready(CachedRpcChannel),
 }
 
 impl RpcChannelCacheRow {
     fn generation(&self) -> &Arc<DialGeneration> {
         match self {
-            Self::Dialing(generation) => generation,
+            Self::Dialing(pending) => &pending.generation,
             Self::Ready(channel) => channel.generation(),
         }
     }
@@ -283,197 +281,35 @@ impl ChannelPools {
     }
 }
 
-/// One cache generation elected before any connector IO. Cancellation removes
-/// only this generation; replacement invalidation makes late publication fail.
-pub(super) struct RpcDialReservation {
-    runtime: WorkerCalls,
-    slot: RpcChannelSlot,
-    generation: Arc<DialGeneration>,
-    pool: Arc<()>,
-    finished: bool,
-    leader: bool,
-}
+mod dial;
+pub(crate) use dial::{ChannelRoute, DialJob, DialSelection, DialWait};
 
-impl RpcDialReservation {
-    pub(super) fn data_runtime(&self) -> &WorkerCalls {
-        &self.runtime
-    }
-
-    pub fn is_retired(&self) -> bool {
-        self.slot.key.peer_retired() || self.generation.retired.load(Ordering::Acquire)
-    }
-    pub(super) fn is_leader(&self) -> bool {
-        self.leader
-    }
-
-    /// Only a control follower can re-elect, and only in its original pool.
-    /// A replacement may use exactly the same key, including the process ID.
-    pub(super) fn reselect_after_withdrawal(
-        &self,
-        deadline: Option<Instant>,
-    ) -> Result<Option<Self>, ChannelAcquisitionError> {
-        if self.leader || !matches!(self.generation.end.get(), Some(DialEnd::Withdrawn)) {
-            return Ok(None);
-        }
-        let mut channels = self.runtime.channels.lock();
-        let key = &self.slot.key;
-        if channels.closed
-            || !channels.admits_key(key)
-            || deadline.is_some_and(|at| Instant::now() >= at)
-        {
-            return Ok(None);
-        }
-        let Some(pool) = channels
-            .pools
-            .get_mut(key)
-            .filter(|p| Arc::ptr_eq(&p.identity, &self.pool))
-        else {
-            return Ok(None);
-        };
-        let index = pool.next;
-        pool.next = (index + 1) % pool.rows.len();
-        self.runtime
-            .reserve_dial(
-                pool,
-                RpcChannelSlot {
-                    key: key.clone(),
-                    index,
-                },
-            )
-            .map(Some)
-            .map_err(ChannelAcquisitionError::retryable_network)
-    }
-
-    pub(super) fn ready_channel(
-        &self,
-    ) -> Result<Option<CachedRpcChannel>, ChannelAcquisitionError> {
-        let channels = self.runtime.channels.lock();
-        if channels.closed || self.is_retired() {
-            return Err(match self.generation.end.get() {
-                Some(DialEnd::Failed(error)) => error.clone(),
-                _ => ChannelAcquisitionError::retryable_network(
-                    "RPC channel generation retired before ready",
-                ),
-            });
-        }
-        match channels.row(&self.slot) {
-            Some(RpcChannelCacheRow::Ready(channel))
-                if Arc::ptr_eq(channel.generation(), &self.generation) =>
-            {
-                Ok(Some(CachedRpcChannel::clone(channel)))
-            }
-            Some(RpcChannelCacheRow::Dialing(current))
-                if Arc::ptr_eq(current, &self.generation) =>
-            {
-                Ok(None)
-            }
-            _ => Err(ChannelAcquisitionError::retryable_network(
-                "RPC channel dial generation is no longer current",
-            )),
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn publish(
-        mut self,
-        channel: RpcLaneChannel,
-    ) -> Result<CachedRpcChannel, ChannelAcquisitionError> {
-        self.finish(Ok(channel), None)
-    }
-
-    /// The pool lock orders withdrawal, retirement, failure and publication.
-    /// The caller holds the receiver until the task has returned its result.
-    pub(super) fn finish(
-        &mut self,
-        result: Result<RpcLaneChannel, ChannelAcquisitionError>,
-        interest: Option<(&tokio::sync::oneshot::Sender<()>, Option<Instant>)>,
-    ) -> Result<CachedRpcChannel, ChannelAcquisitionError> {
-        // Prepare the template outside the lock. No channel or external
-        // observer can be destroyed while the pool is locked.
-        let candidate = result.map(|channel| CachedRpcChannel {
-            original: Arc::new(CachedRpcChannelBody {
-                #[cfg(novarocks_dev_controls)]
-                probe: self.runtime.subscription_scope.clone(),
-                channel,
-                slot: self.slot.clone(),
-                generation: Arc::clone(&self.generation),
-            }),
-        });
-        let mut channels = self.runtime.channels.lock();
-        if !self.leader
-            || channels.closed
-            || !channels.admits_key(&self.slot.key)
-            || self.is_retired()
-        {
-            return Err(ChannelAcquisitionError::retryable_network(
-                "RPC channel generation retired before publication",
-            ));
-        }
-        let Some(row) = channels.row_mut(&self.slot) else {
-            return Err(ChannelAcquisitionError::retryable_network(
-                "RPC dial slot retired",
-            ));
-        };
-        if !matches!(row, Some(RpcChannelCacheRow::Dialing(current)) if Arc::ptr_eq(current,&self.generation))
-        {
-            return Err(ChannelAcquisitionError::retryable_network(
-                "RPC dial generation replaced",
-            ));
-        }
-        let withdrawn = interest.is_some_and(|(tx, until)| {
-            tx.is_closed() || until.is_some_and(|at| Instant::now() >= at)
-        });
-        if withdrawn || candidate.is_err() {
-            let end = match &candidate {
-                Err(error) if !withdrawn => DialEnd::Failed(error.clone()),
-                _ => DialEnd::Withdrawn,
-            };
-            let _ = self.generation.end.set(end);
-            self.generation.retired.store(true, Ordering::Release);
-            *row = None;
-        } else if let Ok(acquired) = &candidate {
-            *row = Some(RpcChannelCacheRow::Ready(acquired.clone()));
-        }
-        self.finished = true;
-        drop(channels);
-        self.runtime.rpc_ready.notify_waiters();
-        if withdrawn {
-            return Err(ChannelAcquisitionError::retryable_network(
-                "RPC dial caller withdrew or expired",
-            ));
-        }
-        #[cfg(novarocks_dev_controls)]
-        if let Ok(acquired) = &candidate
-            && self.slot.key.lane == CoordinatorRpcLane::Observation
-            && !self.slot.key.short_read
-            && self.slot.index >= coordinator_lane_connections(self.slot.key.lane)
-        {
-            acquired.record_pool_event("expanded");
-        }
-        candidate
-    }
-}
-
-impl Drop for RpcDialReservation {
-    fn drop(&mut self) {
-        if !self.leader || self.finished {
-            return;
-        }
-        // Task cancellation (including runtime shutdown) is not a caller
-        // withdrawal. Only the actual leader can authorize re-election.
-        let error = if self.slot.key.lane == CoordinatorRpcLane::LifecycleControl {
-            ChannelAcquisitionError::LocalInternal(
-                "control dial task exited before publication".into(),
-            )
+impl LanePool {
+    fn select_slot(&mut self, key: &RpcChannelKey) -> RpcChannelSlot {
+        // The subscription semaphore follows the response body. Prefer
+        // another slot to waiting behind long streams when skew develops.
+        // A cold slot still gets its turn, so the pool can reach full size.
+        let index = if key.is_subscription() {
+            (0..self.rows.len())
+                .map(|offset| (self.next + offset) % self.rows.len())
+                .find(|&index| match &self.rows[index] {
+                    Some(RpcChannelCacheRow::Ready(channel)) => {
+                        channel.channel().available_streams() != 0
+                    }
+                    Some(RpcChannelCacheRow::Dialing(_)) => false,
+                    None => true,
+                })
+                .unwrap_or(self.next)
         } else {
-            ChannelAcquisitionError::retryable_network(
-                "RPC channel generation retired before ready",
-            )
+            self.next
         };
-        let _ = self.finish(Err(error), None);
+        self.next = (index + 1) % self.rows.len();
+        RpcChannelSlot {
+            key: key.clone(),
+            index,
+        }
     }
 }
-
 /// An optional observation hook owned by the nominated FE session.
 #[cfg(novarocks_dev_controls)]
 pub trait ShortReadProbe: Send + Sync {
@@ -668,32 +504,17 @@ impl WorkerCalls {
             Ok(self.handle.block_on(future))
         }
     }
-    /// The next of `key`'s connections, in deterministic rotation.
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(super) fn select_slot(&self, key: &RpcChannelKey) -> Result<RpcChannelSlot, String> {
-        let mut channels = self.channels.lock();
-        let pool = channels.pool(key)?;
-        // The subscription semaphore follows the response body. Prefer
-        // another slot to waiting behind long streams when skew develops.
-        // A cold slot still gets its turn, so the pool can reach full size.
-        let index = if key.lane == CoordinatorRpcLane::Observation && !key.short_read {
-            (0..pool.rows.len())
-                .map(|offset| (pool.next + offset) % pool.rows.len())
-                .find(|&index| match &pool.rows[index] {
-                    Some(RpcChannelCacheRow::Ready(channel)) => {
-                        channel.channel().available_streams() != 0
-                    }
-                    Some(RpcChannelCacheRow::Dialing(_)) => false,
-                    None => true,
-                })
-                .unwrap_or(pool.next)
+        Ok(self.channels.lock().pool(key)?.select_slot(key))
+    }
+
+    pub(crate) fn dial_executor(&self, key: &RpcChannelKey) -> TransportExecutor {
+        if key.lane == CoordinatorRpcLane::LifecycleControl || key.is_subscription() {
+            self.control.clone()
         } else {
-            pool.next
-        };
-        pool.next = (index + 1) % pool.rows.len();
-        Ok(RpcChannelSlot {
-            key: key.clone(),
-            index,
-        })
+            TransportExecutor::data(self.handle.clone())
+        }
     }
 
     pub(crate) fn cached_channel(&self, slot: &RpcChannelSlot) -> Option<CachedRpcChannel> {
@@ -707,42 +528,6 @@ impl WorkerCalls {
         })
     }
 
-    pub(super) fn begin_dial(&self, slot: RpcChannelSlot) -> Result<RpcDialReservation, String> {
-        let mut channels = self.channels.lock();
-        let pool = channels.pool(&slot.key)?;
-        self.reserve_dial(pool, slot)
-    }
-
-    fn reserve_dial(
-        &self,
-        pool: &mut LanePool,
-        slot: RpcChannelSlot,
-    ) -> Result<RpcDialReservation, String> {
-        let row = pool
-            .rows
-            .get_mut(slot.index)
-            .ok_or_else(|| "RPC channel slot is outside its lane".to_owned())?;
-        let (generation, leader) = match row {
-            Some(row) => (Arc::clone(row.generation()), false),
-            None => {
-                let generation = Arc::new(DialGeneration {
-                    retired: AtomicBool::new(false),
-                    end: OnceLock::new(),
-                });
-                *row = Some(RpcChannelCacheRow::Dialing(Arc::clone(&generation)));
-                (generation, true)
-            }
-        };
-        Ok(RpcDialReservation {
-            runtime: self.clone(),
-            slot,
-            generation,
-            pool: pool.identity.clone(),
-            finished: false,
-            leader,
-        })
-    }
-
     #[cfg(test)]
     fn cache_channel(
         &self,
@@ -750,9 +535,9 @@ impl WorkerCalls {
         channel: tonic::transport::Channel,
     ) -> CachedRpcChannel {
         let lane = novarocks_rpc_transport::rpc_lane::RpcLane::coordinator(slot.key.lane);
-        self.begin_dial(slot)
+        self.reserve_test_dial(slot)
             .unwrap()
-            .publish(RpcLaneChannel::new(channel, lane, None))
+            .publish(self, RpcLaneChannel::new(channel, lane, None))
             .unwrap()
     }
 

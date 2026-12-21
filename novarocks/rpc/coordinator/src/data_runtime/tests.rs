@@ -142,11 +142,11 @@ async fn distinct_generations_keep_inflight_dials_and_hot_connections_across_320
             lane: novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission,
         };
         let target = slot(key);
-        dials.push((target.clone(), runtime.begin_dial(target).unwrap()));
+        dials.push((target.clone(), runtime.reserve_test_dial(target).unwrap()));
     }
     let (first, dial) = dials.remove(0);
     let (channel, _updates) = tonic::transport::Channel::balance_channel::<String>(1);
-    let original = dial.publish(lane_channel(channel)).unwrap();
+    let original = dial.publish(&runtime, lane_channel(channel)).unwrap();
     assert!(runtime.cached_channel(&first).is_some());
     assert_eq!(runtime.channels.lock().pools.len(), 321);
     runtime.invalidate_channel(&first.key.endpoint);
@@ -154,7 +154,7 @@ async fn distinct_generations_keep_inflight_dials_and_hot_connections_across_320
     drop(original);
     runtime.close_rpc_outgoing().unwrap();
     assert!(runtime.channels.lock().pools.is_empty());
-    assert!(dials.iter().all(|(_, dial)| dial.is_retired()));
+    assert!(dials.iter().all(|(_, dial)| dial.wait.is_retired()));
 }
 
 #[tokio::test]
@@ -173,23 +173,24 @@ async fn outgoing_close_retires_ready_and_dialing_generations_and_refuses_late_p
         key: key.clone(),
         index: 1,
     };
-    let original_dial = runtime.begin_dial(dialing_slot.clone()).unwrap();
-    let follower = runtime.begin_dial(dialing_slot.clone()).unwrap();
+    let original_dial = runtime.reserve_test_dial(dialing_slot.clone()).unwrap();
+    let waiter = runtime.reserve_test_dial(dialing_slot.clone()).unwrap();
     runtime.close_rpc_outgoing().unwrap();
     let (late, _updates) = tonic::transport::Channel::balance_channel::<String>(1);
-    let rejected = original_dial.publish(lane_channel(late)).is_err();
+    let rejected = original_dial.publish(&runtime, lane_channel(late)).is_err();
     let retired_ready = escaped
         .generation()
         .retired
         .load(std::sync::atomic::Ordering::Acquire);
-    let retired_follower = follower.is_retired() && follower.ready_channel().is_err();
+    let retired_waiter = waiter.wait.is_retired() && waiter.wait.result(&runtime).is_err();
     let not_cached = runtime.cached_channel(&ready_slot).is_none();
-    let refused = runtime.select_slot(&key).is_err() && runtime.begin_dial(dialing_slot).is_err();
+    let refused =
+        runtime.select_slot(&key).is_err() && runtime.reserve_test_dial(dialing_slot).is_err();
     let empty = runtime.channels.lock().pools.is_empty();
     runtime.close_rpc_outgoing().unwrap();
-    drop(follower);
+    drop(waiter);
     drop(escaped);
-    assert!(rejected && retired_ready && retired_follower && not_cached && refused && empty);
+    assert!(rejected && retired_ready && retired_waiter && not_cached && refused && empty);
 }
 
 #[tokio::test]
@@ -201,25 +202,164 @@ async fn retired_inflight_dial_cannot_publish_or_delete_its_replacement_generati
         peer: novarocks_cluster_types::testkit::worker_process_id().into(),
         lane: novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission,
     });
-    let old = runtime.begin_dial(key.clone()).unwrap();
+    let old = runtime.reserve_test_dial(key.clone()).unwrap();
     runtime.invalidate_pools(&key.key.peer);
-    let replacement = runtime.begin_dial(key.clone()).unwrap();
+    let replacement = runtime.reserve_test_dial(key.clone()).unwrap();
     let (late_channel, _late_updates) = tonic::transport::Channel::balance_channel::<String>(1);
-    assert!(old.publish(lane_channel(late_channel)).is_err());
+    assert!(old.publish(&runtime, lane_channel(late_channel)).is_err());
     let (current_channel, _current_updates) =
         tonic::transport::Channel::balance_channel::<String>(1);
-    let current = replacement.publish(lane_channel(current_channel)).unwrap();
+    let current = replacement
+        .publish(&runtime, lane_channel(current_channel))
+        .unwrap();
     assert!(Arc::ptr_eq(
         runtime.cached_channel(&key).unwrap().generation(),
         current.generation()
     ));
     let mut other = key.clone();
     other.key.peer = novarocks_cluster_types::testkit::worker_process_id().into();
-    let cancelled = runtime.begin_dial(other.clone()).unwrap();
-    assert!(!runtime.begin_dial(other.clone()).unwrap().is_leader());
-    drop(cancelled);
-    assert!(runtime.begin_dial(other).is_ok());
+    let first = runtime.reserve_test_dial(other.clone()).unwrap();
+    let second = runtime.reserve_test_dial(other.clone()).unwrap();
+    assert!(second.job.is_none());
+    drop(first.wait);
+    let third = runtime.reserve_test_dial(other.clone()).unwrap();
+    assert!(third.job.is_none());
+    drop(first.job);
+    for waiting in [second.wait, third.wait] {
+        assert!(matches!(
+            waiting.acquire(&runtime).await,
+            Err(super::ChannelAcquisitionError::LocalInternal(_))
+        ));
+    }
+    assert!(runtime.reserve_test_dial(other).unwrap().job.is_some());
     assert!(runtime.cached_channel(&key).is_some());
 }
 
 mod subscription_capacity;
+
+#[tokio::test(start_paused = true)]
+async fn completion_at_the_original_deadline_cannot_publish_a_ready_connection() {
+    let runtime = data_runtime(tokio::runtime::Handle::current());
+    let slot = slot(RpcChannelKey {
+        short_read: false,
+        endpoint: RpcEndpoint::from_host_port("be.example", 19040).unwrap(),
+        peer: novarocks_cluster_types::testkit::worker_process_id().into(),
+        lane: novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission,
+    });
+    let dial = runtime.reserve_test_dial(slot.clone()).unwrap();
+    let (channel, _updates) = tonic::transport::Channel::balance_channel::<String>(1);
+    tokio::time::advance(
+        dial.job
+            .as_ref()
+            .unwrap()
+            .deadline
+            .duration_since(tokio::time::Instant::now()),
+    )
+    .await;
+    let failure = dial.publish(&runtime, lane_channel(channel)).err().unwrap();
+    assert!(matches!(
+        failure,
+        super::ChannelAcquisitionError::RetryableNetwork(_)
+    ));
+    assert!(failure.to_string().contains("deadline"));
+    assert!(runtime.cached_channel(&slot).is_none());
+    let (channel, _updates) = tonic::transport::Channel::balance_channel::<String>(1);
+    runtime.cache_channel(slot.clone(), channel);
+    assert!(runtime.cached_channel(&slot).is_some());
+}
+
+#[tokio::test]
+async fn a_shared_construction_refusal_is_final_only_for_its_generation() {
+    let runtime = data_runtime(tokio::runtime::Handle::current());
+    let slot = slot(RpcChannelKey {
+        short_read: false,
+        endpoint: RpcEndpoint::from_host_port("be.example", 19040).unwrap(),
+        peer: novarocks_cluster_types::testkit::worker_process_id().into(),
+        lane: novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission,
+    });
+    let a = runtime.reserve_test_dial(slot.clone()).unwrap();
+    let b = runtime.reserve_test_dial(slot.clone()).unwrap();
+    a.job
+        .unwrap()
+        .finish(Err(super::ChannelAcquisitionError::fatal(
+            "construct endpoint",
+        )));
+    let (channel, _updates) = tonic::transport::Channel::balance_channel::<String>(1);
+    runtime.cache_channel(slot.clone(), channel);
+    for wait in [a.wait, b.wait] {
+        assert!(
+            matches!(wait.acquire(&runtime).await, Err(super::ChannelAcquisitionError::Fatal(error)) if error == "construct endpoint")
+        );
+    }
+    assert!(runtime.cached_channel(&slot).is_some());
+}
+
+/// Run the actual private slot transition and receiver drop, with Loom
+/// scheduling points at the synchronous boundaries of each operation.
+#[test]
+fn loom_publication_races_last_waiter_and_replacement_without_pinning_the_channel() {
+    use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+    const ABANDONED: u8 = 1;
+    const READY: u8 = 2;
+    const REPLACED: u8 = 4;
+    const PUBLISHED_BEFORE_RETIREMENT: u8 = 8;
+    let coverage = Arc::new(AtomicU8::new(0));
+    for replace in [true, false] {
+        let seen = coverage.clone();
+        loom::model(move || {
+            let io = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let _entered = io.enter();
+            let runtime = data_runtime(io.handle().clone());
+            let slot = slot(RpcChannelKey {
+                short_read: false,
+                endpoint: RpcEndpoint::from_host_port("be.example", 19040).unwrap(),
+                peer: novarocks_cluster_types::testkit::worker_process_id().into(),
+                lane: novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission,
+            });
+            let pending = runtime.reserve_test_dial(slot.clone()).unwrap();
+
+            let (channel, _updates) = tonic::transport::Channel::balance_channel::<String>(1);
+            let channel = lane_channel(channel);
+            let ordering = loom::sync::Arc::new(loom::sync::atomic::AtomicUsize::new(0));
+            let publish = ordering.clone();
+            let worker = loom::thread::spawn(move || {
+                publish.fetch_add(1, SeqCst);
+                pending.job.unwrap().finish(Ok(channel));
+            });
+            ordering.fetch_add(1, SeqCst);
+            if replace {
+                let published = runtime.cached_channel(&slot).is_some();
+                runtime.invalidate_pools(&slot.key.peer);
+                ordering.fetch_add(1, SeqCst);
+                let (new, _updates) = tonic::transport::Channel::balance_channel::<String>(1);
+                let successor = runtime.cache_channel(slot.clone(), new);
+                worker.join().unwrap();
+                assert!(pending.wait.result(&runtime).is_err());
+                assert!(
+                    successor.same_generation_for_test(&runtime.cached_channel(&slot).unwrap())
+                );
+                seen.fetch_or(
+                    if published {
+                        PUBLISHED_BEFORE_RETIREMENT
+                    } else {
+                        REPLACED
+                    },
+                    SeqCst,
+                );
+            } else {
+                let published = runtime.cached_channel(&slot).is_some();
+                drop(pending.wait);
+                worker.join().unwrap();
+                assert_eq!(runtime.cached_channel(&slot).is_some(), published);
+                seen.fetch_or(if published { READY } else { ABANDONED }, SeqCst);
+            }
+        });
+    }
+    assert_eq!(
+        coverage.load(SeqCst),
+        ABANDONED | READY | REPLACED | PUBLISHED_BEFORE_RETIREMENT
+    );
+}

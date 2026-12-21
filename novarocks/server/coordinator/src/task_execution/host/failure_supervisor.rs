@@ -35,6 +35,7 @@ use novarocks_control_runtime_core::{
     completion::ConsumerKind,
     identity::{ConsumerId, ScopedWorkRef},
 };
+use novarocks_coordination_runtime::TransportExecutor;
 use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_types::{AbortNodeExecution, NodeExecutionRef};
 use std::{
@@ -44,10 +45,7 @@ use std::{
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
 };
-use tokio::{
-    runtime::Handle,
-    task::{JoinError, JoinHandle},
-};
+use tokio::task::{JoinError, JoinHandle};
 
 pub(crate) struct FailureCleanupRequest {
     #[allow(
@@ -99,7 +97,7 @@ pub(crate) struct FailureSupervisor {
     registration: ActorRegistration,
     original: ReportedWork,
     observer: ConsumerId,
-    executor: Handle,
+    executor: TransportExecutor,
 }
 
 impl FailureSupervisor {
@@ -108,7 +106,7 @@ impl FailureSupervisor {
         registration: ActorRegistration,
         original: ReportedWork,
         observer: ConsumerId,
-        executor: Handle,
+        executor: TransportExecutor,
     ) -> Self {
         assert!(registration.matches_scope(original.work().scope()));
         assert_eq!(
@@ -219,7 +217,9 @@ impl FailureSupervisor {
         let report = self.original.report().clone();
         let (custody, exit) = ExitCustody::from_admitted(self.original);
         let panic = PanicSink::new();
-        let join = self.executor.spawn(run_future(exit, body, panic.clone()));
+        let join = self
+            .executor
+            .spawn_owned(run_future(exit, body, panic.clone()));
         let waker = Waker::from(Arc::new(SupervisorWake {
             runtime: self.runtime.clone(),
             registration: self.registration.clone(),

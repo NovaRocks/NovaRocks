@@ -547,6 +547,8 @@ struct PeerState {
     control_requests: usize,
     heartbeat: Option<HeartbeatFixture>,
     heartbeats: Vec<proto::HeartbeatRequest>,
+    last_heartbeat: Option<std::time::Instant>,
+    last_control: Option<std::time::Instant>,
     apply_answers: VecDeque<ApplyAnswer>,
     subscribed: Vec<proto::SubscribeTaskStatusRequest>,
     subscribe_answers: VecDeque<SubscribeAnswer>,
@@ -1208,7 +1210,11 @@ impl WorkerService for TaskWirePeer {
         if !RpcMethod::ApplyTaskControlOperations.is_allowed_at(self.domain) {
             return Err(Self::rejected("wrong endpoint domain"));
         }
-        self.state.lock().expect("peer state").control_requests += 1;
+        {
+            let mut state = self.state.lock().expect("peer state");
+            state.last_control = Some(std::time::Instant::now());
+            state.control_requests += 1;
+        }
         let request = request.into_inner();
         let operations = request
             .operations
@@ -1661,6 +1667,7 @@ impl WorkerService for TaskWirePeer {
                 ));
             }
             let descriptor = heartbeat.descriptor.clone();
+            state.last_heartbeat = Some(std::time::Instant::now());
             state.heartbeats.push(request.into_inner());
             descriptor
         };
@@ -2208,6 +2215,54 @@ impl Loopback {
         self.peer.send_held_event(event).await;
     }
 
+    /// Send on the same held response channel, selected by physical open order.
+    pub(crate) fn publish_covered_batch(
+        &self,
+        index: usize,
+        events: Vec<proto::TaskStatusStreamEvent>,
+    ) {
+        let tx = self.peer.state.lock().unwrap().held[index].clone();
+        for event in events {
+            tx.try_send(Ok(event))
+                .expect("original peer stream capacity");
+        }
+    }
+
+    pub(crate) fn expect_control_probes(
+        &self,
+        runtime: &CoordinatorDataRuntime,
+        target: NodeExecutionRef,
+    ) -> WorkerProcessDescriptor {
+        let descriptor = WorkerProcessDescriptor::try_new(
+            target.worker_process_id(),
+            self.endpoint.clone(),
+            self.control_endpoint.clone(),
+            runtime.rpc_trust().deployment_id().as_str(),
+            "task-wire-test",
+            novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
+            Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
+        )
+        .unwrap();
+        install_heartbeat_fixture(
+            runtime,
+            self,
+            novarocks_rpc_codec::membership::WorkerProcessDescriptor::from_contract(
+                descriptor.clone(),
+            )
+            .as_proto()
+            .clone(),
+        );
+        self.accept_abort(target);
+        descriptor
+    }
+
+    pub(crate) fn control_arrivals(&self) -> (std::time::Instant, std::time::Instant) {
+        let state = self.peer.state.lock().unwrap();
+        assert_eq!(state.heartbeats.len(), 1);
+        assert_eq!(state.control_requests, 1);
+        (state.last_heartbeat.unwrap(), state.last_control.unwrap())
+    }
+
     pub(crate) fn reject_filter_read(&self, status: Status) {
         self.peer.state.lock().unwrap().filter_error = Some(status);
     }
@@ -2643,7 +2698,7 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
         loopback.endpoint.rpc_endpoint().clone(),
         RpcEndpointDomain::WorkerData,
         backend,
-        runtime,
+        runtime.clone(),
     )
     .grpc_with_channel_error_for_test(RpcMethod::ApplyTaskOperations)
     .await

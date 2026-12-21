@@ -865,7 +865,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
                     open_pending: false,
                     closing: false,
                 }),
-                executor: Arc::new(ActorTransportExecutor(handle.clone())),
+                executor: Arc::new(ActorTransportExecutor::for_test(handle.clone())),
                 transport: Some(transport),
                 startup,
                 membership,

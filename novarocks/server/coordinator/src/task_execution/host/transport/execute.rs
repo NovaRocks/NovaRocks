@@ -18,7 +18,7 @@
 //! Record the local submission before waiting for any Worker response.
 use super::settlement::AcceptedReceipts;
 use crate::rpc::task_transport::wire::EncodedMethodRequest;
-#[cfg(novarocks_dev_controls)]
+#[cfg(any(test, novarocks_dev_controls))]
 use crate::rpc::transport::Client;
 use crate::task_execution::{
     host::failure_lifecycle::LifecycleStarts, operation::OperationDispatchResult,
@@ -26,7 +26,7 @@ use crate::task_execution::{
 use novarocks_coordination_types::MonotonicClock;
 use novarocks_coordinator_rpc::apply::ReadyApply;
 pub(crate) async fn send_operations_in(
-    #[cfg(novarocks_dev_controls)] client: &Client,
+    #[cfg(any(test, novarocks_dev_controls))] client: &Client,
     request: EncodedMethodRequest,
     expires_at: tokio::time::Instant,
     receipts: &mut AcceptedReceipts,
@@ -52,6 +52,8 @@ pub(crate) async fn send_operations_in(
 
     let reply = selected
         .submit(request, receipts.len(), expires_at, || {
+            #[cfg(test)]
+            client.observe_apply(crate::rpc::transport::ApplyEvent::Submitted);
             receipts.report_submission(clock);
             if let Some(starts) = lifecycle {
                 receipts.record_lifecycle_starts(starts);

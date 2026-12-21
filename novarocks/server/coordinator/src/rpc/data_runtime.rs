@@ -121,6 +121,18 @@ impl CoordinatorDataRuntime {
 
     #[cfg(test)]
     pub(crate) fn new_with_task_budget(handle: Handle, budget: TransportBudget) -> Self {
+        let control =
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(handle.clone())
+                .transport();
+        Self::new_with_executors(handle, control, budget)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_executors(
+        handle: Handle,
+        control: novarocks_coordination_runtime::TransportExecutor,
+        budget: TransportBudget,
+    ) -> Self {
         use novarocks_rpc_trust::{
             DeploymentId, RpcCallerSubject, RpcTransportMode, ValidatedSharedSecret,
         };
@@ -133,9 +145,6 @@ impl CoordinatorDataRuntime {
             RpcCallerSubject::parse("fe@127.0.0.1:19040").expect("fixed test caller"),
             RpcTransportMode::Disabled,
         );
-        let control =
-            novarocks_coordination_runtime::CoordinationExecutor::for_test(handle.clone())
-                .transport();
         let mut runtime = Self::new_with_rpc_trust(
             handle,
             control,

@@ -372,12 +372,14 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
         clock: Arc::new(ProcessMonotonicClock::default()),
         observer: observer(),
     };
+    let executor =
+        transport::ActorTransportExecutor::new(handle.clone(), data.control_executor().clone());
     let supervisor = FailureSupervisor::new(
         runtime.clone(),
         registration.clone(),
         failure_work,
         observer(),
-        handle.clone(),
+        data.control_executor().clone(),
     );
     let host = HostRegistry::new(
         runtime.clone(),
@@ -408,6 +410,7 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
             },
             policy: CoordinatorLanePolicy::attempt(),
             source: Box::new(transport::AttemptTransportSource::new(
+                executor.clone(),
                 runtime.clone(),
                 registration.clone(),
                 (inbox.source(), inbox.source()),
@@ -446,7 +449,7 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
                 }),
             )),
             executor: Arc::new(transport::AttemptTransportExecutor {
-                actor_transport: transport::ActorTransportExecutor(handle),
+                actor_transport: executor,
                 other: Arc::new(OnlyRpc),
             }),
             transport: Some(retirement),

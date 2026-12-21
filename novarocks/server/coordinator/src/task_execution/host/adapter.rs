@@ -884,7 +884,7 @@ impl AttemptActorRegistration {
         let cleanup = super::transport::BackendFailureCleanup::new(
             send.contexts.clone(),
             failure.reservation_id(),
-            actor_transport.0.clone(),
+            actor_transport.clone(),
             residual_sink,
         );
         let ordered_host = self
@@ -902,6 +902,7 @@ impl AttemptActorRegistration {
         // whole HostBinding registration refusal.
         let originals = originals.take();
         let source = super::transport::AttemptTransportSource::new(
+            actor_transport.clone(),
             runtime.clone(),
             self.original.clone(),
             (self.backend_source, self.transport_source),
@@ -933,7 +934,7 @@ impl AttemptActorRegistration {
             ),
             source,
         )
-        .with_releases(actor_transport.0.clone(), retirement.host_waker())
+        .with_releases(retirement.host_waker())
         .with_counter(counter)
         .with_pumps(pumps, diagnostics, next_payload)
         .with_failure_residual(residual, self.root_control.activation())

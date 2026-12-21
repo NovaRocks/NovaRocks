@@ -109,18 +109,6 @@ impl TransportExecutor {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "The connection reservation owns the initial dial and returns its join to the caller."
-    )]
-    pub fn spawn_dial<F>(&self, dial: F) -> JoinHandle<F::Output>
-    where
-        F: Future + Send + 'static,
-        F::Output: Send + 'static,
-    {
-        self.0.0.spawn(dial)
-    }
-
-    #[expect(
-        clippy::disallowed_methods,
         reason = "The transport library owns the driver lifetime through its channel."
     )]
     pub fn drive(&self, driver: impl Future<Output = ()> + Send + 'static) {

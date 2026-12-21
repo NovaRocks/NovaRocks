@@ -541,6 +541,20 @@ impl TransportJoinHandoff {
         })
     }
 
+    pub(crate) fn spawn_transport<F>(
+        self,
+        runtime: &novarocks_coordination_runtime::TransportExecutor,
+        exit: ExitObligation,
+        make: impl FnOnce(ExitObligation, TransportJoinRegistration) -> F,
+    ) -> Result<(), CustodyError>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.install(exit, |exit, registration| {
+            runtime.spawn_owned(make(exit, registration))
+        })
+    }
+
     pub(crate) fn spawn_blocking<F>(
         self,
         runtime: &Handle,

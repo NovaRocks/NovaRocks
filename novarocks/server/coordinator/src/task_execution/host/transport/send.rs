@@ -23,6 +23,8 @@ use super::{
     settlement::{AcceptedReceipts, PendingReceipt},
     source_ports::{BodyOutcome, TransportLeg},
 };
+#[cfg(test)]
+use crate::rpc::transport::ApplyEvent;
 use crate::{
     rpc::{
         apply_send_owner::ApplySendPort,
@@ -131,6 +133,8 @@ impl ApplySend {
         for original in &mut self.operations {
             original.reduce_wait(remaining);
         }
+        #[cfg(test)]
+        self.client.observe_apply(ApplyEvent::Encode);
         let request = match wire::encode_apply_batch(&self.operations, self.transport) {
             Ok(request) => request,
             Err(error) => {
@@ -155,7 +159,7 @@ impl ApplySend {
             }
         }
         if let Err(dispatch) = super::execute::send_operations_in(
-            #[cfg(novarocks_dev_controls)]
+            #[cfg(any(test, novarocks_dev_controls))]
             &self.client,
             request.request,
             deadline,
@@ -254,11 +258,24 @@ async fn prepare_input(
                 .map_err(super::prepare::PreparationFailure::WorkloadAdmission)?,
         )
     };
-    let call = input
-        .client
-        .ready_apply(input.method, input.deadline)
+    let ready = input.client.ready_apply(input.method, input.deadline);
+    #[cfg(test)]
+    let ready = {
+        let mut call = Box::pin(ready);
+        let client = &input.client;
+        std::future::poll_fn(move |cx| {
+            let result = call.as_mut().poll(cx);
+            if result.is_pending() {
+                client.observe_apply(ApplyEvent::Waiting);
+            }
+            result
+        })
+    };
+    let call = ready
         .await
         .map_err(super::prepare::PreparationFailure::Channel)?;
+    #[cfg(test)]
+    input.client.observe_apply(ApplyEvent::Ready);
     Ok(ReadyAction {
         call,
         _active: active,
@@ -282,6 +299,8 @@ async fn execute_prepared(
                 .preparation_failed(&batch.operations, &keys, error);
         }
     };
+    #[cfg(test)]
+    bound.client.observe_apply(ApplyEvent::Materialize);
     let operations = match bound.resolved.materialize() {
         Ok(operations) => operations,
         Err(error) => {
