@@ -21,7 +21,6 @@
 //! the response body and the last physical DATA alias.
 //! Pure protobuf projection or handler return is not a send-exit receipt.
 
-use std::alloc::Layout;
 use std::sync::Arc;
 
 use novarocks_execution_types::root_result::{
@@ -49,8 +48,8 @@ pub struct RpcRootSendOwnership {
 }
 
 struct RpcRootSendResources {
-    // Physical wire backings live in the caller's wrapper, before this owner.
-    // Delivery exits before the fixed wrapper metadata reservation.
+    // The DATA backing exits before this record. Release the delivery
+    // position before returning the send metadata reservation.
     _delivery: RootDeliveryOwner,
     metadata: RootMetadataReservation,
 }
@@ -112,9 +111,8 @@ impl RpcRootResultReply {
 /// One shared ownership record and one response per sending position.
 /// Worker separately covers the delivery position.
 pub fn rpc_root_send_metadata_bytes() -> usize {
-    Layout::new::<RpcRootSendResources>()
-        .size()
-        .checked_add(Layout::new::<RpcRootReadResponse>().size())
+    std::mem::size_of::<RpcRootSendResources>()
+        .checked_add(std::mem::size_of::<RpcRootReadResponse>())
         .expect("fixed root reply layout fits usize")
 }
 
@@ -340,8 +338,8 @@ impl RpcRootResultReader {
         self.read_with_transport_metadata(request, 0).await
     }
 
-    /// Pregrant the transport's exact post-admission allocation inventory
-    /// from the same fixed root metadata envelope, before ACK or projection.
+    /// Reserve the transport's Root-owned metadata in the same fixed
+    /// envelope as the reply before ACK or projection.
     /// Pre-decode lane/stream allocations remain the caller's responsibility.
     pub(crate) async fn read_with_transport_metadata(
         &self,

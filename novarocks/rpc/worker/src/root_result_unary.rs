@@ -116,10 +116,10 @@ struct RootReplyHandoff {
     ownership: Option<RpcRootSendOwnership>,
 }
 
-/// Root-owned reply metadata covers the DATA wrapper and the DTO's backend UUID.
-/// Tonic owns its encoding body, shared header and byte backing.
+/// Each send covers its DATA owner record and the DTO's backend UUID.
+/// Tonic owns the encoding buffer.
 pub fn rpc_root_unary_metadata_bytes() -> usize {
-    novarocks_worker::guarded_bytes::owner_wrapper_bytes::<Bytes, RpcRootSendOwnership>()
+    novarocks_worker::guarded_bytes::guarded_owner_bytes::<Bytes, RpcRootSendOwnership>()
         .checked_add(16)
         .expect("fixed root unary metadata fits usize")
 }

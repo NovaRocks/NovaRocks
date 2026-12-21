@@ -959,9 +959,8 @@ impl RootSegmentBuilder {
     }
 }
 
-// The vector and its Bytes wrapper allocation exit before these original
-// grants. Keeping them as a separate guard closes the wrapper's allocator
-// tail, including a last remote body alias after logical ACK or context seal.
+// The last body alias drops the vector before these original grants,
+// even if the consumer has already acknowledged the segment.
 struct RootSegmentExit {
     _credit: ResultWriteCredit,
     _active: ActiveBuilderPosition,
@@ -1117,9 +1116,9 @@ impl RootResultChannel {
             + novarocks_result_types::RootProfileV1::DATA_POSITIONS as u64
             + crate::root_result_channel::ROOT_RETIRED_SEGMENTS) as usize;
         let sends = crate::root_result_channel::ROOT_LIVE_SEND_HOLDERS as usize;
-        segments * crate::guarded_bytes::owner_wrapper_bytes::<Vec<u8>, RootSegmentExit>()
+        segments * crate::guarded_bytes::guarded_owner_bytes::<Vec<u8>, RootSegmentExit>()
             + sends
-                * (crate::guarded_bytes::owner_wrapper_bytes::<Bytes, RootDeliveryOwner>()
+                * (crate::guarded_bytes::guarded_owner_bytes::<Bytes, RootDeliveryOwner>()
                     + RootDeliveryOwner::backing_metadata_bytes())
     }
     fn budget_wake_callback(owner: Weak<PhysicalOwners>) -> impl Fn() + Send + Sync + 'static {
@@ -2344,9 +2343,8 @@ impl RootChannelRead {
     pub fn accepted_consumed(&self) -> u64 {
         self.channel.snapshot().consumed_through
     }
-    /// Suballocate finite wrapper/Arc metadata from the original fixed
-    /// root envelope before constructing them. The returned owner follows the
-    /// actual wrappers and aliases, independently of handler completion.
+    /// Reserve the send records in the fixed Root envelope before ACK.
+    /// The reservation follows the last send alias past handler completion.
     pub fn try_reserve_send_metadata(
         &self,
         bytes: usize,

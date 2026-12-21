@@ -15,22 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Pins the wrapper sizes `guarded_bytes` charges against the allocations
-//! the upstream `bytes` crate actually makes, and the exit order it relies on.
+//! The global allocator observes the original backing through its final
+//! deallocation so tests can check when the guard returns its credit.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::num::NonZeroUsize;
-
-use novarocks_execution::runtime::task::io::{ResultWriteAdmission, ResultWriteCredit};
-use novarocks_result_types::RootProfileV1;
-use novarocks_worker::result_buffer::ResultRetainedBudget;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use novarocks_worker::guarded_bytes::{
-    BYTES_MUT_SHARED_HEADER_BYTES, bytes_with_exit_guard, owner_wrapper_bytes,
-};
+use novarocks_execution::runtime::task::io::{ResultWriteAdmission, ResultWriteCredit};
+use novarocks_result_types::RootProfileV1;
+use novarocks_worker::guarded_bytes::bytes_with_exit_guard;
+use novarocks_worker::result_buffer::ResultRetainedBudget;
 
 // Same-thread component oracle only. No allocator hook allocates, logs, locks,
 // panics, or retains any body bytes. Eight actual allocations are the hard cap.
@@ -158,19 +155,12 @@ impl PhysicalProbe {
 
 thread_local! {
     static BACKING_PROBE: Cell<PhysicalProbe> = const { Cell::new(PhysicalProbe::EMPTY) };
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static ALLOCATED: Cell<usize> = const { Cell::new(0) };
-    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
 }
 
-struct CountingAllocator;
+struct BackingAllocator;
 
-unsafe impl GlobalAlloc for CountingAllocator {
+unsafe impl GlobalAlloc for BackingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if COUNTING.with(Cell::get) {
-            ALLOCATED.with(|bytes| bytes.set(bytes.get() + layout.size()));
-            ALLOCATIONS.with(|count| count.set(count.get() + 1));
-        }
         let pointer = unsafe { System.alloc(layout) };
         let _ = BACKING_PROBE.try_with(|cell| {
             let mut probe = cell.get();
@@ -201,20 +191,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
 }
 
 #[global_allocator]
-static GLOBAL: CountingAllocator = CountingAllocator;
-
-fn counted<R>(work: impl FnOnce() -> R) -> (R, usize, usize) {
-    ALLOCATED.with(|bytes| bytes.set(0));
-    ALLOCATIONS.with(|count| count.set(0));
-    COUNTING.with(|on| on.set(true));
-    let value = work();
-    COUNTING.with(|on| on.set(false));
-    (
-        value,
-        ALLOCATED.with(Cell::get),
-        ALLOCATIONS.with(Cell::get),
-    )
-}
+static GLOBAL: BackingAllocator = BackingAllocator;
 
 struct Flag(Arc<AtomicBool>);
 
@@ -225,15 +202,23 @@ impl Drop for Flag {
 }
 
 #[test]
-fn wrapper_is_the_only_allocation_and_matches_its_constant() {
-    let backing = vec![7_u8; 64];
+fn guarded_bytes_preserve_the_original_vec_storage() {
+    let contents = [7_u8; 64];
+    let capture = BackingCapture::begin(contents.len());
+    let backing = contents.to_vec();
+    capture.stop();
+    let start = backing.as_ptr();
+    let len = backing.len();
+    let allocation = backing_snapshot().live_alias(start, len);
     let released = Arc::new(AtomicBool::new(false));
-    let guard = Flag(Arc::clone(&released));
-    let (bytes, allocated, allocations) = counted(move || bytes_with_exit_guard(backing, guard));
-    assert_eq!(allocations, 1);
-    assert_eq!(allocated, owner_wrapper_bytes::<Vec<u8>, Flag>());
-    assert_eq!(&bytes[..], &[7_u8; 64][..]);
+    let bytes = bytes_with_exit_guard(backing, Flag(Arc::clone(&released)));
+    assert_eq!(bytes.as_ptr(), start);
+    assert_eq!(bytes.len(), len);
+    assert_eq!(bytes.as_ref(), contents.as_slice());
+    assert!(!backing_snapshot().records[allocation].dealloc_returned);
+    assert!(!released.load(Ordering::SeqCst));
     drop(bytes);
+    assert!(backing_snapshot().records[allocation].dealloc_returned);
     assert!(released.load(Ordering::SeqCst));
 }
 
@@ -280,20 +265,6 @@ fn backing_drops_before_its_guard() {
     );
     drop(bytes);
     assert!(backing_dropped.load(Ordering::SeqCst));
-}
-
-#[test]
-fn bytes_mut_shared_header_matches_its_constant() {
-    let mut buffer = bytes::BytesMut::with_capacity(256);
-    buffer.extend_from_slice(&[3_u8; 128]);
-    let (frozen, allocated, allocations) = counted(move || {
-        let mut buffer = buffer;
-        let tail = buffer.split_off(64);
-        (buffer.freeze(), tail.freeze())
-    });
-    assert_eq!(allocations, 1);
-    assert_eq!(allocated, BYTES_MUT_SHARED_HEADER_BYTES);
-    drop(frozen);
 }
 
 struct BackingCapture;

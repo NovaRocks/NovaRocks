@@ -45,9 +45,7 @@ pub struct FrozenBytes {
     encoded_vec_capacity: Option<usize>,
 }
 
-// Bytes::from_owner uses a repr(C) Owned<T> allocation containing its atomic
-// reference count followed by T (bytes 1.11.1, Cargo.lock). Keep this dependency
-// layout next to the one constructor whose public creation facts it describes.
+// Field order drops the encoded storage before releasing its custody.
 struct EncodedBacking<C> {
     bytes: Vec<u8>,
     _custody: C,
@@ -77,13 +75,7 @@ impl FrozenBytes {
             encoded_vec_capacity: Some(capacity),
         }
     }
-    /// Quote the owner allocation before constructing Bytes. Payload capacity
-    /// is quoted by the original encoder before it allocates its Vec.
-    pub fn encoded_custody_layout<C>() -> Result<std::alloc::Layout, std::alloc::LayoutError> {
-        std::alloc::Layout::new::<std::sync::atomic::AtomicUsize>()
-            .extend(std::alloc::Layout::new::<EncodedBacking<C>>())
-            .map(|(layout, _)| layout.pad_to_align())
-    }
+
     /// The exact original Vec and its storage receipt travel with every Bytes
     /// alias. Dropping a fragment header cannot refund a live transport alias.
     pub fn freeze_encoded_with_custody<C: Send + 'static>(bytes: Vec<u8>, custody: C) -> Self {

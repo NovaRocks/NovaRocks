@@ -23,15 +23,10 @@
 //! being written. The owner (the actual backing) drops before the guard, so a
 //! credit carried by the guard is never returned while its backing is live.
 //!
-//! The only allocation this does not cover with the guard is the fixed-size
-//! wrapper that `from_owner` boxes; it is freed right after the guard drops.
-//! Callers charge [`owner_wrapper_bytes`] for it once per concurrently
-//! retiring position, never against a per-delivery credit.
+//! Callers account for the owner record once per position. The allocation
+//! scope covers any private overhead of `Bytes::from_owner`.
 //!
 //! Design: ADR-0170 (docs/adr/ADR-0170-third-party-crates-are-bounded-by-public-configuration-not-forked.md)
-
-use std::alloc::Layout;
-use std::sync::atomic::AtomicUsize;
 
 use bytes::Bytes;
 
@@ -60,23 +55,8 @@ where
     })
 }
 
-/// Mirrors the private `#[repr(C)] Owned<T> { ref_cnt, owner }` box that
-/// `Bytes::from_owner` allocates. Pinned by a counting-allocator test.
-#[repr(C)]
-struct OwnedWrapperLayout<T> {
-    _ref_cnt: AtomicUsize,
-    _owner: T,
+/// Size of the record passed to [`Bytes::from_owner`] by [`bytes_with_exit_guard`].
+/// Account for separately stored backing and callbacks at their owners.
+pub const fn guarded_owner_bytes<T, G>() -> usize {
+    std::mem::size_of::<GuardedOwner<T, G>>()
 }
-
-/// Bytes of the single wrapper allocation behind [`bytes_with_exit_guard`].
-pub fn owner_wrapper_bytes<T, G>() -> usize {
-    Layout::new::<OwnedWrapperLayout<GuardedOwner<T, G>>>()
-        .pad_to_align()
-        .size()
-}
-
-/// Bytes of the shared header `BytesMut::freeze` allocates once a buffer is
-/// split or frozen: `{ Vec<u8>, original_capacity_repr, ref_count }`.
-/// Pinned by a counting-allocator test.
-pub const BYTES_MUT_SHARED_HEADER_BYTES: usize =
-    std::mem::size_of::<Vec<u8>>() + 2 * std::mem::size_of::<usize>();
